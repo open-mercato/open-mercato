@@ -19,6 +19,7 @@
 import { generateObject } from 'ai'
 import { z } from 'zod'
 import { AiModelFactoryError } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
+import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
 import * as llmProvider from '../lib/llmProvider'
 import { extractionOutputSchema } from '../data/validators'
 
@@ -267,37 +268,37 @@ describe('extractionOutputSchema vs OpenAI strict structured outputs', () => {
 })
 
 describe('resolveExtractionProviderId — registry-backed resolution and loud failure', () => {
-  const ENV_KEYS = [
+  const EXTRA_ENV_KEYS = [
     'OM_AI_PROVIDER',
-    'OPENAI_API_KEY',
-    'ANTHROPIC_API_KEY',
-    'GOOGLE_GENERATIVE_AI_API_KEY',
-    'OPENROUTER_API_KEY',
-    'DEEPINFRA_API_KEY',
-    'GROQ_API_KEY',
-    'TOGETHER_API_KEY',
-    'FIREWORKS_API_KEY',
-    'MISTRAL_API_KEY',
-    'XAI_API_KEY',
-    'REQUESTY_API_KEY',
-    'AZURE_OPENAI_API_KEY',
+    'AZURE_OPENAI_RESOURCE_NAME',
+    'AZURE_RESOURCE_NAME',
+    'AZURE_OPENAI_BASE_URL',
     'OLLAMA_BASE_URL',
-    'LM_STUDIO_API_KEY',
     'LM_STUDIO_BASE_URL',
     'LITELLM_BASE_URL',
   ] as const
 
+  const resolveScrubbedKeys = (): string[] =>
+    Array.from(
+      new Set([
+        ...EXTRA_ENV_KEYS,
+        ...llmProviderRegistry.list().flatMap((provider) => provider.envKeys),
+      ]),
+    )
+
+  let scrubbedKeys: string[] = []
   const saved: Record<string, string | undefined> = {}
 
   beforeEach(() => {
-    for (const key of ENV_KEYS) {
+    scrubbedKeys = resolveScrubbedKeys()
+    for (const key of scrubbedKeys) {
       saved[key] = process.env[key]
       delete process.env[key]
     }
   })
 
   afterEach(() => {
-    for (const key of ENV_KEYS) {
+    for (const key of scrubbedKeys) {
       if (saved[key] === undefined) delete process.env[key]
       else process.env[key] = saved[key]
     }

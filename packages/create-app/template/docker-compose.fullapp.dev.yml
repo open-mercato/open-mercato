@@ -39,6 +39,7 @@ x-audit-logs-environment: &audit-logs-environment
 
 services:
   app:
+    image: open-mercato/app:${DEPLOY_ENV:-local}-dev
     build:
       context: .
       target: dev
@@ -60,6 +61,7 @@ services:
       - app_next:/app/.next
       - init_marker:/tmp/init-marker
       - attachments_storage:/app/storage
+      - mcp_shared:/run/mcp-shared:ro
     ports:
       - "${INFRA_BIND_HOST:-127.0.0.1}:${APP_PORT:-3000}:3000"
     environment:
@@ -144,6 +146,13 @@ services:
       OM_INIT_EMPLOYEE_EMAIL: ${OM_INIT_EMPLOYEE_EMAIL:-}
       OM_INIT_EMPLOYEE_PASSWORD: ${OM_INIT_EMPLOYEE_PASSWORD:-}
       OPEN_MERCATO_DOCKER_REGISTRY_HOST: ${OPEN_MERCATO_DOCKER_REGISTRY_HOST:-host.docker.internal}
+      # MCP wiring (NEXT_PUBLIC_APP_URL stays a browser-resolvable URL, never service DNS).
+      MCP_URL: ${MCP_URL:-http://mcp:3001}
+      MCP_SERVER_API_KEY_FILE: /run/mcp-shared/mcp-api-key
+      # The dedicated mcp service provisions the key and serves MCP; without this
+      # `yarn dev` would start a second MCP runtime and try to write the key into
+      # the read-only shared volume (EROFS, retried every 30s).
+      OM_DEV_WITH_MCP: "0"
     depends_on:
       postgres:
         condition: service_healthy
@@ -221,13 +230,9 @@ services:
   # different entrypoint. It waits for the app over HTTP, provisions its own API
   # key into the shared volume, then serves Streamable HTTP MCP on :3001.
   mcp:
-    build:
-      context: .
-      target: dev
-      args:
-        - OPEN_MERCATO_DOCKER_REGISTRY_HOST=host.docker.internal
-      extra_hosts:
-        - "host.docker.internal:host-gateway"
+    # No build block on purpose: compose builds this exact tag via the app
+    # service before creating containers, avoiding a duplicate image build.
+    image: open-mercato/app:${DEPLOY_ENV:-local}-dev
     restart: unless-stopped
     user: "0"
     command:
@@ -235,7 +240,7 @@ services:
       - -lc
       - |
         if [ ! -f /app/docker/scripts/mcp-entrypoint.sh ]; then
-          echo "ERROR: mcp-entrypoint.sh not found. Please rebuild: docker compose build --no-cache mcp"
+          echo "ERROR: mcp-entrypoint.sh not found. Please rebuild: docker compose build --no-cache app"
           exit 1
         fi
         sh /app/docker/scripts/mcp-entrypoint.sh
@@ -260,7 +265,7 @@ services:
       AUTO_SPAWN_SCHEDULER: "false"
       MEILISEARCH_HOST: http://meilisearch:7700
       MEILISEARCH_API_KEY: ${MEILISEARCH_MASTER_KEY:-meilisearch-dev-key}
-      JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET in the .env file next to this compose file - generate one with: openssl rand -hex 32}"
+      JWT_SECRET: ${JWT_SECRET:-JWT}
       JWT_LEGACY_GRACE_MINUTES: "${JWT_LEGACY_GRACE_MINUTES:-480}"
       JWT_LEGACY_CUTOVER_AT: "${JWT_LEGACY_CUTOVER_AT:-}"
       # Code Mode api.request() must call back into the app over service DNS.

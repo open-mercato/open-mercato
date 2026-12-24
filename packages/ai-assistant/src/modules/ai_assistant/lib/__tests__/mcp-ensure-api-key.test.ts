@@ -241,6 +241,29 @@ describe('ensureMcpApiKey', () => {
     }
   })
 
+  it('accepts stricter 0400 secret files without chmod or warning on non-hybrid reuse', async () => {
+    if (!process.getuid) return
+    await fs.mkdir(join(workDir, 'shared'), { recursive: true })
+    await fs.writeFile(filePath, 'omk_old1.secret\n', { mode: 0o600 })
+    await fs.chmod(filePath, 0o400)
+    mockedFindApiKeyBySecret.mockResolvedValue({
+      id: 'key-old',
+      name: DEFAULT_MCP_KEY_NAME,
+      keyPrefix: 'omk_old1.sec',
+    })
+    const openSpy = jest.spyOn(fs, 'open')
+
+    try {
+      const result = await ensureMcpApiKey({ em: createEm(), filePath })
+      expect(result).toEqual({ status: 'valid', keyId: 'key-old', keyPrefix: 'omk_old1.sec' })
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(mockedLoggerWarn).not.toHaveBeenCalled()
+      expect((await fs.stat(filePath)).mode & 0o777).toBe(0o400)
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
   it('does not follow a symlink when tightening permissions on non-hybrid reuse', async () => {
     if (!process.getuid) return
     await fs.mkdir(join(workDir, 'shared'), { recursive: true })

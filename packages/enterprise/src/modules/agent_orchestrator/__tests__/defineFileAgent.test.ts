@@ -205,4 +205,36 @@ describe('loadFileAgentDir', () => {
     })
     expect(() => loadFileAgentDir(dir)).toThrow(/depth cap/i)
   })
+
+  it('rejects a primary file agent that enables files or declares kind: artifact', () => {
+    const withFiles = makeAgentDir({
+      agentMd: `${VALID_AGENT_MD.replace('maxSteps: 12', 'maxSteps: 12\nfiles: enabled')}`,
+      outcome: VALID_OUTCOME,
+    })
+    const withArtifact = makeAgentDir({
+      agentMd: VALID_AGENT_MD,
+      outcome: VALID_OUTCOME.replace('kind: proposal', 'kind: artifact'),
+    })
+    created.push(withFiles, withArtifact)
+
+    expect(() => loadFileAgentDir(withFiles)).toThrow(/native file plane is not yet supported/i)
+    expect(() => loadFileAgentDir(withArtifact)).toThrow(/kind: artifact/i)
+  })
+
+  it('rejects a sub-agent that enables files or declares kind: artifact', () => {
+    const dirWithFilesSub = makeAgentDir({ agentMd: VALID_AGENT_MD, outcome: VALID_OUTCOME })
+    addSubAgent(dirWithFilesSub, 'files_sub', {
+      agentMd: SUB_AGENT_MD.replace('description: Scan recent deal activity.', 'description: Scan recent deal activity.\nfiles: enabled'),
+      outcome: SUB_OUTCOME_RESEARCHER,
+    })
+    const dirWithArtifactSub = makeAgentDir({ agentMd: VALID_AGENT_MD, outcome: VALID_OUTCOME })
+    addSubAgent(dirWithArtifactSub, 'artifact_sub', {
+      agentMd: SUB_AGENT_MD,
+      outcome: SUB_OUTCOME_RESEARCHER.replace('kind: research', 'kind: artifact'),
+    })
+    created.push(dirWithFilesSub, dirWithArtifactSub)
+
+    expect(() => loadFileAgentDir(dirWithFilesSub)).toThrow(/native file plane is not yet supported/i)
+    expect(() => loadFileAgentDir(dirWithArtifactSub)).toThrow(/research/i)
+  })
 })

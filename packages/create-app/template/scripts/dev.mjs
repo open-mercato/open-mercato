@@ -1,5 +1,4 @@
 import { createServer } from 'node:http'
-import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,7 +35,6 @@ import {
 } from './dev-inotify-limits.mjs'
 import { killProcessTree, shutdownProcessTrees } from './dev-shutdown-utils.mjs'
 import {
-  MCP_DEFAULT_PORT,
   MCP_HEALTH_POLL_INTERVAL_MS,
   MCP_HEALTH_TIMEOUT_MS,
   MCP_MAX_FAST_CRASHES,

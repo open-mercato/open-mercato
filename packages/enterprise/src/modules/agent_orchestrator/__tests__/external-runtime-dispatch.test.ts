@@ -268,4 +268,19 @@ describe('agentRuntime.run — external runtime dispatch', () => {
     await expect(service().run('test.native', {}, ctx)).resolves.toEqual({ kind: 'research', data: { via: 'native' } })
     expect(start).not.toHaveBeenCalled()
   })
+
+  it('dispatches runtime "external" agents with resultKind "artifact" without tripping native artifact guards', async () => {
+    registeredEntries.set('test.external_artifact', entry('test.external_artifact', { resultKind: 'artifact' }))
+    const expiresAt = new Date('2026-12-25T12:00:00.000Z')
+    start.mockResolvedValue({ kind: 'pending', externalRunId: 'ext-artifact-1', expiresAt })
+
+    const result = await service().run('test.external_artifact', { topic: 'quarterly' }, ctx)
+    expect(result).toMatchObject({ kind: 'pending', runId: RUN_ID, externalRunId: 'ext-artifact-1' })
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'test.external_artifact', runtime: 'external', resultKind: 'artifact' }),
+      { topic: 'quarterly' },
+      expect.objectContaining({ runId: RUN_ID }),
+    )
+    expect(nativeRun).not.toHaveBeenCalled()
+  })
 })

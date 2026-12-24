@@ -76,7 +76,8 @@ async function tightenSecretFilePermissions(filePath: string): Promise<void> {
     })
     return
   }
-  if ((entry.mode & 0o7777) === 0o600) return
+  const mode = entry.mode & 0o7777
+  if (mode === 0o600 || mode === 0o400) return
   const handle = await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const opened = await handle.stat()

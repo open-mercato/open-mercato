@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { AgentRuntimeService } from '../lib/runtime/agentRuntime'
+import { agentRunErrorResponse } from '../lib/runtime/agentRunHttp'
 import { AgentRuntimeUnsupportedError, isAgentRuntimeUnsupportedError } from '../lib/runtime/errors'
+import { runErrorStateFromBody } from '../components/playgroundRunError'
 import {
   defineAgent,
   getAgentEntry,
@@ -114,9 +116,10 @@ describe('native fail-closed guards for artifact and file plane', () => {
     registerFileAgent(entryUnsupportedRuntime)
     entryUnsupportedRuntime.runtime = 'opencode' as unknown as AgentRegistryEntry['runtime']
 
+    const commandBus = { execute: jest.fn() }
     const runtime = new AgentRuntimeService({
       container: { resolve: jest.fn() } as never,
-      commandBus: { execute: jest.fn() } as never,
+      commandBus: commandBus as never,
     })
 
     const ctx = { tenantId: 't-1', organizationId: 'o-1', userId: 'u-1' }
@@ -135,6 +138,23 @@ describe('native fail-closed guards for artifact and file plane', () => {
     expect(runtimeErr).toBeInstanceOf(AgentRuntimeUnsupportedError)
     expect(isAgentRuntimeUnsupportedError(runtimeErr)).toBe(true)
     expect(runtimeErr.code).toBe('agent_runtime_unsupported')
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('maps AgentRuntimeUnsupportedError to 422 agent_runtime_unsupported in HTTP and playground error state', async () => {
+    const err = new AgentRuntimeUnsupportedError('test.runtime_artifact_guard', 'artifact outcomes are unsupported')
+    const response = await agentRunErrorResponse(err, 'test.runtime_artifact_guard', null)
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body).toEqual({
+      error: 'This agent cannot run on the native runtime',
+      code: 'agent_runtime_unsupported',
+    })
+    expect(runErrorStateFromBody(body)).toEqual({
+      kind: 'generic',
+      messageKey: 'agent_orchestrator.errors.runtime_unsupported',
+      message: null,
+    })
   })
 })
 

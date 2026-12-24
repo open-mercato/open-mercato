@@ -127,6 +127,7 @@ services:
     volumes:
       - init_marker:/tmp/init-marker
       - attachments_storage:/app/storage
+      - mcp_shared:/run/mcp-shared:ro
     ports:
       - "${APP_PORT:-3000}:${CONTAINER_PORT:-3000}"
     environment:
@@ -243,6 +244,9 @@ services:
       OM_INIT_EMPLOYEE_PASSWORD: ${OM_INIT_EMPLOYEE_PASSWORD:-}
       OM_INIT_PORTAL_DEMO_PASSWORD: ${OM_INIT_PORTAL_DEMO_PASSWORD:-}
       OPEN_MERCATO_DOCKER_REGISTRY_HOST: ${OPEN_MERCATO_DOCKER_REGISTRY_HOST:-host.docker.internal}
+      # MCP wiring (NEXT_PUBLIC_APP_URL stays a browser-resolvable URL, never service DNS).
+      MCP_URL: ${MCP_URL:-http://mcp:3001}
+      MCP_SERVER_API_KEY_FILE: /run/mcp-shared/mcp-api-key
     depends_on:
       encryption-preflight:
         condition: service_completed_successfully
@@ -322,14 +326,8 @@ services:
   # different entrypoint. It waits for the app over HTTP, provisions its own API
   # key into the shared volume, then serves Streamable HTTP MCP on :3001.
   mcp:
-    build:
-      context: .
-      args:
-        - CONTAINER_PORT=${CONTAINER_PORT:-3000}
-        - INSTALL_CHROMIUM=${INSTALL_CHROMIUM:-0}
-        - OPEN_MERCATO_DOCKER_REGISTRY_HOST=host.docker.internal
-      extra_hosts:
-        - "host.docker.internal:host-gateway"
+    # Reuse the image built by app to avoid a duplicate full image build.
+    image: open-mercato/app:${DEPLOY_ENV:-local}
     restart: unless-stopped
     user: "0"
     command:
@@ -337,7 +335,7 @@ services:
       - -lc
       - |
         if [ ! -f /app/docker/scripts/mcp-entrypoint.sh ]; then
-          echo "ERROR: mcp-entrypoint.sh not found. Please rebuild: docker compose build --no-cache mcp"
+          echo "ERROR: mcp-entrypoint.sh not found. Please rebuild: docker compose build --no-cache app"
           exit 1
         fi
         sh /app/docker/scripts/mcp-entrypoint.sh
