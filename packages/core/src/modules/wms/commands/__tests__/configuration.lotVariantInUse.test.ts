@@ -18,12 +18,12 @@ jest.mock('../../events', () => ({
   emitWmsEvent: jest.fn().mockResolvedValue(undefined),
 }))
 
-const TENANT = '11111111-1111-4111-8111-111111111111'
-const ORG = '22222222-2222-4222-8222-222222222222'
-const LOT_ID = '33333333-3333-4333-8333-333333333333'
-const VARIANT_A = '44444444-4444-4444-8444-444444444444'
-const VARIANT_B = '55555555-5555-4555-8555-555555555555'
-const REFERENCE = { id: '66666666-6666-4666-8666-666666666666' }
+const TENANT = '1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a'
+const ORG = '2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b'
+const LOT_ID = '3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c'
+const VARIANT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const VARIANT_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const REFERENCE = { id: '6d6d6d6d-6d6d-4d6d-8d6d-6d6d6d6d6d6d' }
 
 type ReferenceEntity = typeof InventoryBalance | typeof InventoryReservation | typeof InventoryMovement
 
@@ -61,7 +61,7 @@ function createStore(referencedBy: ReferenceEntity | null) {
     flush: jest.fn(async () => undefined),
   }
   const ctx = {
-    auth: { sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT, orgId: ORG },
+    auth: { sub: '9e9e9e9e-9e9e-4e9e-8e9e-9e9e9e9e9e9e', tenantId: TENANT, orgId: ORG },
     selectedOrganizationId: ORG,
     container: {
       resolve: (name: string) => (name === 'em' ? { fork: () => em } : { userHasAllFeatures: async () => true }),
