@@ -61,4 +61,10 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 - [x] 4.4 Review the updated head — 6c70d041e3
 - [x] 4.5 Fit the browser test in the default time limit and make its cleanup reliable — 4827994729
 - [x] 4.6 Run the full validation gate again — 42921ec49b
-- [ ] 4.7 Review the pushed head
+- [x] 4.7 Review the pushed head — 323b694028
+
+### Phase 5: Resolve the conflict with #14133
+
+- [x] 5.1 Merge `main` at `4ef408867c`, keep its `formReadOnlyRef` check in `requestSubmit` — f9813f280b
+- [x] 5.2 Run the full validation gate on the merged tree — f9813f280b
+- [ ] 5.3 Review the merged head
