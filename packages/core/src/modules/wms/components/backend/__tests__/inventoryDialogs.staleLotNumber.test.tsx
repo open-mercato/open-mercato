@@ -63,6 +63,7 @@ const ORIGINAL_VARIANT_ID = '11111111-1111-4111-8111-111111111111'
 const OTHER_VARIANT_ID = '22222222-2222-4222-8222-222222222222'
 const LOT_ID = '33333333-3333-4333-8333-333333333333'
 const LOT_NUMBER = 'LOT-ORIGINAL'
+const ENTERED_LOT_NUMBER = 'LOT-ENTERED'
 
 const access: WmsInventoryMutationAccess = {
   loading: false,
@@ -147,5 +148,18 @@ describe.each([
 
     expect(variantInput.value).toBe(OTHER_VARIANT_ID)
     expect(lotInput.value).toBe('')
+  })
+
+  it('keeps the lot number entered for the same variant before the lookup resolves', async () => {
+    const finishLotLookup = deferLotLookup()
+    const { variantInput, lotInput } = await openDialog()
+
+    await act(async () => {
+      fireEvent.change(lotInput, { target: { value: ENTERED_LOT_NUMBER } })
+    })
+    await finishLotLookup(LOT_NUMBER)
+
+    expect(variantInput.value).toBe(ORIGINAL_VARIANT_ID)
+    expect(lotInput.value).toBe(ENTERED_LOT_NUMBER)
   })
 })

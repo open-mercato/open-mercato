@@ -246,7 +246,9 @@ export function AdjustInventoryDialog({
     void resolveLotNumberFromId(lotId).then((lotNumber) => {
       if (cancelled || !lotNumber) return
       setForm((current) => (
-        current.catalogVariantId.trim() === (catalogVariantId ?? '') ? { ...current, lotNumber } : current
+        current.catalogVariantId.trim() === (catalogVariantId ?? '') && !current.lotNumber.trim()
+          ? { ...current, lotNumber }
+          : current
       ))
       registerOptionLabels([{ value: lotNumber, label: lotNumber }])
     })
