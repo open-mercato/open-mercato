@@ -36,7 +36,7 @@
 | 4 | 4.2 | Remove opencode_session_id from data_exit subjectErasureService raw SQL and tests | inline | done | 0f049c78943 |
 | 4 | 4.3 | Remove OpenCode session binding helpers and test from api_keys service | inline | done | 94b9e8672a9 |
 | 4 | 4.4 | Hard-drop api_keys.opencode_session_id column, index, references, and migration | inline | done | edb84a8eb67 |
-| 4 | 4.5 | Clean stale OpenCode and submit_outcome comments in core workflows | inline | done | pending |
+| 4 | 4.5 | Clean stale OpenCode and submit_outcome comments in core workflows | inline | done | e5ec9ae8602 |
 | 5 | 5.1 | Update CLI agent-files generator to drop OpenCode output and gate artifact/files | inline | todo | — |
 | 5 | 5.2 | Update CLI agent-files tests and enterprise FileAgentDescriptor test literals | inline | todo | — |
 | 5 | 5.3 | Rewrite agent_examples markdowns in app and template and run yarn generate | inline | todo | — |
