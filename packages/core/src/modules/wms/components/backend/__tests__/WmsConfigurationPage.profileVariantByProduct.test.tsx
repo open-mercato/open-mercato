@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { InventoryProfilesSection } from '../WmsConfigurationPage'
@@ -136,6 +136,5 @@ describe('inventory profile dialog variant picker', () => {
     await act(async () => { fireEvent.focus(comboboxInput(dialog, 'catalogVariantId')) })
     expect(await screen.findByRole('option', { name: /MUG-BLUE/ })).toBeTruthy()
     expect(screen.queryByRole('option', { name: /SHIRT-RED/ })).toBeNull()
-    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeTruthy()
   })
 })

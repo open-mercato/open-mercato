@@ -302,7 +302,7 @@ Member routes:
 
 #### Catalog variant labels
 
-- `GET /api/wms/catalog-variant-labels` uses `wms.view` and the session's tenant and organization. The pickers and detail pages read `id`, `sku`, `name`, and `is_active` with optional paginated search or an ID filter. Catalog prices keep their existing permissions.
+- `GET /api/wms/catalog-variant-labels` uses `wms.view` and the session's tenant and organization. The pickers and detail pages read `id`, `sku`, `name`, and `is_active` with optional paginated search, an ID filter, or a `productId` filter. Catalog prices keep their existing permissions.
 
 #### Complete ASN
 - `POST /api/wms/asns/:id/complete`

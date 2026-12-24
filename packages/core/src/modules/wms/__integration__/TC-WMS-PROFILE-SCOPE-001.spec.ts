@@ -188,7 +188,8 @@ test.describe('TC-WMS-PROFILE-SCOPE-001: inventory profile variant must belong t
       await variantInput.fill(pairB.variantSku)
       const lookupResponse = await otherProductLookup
       expect(new URL(lookupResponse.url()).searchParams.get('productId')).toBe(pairA.productId)
-      expect((await readJsonSafe<{ items?: unknown[] }>(lookupResponse))?.items).toEqual([])
+      const lookupBody = (await lookupResponse.json()) as { items?: unknown[] }
+      expect(lookupBody.items).toEqual([])
       await pickComboboxOption(page, dialog, 'catalogVariantId', pairA.variantSku)
 
       await pickComboboxOption(page, dialog, 'catalogProductId', pairB.title)
