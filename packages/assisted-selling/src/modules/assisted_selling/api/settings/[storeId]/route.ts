@@ -4,7 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveOrganizationScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
@@ -68,6 +71,14 @@ function tryResolveStoreReader(container: AppContainer): StoreByIdReader | null 
   }
 }
 
+function tryResolveRbacService(container: AppContainer): Partial<RbacService> | null {
+  try {
+    return (container.resolve('rbacService') as Partial<RbacService> | null | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
 async function resolveSettingsContext(req: Request, routeCtx: RouteParams): Promise<SettingsRouteContext> {
   const auth = routeCtx.auth ?? null
   if (!auth?.sub || !auth.tenantId) {
@@ -79,6 +90,7 @@ async function resolveSettingsContext(req: Request, routeCtx: RouteParams): Prom
   if (!storeIdResult.success) {
     throw new CrudHttpError(400, { error: 'assisted_selling.errors.invalid_store_id' })
   }
+  const em = container.resolve('em') as EntityManager
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const allowedOrganizationIds = scope ? scope.allowedIds : auth.orgId ? [auth.orgId] : []
   const storeReader = tryResolveStoreReader(container)
@@ -90,6 +102,31 @@ async function resolveSettingsContext(req: Request, routeCtx: RouteParams): Prom
       })
     : null
   if (!store || store.tenantId !== auth.tenantId) {
+    if (storeReader?.findStoreForOrganizations && Array.isArray(allowedOrganizationIds)) {
+      const rbac = tryResolveRbacService(container)
+      if (rbac && typeof rbac.loadAcl === 'function') {
+        const baseScope = await resolveOrganizationScope({
+          em,
+          rbac: { loadAcl: rbac.loadAcl.bind(rbac) },
+          auth,
+          tenantId: auth.tenantId,
+        })
+        const narrowedSet = new Set(allowedOrganizationIds)
+        const visibleWithoutFeature = baseScope.allowedIds === null
+          ? null
+          : baseScope.allowedIds.filter((id) => !narrowedSet.has(id))
+        if (visibleWithoutFeature === null || visibleWithoutFeature.length > 0) {
+          const accessibleStore = await storeReader.findStoreForOrganizations({
+            tenantId: auth.tenantId,
+            organizationIds: visibleWithoutFeature,
+            storeId: storeIdResult.data,
+          })
+          if (accessibleStore && accessibleStore.tenantId === auth.tenantId) {
+            throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
+          }
+        }
+      }
+    }
     throw new CrudHttpError(404, { error: 'assisted_selling.errors.store_not_found' })
   }
   const rbacService = container.resolve<RbacService>('rbacService')
@@ -110,7 +147,7 @@ async function resolveSettingsContext(req: Request, routeCtx: RouteParams): Prom
   }
   return {
     ctx,
-    em: container.resolve('em') as EntityManager,
+    em,
     tenantId: auth.tenantId,
     organizationId: store.organizationId,
     userId: auth.sub,

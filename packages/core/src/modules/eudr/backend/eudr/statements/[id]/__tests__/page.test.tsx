@@ -2,11 +2,16 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import EditEudrStatementPage from '../page'
 
 const apiCallMock = jest.fn()
+let mockGrantedFeatures: string[] = []
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: mockGrantedFeatures } }),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -25,7 +30,16 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: () => <div>table</div>,
+  DataTable: ({ actions, onRowClick, columns }: {
+    actions?: React.ReactNode
+    onRowClick?: unknown
+    columns: Array<{ cell: (context: { row: { original: Record<string, unknown> } }) => React.ReactNode }>
+  }) => (
+    <div data-testid="linked-evidence" data-clickable={Boolean(onRowClick)}>
+      {actions}
+      {columns[0].cell({ row: { original: { id: 'sub-1', supplierSnapshot: { displayName: 'Cocoa Farm' } } } })}
+    </div>
+  ),
 }))
 
 jest.mock('@open-mercato/ui/backend/detail', () => ({
@@ -81,17 +95,13 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
 }))
 
 jest.mock('../../../../../components/StatementLifecycleBar', () => ({
-  StatementLifecycleBar: () => null,
+  StatementLifecycleBar: ({ hasUnsavedChanges }: { hasUnsavedChanges: boolean }) => (
+    <div data-testid="lifecycle" data-dirty={hasUnsavedChanges} />
+  ),
 }))
 
 jest.mock('../../../../../components/StatementReadinessChecklist', () => ({
   StatementReadinessChecklist: () => null,
-}))
-
-jest.mock('../../../../../components/StatementRiskSection', () => ({
-  StatementRiskSection: () => null,
-  riskConclusionBadgeVariant: () => 'neutral',
-  riskTierBadgeVariant: () => 'neutral',
 }))
 
 jest.mock('../../../../../components/PlotMapPreview', () => ({
@@ -127,7 +137,7 @@ function statementRecord(status: string) {
     referenceIssuedAt: null,
     orderSnapshot: null,
     notes: null,
-    latestRisk: null,
+    latestRisk: { id: 'risk-1', conclusion: 'negligible', overallTier: 'low', reviewDueAt: null },
     createdAt: '2026-08-01T09:00:00.000Z',
     updatedAt: '2026-08-01T10:00:00.000Z',
   }
@@ -144,10 +154,35 @@ async function renderDetailFor(status: string): Promise<void> {
   await waitFor(() => expect(crudFormPropsCapture.current).not.toBeNull())
 }
 
-describe('EditEudrStatementPage delete affordance', () => {
+describe('EditEudrStatementPage', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
+    mockGrantedFeatures = ['eudr.statements.manage', 'eudr.submissions.view', 'eudr.risk.view']
     crudFormPropsCapture.current = null
+  })
+
+  it('keeps linked suppliers and risk readable without offering restricted actions', async () => {
+    await renderDetailFor('draft')
+    expect(screen.getByText('Cocoa Farm').closest('a')).toBeNull()
+    expect(screen.getByTestId('linked-evidence').getAttribute('data-clickable')).toBe('false')
+    expect(screen.queryByRole('link', { name: 'eudr.statements.detail.addEvidence' })).toBeNull()
+    expect(screen.getByText(/eudr\.conclusion\.negligible/)).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'eudr.risk.statementSection.reassess' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'eudr.risk.statementSection.viewAssessment' })).toBeNull()
+  })
+
+  it('offers creation and navigation to managers with a wildcard grant', async () => {
+    mockGrantedFeatures = ['eudr.*']
+    await renderDetailFor('draft')
+    expect(screen.getByRole('link', { name: 'eudr.statements.detail.addEvidence' }).getAttribute('href'))
+      .toBe('/backend/eudr/evidence-submissions/create?statementId=statement-1')
+    expect(screen.getByRole('link', { name: 'Cocoa Farm' }).getAttribute('href'))
+      .toBe('/backend/eudr/evidence-submissions/sub-1')
+    expect(screen.getByTestId('linked-evidence').getAttribute('data-clickable')).toBe('true')
+    expect(screen.getByRole('link', { name: 'eudr.risk.statementSection.reassess' }).getAttribute('href'))
+      .toBe('/backend/eudr/risk-assessments/create?statementId=statement-1')
+    expect(screen.getByRole('link', { name: 'eudr.risk.statementSection.viewAssessment' }).getAttribute('href'))
+      .toBe('/backend/eudr/risk-assessments/risk-1')
   })
 
   it('renders stored mass and supplementary quantities in the form locale', async () => {
@@ -162,6 +197,15 @@ describe('EditEudrStatementPage delete affordance', () => {
     await renderDetailFor('draft')
 
     expect(crudFormPropsCapture.current?.deleteVisible).toBe(true)
+  })
+
+  it('blocks lifecycle actions while there are unsaved edits and restores them after undo', async () => {
+    await renderDetailFor('draft')
+    const onDirtyChange = crudFormPropsCapture.current?.onDirtyChange as (dirty: boolean) => void
+    act(() => onDirtyChange(true))
+    expect(screen.getByTestId('lifecycle').getAttribute('data-dirty')).toBe('true')
+    act(() => onDirtyChange(false))
+    expect(screen.getByTestId('lifecycle').getAttribute('data-dirty')).toBe('false')
   })
 
   it('hides Delete for an archived statement, which the server always refuses', async () => {

@@ -31,9 +31,11 @@ jest.mock('../../../../../components/utils/typeUiRegistry', () => ({
   }),
 }))
 
-it('gives token renderers relative stored links and preserves separately registered links', async () => {
+it('gives token renderers relative stored links, lets defaultActions win on equal ids, and omits stored commandId actions', async () => {
   const storedAction = { id: 'legacy', label: 'Legacy action', href: 'https://old.example.test/help' }
   const relativeAction = { id: 'inbox', label: 'Inbox', href: '/backend/messages' }
+  const collidingAction = { id: 'help', label: 'Fake help', href: '/backend/messages' }
+  const spoofedCommandAction = { id: 'ok', label: 'Got it', commandId: 'staff.leave-requests.accept' }
   jest.mocked(apiCall).mockResolvedValue({
     ok: true,
     status: 200,
@@ -47,7 +49,7 @@ it('gives token renderers relative stored links and preserves separately registe
       bodyFormat: 'text',
       priority: 'normal',
       senderUserId: 'sender',
-      actionData: { actions: [storedAction, relativeAction] },
+      actionData: { actions: [collidingAction, spoofedCommandAction, storedAction, relativeAction] },
       objects: [],
     },
   })
@@ -59,9 +61,9 @@ it('gives token renderers relative stored links and preserves separately registe
     message: expect.objectContaining({
       actionData: expect.objectContaining({
         actions: [
+          { id: 'help', label: 'Help', href: mockRegisteredHref },
           { id: storedAction.id, label: storedAction.label },
           relativeAction,
-          { id: 'help', label: 'Help', href: mockRegisteredHref },
         ],
       }),
     }),

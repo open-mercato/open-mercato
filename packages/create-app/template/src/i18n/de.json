@@ -1556,6 +1556,7 @@
   "ui.forms.optionsUnavailable": "No options available",
   "ui.forms.organizationSwitch.discardAndSwitch": "Verwerfen und wechseln",
   "ui.forms.organizationSwitch.unsavedChangesDescription": "Ihre Änderungen gehen verloren, wenn Sie jetzt die Organisation wechseln.",
+  "ui.forms.readOnly.emptyValue": "—",
   "ui.forms.richtext.bold": "Fett",
   "ui.forms.richtext.comment": "Kommentar hinzufügen",
   "ui.forms.richtext.heading": "Überschrift",

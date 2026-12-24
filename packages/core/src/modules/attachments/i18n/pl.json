@@ -257,6 +257,7 @@
   "attachments.storageProviders.errors.providerRequired": "Wymagany jest dostawca pamięci.",
   "attachments.storageProviders.errors.providerUnavailable": "Konfiguracja dostawcy pamięci jest niedostępna.",
   "attachments.storageProviders.errors.publicLinkExpired": "Publiczny link wygasł.",
+  "attachments.storageProviders.errors.reservedPartitionDenied": "Odmowa dostępu: ta partycja magazynu jest zarezerwowana do użytku systemowego.",
   "attachments.storageProviders.errors.uploadTokenInvalid": "Token przesyłania jest nieprawidłowy lub wygasł.",
   "attachments.storageProviders.gcs.description": "Przechowuj pliki w koszykach Google Cloud Storage.",
   "attachments.storageProviders.gcs.label": "Magazyn Google Cloud",

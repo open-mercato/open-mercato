@@ -15,6 +15,8 @@ import { hasDangerousExecutableExtension } from '../../../../../lib/security'
 import { resolveAttachmentMaxBytes } from '../../../../../lib/upload-limits'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
+  createReservedPartitionDeniedResponse,
+  hasReservedStoragePartitionTarget,
   mapStorageProviderHttpError,
   resolveStorageProviderRequest,
 } from '../../../../../lib/storage-provider-http'
@@ -56,6 +58,17 @@ export async function POST(req: Request, ctx: RouteContext) {
   }
 
   const json = await req.json().catch(() => null)
+  if (json && typeof json === 'object') {
+    const rawBody = json as Record<string, unknown>
+    if (
+      hasReservedStoragePartitionTarget({
+        namespace: typeof rawBody.namespace === 'string' ? rawBody.namespace : undefined,
+        key: typeof rawBody.key === 'string' ? rawBody.key : undefined,
+      })
+    ) {
+      return createReservedPartitionDeniedResponse(t)
+    }
+  }
   const parsed = signedUrlRequestSchema.safeParse(json)
   if (!parsed.success) {
     return NextResponse.json({ error: t('attachments.storageProviders.errors.invalidRequest', 'Invalid signed URL request.') }, { status: 400 })

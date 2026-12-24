@@ -174,6 +174,109 @@ describe('customer group command routing', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it('rejects updating a group with members outside the allowed organizations (409)', async () => {
+    const group = makeGroup()
+    const { ctx, em } = makeContext([group])
+    await expect(
+      updateCustomerGroup.execute({ id: GROUP_ID, name: 'Hijacked' }, { ...ctx, organizationIds: [OTHER_ID] }),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(group.name).toBe('Retail')
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('requires all-organizations access for default group and priority changes on create, update, and delete', async () => {
+    const defaultGroup = makeGroup({ id: OTHER_ID, code: 'default-grp', isDefault: true, priority: 5 })
+    const ownGroup = makeGroup({ id: GROUP_ID, code: 'own-grp', isDefault: false, priority: 10 })
+    const { ctx, em } = makeContext([defaultGroup, ownGroup])
+    // Zero out-of-scope members so only the all-org guards apply.
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => (sql.includes('to_regclass') ? [{ present: true }] : [{ total: '0' }])),
+    })
+    const restrictedCtx = {
+      ...ctx,
+      organizationScope: { selectedId: OTHER_ID, filterIds: [OTHER_ID], allowedIds: [OTHER_ID], tenantId: TENANT_ID },
+      organizationIds: [OTHER_ID],
+    }
+
+    // Create default group -> 403; create non-default group -> allowed.
+    await expect(
+      createCustomerGroup.execute({ ...validCreateInput, isDefault: true }, restrictedCtx),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      createCustomerGroup.execute({ ...validCreateInput, code: 'org-b-only', priority: 30, isDefault: false }, restrictedCtx),
+    ).resolves.toMatchObject({ isDefault: false })
+
+    // Update: changing priority or isDefault, or editing the default group -> 403.
+    await expect(
+      updateCustomerGroup.execute({ id: GROUP_ID, priority: 99 }, restrictedCtx),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      updateCustomerGroup.execute({ id: GROUP_ID, isDefault: true }, restrictedCtx),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      updateCustomerGroup.execute({ id: OTHER_ID, name: 'Renamed default' }, restrictedCtx),
+    ).rejects.toMatchObject({ status: 403 })
+    // Delete default group -> 403.
+    await expect(
+      deleteCustomerGroup.execute({ id: OTHER_ID }, restrictedCtx),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Update non-default group without changing priority/isDefault -> allowed even when form sends unchanged priority/isDefault.
+    await expect(
+      updateCustomerGroup.execute({ id: GROUP_ID, name: 'Renamed own', priority: 10, isDefault: false }, restrictedCtx),
+    ).resolves.toMatchObject({ id: GROUP_ID })
+    expect(ownGroup.name).toBe('Renamed own')
+
+    // Unrestricted admin (allowedIds: null) working with a selected org can still change priority & default.
+    const unrestrictedCtx = {
+      ...ctx,
+      organizationScope: { selectedId: OTHER_ID, filterIds: [OTHER_ID], allowedIds: null, tenantId: TENANT_ID },
+      organizationIds: [OTHER_ID],
+    }
+    await expect(
+      updateCustomerGroup.execute({ id: GROUP_ID, priority: 50, isDefault: true }, unrestrictedCtx),
+    ).resolves.toMatchObject({ id: GROUP_ID, isDefault: true })
+  })
+
+  it('rejects undoing a group update after an out-of-scope member joined the group', async () => {
+    const group = makeGroup()
+    const { ctx, em } = makeContext([group])
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => (sql.includes('to_regclass') ? [{ present: true }] : [{ total: '0' }])),
+    })
+    const restrictedCtx = { ...ctx, organizationIds: [OTHER_ID] }
+    const input = { id: GROUP_ID, name: 'Updated' }
+    const result = await updateCustomerGroup.execute(input, restrictedCtx)
+    const log = await updateCustomerGroup.buildLog!({ input, ctx: restrictedCtx, result, snapshots: {} })
+
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => (sql.includes('to_regclass') ? [{ present: true }] : [{ total: '1' }])),
+    })
+    await expect(
+      updateCustomerGroup.undo!({ input, ctx: restrictedCtx, logEntry: { commandPayload: log?.payload } }),
+    ).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('rejects undoing a group delete when a live descendant later holds an out-of-scope member', async () => {
+    const parent = makeGroup({ id: PARENT_ID, code: 'parent', priority: 10 })
+    const { ctx, em } = makeContext([parent])
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => (sql.includes('to_regclass') ? [{ present: true }] : [{ total: '0' }])),
+    })
+    const restrictedCtx = { ...ctx, organizationIds: [OTHER_ID] }
+    const input = { id: PARENT_ID }
+    const result = await deleteCustomerGroup.execute(input, restrictedCtx)
+    const log = await deleteCustomerGroup.buildLog!({ input, ctx: restrictedCtx, result, snapshots: {} })
+
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => (sql.includes('to_regclass') ? [{ present: true }] : [{ total: '1' }])),
+    })
+    await expect(
+      deleteCustomerGroup.undo!({ input, ctx: restrictedCtx, logEntry: { commandPayload: log?.payload } }),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(parent.deletedAt).toBeInstanceOf(Date)
+  })
+
   it('rejects undoing a delete when the restored group parent was deleted in the meantime', async () => {
     const parent = makeGroup({ id: PARENT_ID, code: 'parent', priority: 10 })
     const child = makeGroup({ id: GROUP_ID, code: 'child', priority: 20, parentId: PARENT_ID })
