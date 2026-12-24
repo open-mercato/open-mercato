@@ -91,7 +91,6 @@ function buildService(em: ReturnType<typeof createFakeEm>, resolver?: DnsTxtReso
   const provider = { validateConfig: jest.fn().mockResolvedValue({ ok: true }) }
   return new SsoConfigService(
     em as unknown as EntityManager,
-    {} as never,
     { resolve: () => provider } as never,
     {
       assertConfiguration: jest.fn(async (txEm: { isInTransaction: () => boolean }) => {

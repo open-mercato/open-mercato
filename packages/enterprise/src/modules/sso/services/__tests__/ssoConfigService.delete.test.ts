@@ -1,5 +1,4 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { SsoConfig } from '../../data/entities'
 import { emitSsoEvent } from '../../events'
 import { releaseDomainProofs } from '../../lib/domain-proofs'
@@ -35,7 +34,6 @@ function fixture() {
   }
   const service = new SsoConfigService(
     em as unknown as EntityManager,
-    {} as TenantDataEncryptionService,
     {} as SsoProviderRegistry,
     {} as SsoAuthorizationService,
   )
