@@ -92,75 +92,6 @@ services:
         const lookupSecret = pepper || secret
         if (!lookupSecret || unsafe(lookupSecret)) fail('supply a unique effective lookup secret of at least 32 bytes; Vault-only deployments require LOOKUP_HASH_PEPPER; migrate existing hashes before changing it')
 
-  opencode:
-    build:
-      context: ./docker/opencode
-      args:
-        # OpenCode is pre-installed in this published base image (see
-        # docker/opencode/BASE_IMAGE.md); the local build only COPYs project
-        # files, so it needs no proxy-hostile network — the FROM pull goes
-        # through the container engine's trust (OS certificate store).
-        # Override to pin a different pushed base tag.
-        OPENCODE_BASE_IMAGE: ${OPENCODE_BASE_IMAGE:-docker.io/openmercatocom/open-mercato-opencode:1.18.3}
-    image: opencode-mvp
-    container_name: mercato-opencode-${DEPLOY_ENV:-local}
-    restart: unless-stopped
-    environment:
-      # Unified AI provider/model selection. OM_AI_* wins; OPENCODE_* stays
-      # as a BC fallback resolved by the opencode entrypoint script.
-      OM_AI_PROVIDER: ${OM_AI_PROVIDER:-openai}
-      OM_AI_MODEL: ${OM_AI_MODEL:-gpt-5-mini}
-      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
-      OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-}
-      AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
-      AZURE_OPENAI_BASE_URL: ${AZURE_OPENAI_BASE_URL:-}
-      DEEPINFRA_API_KEY: ${DEEPINFRA_API_KEY:-}
-      DEEPINFRA_BASE_URL: ${DEEPINFRA_BASE_URL:-}
-      GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GROQ_BASE_URL: ${GROQ_BASE_URL:-}
-      TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
-      TOGETHER_BASE_URL: ${TOGETHER_BASE_URL:-}
-      FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:-}
-      FIREWORKS_BASE_URL: ${FIREWORKS_BASE_URL:-}
-      LITELLM_API_KEY: ${LITELLM_API_KEY:-}
-      LITELLM_BASE_URL: ${LITELLM_BASE_URL:-}
-      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
-      LM_STUDIO_API_KEY: ${LM_STUDIO_API_KEY:-}
-      LM_STUDIO_BASE_URL: ${LM_STUDIO_BASE_URL:-}
-      # In-network MCP wiring. MCP_SERVER_API_KEY (env) wins when set; the
-      # file fallback reads the key the mcp service provisioned into the
-      # shared volume after waiting for the MCP /health endpoint.
-      OPENCODE_MCP_URL: ${OPENCODE_MCP_URL:-http://mcp:3001/mcp}
-      MCP_SERVER_API_KEY: ${MCP_SERVER_API_KEY:-}
-      MCP_SERVER_API_KEY_FILE: /run/mcp-shared/mcp-api-key
-    volumes:
-      - mcp_shared:/run/mcp-shared:ro
-      # Corporate CA bundle for pulled images (entrypoint exports
-      # SSL_CERT_FILE/NODE_EXTRA_CA_CERTS when certs are present).
-      - ./docker/opencode/certs:/run/om-certs:ro
-    depends_on:
-      mcp:
-        condition: service_started
-    # Visibility only (compose ps / smoke tests): the entrypoint owns the
-    # wait-for-MCP-and-key sequencing.
-    healthcheck:
-      test: ["CMD-SHELL", 'curl -fsS --max-time 5 -u "opencode:$$OPENCODE_SERVER_PASSWORD" http://127.0.0.1:4096/global/health']
-      interval: 30s
-      timeout: 6s
-      retries: 20
-      start_period: 900s
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      - mercato-network-fullapp
-
   mcp:
     image: open-mercato/app:${DEPLOY_ENV:-local}
     container_name: mercato-mcp-${DEPLOY_ENV:-local}
@@ -213,8 +144,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
       MCP_PORT: "3001"
-      # The mcp container is reached over the internal compose network by the app and
-      # opencode services (mcp:3001), which is not loopback from this container's own
+      # The mcp container is reached over the internal compose network by the app
+      # service (mcp:3001), which is not loopback from this container's own
       # point of view. mcp:serve-http defaults to binding 127.0.0.1 (issue #2659); this
       # opts into 0.0.0.0 explicitly. The network is internal and the port is not published.
       MCP_HTTP_HOST: "0.0.0.0"
@@ -269,7 +200,7 @@ services:
         - NEXT_PUBLIC_DOCUMENTS_COLLAB_URL=${NEXT_PUBLIC_DOCUMENTS_COLLAB_URL:-}
     image: open-mercato/app:${DEPLOY_ENV:-local}
     # Without a restart policy the app stays down after a daemon/host reboot
-    # while mcp and opencode (restart: unless-stopped) wait on it forever.
+    # while mcp (restart: unless-stopped) waits on it forever.
     restart: unless-stopped
     user: "0"
     command:
@@ -382,12 +313,6 @@ services:
       ENABLE_CRUD_API_CACHE: ${ENABLE_CRUD_API_CACHE:-true}
       OM_AI_PROVIDER: ${OM_AI_PROVIDER:-openai}
       OM_AI_MODEL: ${OM_AI_MODEL:-gpt-5-mini}
-      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
-      # Point OpenCode clients at the sibling opencode service (the code default
-      # http://localhost:4096 is unreachable from inside the app container).
-      OPENCODE_URL: ${OPENCODE_URL:-http://opencode:4096}
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
@@ -443,8 +368,7 @@ services:
       PLATFORM_DOMAINS: ${PLATFORM_DOMAINS:-localhost,${PLATFORM_PRIMARY_HOST:-openmercato.com}}
       PLATFORM_PORTAL_BASE_URL: ${PLATFORM_PORTAL_BASE_URL:-https://${PLATFORM_PRIMARY_HOST:-openmercato.com}}
       CUSTOMER_DOMAIN_ORIGIN_HEADER: ${CUSTOMER_DOMAIN_ORIGIN_HEADER:-X-Open-Mercato-Origin}
-      # MCP wiring (OPENCODE_URL is declared above with the AI provider block;
-      # NEXT_PUBLIC_APP_URL stays a browser-resolvable URL, never service DNS).
+      # MCP wiring (NEXT_PUBLIC_APP_URL stays a browser-resolvable URL, never service DNS).
       MCP_URL: ${MCP_URL:-http://mcp:3001}
       MCP_SERVER_API_KEY_FILE: /run/mcp-shared/mcp-api-key
     depends_on:
