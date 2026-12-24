@@ -54,7 +54,7 @@
 | 7 | 7.4 | Update apps/docs, READMEs, Windows manuals, .ai/docs, and AGENTS.md files | inline | done | 4f2fabb4900 |
 | 7 | 7.5 | Update create-app agentic harness files and guard tests | inline | done | 57b75133908 |
 | 7 | 7.6 | Update lightweight-agent-runtime spec Phase 6 changelog and L200 note | inline | done | 8c62da90f02 |
-| 7 | 7.7 | Add unreleased upgrade note, verify compatibility record, and complete grep audit | inline | done | pending |
+| 7 | 7.7 | Add unreleased upgrade note, verify compatibility record, and complete grep audit | inline | done | 5c9eed1c9ec |
 
 ## Goal
 
