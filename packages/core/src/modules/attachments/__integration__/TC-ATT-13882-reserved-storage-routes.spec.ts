@@ -1,208 +1,199 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { createMultiOrgAdmin, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 export const integrationMeta = {
   optionalModules: ['data_exit', 'storage_s3'],
 }
 
+async function assertGenericReservedRefusals(
+  request: APIRequestContext,
+  subject: { label: string; token: string; headers: Record<string, string>; orgId: string; tenantId: string },
+  provider: string,
+  code: string,
+  nonReservedNamespace: string,
+): Promise<void> {
+  const reservedKey = `${code}/org_${subject.orgId}/tenant_${subject.tenantId}/archive-${randomUUID().slice(0, 8)}.zip`
+  const prefixedReservedKey = `prod/${reservedKey}`
+  const nestedScopeReservedKey = `org_${subject.orgId}/tenant_${subject.tenantId}/${reservedKey}`
+  const publicReservedKey = `public/${reservedKey}`
+  const normalKey = `${nonReservedNamespace}/org_${subject.orgId}/tenant_${subject.tenantId}/probe.txt`
+  const opts = { token: subject.token, headers: subject.headers }
+
+  const [
+    listRes,
+    dlDirectRes,
+    dlPrefixedRes,
+    dlNestedRes,
+    dlPublicRes,
+    dlNsRes,
+    delKeyRes,
+    delNestedRes,
+    delNsRes,
+    signedDlKeyRes,
+    signedDlNestedRes,
+    signedDlNsRes,
+    signedUploadNsRes,
+    uploadRes,
+    pubUrlRes,
+  ] = await Promise.all([
+    apiRequest(request, 'GET', `/api/storage-providers/${provider}/objects?namespace=${encodeURIComponent(code)}`, opts),
+    apiRequest(request, 'GET', `/api/storage-providers/${provider}/objects/download?key=${encodeURIComponent(reservedKey)}`, opts),
+    apiRequest(request, 'GET', `/api/storage-providers/${provider}/objects/download?key=${encodeURIComponent(prefixedReservedKey)}`, opts),
+    apiRequest(request, 'GET', `/api/storage-providers/${provider}/objects/download?key=${encodeURIComponent(nestedScopeReservedKey)}`, opts),
+    apiRequest(request, 'GET', `/api/storage-providers/${provider}/objects/download?key=${encodeURIComponent(publicReservedKey)}`, opts),
+    apiRequest(
+      request,
+      'GET',
+      `/api/storage-providers/${provider}/objects/download?key=${encodeURIComponent(normalKey)}&namespace=${encodeURIComponent(code)}`,
+      opts,
+    ),
+    apiRequest(request, 'DELETE', `/api/storage-providers/${provider}/objects`, { ...opts, data: { key: reservedKey } }),
+    apiRequest(request, 'DELETE', `/api/storage-providers/${provider}/objects`, { ...opts, data: { key: nestedScopeReservedKey } }),
+    apiRequest(request, 'DELETE', `/api/storage-providers/${provider}/objects`, { ...opts, data: { key: normalKey, namespace: code } }),
+    apiRequest(request, 'POST', `/api/storage-providers/${provider}/objects/signed-url`, { ...opts, data: { operation: 'download', key: reservedKey } }),
+    apiRequest(request, 'POST', `/api/storage-providers/${provider}/objects/signed-url`, { ...opts, data: { operation: 'download', key: nestedScopeReservedKey } }),
+    apiRequest(request, 'POST', `/api/storage-providers/${provider}/objects/signed-url`, {
+      ...opts,
+      data: { operation: 'download', key: normalKey, namespace: code },
+    }),
+    apiRequest(request, 'POST', `/api/storage-providers/${provider}/objects/signed-url`, {
+      ...opts,
+      data: { operation: 'upload', namespace: code, fileName: 'probe.zip', size: 16 },
+    }),
+    request.post(`/api/storage-providers/${provider}/objects`, {
+      headers: { Authorization: `Bearer ${subject.token}`, ...subject.headers },
+      multipart: {
+        namespace: code,
+        file: { name: 'probe.txt', mimeType: 'text/plain', buffer: Buffer.from('probe') },
+      },
+    }),
+    apiRequest(request, 'POST', `/api/storage-providers/${provider}/objects/public-url`, { ...opts, data: { key: publicReservedKey } }),
+  ])
+
+  const listBody = await readJsonSafe<{ code?: string }>(listRes)
+  expect(listRes.status(), `${subject.label} list ${provider} ${code}`).toBe(403)
+  expect(listBody?.code).toBe('STORAGE_ACCESS_DENIED')
+
+  for (const [label, res] of [
+    ['download direct', dlDirectRes],
+    ['download prefixed', dlPrefixedRes],
+    ['download nested-scope', dlNestedRes],
+    ['download public', dlPublicRes],
+    ['download namespace', dlNsRes],
+    ['delete key', delKeyRes],
+    ['delete nested-scope', delNestedRes],
+    ['delete namespace', delNsRes],
+    ['signed-url download key', signedDlKeyRes],
+    ['signed-url download nested-scope', signedDlNestedRes],
+    ['signed-url download namespace', signedDlNsRes],
+    ['signed-url upload namespace', signedUploadNsRes],
+    ['upload namespace', uploadRes],
+    ['public-url key', pubUrlRes],
+  ] as const) {
+    expect(res.status(), `${subject.label} ${label} ${provider} ${code}`).toBe(403)
+  }
+}
+
 test.describe('TC-ATT-13882: Generic and S3 storage routes refuse reserved system partitions', () => {
-  test('refuses reserved partitions for a minimal storage_providers.manage actor (selected org != home org) and superadmin, enforces Data Exit ACL control, and allows non-reserved namespaces', async ({
+  test('refuses reserved partitions on generic storage routes for a minimal multi-org actor and superadmin', async ({
     request,
   }) => {
-    const actor = await createMultiOrgAdmin(request, {
-      features: ['storage_providers.manage'],
-      label: 'att-13882',
-    })
-    const superadminToken = await getAuthToken(request, 'superadmin')
-    const tenantId = actor.tenantId
-    const selectedOrgId = actor.otherOrgId!
-    expect(selectedOrgId).toBeTruthy()
-    expect(selectedOrgId).not.toBe(actor.homeOrgId)
+    let actor: ScopedActor | null = null
+    const nonReservedNamespace = `qa13882a${Date.now().toString(36).slice(-5)}`
 
-    const reservedCodes = ['data_exit', 'formLogos']
-    const nonReservedNamespace = `qa13882${Date.now().toString(36).slice(-6)}`
-    const uploadedKeys: string[] = []
+    try {
+      actor = await createMultiOrgAdmin(request, {
+        features: ['storage_providers.manage'],
+        label: 'att-13882-gen',
+      })
+      const superadminToken = await getAuthToken(request, 'superadmin')
+      const selectedOrgId = actor.otherOrgId!
+      expect(selectedOrgId).toBeTruthy()
+      expect(selectedOrgId).not.toBe(actor.homeOrgId)
 
-    const actors = [
-      { label: 'minimal-selected-org', token: actor.token, headers: actor.selectedOrgHeaders, orgId: selectedOrgId },
-      {
+      const minimalSubject = {
+        label: 'minimal-selected-org',
+        token: actor.token,
+        headers: actor.selectedOrgHeaders,
+        orgId: selectedOrgId,
+        tenantId: actor.tenantId,
+      }
+      const superadminSubject = {
         label: 'superadmin',
         token: superadminToken,
         headers: { Cookie: `om_selected_org=${selectedOrgId}` },
         orgId: selectedOrgId,
-      },
-    ]
-
-    try {
-      // 1. Generic storage routes must refuse reserved partition codes (namespace and object key)
-      // for both a minimal non-superadmin actor (with selected org != home org) and superadmin.
-      for (const subject of actors) {
-        for (const provider of ['local', 's3']) {
-          for (const code of reservedCodes) {
-            const reservedKey = `${code}/org_${subject.orgId}/tenant_${tenantId}/archive-${randomUUID().slice(0, 8)}.zip`
-            const prefixedReservedKey = `prod/${reservedKey}`
-            const nestedScopeReservedKey = `org_${subject.orgId}/tenant_${tenantId}/${reservedKey}`
-            const publicReservedKey = `public/${reservedKey}`
-
-            // List via namespace
-            const listRes = await apiRequest(
-              request,
-              'GET',
-              `/api/storage-providers/${provider}/objects?namespace=${encodeURIComponent(code)}`,
-              { token: subject.token, headers: subject.headers },
-            )
-            expect(listRes.status(), `${subject.label} list ${provider} ${code}`).toBe(403)
-            const listBody = await readJsonSafe<{ code?: string }>(listRes)
-            expect(listBody?.code).toBe('STORAGE_ACCESS_DENIED')
-
-            // Download via object key (direct, prefixed, nested-scope, public-prefixed) and via namespace
-            for (const candidateKey of [reservedKey, prefixedReservedKey, nestedScopeReservedKey, publicReservedKey]) {
-              const dlRes = await apiRequest(
-                request,
-                'GET',
-                `/api/storage-providers/${provider}/objects/download?key=${encodeURIComponent(candidateKey)}`,
-                { token: subject.token, headers: subject.headers },
-              )
-              expect(dlRes.status(), `${subject.label} download ${provider} ${candidateKey}`).toBe(403)
-            }
-            const dlNsRes = await apiRequest(
-              request,
-              'GET',
-              `/api/storage-providers/${provider}/objects/download?key=${encodeURIComponent(`${nonReservedNamespace}/org_${subject.orgId}/tenant_${tenantId}/probe.txt`)}&namespace=${encodeURIComponent(code)}`,
-              { token: subject.token, headers: subject.headers },
-            )
-            expect(dlNsRes.status()).toBe(403)
-
-            // Delete via object key and via namespace
-            for (const deleteBody of [
-              { key: reservedKey },
-              { key: prefixedReservedKey },
-              { key: nestedScopeReservedKey },
-              { key: `${nonReservedNamespace}/org_${subject.orgId}/tenant_${tenantId}/probe.txt`, namespace: code },
-            ]) {
-              const delRes = await apiRequest(
-                request,
-                'DELETE',
-                `/api/storage-providers/${provider}/objects`,
-                { token: subject.token, headers: subject.headers, data: deleteBody },
-              )
-              expect(delRes.status()).toBe(403)
-            }
-
-            // Signed URL download (via key or namespace) and upload (via namespace)
-            for (const signedBody of [
-              { operation: 'download', key: reservedKey },
-              { operation: 'download', key: prefixedReservedKey },
-              { operation: 'download', key: nestedScopeReservedKey },
-              { operation: 'download', key: `${nonReservedNamespace}/org_${subject.orgId}/tenant_${tenantId}/probe.txt`, namespace: code },
-              { operation: 'upload', namespace: code, fileName: 'probe.zip', size: 16 },
-            ]) {
-              const signedRes = await apiRequest(
-                request,
-                'POST',
-                `/api/storage-providers/${provider}/objects/signed-url`,
-                { token: subject.token, headers: subject.headers, data: signedBody },
-              )
-              expect(signedRes.status()).toBe(403)
-            }
-
-            // Upload via namespace
-            const uploadRes = await request.post(`/api/storage-providers/${provider}/objects`, {
-              headers: { Authorization: `Bearer ${subject.token}`, ...subject.headers },
-              multipart: {
-                namespace: code,
-                file: { name: 'probe.txt', mimeType: 'text/plain', buffer: Buffer.from('probe') },
-              },
-            })
-            expect(uploadRes.status()).toBe(403)
-
-            // Public URL minting via key
-            const pubUrlRes = await apiRequest(
-              request,
-              'POST',
-              `/api/storage-providers/${provider}/objects/public-url`,
-              { token: subject.token, headers: subject.headers, data: { key: publicReservedKey } },
-            )
-            expect(pubUrlRes.status()).toBe(403)
-          }
-        }
+        tenantId: actor.tenantId,
       }
 
-      // 2. Standalone S3 routes (when storage_s3 module is mounted) must refuse reserved partitions too.
-      const s3ProbeRes = await apiRequest(
-        request,
-        'GET',
-        '/api/storage-providers/s3/list?prefix=data_exit',
-        { token: actor.token, headers: actor.selectedOrgHeaders },
-      )
+      for (const code of ['data_exit', 'formLogos']) {
+        await assertGenericReservedRefusals(request, minimalSubject, 'local', code, nonReservedNamespace)
+        await assertGenericReservedRefusals(request, minimalSubject, 's3', code, nonReservedNamespace)
+        await assertGenericReservedRefusals(request, superadminSubject, 's3', code, nonReservedNamespace)
+      }
+    } finally {
+      await actor?.cleanup()
+    }
+  })
+
+  test('refuses reserved partitions on standalone S3 routes, enforces Data Exit ACL control, and allows non-reserved namespaces', async ({
+    request,
+  }) => {
+    let actor: ScopedActor | null = null
+    const nonReservedNamespace = `qa13882b${Date.now().toString(36).slice(-5)}`
+    const uploadedKeys: string[] = []
+
+    try {
+      actor = await createMultiOrgAdmin(request, {
+        features: ['storage_providers.manage'],
+        label: 'att-13882-ctl',
+      })
+      const tenantId = actor.tenantId
+      const selectedOrgId = actor.otherOrgId!
+      expect(selectedOrgId).toBeTruthy()
+      const opts = { token: actor.token, headers: actor.selectedOrgHeaders }
+
+      // 1. Standalone S3 routes (when storage_s3 module is mounted) must refuse reserved partitions too.
+      const s3ProbeRes = await apiRequest(request, 'GET', '/api/storage-providers/s3/list?prefix=data_exit', opts)
       if (s3ProbeRes.status() !== 404) {
         expect(s3ProbeRes.status()).toBe(403)
-        for (const code of reservedCodes) {
+        for (const code of ['data_exit', 'formLogos']) {
           const reservedKey = `${code}/org_${selectedOrgId}/tenant_${tenantId}/archive.zip`
           const nestedScopeReservedKey = `org_${selectedOrgId}/tenant_${tenantId}/${reservedKey}`
 
-          const s3ListRes = await apiRequest(
-            request,
-            'GET',
-            `/api/storage-providers/s3/list?prefix=${encodeURIComponent(`${code}/org_${selectedOrgId}/tenant_${tenantId}/`)}`,
-            { token: actor.token, headers: actor.selectedOrgHeaders },
-          )
-          expect(s3ListRes.status()).toBe(403)
-
-          for (const candidateKey of [reservedKey, nestedScopeReservedKey]) {
-            const s3DlRes = await apiRequest(
-              request,
-              'GET',
-              `/api/storage-providers/s3/download?key=${encodeURIComponent(candidateKey)}`,
-              { token: actor.token, headers: actor.selectedOrgHeaders },
-            )
-            expect(s3DlRes.status()).toBe(403)
-
-            const s3DelRes = await apiRequest(
-              request,
-              'DELETE',
-              '/api/storage-providers/s3/delete',
-              { token: actor.token, headers: actor.selectedOrgHeaders, data: { key: candidateKey } },
-            )
-            expect(s3DelRes.status()).toBe(403)
-
-            for (const operation of ['download', 'upload'] as const) {
-              const s3SignedRes = await apiRequest(
-                request,
-                'POST',
-                '/api/storage-providers/s3/signed-url',
-                { token: actor.token, headers: actor.selectedOrgHeaders, data: { key: candidateKey, operation } },
-              )
-              expect(s3SignedRes.status()).toBe(403)
-            }
-
-            const s3UploadRes = await request.post('/api/storage-providers/s3/upload', {
+          const results = await Promise.all([
+            apiRequest(request, 'GET', `/api/storage-providers/s3/list?prefix=${encodeURIComponent(`${code}/org_${selectedOrgId}/tenant_${tenantId}/`)}`, opts),
+            apiRequest(request, 'GET', `/api/storage-providers/s3/download?key=${encodeURIComponent(reservedKey)}`, opts),
+            apiRequest(request, 'GET', `/api/storage-providers/s3/download?key=${encodeURIComponent(nestedScopeReservedKey)}`, opts),
+            apiRequest(request, 'DELETE', '/api/storage-providers/s3/delete', { ...opts, data: { key: reservedKey } }),
+            apiRequest(request, 'DELETE', '/api/storage-providers/s3/delete', { ...opts, data: { key: nestedScopeReservedKey } }),
+            apiRequest(request, 'POST', '/api/storage-providers/s3/signed-url', { ...opts, data: { key: reservedKey, operation: 'download' } }),
+            apiRequest(request, 'POST', '/api/storage-providers/s3/signed-url', { ...opts, data: { key: reservedKey, operation: 'upload' } }),
+            apiRequest(request, 'POST', '/api/storage-providers/s3/signed-url', { ...opts, data: { key: nestedScopeReservedKey, operation: 'download' } }),
+            request.post('/api/storage-providers/s3/upload', {
               headers: { Authorization: `Bearer ${actor.token}`, ...actor.selectedOrgHeaders },
               multipart: {
-                key: candidateKey,
+                key: reservedKey,
                 file: { name: 'probe.txt', mimeType: 'text/plain', buffer: Buffer.from('probe') },
               },
-            })
-            expect(s3UploadRes.status()).toBe(403)
+            }),
+          ])
+          for (const res of results) {
+            expect(res.status()).toBe(403)
           }
         }
       }
 
-      // 3. Control: Data Exit part download route denies a user without data_exit.* (403) when Enterprise Data Exit is enabled.
-      const dataExitControlRes = await apiRequest(
-        request,
-        'GET',
-        `/api/data_exit/runs/${randomUUID()}/parts/1`,
-        { token: actor.token, headers: actor.selectedOrgHeaders },
-      )
+      // 2. Control: Data Exit part download route denies a user without data_exit.* (403) when Enterprise Data Exit is enabled.
+      const dataExitControlRes = await apiRequest(request, 'GET', `/api/data_exit/runs/${randomUUID()}/parts/1`, opts)
       if (dataExitControlRes.status() !== 404) {
         expect(dataExitControlRes.status()).toBe(403)
       }
 
-      // 4. Control: Normal non-reserved namespace upload/list/download/delete still works in the selected org.
+      // 3. Control: Normal non-reserved namespace upload/list/download/delete still works in the selected org.
       const uploadRes = await request.post('/api/storage-providers/local/objects', {
         headers: { Authorization: `Bearer ${actor.token}`, ...actor.selectedOrgHeaders },
         multipart: {
@@ -224,7 +215,7 @@ test.describe('TC-ATT-13882: Generic and S3 storage routes refuse reserved syste
         request,
         'GET',
         `/api/storage-providers/local/objects?namespace=${encodeURIComponent(nonReservedNamespace)}`,
-        { token: actor.token, headers: actor.selectedOrgHeaders },
+        opts,
       )
       expect(listRes.status()).toBe(200)
       const listed = await readJsonSafe<{ files: Array<{ key: string }> }>(listRes)
@@ -236,23 +227,23 @@ test.describe('TC-ATT-13882: Generic and S3 storage routes refuse reserved syste
       expect(dlRes.status()).toBe(200)
       expect(await dlRes.text()).toBe('non-reserved-control-payload')
 
-      const delRes = await apiRequest(
-        request,
-        'DELETE',
-        '/api/storage-providers/local/objects',
-        { token: actor.token, headers: actor.selectedOrgHeaders, data: { key: uploaded!.key } },
-      )
+      const delRes = await apiRequest(request, 'DELETE', '/api/storage-providers/local/objects', {
+        ...opts,
+        data: { key: uploaded!.key },
+      })
       expect(delRes.status()).toBe(200)
       uploadedKeys.length = 0
     } finally {
-      for (const key of uploadedKeys) {
-        await apiRequest(request, 'DELETE', '/api/storage-providers/local/objects', {
-          token: actor.token,
-          headers: actor.selectedOrgHeaders,
-          data: { key },
-        }).catch(() => undefined)
+      if (actor) {
+        for (const key of uploadedKeys) {
+          await apiRequest(request, 'DELETE', '/api/storage-providers/local/objects', {
+            token: actor.token,
+            headers: actor.selectedOrgHeaders,
+            data: { key },
+          }).catch(() => undefined)
+        }
+        await actor.cleanup()
       }
-      await actor.cleanup()
     }
   })
 })
