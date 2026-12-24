@@ -31,7 +31,7 @@
 | 3 | 3.4 | Remove AiAssistantShellIntegration and update BackendHeaderChrome in app and template | inline | done | 1285846aca4 |
 | 3 | 3.5 | Clean agent_examples widget and i18n in app and template | inline | done | 35b4a23cb3d |
 | 3 | 3.6 | Prune deleted-file entries from deprecation and peer-deps allowlists | inline | done | 80a91636ea7 |
-| 3 | 3.7 | Add integration coverage for removed 404 routes, live health API, and Settings UI | inline | done | pending |
+| 3 | 3.7 | Add integration coverage for removed 404 routes, live health API, and Settings UI | inline | done | 70f3734fe5c |
 | 4 | 4.1 | Delete shared opencode-provider and opencode-tool-parts modules and clean comments | inline | todo | — |
 | 4 | 4.2 | Remove opencode_session_id from data_exit subjectErasureService raw SQL and tests | inline | todo | — |
 | 4 | 4.3 | Remove OpenCode session binding helpers and test from api_keys service | inline | todo | — |
