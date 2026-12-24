@@ -196,6 +196,13 @@ export const openApi = createWmsCrudOpenApi({
     schema: inventoryLotUpdateSchema,
     responseSchema: defaultOkResponseSchema,
     description: 'Updates an inventory lot by id.',
+    errors: [
+      {
+        status: 409,
+        description: 'The lot number already exists for the variant, or the variant changes on a lot that balances, reservations or movements already reference (code `lot_variant_in_use`).',
+        schema: z.object({ error: z.string(), code: z.enum(['lot_variant_in_use']).optional() }),
+      },
+    ],
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),
