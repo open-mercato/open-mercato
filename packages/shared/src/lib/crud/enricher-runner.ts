@@ -21,7 +21,7 @@ import {
   withTelemetrySpan,
 } from '../telemetry/runtime'
 import { authorizeFeatures } from '../../security/featurePolicy'
-import { hasRoutedReadsInScope } from '../db/read-routing'
+import { hasRoutedReadsInScope } from '../db/read-routing-state'
 
 const logger = createLogger('shared').child({ component: 'umes' })
 
