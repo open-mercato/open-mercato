@@ -73,14 +73,46 @@ export interface AgentRegistryScope {
   organizationId: string
 }
 
+/** Non-sensitive, JSON-serializable metadata cached in @open-mercato/cache (never holds decrypted instructions or sampleInput). */
+export interface CachedAgentDefinitionMeta {
+  id: string
+  agentId: string
+  slug: string
+  version: number
+  lifecycle: 'published'
+  definitionHash: string
+  label: string
+  description: string
+  agentType: AgentType
+  resultKind: 'research' | 'proposal'
+  tools: string[]
+  skills: string[]
+  allowedActions: string[] | null
+  facts: AgentFact[] | null
+  outcomeSchema: JsonSchemaNode
+  defaultProvider: string | null
+  defaultModel: string | null
+  modelSettings: AiAgentCallSettings | null
+  maxSteps: number | null
+  requiredFeatures: string[]
+  updatedAt: string
+}
+
 export interface AgentRegistryService {
-  /** Resolves a published agent (static code/file first, then org-scoped DB published row). */
-  get(id: string, scope: AgentRegistryScope): Promise<AgentRegistryEntry | undefined>
-  /** Resolves the active draft of a UI-defined agent (Playground / authoring only). */
+  /**
+   * Resolves a published agent (static code/file first, then org-scoped DB published row).
+   * Default (`includeSensitive: false`) uses cached `CachedAgentDefinitionMeta` (no `instructions`/`sampleInput` decryption).
+   * Pass `{ includeSensitive: true }` for execution (`agentRuntime`) or author detail (`GET /agents/:id` with `agents.author`) to load and decrypt the single row via `findOneWithDecryption` without writing plaintext to cache.
+   */
+  get(id: string, scope: AgentRegistryScope, options?: { includeSensitive?: boolean }): Promise<AgentRegistryEntry | undefined>
+  /** Resolves the active draft of a UI-defined agent directly via `findOneWithDecryption` (never cached; Playground / authoring only). */
   getDraft(id: string, scope: AgentRegistryScope): Promise<AgentRegistryEntry | undefined>
-  /** Lists all published agents visible to the organization (static code/file + DB published). */
+  /**
+   * Lists all published agents visible to the organization (static code/file + DB published metadata).
+   * Backed by cached `CachedAgentDefinitionMeta[]` (zero decryption). Isolates per-entry compilation errors so one stale DB agent returns `stale: true` instead of breaking the whole organization's agent list, Workflow Studio, or pricing watch.
+   */
   list(scope: AgentRegistryScope): Promise<AgentRegistryEntry[]>
-  /** Invalidates org-scoped cache entries after any definition write/publish/archive/undo. */
+  /** Invalidates org-scoped cache entries via `deleteByTags` / `delete` after any definition write/publish/archive/delete/undo/redo. */
   invalidate(scope: AgentRegistryScope, agentId?: string): Promise<void>
 }
 ```
@@ -97,12 +129,12 @@ Verified inventory: **19 non-test files (25 call sites) + 1 public re-export (`i
 | File (`AO/...`) | Lines | Current Call | Disposition | Rationale / Scope Handling |
 |---|---|---|---|---|
 | `index.ts` | 17 | re-export both | **Keep static export** + export `AgentRegistryService`/`Scope` | Static SDK inspection & tests; add JSDoc clarifying static-only; document in upgrade note. |
-| `lib/runtime/agentRuntime.ts` | 72 | `getAgentEntry` | **Migrate to `agentRegistry`** | Uses `ctx.{tenantId, organizationId}` (`get` for published, `getDraft` when `ctx.lifecycle === 'draft'`). |
+| `lib/runtime/agentRuntime.ts` | 72 | `getAgentEntry` | **Migrate to `agentRegistry`** | Uses `ctx.{tenantId, organizationId}` (`get(id, scope, { includeSensitive: true })` for published, `getDraft` when `ctx.lifecycle === 'draft'`). |
 | `lib/runtime/agentExternalRunService.ts` | 418 | `getAgentEntry` | **Migrate to `agentRegistry`** | Uses `run.{tenantId, organizationId}` via `this.container`. |
 | `lib/runtime/invokeAgentForWorkflow.ts` | 185 | `getAgentEntry` | **Migrate to `agentRegistry`** | `invokeAgentForWorkflow` uses `args.ctx.{tenantId, organizationId}`. |
 | `lib/runtime/invokeAgentForWorkflow.ts` | 346, 359 | `listAgentEntries` | **Migrate to `agentRegistry` (when scoped)** | `listAgentOutcomeContracts(scope?)` / `listAgentAccessRequirements(scope?)`: call `agentRegistry.list(scope)` when `scope` has both IDs; stay static-only when unscoped. |
 | `api/agents/route.ts` | 123 | `listAgentEntries` | **Migrate to `agentRegistry`** | Calls `agentRegistry.list(scope)` when single org selected; static-only when All-orgs (null `organizationId`). |
-| `api/agents/[id]/route.ts` | 125 | `getAgentEntry` | **Migrate to `agentRegistry`** | Resolve org scope first; call `agentRegistry.get(id, scope)` (static fallback when org null). |
+| `api/agents/[id]/route.ts` | 125 | `getAgentEntry` | **Migrate to `agentRegistry`** | Resolve org scope & ACL first; call `agentRegistry.get(id, scope, { includeSensitive: hasAuthor })` (static fallback when org null). |
 | `api/agents/[id]/settings/route.ts` | 39 | `getAgentEntry` | **Migrate to `agentRegistry`** | Move lookup after `resolveOrganizationScopeForRequest`; call `agentRegistry.get(id, scope)` so icons/tags work on published UI agents. |
 | `api/agents/[id]/files/route.ts` | 45 | `getAgentEntry` | **Keep static-only** | Serves repository file-agent files only; UI agents have no repo files and return `404`. |
 | `api/agents/[id]/principal/sync/route.ts` | 67 | `getAgentEntry` | **Keep static-only** | UI agents have no custom `AgentPrincipal` in MVP; returns `404` for `custom.*`. |
@@ -134,7 +166,7 @@ Verified inventory: **19 non-test files (25 call sites) + 1 public re-export (`i
    - `tenantAllowlistSnapshot`: **always enforced** (`resolveTenantAllowlistSnapshot` + `resolveAgentModel`).
    - `mutationPolicyOverride`: DB definitions set `readOnly: true` and `mutationPolicy: 'read-only'`; `resolveEffectiveMutationPolicy` takes the strictest policy, so `'read-only'` can never be loosened.
    - `AiAgentRuntimeOverrideRepository` (`tenantRuntimeOverride`) and `AiAgentPromptOverrideRepository` (`composeSystemPromptWithMeta`): **skipped when `input.agentDefinition` is provided** (the versioned DB definition's own `instructions`, `defaultProvider`, and `defaultModel` are the authoritative org-scoped configuration, avoiding cross-draft/published prompt-override collisions keyed only by `agentId`).
-5. **`NativeAgentRunner` wiring:** When `entry.definitionSource === 'ui'`, build the ephemeral `AiAgentDefinition` per run (`id: entry.id`, `moduleId: 'agent_orchestrator'`, `label`, `description`, `systemPrompt: entry.instructions`, `allowedTools: entry.tools`, `requiredFeatures: entry.requiredFeatures`, `readOnly: true`, `mutationPolicy: 'read-only'`, `executionMode: 'object'`, `defaultProvider`, `defaultModel`, `modelSettings`, `loop: { maxSteps }`, `output`) and pass it to both the primary (`:661`) and repair-retry (`:865`) `runAiAgentObject` calls.
+5. **`NativeAgentRunner` wiring:** When `entry.definitionSource === 'ui'`, build the ephemeral `AiAgentDefinition` per run (`id: entry.id`, `moduleId: 'agent_orchestrator'`, `label`, `description`, `systemPrompt: entry.effectiveInstructions ?? entry.instructions`, `allowedTools: entry.effectiveTools ?? entry.tools`, `requiredFeatures: entry.requiredFeatures`, `readOnly: true`, `mutationPolicy: 'read-only'`, `executionMode: 'object'`, `defaultProvider`, `defaultModel`, `modelSettings`, `loop: { maxSteps }`, `output`) and pass it to both the primary (`:661`) and repair-retry (`:865`) `runAiAgentObject` calls.
 
 ### 3. Shared Pure Compiler & Definition Hash (`lib/sdk/compileAgentDefinition.ts`)
 
@@ -144,14 +176,16 @@ Extract a pure, filesystem-free compiler for DB-backed UI agents:
    - When `resultKind === 'proposal'`, additionally validates the structural proposal envelope required by `shapeResult` (`lib/runtime/persistence.ts:566-573`) and `proposalOptionSchema` / `proposedActionSchema` (`data/validators.ts`):
      - Root `type: 'object'` with `properties.options` (`type: 'array'`, `items` is an `object`) and optional `properties.rationale` (`type: 'string'`).
      - `options.items` declares `properties.actions` (`type: 'array'`, `items` is an `object`, `minItems >= 1`) and optional `id` (`string`), `label` (`string`), `rationale` (`string`), `confidence` (`number`).
-     - `actions.items` declares `properties.type` (`type: 'string'`, with optional `const` or `enum`) and `properties.payload` (`type: 'object'` with non-empty `properties` so `toStrictOutcomeSchema` does not collapse it to `{}`), plus optional `risk` (`enum: ['low', 'medium', 'high']`).
-     - If `allowedActions` is set and `actions.items.properties.type` specifies `const`/`enum`, every listed value must be in `allowedActions`.
+     - `actions.items` declares `properties.type` (`type: 'string'`) and `properties.payload` (`type: 'object'` with non-empty `properties` so `toStrictOutcomeSchema` does not collapse it to `{}`), plus optional `risk` (`enum: ['low', 'medium', 'high']`).
+     - When `allowedActions` is set (non-empty), `actions.items.properties.type` MUST declare either `const` (string) or non-empty `enum` (string[]) whose values are a strict subset of `allowedActions`; an open `{ type: 'string' }` without `const`/`enum` or any value outside `allowedActions` fails closed with `422 agent_definition_invalid_proposal_envelope`.
      - Any envelope violation fails closed with `422 agent_definition_invalid_proposal_envelope` + field path errors.
    - Calls `attachStrictModelSchema` (`toStrictOutcomeSchema` + `stripOptionalNulls` from `lib/sdk/strictOutcomeSchema.ts`) so strict-mode LLM providers (OpenAI/Azure) work identically to file agents.
-2. **Tools, Skills & `allowedActions`:**
-   - Validates every tool in `tools[]` exists in the live AI tool registry (`422 agent_definition_unknown_tool`) and has `isMutation !== true` (`422 agent_definition_mutation_tool_forbidden`).
-   - Resolves `skills[]` via `getSkillEntry(id)` (`422 agent_definition_unknown_skill` on save/publish), unions skill instructions and skill read-only tools.
-   - If a previously published DB agent references a `skill` or `tool` removed in a later code deploy, `compileAgentDefinition` fails closed at invocation time with `AgentDefinitionStaleError` (`503 agent_definition_stale_reference`).
+   - **Live-path `allowedActions` enforcement (pre-persistence):** Because `executeProposal` (`lib/runtime/executeProposal.ts:44`) has no production caller today, `shapeResult` (`lib/runtime/persistence.ts:544-574`) / `NativeAgentRunner` (before `createProposal`) enforces `entry.allowedActions` directly on every normalized proposal: when `entry.allowedActions` is non-null, every action in every option MUST have `action.type` present in `entry.allowedActions` (and in `loadActionVocabulary()`); any disallowed action throws `AgentOutputInvalidError` (triggering the existing repair-retry or failing the run, never persisting a disallowed action into `AgentProposal`).
+2. **Tools, Skills & `allowedActions` (Authored vs. Effective Fields):**
+   - Validates every tool in `tools[]` exists in the live AI tool registry (`await loadAllModuleTools()` + `getToolRegistry().getTool(id)`, `422 agent_definition_unknown_tool`) and has `isMutation !== true` (`422 agent_definition_mutation_tool_forbidden`).
+   - Resolves `skills[]` via `await ensureSkillsLoaded()` + `getSkillEntry(id)` (`422 agent_definition_unknown_skill` on save/publish).
+   - **Authored vs. merged separation:** `AgentDefinition` DB rows and authoring APIs store and return **authored-only** `instructions` and `tools`. On the compiled `AgentRegistryEntry`, `instructions` and `tools` keep the authored values (matching `defineAgent.ts:411-416` for display/editing), while `compileAgentDefinition` also populates `effectiveInstructions` (authored `instructions` + `\n\n## Skill: ${skill.label}\n${skill.instructions}` for each declared skill) and `effectiveTools` (deduplicated union of authored `tools` + each skill's read-only tools), which `NativeAgentRunner` passes to `runAiAgentObject`.
+   - **Stale reference handling:** If a previously published DB agent references a `skill` or `tool` removed in a later code deploy, `compileAgentDefinition` throws `AgentDefinitionStaleError`. On single-agent execution (`agentRegistry.get(..., { includeSensitive: true })`), this fails closed with `503 agent_definition_stale_reference` (mapped in `agentRunErrorResponse` and `api/runs/[id]/rerun/route.ts`). Inside `agentRegistry.list(scope)`, per-entry compilation is isolated in `try/catch` (matching `loadFileAgents()`): a stale published agent logs a warning (`createLogger().warn`) and returns a degraded metadata entry (`stale: true`, `staleReason`) rather than failing the org's agent list, pricing watch, or Workflow Studio (Workflow Studio `listAgentOutcomeContracts` skips `stale: true` entries).
    - When `resultKind === 'proposal'` and `allowedActions` is provided: rejects empty `[]` (`422`), validates every entry against `loadActionVocabulary()` (`lib/runtime/actionVocabulary.ts`) — returning `422 agent_definition_unknown_action` if unknown or `503 agent_definition_vocabulary_unavailable` if `!vocabulary.available` — and narrows via `narrowAllowedActions`. For `resultKind === 'research'`, `allowedActions` must be omitted/null (`422` if non-empty).
 3. **Facts (`AgentFact`):**
    - Introduce shared Zod `agentFactSchema` in `AO/data/validators.ts` matching `AgentFact` (`lib/sdk/defineAgent.ts:233-238`: `{ label: string, source: 'input' | 'payload' | 'output', path: string, format?: 'text' | 'number' | 'boolean' | 'percent' }`), reused by `compileAgentDefinition.ts`, API validators, and `defineFileAgent.ts` (`loadFacts`).
@@ -159,14 +193,14 @@ Extract a pure, filesystem-free compiler for DB-backed UI agents:
    - Validates `modelSettings` via `aiAgentCallSettingsSchema`.
    - Validates `defaultProvider` / `defaultModel` against the effective allowlist via `packages/ai-assistant/src/modules/ai_assistant/lib/model-allowlist.ts` (`intersectAllowlists`, `isProviderAllowedInEffective`, `isProviderModelAllowedInEffective`) using `AiTenantModelAllowlistRepository.getSnapshot` — rejecting disallowed pairs with `400` (`provider_not_allowlisted` / `model_not_allowlisted`).
 5. **Definition Hash (`lib/trace/definitionHash.ts`):**
-   - Computes canonical `sha256:` hash over `{ instructions, tools (sorted), skills (sorted), allowedActions (sorted | null), outcomeSchema, facts, defaultProvider, defaultModel, modelSettings, maxSteps, resultKind, agentType }` using `canonicalJsonStringify` (aligning with `buildAgentDefinitionHashInput` in `ai-assistant/lib/agent-definition-hash.ts:61-75`).
+   - Computes canonical `sha256:` hash over `{ effectiveInstructions, effectiveTools (sorted), skills (sorted), allowedActions (sorted | null), outcomeSchema, facts, defaultProvider, defaultModel, modelSettings, maxSteps, resultKind, agentType }` using `canonicalJsonStringify` (so skill instruction/tool changes are captured in the hash, matching code/file agents). The DB column `agent_definitions.definition_hash` stores this hash at save/publish time for version-history display, while `compileAgentDefinition` recomputes `entry.definitionHash` from the live merged `effectiveInstructions`/`effectiveTools` at execution time so `AgentRun.definition_hash` always reflects code-deployed skill updates.
    - Update `resolveAgentDefinitionHash(entry)` (`AO/lib/trace/definitionHash.ts:63-77`) to return `entry.definitionHash` directly when present on a compiled `AgentRegistryEntry`, ensuring every `AgentRun.definition_hash` stamps the DB definition's hash rather than recomputing from `sourceFiles`/`aiDefinitionHash`.
 
 ### 4. Scoped Workflow Bridge & Cross-Module Coupling (Decision 3A)
 
 | Peer module | Mechanism | Owner | Module-absent / unscoped behavior |
 |---|---|---|---|
-| `@open-mercato/ai-assistant` | Per-call `agentDefinition` in `runAiAgentObject` / `resolveAiAgentTools` / `checkAgentPolicy`; `getAiTools()`; `model-allowlist.ts` (`intersectAllowlists`, `isProvider*AllowedInEffective`). | `ai_assistant` (seam) + `agent_orchestrator` (caller) | N/A (`ai_assistant` is a required peer of AO). |
+| `@open-mercato/ai-assistant` | Per-call `agentDefinition` in `runAiAgentObject` / `resolveAiAgentTools` / `checkAgentPolicy`; `loadAllModuleTools()` + `getToolRegistry()` (`tool-loader.ts:398`, `tool-registry.ts:116`); `model-allowlist.ts` (`intersectAllowlists`, `isProvider*AllowedInEffective`). | `ai_assistant` (seam) + `agent_orchestrator` (caller) | N/A (`ai_assistant` is a required peer of AO). |
 | `workflows` (`@open-mercato/core`) | Duck-typed `agentWorkflowBridge` (`listAgentOutcomeContracts(scope?)`, `listAgentAccessRequirements(scope?)`, `invokeAgentForWorkflow`, `verifyProposalForInstance`). Core never imports `agent_orchestrator`. | `workflows` (scoped callers) + `agent_orchestrator` (bridge) | If AO absent: empty/unknown contracts. If `scope` omitted or `organizationId` null: static-only agents (zero cross-org leakage). |
 | `cache` (`@open-mercato/cache`) | DI `tryResolve('cache')`. | `agent_orchestrator` | Falls back directly to DB query on miss/absence. |
 | `events` (`@open-mercato/events`) | `createModuleEvents` (`agent_orchestrator.agent_definition.*`). | `agent_orchestrator` | No cross-module direct imports. |
@@ -194,13 +228,16 @@ Extract a pure, filesystem-free compiler for DB-backed UI agents:
 
 ### 5. Caching Strategy
 
-- **Cache backend:** DI-resolved `cache` service (`@open-mercato/cache`), never raw Redis/SQLite.
+- **Cache backend:** DI-resolved `cache` service (`@open-mercato/cache` `CacheStrategy`: `get`, `set`, `delete`, `deleteByTags`), never raw Redis/SQLite.
+- **No plaintext sensitive data in cache (`packages/cache/AGENTS.md`):** Cache stores **only** `CachedAgentDefinitionMeta` (JSON-serializable non-sensitive metadata: `id`, `agentId`, `slug`, `version`, `lifecycle`, `definitionHash`, `label`, `description`, `agentType`, `resultKind`, `tools`, `skills`, `allowedActions`, `facts`, `outcomeSchema`, `defaultProvider`, `defaultModel`, `modelSettings`, `maxSteps`, `requiredFeatures`, `updatedAt`). Encrypted fields (`instructions`, `sample_input`) and non-serializable compiled artifacts (`ZodTypeAny` `schema`/`modelSchema`, `normalizeModelOutput`) are **never** written to `@open-mercato/cache`.
 - **Keys & TTLs:**
-  - `ao:agent_def:list:<tenantId>:<organizationId>` — TTL `300s` (registry list & workflow discovery)
-  - `ao:agent_def:item:<tenantId>:<organizationId>:<agentId>` — TTL `60s` (single-agent execution lookup, bounding staleness tightly)
+  - `ao:agent_def:list:<tenantId>:<organizationId>` — stores `CachedAgentDefinitionMeta[]`, TTL `300s` (registry list, Workflow Studio discovery, pricing watch).
+  - `ao:agent_def:item:<tenantId>:<organizationId>:<agentId>` — stores `CachedAgentDefinitionMeta`, TTL `60s` (non-author `GET /agents/:id` and settings lookups).
 - **Tags:** `['tenant:<tenantId>', 'org:<organizationId>', 'ao:agent_definitions:<organizationId>', 'ao:agent_definition:<organizationId>:<agentId>']`.
-- **Post-commit invalidation & error handling:** Every write command (`create`, `update`, `publish`, `archive`, `delete`, plus their `undo` paths) calls `agentRegistry.invalidate(scope, agentId)` **after** the DB transaction commits. If cache eviction throws, catch, log via `createLogger().warn`, and report via `reportError` (never failing an already-committed write; bounded by the 60s item TTL).
-- **Miss / cold-start:** Falls back to `findWithDecryption` on `agent_definitions` (`lifecycle = 'published' AND deleted_at IS NULL`) and populates cache. Drafts are never cached in published keys.
+- **Post-commit invalidation & error handling:** Every write command (`create`, `update`, `publish`, `archive`, `delete`, plus their `undo`/`redo` paths) calls `agentRegistry.invalidate(scope, agentId)` (using `cache.deleteByTags(...)` / `cache.delete(...)`) **after** the DB transaction commits. If cache eviction throws, catch, log via `createLogger().warn`, and report via `reportError` (never failing an already-committed write; bounded by the 60s item TTL).
+- **Read / compile paths:**
+  - *Metadata list/get (`list(scope)` / `get(id, scope)` with `includeSensitive: false`):* Reads `CachedAgentDefinitionMeta` from cache; on miss, queries `agent_definitions` (`lifecycle = 'published' AND deleted_at IS NULL`) with an explicit non-sensitive column projection excluding `instructions` and `sample_input` (zero decryption), populates cache, then compiles `schema`/`outcomeSchema` in memory after the cache read (`instructions: ''`, `sampleInput: undefined`).
+  - *Execution & author detail (`get(id, scope, { includeSensitive: true })` and `getDraft(id, scope)`):* Bypasses cache and reads the single row directly via `findOneWithDecryption` (indexed by `agent_definitions_one_published_uq` / `agent_definitions_one_draft_uq`), compiling the full executable `AgentRegistryEntry` (including `effectiveInstructions`, `effectiveTools`, `modelSchema`, `normalizeModelOutput`) in memory for that call. Drafts are never cached.
 
 ### 6. Security, ACL & Anti-Escalation
 
@@ -236,19 +273,25 @@ States for a given `(tenant_id, organization_id, agent_id)` considering non-dele
 | `POST /agent-definitions` (`create`) | Any other state | None | `409 agent_definition_slug_exists` | N/A |
 | `PUT /:agentId` (`update`) | `draft_only` or `published_plus_draft` | Updates existing `draft` in place (optimistic lock on draft's `updated_at`) | `200` | Restores previous draft snapshot fields + `definition_hash` + invalidates cache. |
 | `PUT /:agentId` (`update`) | `published_only` or `archived_only` | Auto-creates new `draft` row (`version = MAX(version) + 1`, optimistic lock on latest published/archived row's `updated_at`; concurrent race hits `agent_definitions_one_draft_uq` → `409 agent_definition_draft_conflict`) | `200` | Command payload records `wasAutoCreated: true, createdDraftId`; undo **soft-deletes `createdDraftId`** (`deleted_at = now()`) + invalidates cache. |
-| `POST /:agentId/publish` (`publish`) | `draft_only` or `published_plus_draft` | Single tx (optimistic lock on draft's `updated_at`): re-validates compiler & anti-escalation; sets prior `published` (if any) → `archived`; sets draft → `published`, stamps `published_at` / `published_by_user_id` | `200` | Single tx: reverts newly published row → `draft` and restores prior `published` row (if any) + invalidates cache. Fails (`409`) if a newer draft already occupies the draft slot. |
+| `POST /:agentId/publish` (`publish`) | `draft_only` or `published_plus_draft` | Single tx (optimistic lock on draft's `updated_at`): re-validates compiler & anti-escalation; **first** updates prior `published` row (if any) → `archived` and flushes (clearing `agent_definitions_one_published_uq`), **then** promotes draft → `published` and stamps `published_at` / `published_by_user_id` | `200` | Single tx: reverts newly published row → `draft` (flushing first if restoring a prior published row) and restores prior `published` row (if any) + invalidates cache. Fails (`409 agent_definition_undo_conflict`) if row state moved on or a newer draft occupies the draft slot. |
 | `POST /:agentId/publish` (`publish`) | `published_only` or `archived_only` | None | `409 agent_definition_no_draft` | N/A |
 | `POST /:agentId/archive` (`archive`, `{ includeDraft?: boolean }`, default `false`) | `published_only` | Archives `published` row (optimistic lock on published `updated_at`) | `200` | Restores `published` row if published slot is free (else `409`) + invalidates cache. |
 | `POST /:agentId/archive` (`archive`) | `published_plus_draft` | Single tx: archives `published` row; if `includeDraft: true`, also archives `draft` row (optimistic lock on published `updated_at`) | `200` | Restores archived `published` (and `draft` if `includeDraft: true`) if their partial-unique slots are still free (else `409`) + invalidates cache. |
 | `POST /:agentId/archive` (`archive`) | `draft_only` | None (use `DELETE` to discard a draft) | `409 agent_definition_no_published_version` | N/A |
 | `POST /:agentId/archive` (`archive`) | `archived_only` | None | `409 agent_definition_already_archived` | N/A |
-| `DELETE /:agentId` (`delete`) | `draft_only` or `published_plus_draft` | Soft-deletes **only** the active `draft` row (leaving `published` intact if present) | `200` | Clears `deleted_at` on that draft row only if the partial-unique `draft` slot is still free (else `409`) + invalidates cache. |
+| `DELETE /:agentId` (`delete`) | `draft_only` or `published_plus_draft` | Soft-deletes **only** the active `draft` row (required optimistic lock on draft's `updated_at`, leaving `published` intact if present) | `200` | Clears `deleted_at` on that draft row only if the partial-unique `draft` slot is still free and row was not modified (else `409 agent_definition_undo_conflict`) + invalidates cache. |
 | `DELETE /:agentId` (`delete`) | `published_only` | None (archive published first) | `409 agent_definition_published_cannot_delete` | N/A |
-| `DELETE /:agentId` (`delete`) | `archived_only` | Soft-deletes all non-deleted `archived` rows for that `agent_id` in one tx | `200` | Clears `deleted_at` on those archived row IDs (no unique-slot conflict) + invalidates cache. |
+| `DELETE /:agentId` (`delete`) | `archived_only` | Soft-deletes all non-deleted `archived` rows for that `agent_id` in one tx (required optimistic lock on latest archived row's `updated_at`) | `200` | Clears `deleted_at` on those archived row IDs (no unique-slot conflict) + invalidates cache. |
 
-**Command log & undo implementation rules:**
+**Command log, undo & redo implementation rules:**
 - Every command's `buildLog()` loads `snapshotAfter` via a **forked `EntityManager`** (`em.fork()`) or explicit `refresh: true` (cloning scalar owner IDs and arrays before refresh) so MikroORM's identity map never returns a stale `snapshotBefore` (per `.ai/lessons/avoid-identity-map-stale-snapshots-in-command-logs.md`).
 - Every command's `undo()` parses payloads via `extractUndoPayload()` (`@open-mercato/shared/lib/commands/undo`) with `dateFields: ['publishedAt', 'createdAt', 'updatedAt', 'deletedAt']`.
+- **Undo stale-state guard (`409 agent_definition_undo_conflict`):** Every command's `undo()` verifies inside a single transaction that every affected row's current `lifecycle`, `deleted_at`, and `updated_at` still match its recorded `snapshotAfter` (e.g. refusing undo of an earlier `create` or `update` if the draft was subsequently edited, published, archived, or deleted) and that restoring rows will not collide with `agent_definitions_one_published_uq` / `agent_definitions_one_draft_uq`.
+- **Redo contract (`CommandHandler.redo`, executed via `POST /api/audit_logs/audit-logs/actions/redo` → `commandBus.execute(..., { redoLogEntry })`):** Every command implements `handler.redo` (rather than falling back to `execute` and minting duplicate rows/versions):
+  - `create` / `update (wasAutoCreated)`: clears `deleted_at` on the originally created `createdDraftId` row only if the partial-unique `draft` slot is free (and for `create`, no active rows exist for `agent_id`), else `409 agent_definition_redo_conflict`.
+  - `update` (in-place): restores `snapshotAfter` fields onto the same draft row only if `lifecycle === 'draft'` and `updated_at` matches the undone state (else `409`).
+  - `publish` / `archive` / `delete`: replays the exact row-ID transitions in a single tx (archive-before-promote for `publish`) only if the recorded rows are still in their expected pre-command states (else `409`).
+  - `create`, `update`, and `publish` `redo()` re-run compiler & caller anti-escalation checks before committing, and every `redo()` invalidates org cache post-commit.
 - **Events (`events.ts`, singular `agent_definition`):** `agent_orchestrator.agent_definition.{created,updated,deleted}` (`crud`) and `agent_orchestrator.agent_definition.{published,archived}` (`lifecycle`, `clientBroadcast: true`).
 
 ---
@@ -303,8 +346,12 @@ Migration policy: Pre-GA stacked MikroORM migration (`yarn db:generate` + update
 Add `{ entityId: 'agent_orchestrator:agent_definition', fields: [{ field: 'instructions' }, { field: 'sample_input' }] }` to `defaultEncryptionMaps` (verified by `__tests__/encryption-map-entity-ids.test.ts`; `EncryptionSubscriber` already supports `jsonb` columns). All reads MUST use `findWithDecryption` / `findOneWithDecryption` (5-arg signature).
 
 **Privacy & Data Exit (`privacy.ts`, `data-exit.ts`):**
-- Classify `agent_definitions` in `privacy.ts` (operational config + encrypted prompt/sample data; anonymize/null `created_by_user_id` and `published_by_user_id` on user erasure).
-- Register `agent_definitions` in `data-exit.ts` tenant export/erasure plan.
+- **`privacy.ts` (`dataClasses`):** Add `id: 'agent_orchestrator.agent_definitions'` with `subjectKinds: ['auth:user']`, `identifierKinds: ['user_id']`, `tables: ['agent_definitions']`, `handler: 'agentDefinitionsPrivacyHandler'` (registered in `di.ts`), `eraseMode: 'anonymize'`, `erasePhase: 'dependant'`, `eraseOrder: 55`, `supportedEraseModes: ['anonymize']`, `capabilities: ['export', 'erase']`, and `retentionPolicy: { mode: 'controller_managed', reason: 'Organization-owned agent definitions retained until archived/deleted by tenant admins; user attribution is anonymized on user erasure.' }`. Its DI `PrivacyHandler` (`countSubject`, `exportSubject`, `eraseSubject`) matches rows where `created_by_user_id = userId OR published_by_user_id = userId`, respects `opts.dryRun`, reads with `findWithDecryption`, and on `eraseSubject` nulls `created_by_user_id` / `published_by_user_id` while leaving org-owned definitions intact. (The authoring UI warns authors to use synthetic fixture data—never live customer PII—in `sample_input`, which is encrypted at rest and erased on tenant purge.)
+- **`data-exit.ts` (`gdprReturn.entities`):** Register `'agent_orchestrator:agent_definition'` with explicit narrow scalar `allowFields: ['id', 'organization_id', 'agent_id', 'slug', 'version', 'lifecycle', 'definition_hash', 'label', 'description', 'agent_type', 'result_kind', 'tools', 'skills', 'allowed_actions', 'facts', 'outcome_schema', 'default_provider', 'default_model', 'model_settings', 'max_steps', 'required_features', 'created_by_user_id', 'published_by_user_id', 'published_at', 'created_at', 'updated_at', 'deleted_at']`, explicitly omitting `instructions` and `sample_input` (matching `data-exit.ts`'s policy of omitting opaque prompts/free-form inputs so they surface in `manifest.omittedColumns`).
+
+**Draft Dry-Run Isolation (`AgentRun.source` & `AgentProposal.source`):**
+- Extend existing `AgentRunSource` and `AgentProposalSource` (`data/entities.ts:30, 1360`, `data/validators.ts:284`, `commands/runs.ts:49`, `commands/proposals.ts:23`, `lib/runtime/persistence.ts`, `lib/runtime/runContext.ts`, `lib/runtime/activeAgent.ts`) from `'runtime' | 'eval'` to `'runtime' | 'eval' | 'draft'` (no DB column migration needed; `source` is already `varchar`).
+- When `agentRuntime.run` executes with `lifecycle === 'draft'`, it stamps `source: 'draft'` on the created `AgentRun` and `AgentProposal`. Because Caseload (`api/proposals/route.ts:75`) and Work Inbox (`lib/workInbox/agentDispositionSource.ts:143`) already filter `source = 'runtime'` (specifically closed-by-default for future sources), draft dry-run proposals never enter the operator queue. Harden `commands/dispose.ts:471` from `proposal.source === 'eval'` to `proposal.source !== 'runtime'` (`422`) so draft proposals cannot be disposed even via direct API calls from the trace inspector.
 
 **Monetary fields:** N/A (run costs continue using `AgentRun`'s existing `MoneyColumns`).
 
@@ -312,13 +359,13 @@ Add `{ entityId: 'agent_orchestrator:agent_definition', fields: [{ field: 'instr
 
 ## API Contracts
 
-All routes live under `packages/enterprise/src/modules/agent_orchestrator/api/`, export `metadata` (per-method `requireAuth` + `requireFeatures`) and `openApi`, and run mutation guards (`runRouteMutationGuards` / `bridgeLegacyGuard`) on write endpoints.
+All routes live under `packages/enterprise/src/modules/agent_orchestrator/api/`, export `metadata` (per-method `requireAuth` + `requireFeatures`) and `openApi`, and run mutation guards (`runRouteMutationGuards`) on write endpoints. `/api/agent_orchestrator/agent-definitions/**` uses custom route handlers rather than `makeCrudRoute` because each logical `agent_id` groups multiple versioned lifecycle rows (`published`, `draft`, `archived`) with custom compiler, anti-escalation, and state-transition semantics rather than flat row CRUD or query-index registration (allowed by `packages/core/AGENTS.md` when `openApi` and `runRouteMutationGuards` are wired).
 
 ### Optimistic Locking & Error Envelope
-- **Optimistic lock header:** `x-om-ext-optimistic-lock-expected-updated-at` (`OPTIMISTIC_LOCK_HEADER_NAME` in `packages/shared/src/lib/crud/optimistic-lock-headers.ts:15`), built on the client via `buildOptimisticLockHeader(record.updatedAt)` inside `withScopedApiRequestHeaders(...)` (or automatic via `<CrudForm>` `initialValues.updatedAt`).
+- **Optimistic lock header:** `x-om-ext-optimistic-lock-expected-updated-at` (`OPTIMISTIC_LOCK_HEADER_NAME` in `packages/shared/src/lib/crud/optimistic-lock-headers.ts:15`), built on the client via `buildOptimisticLockHeader(record.updatedAt)` inside `withScopedApiRequestHeaders(...)` (or automatic via `<CrudForm>` `initialValues.updatedAt`). Required on `PUT`, `publish`, `archive`, and `DELETE`.
 - **409 conflict body:** `{ error: 'record_modified', code: 'optimistic_lock_conflict', currentUpdatedAt: string, expectedUpdatedAt: string }`.
 - **422 validation error body:** `{ error: string, code: string, fieldErrors?: Record<string, string[]> }` (mapped directly by `<CrudForm>` / `createCrudFormError`).
-- **Named error codes:** `agent_definition_slug_exists` (409), `agent_definition_draft_conflict` (409), `agent_definition_no_draft` (409), `agent_definition_no_published_version` (409), `agent_definition_already_archived` (409), `agent_definition_published_cannot_delete` (409), `agent_definition_mutation_tool_forbidden` (422), `agent_definition_unknown_tool` (422), `agent_definition_unknown_skill` (422), `agent_definition_unknown_action` (422), `agent_definition_invalid_outcome_schema` (422), `agent_definition_invalid_proposal_envelope` (422), `agent_definition_tool_acl_escalation` (403), `provider_not_allowlisted` (400), `model_not_allowlisted` (400), `agent_definition_stale_reference` (503), `agent_definition_vocabulary_unavailable` (503).
+- **Named error codes:** `agent_definition_slug_exists` (409), `agent_definition_draft_conflict` (409), `agent_definition_no_draft` (409), `agent_definition_no_published_version` (409), `agent_definition_already_archived` (409), `agent_definition_published_cannot_delete` (409), `agent_definition_undo_conflict` (409), `agent_definition_redo_conflict` (409), `agent_run_draft_cannot_rerun` (409), `agent_definition_draft_not_allowed` (403), `agent_definition_mutation_tool_forbidden` (422), `agent_definition_unknown_tool` (422), `agent_definition_unknown_skill` (422), `agent_definition_unknown_action` (422), `agent_definition_invalid_outcome_schema` (422), `agent_definition_invalid_proposal_envelope` (422), `agent_definition_tool_acl_escalation` (403), `provider_not_allowlisted` (400), `model_not_allowlisted` (400), `agent_definition_stale_reference` (503), `agent_definition_vocabulary_unavailable` (503).
 
 ### Endpoints
 
@@ -330,31 +377,41 @@ All routes live under `packages/enterprise/src/modules/agent_orchestrator/api/`,
 | `/api/agent_orchestrator/agent-definitions/:agentId` | `PUT` | `agents.author` | Header: `x-om-ext-optimistic-lock-expected-updated-at`. Body: `AgentDefinitionUpdateInput` (same fields minus `slug`). Updates draft or auto-creates Draft `vN+1` from published/archived (`200 { item: AgentDefinitionRecord, autoCreated: boolean }`). |
 | `/api/agent_orchestrator/agent-definitions/:agentId/publish` | `POST` | `agents.author` | Header: `x-om-ext-optimistic-lock-expected-updated-at`. Body: `{}` (optional). Re-runs full compiler + anti-escalation checks; returns `200 { item: AgentDefinitionRecord, archivedVersion: number \| null }`. |
 | `/api/agent_orchestrator/agent-definitions/:agentId/archive` | `POST` | `agents.author` | Header: `x-om-ext-optimistic-lock-expected-updated-at`. Body: `{ includeDraft?: boolean }` (default `false`). Returns `200 { archivedVersions: number[] }`. |
-| `/api/agent_orchestrator/agent-definitions/:agentId` | `DELETE` | `agents.author` | Optional lock header. Follows lifecycle transition table (discards draft if present; deletes archived rows if `archived_only`; `409` if `published_only`). Returns `200 { deletedIds: string[] }`. |
-| `/api/agent_orchestrator/agent-definitions/catalog` | `GET` | `agents.author` | Returns `200 { tools: Array<{ id, moduleId, label, description, requiredFeatures }>, skills: Array<{ id, label, description, tools: string[] }>, allowedActions: Array<{ id, kind: 'command' \| 'activity', label, risk }>, providers: Array<{ id, label, models: Array<{ id, label }> }> }` filtered to caller-permitted read-only tools and org-effective model allowlist. |
-| `/api/agent_orchestrator/agents` *(updated)* | `GET` | `agents.view` | Uses `agentRegistry.list(scope)`. Wire field `source` extends to `'code' \| 'file' \| 'ui'`; optional `version?: number` added for `source === 'ui'`. |
-| `/api/agent_orchestrator/agents/:id` *(updated)* | `GET` | `agents.view` | Uses `agentRegistry.get(id, scope)`. Wire field `source` extends to `'code' \| 'file' \| 'ui'`; adds `version?: number` and `instructionsRedacted?: boolean`. **Instruction visibility:** for `source === 'ui'`, returns `instructions` ONLY if caller holds `agent_orchestrator.agents.author`; otherwise returns `instructions: ''` with `instructionsRedacted: true` so `agents.view`-only users cannot read encrypted org prompts. |
-| `/api/agent_orchestrator/agents/:id/run` *(updated)* | `POST` | `agents.run` | Extends `agentRunRequestSchema` (`AO/data/validators.ts:391-395`) with `lifecycle: z.enum(['published', 'draft']).optional()` (default `'published'`). When `lifecycle === 'draft'`, requires `agent_orchestrator.agents.author` in addition to `agents.run` and resolves via `agentRegistry.getDraft(id, scope)`. Always enforces resolved agent's `requiredFeatures` via `enforceAgentInvocable`. |
+| `/api/agent_orchestrator/agent-definitions/:agentId` | `DELETE` | `agents.author` | Header: `x-om-ext-optimistic-lock-expected-updated-at` (**required**; matched against target draft or latest archived row's `updated_at`). Follows lifecycle transition table (discards draft if present; deletes archived rows if `archived_only`; `409` if `published_only`). Returns `200 { deletedIds: string[] }`. |
+| `/api/agent_orchestrator/agent-definitions/catalog` | `GET` | `agents.author` | Returns `200 { tools: Array<{ id, moduleId, label, description, requiredFeatures }>, skills: Array<{ id, label, description, tools: string[] }>, allowedActions: Array<{ id, kind: 'command' \| 'activity', label, risk: 'low' \| 'medium' \| 'high' \| null }>, providers: Array<{ id, label, models: Array<{ id, label }> }> }` filtered to caller-permitted read-only tools (`loadAllModuleTools()` + `getToolRegistry()`), registered skills (`ensureSkillsLoaded()` + `listSkillEntries()`), action vocabulary (`loadActionVocabulary()` enriched with `label` from `WorkflowSafeCommandDefinition.labelKey` / `ActivityTypeEntry.i18nKey` via `resolveTranslations` with ID fallback, and `risk` via `resolveServerActionRisk(id)`), and org-effective model allowlist. |
+| `/api/agent_orchestrator/agents` *(updated)* | `GET` | `agents.view` | Uses `agentRegistry.list(scope)`. Wire field `source` extends to `'code' \| 'file' \| 'ui'`; optional `version?: number` and `stale?: boolean` added for `source === 'ui'`. **Sensitive-field redaction:** for `source === 'ui'`, omits `sampleInput` (zero decryption on list; non-authors never receive encrypted `sample_input`, and Playground gracefully hides "Insert sample" when `undefined`). |
+| `/api/agent_orchestrator/agents/:id` *(updated)* | `GET` | `agents.view` | Uses `agentRegistry.get(id, scope, { includeSensitive: hasAuthor })`. Wire field `source` extends to `'code' \| 'file' \| 'ui'`; adds `version?: number`, `instructionsRedacted?: boolean`, and optional `sampleInput` (for `source === 'ui'` authors). **Visibility:** for `source === 'ui'`, returns authored `instructions` and `sampleInput` ONLY if caller holds `agent_orchestrator.agents.author`; otherwise returns `instructions: ''`, `instructionsRedacted: true`, and omits `sampleInput`. |
+| `/api/agent_orchestrator/agents/:id/run` *(updated)* | `POST` | `agents.run` | Extends `agentRunRequestSchema` (`AO/data/validators.ts:391-395`) and `ParsedAgentRunRequest` / `parseAgentRunRequest` (`AO/lib/runtime/agentRunHttp.ts:166-183`) with `lifecycle: z.enum(['published', 'draft']).optional()` (default `'published'`), threading `lifecycle` through `runRouteMutationGuards`'s `mutationPayload` and re-parse. When `lifecycle === 'draft'`, requires `agent_orchestrator.agents.author` in addition to `agents.run`, resolves via `agentRegistry.getDraft(id, scope)`, and stamps `source: 'draft'` on `AgentRun`/`AgentProposal` (blocking Caseload/Work Inbox & disposition). Maps `AgentDefinitionStaleError` → `503 agent_definition_stale_reference` in `agentRunErrorResponse`. Always enforces resolved agent's `requiredFeatures` via `enforceAgentInvocable`. |
+| `/api/agent_orchestrator/agent-api/agents/:id/run` *(updated)* | `POST` | Agent token | Shares `parseAgentRunRequest`: explicitly rejects `lifecycle === 'draft'` with `403 agent_definition_draft_not_allowed` (agent tokens run published agents only); inherits `AgentDefinitionStaleError` → `503` from `agentRunErrorResponse`. |
+| `/api/agent_orchestrator/runs/:id/rerun` *(updated)* | `POST` | `agents.run` | Rejects rerunning draft dry-runs (`sourceRun.source === 'draft'`) with `409 agent_run_draft_cannot_rerun`; adds explicit `AgentDefinitionStaleError` → `503 agent_definition_stale_reference` handling alongside its existing catch block. |
 
 ### Request-Path Cost Budget (`.ai/lessons/request-path-work-runs-per-call.md`)
-- **Auth & Container:** Each route calls `getAuthFromRequest(req)` once (commands use `ctx.auth`, never re-calling `getAuthFromRequest`) and calls `createRequestContainer()` at most once per request, passing the container/services down to `agentRegistry`, compiler, and command bus (never inside `lib/` helpers or loops).
+- **Auth & Container:**
+  - **All new `/api/agent_orchestrator/agent-definitions/**` routes** read `const auth = ctx.auth ?? null` from the API dispatcher's `HandlerContext` (matching `api/cost-stats/route.ts:17-18` and `api/pricing/models/route.ts:29-30`) — **never** calling `getAuthFromRequest(req)` a second time.
+  - **Touched existing routes** (`api/agents/route.ts`, `api/agents/[id]/route.ts`, `api/agents/[id]/run/route.ts`, `api/agents/[id]/settings/route.ts`, `api/runs/[id]/rerun/route.ts`) migrate to `ctx.auth ?? null` when modified in Phase 0 / Phase 2 (updating their route unit tests to pass `{ auth }`); `api/agents/route.ts` also deduplicates its current double `createRequestContainer()` and double `resolveOrganizationScopeForRequest()` calls. Untouched existing routes remain out of scope for this spec.
+  - Every route calls `createRequestContainer()` at most once per request, passing the container/services down to `agentRegistry`, compiler, and command bus (never inside `lib/` helpers or loops).
 - **Statement budget per route:**
-  - `GET /agent-definitions`: 1–2 batched SQL statements (`findWithDecryption` + count).
+  - `GET /agent-definitions`: 1–2 batched SQL statements (non-sensitive column projection excluding `instructions`/`sample_input` + count; zero decryption).
   - `GET /agent-definitions/:agentId`: 1 batched SQL statement (`findWithDecryption` for all non-deleted rows of `agent_id`, grouped in memory into `published`/`draft`/`latestArchived`/`versions`).
-  - `GET /agent-definitions/catalog`: 1 DB read (`AiTenantModelAllowlistRepository.getSnapshot`) + in-memory registries (`getAiTools`, `listSkills`, `loadActionVocabulary`).
+  - `GET /agent-definitions/catalog`: 1 DB read (`AiTenantModelAllowlistRepository.getSnapshot`) + in-memory registries (`loadAllModuleTools()` + `getToolRegistry()`, `ensureSkillsLoaded()` + `listSkillEntries()`, `loadActionVocabulary()`).
   - `POST` / `PUT` / `publish` / `archive` / `DELETE`: 1 DB transaction (read + write + command log) + 1 forked-EM `snapshotAfter` read + post-commit cache invalidation.
-  - `GET /agents` & `POST /agents/:id/run`: 0 DB reads on cache hit; 1 batched `findWithDecryption` on cache miss.
+  - `GET /agents`: `agentRegistry.list(scope)` adds **0 DB reads on cache hit** (1 non-sensitive projected `agent_definitions` query on cache miss, zero decryption), alongside the route's existing reads: 1 org-scope resolution + 1 `agent_settings` query + 1 RBAC ACL load (when `needsAcl`) + 1 `agent_principals` query (for `agents.manage` callers only).
+  - `GET /agents/:id`: non-author `agents.view` callers use cached `CachedAgentDefinitionMeta` (**0 `agent_definitions` DB reads on hit**, 1 projected read on miss); `agents.author` callers perform **1 indexed `findOneWithDecryption` read** on `agent_definitions` (never cached), alongside the route's existing `agent_settings` / ACL / `agent_principals` reads.
+  - `POST /agents/:id/run`: for `custom.*` agents, **1 indexed `findOneWithDecryption` read** on `agent_definitions` (published or draft; 0 for static agents), plus the route's existing org-scope, mutation-guard, runtime persistence (`AgentRun` / `AgentProposal` / `AgentGuardrailCheck`), and `agentRunSuccessResponse` reads.
 
 ---
 
 ## Migration & Compatibility
 
 Per `BACKWARD_COMPATIBILITY.md`:
-- **`packages/enterprise/src/modules/agent_orchestrator/` (Pre-GA):** Exempt from Deprecation Protocol steps 1–3 and 5, but **Step 4 applies**. Ship an `upgrade-notes/unreleased/{YYYY-MM-DD}-ao-ui-defined-agents.md` fragment documenting:
-  1. New `source: 'ui'` value on `GET /api/agent_orchestrator/agents` and `GET /api/agent_orchestrator/agents/:id` (exhaustive switch consumers must handle `'ui'`).
-  2. Reserved `custom.` agent ID prefix enforced by `defineAgent` / `registerFileAgent` / `parseAgentMarkdown`.
-  3. Introduction of DI `agentRegistry` (`getAgentEntry`/`listAgentEntries` remain exported on `index.ts` for static-only inspection).
-  4. New `agent_orchestrator.agents.author` ACL feature (`yarn mercato auth sync-role-acls` for existing tenants; `superadmin`/`admin` hold `agent_orchestrator.*`; default-OFF for `engineer`/`operator`/`employee`).
+- **`packages/enterprise/src/modules/agent_orchestrator/` (Pre-GA):** Exempt from Deprecation Protocol steps 1–3 and 5, but **Step 4 applies to every PR touching a contract surface**. Ship two additive `upgrade-notes/unreleased/` fragments (one per PR that changes AO contracts):
+  - **Phase 0 PR (`upgrade-notes/unreleased/{YYYY-MM-DD}-ao-agent-registry-and-custom-prefix.md`):**
+    1. Reserved `custom.` agent ID prefix enforced by `defineAgent` / `registerFileAgent` / `parseAgentMarkdown`.
+    2. Introduction of DI `agentRegistry` (`getAgentEntry`/`listAgentEntries` remain exported on `index.ts` for static-only inspection).
+  - **Phase 2 PR (`upgrade-notes/unreleased/{YYYY-MM-DD}-ao-ui-defined-agents.md`, or extend the fragment if shipped in one PR):**
+    1. New `source: 'ui'` value on `GET /api/agent_orchestrator/agents` and `GET /api/agent_orchestrator/agents/:id` (exhaustive switch consumers must handle `'ui'`; `sampleInput` omitted on `GET /agents` for `source === 'ui'`).
+    2. New `source: 'draft'` value on `AgentRunSource` / `AgentProposalSource` (draft dry-runs excluded from Caseload and blocked from disposition/rerun).
+    3. New `agent_orchestrator.agents.author` ACL feature (`yarn mercato auth sync-role-acls` for existing tenants; `superadmin`/`admin` hold `agent_orchestrator.*`; default-OFF for `engineer`/`operator`/`employee`).
 - **OSS `@open-mercato/ai-assistant` (GA — strict additive BC):**
   - `agentDefinition?: AiAgentDefinition` on `RunAiAgentObjectInput`, `ResolveAiAgentToolsInput`, and `AgentPolicyCheckInput` is strictly optional; all existing callers behave identically.
   - `AiAgentRunDispatcher` (`owns`, `isAvailable`, `runObject`) is untouched.
@@ -390,12 +447,13 @@ Per `BACKWARD_COMPATIBILITY.md`:
        - **`research` mode:** Default **Visual Field Builder** tab (1–2 nesting levels, add/remove fields, `type`, `required`, `nullable` serialized as sibling `"nullable": true` per `outcomeSchema.ts`, `enum`, `min`/`max`, `items`) synchronized bidirectionally with the **JSON Schema** tab.
        - **`proposal` mode:** Visual tab **generates and locks the fixed `{ options[], rationale? }` envelope** (`options[].{actions[], confidence?, rationale?, label?, id?}` + `actions[].{type, payload, risk?}` with `type` bound to `const`/`enum` of `allowedActions` when narrowed) and lets the author visually define the **typed `payload` fields** (1–2 nesting levels). The **JSON Schema** tab displays the complete generated envelope with live validation against both `outcomeSchema.ts` and the proposal envelope validator (`<Alert variant="destructive">` on violations). If an advanced user edits the JSON Schema beyond what the visual payload builder represents, the Visual tab shows an explanatory notice (JSON-only mode) without silent data loss.
     6. *Caseload Facts (`FACTS`, optional, visible when `resultKind === 'proposal'`):* Row editor `{ label, source, path, format }` feeding `ProposalFacts.tsx`.
-    7. *Model & Sample Input:* `defaultProvider`, `defaultModel` (filtered to `/catalog` effective allowlist), `modelSettings`, `maxSteps` (`1..25`), `sampleInput` JSON.
-  - **Actions & Error visibility:** `Save Draft` (optimistic-locked via `initialValues.updatedAt` + `surfaceRecordConflict`), `Test Draft in Playground` (`/backend/playground?agent=custom.<slug>&lifecycle=draft`), `Publish vN`, `Archive`, and `Discard Draft` (`DELETE`). Every failed save/publish/conflict (`409`, `403`, `422`, `400`, or client validation) surfaces **both** a viewport-fixed `flash(msg, 'error')` toast **and** an inline `<Alert>` / field-level error (`createCrudFormError`) with `scrollIntoView({ behavior: 'smooth', block: 'center' })` + focus on the first error banner/field.
+    7. *Model & Sample Input:* `defaultProvider`, `defaultModel` (filtered to `/catalog` effective allowlist), `modelSettings`, `maxSteps` (`1..25`), `sampleInput` JSON (helper notice: use synthetic fixture data, never live customer PII; visible only to `agents.author`).
+  - **Actions, Dialog Shortcuts & Error visibility:** `Save Draft` (optimistic-locked via `initialValues.updatedAt` + `surfaceRecordConflict`), `Test Draft in Playground` (`/backend/playground?agent=custom.<slug>&lifecycle=draft`), `Publish vN`, `Archive`, and `Discard Draft` (`DELETE`, sending required optimistic lock header via `buildOptimisticLockHeader`). `ToolPickerDrawer` and all confirmation dialogs (`Publish`, `Archive`, `Discard Draft`) MUST support `Cmd/Ctrl+Enter` for the primary action and `Escape` to cancel/close, communicating shortcuts with `<Kbd>` from `@open-mercato/ui` (never raw `<span>`/`<code>`). Every failed save/publish/conflict (`409`, `403`, `422`, `400`, or client validation) surfaces **both** a viewport-fixed `flash(msg, 'error')` toast **and** an inline `<Alert>` / field-level error (`createCrudFormError`) with `scrollIntoView({ behavior: 'smooth', block: 'center' })` + focus on the first error banner/field.
 - **Playground draft dry-run (`/backend/playground`, existing `"use client"` page `backend/playground/page.tsx`):**
-  - When URL carries `?agent=custom.<slug>&lifecycle=draft`, Playground fetches `GET /api/agent_orchestrator/agent-definitions/:agentId`, injects the active `draft` (badged `Draft vN`) into the selector, pre-populates the input editor from `draft.sampleInput` when present, and submits `{ input, callSettings, lifecycle: 'draft' }` to `POST /api/agent_orchestrator/agents/:id/run`.
+  - When URL carries `?agent=custom.<slug>&lifecycle=draft`, Playground fetches `GET /api/agent_orchestrator/agent-definitions/:agentId`, injects the active `draft` (badged `Draft vN` with a notice that draft dry-run proposals are non-disposable and excluded from Caseload) into the selector, pre-populates the input editor from `draft.sampleInput` when present, and submits `{ input, callSettings, lifecycle: 'draft' }` to `POST /api/agent_orchestrator/agents/:id/run`.
+  - For published UI agents (`source === 'ui'`), `GET /agents` omits `sampleInput` (encrypted/author-only); non-author `agents.run` users enter JSON directly (Playground already defaults to `'{\n  \n}'` and hides "Insert sample" when `sampleInput === undefined`), while `agents.author` users receive `sampleInput` via `GET /agents/:id` or `/agent-definitions/:agentId`.
   - **Explicit not-found / forbidden handling:** Whenever `?agent=` is explicitly present in the URL (draft or published) and cannot be resolved, is unauthorized (`403`), or is not invocable, Playground MUST NOT silently fall back to `firstInvocable` (`page.tsx:295-303`); instead render an inline `<Alert variant="destructive">` with actions to return to `/backend/agents` or pick another agent.
-- **Icons, tokens & i18n:** `lucide-react` (`size-4`, `aria-label` on icon-only buttons), semantic design-system tokens only, Tailwind text scale, all strings via `useT()` / `resolveTranslations()` across all 5 locales.
+- **Icons, tokens & i18n:** `lucide-react` (`size-4`, `aria-label` on icon-only buttons), semantic design-system tokens only, Tailwind text scale, all strings via `useT()` / `resolveTranslations()` across all 5 locales (`de.json`, `en.json`, `es.json`, `ko.json`, `pl.json`) under prefixes `agent_orchestrator.authoring.*`, `agent_orchestrator.agents.source.*`, `agent_orchestrator.agentDetail.uiActions.*`, `agent_orchestrator.playground.draft.*`, and `agent_orchestrator.errors.agentDefinition.*`.
 
 ### Frontend Architecture Contract
 
@@ -419,7 +477,11 @@ Per `BACKWARD_COMPATIBILITY.md`:
 
 #### 3. Client Blob Guardrail & Budgets
 - **New unallowlisted `"use client"` page roots:** `0` (`new/page.tsx` and `[id]/edit/page.tsx` are server roots).
-- **Touched/new client files over 300 LOC:** `0` (split across `AgentDefinitionEditorClient`, `OutcomeSchemaEditor`, `VisualFieldBuilder`, `ToolPickerDrawer`, `FactsEditor` — < 250 LOC each).
+- **New client files over 300 LOC:** `0` (split across `AgentDefinitionEditorClient`, `OutcomeSchemaEditor`, `VisualFieldBuilder`, `ToolPickerDrawer`, `FactsEditor`, plus extracted helpers `NewAgentButton`/`SourceBadge`, `UiAgentHeaderActions`, and `PlaygroundDraftBanner` — < 250 LOC each).
+- **Touched existing `"use client"` pages already > 300 LOC (minimal-diff boundary):** 3 legacy pages are modified without growing them into larger blobs (new UI logic lives in dedicated < 150 LOC subcomponents; keep per-page diff strictly minimal):
+  - `backend/agents/page.tsx` (592 LOC) — swap disabled `New agent` button + render `SourceBadge` / `Edit` link.
+  - `backend/agents/[id]/page.tsx` (422 LOC) — hide `files`/`tokens` tabs for `source === 'ui'`, mount `UiAgentHeaderActions`, show redacted-instructions notice.
+  - `backend/playground/page.tsx` (779 LOC) — mount `PlaygroundDraftBanner`, load draft on `?lifecycle=draft`, replace silent `firstInvocable` fallback on explicit `?agent=` error.
 - **Heavy browser libraries:** `0` (no Monaco/CodeMirror).
 - **Provider/bootstrap scope:** None added (route-only, reuses existing app shell + DI container).
 - **Hydration & bundle evidence:** Hydration smoke tests for `/backend/agents`, `/backend/agents/new`, `/backend/agents/[id]/edit`, `/backend/playground` + `yarn check:client-boundaries` + `yarn workspace @open-mercato/enterprise build`.
@@ -430,44 +492,44 @@ Per `BACKWARD_COMPATIBILITY.md`:
 
 ### Phase 0 — Scoped Async `agentRegistry` DI Refactor *(standalone PR 1; independent of OpenCode PR #14312)*
 - **Depends on:** None.
-- **Step 0.1:** Add `AgentRegistryService` (`lib/sdk/agentRegistry.ts`) wrapping static entries with `get`, `getDraft`, `list`, `invalidate`, registered in `di.ts`; add `custom.` reserved-prefix guard in `defineAgent`, `registerFileAgent`, and `parseAgentMarkdown`; extend `AgentRegistryEntry.definitionSource` and `resolveAgentDefinitionSource` to `'code' | 'file' | 'ui'`.
-- **Step 0.2:** Migrate all 12 scoped call-site files (16 calls) from the Phase 0 Call-Site Disposition Table to DI `agentRegistry`, leaving the 7 explicitly static-only files (9 calls) unchanged and documenting `index.ts` exports.
+- **Step 0.1:** Add `AgentRegistryService` (`lib/sdk/agentRegistry.ts`) wrapping static entries with `get(id, scope, options?)`, `getDraft`, `list`, `invalidate`, registered in `di.ts`; add `custom.` reserved-prefix guard in `defineAgent`, `registerFileAgent`, and `parseAgentMarkdown`; extend `AgentRegistryEntry.definitionSource` and `resolveAgentDefinitionSource` to `'code' | 'file' | 'ui'`.
+- **Step 0.2:** Migrate all 12 scoped call-site files (16 calls) from the Phase 0 Call-Site Disposition Table to DI `agentRegistry` (migrating touched `api/agents/**` handlers to `ctx.auth ?? null` and deduplicating `api/agents/route.ts`'s double container/org-scope calls), leaving the 7 explicitly static-only files (9 calls) unchanged and documenting `index.ts` exports. Ship `upgrade-notes/unreleased/{YYYY-MM-DD}-ao-agent-registry-and-custom-prefix.md`.
 - **Step 0.3 (Exit gate):** Scoped Jest suite (`packages/enterprise/src/modules/agent_orchestrator`), unit tests for `custom.` prefix rejection, and `@open-mercato/enterprise` typecheck pass with zero behavior change.
 
 ### Phase 1 — Data Model, Compiler, Encryption & OSS Execution/Workflow Seams
 - **Depends on:** Phase 0 (recommended after #14312 lands to avoid merge churn, though `NativeAgentRunner` already exists).
-- **Step 1.1:** Add `AgentDefinition` (`agent_definitions`, including `allowed_actions`) to `data/entities.ts` with 4 indexes; generate stacked migration + update `migrations/.snapshot-open-mercato.json`; update `encryption.ts`, `privacy.ts`, `data-exit.ts`.
-- **Step 1.2:** Add shared `agentFactSchema` (`data/validators.ts`), extract pure `compileAgentDefinition` (`lib/sdk/compileAgentDefinition.ts`) with proposal-envelope validation, `allowedActions` vocabulary checks, `attachStrictModelSchema`, `503 agent_definition_stale_reference`, and updated `resolveAgentDefinitionHash` (`lib/trace/definitionHash.ts`).
-- **Step 1.3:** Connect `agentRegistry` to merge static + org-scoped published DB rows with DI cache (`60s` item / `300s` list TTLs, `(tenant, org)` tags, post-commit invalidation with `reportError` on failure).
-- **Step 1.4:** Implement additive per-call `agentDefinition` seam in `@open-mercato/ai-assistant` (`agent-runtime.ts`, `agent-tools.ts`, `agent-policy.ts`) and wire `NativeAgentRunner` (`nativeAgentRunner.ts:661,865`) per Architecture §2.
-- **Step 1.5:** Implement scoped workflow bridge in `AO/lib/runtime/invokeAgentForWorkflow.ts` and additive OSS updates in `packages/core/src/modules/workflows/` (`server-output-contract.ts`, `activity-types.ts`, `definition-context-schema.ts`, `agent-invoke-grant-warnings.ts`, and the 6 caller sites) per Architecture §4.
-- **Step 1.6 (Exit gate):** Scoped Jest tests across `ai-assistant`, `workflows`, and `agent_orchestrator` covering encryption map IDs, compiler + proposal envelope, `resolveAgentDefinitionHash`, same-slug cross-org execution isolation, draft vs published execution, and scoped workflow contract/grant-warning cross-org isolation; package builds & typecheck green.
+- **Step 1.1:** Add `AgentDefinition` (`agent_definitions`, including `allowed_actions`) to `data/entities.ts` with 4 indexes; extend `AgentRunSource` / `AgentProposalSource` to `'runtime' | 'eval' | 'draft'` (and harden `commands/dispose.ts:471` to `proposal.source !== 'runtime'`); generate stacked migration + update `migrations/.snapshot-open-mercato.json`; update `encryption.ts`, `privacy.ts` (`agent_orchestrator.agent_definitions` + `agentDefinitionsPrivacyHandler` in `di.ts`), and `data-exit.ts` (`gdprReturn.entities['agent_orchestrator:agent_definition']`).
+- **Step 1.2:** Add shared `agentFactSchema` (`data/validators.ts`), extract pure `compileAgentDefinition` (`lib/sdk/compileAgentDefinition.ts`) with strict proposal-envelope + `allowedActions` `const`/`enum` validation, authored vs `effectiveInstructions`/`effectiveTools` skill merging, `attachStrictModelSchema`, `AgentDefinitionStaleError` (`503`), live-path `allowedActions` enforcement in `shapeResult` / `NativeAgentRunner` (before `createProposal`), and updated `resolveAgentDefinitionHash` (`lib/trace/definitionHash.ts`).
+- **Step 1.3:** Connect `agentRegistry` to merge static + org-scoped published DB rows using non-sensitive `CachedAgentDefinitionMeta` in DI cache (`60s` item / `300s` list TTLs, zero plaintext `instructions`/`sample_input` in cache, per-entry stale isolation in `list()`, direct `findOneWithDecryption` when `includeSensitive: true` or `getDraft()`, post-commit invalidation via `deleteByTags`/`delete` with `reportError` on failure).
+- **Step 1.4:** Implement additive per-call `agentDefinition` seam in `@open-mercato/ai-assistant` (`agent-runtime.ts`, `agent-tools.ts`, `agent-policy.ts`) and wire `NativeAgentRunner` (`nativeAgentRunner.ts:661,865`) with `effectiveInstructions`/`effectiveTools` per Architecture §2.
+- **Step 1.5:** Implement scoped workflow bridge in `AO/lib/runtime/invokeAgentForWorkflow.ts` (skipping `stale: true` entries in contracts) and additive OSS updates in `packages/core/src/modules/workflows/` (`server-output-contract.ts`, `activity-types.ts`, `definition-context-schema.ts`, `agent-invoke-grant-warnings.ts`, and the 6 caller sites) per Architecture §4.
+- **Step 1.6 (Exit gate):** Scoped Jest tests across `ai-assistant`, `workflows`, and `agent_orchestrator` covering encryption map IDs, `privacy-table-coverage.test.ts`, no plaintext in cache, per-entry stale isolation in `list()`, compiler + proposal envelope + open-`type` `allowedActions` 422 + live-path `allowedActions` enforcement, skill-inclusive `resolveAgentDefinitionHash`, same-slug cross-org execution isolation, draft vs published execution (`source: 'draft'` + blocked disposition), and scoped workflow contract/grant-warning cross-org isolation; package builds & typecheck green.
 
 ### Phase 2 — Commands, ACL, APIs & Playground Draft Execution
 - **Depends on:** Phase 1.
-- **Step 2.1:** Add `agent_orchestrator.agents.author` (`acl.ts`, keep default-OFF on narrow roles in `setup.ts`), singular `agent_definition.*` events (`events.ts`), and `lifecycle` field in `agentRunRequestSchema` (`data/validators.ts:391`).
-- **Step 2.2:** Implement `commands/agentDefinitions.ts` (`create`, `update`, `publish`, `archive`, `delete`) honoring the Lifecycle Transition Table, optimistic lock header, forked-EM `snapshotAfter` reads, `extractUndoPayload()` undo handlers, and anti-escalation checks.
-- **Step 2.3:** Add `/api/agent_orchestrator/agent-definitions/**` routes (`metadata`, `openApi`, mutation guards, `/catalog`), update `GET /agents`, `GET /agents/:id` (with `instructionsRedacted` for non-authors), and `POST /agents/:id/run` (`lifecycle: 'draft'`). Run `yarn generate` and write `upgrade-notes/unreleased/{YYYY-MM-DD}-ao-ui-defined-agents.md`.
-- **Step 2.4 (Exit gate):** `acl-coverage.test.ts`, `yarn mercato auth sync-role-acls` dry check, and unit/API tests covering every transition/undo path, `409` optimistic lock & draft race, `403` tool/skill escalation, `422` mutation tool & proposal envelope, `400` model allowlist rejection, `503` stale skill/tool reference, `instructions` redaction for `agents.view`, and request-path query budgets.
+- **Step 2.1:** Add `agent_orchestrator.agents.author` (`acl.ts`, keep default-OFF on narrow roles in `setup.ts`), singular `agent_definition.*` events (`events.ts`), and `lifecycle` field in `agentRunRequestSchema` + `parseAgentRunRequest` (`data/validators.ts:391`, `lib/runtime/agentRunHttp.ts:166`).
+- **Step 2.2:** Implement `commands/agentDefinitions.ts` (`create`, `update`, `publish` with archive-before-promote ordering, `archive`, `delete` with required lock header) honoring the Lifecycle Transition Table, optimistic lock header, forked-EM `snapshotAfter` reads, `extractUndoPayload()` undo handlers with `409` stale-state guard, `handler.redo` implementations, and anti-escalation checks.
+- **Step 2.3:** Add `/api/agent_orchestrator/agent-definitions/**` routes (`ctx.auth`, `metadata`, `openApi`, `runRouteMutationGuards`, `/catalog` using `loadAllModuleTools`/`getToolRegistry`, `ensureSkillsLoaded`/`listSkillEntries`, `resolveServerActionRisk`), update `GET /agents` (omit `sampleInput` for `source === 'ui'`, surface `stale`), `GET /agents/:id` (redact `instructions` & `sampleInput` for non-authors), `POST /agents/:id/run` (`ctx.auth`, `lifecycle: 'draft'`, `AgentDefinitionStaleError` → `503`), `POST /agent-api/agents/:id/run` (reject `draft` → `403`), and `POST /runs/:id/rerun` (`ctx.auth`, reject `source === 'draft'` → `409`, map `AgentDefinitionStaleError` → `503`). Run `yarn generate` and write `upgrade-notes/unreleased/{YYYY-MM-DD}-ao-ui-defined-agents.md`.
+- **Step 2.4 (Exit gate):** `acl-coverage.test.ts`, `yarn mercato auth sync-role-acls` dry check, scoped Jest tests, and self-contained Playwright API integration test `__integration__/TC-AGENT-UIDEF-001.spec.ts` covering lifecycle transitions, undo-after-publish `409` & redo, `409` optimistic lock (including `DELETE`) & draft race, `403` tool/skill escalation, `422` mutation tool & proposal envelope & open-`type` `allowedActions`, `400` model allowlist rejection, `503` stale reference & list isolation, `403` draft on token route, `409` draft rerun, blocked Caseload disposition on draft proposals, `instructions`/`sampleInput` redaction, live publish/archive reflection in workflow endpoints, cross-org `404`, and request-path query budgets.
 
 ### Phase 3 — Authoring UI, Managed Proposal Editor & Integration Tests
 - **Depends on:** Phase 2.
-- **Step 3.1:** Build `OutcomeSchemaEditor`, `VisualFieldBuilder` (both `research` and managed `proposal` envelope modes), `ToolPickerDrawer`, and `FactsEditor`.
-- **Step 3.2:** Build `AgentDefinitionEditorClient`, server roots `backend/agents/new/page.tsx` and `backend/agents/[id]/edit/page.tsx`, update `backend/agents/page.tsx` (`New agent` button + `Source` badges), `backend/agents/[id]/page.tsx` (`UI` tabs + `Edit`/`Publish`/`Archive` actions + redacted-instructions notice), and `backend/playground/page.tsx` (draft loading + no silent fallback). Add i18n keys across all 5 locales and run `yarn generate`.
-- **Step 3.3 (Exit gate):** Add self-contained Playwright integration tests (API fixtures + teardown), run `yarn check:client-boundaries`, `yarn workspace @open-mercato/enterprise build`, and scoped Jest + Playwright suites.
+- **Step 3.1:** Build `OutcomeSchemaEditor`, `VisualFieldBuilder` (both `research` and managed `proposal` envelope modes), `ToolPickerDrawer` (`Cmd/Ctrl+Enter` + `Escape` + `<Kbd>`), and `FactsEditor`.
+- **Step 3.2:** Build `AgentDefinitionEditorClient` (with `Cmd/Ctrl+Enter`/`Escape` confirm dialogs), server roots `backend/agents/new/page.tsx` and `backend/agents/[id]/edit/page.tsx`, extracted subcomponents (`NewAgentButton`, `SourceBadge`, `UiAgentHeaderActions`, `PlaygroundDraftBanner`), and minimal-diff wiring in `backend/agents/page.tsx`, `backend/agents/[id]/page.tsx`, and `backend/playground/page.tsx`. Add i18n keys across all 5 locales and run `yarn generate`.
+- **Step 3.3 (Exit gate):** Add self-contained Playwright UI integration tests (`__integration__/TC-AGENT-UIDEF-002.spec.ts` and `__integration__/TC-AGENT-UIDEF-003.spec.ts` with API fixtures + teardown), run `yarn check:client-boundaries`, `yarn workspace @open-mercato/enterprise build`, and scoped Jest + Playwright suites.
 
 ### Acceptance Criteria & Traceability Matrix
 
 | ID | Requirement / Acceptance Criterion | Phase | Verification (Unit / Integration Test) |
 |---|---|---|---|
-| AC-1 | Scoped `agentRegistry` replaces all 12 scoped call-site files (16 calls); 7 static-only files (9 calls) documented; `custom.` prefix rejected in static registration. | 0 | Jest: `agentRegistry.test.ts`, `defineAgent.customPrefix.test.ts` |
-| AC-2 | DB-defined `research` & `proposal` agents execute via `NativeAgentRunner` using per-call `agentDefinition` without mutating global `agentsById`; same-slug (`custom.pricing`) in Org A & Org B and coexisting `draft`/`published` run with full isolation. | 1 | Jest: `agent-runtime.perCallDefinition.test.ts`, `nativeAgentRunner.uiAgent.test.ts` |
-| AC-3 | `proposal` agents validate `{ options[], rationale? }` envelope (`422 agent_definition_invalid_proposal_envelope`) and `allowedActions` vocabulary (`422`/`503`); compiled `definition_hash` (including `maxSteps`, `defaultProvider`, `defaultModel`, `allowedActions`) stamps onto `AgentRun.definition_hash`. | 1 | Jest: `compileAgentDefinition.test.ts`, `definitionHash.test.ts` |
-| AC-4 | Workflow Studio context ledger, AI workflow generator, and `agent_invoke_not_covered` grant warnings include org's published `custom.*` agents, exclude other orgs' and unscoped calls, and reflect publish/archive immediately. | 1 | Jest: `workflows/server-output-contract.scoped.test.ts`, `agent-invoke-grant-warnings.scoped.test.ts`; Playwright: `INVOKE_AGENT` workflow test |
-| AC-5 | Full lifecycle transitions (create, update, auto-create draft from published/archived, publish, archive with `includeDraft`, delete draft vs archived vs 409 published) + command undo (including auto-created draft soft-delete and forked-EM snapshots) + optimistic lock `409`. | 2 | Jest: `commands/agentDefinitions.test.ts`, `api/agentDefinitions.lifecycle.test.ts` |
-| AC-6 | Security & fail-closed gates: `422` mutation tool, `403` tool/skill ACL escalation, `400` model allowlist rejection, `503` stale skill/tool reference on invocation, `instructions` encrypted at rest & redacted on `GET /agents/:id` for non-authors, cross-org `404` on read/edit/run. | 2 | Jest: `api/agentDefinitions.security.test.ts`; Playwright: anti-escalation & cross-tenant E2E |
-| AC-7 | Authoring UI: Visual Builder (`research` & managed `proposal` envelope + `allowedActions`) syncs with JSON Schema tab (rejecting `$ref`/invalid envelope); `skills` multiselect unions tools; `FACTS` rows render in `ProposalFacts.tsx` on resulting proposal; dual error visibility (`flash` + inline scroll/focus); loading/403/404/empty states. | 3 | Playwright: `ui-defined-agents.authoring.spec.ts` (includes hydration smoke, skills, FACTS rendering in Caseload) |
-| AC-8 | Playground dry-run (`?agent=custom.<slug>&lifecycle=draft`) loads draft + `sampleInput` and runs with `lifecycle: 'draft'`; invalid/unauthorized `?agent=` renders error state instead of falling back to `firstInvocable`. | 3 | Playwright: `ui-defined-agents.playground-draft.spec.ts` |
+| AC-1 | Scoped `agentRegistry` replaces all 12 scoped call-site files (16 calls); 7 static-only files (9 calls) documented; `custom.` prefix rejected in static registration; Phase 0 upgrade note shipped. | 0 | Jest: `agentRegistry.test.ts`, `defineAgent.customPrefix.test.ts` |
+| AC-2 | DB-defined `research` & `proposal` agents execute via `NativeAgentRunner` using per-call `agentDefinition` (`effectiveInstructions`/`effectiveTools`) without mutating global `agentsById`; cache never stores plaintext `instructions`/`sample_input`; same-slug (`custom.pricing`) in Org A & Org B and coexisting `draft`/`published` run with full isolation. | 1 | Jest: `agent-runtime.perCallDefinition.test.ts`, `nativeAgentRunner.uiAgent.test.ts`, `agentRegistry.cacheSecurity.test.ts` |
+| AC-3 | `proposal` agents enforce `{ options[], rationale? }` envelope (`422 agent_definition_invalid_proposal_envelope`), require `const`/`enum` subset when `allowedActions` is set, enforce `allowedActions` live pre-persistence in `shapeResult`/`NativeAgentRunner`, and stamp skill-inclusive `definition_hash` onto `AgentRun.definition_hash`; stale agents isolate in `list()` and fail `503` on run. | 1 | Jest: `compileAgentDefinition.test.ts`, `definitionHash.test.ts`, `persistence.allowedActions.test.ts` |
+| AC-4 | Workflow Studio context ledger, AI workflow generator, and `agent_invoke_not_covered` grant warnings include org's published `custom.*` agents, exclude other orgs' and unscoped calls, and reflect publish/archive immediately. | 1 (bridge/cache), 2 (API live publish/archive), 3 (UI) | Phase 1 Jest: `workflows/server-output-contract.scoped.test.ts`, `agent-invoke-grant-warnings.scoped.test.ts`; Phase 2 Playwright API: `TC-AGENT-UIDEF-001.spec.ts`; Phase 3 Playwright UI: `TC-AGENT-UIDEF-003.spec.ts` |
+| AC-5 | Full lifecycle transitions (create, update, auto-create draft from published/archived, archive-before-promote publish, archive with `includeDraft`, delete draft vs archived vs 409 published) + command undo (including auto-created draft soft-delete, forked-EM snapshots, `409` stale-state guard) + `handler.redo` + optimistic lock `409` on `PUT`/`publish`/`archive`/`DELETE`. | 2 | Jest: `commands/agentDefinitions.test.ts`, `api/agentDefinitions.lifecycle.test.ts`; Playwright API: `TC-AGENT-UIDEF-001.spec.ts` |
+| AC-6 | Security & fail-closed gates: `422` mutation tool, `403` tool/skill ACL escalation, `400` model allowlist rejection, `503` stale skill/tool reference on run/rerun, `403` draft on token route, `409` draft rerun, draft dry-run `source: 'draft'` excluded from Caseload & blocked from disposition (`422`), `instructions` & `sampleInput` encrypted at rest & redacted for non-authors, cross-org `404` on read/edit/run. | 2 | Jest: `api/agentDefinitions.security.test.ts`; Playwright API: `TC-AGENT-UIDEF-001.spec.ts` |
+| AC-7 | Authoring UI: Visual Builder (`research` & managed `proposal` envelope + `allowedActions`) syncs with JSON Schema tab (rejecting `$ref`/invalid envelope); `skills` multiselect unions tools; `FACTS` rows render in `ProposalFacts.tsx` on resulting proposal; `Cmd/Ctrl+Enter`/`Escape` dialog shortcuts; dual error visibility (`flash` + inline scroll/focus); loading/403/404/empty states. | 3 | Playwright UI: `TC-AGENT-UIDEF-002.spec.ts` (includes hydration smoke, skills, FACTS rendering in Caseload) |
+| AC-8 | Playground dry-run (`?agent=custom.<slug>&lifecycle=draft`) loads draft + `sampleInput` and runs with `lifecycle: 'draft'` (`source: 'draft'`, non-disposable); invalid/unauthorized `?agent=` renders error state instead of falling back to `firstInvocable`. | 3 | Playwright UI: `TC-AGENT-UIDEF-003.spec.ts` |
 
 ---
 
@@ -475,22 +537,24 @@ Per `BACKWARD_COMPATIBILITY.md`:
 
 ### Data Integrity Failures
 - **Concurrent first-`PUT` race / concurrent draft edits:** Handled by `agent_definitions_one_draft_uq` (Postgres `23505` → `409 agent_definition_draft_conflict`) and `x-om-ext-optimistic-lock-expected-updated-at` (`409 optimistic_lock_conflict` + `surfaceRecordConflict`).
-- **Stale skill or tool references after deploy:** Caught at invocation by `compileAgentDefinition` (`503 agent_definition_stale_reference`) rather than running with degraded instructions/tools.
+- **Stale skill or tool references after deploy:** Isolated per entry in `agentRegistry.list()` (marking `stale: true` so one broken agent never takes down the org's agent list, Workflow Studio, or pricing watch) and caught fail-closed at execution/rerun (`503 agent_definition_stale_reference`) rather than running with degraded instructions/tools.
+- **Late undo/redo mutating a published row:** Guarded in every command's `undo()`/`redo()` by checking current `lifecycle`, `deleted_at`, and `updated_at` against the recorded snapshot (`409 agent_definition_undo_conflict` / `agent_definition_redo_conflict`).
 
 ### Cascading Failures & Side Effects
 - **Breaking live workflows during edit:** Edits only mutate `draft`; `INVOKE_AGENT` and Workflow Studio resolve only `published` until explicit `Publish`.
+- **Draft dry-run proposals leaking into Caseload:** Draft dry-runs stamp `source: 'draft'` on `AgentRun` and `AgentProposal` (excluded by Caseload/Work Inbox's `source = 'runtime'` filter and blocked in `commands/dispose.ts` with `422`).
 - **Workflow `requiredFeatures` denial:** Default `['agent_orchestrator.agents.run']` can block workflow runs lacking that grant; mitigated by scoped `listAgentAccessRequirements(scope)` surfacing `agent_invoke_not_covered` warnings at design/publish time.
 
 ### Tenant & Data Isolation Risks
 - **Cross-org collision in global maps or workflow caches:** Eliminated by per-call `agentDefinition` (never touching `agentsById`), `(tenant_id, organization_id)` DB filters/indexes/cache tags, and per-request scoped contract maps in `core/workflows` (static-only when unscoped).
-- **Prompt disclosure to non-authors:** Draft routes require `agents.author`, and `GET /agents/:id` redacts `instructions` for `source === 'ui'` unless caller holds `agents.author`.
+- **Prompt / `sample_input` disclosure via APIs or cache:** `instructions` and `sample_input` are encrypted at rest, **never stored in `@open-mercato/cache`** (cache holds only `CachedAgentDefinitionMeta`), omitted on `GET /agents` for `source === 'ui'`, and returned on `GET /agents/:id` and `/agent-definitions/**` only to `agents.author`.
 
 ### Migration & Deployment Risks
 - **OpenCode PR #14312 sequencing:** Phase 0 is decoupled; Phases 1–3 touch `agentRuntime.ts` and `api/agents/[id]/route.ts`, so landing #14312 before Phase 1 avoids merge conflicts.
-- **Existing tenants lacking `agents.author`:** `superadmin`/`admin` already carry `agent_orchestrator.*`; document `yarn mercato auth sync-role-acls` in the upgrade note.
+- **Existing tenants lacking `agents.author`:** `superadmin`/`admin` already carry `agent_orchestrator.*`; document `yarn mercato auth sync-role-acls` in the Phase 2 upgrade note.
 
 ### Operational Risks
-- **Post-commit cache eviction failure:** Logged via `createLogger().warn` and reported via `reportError`; worst-case staleness is bounded to the `60s` item TTL (`300s` list TTL).
+- **Post-commit cache eviction failure:** Logged via `createLogger().warn` and reported via `reportError`; worst-case staleness for metadata caches is bounded to the `60s` item TTL (`300s` list TTL), while execution reads directly from Postgres via `findOneWithDecryption`.
 - **Schema DoS / oversized payloads:** Bounded at Zod layer (`outcome_schema` ≤ 64 KB & depth ≤ 8, `instructions` ≤ 32,768 chars, `sample_input` ≤ 32 KB, ≤ 50 tools, ≤ 20 skills, ≤ 30 facts, ≤ 50 `allowedActions`).
 
 ### Risk Register
@@ -498,14 +562,20 @@ Per `BACKWARD_COMPATIBILITY.md`:
 - **Scenario**: Privilege escalation via tools or skills (low-privilege author attaches high-privilege read tool or skill bundling one).
   - **Severity**: Critical
   - **Affected area**: ACL / Data Security
-  - **Mitigation**: Server-side wildcard-aware subset check on save & publish against caller's `userFeatures` for every tool + skill tool; runtime still intersects caller/workflow ACL.
+  - **Mitigation**: Server-side wildcard-aware subset check on save, publish, and redo against caller's `userFeatures` for every tool + skill tool; runtime still intersects caller/workflow ACL.
   - **Residual risk**: Low — only if an admin intentionally grants `agents.author` + broad read features.
 
-- **Scenario**: Mutation bypass (author attempts to attach an `isMutation: true` tool or unpermitted proposal action).
+- **Scenario**: Mutation bypass or unenforced `allowedActions` (author attaches an `isMutation: true` tool, or a proposal agent emits actions outside its declared `allowedActions`).
   - **Severity**: Critical
   - **Affected area**: Propose-only invariant
-  - **Mitigation**: Compiler hard-rejects `isMutation: true` (`422`) and validates `allowedActions` against `loadActionVocabulary()`; `NativeAgentRunner` + `checkAgentPolicy` enforce `readOnly: true` / `mutationPolicy: 'read-only'`; `executeProposal` re-checks `isEffectWithinVocabulary`.
-  - **Residual risk**: Low (two-layer runtime/compiler defense; `agentNoBypassSubscriber` activates in a future PR once custom principals are supported).
+  - **Mitigation**: Compiler hard-rejects `isMutation: true` (`422`), validates `allowedActions` against `loadActionVocabulary()`, and requires `actions.items.properties.type` to declare `const`/`enum` within `allowedActions` (`422` on open `type: string`); `NativeAgentRunner` + `checkAgentPolicy` enforce `readOnly: true` / `mutationPolicy: 'read-only'`; live pre-persistence check in `shapeResult` / `NativeAgentRunner` rejects any proposed action outside `entry.allowedActions` (`AgentOutputInvalidError`) before `createProposal`. *(Note: `executeProposal` has no live production caller and is not relied upon.)*
+  - **Residual risk**: Low for narrowed agents (two-layer compiler + live pre-persistence enforcement; `agentNoBypassSubscriber` activates once custom principals are added). For unrestricted proposal agents (`allowedActions: null`), the agent may propose any action in the workflow-safe catalogue and relies on Caseload human review / `autoApprovalPolicy`.
+
+- **Scenario**: Plaintext exposure of encrypted `instructions` or `sample_input` in cache or to non-authors.
+  - **Severity**: High
+  - **Affected area**: Confidentiality / Cache
+  - **Mitigation**: `@open-mercato/cache` stores only `CachedAgentDefinitionMeta` (zero encrypted fields); execution and author reads load via `findOneWithDecryption` without populating cache; `GET /agents` omits `sampleInput` for `source === 'ui'`; `GET /agents/:id` redacts both `instructions` and `sampleInput` unless caller holds `agents.author`.
+  - **Residual risk**: Low.
 
 - **Scenario**: Cross-organization leakage via `ai-assistant` global map, AO cache, or `workflows` contract cache.
   - **Severity**: Critical
@@ -519,17 +589,23 @@ Per `BACKWARD_COMPATIBILITY.md`:
   - **Mitigation**: Managed `{ options[], rationale? }` envelope in Visual Editor + fail-closed `422 agent_definition_invalid_proposal_envelope` validation + `attachStrictModelSchema`.
   - **Residual risk**: Low.
 
-- **Scenario**: Concurrent draft edits or first-`PUT` creation races.
+- **Scenario**: One stale published agent (referencing a removed tool/skill) crashes `agentRegistry.list()` for the entire organization.
   - **Severity**: Medium
-  - **Affected area**: Data integrity
-  - **Mitigation**: `x-om-ext-optimistic-lock-expected-updated-at` + `surfaceRecordConflict` + partial unique index `agent_definitions_one_draft_uq` (`23505 → 409`).
+  - **Affected area**: Availability
+  - **Mitigation**: Per-entry `try/catch` isolation inside `agentRegistry.list()` returning degraded metadata (`stale: true`); Workflow Studio skips stale entries; direct execution/rerun still fails closed with `503 agent_definition_stale_reference`.
   - **Residual risk**: Low.
 
-- **Scenario**: Stale cache entry after post-commit invalidation failure keeps archived agent runnable briefly.
+- **Scenario**: Concurrent draft edits, first-`PUT` creation races, or late undo/redo overwriting a published row.
+  - **Severity**: Medium
+  - **Affected area**: Data integrity
+  - **Mitigation**: Required `x-om-ext-optimistic-lock-expected-updated-at` on `PUT`/`publish`/`archive`/`DELETE` + `surfaceRecordConflict` + partial unique index `agent_definitions_one_draft_uq` (`23505 → 409`) + archive-before-promote publish ordering + `409` stale-state guards in `undo()`/`redo()`.
+  - **Residual risk**: Low.
+
+- **Scenario**: Stale cache entry after post-commit invalidation failure keeps archived agent visible in metadata lists briefly.
   - **Severity**: Medium
   - **Affected area**: Availability / Lifecycle integrity
-  - **Mitigation**: Post-commit `invalidate()` with `reportError` on failure + bounded `60s` item TTL.
-  - **Residual risk**: Low (at most 60s under Redis/cache outage).
+  - **Mitigation**: Post-commit `invalidate()` (`deleteByTags`/`delete`) with `reportError` on failure + bounded `60s` item / `300s` list TTLs (and direct DB reads on execution, so archived agents immediately return `404` when invoked).
+  - **Residual risk**: Low (metadata-list staleness at most 60–300s under cache outage; zero stale execution).
 
 ---
 
@@ -551,26 +627,26 @@ Per `BACKWARD_COMPATIBILITY.md`:
 |---|---|---|---|
 | root `AGENTS.md` | No direct ORM relationships between modules | Compliant | User/org/tenant references are plain UUID FK columns. |
 | root `AGENTS.md` | Filter by `organization_id` + `tenant_id` | Compliant | Every query, unique index, cache key/tag, per-call `agentDefinition`, and workflow bridge lookup is scoped to `(tenant_id, organization_id)` (unscoped workflow calls stay static-only). |
-| root `AGENTS.md` | Optimistic locking on user-editable entities | Compliant | `updated_at` column + `x-om-ext-optimistic-lock-expected-updated-at` (`buildOptimisticLockHeader` / `surfaceRecordConflict`) on draft updates, publish, archive. |
-| root `AGENTS.md` | Update `privacy.ts` and `data-exit.ts` | Compliant | `agent_definitions` explicitly classified in `privacy.ts` and registered in `data-exit.ts`. |
+| root `AGENTS.md` | Optimistic locking on user-editable entities | Compliant | `updated_at` column + required `x-om-ext-optimistic-lock-expected-updated-at` (`buildOptimisticLockHeader` / `surfaceRecordConflict`) on `PUT`, `publish`, `archive`, and `DELETE`. |
+| root `AGENTS.md` | Update `privacy.ts` and `data-exit.ts` | Compliant | `agent_orchestrator.agent_definitions` data class (`agentDefinitionsPrivacyHandler`) in `privacy.ts` and explicit `allowFields` in `data-exit.ts` (`instructions`/`sample_input` omitted). |
 | root `AGENTS.md` | Money value objects (`Money`/`MoneyColumns`) | N/A | No monetary fields added. |
-| root `AGENTS.md` | Run `yarn generate` after auto-discovered files | Compliant | Scheduled in Phase 2 (routes/commands/events/acl) and Phase 3 (pages). |
-| `BACKWARD_COMPATIBILITY.md` | Additive OSS contracts + Pre-GA Step 4 upgrade notes | Compliant | OSS `ai-assistant` & `core/workflows` changes are strictly optional/additive; `upgrade-notes/unreleased/` fragment planned in Phase 2. |
-| `agent_orchestrator/AGENTS.md` | Propose-only (`isMutation: false`), stacked migrations, `encryption.ts` maps, `acl.ts`/`setup.ts` parity | Compliant | Two-layer compiler + runtime defense (`agentNoBypassSubscriber` accurately noted as inactive without `runAs`); stacked migration + snapshot; `instructions`/`sample_input` encrypted; `agents.author` wired with `sync-role-acls`. |
-| `packages/core/AGENTS.md` | Routes export `metadata` and `openApi`, run mutation guards | Compliant | All `/api/agent_orchestrator/agent-definitions/**` routes specify `metadata`, `openApi`, and `runRouteMutationGuards`. |
-| `.ai/lessons/` | Request-path budget & forked-EM command log snapshots | Compliant | Request-path budget table in API Contracts; forked `em` + `extractUndoPayload()` mandated in Commands section. |
-| `packages/ui/AGENTS.md` + `.ai/ds-rules.md` | Canonical UI primitives, semantic tokens, zero new `"use client"` page roots, zero heavy client libs | Compliant | New authoring pages are server roots; split into < 250 LOC client islands; zero Monaco/CodeMirror. |
-| `packages/cache/AGENTS.md` & `events/AGENTS.md` | DI cache with tenant-scoped tags & singular event IDs | Compliant | `60s`/`300s` TTLs, post-commit invalidation with `reportError`, singular `agent_definition.*` events. |
+| root `AGENTS.md` | Run `yarn generate` & ship tests with each change | Compliant | `yarn generate` in Phases 2–3; Playwright API integration test `TC-AGENT-UIDEF-001` ships in Phase 2, UI tests `TC-AGENT-UIDEF-002`/`003` in Phase 3. |
+| `BACKWARD_COMPATIBILITY.md` | Additive OSS contracts + Pre-GA Step 4 upgrade notes | Compliant | OSS `ai-assistant` & `core/workflows` changes are strictly optional/additive; `upgrade-notes/unreleased/` fragments ship in Phase 0 PR and Phase 2 PR. |
+| `agent_orchestrator/AGENTS.md` | Propose-only (`isMutation: false`), stacked migrations, `encryption.ts` maps, `acl.ts`/`setup.ts` parity | Compliant | Compiler (`const`/`enum` `allowedActions`) + live pre-persistence enforcement (`shapeResult`/`NativeAgentRunner`) + `readOnly`/`mutationPolicy: 'read-only'`; stacked migration + snapshot; `instructions`/`sample_input` encrypted; `agents.author` wired with `sync-role-acls`. |
+| `packages/core/AGENTS.md` | Routes export `metadata` and `openApi`, run mutation guards | Compliant | Custom routes (justified by multi-version grouped rows per `agent_id`) export `metadata`, `openApi`, and wire `runRouteMutationGuards`. |
+| `.ai/lessons/` | Dispatcher `ctx.auth`, request-path budget & forked-EM command log snapshots | Compliant | New routes and touched existing routes use `ctx.auth`; reconciled per-route query budget in API Contracts; forked `em`, `extractUndoPayload()`, stale-state `undo`/`redo` guards mandated in Commands section. |
+| `packages/ui/AGENTS.md` + `.ai/ds-rules.md` | Canonical UI primitives, dialog shortcuts, semantic tokens, zero new `"use client"` page roots, zero heavy client libs | Compliant | New authoring pages are server roots; 0 new client files >300 LOC (3 touched legacy pages kept minimal-diff); `Cmd/Ctrl+Enter`/`Escape` + `<Kbd>` on drawer & confirm dialogs; 5-locale i18n key prefixes specified; zero Monaco/CodeMirror. |
+| `packages/cache/AGENTS.md` & `events/AGENTS.md` | DI cache with tenant-scoped tags, no plaintext sensitive data, singular event IDs | Compliant | Cache stores only non-sensitive `CachedAgentDefinitionMeta` (`60s`/`300s` TTLs); execution reads directly via `findOneWithDecryption`; post-commit `deleteByTags`/`delete` with `reportError`; singular `agent_definition.*` events. |
 
 ### Internal Consistency Check
 
 | Check | Status | Notes |
 |---|---|---|
-| Data models match API contracts & compiler | Pass | `allowed_actions`, `facts` (`AgentFact`), `outcome_schema`, `updated_at`, and size caps align across entity, compiler, and routes. |
-| API contracts match UI/UX & Playground flows | Pass | `/catalog` (including `allowedActions`), CRUD, `/publish`, `/archive` (`includeDraft`), `DELETE`, `instructionsRedacted`, and draft `/run` (`lifecycle`) map 1:1 to UI surfaces. |
-| Phase 0 call-site table matches codebase | Pass | All 19 non-test files (25 call sites) + `index.ts` export accounted for with explicit scoped vs static-only dispositions. |
-| Lifecycle states, commands & undo contracts align | Pass | Complete state × action × undo matrix eliminates all undefined transitions. |
-| Acceptance criteria trace to phases & tests | Pass | AC-1 through AC-8 map every requirement to a phase and concrete Jest/Playwright tests. |
+| Data models match API contracts & compiler | Pass | `allowed_actions`, `facts` (`AgentFact`), `outcome_schema`, `updated_at`, `source: 'draft'`, privacy/data-exit, and size caps align across entity, compiler, and routes. |
+| API contracts match UI/UX & Playground flows | Pass | `/catalog` (`getToolRegistry`/`listSkillEntries`/`resolveServerActionRisk`), CRUD, `/publish`, `/archive` (`includeDraft`), required-lock `DELETE`, `instructions`/`sampleInput` redaction, and draft `/run` (`lifecycle`/`source: 'draft'`) map 1:1 to UI surfaces. |
+| Phase 0 call-site table matches codebase | Pass | All 19 non-test files (25 call sites) + `index.ts` export accounted for with explicit scoped vs static-only dispositions and Phase 0 upgrade note. |
+| Lifecycle states, commands, undo & redo align | Pass | Complete state × action × undo matrix, archive-before-promote publish ordering, `409` stale-state undo guards, and `handler.redo` semantics leave no undefined transitions. |
+| Acceptance criteria trace to phases & tests | Pass | AC-1 through AC-8 align phases with Jest and `TC-AGENT-UIDEF-001..003` Playwright tests. |
 
 ### Non-Compliant Items
 - None.
@@ -583,11 +659,10 @@ Per `BACKWARD_COMPATIBILITY.md`:
 ## Changelog
 
 ### 2026-12-24
-- Authored initial specification resolving stakeholder scope questions (Phase 0 included as PR 1, MVP includes `skills` + `FACTS`, custom `AgentPrincipal` deferred) and initial adversarial/UX review refinements.
-- **Audit Round 1 revision (Decisions 1A, 2A, 3A applied):**
-  - Added per-call, server-only `agentDefinition` seam in OSS `@open-mercato/ai-assistant` (`runAiAgentObject`/`resolveAiAgentTools`/`checkAgentPolicy`), explicit override/allowlist rules for `custom.*`, and static-only `AiAgentRunDispatcher` boundary (C1, C4).
-  - Added `allowed_actions` (`AgentDefinition`/API/catalog/UI), fail-closed `{ options[], rationale? }` proposal envelope validation (`422 agent_definition_invalid_proposal_envelope`), `attachStrictModelSchema`, and managed proposal envelope mode in `OutcomeSchemaEditor` (C2).
-  - Added scoped `AgentWorkflowBridge` (`listAgentOutcomeContracts`/`listAgentAccessRequirements`) and additive per-request contract resolution in OSS `packages/core/src/modules/workflows/` across all 6 workflow caller sites (C3).
-  - Replaced `~51` estimate with the verified 19-file (25-call) + `index.ts` Phase 0 disposition table and added reserved `custom.` prefix guards in static agent registration (C4).
-  - Corrected all 7 codebase mismatches: `/backend/agents*` and `/backend/playground` routes, existing `"use client"` page roots, disabled tooltip `New agent` button, `AgentFact` + new `agentFactSchema`, `x-om-ext-optimistic-lock-expected-updated-at` header, removal of inaccurate `agentNoBypassSubscriber` claim, and `source` wire field vs `definitionSource` (C5).
-  - Added complete Lifecycle State × Action × Undo transition table, full API request/response/error schemas, `lifecycle` in `agentRunRequestSchema`, `instructionsRedacted` on `GET /agents/:id`, Playground draft loading + no-silent-fallback error state, `/backend/agents/[id]` UI actions, editor loading/403/404 states, AC-1..AC-8 traceability table, Phase 0–3 dependencies & exit gates, `Overview`/`Proposed Solution`/`Migration & Compatibility` sections, `upgrade-notes/unreleased/` plan, `resolveAgentDefinitionHash` + expanded hash inputs, request-path cost budget, forked-EM command log snapshots + `extractUndoPayload()`, `yarn generate` / `sync-role-acls`, and promoted status to `Ready` (C6–C8, BC, R1–R6).
+- Authored initial specification resolving stakeholder scope questions (Phase 0 included as PR 1, MVP includes `skills` + `FACTS`, custom `AgentPrincipal` deferred).
+- **Pre-implementation audit revisions (Decisions 1A, 2A, 3A + Rounds 1–2):**
+  - Added per-call, server-only `agentDefinition` seam in OSS `@open-mercato/ai-assistant` (`runAiAgentObject`/`resolveAiAgentTools`/`checkAgentPolicy`) with explicit override/allowlist rules, static-only `AiAgentRunDispatcher`, and scoped `AgentWorkflowBridge` + per-request contract resolution across all 6 OSS `core/workflows` caller sites.
+  - Added `allowed_actions`, fail-closed `{ options[], rationale? }` proposal envelope validation requiring `const`/`enum` within `allowedActions` (`422` on open `type: string`), live pre-persistence `allowedActions` enforcement in `shapeResult`/`NativeAgentRunner` (removing the inaccurate `executeProposal` claim), managed proposal envelope mode in `OutcomeSchemaEditor`, and authored vs. skill-merged `effectiveInstructions`/`effectiveTools` + skill-inclusive `definition_hash`.
+  - Replaced plaintext caching with non-sensitive `CachedAgentDefinitionMeta` (direct `findOneWithDecryption` on execution/author reads, per-entry stale isolation in `agentRegistry.list()`, `503` mapping in `agentRunErrorResponse` and rerun).
+  - Aligned codebase contracts and budgets: verified 19-file (25-call) Phase 0 table + `custom.` prefix guard, `ctx.auth` on new and touched routes, real symbols (`loadAllModuleTools`/`getToolRegistry`, `ensureSkillsLoaded`/`listSkillEntries`, `resolveServerActionRisk`, `AgentFact` + `agentFactSchema`, `x-om-ext-optimistic-lock-expected-updated-at`, `/backend/agents*` & `/backend/playground`, wire `source: 'code' | 'file' | 'ui'`), reconciled per-route query budgets, and Client Blob Guardrail split (0 new client files >300 LOC; minimal-diff bounds on 3 legacy pages).
+  - Hardened lifecycle, draft dry-runs, and compliance: `source: 'draft'` on `AgentRun`/`AgentProposal` (excluded from Caseload & blocked in `commands/dispose.ts`, token route `403`, rerun `409`), `sampleInput` redacted for non-authors alongside `instructions`, archive-before-promote publish ordering, `409` stale-state undo guards + `handler.redo`, required lock header on `DELETE`, concrete `privacy.ts`/`data-exit.ts` declarations, `makeCrudRoute` rationale, `Cmd/Ctrl+Enter`/`Escape` + `<Kbd>` dialogs, 5-locale i18n key prefixes, Phase 0 + Phase 2 `upgrade-notes/unreleased/` fragments, and phase-aligned AC-1..AC-8 with `TC-AGENT-UIDEF-001..003` Playwright tests. Promoted status to `Ready`.
