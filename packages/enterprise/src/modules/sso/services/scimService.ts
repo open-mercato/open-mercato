@@ -486,6 +486,7 @@ export class ScimService {
       } as RequiredEntityData<SsoUserDeactivation>)
       txEm.persist(deactivation)
     }
+    await this.setUserActiveInTransaction(txEm, userId, scope, false)
     const sessionWhere: FilterQuery<Session> = { user: userId }
     await txEm.nativeDelete(Session, sessionWhere)
     return deactivation
@@ -501,6 +502,38 @@ export class ScimService {
     )
     if (deactivation && !deactivation.reactivatedAt) {
       deactivation.reactivatedAt = new Date()
+      // Only restore the account flag when this SCIM deactivation was the last open one, so a
+      // reactivation never re-enables a user another identity provider still keeps deactivated.
+      const otherOpenDeactivations = await txEm.count(SsoUserDeactivation, {
+        userId,
+        reactivatedAt: null,
+        id: { $ne: deactivation.id },
+      })
+      if (otherOpenDeactivations === 0) {
+        await this.setUserActiveInTransaction(txEm, userId, scope, true)
+      }
+    }
+  }
+
+  /**
+   * Mirror SCIM `active` onto the user's account flag (`isConfirmed`, the "Active" switch on the
+   * user form) so every platform check that honours it — notification recipients, e-mail and push
+   * delivery, session eligibility — treats an IdP-deactivated user like a manually deactivated one.
+   */
+  private async setUserActiveInTransaction(
+    txEm: EntityManager,
+    userId: string,
+    scope: ScimScope,
+    active: boolean,
+  ): Promise<void> {
+    const user = await findOneWithDecryption(
+      txEm, User,
+      { id: userId, organizationId: scope.organizationId, deletedAt: null },
+      {},
+      { tenantId: scope.tenantId ?? null, organizationId: scope.organizationId },
+    )
+    if (user && user.isConfirmed !== active) {
+      user.isConfirmed = active
     }
   }
 
