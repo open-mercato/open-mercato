@@ -48,8 +48,8 @@
 | 6 | 6.6 | Clean scripts/dev.mjs, restore loopback in dev-mcp.mjs, and run template:sync:fix | inline | done | b7d1cc7bf0b |
 | 6 | 6.7 | Remove Build opencode container step from GitHub Actions CI workflow | inline | done | ee82bbe462b |
 | 6 | 6.8 | Update scripts/__tests__ for removed OpenCode infra and loopback dev MCP host | inline | done | c012ea33000 |
-| 7 | 7.1 | Remove agent_orchestrator opencode keys from scripts/i18n-baseline.json | inline | todo | — |
-| 7 | 7.2 | Relocate Azure Responses-API docs and delete opencode-runtime and Windows guide | inline | todo | — |
+| 7 | 7.1 | Remove agent_orchestrator opencode keys from scripts/i18n-baseline.json | inline | done | 0e765341dea |
+| 7 | 7.2 | Relocate Azure Responses-API docs and delete opencode-runtime and Windows guide | inline | done | pending |
 | 7 | 7.3 | Rename om-create-opencode-agent skill to om-create-file-agent and clean skills | inline | todo | — |
 | 7 | 7.4 | Update apps/docs, READMEs, Windows manuals, .ai/docs, and AGENTS.md files | inline | todo | — |
 | 7 | 7.5 | Update create-app agentic harness files and guard tests | inline | todo | — |
