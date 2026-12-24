@@ -1,10 +1,5 @@
 /**
- * Rolls the orchestrator's four runtime dependencies into one tile-sized model.
- *
- * The overview used to spend a full-width card on web search alone, while MCP
- * and OpenCode — the two things whose absence stops an agent running at all —
- * were not on the page. One tile carries all four, so "is the fleet's plumbing
- * up" is a glance rather than a tour.
+ * Rolls the orchestrator's runtime dependencies into one tile-sized model.
  *
  * PURE. The fetching lives in the component; the verdicts live here so they can
  * be tested without a DOM, and so the rollup rule is written once.
@@ -23,7 +18,7 @@ export type HealthState = 'ok' | 'unknown' | 'degraded' | 'down' | 'error'
  */
 const SEVERITY: Record<HealthState, number> = { ok: 0, unknown: 1, degraded: 2, down: 3, error: 4 }
 
-export type HealthIndicatorId = 'webSearch' | 'mcp' | 'opencode' | 'opencodeMcp' | 'otelExport'
+export type HealthIndicatorId = 'webSearch' | 'mcp' | 'otelExport'
 
 /** What calling an adapter's health check costs. See `packages/web-research`. */
 export type ProbeCost = 'free' | 'heavy' | 'billable'
@@ -64,8 +59,6 @@ export type WebSearchHealthPayload = {
 
 export type AiRuntimeHealthPayload = {
   status?: 'ok' | 'error'
-  opencode?: { healthy: boolean; version: string }
-  mcp?: Record<string, { status: string; error?: string }>
   mcpHealth?: { healthy: boolean; status?: string; tools?: number }
   message?: string
 }
@@ -82,7 +75,7 @@ export function isWebSearchHealthPayload(value: unknown): value is WebSearchHeal
 export function isAiRuntimeHealthPayload(value: unknown): value is AiRuntimeHealthPayload {
   if (typeof value !== 'object' || value === null) return false
   const candidate = value as Record<string, unknown>
-  return 'status' in candidate || 'opencode' in candidate || 'mcpHealth' in candidate
+  return 'status' in candidate || 'mcpHealth' in candidate
 }
 
 /**
@@ -134,28 +127,17 @@ export function deriveWebSearchIndicator(
 }
 
 /**
- * MCP, OpenCode, and the binding between them. They are reported separately
- * because they fail separately and are fixed in different places: an MCP server
- * that is up while OpenCode cannot see it is a config problem, not an outage,
- * and the tile should not blur the two into one amber dot.
+ * Direct MCP server health derived from `/api/ai_assistant/health`.
  */
 export function deriveRuntimeIndicators(
   payload: AiRuntimeHealthPayload | null,
   fetchFailed = false,
 ): HealthIndicator[] {
   if (fetchFailed) {
-    return [
-      { id: 'mcp', state: 'error', detail: null },
-      { id: 'opencode', state: 'error', detail: null },
-      { id: 'opencodeMcp', state: 'error', detail: null },
-    ]
+    return [{ id: 'mcp', state: 'error', detail: null }]
   }
   if (!payload) {
-    return [
-      { id: 'mcp', state: 'unknown', detail: null },
-      { id: 'opencode', state: 'unknown', detail: null },
-      { id: 'opencodeMcp', state: 'unknown', detail: null },
-    ]
+    return [{ id: 'mcp', state: 'unknown', detail: null }]
   }
 
   const mcp: HealthIndicator = payload.mcpHealth
@@ -169,34 +151,7 @@ export function deriveRuntimeIndicators(
       }
     : { id: 'mcp', state: 'unknown', detail: null }
 
-  const opencode: HealthIndicator = payload.opencode
-    ? {
-        id: 'opencode',
-        state: payload.opencode.healthy ? 'ok' : 'down',
-        detail: payload.opencode.version || null,
-      }
-    : {
-        id: 'opencode',
-        // A top-level `error` IS the OpenCode probe failing — that is the branch
-        // `handleOpenCodeHealth` returns when the client throws.
-        state: payload.status === 'error' ? 'down' : 'unknown',
-        detail: payload.message ?? null,
-      }
-
-  const bindings = Object.entries(payload.mcp ?? {})
-  let opencodeMcp: HealthIndicator
-  if (bindings.length === 0) {
-    opencodeMcp = { id: 'opencodeMcp', state: 'unknown', detail: null }
-  } else {
-    const broken = bindings.filter(([, binding]) => binding.status !== 'connected')
-    opencodeMcp = {
-      id: 'opencodeMcp',
-      state: broken.length === 0 ? 'ok' : broken.length === bindings.length ? 'down' : 'degraded',
-      detail: broken.length > 0 ? broken.map(([name]) => name).join(', ') : null,
-    }
-  }
-
-  return [mcp, opencode, opencodeMcp]
+  return [mcp]
 }
 
 export type OtelExportHealthPayload = {

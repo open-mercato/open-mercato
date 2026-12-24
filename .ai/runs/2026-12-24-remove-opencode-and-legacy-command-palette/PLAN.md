@@ -21,8 +21,8 @@
 | 2 | 2.2 | Remove submit_outcome tool and OpenCode DI bindings from agent_orchestrator | inline | done | 1af295087ea |
 | 2 | 2.3 | Remove OpenCode dispatch and add fail-closed native file-agent and artifact guards | inline | done | 0c4ee8a67d7 |
 | 2 | 2.4 | Remove agentRunSessionStore fallback from activeAgent and webSearch guardrails | inline | done | 96570f13f3f |
-| 2 | 2.5 | Add AgentRuntimeUnsupportedError and clean trace, eval, event, and comment references | inline | done | pending |
-| 2 | 2.6 | Update agent_orchestrator health, UI, API routes, CLI, and i18n | inline | todo | — |
+| 2 | 2.5 | Add AgentRuntimeUnsupportedError and clean trace, eval, event, and comment references | inline | done | fe320d4ed46 |
+| 2 | 2.6 | Update agent_orchestrator health, UI, API routes, CLI, and i18n | inline | done | pending |
 | 2 | 2.7 | Hard-drop agent_run_sessions table, encryption_maps cleanup, privacy, and tableInventory | inline | todo | — |
 | 2 | 2.8 | Update agent_orchestrator unit, guard, rotation CLI, and integration tests | inline | todo | — |
 | 3 | 3.1 | Extract mcp-health helper and delete OpenCode and Legacy Command Palette in ai-assistant | inline | todo | — |
