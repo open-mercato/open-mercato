@@ -24,12 +24,15 @@ import {
 import { emitAgentOrchestratorEvent } from '../../events'
 import { orderedMilestones } from '../../lib/tasks/milestones'
 import {
+  GENERATED_WORKFLOW_METADATA,
+  buildSingleAgentWorkflow,
   generatedWorkflowId,
   materializeSingleAgentWorkflow,
+  readOwnedWorkflowSnapshot,
   readWorkflowFacts,
   removeGeneratedWorkflow,
 } from '../../lib/processes/materializeAgentWorkflow'
-import { authorizeProcessWorkflowGrant } from '../../lib/processes/workflowGrant'
+import { authorizeProcessWorkflowEdit, authorizeProcessWorkflowGrant } from '../../lib/processes/workflowGrant'
 import { syncProcessSchedule } from '../../lib/tasks/schedule'
 import {
   computeProcessKpiSummaries,
@@ -72,6 +75,94 @@ function requireScope(ctx: CrudCtx): { tenantId: string; organizationId: string 
 }
 
 /**
+ * Authorises a process write against the bound workflow's execution grant and
+ * execution-edit rules BEFORE persisting the process row or materializing the
+ * workflow definition.
+ *
+ * Returns the effective `grantedFeatures` to materialize (preserving an
+ * existing grant when an update omits `grantedFeatures`).
+ */
+async function authorizeProcessWrite(
+  ctx: CrudCtx,
+  input: {
+    processDefinitionId: string
+    processCreatedBy?: string | null
+    tenantId: string
+    organizationId: string
+    workflowMode: ProcessWorkflowMode
+    workflowId: string | null
+    singleAgent?: ProcessSingleAgent | null
+    milestones?: ProcessDefinition['milestones']
+    enabled: boolean
+    grantedFeatures?: string[]
+  },
+): Promise<{ resolvedGrantedFeatures: string[] }> {
+  if (input.workflowMode === 'single_agent') {
+    if (!input.singleAgent) {
+      throw new CrudHttpError(400, { error: 'Single-agent process requires an agent' })
+    }
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const targetWorkflowId = input.workflowId ?? generatedWorkflowId(input.processDefinitionId)
+    const snapshot = await readOwnedWorkflowSnapshot(ctx.container, em, {
+      workflowId: targetWorkflowId,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+    })
+    if (!snapshot.ok) {
+      throw new CrudHttpError(503, {
+        error: 'The workflows module is unavailable, so the process workflow could not be generated.',
+      })
+    }
+    const existingWorkflow = snapshot.definition
+    const currentGrant = Array.isArray(existingWorkflow?.grantedFeatures)
+      ? existingWorkflow.grantedFeatures
+      : []
+    const requestedGrant =
+      input.grantedFeatures === undefined ? currentGrant : input.grantedFeatures
+    const nextDefinition = buildSingleAgentWorkflow({
+      singleAgent: input.singleAgent,
+      milestoneKeys: orderedMilestones(input.milestones ?? []).map((milestone) => milestone.key),
+    })
+    const grantFailure = await authorizeProcessWorkflowEdit(ctx, {
+      requested: requestedGrant,
+      existingWorkflow: existingWorkflow
+        ? {
+            ...existingWorkflow,
+            createdBy: existingWorkflow.createdBy ?? input.processCreatedBy ?? null,
+          }
+        : null,
+      nextWorkflow: {
+        definition: nextDefinition,
+        metadata: GENERATED_WORKFLOW_METADATA,
+        enabled: input.enabled,
+      },
+    })
+    if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
+    return { resolvedGrantedFeatures: requestedGrant }
+  }
+
+  if (input.grantedFeatures === undefined) {
+    return { resolvedGrantedFeatures: [] }
+  }
+  let currentGrant: string[] = []
+  if (input.workflowId) {
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const facts = await readWorkflowFacts(ctx.container, em, {
+      workflowIds: [input.workflowId],
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+    })
+    currentGrant = facts.get(input.workflowId)?.grantedFeatures ?? []
+  }
+  const grantFailure = await authorizeProcessWorkflowGrant(ctx, {
+    requested: input.grantedFeatures,
+    current: currentGrant,
+  })
+  if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
+  return { resolvedGrantedFeatures: input.grantedFeatures }
+}
+
+/**
  * Binds the definition to a workflow, generating one when the author chose the
  * single-agent shortcut, then syncs the declared schedules.
  *
@@ -87,8 +178,6 @@ async function bindWorkflowAndSchedule(
   entity: ProcessDefinition,
   ctx: CrudCtx,
   input: {
-    /** The grant the bound workflow already carries, so a no-op change needs no gate. */
-    currentGrantedFeatures?: string[]
     workflowMode: 'single_agent' | 'workflow'
     /**
      * NOT stored on the definition: the generated workflow is the source of
@@ -99,17 +188,23 @@ async function bindWorkflowAndSchedule(
     grantedFeatures?: string[]
   },
 ): Promise<void> {
-  // Declaring what a workflow may DO is a privilege decision, and it does not
-  // come free with `processes.manage`. Core gates its own definitions API on
-  // `workflows.definitions.grant_features` plus a subset check against the
-  // saving user's own features; routing a grant through this module without the
-  // same gates would be a way to mint a principal holding features the author
-  // does not hold.
-  const grantFailure = await authorizeProcessWorkflowGrant(ctx, {
-    requested: input.grantedFeatures ?? [],
-    current: input.currentGrantedFeatures ?? [],
+  // Declaring or modifying what a granted workflow executes is a privilege
+  // decision that does not come free with `processes.manage`. Re-check right
+  // before materializing via `authorizeWorkflowDefinitionEdit` (and before
+  // persisting in `applyToEntity`/`beforeCreate`) so an unauthorized edit can
+  // neither mutate the process row nor rewrite its materialized workflow.
+  const { resolvedGrantedFeatures } = await authorizeProcessWrite(ctx, {
+    processDefinitionId: entity.id,
+    processCreatedBy: entity.createdBy ?? null,
+    tenantId: entity.tenantId,
+    organizationId: entity.organizationId,
+    workflowMode: input.workflowMode,
+    workflowId: entity.workflowId,
+    singleAgent: input.singleAgent,
+    milestones: entity.milestones ?? [],
+    enabled: entity.enabled,
+    grantedFeatures: input.grantedFeatures,
   })
-  if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
 
   if (input.workflowMode === 'single_agent') {
     const singleAgent = input.singleAgent
@@ -123,7 +218,7 @@ async function bindWorkflowAndSchedule(
       description: entity.description,
       singleAgent,
       milestoneKeys: orderedMilestones(entity.milestones ?? []).map((milestone) => milestone.key),
-      grantedFeatures: input.grantedFeatures ?? [],
+      grantedFeatures: resolvedGrantedFeatures,
       enabled: entity.enabled,
       tenantId: entity.tenantId,
       organizationId: entity.organizationId,
@@ -371,11 +466,25 @@ const crud = makeCrudRoute<
   update: {
     schema: updateSchemaWithSemantics,
     getId: (input) => input.id,
-    applyToEntity: (entity, input) => {
+    applyToEntity: async (entity, input, ctx) => {
       const row = entity as ProcessDefinition
+      const binding = resolveProcessWorkflowBinding(row.id, input)
+      const nextMilestones = input.milestones !== undefined ? input.milestones : (row.milestones ?? [])
+      const nextEnabled = input.enabled !== undefined ? input.enabled : row.enabled
+      await authorizeProcessWrite(ctx, {
+        processDefinitionId: row.id,
+        processCreatedBy: row.createdBy ?? null,
+        tenantId: row.tenantId,
+        organizationId: row.organizationId,
+        workflowMode: binding.workflowMode,
+        workflowId: binding.workflowId ?? row.workflowId,
+        singleAgent: input.singleAgent,
+        milestones: nextMilestones,
+        enabled: nextEnabled,
+        grantedFeatures: input.grantedFeatures,
+      })
       if (input.name !== undefined) row.name = input.name
       if (input.description !== undefined) row.description = input.description ?? null
-      const binding = resolveProcessWorkflowBinding(row.id, input)
       row.workflowMode = binding.workflowMode
       if (binding.workflowId) row.workflowId = binding.workflowId
       if (input.inputDefaults !== undefined) row.inputDefaults = input.inputDefaults ?? null
@@ -409,15 +518,19 @@ const crud = makeCrudRoute<
       await attachWorkflowFacts(ctx.container, em, { tenantId, organizationId }, items)
       await attachKpiSummaryProjection(em, { tenantId, organizationId }, items)
     },
+    beforeCreate: async (input, ctx) => {
+      const grantFailure = await authorizeProcessWorkflowGrant(ctx, {
+        requested: input.grantedFeatures ?? [],
+        current: [],
+      })
+      if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
+    },
     afterCreate: async (entity, ctx) => {
       const row = entity as ProcessDefinition
       await bindWorkflowAndSchedule(row, ctx, {
         workflowMode: ctx.input.workflowMode,
         singleAgent: ctx.input.singleAgent,
         grantedFeatures: ctx.input.grantedFeatures,
-        // A brand-new definition holds no grant yet, so every feature it asks
-        // for is a change and must be authorised.
-        currentGrantedFeatures: [],
       })
       await emitAgentOrchestratorEvent('agent_orchestrator.process_definition.created', {
         id: row.id,
@@ -429,17 +542,10 @@ const crud = makeCrudRoute<
     },
     afterUpdate: async (entity, ctx) => {
       const row = entity as ProcessDefinition
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const facts = await readWorkflowFacts(ctx.container, em, {
-        workflowIds: [row.workflowId].filter(Boolean),
-        tenantId: row.tenantId,
-        organizationId: row.organizationId,
-      })
       await bindWorkflowAndSchedule(row, ctx, {
         workflowMode: ctx.input.workflowMode,
         singleAgent: ctx.input.singleAgent,
         grantedFeatures: ctx.input.grantedFeatures,
-        currentGrantedFeatures: facts.get(row.workflowId)?.grantedFeatures ?? [],
       })
       await emitAgentOrchestratorEvent('agent_orchestrator.process_definition.updated', {
         id: row.id,
