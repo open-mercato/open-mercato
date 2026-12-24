@@ -618,6 +618,7 @@ Apply requests with a repeated row number receive HTTP 400 before any adjustment
 | TC-WMS-IMPORT-SEP-001 | API/UI | Validate quoted semicolon CSV and apply a UTF-8 upload through the Polish import dialog | six columns map, one row posts, and the balance reflects the imported quantity |
 | TC-WMS-IMPORT-RETRY-001 | UI/API | Download the import template, upload a comma file, and retry after a location moves during the batch | partial apply stays open, revalidation keeps the original batch ID, and each movement and balance change occurs once |
 | TC-WMS-INACTIVE-LOC-001 | API/UI | Receive, move in, positive adjust and a raising cycle count into an inactive location | each returns `422 inactive_location` and on-hand is unchanged; moving out and a negative adjust still work; the Move dialog shows the translated message |
+| TC-WMS-LOT-VARIANT-001 | API | Change the variant of a lot with stock, of the same lot after its stock is adjusted back to zero, and of an unused lot | the first two return `409 lot_variant_in_use` and the lot keeps its variant; the unused lot moves |
 
 ### Unit Coverage
 

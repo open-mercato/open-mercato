@@ -161,4 +161,24 @@ describe('wms.lots.update variant reassignment guard', () => {
     expect(store.lot.catalogVariantId).toBe(VARIANT_A)
     expect(store.em.flush).toHaveBeenCalledTimes(1)
   })
+
+  it('undoes other edits on a lot that holds stock when the snapshot names its variant in another letter case', async () => {
+    const store = createStore(InventoryBalance)
+    const before = {
+      ...store.lot,
+      catalogVariantId: VARIANT_A.toUpperCase(),
+      status: 'hold',
+      createdAt: store.lot.createdAt.toISOString(),
+      updatedAt: store.lot.updatedAt.toISOString(),
+    }
+
+    expect(
+      await handler()
+        .undo({ logEntry: { commandPayload: { undo: { before } } }, ctx: store.ctx })
+        .catch((error: unknown) => error),
+    ).toBeUndefined()
+    expect(store.lot.status).toBe('hold')
+    expect(store.referenceQueries).toEqual([])
+    expect(store.em.flush).toHaveBeenCalledTimes(1)
+  })
 })
