@@ -56,8 +56,20 @@ function setup(...initial: CustomerDictionaryEntry[]) {
     return {
       isInTransaction: () => inTransaction,
       begin: async () => { trace.push('begin'); inTransaction = true },
-      execute: async (_sql: string, params: string[]) => {
+      execute: async (sql: string, params: [string] | [string, string[], string, string, string]) => {
         expect(inTransaction).toBe(true)
+        if (params.length === 5) {
+          expect(releaseLock).toBeDefined()
+          expect(sql).toMatch(/^\s*select id\s+from customer_dictionary_entries/)
+          expect(sql).toMatch(/\blimit 1\s*$/)
+          const [queryTenantId, organizations, kind] = params
+          expect(organizations).toEqual([organizationId, ancestorId])
+          const match = Array.from(rows.values()).find((entry) =>
+            entry.tenantId === queryTenantId && organizations.includes(entry.organizationId) && entry.kind === kind
+            && (entry.normalizedValue.trim() || entry.value.trim()),
+          )
+          return match ? [{ id: match.id }] : []
+        }
         expect(params).toEqual([`customers:contact-point-types:${tenantId}`])
         const waitingFor = previousLock
         previousLock = new Promise((resolve) => { releaseLock = resolve })
@@ -174,11 +186,33 @@ describe('contact-type dictionary transactions', () => {
   })
 
   it.each([ancestorId, organizationId])('leaves a populated chain intact when an entry exists at %s', async (org) => {
-    const { ctx, rows } = setup(row('existing', org))
+    const existing = row('existing', org)
+    existing.normalizedValue = '\t\u00a0'
+    const { ctx, rows } = setup(existing)
     const input = { ...base, value: 'work' }
     const result = await create.execute(input, ctx)
     expect(rows.size).toBe(2)
     expect((await createLog(input, result, ctx)).undo.materializedDefaults).toEqual([])
+  })
+
+  it('checks a large populated chain without hydrating entries', async () => {
+    const entries = Array.from({ length: 1_000 }, (_, index) => row(`existing-${index}`, index % 2 ? ancestorId : organizationId))
+    const { ctx, rows } = setup(...entries)
+    const input = { ...base, value: 'after-hours' }
+    const result = await create.execute(input, ctx)
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(rows.size).toBe(entries.length + 1)
+    expect((await createLog(input, result, ctx)).undo.materializedDefaults).toEqual([])
+  })
+
+  it('materializes defaults when the chain contains only blank keys and a sibling has a nonblank key', async () => {
+    const { ctx, rows } = setup(row('\t\u00a0'), row('   ', ancestorId), row('sibling', siblingId))
+    const input = { ...base, value: 'after-hours' }
+    const result = await create.execute(input, ctx)
+    expect(rows.size).toBe(7)
+    expect((await createLog(input, result, ctx)).undo.materializedDefaults.map(({ value }) => value)).toEqual([
+      'work', 'mobile', 'private',
+    ])
   })
 
   it('serializes competing first creates before the chain read', async () => {

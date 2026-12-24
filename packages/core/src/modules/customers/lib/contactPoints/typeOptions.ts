@@ -17,6 +17,7 @@ type ParentScope = Scope & { parentKind: CustomerEntityKind }
 type DictionaryScope = Scope & { storedKind: ReturnType<typeof contactTypeDictionaryKindForParent> }
 type TypeEntry = { label: string; color: string | null; icon: string | null }
 const trimCharacters = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+const contactTypeKeySql = "coalesce(nullif(btrim(normalized_value, ?), ''), lower(btrim(value, ?)))"
 type TypeEntryWithValue = TypeEntry & { value: string }
 type TypeOption = TypeEntry & { value: string; isDefault: boolean }
 
@@ -38,6 +39,18 @@ function contactTypeKey(value: string): string {
 
 export function contactTypeEntryKey(entry: Pick<CustomerDictionaryEntry, 'value' | 'normalizedValue'>): string {
   return entry.normalizedValue?.trim() || contactTypeKey(entry.value)
+}
+
+export async function hasContactTypeEntries(em: EntityManager, container: AwilixContainer, scope: DictionaryScope) {
+  const organizationIds = await contactTypeOrganizationIds(em, container, scope)
+  const entries = await em.execute<{ id: string }[]>(`
+    select id
+    from customer_dictionary_entries
+    where tenant_id = ? and organization_id = any(array[?]::uuid[]) and kind = ?
+      and ${contactTypeKeySql} <> ''
+    limit 1
+  `, [scope.tenantId, organizationIds, scope.storedKind, trimCharacters, trimCharacters])
+  return entries.length > 0
 }
 
 export async function loadContactTypeChain(em: EntityManager, container: AwilixContainer, scope: DictionaryScope) {
@@ -88,7 +101,7 @@ async function localizedContactTypeEntries(
 const nearestContactTypesSql = `
   with scoped as (
     select id, value, label, organization_id, array_position(array[?]::uuid[], organization_id) as distance,
-           coalesce(nullif(btrim(normalized_value, ?), ''), lower(btrim(value, ?))) as key
+           ${contactTypeKeySql} as key
     from customer_dictionary_entries
     where tenant_id = ? and organization_id = any(array[?]::uuid[]) and kind = ?
   ), nearest as (

@@ -570,10 +570,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           throw err
         }
         if (!manageIdentifiers || (values.taxId ?? '').trim() === (initialValues?.taxId ?? '').trim()) delete payload.taxId
-        await withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(formState.current.version),
-          () => updateCrud('customers/companies', payload),
-        )
+        await updateCrud('customers/companies', payload)
         setCompanyRefreshKey((current) => current + 1)
         flash(t('customers.companies.form.updateSuccess', 'Company updated.'), 'success')
         await loadData()

@@ -12,7 +12,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { builtInContactTypeOptions, loadContactTypeChain } from '../lib/contactPoints/typeOptions'
+import { builtInContactTypeOptions, hasContactTypeEntries, loadContactTypeChain } from '../lib/contactPoints/typeOptions'
 import {
   COMPANY_CONTACT_TYPE_DICTIONARY_KIND,
   PERSON_CONTACT_TYPE_DICTIONARY_KIND,
@@ -112,8 +112,7 @@ async function withDictionaryWrite<Result>(
 async function materializeContactTypeDefaults(em: EntityManager, ctx: CommandRuntimeContext, scope: DictionaryScope) {
   const { tenantId, organizationId, kind } = scope
   if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) return []
-  const { entries } = await loadContactTypeChain(em, ctx.container, { tenantId, organizationId, storedKind: kind })
-  if (entries.length) return []
+  if (await hasContactTypeEntries(em, ctx.container, { tenantId, organizationId, storedKind: kind })) return []
   const { translate } = await resolveTranslations()
   const defaults = builtInContactTypeOptions(kind === PERSON_CONTACT_TYPE_DICTIONARY_KIND ? 'person' : 'company', translate)
   const rows = defaults.map(({ value, label, icon, color }) => em.create(CustomerDictionaryEntry, {

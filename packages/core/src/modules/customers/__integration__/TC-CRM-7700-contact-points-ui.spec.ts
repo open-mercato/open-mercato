@@ -554,6 +554,38 @@ test('saving the profile refreshes the contact-point version so a following prom
   expect((await cp.list(entityId)).primaries.email?.value).toBe(secondary)
 })
 
+test('company profile uses the acknowledged version when its overview refresh fails', async ({ cp, page }) => {
+  const entityId = await cp.parent('company')
+  const companyPath = parentPath('company')
+  const overviewPath = `${companyPath}/${entityId}`
+  const initialVersion = (await cp.list(entityId)).entityUpdatedAt
+  await pointsTab(page, 'company', entityId)
+  const displayName = page.getByRole('textbox', { name: /^Display name\b/ })
+  const saveButton = page.getByRole('button', { name: 'Save', exact: true })
+  if (!await displayName.isVisible()) await page.getByRole('button', { name: 'Expand form panel' }).click()
+  await page.route((url) => url.pathname === overviewPath, async (route) => {
+    await route.fulfill({ status: 503 })
+  })
+
+  await displayName.fill(`First save ${randomUUID()}`)
+  const [firstSave] = await Promise.all([responseFor(page, 'PUT', companyPath), saveButton.click()])
+  expect(firstSave.ok()).toBe(true)
+  expect(firstSave.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(initialVersion)
+  const { updatedAt } = z.object({ updatedAt: z.string().min(1) }).parse(await firstSave.json())
+  expect(updatedAt).not.toBe(initialVersion)
+  await expect(page.getByText('Could not refresh company details.', { exact: false })).toBeVisible()
+  await expect(saveButton).toBeDisabled()
+
+  const name = `Second save ${randomUUID()}`
+  await displayName.fill(name)
+  const [secondSave] = await Promise.all([responseFor(page, 'PUT', companyPath), saveButton.click()])
+  expect(secondSave.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(updatedAt)
+  expect(secondSave.ok()).toBe(true)
+  const overview = await cp.call('GET', overviewPath)
+  expect(overview.ok()).toBe(true)
+  expect(await overview.json()).toMatchObject({ company: { displayName: name } })
+})
+
 test('editing a secondary after another manager renames the record preserves the dirty draft without a projection notice', async ({ cp, page, baseURL }) => {
   const entityId = await cp.parent('person', { primaryEmail: email('primary') })
   const secondary = email('secondary')
