@@ -166,21 +166,28 @@ test.describe('TC-WMS-11687 adjust dialog opened from a lot', () => {
       expect(toNumber(adjustedBalance?.quantity_on_hand)).toBe(requestBody.delta)
     } finally {
       releaseLotLookup()
-      if (postedAdjustment) {
-        await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
-          token: adminToken,
-          data: {
-            ...postedAdjustment,
-            delta: -Number(postedAdjustment.delta),
-            referenceId: randomUUID(),
-          },
-        })
+      try {
+        if (postedAdjustment) {
+          const reversalOutcome = await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
+            token: adminToken,
+            data: {
+              ...postedAdjustment,
+              delta: -Number(postedAdjustment.delta),
+              referenceId: randomUUID(),
+            },
+          }).then(
+            (reversal) => (reversal.ok() ? 'reversed' : `HTTP ${reversal.status()}`),
+            (error: unknown) => String(error),
+          )
+          expect.soft(reversalOutcome, 'Cleanup must return the adjusted stock to zero').toBe('reversed')
+        }
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/lots', lotId)
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+        await deleteCatalogProductIfExists(request, adminToken, productId)
+      } finally {
+        await restoreAdminAcl()
       }
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/lots', lotId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
     }
   })
 })
