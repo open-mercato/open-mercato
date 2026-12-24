@@ -49,8 +49,8 @@
 | 6 | 6.7 | Remove Build opencode container step from GitHub Actions CI workflow | inline | done | ee82bbe462b |
 | 6 | 6.8 | Update scripts/__tests__ for removed OpenCode infra and loopback dev MCP host | inline | done | c012ea33000 |
 | 7 | 7.1 | Remove agent_orchestrator opencode keys from scripts/i18n-baseline.json | inline | done | 0e765341dea |
-| 7 | 7.2 | Relocate Azure Responses-API docs and delete opencode-runtime and Windows guide | inline | done | pending |
-| 7 | 7.3 | Rename om-create-opencode-agent skill to om-create-file-agent and clean skills | inline | todo | — |
+| 7 | 7.2 | Relocate Azure Responses-API docs and delete opencode-runtime and Windows guide | inline | done | d994c07b114 |
+| 7 | 7.3 | Rename om-create-opencode-agent skill to om-create-file-agent and clean skills | inline | done | pending |
 | 7 | 7.4 | Update apps/docs, READMEs, Windows manuals, .ai/docs, and AGENTS.md files | inline | todo | — |
 | 7 | 7.5 | Update create-app agentic harness files and guard tests | inline | todo | — |
 | 7 | 7.6 | Update lightweight-agent-runtime spec Phase 6 changelog and L200 note | inline | todo | — |

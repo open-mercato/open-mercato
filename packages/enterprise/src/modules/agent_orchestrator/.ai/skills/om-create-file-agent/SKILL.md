@@ -1,19 +1,19 @@
 ---
-name: om-create-opencode-agent
-description: Scaffold a NEW file-defined OpenCode agent for the Open Mercato Agent Orchestrator (the agent assembled from an agents/<id>/ directory of Markdown files; it runs on the native agent runtime by default — OpenCode only for `artifact` agents — and from the Playground). Creates AGENT.md + OUTCOME.md (+ optional skills/, sub-agents/, tools/), enforces the propose-only hard gates, runs `yarn generate`, and verifies the agent entered the committed manifest. Run this skill IN CLAUDE (it writes the files); the agent itself runs later in the app. Triggers on "/om-create-opencode-agent", "stwórz agenta opencode", "scaffold opencode agent", "dodaj file-defined agenta", "nowy agent na OpenCode", "create a Playground agent". NOT for the in-process `defineAgent`/`ai-agents.ts` path or `<AiChat>` embedding — use `om-create-ai-agent` for that.
+name: om-create-file-agent
+description: Scaffold a NEW file-defined agent for the Open Mercato Agent Orchestrator (the agent assembled from an agents/<id>/ directory of Markdown files; it runs on the native agent runtime and from workflows and the Playground). Creates AGENT.md + OUTCOME.md (+ optional skills/, sub-agents/, tools/), enforces the propose-only hard gates, runs `yarn generate`, and verifies the agent entered the committed manifest. Run this skill IN CLAUDE (it writes the files); the agent itself runs later in the app. Triggers on "/om-create-file-agent", "stwórz file agenta", "scaffold file agent", "dodaj file-defined agenta", "create a Playground agent". NOT for the in-process `defineAgent`/`ai-agents.ts` path or `<AiChat>` embedding — use `om-create-ai-agent` for that.
 ---
 
-# Create an OpenCode file-defined agent
+# Create a file-defined agent
 
 Scaffolds a **propose-only, file-defined agent** for the `agent_orchestrator` (enterprise)
 module, runnable from workflows and the backend **Playground**. The agent is a directory of
 plain-text files — most of it is human-readable Markdown, not code.
 
 You (Claude) run this skill to **write the files + regenerate the manifest**. The finished
-agent **runs later in the app**, never in Claude: on the **native** runtime by default
-(`lib/sdk/fileAgentNative.ts` → `resolveFileAgentRuntime`). Only an `artifact` agent (writes
-files to `out/`) runs on **OpenCode**, plus every file agent when the deprecated
-`OM_AGENT_FILE_AGENT_RUNTIME=opencode` bridge is set. The skill name is historical.
+agent **runs later in the app**, never in Claude: on the **native** runtime
+(`lib/sdk/fileAgentNative.ts`). File-defined agents support `research` and `proposal` outcomes
+(`kind: artifact` and `files.enabled` are not supported and are rejected at `yarn generate`
+and runtime).
 
 > For the OTHER agent type — the in-process `defineAgent` authored in `ai-agents.ts`
 > (object-mode, embeddable via `<AiChat>`) — use **`om-create-ai-agent`** instead. This skill
@@ -29,7 +29,7 @@ files to `out/`) runs on **OpenCode**, plus every file agent when the deprecated
 | **Skills** | `skills/<id>/SKILL.md` | Step-by-step playbooks loaded on demand |
 | **Sub-agents** | `sub-agents/<id>/` | Narrow specialists the primary delegates to |
 
-The agent **never writes domain data**: it returns a typed result (`research`, `proposal`, or `artifact`). A `proposal` carries `{ options[], rationale? }`, where each option lists `actions` and an optional `confidence` (0–1). A configurable disposition gate (the workflow's "Invoke Agent" node) either auto-approves above a confidence threshold (subject to the tenant switch, guardrails, trace completeness, and server-side action risk) or routes to a human in the Caseload. Missing confidence always routes to a human (fail-closed); an empty `options` array terminates as `none_proposed`.
+The agent **never writes domain data**: it returns a typed result (`research` or `proposal`). A `proposal` carries `{ options[], rationale? }`, where each option lists `actions` and an optional `confidence` (0–1). A configurable disposition gate (the workflow's "Invoke Agent" node) either auto-approves above a confidence threshold (subject to the tenant switch, guardrails, trace completeness, and server-side action risk) or routes to a human in the Caseload. Missing confidence always routes to a human (fail-closed); an empty `options` array terminates as `none_proposed`.
 
 ## Hard gates — NEVER violate (the agent is rejected at load if you do)
 
@@ -42,7 +42,7 @@ The agent **never writes domain data**: it returns a typed result (`research`, `
    **Node-safe** (no UI/browser or Next.js imports), **read-only** (`isMutation: false`), and
    declare explicit **`requiredFeatures`** (ACL-gated). The standalone MCP loader compiles and
    imports each module entry in isolation, so a broken app module is logged and skipped without
-   dropping other tools (such as `submit_outcome`). For logic that does not need server or DB
+   dropping other tools. For logic that does not need server or DB
    access, use a **local sandboxed tool** (`tools/*.ts` with `run(args)`, run in `isolated-vm`
    via `run_skill_script`) as an alternative. A **local** tool is NOT listed in `AGENT.md`
    `tools:` — it auto-registers under the synthetic `__agent_tools__` skill; listing it there
@@ -70,8 +70,7 @@ The agent **never writes domain data**: it returns a typed result (`research`, `
    answer is mapped back and judged by your authored schema.
 5. **Sub-agent depth = 1.** A sub-agent is research-only (`kind: research`, no proposal OUTCOME) and may not
    declare its own `subAgents`.
-6. **Generated files.** Never hand-edit `generated/file-agents.generated.ts` or
-   `docker/opencode/{agents,skills}/*` — they are `yarn generate` output.
+6. **Generated files.** Never hand-edit `generated/file-agents.generated.ts` — it is `yarn generate` output.
 
 ## Preflight (confirm once with the user)
 
@@ -79,10 +78,8 @@ The agent **never writes domain data**: it returns a typed result (`research`, `
   `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`.
 - An AI provider key is set (Anthropic or OpenAI). The skill itself does not need it to WRITE
   the files, but the agent cannot RUN without it.
-- Only for an `artifact` agent (or with the deprecated `OM_AGENT_FILE_AGENT_RUNTIME=opencode`):
-  the OpenCode container is available
-  (`docker compose --project-directory . -f starters/docker/compose.infra.yml up -d opencode`).
-  A `research` / `proposal` agent runs natively and needs no container.
+- File-defined `research` and `proposal` agents run natively in-process and need no external
+  runtime container.
 
 ## Step 1 — Define the agent with the user
 
@@ -91,7 +88,7 @@ Pin three things (one agent = one job):
 2. **Inputs/data** it needs and **how it gets them** — inline in the run input, a read-only
    `@ref` tool (from a package or a qualifying app module), or a local sandboxed tool. There is no run-input schema file: the input
    is free-form JSON, so name the fields you expect in the AGENT.md body (and ship a `SAMPLE.json`).
-3. **Outcome shape** (`resultKind`) — `research` (returns `data`), `proposal` (returns `{ options[], rationale? }` with ranked options, each carrying `id`, `label`, `actions`, and optional `confidence`/`rationale`), or `artifact` (produces files in `agent_run_artifacts`; fixed envelope with no JSON block in `OUTCOME.md`).
+3. **Outcome shape** (`resultKind`) — `research` (returns `data`) or `proposal` (returns `{ options[], rationale? }` with ranked options, each carrying `id`, `label`, `actions`, and optional `confidence`/`rationale`). (`kind: artifact` is not supported on file-defined agents.)
 
 Then pick:
 - **Where it lives.** `apps/mercato/src/modules/<module>/agents/<id>/` (app module — like the
@@ -127,9 +124,10 @@ modify anything — the only way to change state is the proposal it returns.>
 ```
 
 > Write ONLY the agent's own instructions in the body. The generator auto-appends the
-> `## Outcome contract` (from `OUTCOME.md`), a `## Sub-agents` fan-out section (when `subAgents`
-> is set), and the terminal `submit_outcome` instruction — do NOT hand-write those, and never
-> restate the outcome shape in the body (the rendered `## Outcome contract` is the source of truth).
+> `## Outcome contract` (from `OUTCOME.md`) and a `## Sub-agents` fan-out section (when `subAgents`
+> is set) — do NOT hand-write those, and never restate the outcome shape in the body (the rendered
+> `## Outcome contract` is the source of truth). The native runtime enforces the schema via
+> structured output.
 
 ## Step 3 — Scaffold `agents/<folder>/OUTCOME.md`
 
@@ -180,8 +178,7 @@ kind: proposal
 ` ` `
 
 <Guidance prose: the EXACT shape (`{ options[], rationale? }`), when to return `"options": []`
-("nothing proposed"), common mistakes to avoid, and "pass this object as the `outcome` argument
-of submit_outcome — an object, not a string.">
+("nothing proposed"), and common mistakes to avoid.>
 ```
 
 **No `maxItems` / `maxLength` in the subset.** You can set a minimum (`minItems`, `minLength`)
@@ -197,8 +194,9 @@ For a **research** agent use `kind: research` and let the schema BE the data obj
 itself at the top level — do NOT wrap it in a `data` key (the runtime wraps it as
 `{ kind, data }` for you); there is no `options[]` envelope.
 
-For an **artifact** agent use `kind: artifact` with **no** fenced `json` block — the
-file-plane envelope (`{ artifacts[], summary? }`) is fixed and runs on the OpenCode runtime.
+> `kind: artifact` and `files.enabled` are not supported for file-defined agents (`yarn generate`
+> fails with an explicit error). Artifact outcomes are available only via `runtime: 'external'`
+> programmatic agents.
 
 ## Step 4 — Optional skills / sub-agents / tools
 
@@ -214,8 +212,7 @@ file-plane envelope (`{ artifacts[], summary? }`) is fixed and runs on the OpenC
 - **Tool:** `tools/<name>.ts` = either `// @ref <defineAiTool id>` (read-only, ACL-gated,
   listed in `AGENT.md` `tools:`; app-module tools must also be Node-safe) OR a sandboxed local tool exporting `run(args)` (a pure function
   of `args`; do NOT list it in `tools:` — see Hard gate 2). The agent invokes a local tool by
-  calling the `run_skill_script` MCP tool (OpenCode id
-  `open-mercato_agent_orchestrator_run_skill_script`) with
+  calling the `agent_orchestrator__run_skill_script` tool with
   `{ skillId: "__agent_tools__", scriptName: "<file basename, no .ts>", args: { … } }`. The local
   tool is a top-level `function run(args)` (export optional) that RETURNS a plain
   JSON-serializable object — synchronous, pure, no side effects.
@@ -225,9 +222,7 @@ file-plane envelope (`{ artifacts[], summary? }`) is fixed and runs on the OpenC
   "untrustedInputs"?, "modelSettings"? }`, the same shapes `defineAgent` takes (integrity paths
   are relative to the result envelope, e.g. `data.findings[*].id`). `yarn generate` fails on an
   unknown key or bad JSON; the loader refuses to register an agent whose declaration does not
-  validate, and an artifact (OpenCode) agent may not declare `untrustedInputs`, `modelSettings`,
-  a principal in `intersect` mode (declared, or the `OM_AGENT_TOOL_ACL_MODE` default) or an
-  `enforce: "prepare_step"` rule.
+  validate.
 
 Keep `tsconfig.json` `exclude` covering `agents/**/scripts/**` + `agents/**/tools/**` so `tsc`
 does not type-check loose sandbox sources (see `apps/mercato/tsconfig.json`).
@@ -245,10 +240,9 @@ yarn generate
 
 Then verify, do not assume:
 - The agent id appears in `packages/enterprise/src/modules/agent_orchestrator/generated/file-agents.generated.ts`.
-- Container artifacts emitted under `docker/opencode/{agents,skills}/`.
 - It passed the load gate (no `[internal] file agent "<id>" declares mutating/unknown tool …
   skipping registration` warning).
-- Only when it runs on OpenCode (`artifact` agent or the deprecated bridge): restart OpenCode to pick it up: `docker compose --project-directory . -f starters/docker/compose.infra.yml up -d opencode` (hot-reload is not guaranteed). A native agent is loaded from the regenerated manifest and needs no container restart.
+- Native file agents are loaded directly from the regenerated manifest — no external container restart is required.
 
 Targeted checks:
 ```bash
