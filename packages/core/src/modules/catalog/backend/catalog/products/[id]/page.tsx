@@ -74,8 +74,8 @@ import {
   type PriceKindApiPayload,
   type ProductUnitConversionDraft,
   type ProductUnitRoundingMode,
-  productFormSchema,
-  withCanonicalUomFields,
+  validateProductEditFormValues,
+  buildProductSkuUpdateField,
   withLocaleUomFields,
   BASE_INITIAL_VALUES,
   createLocalId,
@@ -1197,8 +1197,10 @@ export default function EditCatalogProductPage({
           ),
         );
       }
-      const parsed = productFormSchema.safeParse(
-        withCanonicalUomFields(formValues, locale),
+      const { parsed, skuUnchanged } = validateProductEditFormValues(
+        formValues,
+        initialValues?.sku,
+        locale,
       );
       if (!parsed.success) {
         const issues = parsed.error.issues;
@@ -1220,6 +1222,7 @@ export default function EditCatalogProductPage({
       const values: ProductFormValues = {
         ...BASE_INITIAL_VALUES,
         ...parsed.data,
+        sku: skuUnchanged ? (initialValues?.sku ?? "") : (parsed.data.sku ?? ""),
         title: parsed.data.title ?? "",
         subtitle: parsed.data.subtitle ?? "",
         handle: parsed.data.handle ?? "",
@@ -1439,7 +1442,7 @@ export default function EditCatalogProductPage({
         subtitle: values.subtitle?.trim() || undefined,
         description,
         handle,
-        sku: values.sku?.trim() || null,
+        ...buildProductSkuUpdateField(values.sku, skuUnchanged),
         productType: values.productType || "simple",
         ...(taxRatesPath ? { taxRateId: values.taxRateId ?? null, taxRate: productTaxRateValue ?? null } : {}),
         isConfigurable: isConfigurableProductType(
@@ -1713,7 +1716,7 @@ export default function EditCatalogProductPage({
         );
       }
     },
-    [initialValues?.firstListedAt, locale, productId, t, taxRates, taxRatesPath, variants],
+    [initialValues?.firstListedAt, initialValues?.sku, locale, productId, t, taxRates, taxRatesPath, variants],
   );
 
   if (!productId) {
@@ -2791,7 +2794,7 @@ function ProductMetaSection({
         <p className="text-xs text-muted-foreground">
           {t(
             "catalog.products.create.skuHelp",
-            "Unique product identifier. Any characters except tabs, line breaks, and other control characters.",
+            "Unique product identifier. Use visible characters and spaces.",
           )}
         </p>
         {errors.sku ? (

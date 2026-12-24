@@ -1,12 +1,18 @@
 import { NextResponse } from 'next/server'
 import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import {
+  buildClearSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { setOnboardingStatusCookie } from './status-authorization'
 
 const TENANT_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 14
 
 function clearAuthCookies(response: NextResponse) {
-  response.cookies.set('auth_token', '', { path: '/', maxAge: 0 })
-  response.cookies.set('session_token', '', { path: '/', maxAge: 0 })
+  const clearOptions = buildClearSessionCookieOptions()
+  response.cookies.set(getStaffAuthCookieName(), '', clearOptions)
+  response.cookies.set(getStaffSessionCookieName(), '', clearOptions)
   response.cookies.set('om_login_tenant', '', { path: '/', maxAge: 0 })
   // These redirects end a session, so the scope selection made under the ended
   // identity must not outlive it: `applySuperAdminScope` honors these cookies for

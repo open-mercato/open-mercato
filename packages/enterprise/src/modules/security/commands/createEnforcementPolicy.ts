@@ -3,7 +3,12 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+import { EnforcementAudience } from '../data/constants'
 import { enforcementPolicySchema } from '../data/validators'
+import {
+  enforcementFeatureSets,
+  resolveAllowedFeatureOrganizationIds,
+} from '../lib/feature-organization-scope'
 import type { MfaEnforcementAuthScope, MfaEnforcementService } from '../services/MfaEnforcementService'
 
 export const commandId = 'security.enforcement.create'
@@ -36,10 +41,21 @@ registerCommand({
 
     const enforcementService = ctx.container.resolve<MfaEnforcementService>('mfaEnforcementService')
     const isSuperAdmin = await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })
+    const tenantId = (ctx.auth.tenantId as string | null | undefined) ?? null
+    const audience = parsed.data.audience ?? EnforcementAudience.BACKOFFICE
+    const allowedOrganizationIds = isSuperAdmin
+      ? null
+      : await resolveAllowedFeatureOrganizationIds(
+          ctx.container,
+          ctx.auth.sub,
+          tenantId,
+          enforcementFeatureSets(audience),
+        )
     const scope: MfaEnforcementAuthScope = {
-      tenantId: (ctx.auth.tenantId as string | null | undefined) ?? null,
-      organizationId: (ctx.auth.orgId as string | null | undefined) ?? null,
+      tenantId,
+      organizationId: null,
       isSuperAdmin,
+      allowedOrganizationIds,
     }
     try {
       const policy = await enforcementService.createPolicy(parsed.data, ctx.auth.sub, scope)

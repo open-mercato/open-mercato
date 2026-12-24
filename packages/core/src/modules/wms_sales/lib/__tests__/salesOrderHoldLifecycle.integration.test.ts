@@ -146,14 +146,20 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
   }
 
   function buildEventContext(trusted?: { tenantId: string; organizationId: string }) {
+    const resolve = <T>(name: string): T => {
+      if (name === 'em') return activeOrm().em as unknown as T
+      if (name === 'commandBus') return commandBus as unknown as T
+      if (name === 'queryEngine') return queryEngine as unknown as T
+      throw new Error(`[internal] unexpected resolve: ${name}`)
+    }
+    const container = {
+      resolve,
+      hasRegistration: (name: string) => name === 'em' || name === 'commandBus' || name === 'queryEngine',
+    } as unknown as CommandRuntimeContext['container']
     return {
       ...(trusted ?? {}),
-      resolve: <T>(name: string): T => {
-        if (name === 'em') return activeOrm().em as unknown as T
-        if (name === 'commandBus') return commandBus as unknown as T
-        if (name === 'queryEngine') return queryEngine as unknown as T
-        throw new Error(`[internal] unexpected resolve: ${name}`)
-      },
+      container,
+      resolve,
     }
   }
 

@@ -12,21 +12,36 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  assertCommandFeatures,
+  type CommandFeatureRequirement,
+} from '../../commands/featureGuard'
 
 const logger = createLogger('wms')
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 type ResourceDescriptor = {
   resourceKind: string
   resourceId: string
 }
 
+type PreResolvedWmsRouteContext = {
+  container: Awaited<ReturnType<typeof createRequestContainer>>
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+  ctx: CommandRuntimeContext
+  featureCheckDone?: boolean
+}
+
 type ExecuteWmsCustomPostRouteOptions<TInput, TResult> = {
   request: Request
   routePath: string
   inputSchema: z.ZodType<TInput>
+  stampAuthenticatedActor?: boolean
   commandId: string
   describeResource: (input: TInput) => ResourceDescriptor
   mapSuccess: (result: TResult) => Record<string, unknown>
+  requiredFeatureSets?: CommandFeatureRequirement
+  resolvedContext?: PreResolvedWmsRouteContext
   bindPerformedByToActor?: boolean
 }
 
@@ -55,42 +70,69 @@ export async function executeWmsCustomPostRoute<TInput, TResult>(
   options: ExecuteWmsCustomPostRouteOptions<TInput, TResult>,
 ) {
   try {
-    const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(options.request)
+    const resolved = options.resolvedContext
+    const container = resolved ? resolved.container : await createRequestContainer()
+    const auth = resolved ? resolved.auth : await getAuthFromRequest(options.request)
     const { translate } = await resolveTranslations()
     if (!auth || !auth.tenantId) {
       throw new CrudHttpError(401, { error: translate('wms.errors.unauthorized', 'Unauthorized') })
     }
-    const organizationScope = await resolveOrganizationScopeForRequest({
-      container,
-      auth,
-      request: options.request,
-    })
-    const ctx: CommandRuntimeContext = {
-      container,
-      auth,
-      organizationScope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null,
-      organizationIds: organizationScope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-      request: options.request,
-    }
+    const ctx: CommandRuntimeContext = resolved
+      ? resolved.ctx
+      : await (async () => {
+          const organizationScope = await resolveOrganizationScopeForRequest({
+            container,
+            auth,
+            request: options.request,
+          })
+          return {
+            container,
+            auth,
+            organizationScope,
+            selectedOrganizationId: resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null,
+            organizationIds: organizationScope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+            request: options.request,
+          }
+        })()
     const body = (await readJsonSafe<Record<string, unknown>>(options.request, {})) ?? {}
     const sessionOrganizationId = ctx.selectedOrganizationId ?? auth.orgId ?? null
-    const organizationId = resolveBodyOrganizationId(body) ?? sessionOrganizationId
+    const bodyOrganizationId = resolveBodyOrganizationId(body)
+    const organizationId = bodyOrganizationId ?? sessionOrganizationId
+    if (options.requiredFeatureSets?.length) {
+      // Enforce route-level OR feature floor before schema parsing, mutation
+      // guards, or command record lookups so unauthorized roles always fail
+      // closed with 403 regardless of whether a target id exists.
+      let featureOrganizationId = sessionOrganizationId
+      if (bodyOrganizationId && UUID_PATTERN.test(bodyOrganizationId)) {
+        ensureOrganizationScope(ctx, bodyOrganizationId)
+        featureOrganizationId = bodyOrganizationId
+      }
+      const alreadyCheckedForScope =
+        resolved?.featureCheckDone === true && featureOrganizationId === sessionOrganizationId
+      if (!alreadyCheckedForScope) {
+        await assertCommandFeatures(ctx, options.requiredFeatureSets, {
+          tenantId: auth.tenantId,
+          organizationId: featureOrganizationId,
+        })
+      }
+    }
     if (!organizationId) {
       throw new CrudHttpError(400, { error: 'organization_scope_required' })
     }
     ensureOrganizationScope(ctx, organizationId)
+    const actorFields =
+      options.bindPerformedByToActor || options.stampAuthenticatedActor
+        ? { performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub }
+        : null
     const scopedBody = {
       ...body,
       tenantId: auth.tenantId,
       organizationId,
-      ...(options.bindPerformedByToActor
-        ? { performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub }
-        : {}),
+      ...(options.bindPerformedByToActor && actorFields ? actorFields : {}),
     }
     const parsed = options.inputSchema.parse(scopedBody)
-    const resource = options.describeResource(parsed)
+    const mutationPayload = actorFields ? { ...parsed, ...actorFields } : parsed
+    const resource = options.describeResource(mutationPayload)
     const guardResult = await runRouteMutationGuards({
       container,
       req: options.request,
@@ -103,13 +145,14 @@ export async function executeWmsCustomPostRoute<TInput, TResult>(
         resourceKind: resource.resourceKind,
         resourceId: resource.resourceId,
         operation: 'custom',
-        mutationPayload: parsed as Record<string, unknown>,
+        mutationPayload: mutationPayload as Record<string, unknown>,
       },
     })
     if (!guardResult.ok) {
       return NextResponse.json(guardResult.errorBody, { status: guardResult.errorStatus })
     }
-    const commandInput = (guardResult.modifiedPayload as TInput | undefined) ?? parsed
+    const guardedInput = (guardResult.modifiedPayload as TInput | undefined) ?? mutationPayload
+    const commandInput = actorFields ? { ...guardedInput, ...actorFields } : guardedInput
     const commandBus = container.resolve('commandBus') as CommandBus
     const execution = await commandBus.execute<TInput, TResult>(options.commandId, {
       input: commandInput,

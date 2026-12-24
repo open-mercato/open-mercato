@@ -8,8 +8,26 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import type { StorageScope } from '@open-mercato/shared/lib/storage/storage-service'
 import { AttachmentQuotaError } from './quota-service'
+export {
+  hasReservedStoragePartitionTarget,
+  isReservedStoragePath,
+  isReservedSystemPartitionCode,
+} from './reserved-partitions'
 
 export const STORAGE_PROVIDERS_OPENAPI_TAG = 'Storage Providers' as const
+
+export function createReservedPartitionDeniedResponse(t: TranslateFn): NextResponse {
+  return NextResponse.json(
+    {
+      error: t(
+        'attachments.storageProviders.errors.reservedPartitionDenied',
+        'Access denied: this storage partition is reserved for system use.',
+      ),
+      code: 'STORAGE_ACCESS_DENIED',
+    },
+    { status: 403 },
+  )
+}
 
 const logger = createLogger('attachments').child({ component: 'storage-providers-api' })
 

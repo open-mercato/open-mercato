@@ -6,6 +6,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Message, MessageAccessToken, MessageObject, MessageRecipient } from '../../../data/entities'
 import { MAX_TOKEN_USE_COUNT } from '../../../commands/tokens'
+import { resolveStoredMessageActionsForToken } from '../../../lib/actions'
 import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../../lib/objectPresentation'
 import { messageTokenResponseSchema } from '../../openapi'
 import { hashAuthToken } from '../../../../auth/lib/tokenHash'
@@ -53,6 +54,7 @@ async function resolveTokenAccess(em: EntityManager, token: string): Promise<Tok
   const message = await findOneWithDecryption(em, Message, {
     id: accessToken.messageId,
     deletedAt: null,
+    isDraft: false,
   })
   if (!message) {
     throw new Error('Message not found')
@@ -147,7 +149,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
   const message = await findOneWithDecryption(
     em,
     Message,
-    { id: commandResult.messageId, tenantId: access.message.tenantId, deletedAt: null },
+    { id: commandResult.messageId, tenantId: access.message.tenantId, deletedAt: null, isDraft: false },
     undefined,
     tenantScope,
   )
@@ -176,7 +178,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
     priority: message.priority,
     senderUserId: message.senderUserId,
     sentAt: message.sentAt,
-    actionData: message.actionData,
+    actionData: resolveStoredMessageActionsForToken(message),
     actionTaken: message.actionTaken,
     actionTakenAt: message.actionTakenAt,
     actionTakenByUserId: message.actionTakenByUserId,

@@ -7,7 +7,13 @@
 // report a successful save that changed nothing — worse than a disabled field.
 // The update payload MUST NOT carry it, whether or not the project has entries.
 import { staffTimeProjectUpdateSchema } from '../../../../../data/validators'
-import { buildProjectPayload, createProjectFormSchema, type ProjectFormValues } from '../projectFormConfig'
+import {
+  buildProjectPayload,
+  createProjectFormFields,
+  createProjectFormGroups,
+  createProjectFormSchema,
+  type ProjectFormValues,
+} from '../projectFormConfig'
 
 const PROJECT_ID = '11111111-1111-4111-8111-111111111111'
 const CUSTOMER_ID = '22222222-2222-4222-8222-222222222222'
@@ -97,5 +103,38 @@ describe('buildProjectPayload currency handling (D-3)', () => {
 
   it('matches the update schema, which owns no currencyCode key', () => {
     expect(Object.keys(staffTimeProjectUpdateSchema.shape)).not.toContain('currencyCode')
+  })
+
+  it('omits hourlyRate and budget fields on update when hidden from the caller (#13890)', () => {
+    const payload = buildProjectPayload(
+      {
+        ...BASE_VALUES,
+        id: PROJECT_ID,
+        hourlyRate: null,
+        budgetEnabled: false,
+        budgetKind: 'none',
+        budgetValue: null,
+      },
+      { includeHourlyRate: false, includeBudget: false },
+    )
+
+    expect(payload).toMatchObject({ id: PROJECT_ID, name: 'Nordvik — service portal' })
+    for (const key of ['hourlyRate', 'budgetKind', 'budgetValue', 'budgetWarnAtPercent']) {
+      expect(payload).not.toHaveProperty(key)
+    }
+    expect(staffTimeProjectUpdateSchema.parse(payload)).toMatchObject({ id: PROJECT_ID })
+  })
+
+  it('hides rate, currency, and budget controls when the caller cannot view them (#13890)', () => {
+    const translate = (key: string, fallback?: string) => fallback ?? key
+    const fields = createProjectFormFields(translate, { hideMoneyFields: true })
+    expect(fields.map((field) => field.id)).not.toContain('hourlyRate')
+    expect(fields.map((field) => field.id)).not.toContain('currencyCode')
+    expect(fields.map((field) => field.id)).toContain('billableByDefault')
+
+    const groups = createProjectFormGroups(translate, { hideRateFields: true, hideBudgetFields: true })
+    const billing = groups.find((group) => group.id === 'billing')
+    expect(billing?.fields).toEqual(['billableByDefault'])
+    expect(groups.map((group) => group.id)).not.toContain('budget')
   })
 })

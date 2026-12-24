@@ -1,7 +1,9 @@
 {
   "notifications.categories.wms": "Almacén",
+  "search.entityType.wms.asn": "Aviso de envío",
   "search.entityType.wms.inventory_lot": "Lote de inventario",
   "search.entityType.wms.product_inventory_profile": "Perfil de inventario",
+  "search.entityType.wms.putaway_task": "Tarea de almacenamiento",
   "search.entityType.wms.warehouse": "Almacén",
   "search.entityType.wms.warehouse_location": "Ubicación",
   "wms.api.catalogVariantLabels.errors.tooManyIds": "Demasiados identificadores",
@@ -816,6 +818,7 @@
   "wms.backend.inventory.reserve.description": "Comprometer stock del inventario disponible. El sistema asigna según la estrategia de rotación configurada.",
   "wms.backend.inventory.reserve.errors.failed": "Error al reservar el inventario.",
   "wms.backend.inventory.reserve.errors.insufficientStock": "No hay suficiente stock disponible para completar esta reserva.",
+  "wms.backend.inventory.reserve.errors.lotNotFound": "No existe ningún lote con este número para la variante seleccionada.",
   "wms.backend.inventory.reserve.errors.quantityInvalid": "Ingrese una cantidad positiva.",
   "wms.backend.inventory.reserve.errors.serialRequired": "Introduzca un número de serie para esta variante.",
   "wms.backend.inventory.reserve.errors.variantRequired": "Seleccione una variante.",
