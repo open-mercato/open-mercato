@@ -46,7 +46,6 @@ jest.mock('../generated/file-agents.generated', () => ({
       tools: ['agent_examples.get_support_policy'],
       skills: [],
       subAgents: [],
-      openCodeAgentName: 'gate_app_read_only_agent',
     },
     {
       id: 'gate.app_missing_tool_agent',
@@ -59,7 +58,6 @@ jest.mock('../generated/file-agents.generated', () => ({
       tools: ['broken_app.skipped_tool'],
       skills: [],
       subAgents: [],
-      openCodeAgentName: 'gate_app_missing_tool_agent',
     },
   ],
 }))

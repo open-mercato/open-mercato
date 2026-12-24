@@ -45,7 +45,6 @@ jest.mock('../generated/file-agents.generated', () => ({
       tools: ['customers.get_deal'],
       skills: [],
       subAgents: [],
-      openCodeAgentName: 'gate_read_only_agent',
     },
     {
       id: 'gate.mutation_agent',
@@ -58,7 +57,6 @@ jest.mock('../generated/file-agents.generated', () => ({
       tools: ['customers.update_deal'],
       skills: [],
       subAgents: [],
-      openCodeAgentName: 'gate_mutation_agent',
     },
   ],
 }))

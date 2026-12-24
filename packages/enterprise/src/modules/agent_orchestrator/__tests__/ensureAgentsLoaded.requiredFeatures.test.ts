@@ -28,7 +28,6 @@ const baseDescriptor = {
   label: 'File agent',
   description: 'A file-defined agent.',
   instructions: 'Be helpful.',
-  openCodeAgentName: 'file_agent',
   skillsContent: [],
 }
 
