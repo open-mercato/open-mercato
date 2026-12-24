@@ -57,7 +57,8 @@
     "tillio.credentials.timeZone.placeholder": "Europe/Warsaw",
     "ui.blocks.entityHeader.moreBadges": "+{count}",
     "ui.blocks.recordList.actionFor": "{action}: {title}",
-    "ui.blocks.wizard.stepErrorWithMessage": "{title}: {message}"
+    "ui.blocks.wizard.stepErrorWithMessage": "{title}: {message}",
+    "ui.forms.readOnly.emptyValue": "—"
   },
   "locales": {
     "de": {
