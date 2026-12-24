@@ -19,7 +19,6 @@ jest.mock('../lib/agent-runtime', () => {
 jest.mock('../lib/tool-registry', () => ({ toolRegistry: {} }))
 jest.mock('../lib/moderation', () => ({ createModerationService: jest.fn() }))
 jest.mock('../lib/decision-model-service', () => ({ createDecisionModelService: jest.fn() }))
-jest.mock('../lib/opencode-client', () => ({ createOpenCodeClient: jest.fn() }))
 jest.mock('../data/entities', () => ({ AiAgentRun: class {}, AiAgentRunStep: class {}, AiAgentRunToolCall: class {} }))
 jest.mock('../lib/report-ai-assistant-error', () => ({ reportAiAssistantError: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/logger', () => {

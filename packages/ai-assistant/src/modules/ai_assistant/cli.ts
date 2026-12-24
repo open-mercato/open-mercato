@@ -240,7 +240,7 @@ const mcpEnsureApiKey: ModuleCli = {
       console.error('')
       console.error('Ensures a valid MCP server API key exists in the database and that its')
       console.error('plaintext secret is stored in <path> (the idempotency anchor). The secret')
-      console.error('is never printed; consumers such as the OpenCode container read the file.')
+      console.error('is never printed; external MCP consumers read the file.')
       console.error('')
       console.error('Options:')
       console.error('  --file <path>    Secret file path (or MCP_SERVER_API_KEY_FILE env)')

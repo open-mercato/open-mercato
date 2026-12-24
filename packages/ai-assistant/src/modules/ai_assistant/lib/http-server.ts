@@ -93,12 +93,11 @@ export type McpHttpServerOptions = {
   exposureConfig?: McpExposureConfig
   cliArgs?: Record<string, unknown>
   /**
-   * Bind address. Defaults to loopback (`127.0.0.1`) — the only intended client is OpenCode
-   * running in Docker, which reaches host loopback via `host.docker.internal` on Docker Desktop.
-   * On native Linux `host-gateway` is the bridge IP, so `yarn dev` passes a wider host there
-   * (see `resolveDevMcpHost` in `scripts/dev-mcp.mjs`). Omitting a host to `net.Server.listen` binds every interface
-   * (`0.0.0.0`/`::`), which exposes the server (and its shared API key) off-host; pass this
-   * explicitly to opt into that, paired with a firewall and a strong, rotated key.
+   * Bind address. Defaults to loopback (`127.0.0.1`) so the server (and its shared API key)
+   * is not exposed off-host. Omitting a host to `net.Server.listen` binds every interface
+   * (`0.0.0.0`/`::`), which exposes the server off-host; pass this explicitly to opt into
+   * non-loopback access (for example container-to-container traffic in Docker Compose),
+   * paired with network isolation/firewall rules and a strong, rotated key.
    */
   host?: string
   /**

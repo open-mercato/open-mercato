@@ -7,7 +7,6 @@ import { register } from '../di'
 jest.mock('../lib/tool-registry', () => ({ toolRegistry: {} }))
 jest.mock('../lib/moderation', () => ({ createModerationService: jest.fn() }))
 jest.mock('../lib/decision-model-service', () => ({ createDecisionModelService: jest.fn() }))
-jest.mock('../lib/opencode-client', () => ({ createOpenCodeClient: jest.fn() }))
 jest.mock('../data/entities', () => ({ AiAgentRun: class {}, AiAgentRunStep: class {}, AiAgentRunToolCall: class {} }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn(async () => null), findWithDecryption: jest.fn() }))
 

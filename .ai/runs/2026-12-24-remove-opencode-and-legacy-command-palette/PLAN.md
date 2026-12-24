@@ -26,8 +26,8 @@
 | 2 | 2.7 | Hard-drop agent_run_sessions table, encryption_maps cleanup, privacy, and tableInventory | inline | done | d9cbbf2557d |
 | 2 | 2.8 | Update agent_orchestrator unit, guard, rotation CLI, and integration tests | inline | done | da3dc1b3ef2 |
 | 3 | 3.1 | Extract mcp-health helper and delete OpenCode and Legacy Command Palette in ai-assistant | inline | done | 1d9d308ad58 |
-| 3 | 3.2 | Rewrite GET /api/ai_assistant/health and update AiAssistantSettingsPageClient atomically | inline | done | pending |
-| 3 | 3.3 | Update ai-assistant package.json, yarn.lock, exports, DI, i18n, and tests | inline | todo | — |
+| 3 | 3.2 | Rewrite GET /api/ai_assistant/health and update AiAssistantSettingsPageClient atomically | inline | done | b528e0323d9 |
+| 3 | 3.3 | Update ai-assistant package.json, yarn.lock, exports, DI, i18n, and tests | inline | done | pending |
 | 3 | 3.4 | Remove AiAssistantShellIntegration and update BackendHeaderChrome in app and template | inline | todo | — |
 | 3 | 3.5 | Clean agent_examples widget and i18n in app and template | inline | todo | — |
 | 3 | 3.6 | Prune deleted-file entries from deprecation and peer-deps allowlists | inline | todo | — |
