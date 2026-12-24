@@ -56,7 +56,7 @@ export function hashApmDbKey(databaseUrl: string | null): string {
   return createHash('sha256').update(redactApmUrl(databaseUrl)).digest('hex').slice(0, 12)
 }
 
-function getOrCreateReadStorage(config: ApmConfig, env: NodeJS.ProcessEnv): ApmStorage | null {
+export function getOrCreateReadStorage(config: ApmConfig, env: NodeJS.ProcessEnv): ApmStorage | null {
   const activeRuntime = getActiveApmRuntime()
   if (activeRuntime) {
     return activeRuntime.storage
@@ -193,7 +193,17 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
       const cached = (await runWithCacheTenant(null, () => cache.get(cacheKey))) as ApmOverviewResponse | null
       if (cached && typeof cached === 'object' && cached.configured === true) {
         const withAttribution = enforceRuntimeTenantAttribution(cached, config.tenantAttribution)
-        return enforceRuntimeCollectionState(withAttribution, config.collectionEnabled)
+        const withCollection = enforceRuntimeCollectionState(withAttribution, config.collectionEnabled)
+        if (!config.rlOffendersEnabled && withCollection.rateLimits) {
+          return {
+            ...withCollection,
+            rateLimits: {
+              ...withCollection.rateLimits,
+              patterns: withCollection.rateLimits.patterns.filter((p) => p !== 'single_source_burst'),
+            },
+          }
+        }
+        return withCollection
       }
     } catch (error) {
       logger.warn('Failed to read APM overview from DI cache', {
