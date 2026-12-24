@@ -17,7 +17,7 @@
 | 1 | 1.3 | Migrate ai-assistant settings API route off opencode-provider | inline | done | c8ae565c9c3 |
 | 1 | 1.4 | Remove OPENCODE env fallbacks from model-factory, presets, and LLM adapters | inline | done | 037ee392f38 |
 | 1 | 1.5 | Update AiAssistantLauncher setup instructions to OM_AI_PROVIDER and text-xs | inline | done | 70b8450b6ef |
-| 2 | 2.1 | Delete OpenCode-exclusive runtime files and tests in agent_orchestrator | inline | todo | — |
+| 2 | 2.1 | Delete OpenCode-exclusive runtime files and tests in agent_orchestrator | inline | done | pending |
 | 2 | 2.2 | Remove submit_outcome tool and OpenCode DI bindings from agent_orchestrator | inline | todo | — |
 | 2 | 2.3 | Remove OpenCode dispatch and add fail-closed native file-agent and artifact guards | inline | todo | — |
 | 2 | 2.4 | Remove agentRunSessionStore fallback from activeAgent and webSearch guardrails | inline | todo | — |
