@@ -12,7 +12,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Create compatibility record and add exemption pointer to BACKWARD_COMPATIBILITY.md | inline | todo | — |
+| 1 | 1.1 | Create compatibility record and add exemption pointer to BACKWARD_COMPATIBILITY.md | inline | done | pending |
 | 1 | 1.2 | Migrate inbox-ops llmProvider off opencode-provider | inline | todo | — |
 | 1 | 1.3 | Migrate ai-assistant settings API route off opencode-provider | inline | todo | — |
 | 1 | 1.4 | Remove OPENCODE env fallbacks from model-factory, presets, and LLM adapters | inline | todo | — |
