@@ -94,6 +94,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Config not found' },
         { status: 409, description: 'Configuration changed since it was loaded, or JIT and SCIM are both enabled' },
+        { status: 422, description: 'Client secret must be re-entered when changing issuer or client ID while a secret is stored' },
       ],
     },
     DELETE: {
