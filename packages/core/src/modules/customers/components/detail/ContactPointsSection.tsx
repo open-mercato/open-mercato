@@ -72,12 +72,12 @@ export function ContactPointsSection({
         return <div key={kind} className="flex flex-wrap items-center gap-2">
           <strong>{t(prefix + 'kinds.' + kind)} · {primary.value}</strong>
           <span>{t(prefix + 'pendingHint')}</span>
-          {canManage && <Button size="sm" variant="outline" disabled={busy} onClick={() => reconcileKind(kind)}>{t(prefix + 'manage')}</Button>}
+          {canManage && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => reconcileKind(kind)}>{t(prefix + 'manage')}</Button>}
         </div>
       })}
       <DataTable embedded extensionTableId={CONTACT_POINTS_EXTENSION_TABLE_ID} columns={columns} data={list.items}
         injectionContext={{ entityId, parentKind, canManage }} sortable={false}
-        actions={!onActionChange && canManage ? <Button disabled={add.disabled} onClick={add.onClick}>{add.label}</Button> : undefined}
+        actions={!onActionChange && canManage ? <Button type="button" disabled={add.disabled} onClick={add.onClick}>{add.label}</Button> : undefined}
         emptyState={<TabEmptyState title={emptyLabel ?? t(prefix + 'empty')} />}
         pagination={{ page, pageSize: list.pageSize, total: list.total, totalPages: list.totalPages, totalIsCapped: false, onPageChange: changePage }}
         rowActions={canManage ? (row) => <RowActions items={[

@@ -167,6 +167,8 @@ it('shows dictionary labels, unknown tokens, primary and repair status, and mate
   expect(within(table).queryByText(/legacy switchboard/)).toBeNull()
   expect(screen.getByText('kinds.phone · legacy switchboard')).toBeInTheDocument()
   expect(screen.getByText('pendingHint')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'manage' })).toHaveAttribute('type', 'button')
+  expect(screen.getByRole('button', { name: 'actions.add' })).toHaveAttribute('type', 'button')
   expect(writes()).toHaveLength(0)
   reply({ ...reconciliation, projection: { ...projection, phone: pendingPhone.value } })
   reply(list({ items: [pendingPhone], primaries: { email: stored(primary), phone: stored(pendingPhone) }, entityUpdatedAt: v2 }))
