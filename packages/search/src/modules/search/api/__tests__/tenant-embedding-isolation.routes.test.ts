@@ -65,6 +65,7 @@ function requestContainer(root: AppContainer, configs: Map<string, EmbeddingProv
     rbacService: asValue({
       loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }),
       loadOrganizationAcls: async () => new Map([[null, { isSuperAdmin: true, features: ['*'], organizations: null }]]),
+      resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
     }),
   })
   return { container, getValue, getRecord }

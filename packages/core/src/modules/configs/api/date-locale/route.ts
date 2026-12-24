@@ -4,6 +4,7 @@ import { format as formatDateFns } from 'date-fns/format'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/core/modules/auth/lib/tenantWideWriteAccess'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -125,6 +126,12 @@ async function GET(_req: Request, handlerContext: HandlerContext) {
 async function PUT(req: Request, handlerContext: HandlerContext) {
   try {
     const context = await resolveRouteContext(handlerContext?.auth ?? null)
+    await requireTenantWideWriteAccess({
+      container: context.container,
+      userId: context.auth.sub,
+      tenantId: context.tenantId,
+      features: ['configs.date_locale.manage'],
+    })
     const raw = await readJsonSafe<unknown>(req)
     const parsed = dateLocaleSettingsInputSchema.safeParse(raw)
     if (!parsed.success) return invalidSettingsResponse(parsed.error.issues, context.translate)

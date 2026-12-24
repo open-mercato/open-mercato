@@ -10,6 +10,7 @@ import {
 } from '@open-mercato/shared/lib/commands'
 import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { conflict, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/core/modules/auth/lib/tenantWideWriteAccess'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { NormalizedDateLocaleSettingsRecord } from '@open-mercato/shared/lib/date-locale/types'
@@ -146,6 +147,13 @@ const updateDateLocaleSettingsCommand: CommandHandler<UpdateDateLocaleSettingsIn
   },
   async execute(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? input.tenantId,
+      features: [DATE_LOCALE_MANAGE_FEATURE],
+      systemActor: ctx.systemActor === true,
+    })
     await writeSettings(ctx, input.tenantId, input.settings)
     return { tenantId: input.tenantId }
   },

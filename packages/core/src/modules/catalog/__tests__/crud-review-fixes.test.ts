@@ -274,6 +274,9 @@ describe('CRUD 1.0 review fixes — core coverage (CRUD-05, CRUD-09, CRUD-10, CR
         em: asValue(em),
         dataEngine: asValue(dataEngine),
         actionLogService: asValue(actionLogService),
+        rbacService: asValue({
+          resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+        }),
       })
       const tenantId = '22222222-2222-4222-8222-222222222222'
       const ctx: any = {

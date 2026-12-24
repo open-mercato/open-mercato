@@ -6,6 +6,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { requireTenantWideWriteAccess } from '@open-mercato/core/modules/auth/lib/tenantWideWriteAccess'
 import { E } from '#generated/entities.ids.generated'
 import { CatalogPriceKind, CatalogProductPrice } from '../data/entities'
 import {
@@ -91,6 +92,13 @@ const createPriceKindCommand: CommandHandler<PriceKindCreateInput, { priceKindId
   async execute(input, ctx) {
     const parsed = priceKindCreateSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? parsed.tenantId,
+      features: ['catalog.settings.manage'],
+      systemActor: ctx.systemActor === true,
+    })
 
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const existing = await em.findOne(CatalogPriceKind, {
@@ -195,6 +203,13 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
     const record = await em.findOne(CatalogPriceKind, { id: parsed.id, deletedAt: null })
     if (!record) throw new CrudHttpError(404, { error: 'Catalog price kind not found' })
     ensureTenantScope(ctx, record.tenantId)
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? record.tenantId,
+      features: ['catalog.settings.manage'],
+      systemActor: ctx.systemActor === true,
+    })
 
     if (parsed.code && parsed.code !== record.code) {
       const conflict = await em.findOne(CatalogPriceKind, {
@@ -299,6 +314,13 @@ const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: str
     const record = await em.findOne(CatalogPriceKind, { id, deletedAt: null })
     if (!record) throw new CrudHttpError(404, { error: 'Catalog price kind not found' })
     ensureTenantScope(ctx, record.tenantId)
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? record.tenantId,
+      features: ['catalog.settings.manage'],
+      systemActor: ctx.systemActor === true,
+    })
 
     const usage = await em.count(CatalogProductPrice, { priceKind: record })
     if (usage > 0) {

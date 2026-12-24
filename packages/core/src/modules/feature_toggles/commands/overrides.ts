@@ -21,6 +21,7 @@ import {
 import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { requireTenantWideWriteAccess } from '@open-mercato/core/modules/auth/lib/tenantWideWriteAccess'
 
 type OverrideSnapshot = {
   id: string | null
@@ -113,6 +114,13 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
   },
   async execute(rawInput, ctx) {
     const input = processedChangeOverrideStateSchema.parse(rawInput)
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? input.tenantId,
+      features: ['feature_toggles.manage'],
+      systemActor: ctx.systemActor === true,
+    })
     const em = ctx.container.resolve('em') as EntityManager
     const toggle = await em.findOne(FeatureToggle, { id: input.toggleId, deletedAt: null })
     if (!toggle) {

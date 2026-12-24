@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/core/modules/auth/lib/tenantWideWriteAccess'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import {
   recordLockErrorSchema,
@@ -33,6 +34,18 @@ export async function POST(req: Request) {
   const parsed = recordLockSettingsUpsertSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid settings payload', details: parsed.error.issues }, { status: 400 })
+  }
+
+  try {
+    await requireTenantWideWriteAccess({
+      container: ctxOrResponse.container,
+      userId: ctxOrResponse.auth.sub,
+      tenantId: ctxOrResponse.auth.tenantId,
+      features: ['record_locks.manage'],
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
   }
 
   const tenantId = ctxOrResponse.auth.tenantId

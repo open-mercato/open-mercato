@@ -679,6 +679,7 @@
   "auth.email.resetPassword.preview": "Restablecer tu contraseña",
   "auth.email.resetPassword.subject": "Restablecer tu contraseña",
   "auth.email.resetPassword.title": "Restablecer tu contraseña",
+  "auth.errors.tenantWideWriteRequiresAllOrganizations": "Cambiar este ajuste de todo el inquilino requiere acceso a todas las organizaciones.",
   "auth.login.brandName": "Open Mercato",
   "auth.login.demoAccounts.fill": "Rellenar {email}",
   "auth.login.demoAccounts.password": "Contraseña: {password}",

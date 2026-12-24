@@ -5,6 +5,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { envDisablesAutoIndexing, resolveAutoIndexingEnabled } from '../../lib/auto-indexing'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/core/modules/auth/lib/tenantWideWriteAccess'
 import { saveEmbeddingSettings } from '../../lib/embedding-settings'
 import {
   resolveEmbeddingConfig,
@@ -223,6 +224,12 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId: auth.tenantId,
+      features: ['search.embeddings.manage'],
+    })
     let service: ModuleConfigService
     try {
       service = (container.resolve('moduleConfigService') as ModuleConfigService)
