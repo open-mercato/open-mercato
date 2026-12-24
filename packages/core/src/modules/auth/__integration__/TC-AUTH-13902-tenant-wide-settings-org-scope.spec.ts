@@ -26,6 +26,7 @@ export const integrationMeta = {
     'entities',
     'record_locks',
     'branding_profiles',
+    'staff',
   ],
 }
 
@@ -64,6 +65,8 @@ const LIMITED_FEATURES = [
   'record_locks.manage',
   'branding_profiles.manage',
   'branding_profiles.view',
+  'staff.timesheets.settings.manage',
+  'staff.timesheets.view',
 ]
 
 type Cleanup = {
@@ -205,6 +208,29 @@ test.describe('TC-AUTH-13902: limited admins cannot change tenant-wide settings'
         '/api/catalog/config/omnibus',
         { enabled: false },
         'limited admin cannot write tenant omnibus settings',
+      )
+      await expectLimitedWriteForbidden(
+        request,
+        limitedToken,
+        'PUT',
+        '/api/catalog/ai-categorization/settings',
+        {
+          settings: {
+            enabled: false,
+            applyMode: 'suggest',
+            autoApplyThreshold: 0.85,
+            autoSuggestOnCreate: false,
+          },
+        },
+        'limited admin cannot write tenant AI categorization settings',
+      )
+      await expectLimitedWriteForbidden(
+        request,
+        limitedToken,
+        'PUT',
+        '/api/staff/timesheets/settings',
+        {},
+        'limited admin cannot write tenant timesheet settings',
       )
       await expectLimitedWriteForbidden(
         request,

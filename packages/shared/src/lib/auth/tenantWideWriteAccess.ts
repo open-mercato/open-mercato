@@ -1,5 +1,6 @@
 import { CrudHttpError } from '../crud/errors'
 import { resolveTranslations } from '../i18n/server'
+import { getTelemetryRuntime } from '../telemetry/runtime'
 
 /**
  * Tenant-wide settings writes require the manage feature for every organization
@@ -40,7 +41,11 @@ export async function requireTenantWideWriteAccess(input: TenantWideWriteAccessI
   let rbac: RbacLike | undefined
   try {
     rbac = input.container.resolve<RbacLike>('rbacService')
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'auth',
+      code: 'auth.tenant_wide_write_rbac_unavailable',
+    })
     rbac = undefined
   }
   if (!rbac || typeof rbac.resolveFeatureOrganizationAccess !== 'function') {
