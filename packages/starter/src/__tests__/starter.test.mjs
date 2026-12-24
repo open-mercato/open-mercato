@@ -7,15 +7,15 @@ import { test } from 'node:test'
 
 import { detectDocker, parseComposePsOutput, resolveRepoRoot } from '../compose.mjs'
 import { hostTrustEnv, summarizeProbeResults, writeCaBundle } from '../certs.mjs'
-import { DEFAULT_OPENCODE_BASE_IMAGE, DEFAULT_PORTS, resolveStackPorts } from '../constants.mjs'
+import { DEFAULT_PORTS, resolveStackPorts } from '../constants.mjs'
 import { addEnvValue, readEnvValue, setEnvValue } from '../env-file.mjs'
 import { ensureLlmProvider, syncProviderConfigToAppEnv } from '../providers.mjs'
 import { ensureWindowsUtf8Console, resolveSpawnCommand } from '../spawn.mjs'
-import { StepBlocked, buildToolchainStep, containerRuntimeStep, databaseStep, envFilesStep, hostGatewayStep, infraUpStep, serviceConfigurationStep, serviceConnectionsStep, buildUpSteps, clearConvergenceState, databaseIsInitialized, listMigrationModules, migrationsFingerprint, probePostgresCredentials, readAppliedMigrationModules, resolveOpencodeBaseImage, runSteps, workspaceBuildStep } from '../steps.mjs'
-import { ensureEnvFiles, ensureOpenCodePassword, openCodeProbeOptions } from '../env-setup.mjs'
+import { StepBlocked, buildToolchainStep, containerRuntimeStep, databaseStep, envFilesStep, infraUpStep, serviceConfigurationStep, serviceConnectionsStep, buildUpSteps, clearConvergenceState, databaseIsInitialized, listMigrationModules, migrationsFingerprint, probePostgresCredentials, readAppliedMigrationModules, runSteps, workspaceBuildStep } from '../steps.mjs'
+import { ensureEnvFiles } from '../env-setup.mjs'
 import { describeInfraProblem, devRuntimeArgs, externalDatabaseHost, removeLeftoverComposeResources, resolveUpMode, startInfra } from '../infra.mjs'
 import { detectDockerRuntime, detectWsl, findPortConflicts, findUnhealthyServices, formatInfraProblem, startInfraServices } from '../infra-preflight.mjs'
-import { checkBuildToolchain, defenderExclusionCovers, detectHostGateway, hostIpCandidates } from '../doctor.mjs'
+import { checkBuildToolchain, defenderExclusionCovers } from '../doctor.mjs'
 import { collectStatus } from '../supervise.mjs'
 import { waitForHttp } from '../waits.mjs'
 
@@ -308,27 +308,6 @@ test('readAppliedMigrationModules parses psql bookkeeping tables and returns nul
   assert.equal(readAppliedMigrationModules(ctx, { runComposeImpl: () => { throw new Error('compose missing') } }), null)
 })
 
-test('resolveOpencodeBaseImage: env wins, then .env, then the pinned default', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'om-starter-opencode-'))
-  try {
-    assert.equal(
-      resolveOpencodeBaseImage(root, {}),
-      DEFAULT_OPENCODE_BASE_IMAGE,
-    )
-    fs.writeFileSync(path.join(root, '.env'), 'OPENCODE_BASE_IMAGE=registry.corp/opencode-base:1.18.3\n')
-    assert.equal(
-      resolveOpencodeBaseImage(root, {}),
-      'registry.corp/opencode-base:1.18.3',
-    )
-    assert.equal(
-      resolveOpencodeBaseImage(root, { OPENCODE_BASE_IMAGE: 'override/base:2' }),
-      'override/base:2',
-    )
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-  }
-})
-
 test('checkBuildToolchain is a no-op off Windows and the gate only applies to hybrid+win32', () => {
   if (process.platform !== 'win32') {
     assert.equal(checkBuildToolchain(), null)
@@ -428,40 +407,6 @@ test('removeLeftoverComposeResources reports in-use volumes with their holders a
   assert.ok(warnings.some((line) => line.includes('old-checkout-postgres')))
 })
 
-test('detectHostGateway prefers the default pin, falls back to host IPs, and reports unreachable', () => {
-  const pinOk = detectHostGateway(3001, { probeImpl: () => ({ ran: true, mcpAnswered: true, output: '{"status":"ok"}' }), candidates: [] })
-  assert.deepEqual(pinOk, { status: 'pin-ok' })
-
-  const probes = []
-  const secondCandidateWins = detectHostGateway(3001, {
-    probeImpl: (port, addHost) => {
-      probes.push(addHost)
-      return { ran: true, mcpAnswered: addHost === 'host.docker.internal:172.20.0.1', output: '' }
-    },
-    candidates: ['192.168.1.10', '172.20.0.1'],
-  })
-  assert.deepEqual(secondCandidateWins, { status: 'use-ip', ip: '172.20.0.1' })
-  assert.deepEqual(probes, ['host.docker.internal:host-gateway', 'host.docker.internal:192.168.1.10', 'host.docker.internal:172.20.0.1'])
-
-  const unreachable = detectHostGateway(3001, { probeImpl: () => ({ ran: true, mcpAnswered: false, output: '' }), candidates: ['192.168.1.10'] })
-  assert.deepEqual(unreachable, { status: 'unreachable' })
-
-  const pullBlocked = detectHostGateway(3001, {
-    probeImpl: () => ({ ran: true, mcpAnswered: false, output: 'Unable to find image busybox:1.37 locally' }),
-    candidates: ['192.168.1.10'],
-  })
-  assert.deepEqual(pullBlocked, { status: 'skip' })
-})
-
-test('hostIpCandidates lists external IPv4s with WSL adapters first', () => {
-  const candidates = hostIpCandidates({
-    'Ethernet': [{ family: 'IPv4', internal: false, address: '192.168.1.10' }],
-    'vEthernet (WSL (Hyper-V firewall))': [{ family: 'IPv4', internal: false, address: '172.20.0.1' }],
-    'Loopback Pseudo-Interface 1': [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
-  })
-  assert.deepEqual(candidates, ['172.20.0.1', '192.168.1.10'])
-})
-
 test('defenderExclusionCovers matches the repo or an ancestor, case-insensitively', () => {
   assert.equal(defenderExclusionCovers('C:\\dev\\open-mercato', ['C:\\dev']), true)
   assert.equal(defenderExclusionCovers('C:\\dev\\open-mercato', ['c:\\DEV\\open-mercato\\']), true)
@@ -496,90 +441,6 @@ test('ensureEnvFiles keeps dev bootstrap defaults separate from operator credent
     readEnvValue(path.join(repo, 'apps', 'mercato', '.env'), 'DATABASE_URL'),
     'postgres://postgres:postgres@127.0.0.1:5432/open-mercato',
   )
-})
-
-test('ensureEnvFiles gives the app and the OpenCode service the same stable credential', () => {
-  const repo = makeFakeAppRepo()
-  const options = { env: {}, log: () => {}, warn: () => {} }
-  const setup = ensureEnvFiles(repo, options)
-  const password = readEnvValue(setup.rootEnv, 'OPENCODE_PASSWORD')
-  assert.match(password ?? '', /^[a-f0-9]{64}$/)
-  assert.equal(readEnvValue(setup.appEnv, 'OPENCODE_PASSWORD'), password)
-  assert.equal(setup.openCodePasswordChanged, true)
-  assert.equal(ensureEnvFiles(repo, options).openCodePasswordChanged, false)
-  assert.equal(readEnvValue(setup.rootEnv, 'OPENCODE_PASSWORD'), password)
-})
-
-test('the starter rejects mismatched saved OpenCode passwords without overwriting or revealing either', () => {
-  const repo = makeFakeAppRepo()
-  const rootEnv = path.join(repo, '.env')
-  const appEnv = path.join(repo, 'apps', 'mercato', '.env')
-  const composePassword = 'test-only-compose-password'
-  const appPassword = 'test-only-app-password'
-  const composeText = `OPENCODE_PASSWORD=${composePassword}\n`
-  const appText = `OPENCODE_PASSWORD=${appPassword}\n`
-  fs.writeFileSync(rootEnv, composeText)
-  fs.writeFileSync(appEnv, appText)
-
-  assert.throws(() => ensureOpenCodePassword(repo, {}), (error) => {
-    assert.match(error.message, /OPENCODE_PASSWORD differs between \.env and apps\/mercato\/\.env/)
-    assert.ok(!error.message.includes(composePassword))
-    assert.ok(!error.message.includes(appPassword))
-    return true
-  })
-  assert.equal(ensureOpenCodePassword(repo, { OPENCODE_PASSWORD: 'test-only-shell-override' }), false)
-  assert.equal(fs.readFileSync(rootEnv, 'utf8'), composeText)
-  assert.equal(fs.readFileSync(appEnv, 'utf8'), appText)
-})
-
-test('the starter restricts existing env files before adding a shared OpenCode password', { skip: process.platform === 'win32' }, (context) => {
-  const repo = makeFakeAppRepo()
-  context.after(() => fs.rmSync(repo, { recursive: true, force: true }))
-  const files = [path.join(repo, '.env'), path.join(repo, 'apps', 'mercato', '.env')]
-  for (const file of files) {
-    fs.writeFileSync(file, 'OTHER=keep\n')
-    fs.chmodSync(file, 0o644)
-  }
-
-  ensureOpenCodePassword(repo, {})
-
-  for (const file of files) {
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600)
-    assert.equal(readEnvValue(file, 'OTHER'), 'keep')
-    assert.match(readEnvValue(file, 'OPENCODE_PASSWORD'), /^[a-f0-9]{64}$/)
-  }
-})
-
-test('starter OpenCode probes authenticate status and startup while other probes stay unchanged', async (context) => {
-  const repo = makeFakeRepo()
-  context.after(() => fs.rmSync(repo, { recursive: true, force: true }))
-  assert.deepEqual(openCodeProbeOptions(repo, {}), {})
-  fs.writeFileSync(path.join(repo, '.env'), "OPENCODE_PASSWORD='test-only:dotenv password'\nOPENCODE_PORT=4098\n")
-  const dotenvAuthorization = `Basic ${Buffer.from('opencode:test-only:dotenv password').toString('base64')}`
-  const shellAuthorization = `Basic ${Buffer.from('opencode:test-only-shell-password').toString('base64')}`
-  const requests = new Map()
-  context.mock.method(globalThis, 'fetch', async (url, options) => {
-    requests.set(url, options)
-    if (url.endsWith('/status')) return Response.json({})
-    return new Response('connected')
-  })
-
-  const status = await collectStatus(repo, { env: {}, runCompose: () => ({ stdout: '[]' }) })
-  assert.equal(status.opencodeUp, true)
-  assert.equal(status.urls.opencodeHealth, 'http://127.0.0.1:4098/global/health')
-  assert.equal(requests.get(status.urls.opencodeHealth).headers.Authorization, dotenvAuthorization)
-  assert.equal(requests.get(status.urls.opencodeHealth).redirect, 'error')
-  assert.equal(requests.get(status.urls.app).headers, undefined)
-  assert.equal(requests.get(status.urls.mcpHealth).headers, undefined)
-
-  const request = openCodeProbeOptions(repo, { OPENCODE_PASSWORD: 'test-only-shell-password' })
-  const ready = await waitForHttp(status.urls.opencodeMcpStatus, {
-    request,
-    validate: (body) => body === 'connected',
-  })
-  assert.equal(ready, true)
-  assert.equal(requests.get(status.urls.opencodeMcpStatus).headers.Authorization, shellAuthorization)
-  assert.equal(requests.get(status.urls.opencodeMcpStatus).redirect, 'error')
 })
 
 test('ensureEnvFiles gives the app .env the same generated tenant encryption key as the compose .env', () => {
@@ -716,9 +577,9 @@ test('findUnhealthyServices flags missing, exited and failing-healthcheck servic
     JSON.stringify({ Service: 'postgres', State: 'running', Health: 'healthy' }),
     JSON.stringify({ Service: 'redis', State: 'exited', Health: '' }),
     JSON.stringify({ Service: 'meilisearch', State: 'running', Health: 'unhealthy' }),
-    JSON.stringify({ Service: 'opencode', State: 'running', Health: '' }),
+    JSON.stringify({ Service: 'worker', State: 'running', Health: '' }),
   ].join('\n'))
-  assert.deepEqual(findUnhealthyServices(entries, ['postgres', 'redis', 'meilisearch', 'opencode', 'keycloak']).map((entry) => entry.service), ['redis', 'meilisearch', 'keycloak'])
+  assert.deepEqual(findUnhealthyServices(entries, ['postgres', 'redis', 'meilisearch', 'worker', 'keycloak']).map((entry) => entry.service), ['redis', 'meilisearch', 'keycloak'])
 })
 
 function fakeComposeSpawn({ psBefore = [], psAfter = psBefore, upStatus = 0 } = {}) {
@@ -830,10 +691,9 @@ test('--no-infra: database probes return no verdict without invoking docker comp
   assert.equal(databaseIsInitialized(ctx, { runComposeImpl: forbidden }), null)
 })
 
-test('--no-infra: the container runtime, host gateway and infra steps are skipped and the dev runtime gets the flag', () => {
+test('--no-infra: the container runtime and infra steps are skipped and the dev runtime gets the flag', () => {
   const ctx = { mode: 'hybrid', flags: { noInfra: true } }
   assert.equal(containerRuntimeStep.appliesTo(ctx), false)
-  assert.equal(hostGatewayStep.appliesTo(ctx), false)
   assert.equal(infraUpStep.appliesTo(ctx), false)
   assert.equal(infraUpStep.appliesTo({ mode: 'hybrid', flags: { noInfra: false } }), true)
 
@@ -872,9 +732,7 @@ test('an automatic infra failure stops the pipeline before the database step', a
   const ctx = quietCtx({
     mode: 'hybrid',
     flags: { noInfra: false, profiles: [] },
-    ensureOpencodeImageImpl: () => order.push('opencode-image'),
-    startInfraImpl: async (repoRoot, { beforeUp }) => {
-      assert.equal(typeof beforeUp, 'function')
+    startInfraImpl: async () => {
       order.push('infra')
       return { ok: false, problem: { code: 'port-conflict', ports: [{ service: 'postgres', port: 5432, envKey: 'POSTGRES_PORT' }] } }
     },
@@ -887,7 +745,7 @@ test('an automatic infra failure stops the pipeline before the database step', a
   ], ctx)
   assert.equal(outcome.ok, false)
   assert.equal(outcome.failedStep, 'infra-up')
-  assert.deepEqual(order, ['infra'], 'a failed preflight never pulls or builds the OpenCode image')
+  assert.deepEqual(order, ['infra'])
   assert.match(lines.join('\n'), /Port 5432 \(postgres\) is already in use/)
   assert.match(lines.join('\n'), /yarn setup --no-infra/)
 })
@@ -965,7 +823,6 @@ test('infraUpStep.check only converges once every container is healthy, not mere
     { Service: 'postgres', State: 'running', Health: 'healthy' },
     { Service: 'redis', State: 'running', Health: 'healthy' },
     { Service: 'meilisearch', State: 'running', Health: 'healthy' },
-    { Service: 'opencode', State: 'running', Health: '' },
   ]
   const ready = await infraUpStep.check({ repoRoot: '/repo', flags: {}, runComposeImpl: psWith(healthy) })
   assert.equal(ready.ok, true)
@@ -975,59 +832,6 @@ test('infraUpStep.check only converges once every container is healthy, not mere
   assert.equal(starting.ok, false)
   assert.deepEqual(ctx.infraMissing, ['postgres'])
   assert.match(starting.detail, /postgres \(starting\)/)
-})
-
-test('starter retries OpenCode reconciliation after a failed start and stops on a credential mismatch', async () => {
-  const repoRoot = makeFakeAppRepo()
-  const rootEnv = path.join(repoRoot, '.env')
-  const appEnv = path.join(repoRoot, 'apps', 'mercato', '.env')
-  const calls = []
-  let firstStartup = true
-  const running = ['postgres', 'redis', 'meilisearch', 'opencode'].map((service) => ({
-    Service: service, State: 'running', Health: 'healthy',
-  }))
-  const ctx = quietCtx({
-    repoRoot,
-    mode: 'hybrid',
-    env: {},
-    runComposeImpl() {
-      calls.push('inspect')
-      return { status: 0, stdout: JSON.stringify(running) }
-    },
-    async startInfraImpl() {
-      calls.push('reconcile')
-      const credential = readEnvValue(rootEnv, 'OPENCODE_PASSWORD')
-      assert.match(credential ?? '', /^[a-f0-9]{64}$/)
-      assert.equal(readEnvValue(appEnv, 'OPENCODE_PASSWORD'), credential)
-      if (firstStartup) {
-        firstStartup = false
-        return { ok: false, problem: { code: 'compose-failed' } }
-      }
-      return { ok: true }
-    },
-  })
-  const steps = [envFilesStep, infraUpStep]
-
-  try {
-    assert.deepEqual(await runSteps(steps, ctx), { ok: false, failedStep: 'infra-up' })
-    assert.deepEqual(calls, ['inspect', 'reconcile'])
-
-    assert.deepEqual(await runSteps(steps, ctx), { ok: true })
-    assert.deepEqual(calls, ['inspect', 'reconcile', 'inspect', 'reconcile'])
-
-    assert.deepEqual(await runSteps(steps, ctx), { ok: true })
-    assert.deepEqual(calls, ['inspect', 'reconcile', 'inspect', 'reconcile', 'inspect'])
-
-    const rootText = fs.readFileSync(rootEnv, 'utf8')
-    setEnvValue(appEnv, 'OPENCODE_PASSWORD', 'different-test-only-secret')
-    const appText = fs.readFileSync(appEnv, 'utf8')
-    assert.deepEqual(await runSteps(steps, ctx), { ok: false, failedStep: 'env-files' })
-    assert.deepEqual(calls, ['inspect', 'reconcile', 'inspect', 'reconcile', 'inspect'])
-    assert.equal(fs.readFileSync(rootEnv, 'utf8'), rootText)
-    assert.equal(fs.readFileSync(appEnv, 'utf8'), appText)
-  } finally {
-    fs.rmSync(repoRoot, { recursive: true, force: true })
-  }
 })
 
 test('the database step initializes with --skip-if-initialized so a re-run never aborts on existing users', async () => {
@@ -1133,7 +937,6 @@ test('reuse and ephemeral service choices skip Compose-dependent steps', () => {
     const ctx = { mode: 'hybrid', flags: { noInfra: true, serviceMode } }
     assert.equal(containerRuntimeStep.appliesTo(ctx), false)
     assert.equal(infraUpStep.appliesTo(ctx), false)
-    assert.equal(hostGatewayStep.appliesTo(ctx), false)
     assert.deepEqual(devRuntimeArgs([], ctx.flags), ['--no-infra'])
   }
 })
@@ -1174,7 +977,7 @@ test('random-port reconfiguration reconverges healthy Compose services before da
   const ctx = quietCtx({
     repoRoot: makeFakeRepo(), mode: 'hybrid', flags: { serviceMode: 'random', profiles: [], noInfra: false }, env: {},
     async configureServiceModeImpl() { calls.push('configure'); return { ok: true, env: {} } },
-    runComposeImpl() { return { status: 0, stdout: ['postgres', 'redis', 'meilisearch', 'opencode'].map((service) => JSON.stringify({ Service: service, State: 'running', Health: 'healthy' })).join('\n') } },
+    runComposeImpl() { return { status: 0, stdout: ['postgres', 'redis', 'meilisearch'].map((service) => JSON.stringify({ Service: service, State: 'running', Health: 'healthy' })).join('\n') } },
     async startInfraImpl() { calls.push('converge'); return { ok: true } },
   })
   const outcome = await runSteps([serviceConfigurationStep, infraUpStep, { id: 'database', title: 'database', async apply() { calls.push('database') } }], ctx)

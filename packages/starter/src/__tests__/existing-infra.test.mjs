@@ -214,7 +214,6 @@ test('accepted existing infrastructure continues setup without restarting it and
       calls.push('inspect-existing')
       return { ok: false, problem }
     },
-    ensureOpencodeImageImpl: () => assert.fail('accepted existing infrastructure must not rebuild images'),
     confirmExistingServicesImpl: async (found) => {
       assert.deepEqual(found, problem)
       calls.push('consent')
@@ -247,7 +246,6 @@ test('declined infrastructure reuse stops setup and gives the non-destructive st
     runComposeImpl: () => ({ status: 0, stdout: '' }),
     startInfraImpl: async () => ({ ok: false, problem: conflict() }),
     confirmExistingServicesImpl: async () => false,
-    ensureOpencodeImageImpl: () => assert.fail('declined reuse must not mutate images'),
   })
 
   assert.equal(outcome.ok, false)
