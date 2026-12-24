@@ -523,6 +523,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const message = await requireMessageById(em, input, input.messageId)
 
+<<<<<<< HEAD
     if (message.senderUserId !== input.userId) throw new Error('Access denied')
     if (!message.isDraft) throw new Error('Only draft messages can be edited')
 
@@ -539,6 +540,28 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
         },
       )
       : null
+=======
+    if ((isSending || isScheduling) && input.actionData === undefined) {
+      const storedActions = resolveMessageActionData(message)?.actions ?? []
+      if (storedActions.some((action) => action.commandId != null)) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('messages.errors.actionCommandNotAllowed', 'Action command is not allowed'),
+        })
+      }
+      if (
+        isSending &&
+        storedActions.some((action) =>
+          action.href != null && sanitizeMessageActionHref(action.href) == null,
+        )
+      ) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('messages.errors.actionLinkUnavailable', 'This action link is unavailable.'),
+        })
+      }
+    }
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
 
     const nextMessageType = input.type ?? message.type
     if (input.objects) {
