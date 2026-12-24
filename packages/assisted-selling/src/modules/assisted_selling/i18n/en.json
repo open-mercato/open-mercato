@@ -14,6 +14,7 @@
   "assisted_selling.errors.invalid_thread_id": "Invalid conversation id",
   "assisted_selling.errors.list_failed": "Failed to load selling conversations.",
   "assisted_selling.errors.load_failed": "Failed to load assisted selling settings.",
+  "assisted_selling.errors.message_too_long": "Message cannot exceed {max} characters.",
   "assisted_selling.errors.organization_scope_unavailable": "Your organization access could not be checked. Try again later.",
   "assisted_selling.errors.save_failed": "Failed to save assisted selling settings.",
   "assisted_selling.errors.store_not_found": "Store not found",
