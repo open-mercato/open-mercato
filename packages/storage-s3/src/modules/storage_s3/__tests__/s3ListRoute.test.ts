@@ -97,4 +97,42 @@ describe('storage_s3 list route tenant scoping', () => {
     expect(response.status).toBe(403)
     expect(listObjectsMock).not.toHaveBeenCalled()
   })
+
+  it('refuses reserved system partition prefixes before listing S3 objects (#13882)', async () => {
+    const reservedPrefixes = [
+      'data_exit',
+      'data_exit/',
+      'data_exit/org_org-1/tenant_tenant-1/',
+      'DATA_EXIT/org_org-1/tenant_tenant-1/',
+      'public/data_exit',
+      'prod/data_exit/org_org-1/tenant_tenant-1/',
+      'formLogos',
+      'formLogos/org_org-1/tenant_tenant-1/',
+      'formlogos/',
+    ]
+
+    for (const prefix of reservedPrefixes) {
+      const response = await GET(
+        new Request(`http://localhost/api/storage-providers/s3/list?prefix=${encodeURIComponent(prefix)}`),
+      )
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toEqual({
+        error: 'translated:storage_s3.errors.reservedPartitionDenied',
+      })
+    }
+    expect(listObjectsMock).not.toHaveBeenCalled()
+  })
+
+  it('allows non-reserved namespace prefixes with a subfolder named after a reserved partition', async () => {
+    const response = await GET(
+      new Request('http://localhost/api/storage-providers/s3/list?prefix=exports/data_exit'),
+    )
+
+    expect(response.status).toBe(200)
+    expect(listObjectsMock).toHaveBeenCalledWith(
+      'exports/org_org-1/tenant_tenant-1/data_exit',
+      100,
+      undefined,
+    )
+  })
 })
