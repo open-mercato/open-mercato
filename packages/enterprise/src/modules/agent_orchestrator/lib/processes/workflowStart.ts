@@ -1,5 +1,7 @@
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'process-workflow-start' })
@@ -17,6 +19,26 @@ type RbacServiceLike = {
   ) => Promise<boolean>
 }
 
+function reportStartAuthError(error: unknown): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.workflow_start_auth_unavailable',
+    })
+  } catch {
+    // Telemetry failures must never prevent a fail-closed authorization refusal.
+  }
+}
+
+async function translatedError(key: string, fallback: string): Promise<string> {
+  try {
+    const { translate } = await resolveTranslations()
+    return translate(key, fallback)
+  } catch {
+    return fallback
+  }
+}
+
 /**
  * A process definition chooses the workflow every event, schedule, or manual
  * start will run. Binding one is therefore a start-authority decision: the
@@ -31,7 +53,15 @@ export async function authorizeProcessWorkflowStart(
   const tenantId = ctx.auth?.tenantId ?? null
   const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   if (!userId || !tenantId || !organizationId) {
-    return { status: 403, body: { error: 'Starting a process workflow requires an authenticated author.' } }
+    return {
+      status: 403,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowStartAuthorRequired',
+          'Starting a process workflow requires an authenticated author.',
+        ),
+      },
+    }
   }
 
   let rbacService: RbacServiceLike
@@ -45,9 +75,15 @@ export async function authorizeProcessWorkflowStart(
     logger.warn('workflow start authorisation unavailable; refusing the bind', {
       error: error instanceof Error ? error.message : String(error),
     })
+    reportStartAuthError(error)
     return {
       status: 503,
-      body: { error: 'Process workflows cannot be authorised right now — the workflows module is unavailable.' },
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowStartAuthUnavailable',
+          'Process workflows cannot be authorised right now — the workflows module is unavailable.',
+        ),
+      },
     }
   }
 
@@ -59,7 +95,12 @@ export async function authorizeProcessWorkflowStart(
   if (!allowed) {
     return {
       status: 403,
-      body: { error: 'Binding a process workflow requires permission to start workflows.' },
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowStartPermissionRequired',
+          'Binding a process workflow requires permission to start workflows.',
+        ),
+      },
     }
   }
 
@@ -70,7 +111,15 @@ export async function authorizeProcessWorkflowStart(
     organizationId,
   })
   if (!definition) {
-    return { status: 400, body: { error: 'The chosen workflow was not found in this organization.' } }
+    return {
+      status: 400,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowStartNotFound',
+          'The chosen workflow was not found in this organization.',
+        ),
+      },
+    }
   }
 
   return null
