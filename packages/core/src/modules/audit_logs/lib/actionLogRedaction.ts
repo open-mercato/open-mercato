@@ -263,7 +263,10 @@ function hasSecretPathSegment(path: string): boolean {
   for (let i = 0; i < segments.length; i += 1) {
     const segment = segments[i]
     if (
-      (segment === 'paymentMethodSnapshot' || segment === 'shippingMethodSnapshot') &&
+      (segment === 'paymentMethodSnapshot' ||
+        segment === 'payment_method_snapshot' ||
+        segment === 'shippingMethodSnapshot' ||
+        segment === 'shipping_method_snapshot') &&
       segments[i + 1] === 'metadata'
     ) {
       return true
@@ -285,7 +288,7 @@ function sanitizeSalesAuditObject(
     const out: Record<string, unknown> = {}
     for (const [key, entry] of Object.entries(value)) {
       if (hasSecretPathSegment(key)) continue
-      if (isMethod && key === 'providerSettings') {
+      if (isMethod && (key === 'providerSettings' || key === 'provider_settings')) {
         out[key] = sanitizeSalesAuditChangeBranch(entry, sanitizeAuditProviderSettings)
         continue
       }
@@ -293,8 +296,16 @@ function sanitizeSalesAuditObject(
         out[key] = sanitizeSalesAuditChangeBranch(entry, sanitizeAuditMethodMetadata)
         continue
       }
-      if (key === 'paymentMethodSnapshot' || key === 'shippingMethodSnapshot' ||
-          key.endsWith('.paymentMethodSnapshot') || key.endsWith('.shippingMethodSnapshot')) {
+      if (
+        key === 'paymentMethodSnapshot' ||
+        key === 'payment_method_snapshot' ||
+        key === 'shippingMethodSnapshot' ||
+        key === 'shipping_method_snapshot' ||
+        key.endsWith('.paymentMethodSnapshot') ||
+        key.endsWith('.payment_method_snapshot') ||
+        key.endsWith('.shippingMethodSnapshot') ||
+        key.endsWith('.shipping_method_snapshot')
+      ) {
         out[key] = sanitizeSalesAuditChangeBranch(entry, sanitizeAuditMethodSnapshot)
         continue
       }
@@ -312,7 +323,7 @@ function sanitizeSalesAuditObject(
   const out: Record<string, unknown> = {}
   for (const [key, child] of Object.entries(value)) {
     if (isMethod) {
-      if (key === 'providerSettings') {
+      if (key === 'providerSettings' || key === 'provider_settings') {
         out[key] = sanitizeAuditProviderSettings(child)
         continue
       }
@@ -328,7 +339,12 @@ function sanitizeSalesAuditObject(
       out[key] = child
       continue
     }
-    if (key === 'paymentMethodSnapshot' || key === 'shippingMethodSnapshot') {
+    if (
+      key === 'paymentMethodSnapshot' ||
+      key === 'payment_method_snapshot' ||
+      key === 'shippingMethodSnapshot' ||
+      key === 'shipping_method_snapshot'
+    ) {
       out[key] = sanitizeAuditMethodSnapshot(child)
       continue
     }

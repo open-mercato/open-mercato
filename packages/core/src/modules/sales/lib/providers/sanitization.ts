@@ -454,7 +454,10 @@ function isDottedSecretChangeKey(
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]
     if (
-      (seg === 'paymentMethodSnapshot' || seg === 'shippingMethodSnapshot') &&
+      (seg === 'paymentMethodSnapshot' ||
+        seg === 'payment_method_snapshot' ||
+        seg === 'shippingMethodSnapshot' ||
+        seg === 'shipping_method_snapshot') &&
       segments[i + 1] === 'metadata'
     ) {
       return true
@@ -493,7 +496,7 @@ export function sanitizeSalesAuditPayload(
     for (const [key, entry] of Object.entries(payload)) {
       if (isDottedSecretChangeKey(key, declaredSecrets)) continue
       if (isMethodKind && methodKind) {
-        if (key === 'providerSettings') {
+        if (key === 'providerSettings' || key === 'provider_settings') {
           next[key] = sanitizeAuditChangeEntry(entry, (branch) =>
             sanitizeProviderSettings(methodKind, providerKey, branch),
           )
@@ -506,13 +509,23 @@ export function sanitizeSalesAuditPayload(
           continue
         }
       }
-      if (key === 'paymentMethodSnapshot' || key.endsWith('.paymentMethodSnapshot')) {
+      if (
+        key === 'paymentMethodSnapshot' ||
+        key === 'payment_method_snapshot' ||
+        key.endsWith('.paymentMethodSnapshot') ||
+        key.endsWith('.payment_method_snapshot')
+      ) {
         next[key] = sanitizeAuditChangeEntry(entry, (branch) =>
           sanitizeMethodSnapshot('payment', branch),
         )
         continue
       }
-      if (key === 'shippingMethodSnapshot' || key.endsWith('.shippingMethodSnapshot')) {
+      if (
+        key === 'shippingMethodSnapshot' ||
+        key === 'shipping_method_snapshot' ||
+        key.endsWith('.shippingMethodSnapshot') ||
+        key.endsWith('.shipping_method_snapshot')
+      ) {
         next[key] = sanitizeAuditChangeEntry(entry, (branch) =>
           sanitizeMethodSnapshot('shipping', branch),
         )
@@ -546,7 +559,7 @@ export function sanitizeSalesAuditPayload(
   const next: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(payload)) {
     if (isMethodKind && methodKind) {
-      if (key === 'providerSettings') {
+      if (key === 'providerSettings' || key === 'provider_settings') {
         next[key] = sanitizeProviderSettings(methodKind, providerKey, value)
         continue
       }
@@ -572,11 +585,11 @@ export function sanitizeSalesAuditPayload(
     }
 
     // sales.order / sales.quote (including OrderGraphSnapshot / QuoteGraphSnapshot / undo / __redoInput)
-    if (key === 'paymentMethodSnapshot') {
+    if (key === 'paymentMethodSnapshot' || key === 'payment_method_snapshot') {
       next[key] = sanitizeMethodSnapshot('payment', value)
       continue
     }
-    if (key === 'shippingMethodSnapshot') {
+    if (key === 'shippingMethodSnapshot' || key === 'shipping_method_snapshot') {
       next[key] = sanitizeMethodSnapshot('shipping', value)
       continue
     }

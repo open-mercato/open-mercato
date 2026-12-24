@@ -1,10 +1,11 @@
 ---
+pr: 14248
 issue: 13924
 ---
 
-## Strip payment and shipping provider secrets from sales methods, snapshots, and audit logs (#13924)
+## Strip payment and shipping provider secrets from sales methods, snapshots, and audit logs (#14248)
 
-Database migration included (`Migration20261224120000_sales_strip_provider_secrets`).
+Fixes #13924. Database migration included (`Migration20261224120000_sales_strip_provider_secrets`).
 
 ### Security impact & required operator action
 

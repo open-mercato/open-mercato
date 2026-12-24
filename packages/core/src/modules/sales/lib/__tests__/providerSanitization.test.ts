@@ -9,6 +9,7 @@ import {
   redactActionLogEntries,
 } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { searchConfig } from '../../search'
 import { registerDefaultSalesProviders } from '../providers/defaultProviders'
 import {
   getPaymentProvider,
@@ -565,5 +566,54 @@ describe('sales provider secret sanitization (#13924)', () => {
     const direct = omitSalesProviderSecrets('sales.payment-method', methodLog)
     expect(JSON.stringify(direct)).not.toContain(FAKE_SECRET_KEY)
     expect(JSON.stringify(methodLog)).toContain(FAKE_SECRET_KEY)
+
+    // Snake-case legacy audit payloads are redacted too
+    const snakeOrderLog = {
+      id: 'log-order-snake',
+      resourceKind: 'sales.order',
+      resourceId: 'ord-snake',
+      snapshotBefore: null,
+      snapshotAfter: {
+        order: {
+          payment_method_snapshot: {
+            id: 'pm-1',
+            providerKey: 'stripe',
+            metadata: { providerSettings: { secretKey: FAKE_SECRET_KEY, applicationFeePercent: 2.9 } },
+          },
+        },
+      },
+      changesJson: {
+        'order.payment_method_snapshot': {
+          from: null,
+          to: { id: 'pm-1', metadata: { providerSettings: { secretKey: FAKE_SECRET_KEY } } },
+        },
+      },
+    } as unknown as ActionLog
+    const snakeRedacted = omitSalesProviderSecrets('sales.order', snakeOrderLog)
+    expect(JSON.stringify(snakeRedacted)).not.toContain(FAKE_SECRET_KEY)
+  })
+
+  it('excludes payment/shipping snapshots and method/adjustment metadata from sales search indexing', () => {
+    const byId = new Map(searchConfig.entities.map((entry) => [entry.entityId, entry]))
+    for (const docId of ['sales:sales_order', 'sales:sales_quote']) {
+      const excluded = byId.get(docId)?.fieldPolicy?.excluded ?? []
+      expect(excluded).toEqual(
+        expect.arrayContaining([
+          'payment_method_snapshot',
+          'paymentMethodSnapshot',
+          'shipping_method_snapshot',
+          'shippingMethodSnapshot',
+        ]),
+      )
+    }
+    for (const metaId of [
+      'sales:sales_payment_method',
+      'sales:sales_shipping_method',
+      'sales:sales_order_adjustment',
+      'sales:sales_quote_adjustment',
+    ]) {
+      const excluded = byId.get(metaId)?.fieldPolicy?.excluded ?? []
+      expect(excluded).toContain('metadata')
+    }
   })
 })

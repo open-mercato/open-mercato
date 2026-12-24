@@ -626,7 +626,14 @@ export const searchConfig: SearchModuleConfig = {
       priority: 10,
       fieldPolicy: {
         literalSearchFields: ['order_number'],
-        excluded: ['address_custom_values', 'addressCustomValues'],
+        excluded: [
+          'address_custom_values',
+          'addressCustomValues',
+          'payment_method_snapshot',
+          'paymentMethodSnapshot',
+          'shipping_method_snapshot',
+          'shippingMethodSnapshot',
+        ],
         enumFields: ['status', 'fulfillment_status', 'payment_status', 'currency_code', 'totals_mode', 'amounts_mode'],
       },
       buildSource: async (ctx) => {
@@ -655,7 +662,14 @@ export const searchConfig: SearchModuleConfig = {
       priority: 10,
       fieldPolicy: {
         literalSearchFields: ['quote_number'],
-        excluded: ['address_custom_values', 'addressCustomValues'],
+        excluded: [
+          'address_custom_values',
+          'addressCustomValues',
+          'payment_method_snapshot',
+          'paymentMethodSnapshot',
+          'shipping_method_snapshot',
+          'shippingMethodSnapshot',
+        ],
         enumFields: ['status', 'currency_code', 'totals_mode', 'amounts_mode'],
       },
       buildSource: async (ctx) => {
@@ -739,6 +753,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        excluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -760,6 +777,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.quotes.view'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        excluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -1023,6 +1043,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        excluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -1065,6 +1088,9 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        excluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
