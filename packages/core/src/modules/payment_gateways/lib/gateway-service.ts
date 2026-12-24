@@ -25,6 +25,7 @@ import { transactionNotFound } from './transaction-not-found'
 import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransaction } from '../data/entities'
 import { canApplyManualAction, isValidTransition, type ManualGatewayAction } from './status-machine'
 import { emitPaymentGatewayEvent } from '../events'
+import { mergeSanitizedWebhookMetadata } from './metadata-sanitizer'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
 import { reconcileSessionAmountWithOrder, resolveConflictTranslator } from './order-amount-reconciliation'
 import {
@@ -789,11 +790,58 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         receivedAt?: string
       }
     }, scope: { organizationId: string; tenantId: string }): Promise<void> {
+<<<<<<< HEAD
       const transaction = await findTransactionOrThrow(transactionId, scope)
       const currentStatus = transaction.unifiedStatus as UnifiedPaymentStatus
       const canTransition = isValidTransition(currentStatus, update.unifiedStatus)
       const shouldApplyStatus = canTransition && update.unifiedStatus !== currentStatus
       const previousStatus = transaction.unifiedStatus
+=======
+      const { transaction, previousStatus, impliedCaptureStatus, shouldApplyStatus } = await em.fork().transactional(async (tx) => {
+        const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        const currentStatus = locked.unifiedStatus as UnifiedPaymentStatus
+        const recoverableFailure = currentStatus === 'failed' && wasRetryableFailure(locked)
+        const isTerminalUncaptured = currentStatus === 'expired' || currentStatus === 'cancelled' || currentStatus === 'failed'
+        const canRecoverCapture = recoverableFailure || (isTerminalUncaptured && update.webhookEvent?.processed === true)
+        const implied = resolveImpliedCaptureStatus(canRecoverCapture ? 'pending' : currentStatus, update.unifiedStatus)
+        const recordsProviderCapture = update.unifiedStatus === 'captured' && canRecoverCapture
+        const cancellationWouldHideCapturedFunds = update.unifiedStatus === 'cancelled' && hasCapturedOrReservedFunds(locked)
+        const canTransition = !cancellationWouldHideCapturedFunds && (
+          isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recordsProviderCapture
+        )
+        const applies = canTransition && update.unifiedStatus !== currentStatus
+        if (applies) {
+          if (implied) alignCapturedAmountWithStatus(locked, implied)
+          locked.unifiedStatus = update.unifiedStatus
+          alignCapturedAmountWithStatus(locked, update.unifiedStatus)
+        }
+        if (applies || !recoverableFailure) {
+          if (update.providerStatus) locked.gatewayStatus = update.providerStatus
+          if (update.providerData) {
+            locked.gatewayMetadata = mergeSanitizedWebhookMetadata(locked.gatewayMetadata, update.providerData)
+          }
+        }
+        if (update.webhookEvent) {
+          const webhookLog = readWebhookLog(locked.webhookLog)
+          webhookLog.push({
+            eventType: update.webhookEvent.eventType,
+            receivedAt: update.webhookEvent.receivedAt ?? new Date().toISOString(),
+            idempotencyKey: update.webhookEvent.idempotencyKey,
+            unifiedStatus: update.unifiedStatus,
+            processed: update.webhookEvent.processed,
+          })
+          locked.webhookLog = webhookLog
+        }
+        locked.lastWebhookAt = new Date()
+        await tx.flush()
+        return {
+          transaction: locked,
+          previousStatus: currentStatus,
+          impliedCaptureStatus: applies ? implied : null,
+          shouldApplyStatus: applies,
+        }
+      })
+>>>>>>> 4b96a55b92 (fix(payment_gateways): redact buyer PII and secrets from transaction metadata (#13911) (#14181))
       if (shouldApplyStatus) {
         transaction.unifiedStatus = update.unifiedStatus
         alignCapturedAmountWithStatus(transaction, update.unifiedStatus)
