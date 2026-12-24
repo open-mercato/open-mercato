@@ -35,7 +35,7 @@ async function obtainPasswordSudoToken(
   return expectId(verified.body.sudoToken, 'sudo token')
 }
 
-test('TC-SEC-026: mixed org-restricted security role + unrestricted employee role stays scoped to granted org across enforcement, sudo, and users', async ({ request }) => {
+test('TC-SEC-026: mixed org-restricted security role + unrestricted companion role stays scoped to granted org across enforcement, sudo, and users', async ({ request }) => {
   test.slow()
   const superadminToken = await createSuperadminApiToken(request)
   const { tenantId } = getTokenContext(superadminToken)
@@ -44,6 +44,8 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
 
   let orgAId: string | null = null
   let orgBId: string | null = null
+  let unrestrictedCompanionRoleId: string | null = null
+  let targetStaffRoleId: string | null = null
   let orgBSecRoleId: string | null = null
   let unrestrictedSecRoleId: string | null = null
   let mixedAdminUserId: string | null = null
@@ -57,6 +59,28 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
   try {
     orgAId = await createOrganizationFixture(request, superadminToken, { name: `qa-sec-13901-a-${stamp}`, tenantId })
     orgBId = await createOrganizationFixture(request, superadminToken, { name: `qa-sec-13901-b-${stamp}`, tenantId })
+
+    const unrestrictedCompanionRoleName = `qa-sec-13901-companion-${stamp}`
+    unrestrictedCompanionRoleId = await createRoleFixture(request, superadminToken, {
+      name: unrestrictedCompanionRoleName,
+      tenantId,
+    })
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: unrestrictedCompanionRoleId,
+      features: ['dashboards.view'],
+      organizations: null,
+    })
+
+    const targetStaffRoleName = `qa-sec-13901-target-${stamp}`
+    targetStaffRoleId = await createRoleFixture(request, superadminToken, {
+      name: targetStaffRoleName,
+      tenantId,
+    })
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: targetStaffRoleId,
+      features: ['dashboards.view'],
+      organizations: null,
+    })
 
     const orgBSecRoleName = `qa-sec-13901-orgb-${stamp}`
     orgBSecRoleId = await createRoleFixture(request, superadminToken, { name: orgBSecRoleName, tenantId })
@@ -74,22 +98,22 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
       organizations: null,
     })
 
-    // Mixed-role actor: home org B, org-B-limited security admin PLUS unrestricted seeded `employee` role.
+    // Mixed-role actor: home org B, org-B-limited security admin PLUS unrestricted non-security companion role.
     const mixedEmail = `qa-sec-13901-mixed-${stamp}@example.com`
     mixedAdminUserId = await createUserFixture(request, superadminToken, {
       email: mixedEmail,
       password,
       organizationId: orgBId,
-      roles: ['employee', orgBSecRoleName],
+      roles: [unrestrictedCompanionRoleName, orgBSecRoleName],
     })
 
-    // Cross-home-org actor: home org A, org-B-limited security admin PLUS unrestricted `employee` role.
+    // Cross-home-org actor: home org A, org-B-limited security admin PLUS unrestricted non-security companion role.
     const homeOrgAEmail = `qa-sec-13901-homea-grantb-${stamp}@example.com`
     homeOrgAGrantedOrgBUserId = await createUserFixture(request, superadminToken, {
       email: homeOrgAEmail,
       password,
       organizationId: orgAId,
-      roles: ['employee', orgBSecRoleName],
+      roles: [unrestrictedCompanionRoleName, orgBSecRoleName],
     })
 
     // Control actor: unrestricted non-superadmin security admin in home org B.
@@ -105,13 +129,13 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
       email: `qa-sec-13901-target-a-${stamp}@example.com`,
       password,
       organizationId: orgAId,
-      roles: ['employee'],
+      roles: [targetStaffRoleName],
     })
     userInOrgBId = await createUserFixture(request, superadminToken, {
       email: `qa-sec-13901-target-b-${stamp}@example.com`,
       password,
       organizationId: orgBId,
-      roles: ['employee'],
+      roles: [targetStaffRoleName],
     })
 
     const mixedSession = await loginViaApi(request, mixedEmail, password)
@@ -439,6 +463,8 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
     await deleteUserIfExists(request, superadminToken, unrestrictedAdminUserId)
     await deleteRoleIfExists(request, superadminToken, orgBSecRoleId)
     await deleteRoleIfExists(request, superadminToken, unrestrictedSecRoleId)
+    await deleteRoleIfExists(request, superadminToken, unrestrictedCompanionRoleId)
+    await deleteRoleIfExists(request, superadminToken, targetStaffRoleId)
     await deleteOrganizationIfExists(request, superadminToken, orgAId)
     await deleteOrganizationIfExists(request, superadminToken, orgBId)
   }

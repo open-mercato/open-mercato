@@ -44,7 +44,7 @@ async function obtainPortalResetSudoToken(
   return expectId(verified.body.sudoToken, 'sudo token')
 }
 
-test('TC-SEC-PORTAL-023: mixed org-restricted portal security role + unrestricted employee role cannot manage portal enforcement or customer users in another org', async ({ request }) => {
+test('TC-SEC-PORTAL-023: mixed org-restricted portal security role + unrestricted companion role cannot manage portal enforcement or customer users in another org', async ({ request }) => {
   test.slow()
   const superadminToken = await createSuperadminApiToken(request)
   const stamp = randomUUID()
@@ -54,6 +54,7 @@ test('TC-SEC-PORTAL-023: mixed org-restricted portal security role + unrestricte
   let orgB: DedicatedPortalOrganization | null = null
   let customerInOrgA: PortalMfaUserFixture | null = null
   let customerInOrgB: PortalMfaUserFixture | null = null
+  let unrestrictedCompanionRoleId: string | null = null
   let orgBPortalRoleId: string | null = null
   let unrestrictedPortalRoleId: string | null = null
   let mixedAdminUserId: string | null = null
@@ -66,6 +67,17 @@ test('TC-SEC-PORTAL-023: mixed org-restricted portal security role + unrestricte
     customerInOrgA = await createPortalMfaUserInOrganization(request, orgA)
     customerInOrgB = await createPortalMfaUserInOrganization(request, orgB)
     const tenantId = orgB.tenantId
+
+    const unrestrictedCompanionRoleName = `qa-sec-13901-portal-companion-${stamp}`
+    unrestrictedCompanionRoleId = await createRoleFixture(request, superadminToken, {
+      name: unrestrictedCompanionRoleName,
+      tenantId,
+    })
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: unrestrictedCompanionRoleId,
+      features: ['dashboards.view'],
+      organizations: null,
+    })
 
     const orgBPortalRoleName = `qa-sec-13901-portal-orgb-${stamp}`
     orgBPortalRoleId = await createRoleFixture(request, superadminToken, { name: orgBPortalRoleName, tenantId })
@@ -88,7 +100,7 @@ test('TC-SEC-PORTAL-023: mixed org-restricted portal security role + unrestricte
       email: mixedEmail,
       password,
       organizationId: orgB.organizationId,
-      roles: ['employee', orgBPortalRoleName],
+      roles: [unrestrictedCompanionRoleName, orgBPortalRoleName],
     })
     const unrestrictedEmail = `qa-sec-13901-portal-unrestricted-${stamp}@example.com`
     unrestrictedAdminUserId = await createUserFixture(request, superadminToken, {
@@ -233,6 +245,7 @@ test('TC-SEC-PORTAL-023: mixed org-restricted portal security role + unrestricte
     await deleteUserIfExists(request, superadminToken, unrestrictedAdminUserId)
     await deleteRoleIfExists(request, superadminToken, orgBPortalRoleId)
     await deleteRoleIfExists(request, superadminToken, unrestrictedPortalRoleId)
+    await deleteRoleIfExists(request, superadminToken, unrestrictedCompanionRoleId)
     await deleteDedicatedPortalOrganization(request, orgA)
     await deleteDedicatedPortalOrganization(request, orgB)
   }
