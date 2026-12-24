@@ -847,7 +847,7 @@ async function bootstrapSandboxRuntime(
      return {
        async runAndPack(normalizedCode) {
          try {
-           const factory = _ReflectApply(_Function, undefined, ['return (' + normalizedCode + ')'])
+           const factory = _ReflectApply(_Function, undefined, ['return (\\n' + normalizedCode + '\\n)'])
            const userFn = _ReflectApply(factory, undefined, [])
            if (typeof userFn !== 'function') {
              return { ok: false, error: 'Code must evaluate to an executable function' }
@@ -1010,15 +1010,15 @@ async function injectFn(
             Atomics.notify(signal, 0)
           },
           (e: unknown) => {
-            const err = e as any
-            pending.result = { ok: false, e: err?.message ?? String(err) }
+            const message = e instanceof Error ? e.message : String(e)
+            pending.result = { ok: false, e: message }
             Atomics.store(signal, 0, 1)
             Atomics.notify(signal, 0)
           }
         )
       } catch (e) {
-        const err = e as any
-        pending.result = { ok: false, e: err?.message ?? String(err) }
+        const message = e instanceof Error ? e.message : String(e)
+        pending.result = { ok: false, e: message }
         Atomics.store(signal, 0, 1)
         Atomics.notify(signal, 0)
       }

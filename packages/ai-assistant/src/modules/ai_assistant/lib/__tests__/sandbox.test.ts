@@ -93,6 +93,13 @@ describe('createSandbox', () => {
       expect(result.error).toBeUndefined()
       expect(result.result).toBeUndefined()
     })
+
+    it('handles trailing single-line comments without syntax errors', async () => {
+      const sandbox = createSandbox({})
+      const result = await sandbox.execute('async () => 42 // trailing comment')
+      expect(result.error).toBeUndefined()
+      expect(result.result).toBe(42)
+    })
   })
 
   describe('injected globals', () => {
