@@ -13,7 +13,7 @@ async function readStoredClientSecret(configId: string): Promise<string | null> 
   })
 }
 
-test.describe('TC-SSO-013: OIDC client secret encryption at rest', () => {
+test.describe('TC-SSO-014: OIDC client secret encryption at rest', () => {
   test('stores ciphertext, never returns the secret, and keeps login-ready plaintext after decrypt', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const clientSecret = `sso-secret-${Date.now()}`
