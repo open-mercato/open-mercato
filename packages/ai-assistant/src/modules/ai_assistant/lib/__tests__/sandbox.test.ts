@@ -818,6 +818,14 @@ describe('createSandbox', () => {
       expect(result.result).toBeNull()
       expect(result.error).toBeDefined()
       expect(Buffer.byteLength(result.error!, 'utf8')).toBeLessThanOrEqual(2048)
+
+      // Top-level comma-expression breakout throwing a huge error is also caught and capped inside the isolate
+      const topLevelThrow = await sandbox.execute(
+        "async () => 1)(), (() => { throw new Error('T'.repeat(100_000)) })(), (async () => 1"
+      )
+      expect(topLevelThrow.result).toBeNull()
+      expect(topLevelThrow.error).toBeDefined()
+      expect(Buffer.byteLength(topLevelThrow.error!, 'utf8')).toBeLessThanOrEqual(2048)
     })
 
     it('refuses oversized aliased arguments passed to injected host functions before crossing to host', async () => {

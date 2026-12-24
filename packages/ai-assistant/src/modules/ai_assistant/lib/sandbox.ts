@@ -43,7 +43,7 @@ type PackedSandboxResult =
   | { ok: false; error: string }
 
 interface SandboxRuntimeRefs {
-  runAndPackRef: ivm.Reference<(fn: unknown) => Promise<PackedSandboxResult>>
+  runAndPackRef: ivm.Reference<(code: string) => Promise<PackedSandboxResult>>
   packHostArgsRef: ivm.Reference<(args: unknown[]) => { ok: true; json: string } | { ok: false; error: string }>
 }
 
@@ -98,8 +98,6 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
 
         const normalized = normalizeCode(code)
 
-        const script = await isolate.compileScript(`(${normalized})`)
-
         const timeoutPromise = new Promise<never>((_, reject) => {
           timeoutHandle = globalThis.setTimeout(
             () => reject(new Error(`Execution timed out after ${timeout}ms`)),
@@ -111,22 +109,15 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
           }
         })
 
-        // Evaluate to a function reference (no host copy), then invoke and
-        // serialize inside the isolate under the maxOutputSize byte budget so
-        // oversized or aliased-reference results never cross into the host heap.
+        // Compile, invoke, and serialize inside the isolate's protected runtime
+        // under maxOutputSize so neither top-level throws nor oversized/aliased
+        // return values ever cross into the host heap unbounded.
         const packed = await Promise.race([
-          (async (): Promise<PackedSandboxResult> => {
-            const fnRef = await script.run(ctx, { reference: true, timeout })
-            if (fnRef.typeof !== 'function') {
-              fnRef.release()
-              return { ok: false, error: 'Code must evaluate to an executable function' }
-            }
-            return runtime.runAndPackRef.apply(
-              undefined,
-              [fnRef.derefInto({ release: true })],
-              { result: { promise: true, copy: true }, timeout }
-            )
-          })(),
+          runtime.runAndPackRef.apply(
+            undefined,
+            [normalized],
+            { result: { promise: true, copy: true }, timeout }
+          ),
           timeoutPromise,
         ])
 
@@ -164,10 +155,10 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
           durationMs: Date.now() - start,
         }
       } catch (error) {
-        const err = error as any
+        const message = error instanceof Error ? error.message : String(error)
         return {
           result: null,
-          error: capHostErrorMessage(err?.message ?? String(err)),
+          error: capHostErrorMessage(message),
           logs,
           durationMs: Date.now() - start,
         }
@@ -240,6 +231,7 @@ async function bootstrapSandboxRuntime(
      const _maxNodes = $7
 
      const _ReflectApply = Reflect.apply
+     const _Function = Function
      const _ArrayIsArray = Array.isArray
      const _ObjectKeys = Object.keys
      const _ObjectGetPrototypeOf = Object.getPrototypeOf
@@ -739,6 +731,10 @@ async function bootstrapSandboxRuntime(
              pushText('[')
              const len = value.length
              for (let i = 0; i < len; i++) {
+               if (++nodeCount > 5000) {
+                 truncated = true
+                 throw TRUNCATE_SENTINEL
+               }
                if (i > 0) pushText(',')
                const el = value[i]
                const et = typeof el
@@ -756,6 +752,10 @@ async function bootstrapSandboxRuntime(
            const keys = _ObjectKeys(value)
            let wroteAny = false
            for (let i = 0; i < keys.length; i++) {
+             if (++nodeCount > 5000) {
+               truncated = true
+               throw TRUNCATE_SENTINEL
+             }
              const k = keys[i]
              const v = value[k]
              const vt = typeof v
@@ -845,8 +845,13 @@ async function bootstrapSandboxRuntime(
      }
 
      return {
-       async runAndPack(userFn) {
+       async runAndPack(normalizedCode) {
          try {
+           const factory = _ReflectApply(_Function, undefined, ['return (' + normalizedCode + ')'])
+           const userFn = _ReflectApply(factory, undefined, [])
+           if (typeof userFn !== 'function') {
+             return { ok: false, error: 'Code must evaluate to an executable function' }
+           }
            const value = await _ReflectApply(userFn, undefined, [])
            if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
              return { ok: true, kind: 'undefined' }
