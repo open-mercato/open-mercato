@@ -198,6 +198,11 @@ function formatPendingActionToolResult(
  * `customers.manage_deal_comment` with `operation: 'create' | 'update'
  * | 'delete'`) can gate only its destructive branches without being
  * split into multiple tools.
+ *
+ * Fail-safe: mutating tools that omit `isDestructive` are treated as
+ * destructive and require confirmation. Only tools that explicitly opt
+ * into `isDestructive: false` (or a predicate returning `false`) run
+ * directly under `destructive-confirm-required`.
  */
 function resolveIsDestructive(
   isDestructive: boolean | ((input: unknown) => boolean) | undefined,
@@ -212,7 +217,7 @@ function resolveIsDestructive(
       return true
     }
   }
-  return isDestructive === true
+  return isDestructive !== false
 }
 
 function adaptToolToAiSdk(
