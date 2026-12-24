@@ -4,14 +4,14 @@ import { getAuthToken, apiRequest } from '@open-mercato/core/modules/core/__inte
 import { createPaymentSession, getTransactionStatus } from './helpers/fixtures'
 
 /**
- * TC-PGWY-029: Refunds cannot add up past the captured amount (#13996)
+ * TC-PGWY-030: Refunds cannot add up past the captured amount (#13996)
  *
  * Captures already reserve against a captured-to-date ledger. Refunds used to pass the
  * requested amount straight to the provider, so sequential 60 + 61 and parallel refunds
  * could return more than was captured. The service now reserves each refund against the
  * remaining captured amount before the adapter is called.
  */
-test.describe('TC-PGWY-029: Cumulative refund ceiling', () => {
+test.describe('TC-PGWY-030: Cumulative refund ceiling', () => {
   async function capture(
     request: APIRequestContext,
     token: string,
