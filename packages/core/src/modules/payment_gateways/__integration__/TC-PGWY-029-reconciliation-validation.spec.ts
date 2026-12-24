@@ -205,7 +205,7 @@ test.describe('TC-PGWY-029: Capture reconciliation amount validation', () => {
       // Mismatch amount (valid decimal comma, wrong value)
       await plAmountInput.fill('49,99')
       await plSubmitButton.click()
-      await expect(page.getByText('Potwierdź pełny rozliczony zwrot w oryginalnej walucie i dokładnej kwocie z prawidłowym czasem rozliczenia.')).toBeVisible()
+      await expect(page.locator('form').getByText('Potwierdź pełny rozliczony zwrot w oryginalnej walucie i dokładnej kwocie z prawidłowym czasem rozliczenia.')).toBeVisible()
 
       // Valid Polish decimal comma amount resolves the case
       await plAmountInput.fill('50,00')
