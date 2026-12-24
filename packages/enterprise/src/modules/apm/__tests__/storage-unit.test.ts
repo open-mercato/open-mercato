@@ -1,4 +1,6 @@
 import { loadApmConfig } from '../lib/config'
+import { resolveRateLimitHashKey } from '../lib/rateLimitHashKey'
+import { planRlRollupWindows } from '../lib/storage/postgresRateLimits'
 import {
   APM_HISTOGRAM_BUCKET_COUNT,
   computeHistogramPercentileMs,
@@ -478,6 +480,104 @@ describe('Enterprise APM Phase 1 unit tests', () => {
           stderr: () => undefined,
         }),
       ).rejects.toThrow(/OM_APM_DATABASE_URL/i)
+    })
+  })
+
+  describe('Rate-limit config clamping, hash key env precedence & rollup catch-up planning', () => {
+    it('parses and clamps all OM_APM_RL_* environment variables', () => {
+      const defaults = loadApmConfig({})
+      expect(defaults.rlEnabled).toBe(true)
+      expect(defaults.rlOffendersEnabled).toBe(true)
+      expect(defaults.rlClientHint).toBe('off')
+      expect(defaults.rlMaxBuckets).toBe(128)
+      expect(defaults.rlTopOffenders).toBe(32)
+      expect(defaults.rlMaxRowsPerFlush).toBe(200)
+      expect(defaults.rlOffenderRetentionDays).toBe(7)
+      expect(defaults.rlElevatedPerMin).toBe(20)
+      expect(defaults.rlAttackPerMin).toBe(100)
+      expect(defaults.rlAuthAttackPerMin).toBe(30)
+      expect(defaults.rlSpikeMultiplier).toBe(5)
+      expect(defaults.rlCritical503Count).toBe(5)
+
+      const clampedLow = loadApmConfig({
+        OM_APM_RL_ENABLED: 'false',
+        OM_APM_RL_OFFENDERS_ENABLED: 'false',
+        OM_APM_RL_CLIENT_HINT: 'masked',
+        OM_APM_RL_MAX_BUCKETS: '2',
+        OM_APM_RL_TOP_OFFENDERS: '1',
+        OM_APM_RL_MAX_ROWS_PER_FLUSH: '5',
+        OM_APM_RL_OFFENDER_RETENTION_DAYS: '0',
+        OM_APM_RL_ELEVATED_PER_MIN: '0',
+        OM_APM_RL_ATTACK_PER_MIN: '1',
+        OM_APM_RL_AUTH_ATTACK_PER_MIN: '1',
+        OM_APM_RL_SPIKE_MULTIPLIER: '0.5',
+        OM_APM_RL_CRITICAL_503_COUNT: '0',
+      })
+      expect(clampedLow.rlEnabled).toBe(false)
+      expect(clampedLow.rlOffendersEnabled).toBe(false)
+      expect(clampedLow.rlClientHint).toBe('masked')
+      expect(clampedLow.rlMaxBuckets).toBe(16)
+      expect(clampedLow.rlTopOffenders).toBe(10)
+      expect(clampedLow.rlMaxRowsPerFlush).toBe(32)
+      expect(clampedLow.rlOffenderRetentionDays).toBe(1)
+      expect(clampedLow.rlElevatedPerMin).toBe(1)
+      expect(clampedLow.rlAttackPerMin).toBe(5)
+      expect(clampedLow.rlAuthAttackPerMin).toBe(5)
+      expect(clampedLow.rlSpikeMultiplier).toBe(1.5)
+      expect(clampedLow.rlCritical503Count).toBe(1)
+    })
+
+    it('resolves explicit OM_APM_RL_HASH_KEY without touching DATABASE_URL and rejects <16-char keys', async () => {
+      const ok = await resolveRateLimitHashKey({
+        config: loadApmConfig({ OM_APM_RL_HASH_KEY: 'a'.repeat(32) }),
+        env: {},
+      })
+      expect(ok?.source).toBe('env')
+      expect(ok?.sipHashSubkey).toHaveLength(16)
+
+      const tooShort = await resolveRateLimitHashKey({
+        config: loadApmConfig({ OM_APM_RL_HASH_KEY: 'short-key' }),
+        env: {},
+      })
+      expect(tooShort).toBeNull()
+    })
+
+    it('plans bounded catch-up across UTC midnight and gates 1h buckets on buckets_5m_through', () => {
+      const nowMs = Date.parse('2026-12-24T04:20:00.000Z')
+      const state = {
+        buckets5mThroughMs: Date.parse('2026-12-23T20:00:00.000Z'), // 8h behind crossing UTC midnight!
+        buckets1hThroughMs: Date.parse('2026-12-23T20:00:00.000Z'),
+        offenders1hThroughMs: Date.parse('2026-12-23T20:00:00.000Z'),
+        last1hRollupAtMs: Date.parse('2026-12-23T20:00:00.000Z'),
+      }
+      const plan = planRlRollupWindows(state, { retention5mDays: 14 }, nowMs)
+      // 5m catch-up capped at 6h: 20:00 -> 02:00 UTC next day
+      expect(new Date(plan.buckets5mStartMs).toISOString()).toBe('2026-12-23T20:00:00.000Z')
+      expect(new Date(plan.buckets5mChunkEndMs).toISOString()).toBe('2026-12-24T02:00:00.000Z')
+      // 1h bucket catch-up is strictly gated on floorUtc1h(buckets5mChunkEndMs) = 02:00 UTC (never past unrolled 5m!)
+      expect(new Date(plan.buckets1hChunkEndMs!).toISOString()).toBe('2026-12-24T02:00:00.000Z')
+      // 1h offender catch-up capped at 4h: 20:00 -> 00:00 UTC
+      expect(new Date(plan.offenders1hChunkEndMs!).toISOString()).toBe('2026-12-24T00:00:00.000Z')
+      // Required UTC days include BOTH Dec 23 and Dec 24 (preventing 23514 across UTC midnight)
+      expect(plan.requiredDayStartsMs).toEqual([
+        Date.UTC(2026, 11, 23),
+        Date.UTC(2026, 11, 24),
+      ])
+
+      // Cluster-wide 5m cadence: running again 2 minutes later skips 1h rollups
+      const plan2 = planRlRollupWindows(
+        {
+          buckets5mThroughMs: plan.nextBuckets5mThroughMs,
+          buckets1hThroughMs: plan.nextBuckets1hThroughMs,
+          offenders1hThroughMs: plan.nextOffenders1hThroughMs,
+          last1hRollupAtMs: nowMs,
+        },
+        { retention5mDays: 14 },
+        nowMs + 2 * 60_000,
+      )
+      expect(plan2.shouldRun1h).toBe(false)
+      expect(plan2.buckets1hStartMs).toBeNull()
+      expect(plan2.offenders1hStartMs).toBeNull()
     })
   })
 })
