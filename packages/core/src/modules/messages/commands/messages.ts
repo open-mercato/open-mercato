@@ -887,17 +887,25 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
     }
 
-    if (
-      isSending &&
-      input.actionData === undefined &&
-      resolveMessageActionData(message)?.actions.some((action) =>
-        action.href != null && sanitizeMessageActionHref(action.href) == null,
-      )
-    ) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(409, {
-        error: translate('messages.errors.actionLinkUnavailable', 'This action link is unavailable.'),
-      })
+    if ((isSending || isScheduling) && input.actionData === undefined) {
+      const storedActions = resolveMessageActionData(message)?.actions ?? []
+      if (storedActions.some((action) => action.commandId != null)) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('messages.errors.actionCommandNotAllowed', 'Action command is not allowed'),
+        })
+      }
+      if (
+        isSending &&
+        storedActions.some((action) =>
+          action.href != null && sanitizeMessageActionHref(action.href) == null,
+        )
+      ) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('messages.errors.actionLinkUnavailable', 'This action link is unavailable.'),
+        })
+      }
     }
 
     const nextMessageType = input.type ?? message.type

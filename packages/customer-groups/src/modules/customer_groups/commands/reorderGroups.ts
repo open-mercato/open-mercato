@@ -11,6 +11,11 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomerGroup } from '../data/entities'
 import { customerGroupReorderSchema, type CustomerGroupReorderInput } from '../data/validators'
 import { emitCustomerGroupLifecycleEvent } from '../lib/groupEvents'
+import {
+  assertAllOrganizationsAccess,
+  assertGroupMembershipsInScope,
+  resolvePermittedOrganizationIdsForFeature,
+} from '../lib/customerScope'
 import { afterCustomerGroupCommit, assertCustomerGroupReplayFeature, indexCustomerGroupChange } from './writeSupport'
 
 // Spec §14 Phase 1, R4 mitigation: "Import assigns priorities in gaps of 10 and
@@ -157,6 +162,19 @@ const reorderCustomerGroupsCommand: CommandHandler<CustomerGroupReorderInput, Re
     await ctx.beforeTransactionalWrite?.(em, parsed)
     const tenantGroups = await loadTenantGroups(em, ctx, parsed.tenantId)
     const assignments = planPriorityAssignments(parsed.ids, tenantGroups)
+    const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.groups.manage')
+    if (organizationIds !== null) {
+      const { translate } = await resolveTranslations()
+      await assertGroupMembershipsInScope(
+        em,
+        parsed.tenantId,
+        assignments.map(({ group }) => group.id),
+        organizationIds,
+        translate,
+        'reorder',
+      )
+      assertAllOrganizationsAccess(organizationIds, translate, 'priority')
+    }
     if (!assignments.length) return
     await writePriorities(em, ctx, parsed.tenantId, assignments)
     return {
@@ -188,6 +206,19 @@ const reorderCustomerGroupsCommand: CommandHandler<CustomerGroupReorderInput, Re
       const group = byId.get(entry.id)
       if (!group || group.priority !== entry.after) throw await priorityConflict()
       assignments.push({ group, original: entry.after, temporary: temporaryBase - assignments.length, final: entry.before })
+    }
+    const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.groups.manage')
+    if (organizationIds !== null) {
+      const { translate } = await resolveTranslations()
+      await assertGroupMembershipsInScope(
+        em,
+        snapshot.tenantId,
+        assignments.map(({ group }) => group.id),
+        organizationIds,
+        translate,
+        'reorder',
+      )
+      assertAllOrganizationsAccess(organizationIds, translate, 'priority')
     }
     await writePriorities(em, ctx, snapshot.tenantId, assignments)
   },

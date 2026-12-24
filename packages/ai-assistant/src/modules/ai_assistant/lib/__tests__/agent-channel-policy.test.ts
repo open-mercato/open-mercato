@@ -59,7 +59,10 @@ describe('mergeMutationPolicyOverrides', () => {
     expect(mergeMutationPolicyOverrides('confirm-required', null)).toBe('confirm-required')
     expect(mergeMutationPolicyOverrides('confirm-required', 'read-only')).toBe('read-only')
     expect(mergeMutationPolicyOverrides('destructive-confirm-required', 'confirm-required')).toBe(
-      'destructive-confirm-required',
+      'confirm-required',
+    )
+    expect(mergeMutationPolicyOverrides('confirm-required', 'destructive-confirm-required')).toBe(
+      'confirm-required',
     )
   })
 })
