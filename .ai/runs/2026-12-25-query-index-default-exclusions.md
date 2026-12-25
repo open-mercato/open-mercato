@@ -55,8 +55,8 @@ Add a built-in `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` set (31 verified high
 
 ### Phase 2: Unit tests and existing test audits
 
-- [ ] 2.1 Add unit tests for default exclusions, additive env, opt-out syntax, and purge resolution
-- [ ] 2.2 Audit and update existing tests assuming empty defaults or default indexing of excluded entities
+- [x] 2.1 Add unit tests for default exclusions, additive env, opt-out syntax, and purge resolution — 7138f7533aa
+- [x] 2.2 Audit and update existing tests assuming empty defaults or default indexing of excluded entities — 281cb59f086
 
 ### Phase 3: Documentation, env examples, spec, and upgrade note
 
