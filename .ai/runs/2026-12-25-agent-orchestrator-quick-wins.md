@@ -73,7 +73,7 @@ Deliver 5 independent, verified fixes in `packages/enterprise/src/modules/agent_
 
 ### Phase 3: G25
 
-- [ ] 3.1 Return and display eval case names in `eval-runs/[id]` API and detail table with unit tests
+- [x] 3.1 Return and display eval case names in `eval-runs/[id]` API and detail table with unit tests — 663b276dac6
 
 ### Phase 4: G28
 
