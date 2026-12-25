@@ -134,6 +134,92 @@ function formatNumeric4(value: number): string {
   return value.toFixed(4)
 }
 
+const LOCATION_CAPACITY_DEFAULTS: Partial<
+  Record<WarehouseLocationType, { minUnits: number; weightPerUnit: number }>
+> = {
+  dock: { minUnits: 5_000, weightPerUnit: 5 },
+  staging: { minUnits: 4_000, weightPerUnit: 5 },
+  rack: { minUnits: 2_000, weightPerUnit: 2.5 },
+  bin: { minUnits: 500, weightPerUnit: 2 },
+  slot: { minUnits: 250, weightPerUnit: 2 },
+}
+
+const LOCATION_CAPACITY_HEADROOM_MULTIPLIER = 2
+
+function roundUpCapacity(value: number): number {
+  if (value <= 0) return 0
+  const step = value >= 10_000 ? 1_000 : value >= 1_000 ? 500 : 100
+  return Math.ceil(value / step) * step
+}
+
+function sizeLocationCapacities(
+  locations: PlannedLocation[],
+  buckets: readonly PlannedBalanceBucket[],
+  putawayTasks: readonly PlannedPutawayTask[],
+): void {
+  const loadByLocation = new Float64Array(locations.length)
+  for (const bucket of buckets) {
+    if (bucket.onHand > 0) {
+      loadByLocation[bucket.locationIndex] += bucket.onHand
+    }
+  }
+
+  let maxUnassignedPutawayQty = 0
+  for (const task of putawayTasks) {
+    if (task.status !== 'open' && task.status !== 'in_progress') continue
+    if (task.targetLocationIndex !== null) {
+      loadByLocation[task.targetLocationIndex] += task.quantity
+    } else if (task.quantity > maxUnassignedPutawayQty) {
+      maxUnassignedPutawayQty = task.quantity
+    }
+  }
+
+  const maxLoadByType: Partial<Record<WarehouseLocationType, number>> = {}
+  for (const loc of locations) {
+    if (loc.capacityUnits === null) continue
+    const load = loadByLocation[loc.index]
+    const prev = maxLoadByType[loc.type] ?? 0
+    if (load > prev) maxLoadByType[loc.type] = load
+  }
+
+  const computeUnits = (type: WarehouseLocationType, extraPeak = 0): number => {
+    const cfg = LOCATION_CAPACITY_DEFAULTS[type]
+    if (!cfg) return 0
+    const peak = (maxLoadByType[type] ?? 0) + extraPeak
+    return Math.max(cfg.minUnits, roundUpCapacity(peak * LOCATION_CAPACITY_HEADROOM_MULTIPLIER))
+  }
+
+  const dockUnits = computeUnits('dock')
+  const stagingUnits = computeUnits('staging')
+  const slotUnits = computeUnits('slot', maxUnassignedPutawayQty)
+  const binUnits = Math.max(computeUnits('bin', maxUnassignedPutawayQty), slotUnits)
+  const rackUnits = Math.max(
+    computeUnits('rack'),
+    roundUpCapacity(Math.max(binUnits, slotUnits) * 4),
+  )
+
+  const unitsByType: Partial<Record<WarehouseLocationType, number>> = {
+    dock: dockUnits,
+    staging: stagingUnits,
+    rack: rackUnits,
+    bin: binUnits,
+    slot: slotUnits,
+  }
+
+  for (const loc of locations) {
+    if (loc.capacityUnits === null) continue
+    const cfg = LOCATION_CAPACITY_DEFAULTS[loc.type]
+    const units = unitsByType[loc.type]
+    if (!cfg || units === undefined) continue
+    const weight = units * cfg.weightPerUnit
+    loc.capacityUnits = formatNumeric4(units)
+    loc.capacityWeight = formatNumeric4(weight)
+    if (loc.type === 'rack' && loc.constraints) {
+      loc.constraints = { ...loc.constraints, maxLoadKg: weight }
+    }
+  }
+}
+
 function createCompactMovementStore(initialCapacity: number): CompactMovementStore {
   const capacity = Math.max(64, initialCapacity)
   return {
@@ -2474,6 +2560,8 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
       isAging,
     })
   }
+
+  sizeLocationCapacities(locations, buckets, putawayTasks)
 
   const counts: WmsManifestCounts = {
     wms_warehouses: warehouses.length,

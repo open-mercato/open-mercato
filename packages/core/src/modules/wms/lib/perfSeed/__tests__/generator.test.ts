@@ -66,6 +66,7 @@ describe('wms perfSeed generator', () => {
     })
 
     expect(buildWarehouseRows(first)).toEqual(buildWarehouseRows(second))
+    expect(buildLocationRows(first)).toEqual(buildLocationRows(second))
     expect(buildBalanceRows(first, 0, 20)).toEqual(buildBalanceRows(second, 0, 20))
     expect(buildMovementRows(first, 0, 20)).toEqual(buildMovementRows(second, 0, 20))
     expect(buildReservationRows(first, 0, 20)).toEqual(buildReservationRows(second, 0, 20))
@@ -480,5 +481,78 @@ describe('wms perfSeed generator', () => {
     const distinctProducts = new Set(plan.variants.map((v) => v.productId))
     expect(distinctProducts.size).toBe(10)
     expect(plan.profiles.filter((p) => p.catalogVariantId === null).length).toBe(10)
+  })
+
+  it('sizes location capacityUnits and capacityWeight with >= 2x headroom above seeded stock and pending putaway', () => {
+    const cases: Array<{ tier: 'XS' | 'S' | 'M'; scale: number }> = [
+      { tier: 'XS', scale: 0.05 },
+      { tier: 'XS', scale: 1 },
+      { tier: 'S', scale: 1 },
+      { tier: 'M', scale: 1 },
+    ]
+
+    const expectedWeightRatio: Record<string, number> = {
+      dock: 5,
+      staging: 5,
+      rack: 2.5,
+      bin: 2,
+      slot: 2,
+    }
+
+    for (const { tier, scale } of cases) {
+      const plan = buildWmsDatasetPlan({
+        profile: PROFILE,
+        tier,
+        seed: 42,
+        anchor: ANCHOR,
+        scale,
+        scope: SCOPE,
+        owners: OWNERS,
+        referenceMode: 'standalone',
+      })
+
+      const onHandByLocation = new Float64Array(plan.locations.length)
+      for (const bucket of plan.buckets) {
+        if (bucket.onHand > 0) onHandByLocation[bucket.locationIndex] += bucket.onHand
+      }
+
+      const pendingIncomingByLocation = new Float64Array(plan.locations.length)
+      let maxUnassignedPutawayQty = 0
+      for (const task of plan.putawayTasks) {
+        if (task.status !== 'open' && task.status !== 'in_progress') continue
+        if (task.targetLocationIndex !== null) {
+          pendingIncomingByLocation[task.targetLocationIndex] += task.quantity
+        } else if (task.quantity > maxUnassignedPutawayQty) {
+          maxUnassignedPutawayQty = task.quantity
+        }
+      }
+
+      for (const loc of plan.locations) {
+        if (loc.type === 'zone' || loc.type === 'aisle') {
+          expect(loc.capacityUnits).toBeNull()
+          expect(loc.capacityWeight).toBeNull()
+          continue
+        }
+
+        const capUnits = Number(loc.capacityUnits)
+        const capWeight = Number(loc.capacityWeight)
+        expect(Number.isFinite(capUnits)).toBe(true)
+        expect(Number.isFinite(capWeight)).toBe(true)
+
+        const extraUnassigned = loc.type === 'bin' || loc.type === 'slot' ? maxUnassignedPutawayQty : 0
+        const requiredLoad = onHandByLocation[loc.index] + pendingIncomingByLocation[loc.index] + extraUnassigned
+        expect(capUnits).toBeGreaterThanOrEqual(requiredLoad * 2)
+        expect(capWeight).toBeCloseTo(capUnits * expectedWeightRatio[loc.type], 4)
+
+        if (loc.type === 'rack') {
+          expect(loc.constraints?.maxLoadKg).toBe(capWeight)
+        }
+      }
+
+      // Serialized location rows reflect the dynamically sized capacities
+      const locRows = buildLocationRows(plan)
+      expect(locRows[0].capacity_units).toBe(plan.locations[0].capacityUnits)
+      expect(locRows[0].capacity_weight).toBe(plan.locations[0].capacityWeight)
+    }
   })
 })
