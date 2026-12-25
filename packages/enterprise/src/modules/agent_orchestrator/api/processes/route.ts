@@ -25,8 +25,14 @@ import {
   readWorkflowFacts,
   removeGeneratedWorkflow,
 } from '../../lib/processes/materializeAgentWorkflow'
+<<<<<<< HEAD
 import { authorizeProcessWorkflowGrant } from '../../lib/processes/workflowGrant'
+=======
+import { authorizeProcessWorkflowEdit, authorizeProcessWorkflowGrant } from '../../lib/processes/workflowGrant'
+import { authorizeProcessWorkflowStart } from '../../lib/processes/workflowStart'
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
 import { syncProcessSchedule } from '../../lib/tasks/schedule'
+import { parseProcessTriggers } from '../../lib/tasks/triggers'
 import {
   computeProcessKpiSummaries,
   type ProcessKpiSummary,
@@ -67,6 +73,49 @@ function requireScope(ctx: CrudCtx): { tenantId: string; organizationId: string 
   return { tenantId, organizationId }
 }
 
+<<<<<<< HEAD
+=======
+async function translatedProcessError(key: string, fallback: string): Promise<string> {
+  try {
+    const { translate } = await resolveTranslations()
+    return translate(key, fallback)
+  } catch {
+    return fallback
+  }
+}
+
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJsonValue(item))
+  }
+  if (value && typeof value === 'object') {
+    const sorted = Object.create(null) as Record<string, unknown>
+    for (const key of Object.keys(value as Record<string, unknown>).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+      const entry = (value as Record<string, unknown>)[key]
+      if (entry !== undefined) {
+        sorted[key] = canonicalizeJsonValue(entry)
+      }
+    }
+    return sorted
+  }
+  return value
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(canonicalizeJsonValue(left)) === JSON.stringify(canonicalizeJsonValue(right))
+}
+
+function processTriggersChanged(currentRaw: unknown, nextRaw: unknown): boolean {
+  if (nextRaw === undefined) return false
+  const currentNormalized = parseProcessTriggers(currentRaw)
+  const nextNormalized = parseProcessTriggers(nextRaw)
+  if (Array.isArray(currentRaw) && currentNormalized.length !== currentRaw.length) {
+    return !sameJsonValue(currentRaw, nextRaw)
+  }
+  return !sameJsonValue(currentNormalized, nextNormalized)
+}
+
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
 /**
  * Binds the definition to a workflow, generating one when the author chose the
  * single-agent shortcut, then syncs the declared schedules.
@@ -83,6 +132,7 @@ async function bindWorkflowAndSchedule(
   entity: ProcessDefinition,
   ctx: CrudCtx,
   input: {
+<<<<<<< HEAD
     /** The grant the bound workflow already carries, so a no-op change needs no gate. */
     currentGrantedFeatures?: string[]
     workflowMode: 'single_agent' | 'workflow'
@@ -101,6 +151,126 @@ async function bindWorkflowAndSchedule(
   // saving user's own features; routing a grant through this module without the
   // same gates would be a way to mint a principal holding features the author
   // does not hold.
+=======
+    processDefinitionId: string
+    processCreatedBy?: string | null
+    tenantId: string
+    organizationId: string
+    workflowMode: ProcessWorkflowMode
+    currentWorkflowMode?: ProcessWorkflowMode
+    workflowId: string | null
+    currentWorkflowId?: string | null
+    singleAgent?: ProcessSingleAgent | null
+    milestones?: ProcessDefinition['milestones']
+    enabled: boolean
+    currentEnabled?: boolean
+    triggers?: ProcessDefinitionUpdateInput['triggers']
+    currentTriggers?: ProcessDefinition['triggers']
+    inputDefaults?: ProcessDefinitionUpdateInput['inputDefaults']
+    currentInputDefaults?: ProcessDefinition['inputDefaults']
+    inputSchema?: ProcessDefinitionUpdateInput['inputSchema']
+    currentInputSchema?: ProcessDefinition['inputSchema']
+    grantedFeatures?: string[]
+  },
+): Promise<{ resolvedGrantedFeatures: string[] }> {
+  const targetScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+  const reEnabling = input.currentEnabled === false && input.enabled === true
+  const triggersChanged = processTriggersChanged(input.currentTriggers ?? [], input.triggers)
+  const inputDefaultsChanged =
+    input.inputDefaults !== undefined
+    && !sameJsonValue(input.currentInputDefaults ?? null, input.inputDefaults ?? null)
+  const inputSchemaChanged =
+    input.inputSchema !== undefined
+    && !sameJsonValue(input.currentInputSchema ?? null, input.inputSchema ?? null)
+
+  if (input.workflowMode === 'single_agent') {
+    if (!input.singleAgent) {
+      throw new CrudHttpError(400, {
+        error: await translatedProcessError(
+          'agent_orchestrator.errors.singleAgentRequired',
+          'Single-agent process requires an agent',
+        ),
+      })
+    }
+    const targetWorkflowId = input.workflowId ?? generatedWorkflowId(input.processDefinitionId)
+    const switchingToSingleAgent =
+      (input.currentWorkflowMode !== undefined && input.currentWorkflowMode !== 'single_agent')
+      || (input.currentWorkflowId !== undefined && input.currentWorkflowId !== targetWorkflowId)
+    const snapshot = await readOwnedWorkflowSnapshot(ctx.container, workflowEm, {
+      workflowId: targetWorkflowId,
+      ...targetScope,
+    })
+    if (!snapshot.ok) {
+      throw new CrudHttpError(503, {
+        error: await translatedProcessError(
+          'agent_orchestrator.errors.workflowsModuleDisabled',
+          'Workflows module is not enabled',
+        ),
+      })
+    }
+    const existingWorkflow = snapshot.definition
+    const currentGrant = Array.isArray(existingWorkflow?.grantedFeatures)
+      ? existingWorkflow.grantedFeatures
+      : []
+    const requestedGrant =
+      input.grantedFeatures === undefined ? currentGrant : input.grantedFeatures
+    const nextDefinition = buildSingleAgentWorkflow({
+      singleAgent: input.singleAgent,
+      milestoneKeys: orderedMilestones(input.milestones ?? []).map((milestone) => milestone.key),
+    })
+    const grantFailure = await authorizeProcessWorkflowEdit(ctx, {
+      requested: requestedGrant,
+      scope: targetScope,
+      additionalExecutionChanged:
+        switchingToSingleAgent || reEnabling || triggersChanged || inputDefaultsChanged || inputSchemaChanged,
+      existingWorkflow: existingWorkflow
+        ? {
+            ...existingWorkflow,
+            createdBy: existingWorkflow.createdBy ?? input.processCreatedBy ?? null,
+          }
+        : null,
+      nextWorkflow: {
+        definition: nextDefinition,
+        metadata: GENERATED_WORKFLOW_METADATA,
+        enabled: input.enabled,
+      },
+    })
+    if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
+    return { resolvedGrantedFeatures: requestedGrant }
+  }
+
+  const bindingChanged =
+    Boolean(input.workflowId)
+    && (
+      input.workflowId !== (input.currentWorkflowId ?? null)
+      || (input.currentWorkflowMode !== undefined && input.currentWorkflowMode !== 'workflow')
+    )
+
+  if (input.workflowId && (bindingChanged || reEnabling)) {
+    const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId, {
+      scope: targetScope,
+    })
+    if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
+  } else if (input.workflowId && (triggersChanged || inputDefaultsChanged || inputSchemaChanged)) {
+    const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId, {
+      scope: targetScope,
+      verifyDefinition: false,
+    })
+    if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
+  }
+
+  if (input.grantedFeatures === undefined) {
+    return { resolvedGrantedFeatures: [] }
+  }
+  let currentGrant: string[] = []
+  if (input.workflowId) {
+    const facts = await readWorkflowFacts(ctx.container, workflowEm, {
+      workflowIds: [input.workflowId],
+      ...targetScope,
+    })
+    currentGrant = facts.get(input.workflowId)?.grantedFeatures ?? []
+  }
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
   const grantFailure = await authorizeProcessWorkflowGrant(ctx, {
     requested: input.grantedFeatures ?? [],
     current: input.currentGrantedFeatures ?? [],
@@ -363,6 +533,54 @@ const crud = makeCrudRoute<
     getId: (input) => input.id,
     applyToEntity: (entity, input) => {
       const row = entity as ProcessDefinition
+<<<<<<< HEAD
+=======
+      const binding = resolveProcessWorkflowBinding(row.id, input)
+      const nextName = input.name !== undefined ? input.name : row.name
+      const nextDescription = input.description !== undefined ? input.description ?? null : row.description
+      const nextMilestones = input.milestones !== undefined ? input.milestones : (row.milestones ?? [])
+      const nextEnabled = input.enabled !== undefined ? input.enabled : row.enabled
+      // Fork a dedicated EM enrolled in the enclosing transaction so
+      // `upsertOwnedDefinition`'s flush stays isolated from `ProcessDefinition`'s
+      // unit of work while committing or rolling back both tables atomically.
+      const workflowEm = (ctx.container.resolve('em') as EntityManager).fork({
+        keepTransactionContext: true,
+      })
+      const { resolvedGrantedFeatures } = await authorizeProcessWrite(ctx, workflowEm, {
+        processDefinitionId: row.id,
+        processCreatedBy: row.createdBy ?? null,
+        tenantId: row.tenantId,
+        organizationId: row.organizationId,
+        workflowMode: binding.workflowMode,
+        currentWorkflowMode: row.workflowMode,
+        workflowId: binding.workflowId ?? row.workflowId,
+        currentWorkflowId: row.workflowId,
+        singleAgent: input.singleAgent,
+        milestones: nextMilestones,
+        enabled: nextEnabled,
+        currentEnabled: row.enabled,
+        triggers: input.triggers,
+        currentTriggers: row.triggers,
+        inputDefaults: input.inputDefaults,
+        currentInputDefaults: row.inputDefaults,
+        inputSchema: input.inputSchema,
+        currentInputSchema: row.inputSchema,
+        grantedFeatures: input.grantedFeatures,
+      })
+      if (binding.workflowMode === 'single_agent') {
+        await materializeProcessWorkflow(ctx, workflowEm, {
+          processDefinitionId: row.id,
+          processName: nextName,
+          description: nextDescription,
+          singleAgent: input.singleAgent as ProcessSingleAgent,
+          milestones: nextMilestones,
+          grantedFeatures: resolvedGrantedFeatures,
+          enabled: nextEnabled,
+          tenantId: row.tenantId,
+          organizationId: row.organizationId,
+        })
+      }
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
       if (input.name !== undefined) row.name = input.name
       if (input.description !== undefined) row.description = input.description ?? null
       if (input.workflowMode === 'workflow' && input.workflowId) row.workflowId = input.workflowId
@@ -399,6 +617,22 @@ const crud = makeCrudRoute<
       await attachWorkflowFacts(ctx.container, em, { tenantId, organizationId }, items)
       await attachKpiSummaryProjection(em, { tenantId, organizationId }, items)
     },
+<<<<<<< HEAD
+=======
+    beforeCreate: async (input, ctx) => {
+      const scope = requireScope(ctx)
+      const grantFailure = await authorizeProcessWorkflowGrant(ctx, {
+        requested: input.grantedFeatures ?? [],
+        current: [],
+        scope,
+      })
+      if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
+      if (input.workflowMode === 'workflow' && input.workflowId) {
+        const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId, { scope })
+        if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
+      }
+    },
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
     afterCreate: async (entity, ctx) => {
       const row = entity as ProcessDefinition
       await bindWorkflowAndSchedule(row, ctx, {
