@@ -103,6 +103,7 @@ import { treeReducer } from './filters/treeReducer'
 import { AdvancedFilterBuilder } from './filters/AdvancedFilterBuilder'
 import { type ColumnChooserField } from './columns/ColumnChooserPanel'
 import { useAutoDiscoveredFields } from './utils/useAutoDiscoveredFields'
+import { useAvailableViewportHeight } from './utils/useAvailableViewportHeight'
 import {
   DndContext,
   closestCenter,
@@ -617,6 +618,12 @@ export type DataTableProps<T extends RowData> = {
   virtualized?: boolean
   virtualizedMaxHeight?: number | string
   virtualizedOverscan?: number
+  /**
+   * Sizes the table scroll area to the full height left in the viewport, even
+   * with few rows, so only the table scrolls and the footer stays at the bottom.
+   * Defaults to `false`.
+   */
+  fillViewport?: boolean
   /**
    * Advanced filter configuration. Accepts either the v2 tree shape (preferred)
    * or the legacy flat `AdvancedFilterState` shape as a backward-compatibility
@@ -1743,6 +1750,7 @@ function DataTableImpl<T extends RowData>({
   virtualized = false,
   virtualizedMaxHeight,
   virtualizedOverscan = 10,
+  fillViewport = false,
   advancedFilter: advancedFilterInput,
   columnChooser,
   activeFilterChips,
@@ -4595,6 +4603,10 @@ function DataTableImpl<T extends RowData>({
         overflow: 'auto',
       }
     : undefined
+  const fillViewportHeight = useAvailableViewportHeight(tableScrollEl, { enabled: fillViewport })
+  const tableScrollWrapperStyle: React.CSSProperties | undefined = fillViewport && fillViewportHeight !== null
+    ? { height: fillViewportHeight, overflow: 'auto' }
+    : virtualMaxHeightStyle
 
   const TitleHeading = titleHeadingLevel === 1 ? 'h1' : 'h2'
   const titleContent = hasTitle ? (
@@ -4701,7 +4713,7 @@ function DataTableImpl<T extends RowData>({
         columnIds={headerColumnIds}
         onDragEnd={handleHeaderDragEnd}
       >
-      <div ref={setTableScrollWrapperRef} className={tableScrollWrapperClassName} style={virtualMaxHeightStyle}>
+      <div ref={setTableScrollWrapperRef} className={tableScrollWrapperClassName} style={tableScrollWrapperStyle}>
         {isInitializingColumns ? (
           <LoadingMessage label={t('ui.dataTable.loading', 'Loading data...')} className="h-24 justify-center border-0 bg-transparent" />
         ) : (
