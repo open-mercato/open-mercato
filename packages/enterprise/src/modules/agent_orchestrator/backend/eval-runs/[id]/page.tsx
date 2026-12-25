@@ -903,7 +903,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                                   <ChevronDown className={cn('size-4 transition-transform', !expanded && '-rotate-90')} />
                                 </IconButton>
                               </TableCell>
-                              <TableCell className="max-w-[260px]">
+                              <TableCell className="max-w-64">
                                 {caseRun.evalCaseName ? (
                                   <span
                                     className="block truncate font-medium text-foreground"

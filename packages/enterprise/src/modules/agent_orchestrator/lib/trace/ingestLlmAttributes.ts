@@ -14,6 +14,7 @@ import { computeCost } from '../pricing/costCalculator'
 import { normalizeAiSdkUsage } from '../pricing/usageNormalizer'
 import { resolveStaticPriceSchedule } from '../pricing/priceResolver'
 import type { PriceSchedule } from '../pricing/types'
+import { resolveCostCurrency } from '../runtime/modelPricing'
 import {
   GEN_AI_ATTRIBUTES,
   GEN_AI_OPERATIONS,
@@ -123,7 +124,10 @@ export function buildIngestLlmMetadataAttributes(
     const cost = schedule && callUsage ? computeCost(callUsage, schedule) : null
     if (cost) {
       attributes[OM_LLM_ATTRIBUTES.costMicros] = cost.totalMicros
-      attributes[OM_LLM_ATTRIBUTES.costCurrency] = cost.currency
+      // Static schedules (env + builtin) always report USD; preserve the
+      // deployment currency label (`OM_AGENT_COST_CURRENCY`, no FX conversion)
+      // unless the caller supplied an explicit schedule with its own currency.
+      attributes[OM_LLM_ATTRIBUTES.costCurrency] = priceSchedule ? cost.currency : resolveCostCurrency()
       attributes[OM_LLM_ATTRIBUTES.costPricingSource] = cost.source
     } else {
       attributes[OM_LLM_ATTRIBUTES.costPricingSource] = 'unknown'

@@ -199,5 +199,53 @@ describe('modelPricing — Q8 minimal pricing config', () => {
       expect(attrs[OM_LLM_ATTRIBUTES.costCurrency]).toBe('USD')
       expect(attrs[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('env')
     })
+
+    it('preserves OM_AGENT_COST_CURRENCY label on static schedules without FX conversion', () => {
+      process.env.OM_AGENT_COST_CURRENCY = 'eur'
+      const builtinAttrs = buildIngestLlmMetadataAttributes({
+        provider: 'anthropic',
+        responseModel: 'claude-sonnet-5',
+        usage: { inputTokens: 100_000, outputTokens: 10_000 },
+      })
+      // 100_000 × 2 + 10_000 × 10 = 300_000 micros (no FX conversion), labeled EUR.
+      expect(builtinAttrs[OM_LLM_ATTRIBUTES.costMicros]).toBe(300_000)
+      expect(builtinAttrs[OM_LLM_ATTRIBUTES.costCurrency]).toBe('EUR')
+      expect(builtinAttrs[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('builtin')
+
+      process.env.OM_AGENT_MODEL_PRICING = JSON.stringify({
+        'claude-sonnet-5': { inputPer1M: 5, outputPer1M: 20 },
+      })
+      const envAttrs = buildIngestLlmMetadataAttributes({
+        provider: 'anthropic',
+        responseModel: 'claude-sonnet-5',
+        usage: { inputTokens: 1000, outputTokens: 500 },
+      })
+      expect(envAttrs[OM_LLM_ATTRIBUTES.costMicros]).toBe(15_000)
+      expect(envAttrs[OM_LLM_ATTRIBUTES.costCurrency]).toBe('EUR')
+      expect(envAttrs[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('env')
+
+      const explicitScheduleAttrs = buildIngestLlmMetadataAttributes(
+        {
+          provider: 'anthropic',
+          responseModel: 'claude-sonnet-5',
+          usage: { inputTokens: 1000, outputTokens: 500 },
+        },
+        {
+          id: 'override-gbp',
+          provider: 'anthropic',
+          model: 'claude-sonnet-5',
+          effectiveFrom: '2026-01-01T00:00:00.000Z',
+          source: 'override',
+          currency: 'GBP',
+          rules: [
+            { meter: 'input', usdPerMillion: '4' },
+            { meter: 'output', usdPerMillion: '10' },
+          ],
+        },
+      )
+      expect(explicitScheduleAttrs[OM_LLM_ATTRIBUTES.costMicros]).toBe(9_000)
+      expect(explicitScheduleAttrs[OM_LLM_ATTRIBUTES.costCurrency]).toBe('GBP')
+      expect(explicitScheduleAttrs[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('override')
+    })
   })
 })
