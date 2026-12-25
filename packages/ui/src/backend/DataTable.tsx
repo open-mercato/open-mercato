@@ -103,6 +103,7 @@ import { treeReducer } from './filters/treeReducer'
 import { AdvancedFilterBuilder } from './filters/AdvancedFilterBuilder'
 import { type ColumnChooserField } from './columns/ColumnChooserPanel'
 import { useAutoDiscoveredFields } from './utils/useAutoDiscoveredFields'
+import { useAvailableViewportHeight } from './utils/useAvailableViewportHeight'
 import {
   DndContext,
   closestCenter,
@@ -4587,11 +4588,14 @@ function DataTableImpl<T extends RowData>({
     overscan: virtualizedOverscan,
   })
   const rowVirtualizer = virtualized ? rowVirtualizerInstance : null
+  const availableViewportHeight = useAvailableViewportHeight(tableScrollEl, {
+    enabled: virtualized && virtualizedMaxHeight === undefined,
+  })
   const virtualMaxHeightStyle: React.CSSProperties | undefined = virtualized
     ? {
         maxHeight: typeof virtualizedMaxHeight === 'number'
           ? `${virtualizedMaxHeight}px`
-          : virtualizedMaxHeight ?? 'calc(100vh - 300px)',
+          : virtualizedMaxHeight ?? (availableViewportHeight !== null ? `${availableViewportHeight}px` : 'calc(100vh - 300px)'),
         overflow: 'auto',
       }
     : undefined
