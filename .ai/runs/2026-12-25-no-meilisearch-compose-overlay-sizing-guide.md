@@ -50,6 +50,8 @@ Add a backward-compatible optional `no-meilisearch` Docker Compose overlay (`sta
 
 ## Progress
 
+PR: #14366
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Compose wiring, overlay, and regression tests
@@ -62,6 +64,7 @@ Add a backward-compatible optional `no-meilisearch` Docker Compose overlay (`sta
 
 - [x] 2.1 Document no-meilisearch overlay in starters/docker/README.md — 48304cbea4f
 - [x] 2.2 Add deployment sizing guide and sidebar entry — b10b7c6175b
+- [x] Post-review fix: use compose service hostname `redis` for `REDIS_URL` in `sizing.mdx` — 59c8f6a13e8
 
 ### Phase 3: Verification
 
