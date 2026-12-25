@@ -69,7 +69,7 @@ Deliver 5 independent, verified fixes in `packages/enterprise/src/modules/agent_
 
 ### Phase 2: G8
 
-- [ ] 2.1 Align `ingestLlmAttributes` and `modelPricing` with builtin pricing snapshot and add unit tests
+- [x] 2.1 Align `ingestLlmAttributes` and `modelPricing` with builtin pricing snapshot and add unit tests — 0c0b9a746a6
 
 ### Phase 3: G25
 
