@@ -7,8 +7,10 @@ import type { QueuedJob } from '@open-mercato/queue'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
 import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import {
   RETENTION_PRUNE_QUEUE,
+  retentionTenantSettingsLockKey,
   type RetentionPrunePayload,
 } from '@open-mercato/shared/lib/retention/prune'
 import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
@@ -447,7 +449,10 @@ test.describe('TC-AUDIT-LOGS-RET-001: operational audit_logs.action_logs retenti
         expect(first?.continuationQueued).toBe(true)
         expect(queued).toEqual([
           {
-            payload: { module: AUDIT_LOGS_MODULE_ID },
+            payload: {
+              module: AUDIT_LOGS_MODULE_ID,
+              cursor: expect.objectContaining({ phase: expect.stringMatching(/^(tenants|tenantless)$/) }),
+            },
             options: { coalesce: { key: `${RETENTION_PRUNE_QUEUE}:${AUDIT_LOGS_MODULE_ID}` } },
           },
         ])
@@ -556,6 +561,276 @@ test.describe('TC-AUDIT-LOGS-RET-001: operational audit_logs.action_logs retenti
       } else {
         await cleanupEm.execute('delete from scheduled_jobs where id = ?', [scheduleId])
       }
+    }
+  })
+
+  test('fences policy reads against an opt-out saved after the first batch and concurrent settings writes on PostgreSQL', async ({
+    appRuntime,
+  }) => {
+    const container = await appRuntime()
+    const tracker = createFixtureTracker()
+    const oldAt = new Date(Date.now() - 45 * DAY_MS)
+
+    const tenantAfterFirstBatch = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const tenantConcurrentRace = { tenantId: randomUUID(), organizationId: randomUUID() }
+
+    try {
+      const seedEm = getEm(container)
+      const batchTenantIds = [
+        await insertActionLog(seedEm, tracker, { ...tenantAfterFirstBatch, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 4_000) }),
+        await insertActionLog(seedEm, tracker, { ...tenantAfterFirstBatch, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 3_000) }),
+        await insertActionLog(seedEm, tracker, { ...tenantAfterFirstBatch, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 2_000) }),
+        await insertActionLog(seedEm, tracker, { ...tenantAfterFirstBatch, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 1_000) }),
+      ]
+      const concurrentTenantIds = [
+        await insertActionLog(seedEm, tracker, { ...tenantConcurrentRace, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 2_000) }),
+        await insertActionLog(seedEm, tracker, { ...tenantConcurrentRace, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 1_000) }),
+      ]
+
+      const retentionLib = await importFromAppRuntime<typeof import('../lib/retention')>(
+        '@open-mercato/core/modules/audit_logs/lib/retention',
+      )
+
+      // Part 1: Save opt-out (0) right after the first batch commits inside a single multi-batch job.
+      const baseEm = getEm(container)
+      const originalTransactional = baseEm.transactional.bind(baseEm)
+      let optOutSaved = false
+      baseEm.transactional = (async <T>(cb: (txEm: EntityManager) => Promise<T>): Promise<T> => {
+        const res = await originalTransactional(cb)
+        if (!optOutSaved) {
+          const remainingNow = await readExistingIds(getEm(container), batchTenantIds)
+          if (remainingNow.length === 2) {
+            optOutSaved = true
+            await setTenantRetentionConfig(container, tracker, tenantAfterFirstBatch.tenantId, 0)
+          }
+        }
+        return res
+      }) as typeof baseEm.transactional
+
+      const afterFirstBatchResult = await retentionLib.pruneAuditLogsOperationalData({
+        em: baseEm,
+        container,
+        batchSize: 2,
+        env: { [ACTION_LOGS_RETENTION_ENV_VAR]: '30' },
+        cursor: {
+          phase: 'tenants',
+          afterTenantId: null,
+          currentTenantId: tenantAfterFirstBatch.tenantId,
+        },
+        maxBatches: 3,
+        logReport: false,
+      })
+
+      expect(optOutSaved).toBe(true)
+      expect(afterFirstBatchResult.skippedTenants).toBeGreaterThanOrEqual(1)
+      expect(await readExistingIds(getEm(container), batchTenantIds)).toHaveLength(2)
+
+      // Part 2: Concurrent settings write holding the tenant advisory lock fences the prune batch
+      // so once the opt-out commits, the waiting prune batch deletes zero rows.
+      const lockEm = getEm(container)
+      let lockAcquiredResolve!: () => void
+      const lockAcquired = new Promise<void>((resolve) => {
+        lockAcquiredResolve = resolve
+      })
+      let releaseWriterResolve!: () => void
+      const releaseWriter = new Promise<void>((resolve) => {
+        releaseWriterResolve = resolve
+      })
+
+      const writerPromise = lockEm.transactional(async (txEm) => {
+        await txEm.execute('select pg_advisory_xact_lock(hashtext(?))', [
+          retentionTenantSettingsLockKey(tenantConcurrentRace.tenantId),
+        ])
+        tracker.configTenantIds.push(tenantConcurrentRace.tenantId)
+        await txEm.execute(
+          `insert into module_configs (id, module_id, name, value_json, tenant_id, organization_id, created_at, updated_at)
+           values (?, ?, ?, ?::jsonb, ?, null, now(), now())`,
+          [randomUUID(), AUDIT_LOGS_MODULE_ID, ACTION_LOGS_TENANT_CONFIG_NAME, '0', tenantConcurrentRace.tenantId],
+        )
+        lockAcquiredResolve()
+        await releaseWriter
+      })
+
+      await lockAcquired
+      const concurrentPrunePromise = retentionLib.pruneAuditLogsOperationalData({
+        em: getEm(container),
+        container,
+        batchSize: 2,
+        maxBatches: 1,
+        env: { [ACTION_LOGS_RETENTION_ENV_VAR]: '30' },
+        cursor: {
+          phase: 'tenants',
+          afterTenantId: null,
+          currentTenantId: tenantConcurrentRace.tenantId,
+        },
+        logReport: false,
+      })
+
+      // Give the prune worker a moment to block on the advisory lock before the writer commits
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      releaseWriterResolve()
+      await writerPromise
+      await concurrentPrunePromise
+
+      expect(await readExistingIds(getEm(container), concurrentTenantIds)).toEqual(
+        [...concurrentTenantIds].sort(),
+      )
+    } finally {
+      await cleanupFixtureTracker(container, tracker)
+    }
+  })
+
+  test('resumes after budget exhaustion on skipped tenants to prune a later eligible tenant and paginates unreadable tenantless rows via cursor', async ({
+    appRuntime,
+  }) => {
+    const container = await appRuntime()
+    const tracker = createFixtureTracker()
+    const oldAt = new Date(Date.now() - 45 * DAY_MS)
+
+    const [tenantSkip1, tenantSkip2, tenantEligible] = [randomUUID(), randomUUID(), randomUUID()].sort()
+    const orgId = randomUUID()
+    const dek = generateDek()
+
+    try {
+      const seedEm = getEm(container)
+      await setTenantRetentionConfig(container, tracker, tenantSkip1, 0)
+      await setTenantRetentionConfig(container, tracker, tenantSkip2, 0)
+
+      const skippedRow1 = await insertActionLog(seedEm, tracker, {
+        tenantId: tenantSkip1,
+        organizationId: orgId,
+        commandId: 'customers.people.update',
+        createdAt: oldAt,
+      })
+      const skippedRow2 = await insertActionLog(seedEm, tracker, {
+        tenantId: tenantSkip2,
+        organizationId: orgId,
+        commandId: 'customers.people.update',
+        createdAt: oldAt,
+      })
+      const eligibleRow = await insertActionLog(seedEm, tracker, {
+        tenantId: tenantEligible,
+        organizationId: orgId,
+        commandId: 'customers.people.update',
+        createdAt: oldAt,
+      })
+
+      // Seed 115 unreadable encrypted tenantless rows older than 1 eligible plaintext tenantless row
+      // so scanning with maxScanPages: 1 requires cursor resumption across jobs.
+      const unreadableBaseMs = Date.now() - 500 * DAY_MS
+      const unreadableTenantlessIds: string[] = []
+      const encryptedCmd = encryptWithAesGcm('system.maintenance.run', dek).value!
+      for (let index = 0; index < 115; index += 1) {
+        const id = await insertActionLog(seedEm, tracker, {
+          tenantId: null,
+          organizationId: null,
+          commandId: encryptedCmd,
+          createdAt: new Date(unreadableBaseMs + index * 1_000),
+        })
+        unreadableTenantlessIds.push(id)
+      }
+      const eligibleTenantlessId = await insertActionLog(seedEm, tracker, {
+        tenantId: null,
+        organizationId: null,
+        commandId: 'system.maintenance.run',
+        createdAt: new Date(unreadableBaseMs + 200_000),
+      })
+
+      const auditLogsWorker = await importFromAppRuntime<typeof import('../workers/retention-prune')>(
+        '@open-mercato/core/modules/audit_logs/workers/retention-prune',
+      )
+
+      const realConfigService = container.resolve<{
+        getTenantRecords: (
+          tenantId: string,
+          keys: readonly { moduleId: string; name: string }[],
+          options?: { em?: EntityManager },
+        ) => Promise<unknown[]>
+      }>('moduleConfigService')
+
+      let tick = 1_000
+      const budgetContainer = {
+        ...makeWorkerContext(container),
+        resolve: <T = unknown>(name: string): T => {
+          if (name === 'moduleConfigService') {
+            return {
+              getTenantRecords: async (
+                tenantId: string,
+                keys: readonly { moduleId: string; name: string }[],
+                options?: { em?: EntityManager },
+              ) => {
+                if (tenantId === tenantSkip1 || tenantId === tenantSkip2) {
+                  tick += 50
+                }
+                return realConfigService.getTenantRecords(tenantId, keys, options)
+              },
+            } as T
+          }
+          return container.resolve<T>(name)
+        },
+      }
+
+      const queued: Array<{ payload: RetentionPrunePayload; options?: unknown }> = []
+      const continuationQueue = {
+        enqueue: async (payload: RetentionPrunePayload, options?: unknown) => {
+          queued.push({ payload, options })
+        },
+      }
+
+      // 1. Expired budget after scanning tenantSkip1 + tenantSkip2 queues a continuation with cursor
+      const firstBudgetRun = await auditLogsWorker.handleAuditLogsRetentionPruneJob(
+        makeWorkerJob({
+          module: AUDIT_LOGS_MODULE_ID,
+          cursor: { phase: 'tenants', afterTenantId: null, currentTenantId: tenantSkip1 },
+        }),
+        budgetContainer,
+        {
+          batchSize: 10,
+          budgetMs: 60,
+          clock: () => tick,
+          tenantPageSize: 1,
+          maxScanPages: 1,
+          env: { [ACTION_LOGS_RETENTION_ENV_VAR]: '30' },
+          continuationQueue,
+          logReport: false,
+        },
+      )
+      expect(firstBudgetRun?.hasMore).toBe(true)
+      expect(firstBudgetRun?.continuationQueued).toBe(true)
+      expect(queued).toHaveLength(1)
+      expect(await readExistingIds(getEm(container), [eligibleRow])).toEqual([eligibleRow])
+
+      // 2. Drain continuations with normal budget; tenantEligible and eligibleTenantlessId are pruned
+      // while skipped tenants and unreadable encrypted tenantless rows survive.
+      let rounds = 0
+      while (queued.length > 0 && rounds < 40) {
+        const next = queued.shift()!
+        rounds += 1
+        await auditLogsWorker.handleAuditLogsRetentionPruneJob(
+          makeWorkerJob(next.payload),
+          makeWorkerContext(container),
+          {
+            batchSize: 10,
+            maxBatches: 1,
+            tenantPageSize: 2,
+            maxScanPages: 1,
+            env: { [ACTION_LOGS_RETENTION_ENV_VAR]: '30' },
+            continuationQueue,
+            logReport: false,
+          },
+        )
+      }
+
+      expect(queued).toHaveLength(0)
+      expect(await readExistingIds(getEm(container), [skippedRow1, skippedRow2])).toEqual(
+        [skippedRow1, skippedRow2].sort(),
+      )
+      expect(await readExistingIds(getEm(container), [eligibleRow, eligibleTenantlessId])).toEqual([])
+      expect(await readExistingIds(getEm(container), unreadableTenantlessIds)).toHaveLength(
+        unreadableTenantlessIds.length,
+      )
+    } finally {
+      await cleanupFixtureTracker(container, tracker)
     }
   })
 })

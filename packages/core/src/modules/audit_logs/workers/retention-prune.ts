@@ -15,12 +15,15 @@ import {
   AUDIT_LOGS_MODULE_ID,
   AUDIT_LOGS_RETENTION_WORKER_ID,
   getAuditLogsRetentionContinuationQueue,
+  parseAuditLogsRetentionCursor,
   pruneAuditLogsOperationalData,
   type AuditLogsActionLogPruner,
+  type AuditLogsRetentionCursor,
+  type AuditLogsRetentionPrunePayload,
   type PruneAuditLogsOperationalDataResult,
 } from '../lib/retention'
 
-export type { RetentionPrunePayload as AuditLogsRetentionPrunePayload }
+export type { AuditLogsRetentionCursor, AuditLogsRetentionPrunePayload }
 
 const logger = createLogger(AUDIT_LOGS_MODULE_ID).child({ component: 'retention-worker' })
 
@@ -39,21 +42,24 @@ export interface HandleAuditLogsRetentionPruneOptions {
   batchSize?: number
   budgetMs?: number
   maxBatches?: number
+  tenantPageSize?: number
+  maxScanPages?: number
+  cursor?: AuditLogsRetentionCursor | null
   clock?: () => number
   env?: ReadRetentionWindowOptions['env']
   actionLogService?: AuditLogsActionLogPruner
-  continuationQueue?: RetentionContinuationQueue<RetentionPrunePayload> | null
+  continuationQueue?: RetentionContinuationQueue<AuditLogsRetentionPrunePayload> | null
   logger?: RetentionPruneLogger
   logReport?: boolean
 }
 
-const lazyContinuationQueue: RetentionContinuationQueue<RetentionPrunePayload> = {
+const lazyContinuationQueue: RetentionContinuationQueue<AuditLogsRetentionPrunePayload> = {
   enqueue: (payload, enqueueOptions) =>
     getAuditLogsRetentionContinuationQueue().enqueue(payload, enqueueOptions),
 }
 
 export async function handleAuditLogsRetentionPruneJob(
-  job: QueuedJob<RetentionPrunePayload>,
+  job: QueuedJob<AuditLogsRetentionPrunePayload>,
   ctx: HandlerContext,
   options?: HandleAuditLogsRetentionPruneOptions,
 ): Promise<PruneAuditLogsOperationalDataResult | null> {
@@ -67,6 +73,9 @@ export async function handleAuditLogsRetentionPruneJob(
   const continuationQueue = options?.continuationQueue !== undefined
     ? options.continuationQueue
     : lazyContinuationQueue
+  const cursor = options?.cursor !== undefined
+    ? options.cursor
+    : parseAuditLogsRetentionCursor((job.payload as { cursor?: unknown } | null | undefined)?.cursor)
 
   return pruneAuditLogsOperationalData({
     em,
@@ -76,6 +85,9 @@ export async function handleAuditLogsRetentionPruneJob(
     batchSize: options?.batchSize,
     budgetMs: options?.budgetMs,
     maxBatches: options?.maxBatches,
+    tenantPageSize: options?.tenantPageSize,
+    maxScanPages: options?.maxScanPages,
+    cursor,
     clock: options?.clock,
     env: options?.env,
     continuationQueue,
@@ -85,7 +97,7 @@ export async function handleAuditLogsRetentionPruneJob(
 }
 
 export default async function handle(
-  job: QueuedJob<RetentionPrunePayload>,
+  job: QueuedJob<AuditLogsRetentionPrunePayload>,
   ctx: HandlerContext,
 ): Promise<void> {
   if (!matchesRetentionPruneModule(job.payload, AUDIT_LOGS_MODULE_ID)) {

@@ -84,6 +84,87 @@ const CORRELATION_KEY_MAX_LENGTH = 300
 const CORRELATION_KEYS_MAX_COUNT = 100
 const PRUNE_SCAN_PAGE_MIN = 100
 const PRUNE_SCAN_PAGE_MAX = 1000
+export const DEFAULT_PRUNE_MAX_SCAN_PAGES = 10
+
+export type ActionLogPruneScanCursor = {
+  createdAtText: string | null
+  createdAt: string | null
+  id: string
+}
+
+export type ActionLogPruneOptions = {
+  dryRun: boolean
+  limit: number
+  cursor?: ActionLogPruneScanCursor | null
+  maxScanPages?: number
+  deadlineMs?: number
+  clock?: () => number
+}
+
+export type ActionLogPruneResult = {
+  deleted: number
+  anonymized: number
+  done: boolean
+  nextCursor?: ActionLogPruneScanCursor | null
+}
+
+function normalizeActionLogPruneCursor(
+  cursor: ActionLogPruneScanCursor | null | undefined,
+): ActionLogPruneScanCursor | null {
+  if (!cursor || typeof cursor !== 'object') return null
+  if (typeof cursor.id !== 'string' || cursor.id.trim().length === 0) return null
+  const createdAtText = typeof cursor.createdAtText === 'string' && cursor.createdAtText.trim().length > 0
+    ? cursor.createdAtText.trim()
+    : null
+  let createdAt: string | null = null
+  if (typeof cursor.createdAt === 'string' && cursor.createdAt.trim().length > 0) {
+    const parsed = new Date(cursor.createdAt)
+    if (!Number.isNaN(parsed.getTime())) {
+      createdAt = parsed.toISOString()
+    }
+  }
+  return {
+    createdAtText,
+    createdAt,
+    id: cursor.id.trim(),
+  }
+}
+
+function actionLogPruneCursorFromRow(row: {
+  id: string
+  created_at?: Date | string | null
+  created_at_text?: string | null
+}): ActionLogPruneScanCursor {
+  const createdAtText = typeof row.created_at_text === 'string' && row.created_at_text.length > 0
+    ? row.created_at_text
+    : null
+  let createdAt: string | null = null
+  if (row.created_at instanceof Date && !Number.isNaN(row.created_at.getTime())) {
+    createdAt = row.created_at.toISOString()
+  } else if (typeof row.created_at === 'string' && row.created_at.length > 0) {
+    const parsed = new Date(row.created_at)
+    if (!Number.isNaN(parsed.getTime())) {
+      createdAt = parsed.toISOString()
+    }
+  }
+  return {
+    createdAtText,
+    createdAt,
+    id: row.id,
+  }
+}
+
+function actionLogPruneCursorsEqual(
+  left: ActionLogPruneScanCursor | null,
+  right: ActionLogPruneScanCursor | null,
+): boolean {
+  if (!left || !right) return false
+  return (
+    left.id === right.id
+    && left.createdAtText === right.createdAtText
+    && left.createdAt === right.createdAt
+  )
+}
 
 type ApiKeyReplayEntryKind = 'canonical' | 'legacy' | 'invalid'
 
@@ -1715,8 +1796,8 @@ export class ActionLogService {
   async pruneExpiredActionLogs(
     scope: PrivacyScope,
     olderThan: Date,
-    opts: { dryRun: boolean; limit: number },
-  ): Promise<{ deleted: number; anonymized: number; done: boolean }> {
+    opts: ActionLogPruneOptions,
+  ): Promise<ActionLogPruneResult> {
     if (
       !scope.tenantId
       || !(olderThan instanceof Date)
@@ -1737,15 +1818,17 @@ export class ActionLogService {
       created_at_text?: string | null
     }
 
-    type PruneCursor = {
-      createdAtText: string | null
-      createdAt: Date | null
-      id: string
-    }
-
     const db = this.em.getKysely<PrivacyActionLogDatabase>()
     const batchLimit = Math.min(Math.max(Math.trunc(opts.limit), 1), PRUNE_SCAN_PAGE_MAX)
     const scanPageSize = Math.min(Math.max(batchLimit + 1, PRUNE_SCAN_PAGE_MIN), PRUNE_SCAN_PAGE_MAX)
+    const maxScanPages = typeof opts.maxScanPages === 'number' && Number.isFinite(opts.maxScanPages) && opts.maxScanPages > 0
+      ? Math.trunc(opts.maxScanPages)
+      : null
+    const deadlineMs = typeof opts.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs)
+      ? opts.deadlineMs
+      : undefined
+    const clock = opts.clock ?? Date.now
+    const includeCursor = opts.cursor !== undefined || maxScanPages !== null || deadlineMs !== undefined
 
     let readDeks: readonly TenantDek[] | null = null
     let classificationErrorLogged = false
@@ -1887,9 +1970,11 @@ export class ActionLogService {
     }
 
     const prunableIds: string[] = []
-    const seenRowIds = new Set<string>()
-    let cursor: PruneCursor | null = null
+    const prunableIdSet = new Set<string>()
+    let cursor: ActionLogPruneScanCursor | null = normalizeActionLogPruneCursor(opts.cursor)
+    let lastProcessedCursor: ActionLogPruneScanCursor | null = cursor
     let hasMore = false
+    let pagesScanned = 0
 
     for (;;) {
       let query = db
@@ -1939,7 +2024,7 @@ export class ActionLogService {
             ]),
           )
         } else if (activeCursor.createdAt) {
-          const cursorDate = activeCursor.createdAt
+          const cursorDate = new Date(activeCursor.createdAt)
           query = query.where((eb) =>
             eb.or([
               eb('action_logs.created_at', '>', cursorDate),
@@ -1960,50 +2045,51 @@ export class ActionLogService {
         .limit(scanPageSize)
         .execute()
 
+      pagesScanned += 1
       if (rows.length === 0) break
 
+      const pageSeenIds = new Set<string>()
       for (const row of rows) {
-        if (seenRowIds.has(row.id)) continue
-        seenRowIds.add(row.id)
+        if (pageSeenIds.has(row.id) || prunableIdSet.has(row.id)) continue
+        pageSeenIds.add(row.id)
         const classification = await classifyRow(row)
-        if (classification !== 'prunable') continue
-        prunableIds.push(row.id)
-        if (prunableIds.length > batchLimit) {
-          hasMore = true
-          break
+        if (classification === 'prunable') {
+          if (prunableIds.length >= batchLimit) {
+            hasMore = true
+            break
+          }
+          prunableIds.push(row.id)
+          prunableIdSet.add(row.id)
         }
+        lastProcessedCursor = actionLogPruneCursorFromRow(row)
       }
 
       if (hasMore || rows.length < scanPageSize) break
 
-      const lastRow = rows[rows.length - 1]
-      const nextCursor: PruneCursor = {
-        createdAtText: typeof lastRow.created_at_text === 'string' && lastRow.created_at_text.length > 0
-          ? lastRow.created_at_text
-          : null,
-        createdAt: lastRow.created_at instanceof Date
-          ? lastRow.created_at
-          : typeof lastRow.created_at === 'string' && lastRow.created_at.length > 0
-            ? new Date(lastRow.created_at)
-            : null,
-        id: lastRow.id,
-      }
-      if (
-        cursor
-        && nextCursor.id === cursor.id
-        && nextCursor.createdAtText === cursor.createdAtText
-        && nextCursor.createdAt?.getTime() === cursor.createdAt?.getTime()
-      ) {
+      const nextCursor = actionLogPruneCursorFromRow(rows[rows.length - 1])
+      if (cursor && actionLogPruneCursorsEqual(cursor, nextCursor)) {
         break
       }
       cursor = nextCursor
+      lastProcessedCursor = nextCursor
+
+      if (
+        (maxScanPages !== null && pagesScanned >= maxScanPages)
+        || (deadlineMs !== undefined && clock() >= deadlineMs)
+      ) {
+        hasMore = true
+        break
+      }
     }
 
     const done = !hasMore
     const targetIds = prunableIds.slice(0, batchLimit)
+    const cursorPatch = includeCursor && !done && lastProcessedCursor
+      ? { nextCursor: lastProcessedCursor }
+      : {}
 
     if (opts.dryRun || targetIds.length === 0) {
-      return { deleted: targetIds.length, anonymized: 0, done }
+      return { deleted: targetIds.length, anonymized: 0, done, ...cursorPatch }
     }
 
     let deleteQuery = db
@@ -2022,6 +2108,7 @@ export class ActionLogService {
       deleted: Number.isFinite(numDeleted) ? numDeleted : targetIds.length,
       anonymized: 0,
       done,
+      ...cursorPatch,
     }
   }
 
@@ -2030,12 +2117,15 @@ export class ActionLogService {
    *
    * Mirrors `pruneExpiredActionLogs`'s DSR/privacy evidence and undo/redo guards,
    * while failing closed on any encrypted `command_id` / `resource_kind` envelope
-   * (platform rows have no tenant DEK).
+   * (platform rows have no tenant DEK). Bounds page scanning by `maxScanPages`
+   * (default `DEFAULT_PRUNE_MAX_SCAN_PAGES`) and optional `deadlineMs` so a prefix
+   * of unreadable/protected rows never overruns the worker budget or grows memory
+   * unboundedly; when paused, returns `done: false` with a resumable `nextCursor`.
    */
   async pruneExpiredTenantlessActionLogs(
     olderThan: Date,
-    opts: { dryRun: boolean; limit: number },
-  ): Promise<{ deleted: number; anonymized: number; done: boolean }> {
+    opts: ActionLogPruneOptions,
+  ): Promise<ActionLogPruneResult> {
     if (
       !(olderThan instanceof Date)
       || Number.isNaN(olderThan.getTime())
@@ -2054,15 +2144,16 @@ export class ActionLogService {
       created_at_text?: string | null
     }
 
-    type PruneCursor = {
-      createdAtText: string | null
-      createdAt: Date | null
-      id: string
-    }
-
     const db = this.em.getKysely<PrivacyActionLogDatabase>()
     const batchLimit = Math.min(Math.max(Math.trunc(opts.limit), 1), PRUNE_SCAN_PAGE_MAX)
     const scanPageSize = Math.min(Math.max(batchLimit + 1, PRUNE_SCAN_PAGE_MIN), PRUNE_SCAN_PAGE_MAX)
+    const maxScanPages = typeof opts.maxScanPages === 'number' && Number.isFinite(opts.maxScanPages) && opts.maxScanPages > 0
+      ? Math.trunc(opts.maxScanPages)
+      : DEFAULT_PRUNE_MAX_SCAN_PAGES
+    const deadlineMs = typeof opts.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs)
+      ? opts.deadlineMs
+      : undefined
+    const clock = opts.clock ?? Date.now
 
     const classifyRow = (row: PruneCandidateRow): ActionLogPruneClassification => {
       if (row.tenant_id !== undefined && row.tenant_id !== null) {
@@ -2092,9 +2183,11 @@ export class ActionLogService {
     }
 
     const prunableIds: string[] = []
-    const seenRowIds = new Set<string>()
-    let cursor: PruneCursor | null = null
+    const prunableIdSet = new Set<string>()
+    let cursor: ActionLogPruneScanCursor | null = normalizeActionLogPruneCursor(opts.cursor)
+    let lastProcessedCursor: ActionLogPruneScanCursor | null = cursor
     let hasMore = false
+    let pagesScanned = 0
 
     for (;;) {
       let query = db
@@ -2139,7 +2232,7 @@ export class ActionLogService {
             ]),
           )
         } else if (activeCursor.createdAt) {
-          const cursorDate = activeCursor.createdAt
+          const cursorDate = new Date(activeCursor.createdAt)
           query = query.where((eb) =>
             eb.or([
               eb('action_logs.created_at', '>', cursorDate),
@@ -2160,49 +2253,50 @@ export class ActionLogService {
         .limit(scanPageSize)
         .execute()
 
+      pagesScanned += 1
       if (rows.length === 0) break
 
+      const pageSeenIds = new Set<string>()
       for (const row of rows) {
-        if (seenRowIds.has(row.id)) continue
-        seenRowIds.add(row.id)
-        if (classifyRow(row) !== 'prunable') continue
-        prunableIds.push(row.id)
-        if (prunableIds.length > batchLimit) {
-          hasMore = true
-          break
+        if (pageSeenIds.has(row.id) || prunableIdSet.has(row.id)) continue
+        pageSeenIds.add(row.id)
+        if (classifyRow(row) === 'prunable') {
+          if (prunableIds.length >= batchLimit) {
+            hasMore = true
+            break
+          }
+          prunableIds.push(row.id)
+          prunableIdSet.add(row.id)
         }
+        lastProcessedCursor = actionLogPruneCursorFromRow(row)
       }
 
       if (hasMore || rows.length < scanPageSize) break
 
-      const lastRow = rows[rows.length - 1]
-      const nextCursor: PruneCursor = {
-        createdAtText: typeof lastRow.created_at_text === 'string' && lastRow.created_at_text.length > 0
-          ? lastRow.created_at_text
-          : null,
-        createdAt: lastRow.created_at instanceof Date
-          ? lastRow.created_at
-          : typeof lastRow.created_at === 'string' && lastRow.created_at.length > 0
-            ? new Date(lastRow.created_at)
-            : null,
-        id: lastRow.id,
-      }
-      if (
-        cursor
-        && nextCursor.id === cursor.id
-        && nextCursor.createdAtText === cursor.createdAtText
-        && nextCursor.createdAt?.getTime() === cursor.createdAt?.getTime()
-      ) {
+      const nextCursor = actionLogPruneCursorFromRow(rows[rows.length - 1])
+      if (cursor && actionLogPruneCursorsEqual(cursor, nextCursor)) {
         break
       }
       cursor = nextCursor
+      lastProcessedCursor = nextCursor
+
+      if (
+        pagesScanned >= maxScanPages
+        || (deadlineMs !== undefined && clock() >= deadlineMs)
+      ) {
+        hasMore = true
+        break
+      }
     }
 
     const done = !hasMore
     const targetIds = prunableIds.slice(0, batchLimit)
+    const cursorPatch = !done && lastProcessedCursor
+      ? { nextCursor: lastProcessedCursor }
+      : {}
 
     if (opts.dryRun || targetIds.length === 0) {
-      return { deleted: targetIds.length, anonymized: 0, done }
+      return { deleted: targetIds.length, anonymized: 0, done, ...cursorPatch }
     }
 
     const deleteResult = await db
@@ -2217,6 +2311,7 @@ export class ActionLogService {
       deleted: Number.isFinite(numDeleted) ? numDeleted : targetIds.length,
       anonymized: 0,
       done,
+      ...cursorPatch,
     }
   }
 }

@@ -23,6 +23,7 @@ import {
   getPrivacyDeclarations,
   type PrivacyRetentionInstallationDefault,
 } from '@open-mercato/shared/modules/privacy'
+import { retentionTenantSettingsLockKey } from '@open-mercato/shared/lib/retention/prune'
 import { readRetentionDays, type RetentionEnv } from '@open-mercato/shared/lib/retention/windows'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { DataExitSubjectActor } from '../../../lib/data-exit-subject-contract'
@@ -479,7 +480,7 @@ export function createPrivacyRetentionSettingsService(
       tenantId: input.tenantId,
       keys: readKeys,
       mutations,
-      lockKey: `privacy_retention_settings:${input.tenantId.toLowerCase()}`,
+      lockKey: retentionTenantSettingsLockKey(input.tenantId),
       beforeWrite: async ({ maxUpdatedAt }) => {
         if (maxUpdatedAt !== null) {
           await enforceCommandOptimisticLockWithGuards(container, {

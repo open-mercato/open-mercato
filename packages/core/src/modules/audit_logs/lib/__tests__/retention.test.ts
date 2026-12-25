@@ -4,6 +4,7 @@ import { registerModules, tryGetModules } from '@open-mercato/shared/lib/modules
 import type { Module } from '@open-mercato/shared/modules/registry'
 import {
   RETENTION_PRUNE_QUEUE,
+  retentionTenantSettingsLockKey,
   type RetentionPrunePayload,
 } from '@open-mercato/shared/lib/retention/prune'
 import { stableScheduleUuid, type RetentionScheduleContainer } from '@open-mercato/shared/lib/retention/schedule'
@@ -17,12 +18,15 @@ import {
   AUDIT_LOGS_RETENTION_SCHEDULE_KEY,
   AUDIT_LOGS_RETENTION_WORKER_ID,
   DEFAULT_ACTION_LOGS_RETENTION_DAYS,
+  listCandidateActionLogTenantIdsPage,
+  parseAuditLogsRetentionCursor,
   pruneAuditLogsOperationalData,
   readActionLogsRetentionDays,
   registerAuditLogsRetentionSchedule,
   resolveTenantActionLogRetentionOverride,
   type AuditLogsActionLogPruner,
   type AuditLogsRetentionConfigServiceLike,
+  type AuditLogsRetentionPrunePayload,
 } from '../retention'
 import handle, {
   handleAuditLogsRetentionPruneJob,
@@ -282,18 +286,18 @@ describe('audit_logs operational retention helpers & worker', () => {
       1,
       { tenantId: TENANT_INHERIT },
       expectedCutoff,
-      { dryRun: false, limit: 250 },
+      expect.objectContaining({ dryRun: false, limit: 250 }),
     )
     expect(pruner.pruneExpiredActionLogs).toHaveBeenNthCalledWith(
       2,
       { tenantId: TENANT_NULL_ROW },
       expectedCutoff,
-      { dryRun: false, limit: 250 },
+      expect.objectContaining({ dryRun: false, limit: 250 }),
     )
-    expect(pruner.pruneExpiredTenantlessActionLogs).toHaveBeenCalledWith(expectedCutoff, {
-      dryRun: false,
-      limit: 250,
-    })
+    expect(pruner.pruneExpiredTenantlessActionLogs).toHaveBeenCalledWith(
+      expectedCutoff,
+      expect.objectContaining({ dryRun: false, limit: 250 }),
+    )
   })
 
   it('isolates per-tenant errors and enqueues a coalesced continuation when maxBatches is reached', async () => {
@@ -327,7 +331,14 @@ describe('audit_logs operational retention helpers & worker', () => {
     expect(result.hasMore).toBe(true)
     expect(result.continuationQueued).toBe(true)
     expect(enqueue).toHaveBeenCalledWith(
-      { module: AUDIT_LOGS_MODULE_ID },
+      {
+        module: AUDIT_LOGS_MODULE_ID,
+        cursor: {
+          phase: 'tenants',
+          afterTenantId: TENANT_INHERIT,
+          currentTenantId: TENANT_NULL_ROW,
+        },
+      },
       { coalesce: { key: `${RETENTION_PRUNE_QUEUE}:${AUDIT_LOGS_MODULE_ID}` } },
     )
   })
@@ -476,31 +487,46 @@ describe('audit_logs operational retention helpers & worker', () => {
     expect(errResult.skippedTenants).toBe(1)
     expect(errResult.tenantErrors).toBe(2)
 
-    // Time budget exhausted while scanning skipped/zero-progress targets stops cleanly without infinite continuation
+    // Time budget exhausted while scanning skipped/zero-progress targets persists a continuation cursor
+    // so the next job resumes after the skipped prefix and prunes the later eligible tenant + tenantless batch.
     let tick = 1000
     const clock = () => tick
     const { em: emBudget } = createMockEm(['t-1', 't-2', 't-3'])
-    const enqueueBudget = jest.fn(async () => {})
-    const budgetResult = await pruneAuditLogsOperationalData({
-      em: emBudget,
-      container: createConfigContainer({
-        getTenantRecords: jest.fn(async () => {
-          tick += 50
+    const queuedPayloads: AuditLogsRetentionPrunePayload[] = []
+    const enqueueBudget = jest.fn(async (payload: AuditLogsRetentionPrunePayload) => {
+      queuedPayloads.push(payload)
+    })
+    const prunedTenants: string[] = []
+    const tenantlessPrune = jest.fn(async () => ({ deleted: 1, anonymized: 0, done: true }))
+    const budgetPruner: AuditLogsActionLogPruner = {
+      pruneExpiredActionLogs: jest.fn(async (scope) => {
+        prunedTenants.push(scope.tenantId)
+        return { deleted: 4, anonymized: 0, done: true }
+      }),
+      pruneExpiredTenantlessActionLogs: tenantlessPrune,
+    }
+    const budgetContainer = createConfigContainer({
+      getTenantRecords: jest.fn(async (tenantId: string) => {
+        tick += 50
+        if (tenantId === 't-1' || tenantId === 't-2') {
           return [
             {
               moduleId: AUDIT_LOGS_MODULE_ID,
               name: ACTION_LOGS_TENANT_CONFIG_NAME,
               value: 0,
-              tenantId: 't-1',
+              tenantId,
               source: 'tenant' as const,
             },
           ]
-        }),
+        }
+        return []
       }),
-      actionLogService: {
-        pruneExpiredActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
-        pruneExpiredTenantlessActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
-      },
+    })
+
+    const budgetResult = await pruneAuditLogsOperationalData({
+      em: emBudget,
+      container: budgetContainer,
+      actionLogService: budgetPruner,
       now: new Date('2026-12-25T03:00:00.000Z'),
       budgetMs: 60,
       clock,
@@ -509,8 +535,167 @@ describe('audit_logs operational retention helpers & worker', () => {
       logger,
       logReport: false,
     })
-    expect(budgetResult.hasMore).toBe(false)
-    expect(budgetResult.continuationQueued).toBe(false)
-    expect(enqueueBudget).not.toHaveBeenCalled()
+
+    expect(budgetResult.totalAffected).toBe(0)
+    expect(budgetResult.skippedTenants).toBe(2)
+    expect(budgetResult.hasMore).toBe(true)
+    expect(budgetResult.continuationQueued).toBe(true)
+    expect(budgetResult.nextCursor).toEqual({ phase: 'tenants', afterTenantId: 't-2' })
+    expect(queuedPayloads).toEqual([
+      {
+        module: AUDIT_LOGS_MODULE_ID,
+        cursor: { phase: 'tenants', afterTenantId: 't-2' },
+      },
+    ])
+    expect(prunedTenants).toEqual([])
+
+    // Continuation job resumes from persisted cursor after 't-2', prunes 't-3' and tenantless rows, and terminates
+    const nextPayload = queuedPayloads.shift()!
+    const resumedResult = await pruneAuditLogsOperationalData({
+      em: emBudget,
+      container: budgetContainer,
+      actionLogService: budgetPruner,
+      now: new Date('2026-12-25T03:00:00.000Z'),
+      budgetMs: 200,
+      clock,
+      cursor: parseAuditLogsRetentionCursor(nextPayload.cursor),
+      env: {},
+      continuationQueue: { enqueue: enqueueBudget },
+      logger,
+      logReport: false,
+    })
+    expect(resumedResult.totalAffected).toBe(5)
+    expect(resumedResult.skippedTenants).toBe(0)
+    expect(resumedResult.hasMore).toBe(false)
+    expect(resumedResult.continuationQueued).toBe(false)
+    expect(resumedResult.nextCursor).toBeNull()
+    expect(prunedTenants).toEqual(['t-3'])
+    expect(tenantlessPrune).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-checks tenant policy under advisory lock before each destructive batch so an opt-out between batches preserves remaining rows', async () => {
+    const { em, execute } = createMockEm([TENANT_INHERIT])
+    let savedOptOut = false
+    const getTenantRecords = jest.fn(async (tenantId: string) => {
+      if (savedOptOut) {
+        return [
+          {
+            moduleId: AUDIT_LOGS_MODULE_ID,
+            name: ACTION_LOGS_TENANT_CONFIG_NAME,
+            value: 0,
+            tenantId,
+            source: 'tenant' as const,
+          },
+        ]
+      }
+      return []
+    })
+    const pruneExpiredActionLogs = jest.fn(async () => {
+      // Simulate an administrator saving opt-out (0) right after the first batch completes
+      savedOptOut = true
+      return { deleted: 2, anonymized: 0, done: false }
+    })
+    const pruner: AuditLogsActionLogPruner = {
+      pruneExpiredActionLogs,
+      pruneExpiredTenantlessActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
+    }
+
+    const result = await pruneAuditLogsOperationalData({
+      em,
+      container: createConfigContainer({ getTenantRecords }),
+      actionLogService: pruner,
+      now: new Date('2026-12-25T03:00:00.000Z'),
+      batchSize: 2,
+      env: {},
+      logReport: false,
+    })
+
+    expect(result.totalAffected).toBe(2)
+    expect(result.skippedTenants).toBe(1)
+    expect(pruneExpiredActionLogs).toHaveBeenCalledTimes(1)
+    expect(getTenantRecords).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenCalledWith(
+      'select pg_advisory_xact_lock(hashtext(?))',
+      [retentionTenantSettingsLockKey(TENANT_INHERIT)],
+    )
+  })
+
+  it('pages candidate tenant discovery with keyset pagination and resumes tenantless row cursors across jobs', async () => {
+    const allTenants = [TENANT_INHERIT, TENANT_NULL_ROW, TENANT_DISABLED, TENANT_CUSTOM]
+    const execute = jest.fn(async (sqlQuery: string, params?: unknown[]) => {
+      if (sqlQuery.includes('pg_advisory_xact_lock')) return []
+      const hasAfter = sqlQuery.includes('and tenant_id > ?')
+      const afterId = hasAfter ? (params?.[1] as string) : null
+      const limit = (hasAfter ? params?.[2] : params?.[1]) as number
+      const filtered = afterId ? allTenants.filter((id) => id > afterId) : allTenants
+      return filtered.slice(0, limit).map((tenant_id) => ({ tenant_id }))
+    })
+    const em = {
+      fork: jest.fn(() => em),
+      execute,
+      transactional: jest.fn(async <T>(run: (txEm: EntityManager) => Promise<T>) => run(em as unknown as EntityManager)),
+    } as unknown as EntityManager
+
+    const page1 = await listCandidateActionLogTenantIdsPage(em, new Date('2026-01-01T00:00:00.000Z'), { limit: 2 })
+    expect(page1).toEqual({ tenantIds: [TENANT_INHERIT, TENANT_NULL_ROW], hasMore: true })
+    const page2 = await listCandidateActionLogTenantIdsPage(em, new Date('2026-01-01T00:00:00.000Z'), {
+      afterTenantId: page1.tenantIds[1],
+      limit: 2,
+    })
+    expect(page2).toEqual({ tenantIds: [TENANT_DISABLED, TENANT_CUSTOM], hasMore: false })
+
+    // Verify worker resumes tenantless scan cursor across jobs via handleAuditLogsRetentionPruneJob
+    const rowCursor1 = { createdAtText: '2025-01-01 00:00:00+00', createdAt: '2025-01-01T00:00:00.000Z', id: 'row-100' }
+    const queued: AuditLogsRetentionPrunePayload[] = []
+    const tenantlessMock = jest.fn()
+      .mockResolvedValueOnce({ deleted: 0, anonymized: 0, done: false, nextCursor: rowCursor1 })
+      .mockResolvedValueOnce({ deleted: 1, anonymized: 0, done: true })
+
+    const emptyEm = createMockEm([]).em
+    const ctx = {
+      jobId: 'job-cursor-1',
+      attemptNumber: 1,
+      queueName: RETENTION_PRUNE_QUEUE,
+      resolve: jest.fn((name: string) => (name === 'em' ? emptyEm : undefined)),
+    }
+
+    const run1 = await handleAuditLogsRetentionPruneJob(
+      { id: 'job-cursor-1', payload: { module: AUDIT_LOGS_MODULE_ID } } as QueuedJob<AuditLogsRetentionPrunePayload>,
+      ctx,
+      {
+        actionLogService: {
+          pruneExpiredActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
+          pruneExpiredTenantlessActionLogs: tenantlessMock,
+        },
+        maxBatches: 1,
+        continuationQueue: { enqueue: async (payload) => { queued.push(payload) } },
+        logReport: false,
+      },
+    )
+    expect(run1?.hasMore).toBe(true)
+    expect(queued).toEqual([
+      { module: AUDIT_LOGS_MODULE_ID, cursor: { phase: 'tenantless', rowCursor: rowCursor1 } },
+    ])
+
+    const run2 = await handleAuditLogsRetentionPruneJob(
+      { id: 'job-cursor-2', payload: queued[0] } as QueuedJob<AuditLogsRetentionPrunePayload>,
+      ctx,
+      {
+        actionLogService: {
+          pruneExpiredActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
+          pruneExpiredTenantlessActionLogs: tenantlessMock,
+        },
+        maxBatches: 1,
+        continuationQueue: { enqueue: async (payload) => { queued.push(payload) } },
+        logReport: false,
+      },
+    )
+    expect(run2?.totalAffected).toBe(1)
+    expect(run2?.hasMore).toBe(false)
+    expect(tenantlessMock).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Date),
+      expect.objectContaining({ cursor: rowCursor1 }),
+    )
   })
 })
