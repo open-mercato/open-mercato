@@ -6,6 +6,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
@@ -62,25 +63,28 @@ export async function GET(request: Request) {
       : Array.isArray(scope.allowedIds)
         ? Array.from(new Set(scope.allowedIds))
         : null
-  if (isExplicitlyEmptyOrganizationScope(scope) || (allowedOrganizationIds !== null && allowedOrganizationIds.length === 0)) {
+  const tenantId = scope.tenantId ?? auth.tenantId ?? null
+  if (!tenantId || isExplicitlyEmptyOrganizationScope(scope) || (allowedOrganizationIds !== null && allowedOrganizationIds.length === 0)) {
     throw new CrudHttpError(404, { error: 'Product not found' })
   }
-  const tenantId = scope.tenantId ?? auth.tenantId ?? null
   const organizationFilter = allowedOrganizationIds === null
     ? {}
     : allowedOrganizationIds.length === 1
       ? { organizationId: allowedOrganizationIds[0] }
       : { organizationId: { $in: allowedOrganizationIds } }
   const em = (container.resolve('em') as EntityManager).fork()
+  const decryptionScope = { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null }
 
-  const product = await em.findOne(
+  const product = await findOneWithDecryption(
+    em,
     CatalogProduct,
     {
       id: parsed.data.productId,
+      tenantId,
       ...organizationFilter,
-      ...(tenantId ? { tenantId } : {}),
     },
     { fields: ['id', 'organizationId', 'tenantId'] },
+    decryptionScope,
   )
   if (!product) {
     throw new CrudHttpError(404, { error: 'Product not found' })
@@ -94,15 +98,18 @@ export async function GET(request: Request) {
     throw new CrudHttpError(404, { error: 'Product not found' })
   }
 
-  const attachments = await em.find(
+  const productTenantId = product.tenantId ?? tenantId
+  const attachments = await findWithDecryption(
+    em,
     Attachment,
     {
       entityId: E.catalog.catalog_product,
       recordId: product.id,
+      tenantId: productTenantId,
       ...(product.organizationId ? { organizationId: product.organizationId } : {}),
-      ...(product.tenantId ? { tenantId: product.tenantId } : {}),
     },
     { fields: ['id', 'fileName', 'url'] },
+    { tenantId: productTenantId, organizationId: product.organizationId ?? null },
   )
 
   const items = attachments.map((attachment) => ({
