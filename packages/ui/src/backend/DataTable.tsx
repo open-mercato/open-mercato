@@ -4711,7 +4711,7 @@ function DataTableImpl<T extends RowData>({
               <TableRow key={hg.id}>
                 {hasInjectedBulkActions ? (
                   <TableHead
-                    className={cn(selectionCellClass, stickySelectionColumn && `md:sticky md:left-0 md:z-10 ${stickyHeaderSurfaceClass}`)}
+                    className={cn(selectionCellClass, stickySelectionColumn && `md:sticky md:left-0 md:z-20 ${stickyHeaderSurfaceClass}`)}
                     data-column-width-key={BULK_SELECT_WIDTH_KEY}
                     style={fixedWidthStyle(resolveHeaderWidth(BULK_SELECT_WIDTH_KEY))}
                   >
@@ -4749,7 +4749,7 @@ function DataTableImpl<T extends RowData>({
                   const columnMeta = (header.column.columnDef as any)?.meta
                   const priority = resolvePriority(header.column)
                   const isFirstDataColumn = headerIndex === 0
-                  const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky ${stickyFirstColumnLeftClass} md:z-10 ${stickyHeaderSurfaceClass} ${stickyLeftShadowClass}` : ''
+                  const stickyClass = stickyFirstColumn && isFirstDataColumn ? ` md:sticky ${stickyFirstColumnLeftClass} md:z-20 ${stickyHeaderSurfaceClass} ${stickyLeftShadowClass}` : ''
                   const isColumnSortable = sortable && !!header.column.getCanSort?.()
                   const headerContent = header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())
                   const headerSortState = !header.isPlaceholder && isColumnSortable ? header.column.getIsSorted() : false
