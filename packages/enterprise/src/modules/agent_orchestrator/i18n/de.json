@@ -343,6 +343,18 @@
   "agent_orchestrator.errors.timeout": "Der Agentenlauf hat das Zeitlimit überschritten, bevor ein Ergebnis vorlag",
   "agent_orchestrator.errors.unauthorized": "Nicht autorisiert",
   "agent_orchestrator.errors.validation_failed": "Validierung fehlgeschlagen",
+<<<<<<< HEAD
+=======
+  "agent_orchestrator.errors.workflowGrantAuthUnavailable": "Ausführungsberechtigungen können derzeit nicht autorisiert werden – das Workflow-Modul ist nicht verfügbar.",
+  "agent_orchestrator.errors.workflowGrantAuthorRequired": "Eine Ausführungsberechtigung erfordert einen authentifizierten Autor.",
+  "agent_orchestrator.errors.workflowOwnedByOther": "Ein Workflow mit der generierten ID existiert bereits und gehört einem anderen Eigentümer.",
+  "agent_orchestrator.errors.workflowStartAuthUnavailable": "Prozess-Workflows können derzeit nicht autorisiert werden – das Workflow-Modul ist nicht verfügbar.",
+  "agent_orchestrator.errors.workflowStartAuthorRequired": "Das Starten eines Prozess-Workflows erfordert einen authentifizierten Autor.",
+  "agent_orchestrator.errors.workflowStartComponentNotAllowed": "Wiederverwendbare Komponenten-Workflows können nicht an einen Prozess gebunden werden; rufen Sie sie über einen SUB_WORKFLOW-Schritt auf.",
+  "agent_orchestrator.errors.workflowStartNotFound": "Der gewählte Workflow wurde in dieser Organisation nicht gefunden.",
+  "agent_orchestrator.errors.workflowStartPermissionRequired": "Das Binden eines Prozess-Workflows erfordert die Berechtigung, Workflows zu starten.",
+  "agent_orchestrator.errors.workflowsModuleDisabled": "Das Workflow-Modul ist nicht aktiviert",
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
   "agent_orchestrator.evalAssertions.actions.new": "Neue Regel",
   "agent_orchestrator.evalAssertions.confirmDelete.text": "Diese Assertion löschen? Künftige Läufe werden nicht mehr dagegen bewertet.",
   "agent_orchestrator.evalAssertions.enabled.off": "Inaktiv",

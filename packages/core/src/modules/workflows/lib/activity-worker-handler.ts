@@ -37,6 +37,20 @@ import { getActivityType, type ActivityExecuteDeps } from './activity-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+<<<<<<< HEAD
+=======
+import { isUnattendedWorkflowInitiator } from './unattended-initiator'
+import { isSubWorkflowUuid } from './sub-workflow-labels'
+import { reportErrorSafely } from './report-error-safely'
+import {
+  ExternalRuntimeNotDeferrableError,
+  canRecordDeferredEnvelope,
+  markEnvelopePending,
+  removeEnvelope,
+  stripDeferredEnvelope,
+  writeInvokingEnvelope,
+} from './invoke-agent-deferred-envelope'
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
 
 const logger = createLogger('workflows').child({ component: 'activity-worker' })
 const INVOKE_AGENT_QUEUE_MAX_ATTEMPTS = 3
@@ -492,7 +506,25 @@ export async function handleInvokeAgentJob(
     throw new Error('[internal] agent_orchestrator not installed (agentWorkflowBridge unavailable)')
   }
 
+<<<<<<< HEAD
   let outcome: Awaited<ReturnType<AgentWorkflowBridgeLike['invokeAgentForWorkflow']>>
+=======
+  const triggerPrincipal = isUnattendedWorkflowInitiator(payload.userId)
+  const deferrable = !triggerPrincipal && canRecordDeferredEnvelope(em)
+  if (deferrable) {
+    const recorded = await writeInvokingEnvelope(em, payload)
+    if (!recorded) {
+      logger.info('invoke_agent job skipped — this step attempt resolved before the agent started', {
+        workflowInstanceId: payload.workflowInstanceId,
+        stepInstanceId: payload.stepInstanceId,
+        stepId: payload.stepId,
+      })
+      return
+    }
+  }
+
+  let outcome: InvokeAgentBridgeOutcome
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
   try {
     outcome = await bridge.invokeAgentForWorkflow({
       agentId: payload.agentId,
