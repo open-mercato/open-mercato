@@ -58,13 +58,16 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
   const tenantA = randomUUID()
   const tenantB = randomUUID()
   const orgA = randomUUID()
+  const orgA2 = randomUUID()
   const orgB = randomUUID()
 
   const customerAId = randomUUID()
+  const customerA2Id = randomUUID()
   const customerBId = randomUUID()
 
   const legacyMatchId = randomUUID()
   const legacyOtherId = randomUUID()
+  const otherOrgId = randomUUID()
   const otherTenantId = randomUUID()
   const postUpgradeId = randomUUID()
 
@@ -209,6 +212,14 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
       organizationId: orgA,
       isActive: true,
     })
+    const customerA2 = em.create(CustomerEntity, {
+      id: customerA2Id,
+      kind: 'person',
+      displayName: 'Same Tenant Other Org Contact',
+      tenantId: tenantA,
+      organizationId: orgA2,
+      isActive: true,
+    })
     const customerB = em.create(CustomerEntity, {
       id: customerBId,
       kind: 'person',
@@ -242,6 +253,24 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
       key: 'policy_ref',
       kind: 'text',
       configJson: { encrypted: true },
+      tenantId: tenantA,
+      organizationId: orgA2,
+      isActive: true,
+    })
+    em.create(CustomFieldDef, {
+      entityId: INTERACTION_ENTITY,
+      key: 'category',
+      kind: 'text',
+      configJson: {},
+      tenantId: tenantA,
+      organizationId: orgA2,
+      isActive: true,
+    })
+    em.create(CustomFieldDef, {
+      entityId: INTERACTION_ENTITY,
+      key: 'policy_ref',
+      kind: 'text',
+      configJson: { encrypted: true },
       tenantId: tenantB,
       organizationId: orgB,
       isActive: true,
@@ -266,6 +295,15 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
       status: 'done',
     })
     em.create(CustomerInteraction, {
+      id: otherOrgId,
+      entity: customerA2,
+      tenantId: tenantA,
+      organizationId: orgA2,
+      interactionType: 'call',
+      title: 'Same tenant different org matching policy',
+      status: 'done',
+    })
+    em.create(CustomerInteraction, {
       id: otherTenantId,
       entity: customerB,
       tenantId: tenantB,
@@ -277,6 +315,7 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
 
     legacyCiphertext = encryptWithAesGcm('POL-2026-LEGACY-77', dekA.key).value!
     const otherCiphertext = encryptWithAesGcm('POL-2026-OTHER-11', dekA.key).value!
+    const otherOrgCiphertext = encryptWithAesGcm('POL-2026-LEGACY-77', dekA.key).value!
     const otherTenantCiphertext = encryptWithAesGcm('POL-2026-LEGACY-77', dekB.key).value!
 
     em.create(CustomFieldValue, {
@@ -313,6 +352,22 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
     })
     em.create(CustomFieldValue, {
       entityId: INTERACTION_ENTITY,
+      recordId: otherOrgId,
+      fieldKey: 'policy_ref',
+      valueText: otherOrgCiphertext,
+      tenantId: tenantA,
+      organizationId: orgA2,
+    })
+    em.create(CustomFieldValue, {
+      entityId: INTERACTION_ENTITY,
+      recordId: otherOrgId,
+      fieldKey: 'category',
+      valueText: 'billing',
+      tenantId: tenantA,
+      organizationId: orgA2,
+    })
+    em.create(CustomFieldValue, {
+      entityId: INTERACTION_ENTITY,
       recordId: otherTenantId,
       fieldKey: 'policy_ref',
       valueText: otherTenantCiphertext,
@@ -322,7 +377,7 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
     await em.flush()
 
     // Simulate pre-upgrade indexing: temporarily opt into indexing to populate genuine
-    // entity_indexes + search_tokens rows for the 3 pre-upgrade interactions, then restore
+    // entity_indexes + search_tokens rows for the 4 pre-upgrade interactions, then restore
     // the default (unset env).
     process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${INTERACTION_ENTITY}`
     try {
@@ -330,6 +385,7 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
       for (const seed of [
         { recordId: legacyMatchId, tenantId: tenantA, organizationId: orgA },
         { recordId: legacyOtherId, tenantId: tenantA, organizationId: orgA },
+        { recordId: otherOrgId, tenantId: tenantA, organizationId: orgA2 },
         { recordId: otherTenantId, tenantId: tenantB, organizationId: orgB },
       ]) {
         const res = await upsertIndexRow(seedEm, {
@@ -349,6 +405,7 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
       insert into entity_index_coverage (entity_type, tenant_id, organization_id, with_deleted, base_count, indexed_count, refreshed_at)
       values
         (${INTERACTION_ENTITY}, ${tenantA}::uuid, ${orgA}::uuid, false, 2, 2, now()),
+        (${INTERACTION_ENTITY}, ${tenantA}::uuid, ${orgA2}::uuid, false, 1, 1, now()),
         (${INTERACTION_ENTITY}, ${tenantB}::uuid, ${orgB}::uuid, false, 1, 1, now())
     `.execute(ddlDb)
 
@@ -399,15 +456,21 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
     resetKmsServiceForTests()
     clearSearchFieldPolicyCache()
     invalidateAllSearchTokenSchemaCaches()
-    if (orm) {
-      if (schemaName) {
-        const ddlDb = orm.em.getKysely<any>()
-        await sql.raw(`drop schema if exists "${schemaName}" cascade`).execute(ddlDb)
+    try {
+      if (orm) {
+        try {
+          if (schemaName) {
+            const ddlDb = orm.em.getKysely<any>()
+            await sql.raw(`drop schema if exists "${schemaName}" cascade`).execute(ddlDb)
+          }
+        } finally {
+          await orm.close(true)
+        }
       }
-      await orm.close(true)
-    }
-    if (postgres) {
-      await postgres.stop()
+    } finally {
+      if (postgres) {
+        await postgres.stop()
+      }
     }
   })
 
@@ -429,7 +492,9 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
     expect(await decryptCustomFieldValue(legacyResult.items[0].cf_policy_ref, tenantA, encryption)).toBe('POL-2026-LEGACY-77')
 
     // 2. Raw ciphertext substring must never match via SQL ILIKE on the fallback path.
-    const rawCipherProbe = legacyCiphertext.split(':')[1]?.slice(0, 12) ?? 'ciphertext'
+    const rawCipherProbe = legacyCiphertext.split(':')[1]?.slice(0, 12)
+    expect(rawCipherProbe).toBeTruthy()
+    expect(rawCipherProbe).not.toBe('ciphertext')
     const cipherResult = await hybrid.query<{ id: string }>(INTERACTION_ENTITY, {
       tenantId: tenantA,
       organizationId: orgA,
@@ -473,52 +538,73 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
   it('re-enables HybridQueryEngine indexing and encrypted cf:* queries when opted back in via -customers:customer_interaction', async () => {
     process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${INTERACTION_ENTITY}`
     const { em, hybrid, basicQuerySpy } = createEngines()
-
-    // Opting back in allows upsertIndexRow to write entity_indexes + encrypted search_tokens
-    const writeRes = await upsertIndexRow(em, {
-      entityType: INTERACTION_ENTITY,
-      recordId: postUpgradeId,
-      tenantId: tenantA,
-      organizationId: orgA,
-    })
-    expect(writeRes.doc).not.toBeNull()
-    expect(await countIndexRows(postUpgradeId)).toBe(1)
-    expect(await countSearchTokenRows(postUpgradeId)).toBeGreaterThan(0)
-
-    // Keep coverage aligned with the 3 indexed rows in (tenantA, orgA), matching a rebuild
     const ddlDb = orm.em.getKysely<any>()
-    await sql`
-      update entity_index_coverage
-         set base_count = 3, indexed_count = 3, refreshed_at = now()
-       where entity_type = ${INTERACTION_ENTITY}
-         and tenant_id = ${tenantA}::uuid
-         and organization_id = ${orgA}::uuid
-         and with_deleted = false
-    `.execute(ddlDb)
 
-    // Querying the newly indexed interaction runs directly on HybridQueryEngine (no fallback)
-    const newlyIndexed = await hybrid.query<{ id: string; cf_policy_ref?: string }>(INTERACTION_ENTITY, {
-      tenantId: tenantA,
-      organizationId: orgA,
-      fields: ['id', 'cf:policy_ref'],
-      filters: [{ field: 'cf:policy_ref', op: 'ilike', value: '%NEWLY-99%' }],
-      skipAutoReindex: true,
-    })
-    expect(basicQuerySpy).toHaveBeenCalledTimes(0)
-    expect(newlyIndexed.items.map((row) => row.id)).toEqual([postUpgradeId])
-    expect(newlyIndexed.items[0].cf_policy_ref).toBe('POL-2026-NEWLY-99')
+    try {
+      // Opting back in allows upsertIndexRow to write entity_indexes + encrypted search_tokens
+      const writeRes = await upsertIndexRow(em, {
+        entityType: INTERACTION_ENTITY,
+        recordId: postUpgradeId,
+        tenantId: tenantA,
+        organizationId: orgA,
+      })
+      expect(writeRes.doc).not.toBeNull()
+      expect(await countIndexRows(postUpgradeId)).toBe(1)
+      expect(await countSearchTokenRows(postUpgradeId)).toBeGreaterThan(0)
 
-    // Pre-existing interaction also resolves on HybridQueryEngine without cross-tenant leakage
-    const legacyIndexed = await hybrid.query<{ id: string; cf_policy_ref?: string }>(INTERACTION_ENTITY, {
-      tenantId: tenantA,
-      organizationId: orgA,
-      fields: ['id', 'cf:policy_ref'],
-      filters: [{ field: 'cf:policy_ref', op: 'ilike', value: '%LEGACY-77%' }],
-      skipAutoReindex: true,
-    })
-    expect(basicQuerySpy).toHaveBeenCalledTimes(0)
-    expect(legacyIndexed.items.map((row) => row.id)).toEqual([legacyMatchId])
-    expect(legacyIndexed.items[0].cf_policy_ref).toBe('POL-2026-LEGACY-77')
+      // Keep coverage aligned with the 3 indexed rows in (tenantA, orgA), matching a rebuild
+      await sql`
+        update entity_index_coverage
+           set base_count = 3, indexed_count = 3, refreshed_at = now()
+         where entity_type = ${INTERACTION_ENTITY}
+           and tenant_id = ${tenantA}::uuid
+           and organization_id = ${orgA}::uuid
+           and with_deleted = false
+      `.execute(ddlDb)
+
+      // Querying the newly indexed interaction runs directly on HybridQueryEngine (no fallback)
+      const newlyIndexed = await hybrid.query<{ id: string; cf_policy_ref?: string }>(INTERACTION_ENTITY, {
+        tenantId: tenantA,
+        organizationId: orgA,
+        fields: ['id', 'cf:policy_ref'],
+        filters: [{ field: 'cf:policy_ref', op: 'ilike', value: '%NEWLY-99%' }],
+        skipAutoReindex: true,
+      })
+      expect(basicQuerySpy).toHaveBeenCalledTimes(0)
+      expect(newlyIndexed.items.map((row) => row.id)).toEqual([postUpgradeId])
+      expect(newlyIndexed.items[0].cf_policy_ref).toBe('POL-2026-NEWLY-99')
+
+      // Pre-existing interaction resolves on HybridQueryEngine without cross-org or cross-tenant leakage
+      const legacyIndexed = await hybrid.query<{ id: string; cf_policy_ref?: string }>(INTERACTION_ENTITY, {
+        tenantId: tenantA,
+        organizationId: orgA,
+        fields: ['id', 'cf:policy_ref'],
+        filters: [{ field: 'cf:policy_ref', op: 'ilike', value: '%LEGACY-77%' }],
+        skipAutoReindex: true,
+      })
+      expect(basicQuerySpy).toHaveBeenCalledTimes(0)
+      expect(legacyIndexed.items.map((row) => row.id)).toEqual([legacyMatchId])
+      expect(legacyIndexed.items[0].cf_policy_ref).toBe('POL-2026-LEGACY-77')
+    } finally {
+      // Restore unindexed state for postUpgradeId so tests remain order-independent
+      await sql`
+        delete from entity_indexes
+         where entity_type = ${INTERACTION_ENTITY}
+           and entity_id = ${postUpgradeId}
+      `.execute(ddlDb)
+      await sql`
+        delete from search_tokens
+         where entity_id = ${postUpgradeId}::uuid
+      `.execute(ddlDb)
+      await sql`
+        update entity_index_coverage
+           set base_count = 2, indexed_count = 2, refreshed_at = now()
+         where entity_type = ${INTERACTION_ENTITY}
+           and tenant_id = ${tenantA}::uuid
+           and organization_id = ${orgA}::uuid
+           and with_deleted = false
+      `.execute(ddlDb)
+    }
   })
 
   it('re-excludes customers:customer_interaction when a later positive entry overrides -customers:customer_interaction', async () => {
@@ -534,15 +620,26 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
       }),
     ).toBeNull()
 
+    const skippedWrite = await upsertIndexRow(em, {
+      entityType: INTERACTION_ENTITY,
+      recordId: postUpgradeId,
+      tenantId: tenantA,
+      organizationId: orgA,
+    })
+    expect(skippedWrite.doc).toBeNull()
+    expect(await countIndexRows(postUpgradeId)).toBe(0)
+    expect(await countSearchTokenRows(postUpgradeId)).toBe(0)
+
+    // Pre-existing seeded interaction routes back through BasicQueryEngine fallback with tenant/org isolation
     const fallbackResult = await hybrid.query<{ id: string; cf_policy_ref?: string }>(INTERACTION_ENTITY, {
       tenantId: tenantA,
       organizationId: orgA,
       fields: ['id', 'cf:policy_ref'],
-      filters: [{ field: 'cf:policy_ref', op: 'ilike', value: '%NEWLY-99%' }],
+      filters: [{ field: 'cf:policy_ref', op: 'ilike', value: '%LEGACY-77%' }],
       skipAutoReindex: true,
     })
     expect(basicQuerySpy).toHaveBeenCalledTimes(1)
-    expect(fallbackResult.items.map((row) => row.id)).toEqual([postUpgradeId])
-    expect(await decryptCustomFieldValue(fallbackResult.items[0].cf_policy_ref, tenantA, encryption)).toBe('POL-2026-NEWLY-99')
+    expect(fallbackResult.items.map((row) => row.id)).toEqual([legacyMatchId])
+    expect(await decryptCustomFieldValue(fallbackResult.items[0].cf_policy_ref, tenantA, encryption)).toBe('POL-2026-LEGACY-77')
   })
 })
