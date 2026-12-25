@@ -46,6 +46,7 @@ Add a built-in `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` set (31 verified high
 - Existing deployments relying on indexed `cf:*` queries (especially encrypted `cf:*` `ilike`) on `customers:customer_interaction` will fall back to `BasicQueryEngine` unless they opt back in with `OM_QUERY_INDEX_ENTITY_BLOCKLIST=-customers:customer_interaction` + `rebuild`; mitigated via docs and upgrade note.
 
 ## Progress
+PR: #14332
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -62,3 +63,4 @@ Add a built-in `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` set (31 verified high
 
 - [x] 3.1 Update .env.example and sync create-app template — c8280306356
 - [x] 3.2 Update query-index docs, spec, and add upgrade note fragment — 8dadf05e3ee
+- [x] Post-review fix: clarify 31-entity default exclusion count phrasing in spec — 98fa04b8d19
