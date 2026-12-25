@@ -2,7 +2,7 @@
 pr: 14298
 surface: "Workflow CALL_API and INVOKE_AGENT unattended initiator resolution and error-handler event-identity enforcement (STABLE §3/§7 core workflows runtime)"
 classification: STABLE
-waiver_by: pending
+waiver_by: "@kmrosiek"
 spec: .ai/specs/2026-11-16-workflow-event-identity-rollout.md
 ---
 
@@ -12,4 +12,4 @@ Previously, workflow instances with a missing or blank `metadata.initiatedBy` �
 
 Unattended markers (`trigger:`, `error-handler:`, `process:`) and missing or blank initiators now fail closed for both `CALL_API` and `INVOKE_AGENT` unless the workflow definition declares an explicit `grantedFeatures` execution grant. Error-handler starts also enforce `assertTrustedEventTriggerIdentity` on persisted event-labelled parent instances. Manual user-initiated workflows and definitions with explicit `grantedFeatures` keep their existing behavior.
 
-Core-team sign-off on this Emergency Security Exception for deprecation steps 1–3 is required on PR #14298 before merge. See the [upgrade note](../unreleased/2026-12-24-workflow-unattended-initiator.md), [workflow event identity rollout spec](../../.ai/specs/2026-11-16-workflow-event-identity-rollout.md#migration--backward-compatibility), and [server-side security boundaries spec](../../.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility).
+Deprecation steps 1–3 were waived by core-team maintainer `@kmrosiek` on 2026-12-25 under the Emergency Security Exception ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/14298#issuecomment-8078130853)). See the [upgrade note](../unreleased/2026-12-24-workflow-unattended-initiator.md), [workflow event identity rollout spec](../../.ai/specs/2026-11-16-workflow-event-identity-rollout.md#migration--backward-compatibility), and [server-side security boundaries spec](../../.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility).
