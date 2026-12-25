@@ -1521,6 +1521,7 @@
   "agent_orchestrator.process.list.col.agents": "에이전트",
   "agent_orchestrator.process.list.col.claim": "건",
   "agent_orchestrator.process.list.col.cost": "비용(추정)",
+  "agent_orchestrator.process.list.col.outcome": "처리 결과",
   "agent_orchestrator.process.list.col.stage": "단계",
   "agent_orchestrator.process.list.col.status": "상태",
   "agent_orchestrator.process.list.col.type": "Type",

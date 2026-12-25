@@ -1521,6 +1521,7 @@
   "agent_orchestrator.process.list.col.agents": "Agenci",
   "agent_orchestrator.process.list.col.claim": "Sprawa",
   "agent_orchestrator.process.list.col.cost": "Koszt (szac.)",
+  "agent_orchestrator.process.list.col.outcome": "Rezultat",
   "agent_orchestrator.process.list.col.stage": "Etap",
   "agent_orchestrator.process.list.col.status": "Status",
   "agent_orchestrator.process.list.col.type": "Typ",

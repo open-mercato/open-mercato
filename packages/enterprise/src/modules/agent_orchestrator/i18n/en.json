@@ -1521,6 +1521,7 @@
   "agent_orchestrator.process.list.col.agents": "Agents",
   "agent_orchestrator.process.list.col.claim": "Subject",
   "agent_orchestrator.process.list.col.cost": "Cost (est.)",
+  "agent_orchestrator.process.list.col.outcome": "Outcome",
   "agent_orchestrator.process.list.col.stage": "Stage",
   "agent_orchestrator.process.list.col.status": "Status",
   "agent_orchestrator.process.list.col.type": "Type",

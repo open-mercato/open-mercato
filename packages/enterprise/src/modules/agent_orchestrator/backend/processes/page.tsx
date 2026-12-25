@@ -31,6 +31,7 @@ import {
   PROCESS_STATUS_TONE,
   type ProcessListRow,
 } from '../../components/processTypes'
+import { ProcessOutcomeLink } from '../../components/ProcessOutcomeLink'
 
 type Facet = 'all' | 'needs_decision' | 'stuck' | 'high_value' | 'fraud'
 
@@ -220,6 +221,17 @@ export default function ProcessesListPage() {
             {t(PROCESS_STATUS_LABEL_KEY[row.original.status])}
           </StatusBadge>
         ),
+      },
+      {
+        id: 'outcome',
+        header: t('agent_orchestrator.process.list.col.outcome'),
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.outcome ? (
+            <ProcessOutcomeLink outcome={row.original.outcome} href={row.original.outcomeHref} t={t} />
+          ) : (
+            <span className="text-sm text-muted-foreground">—</span>
+          ),
       },
       {
         accessorKey: 'openedAt',
