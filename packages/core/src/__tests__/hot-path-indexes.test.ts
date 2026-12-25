@@ -368,4 +368,78 @@ describe('hot-path indexes (#2966)', () => {
       expect(snapshotIndexes).not.toContain(orderNumberIndexName)
     })
   })
+
+  /**
+   * catalog_products and catalog_product_variant_prices sort/filter composite indexes (#14358).
+   *
+   * Catalog list queries sorting by title, sku, or updated_at and price list queries
+   * filtering/sorting by (currency_code, price_kind_id, updated_at desc) spilled heavily
+   * to temp files on Tier L datasets without covering composite indexes.
+   */
+  describe('catalog_products and catalog_product_variant_prices sort and filter indexes (#14358)', () => {
+    const expectedIndexes = [
+      {
+        table: 'catalog_products',
+        name: 'catalog_products_scope_title_idx',
+        entityExpression:
+          'create index "catalog_products_scope_title_idx" on "catalog_products" ("tenant_id", "organization_id", "title", "id") where "deleted_at" is null',
+        migrationSql:
+          'create index concurrently "catalog_products_scope_title_idx" on "catalog_products" ("tenant_id", "organization_id", "title", "id") where "deleted_at" is null',
+      },
+      {
+        table: 'catalog_products',
+        name: 'catalog_products_scope_sku_idx',
+        entityExpression:
+          'create index "catalog_products_scope_sku_idx" on "catalog_products" ("tenant_id", "organization_id", "sku", "id") where "deleted_at" is null',
+        migrationSql:
+          'create index concurrently "catalog_products_scope_sku_idx" on "catalog_products" ("tenant_id", "organization_id", "sku", "id") where "deleted_at" is null',
+      },
+      {
+        table: 'catalog_products',
+        name: 'catalog_products_scope_updated_at_idx',
+        entityExpression:
+          'create index "catalog_products_scope_updated_at_idx" on "catalog_products" ("tenant_id", "organization_id", "updated_at" desc, "id") where "deleted_at" is null',
+        migrationSql:
+          'create index concurrently "catalog_products_scope_updated_at_idx" on "catalog_products" ("tenant_id", "organization_id", "updated_at" desc, "id") where "deleted_at" is null',
+      },
+      {
+        table: 'catalog_product_variant_prices',
+        name: 'catalog_product_variant_prices_scope_filter_sort_idx',
+        entityExpression:
+          'create index "catalog_product_variant_prices_scope_filter_sort_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "currency_code", "price_kind_id", "updated_at" desc, "id")',
+        migrationSql:
+          'create index concurrently "catalog_product_variant_prices_scope_filter_sort_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "currency_code", "price_kind_id", "updated_at" desc, "id")',
+      },
+      {
+        table: 'catalog_product_variant_prices',
+        name: 'catalog_product_variant_prices_scope_updated_at_idx',
+        entityExpression:
+          'create index "catalog_product_variant_prices_scope_updated_at_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "updated_at" desc, "id")',
+        migrationSql:
+          'create index concurrently "catalog_product_variant_prices_scope_updated_at_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "updated_at" desc, "id")',
+      },
+    ] as const
+
+    it('declares all five composite indexes on CatalogProduct and CatalogProductPrice', () => {
+      const source = readEntities('catalog')
+      for (const idx of expectedIndexes) {
+        expect(source).toContain(`name: '${idx.name}'`)
+        expect(source).toContain(idx.entityExpression)
+      }
+    })
+
+    it('creates all five composite indexes concurrently in a catalog migration', () => {
+      const sql = readAllMigrationSql('catalog')
+      for (const idx of expectedIndexes) {
+        expect(sql).toContain(idx.migrationSql)
+      }
+      expect(sql).not.toMatch(/catalog_product_variant_prices[^\n]*deleted_at/)
+    })
+
+    it('records all five composite indexes in the catalog schema snapshot', () => {
+      for (const idx of expectedIndexes) {
+        expect(readSnapshotIndexNames('catalog', idx.table)).toContain(idx.name)
+      }
+    })
+  })
 })

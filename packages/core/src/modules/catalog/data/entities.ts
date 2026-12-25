@@ -67,6 +67,21 @@ export class CatalogOptionSchemaTemplate {
 
 @Entity({ tableName: 'catalog_products' })
 @Index({ name: 'catalog_products_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
+@Index({
+  name: 'catalog_products_scope_title_idx',
+  expression:
+    'create index "catalog_products_scope_title_idx" on "catalog_products" ("tenant_id", "organization_id", "title", "id") where "deleted_at" is null',
+})
+@Index({
+  name: 'catalog_products_scope_sku_idx',
+  expression:
+    'create index "catalog_products_scope_sku_idx" on "catalog_products" ("tenant_id", "organization_id", "sku", "id") where "deleted_at" is null',
+})
+@Index({
+  name: 'catalog_products_scope_updated_at_idx',
+  expression:
+    'create index "catalog_products_scope_updated_at_idx" on "catalog_products" ("tenant_id", "organization_id", "updated_at" desc, "id") where "deleted_at" is null',
+})
 @Unique({ name: 'catalog_products_sku_scope_unique', properties: ['organizationId', 'tenantId', 'sku'] })
 @Unique({ name: 'catalog_products_handle_scope_unique', properties: ['organizationId', 'tenantId', 'handle'] })
 export class CatalogProduct {
@@ -1088,6 +1103,16 @@ export class CatalogPriceKind {
 @Index({
   name: 'catalog_product_variant_prices_product_lookup_idx',
   properties: ['product', 'currencyCode', 'channelId', 'organizationId', 'tenantId'],
+})
+@Index({
+  name: 'catalog_product_variant_prices_scope_filter_sort_idx',
+  expression:
+    'create index "catalog_product_variant_prices_scope_filter_sort_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "currency_code", "price_kind_id", "updated_at" desc, "id")',
+})
+@Index({
+  name: 'catalog_product_variant_prices_scope_updated_at_idx',
+  expression:
+    'create index "catalog_product_variant_prices_scope_updated_at_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "updated_at" desc, "id")',
 })
 export class CatalogProductPrice {
   [OptionalProps]?: 'createdAt' | 'updatedAt'
