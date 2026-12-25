@@ -2024,4 +2024,199 @@ export class ActionLogService {
       done,
     }
   }
+
+  /**
+   * Prunes expired platform/system action logs with `tenant_id IS NULL`.
+   *
+   * Mirrors `pruneExpiredActionLogs`'s DSR/privacy evidence and undo/redo guards,
+   * while failing closed on any encrypted `command_id` / `resource_kind` envelope
+   * (platform rows have no tenant DEK).
+   */
+  async pruneExpiredTenantlessActionLogs(
+    olderThan: Date,
+    opts: { dryRun: boolean; limit: number },
+  ): Promise<{ deleted: number; anonymized: number; done: boolean }> {
+    if (
+      !(olderThan instanceof Date)
+      || Number.isNaN(olderThan.getTime())
+      || !Number.isFinite(opts.limit)
+      || opts.limit <= 0
+    ) {
+      return { deleted: 0, anonymized: 0, done: true }
+    }
+
+    type PruneCandidateRow = {
+      id: string
+      tenant_id?: string | null
+      command_id: string | null
+      resource_kind?: string | null
+      created_at?: Date | string | null
+      created_at_text?: string | null
+    }
+
+    type PruneCursor = {
+      createdAtText: string | null
+      createdAt: Date | null
+      id: string
+    }
+
+    const db = this.em.getKysely<PrivacyActionLogDatabase>()
+    const batchLimit = Math.min(Math.max(Math.trunc(opts.limit), 1), PRUNE_SCAN_PAGE_MAX)
+    const scanPageSize = Math.min(Math.max(batchLimit + 1, PRUNE_SCAN_PAGE_MIN), PRUNE_SCAN_PAGE_MAX)
+
+    const classifyRow = (row: PruneCandidateRow): ActionLogPruneClassification => {
+      if (row.tenant_id !== undefined && row.tenant_id !== null) {
+        return 'protected'
+      }
+
+      const rawResourceKind = typeof row.resource_kind === 'string' ? row.resource_kind.trim() : null
+      if (rawResourceKind) {
+        if (isProtectedActionLogResourceKind(rawResourceKind)) {
+          return 'protected'
+        }
+        if (isEncryptedActionLogEnvelope(rawResourceKind)) {
+          return 'unreadable'
+        }
+      }
+
+      if (typeof row.command_id !== 'string' || row.command_id.trim().length === 0) {
+        return 'unreadable'
+      }
+
+      const rawCommandId = row.command_id.trim()
+      if (isEncryptedActionLogEnvelope(rawCommandId)) {
+        return 'unreadable'
+      }
+
+      return isProtectedActionLogCommandId(rawCommandId) ? 'protected' : 'prunable'
+    }
+
+    const prunableIds: string[] = []
+    const seenRowIds = new Set<string>()
+    let cursor: PruneCursor | null = null
+    let hasMore = false
+
+    for (;;) {
+      let query = db
+        .selectFrom('action_logs')
+        .select([
+          'action_logs.id',
+          'action_logs.tenant_id',
+          'action_logs.command_id',
+          'action_logs.resource_kind',
+          'action_logs.created_at',
+          sql<string>`action_logs.created_at::text`.as('created_at_text'),
+        ])
+        .where('action_logs.tenant_id', 'is', null)
+        .where('action_logs.created_at', '<', olderThan)
+        .where('action_logs.execution_state', 'not in', ['undoing', 'redoing'])
+        .where(sql<boolean>`action_logs.command_id not like 'privacy.%' escape '\\'`)
+        .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject.%' escape '\\'`)
+        .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject\\_erasure.%' escape '\\'`)
+        .where(sql<boolean>`(
+          action_logs.resource_kind is null
+          or (
+            action_logs.resource_kind not like 'privacy.%' escape '\\'
+            and action_logs.resource_kind != 'data_exit.subject_export'
+            and action_logs.resource_kind != 'data_exit.subject_erasure'
+            and action_logs.resource_kind not like 'data\\_exit.subject.%' escape '\\'
+            and action_logs.resource_kind not like 'data\\_exit.subject\\_export.%' escape '\\'
+            and action_logs.resource_kind not like 'data\\_exit.subject\\_erasure.%' escape '\\'
+          )
+        )`)
+
+      if (cursor) {
+        const activeCursor = cursor
+        if (activeCursor.createdAtText) {
+          const cursorTs = sql<Date>`${activeCursor.createdAtText}::timestamptz`
+          query = query.where((eb) =>
+            eb.or([
+              eb('action_logs.created_at', '>', cursorTs),
+              eb.and([
+                eb('action_logs.created_at', '=', cursorTs),
+                eb('action_logs.id', '>', activeCursor.id),
+              ]),
+            ]),
+          )
+        } else if (activeCursor.createdAt) {
+          const cursorDate = activeCursor.createdAt
+          query = query.where((eb) =>
+            eb.or([
+              eb('action_logs.created_at', '>', cursorDate),
+              eb.and([
+                eb('action_logs.created_at', '=', cursorDate),
+                eb('action_logs.id', '>', activeCursor.id),
+              ]),
+            ]),
+          )
+        } else {
+          query = query.where('action_logs.id', '>', activeCursor.id)
+        }
+      }
+
+      const rows: PruneCandidateRow[] = await query
+        .orderBy('action_logs.created_at', 'asc')
+        .orderBy('action_logs.id', 'asc')
+        .limit(scanPageSize)
+        .execute()
+
+      if (rows.length === 0) break
+
+      for (const row of rows) {
+        if (seenRowIds.has(row.id)) continue
+        seenRowIds.add(row.id)
+        if (classifyRow(row) !== 'prunable') continue
+        prunableIds.push(row.id)
+        if (prunableIds.length > batchLimit) {
+          hasMore = true
+          break
+        }
+      }
+
+      if (hasMore || rows.length < scanPageSize) break
+
+      const lastRow = rows[rows.length - 1]
+      const nextCursor: PruneCursor = {
+        createdAtText: typeof lastRow.created_at_text === 'string' && lastRow.created_at_text.length > 0
+          ? lastRow.created_at_text
+          : null,
+        createdAt: lastRow.created_at instanceof Date
+          ? lastRow.created_at
+          : typeof lastRow.created_at === 'string' && lastRow.created_at.length > 0
+            ? new Date(lastRow.created_at)
+            : null,
+        id: lastRow.id,
+      }
+      if (
+        cursor
+        && nextCursor.id === cursor.id
+        && nextCursor.createdAtText === cursor.createdAtText
+        && nextCursor.createdAt?.getTime() === cursor.createdAt?.getTime()
+      ) {
+        break
+      }
+      cursor = nextCursor
+    }
+
+    const done = !hasMore
+    const targetIds = prunableIds.slice(0, batchLimit)
+
+    if (opts.dryRun || targetIds.length === 0) {
+      return { deleted: targetIds.length, anonymized: 0, done }
+    }
+
+    const deleteResult = await db
+      .deleteFrom('action_logs')
+      .where('id', 'in', targetIds)
+      .where('tenant_id', 'is', null)
+      .where('execution_state', 'not in', ['undoing', 'redoing'])
+      .executeTakeFirst()
+
+    const numDeleted = Number(deleteResult?.numDeletedRows ?? targetIds.length)
+    return {
+      deleted: Number.isFinite(numDeleted) ? numDeleted : targetIds.length,
+      anonymized: 0,
+      done,
+    }
+  }
 }
