@@ -241,6 +241,53 @@ describe('AiMcpToolPolicyRepository', () => {
     expect((staleConflict as { status: number }).status).toBe(409)
     expect((staleConflict as { body: { code?: string } }).body.code).toBe(OPTIMISTIC_LOCK_CONFLICT_CODE)
   })
+
+  it('reads getScopeSnapshot in a single query including tombstones in updatedAt and retaining tenant-default rows', async () => {
+    const store = makeInMemoryEm([
+      Object.assign(new AiMcpToolPolicy(), {
+        id: 'row-tenant',
+        tenantId: 'tenant-1',
+        organizationId: null,
+        toolName: 'customers.update_person',
+        mutationMode: 'deny',
+        createdAt: new Date('2026-12-23T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-23T10:00:00.000Z'),
+        deletedAt: null,
+      }),
+      Object.assign(new AiMcpToolPolicy(), {
+        id: 'row-org-active',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        toolName: 'staff.start_timer',
+        mutationMode: 'direct',
+        createdAt: new Date('2026-12-23T10:01:00.000Z'),
+        updatedAt: new Date('2026-12-23T10:01:00.000Z'),
+        deletedAt: null,
+      }),
+      Object.assign(new AiMcpToolPolicy(), {
+        id: 'row-org-deleted',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        toolName: 'catalog.update_product',
+        mutationMode: 'deny',
+        createdAt: new Date('2026-12-23T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-23T10:05:00.000Z'),
+        deletedAt: new Date('2026-12-23T10:05:00.000Z'),
+      }),
+    ])
+    const repo = new AiMcpToolPolicyRepository(store.em)
+    const findSpy = store.em.find as jest.Mock
+    findSpy.mockClear()
+
+    const snapshot = await repo.getScopeSnapshot({ tenantId: 'tenant-1', organizationId: 'org-1' })
+
+    expect(findSpy).toHaveBeenCalledTimes(1)
+    expect(snapshot).toEqual({
+      orgOverrides: { 'staff.start_timer': 'direct' },
+      tenantOverrides: { 'customers.update_person': 'deny' },
+      updatedAt: '2026-12-23T10:05:00.000Z',
+    })
+  })
 })
 
 describe('mcp-tool-policies loader, cache scoping, and live revocation', () => {

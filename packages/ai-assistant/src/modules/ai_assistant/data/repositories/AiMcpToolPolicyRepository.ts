@@ -7,6 +7,7 @@ import {
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { acquireAdvisoryXactLock, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isMcpMutationMode, type McpMutationMode, type McpToolPolicyOverridesMap } from '../../lib/mcp-exposure'
 import { AiMcpToolPolicy } from '../entities'
 
@@ -167,7 +168,10 @@ export class AiMcpToolPolicyRepository {
             organizationId: null,
             deletedAt: null,
           }
-    const rows = await em.find(AiMcpToolPolicy, where)
+    const rows = await findWithDecryption(em, AiMcpToolPolicy, where, undefined, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
     return splitScopeRows(rows, scope.organizationId)
   }
 
@@ -195,7 +199,10 @@ export class AiMcpToolPolicyRepository {
             organizationId: null,
             deletedAt: null,
           }
-    const rows = await em.find(AiMcpToolPolicy, where)
+    const rows = await findWithDecryption(em, AiMcpToolPolicy, where, undefined, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
     return splitScopeRows(rows, scope.organizationId)
   }
 
@@ -220,10 +227,19 @@ export class AiMcpToolPolicyRepository {
             tenantId: scope.tenantId,
             organizationId: null,
           }
-    const latest = await em.find(AiMcpToolPolicy, where, {
-      orderBy: { updatedAt: 'DESC' },
-      limit: 1,
-    })
+    const latest = await findWithDecryption(
+      em,
+      AiMcpToolPolicy,
+      where,
+      {
+        orderBy: { updatedAt: 'DESC' },
+        limit: 1,
+      },
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
+    )
     const first = latest[0]
     if (!first?.updatedAt) return null
     const date = first.updatedAt instanceof Date ? first.updatedAt : new Date(first.updatedAt)
@@ -239,11 +255,20 @@ export class AiMcpToolPolicyRepository {
     em: EntityManager = this.em,
   ): Promise<McpToolPolicyOverridesMap> {
     if (!scope.tenantId) return {}
-    const rows = await em.find(AiMcpToolPolicy, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    } satisfies FilterQuery<AiMcpToolPolicy>)
+    const rows = await findWithDecryption(
+      em,
+      AiMcpToolPolicy,
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        deletedAt: null,
+      } satisfies FilterQuery<AiMcpToolPolicy>,
+      undefined,
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
+    )
     const map: McpToolPolicyOverridesMap = {}
     for (const row of rows) {
       if (row.deletedAt == null && isMcpMutationMode(row.mutationMode)) {
@@ -254,19 +279,47 @@ export class AiMcpToolPolicyRepository {
   }
 
   /**
-   * Loads both active overrides (org + tenant fallback) and the scope watermark.
+   * Loads both active overrides (org + tenant fallback) and the scope watermark
+   * from a single consistent database query so a concurrent write or reset
+   * cannot split overrides and `updatedAt` across two snapshots.
    */
   async getScopeSnapshot(
     scope: McpToolPolicyScope,
     em: EntityManager = this.em,
   ): Promise<McpToolPolicyScopeSnapshot> {
-    const [rows, watermark] = await Promise.all([
-      this.loadScopeRows(scope, em),
-      this.getScopeWatermark(scope, em),
-    ])
+    if (!scope.tenantId) {
+      return { orgOverrides: {}, tenantOverrides: {}, updatedAt: null }
+    }
+    const where: FilterQuery<AiMcpToolPolicy> =
+      scope.organizationId !== null
+        ? {
+            tenantId: scope.tenantId,
+            $or: [{ organizationId: scope.organizationId }, { organizationId: null }],
+          }
+        : {
+            tenantId: scope.tenantId,
+            organizationId: null,
+          }
+    const allRows = await findWithDecryption(em, AiMcpToolPolicy, where, undefined, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    const { orgOverrides, tenantOverrides } = splitScopeRows(allRows, scope.organizationId)
+    let latestWatermark: Date | null = null
+    let latestMs = -1
+    for (const row of allRows) {
+      if (!row.updatedAt) continue
+      const candidate = row.updatedAt instanceof Date ? row.updatedAt : new Date(row.updatedAt)
+      const ms = candidate.getTime()
+      if (Number.isFinite(ms) && ms > latestMs) {
+        latestMs = ms
+        latestWatermark = candidate
+      }
+    }
     return {
-      ...rows,
-      updatedAt: watermark ? watermark.toISOString() : null,
+      orgOverrides,
+      tenantOverrides,
+      updatedAt: latestWatermark ? latestWatermark.toISOString() : null,
     }
   }
 
@@ -299,10 +352,19 @@ export class AiMcpToolPolicyRepository {
       await this.enforceOptimisticLock(scope, currentWatermark, ctx.expectedUpdatedAt)
     }
 
-    const existingRows = await txEm.find(AiMcpToolPolicy, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    } satisfies FilterQuery<AiMcpToolPolicy>)
+    const existingRows = await findWithDecryption(
+      txEm,
+      AiMcpToolPolicy,
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      } satisfies FilterQuery<AiMcpToolPolicy>,
+      undefined,
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
+    )
 
     const activeByTool = new Map<string, AiMcpToolPolicy>()
     const tombstonesByTool = new Map<string, AiMcpToolPolicy>()
@@ -335,10 +397,15 @@ export class AiMcpToolPolicyRepository {
       }
     }
 
-    const tenantLatest = await txEm.find(
+    const tenantLatest = await findWithDecryption(
+      txEm,
       AiMcpToolPolicy,
       { tenantId: scope.tenantId } satisfies FilterQuery<AiMcpToolPolicy>,
       { orderBy: { updatedAt: 'DESC' }, limit: 1 },
+      {
+        tenantId: scope.tenantId,
+        organizationId: null,
+      },
     )
     const tenantMaxMs = toTimestampMs(tenantLatest[0]?.updatedAt)
     const scopeMaxMs = currentWatermark?.getTime() ?? 0

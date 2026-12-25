@@ -360,4 +360,124 @@ describe('McpToolsPolicyPageClient', () => {
       expect(screen.getByText('1 unsaved change(s)')).toBeTruthy()
     })
   })
+
+  it('disables row and bulk controls while a PUT save is in flight and re-enables them after completion', async () => {
+    const initial = makePoliciesResponse()
+    const updated = makePoliciesResponse({
+      updatedAt: '2026-12-23T10:05:00.000Z',
+      counts: { ...initial.counts, direct: 1, approval: 1 },
+      tools: initial.tools.map((tool) =>
+        tool.name === 'staff.start_timer'
+          ? {
+              ...tool,
+              effectiveMutationMode: 'direct',
+              storedOverride: 'direct',
+              mutationModeSource: 'tool_override',
+            }
+          : tool,
+      ),
+    })
+
+    let resolvePut!: (value: unknown) => void
+    const pendingPut = new Promise((resolve) => {
+      resolvePut = resolve
+    })
+
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, status: 200, result: initial })
+      .mockImplementationOnce(() => pendingPut)
+
+    renderPage()
+    await screen.findByText('staff.start_timer')
+
+    const staffRow = screen.getByText('staff.start_timer').closest('li')!
+    const catalogRow = screen.getByText('catalog.delete_product').closest('li')!
+    const staffBulkTrigger = document.querySelector('[data-mcp-policy-bulk="staff"]') as HTMLButtonElement
+    const catalogBulkTrigger = document.querySelector('[data-mcp-policy-bulk="catalog"]') as HTMLButtonElement
+
+    fireEvent.click(staffRow.querySelector('button[value="direct"]') as HTMLElement)
+    expect(screen.getByText('1 unsaved change(s)')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    // While PUT is pending, row controls, row reset button, bulk triggers, and save bar controls are disabled
+    await waitFor(() => {
+      expect((catalogRow.querySelector('button[value="deny"]') as HTMLButtonElement).disabled).toBe(true)
+    })
+    expect((staffRow.querySelector('button[value="deny"]') as HTMLButtonElement).disabled).toBe(true)
+    expect((staffRow.querySelector('[data-mcp-policy-reset-tool="staff.start_timer"]') as HTMLButtonElement).disabled).toBe(true)
+    expect(staffBulkTrigger.disabled).toBe(true)
+    expect(catalogBulkTrigger.disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Discard' }) as HTMLButtonElement).disabled).toBe(true)
+
+    // Attempt to edit tool B while tool A's PUT is in flight — must be ignored so no edit is silently dropped
+    fireEvent.click(catalogRow.querySelector('button[value="deny"]') as HTMLElement)
+    expect(screen.getByText('1 unsaved change(s)')).toBeTruthy()
+
+    resolvePut({ ok: true, status: 200, result: updated })
+
+    await waitFor(() => {
+      expect(flashMock).toHaveBeenCalledWith('MCP tool policies saved.', 'success')
+    })
+    expect(screen.queryByText('1 unsaved change(s)')).toBeNull()
+
+    // Controls re-enable once the PUT finishes and editing tool B works cleanly
+    await waitFor(() => {
+      expect((catalogRow.querySelector('button[value="deny"]') as HTMLButtonElement).disabled).toBe(false)
+    })
+    expect(catalogBulkTrigger.disabled).toBe(false)
+    fireEvent.click(catalogRow.querySelector('button[value="deny"]') as HTMLElement)
+    expect(screen.getByText('1 unsaved change(s)')).toBeTruthy()
+  })
+
+  it('disables row and bulk controls while a DELETE reset is in flight', async () => {
+    const initial = makePoliciesResponse({
+      tools: makePoliciesResponse().tools.map((tool) =>
+        tool.name === 'staff.start_timer'
+          ? {
+              ...tool,
+              effectiveMutationMode: 'direct',
+              storedOverride: 'direct',
+              mutationModeSource: 'tool_override',
+            }
+          : tool,
+      ),
+    })
+    const afterReset = makePoliciesResponse({
+      updatedAt: '2026-12-23T10:10:00.000Z',
+    })
+
+    let resolveDelete!: (value: unknown) => void
+    const pendingDelete = new Promise((resolve) => {
+      resolveDelete = resolve
+    })
+
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, status: 200, result: initial })
+      .mockImplementationOnce(() => pendingDelete)
+      .mockResolvedValueOnce({ ok: true, status: 200, result: afterReset })
+
+    renderPage()
+    await screen.findByText('staff.start_timer')
+
+    const catalogRow = screen.getByText('catalog.delete_product').closest('li')!
+    const catalogBulkTrigger = document.querySelector('[data-mcp-policy-bulk="catalog"]') as HTMLButtonElement
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset overrides' }))
+
+    await waitFor(() => {
+      expect((catalogRow.querySelector('button[value="deny"]') as HTMLButtonElement).disabled).toBe(true)
+    })
+    expect(catalogBulkTrigger.disabled).toBe(true)
+
+    resolveDelete({ ok: true, status: 200, result: { ok: true, cleared: 1 } })
+
+    await waitFor(() => {
+      expect(flashMock).toHaveBeenCalledWith('All MCP tool overrides were reset.', 'success')
+    })
+    await waitFor(() => {
+      expect((catalogRow.querySelector('button[value="deny"]') as HTMLButtonElement).disabled).toBe(false)
+    })
+    expect(catalogBulkTrigger.disabled).toBe(false)
+  })
 })

@@ -1419,7 +1419,8 @@ export class AiMcpToolPolicy {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  // Monotonically assigned by AiMcpToolPolicyRepository (omits onUpdate so MikroORM flush never drifts from returned/undo watermark)
+  @Property({ name: 'updated_at', type: Date })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })

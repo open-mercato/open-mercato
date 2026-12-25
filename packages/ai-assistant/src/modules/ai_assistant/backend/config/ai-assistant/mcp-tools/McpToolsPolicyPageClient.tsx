@@ -234,6 +234,7 @@ export function McpToolsPolicyPageClient() {
   const [selectedToolName, setSelectedToolName] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
   const [resetting, setResetting] = React.useState(false)
+  const isMutating = saving || resetting
 
   // Reset local draft when active organization scope changes
   React.useEffect(() => {
@@ -331,6 +332,7 @@ export function McpToolsPolicyPageClient() {
 
   const applyDraftChange = React.useCallback(
     (tool: McpPolicyToolItem, nextOverride: McpMutationMode | null) => {
+      if (isMutating) return
       setDraftOverrides((prev) => {
         const next = { ...prev }
         if (nextOverride === tool.storedOverride) {
@@ -349,12 +351,12 @@ export function McpToolsPolicyPageClient() {
         })
       }
     },
-    [],
+    [isMutating],
   )
 
   const handleModeSelection = React.useCallback(
     (tool: McpPolicyToolItem, nextMode: McpMutationMode) => {
-      if (!data?.canManage) return
+      if (!data?.canManage || isMutating) return
       if (!tool.allowedMutationModes.includes(nextMode)) return
 
       const needsRiskConfirmation =
@@ -371,17 +373,17 @@ export function McpToolsPolicyPageClient() {
 
       applyDraftChange(tool, nextMode)
     },
-    [applyDraftChange, confirmedDestructiveTools, data?.canManage],
+    [applyDraftChange, confirmedDestructiveTools, data?.canManage, isMutating],
   )
 
   const confirmRiskModal = React.useCallback(() => {
-    if (!pendingRiskTool || !riskAckChecked) return
+    if (!pendingRiskTool || !riskAckChecked || isMutating) return
     const target = pendingRiskTool
     setConfirmedDestructiveTools((prev) => ({ ...prev, [target.name]: true }))
     applyDraftChange(target, 'direct')
     setPendingRiskTool(null)
     setRiskAckChecked(false)
-  }, [applyDraftChange, pendingRiskTool, riskAckChecked])
+  }, [applyDraftChange, isMutating, pendingRiskTool, riskAckChecked])
 
   // Cmd/Ctrl+Enter submits destructive risk confirmation modal once acknowledged
   React.useEffect(() => {
@@ -398,7 +400,7 @@ export function McpToolsPolicyPageClient() {
 
   const handleBulkModuleAction = React.useCallback(
     (moduleTools: McpPolicyToolItem[], action: string) => {
-      if (!data?.canManage) return
+      if (!data?.canManage || isMutating) return
       const mutationTools = moduleTools.filter((tool) => tool.isMutation)
       for (const tool of mutationTools) {
         if (action === 'deny' && tool.allowedMutationModes.includes('deny')) {
@@ -417,11 +419,11 @@ export function McpToolsPolicyPageClient() {
         }
       }
     },
-    [applyDraftChange, data?.canManage],
+    [applyDraftChange, data?.canManage, isMutating],
   )
 
   const handleSave = React.useCallback(async () => {
-    if (!data || dirtyChanges.length === 0 || saving) return
+    if (!data || dirtyChanges.length === 0 || isMutating) return
     setSaving(true)
     try {
       const overridesPayload: Record<string, McpMutationMode | null> = {}
@@ -477,8 +479,24 @@ export function McpToolsPolicyPageClient() {
         return
       }
 
-      setDraftOverrides({})
-      setConfirmedDestructiveTools({})
+      setDraftOverrides((prev) => {
+        const next = { ...prev }
+        for (const [toolName, submittedValue] of Object.entries(overridesPayload)) {
+          if (Object.prototype.hasOwnProperty.call(next, toolName) && next[toolName] === submittedValue) {
+            delete next[toolName]
+          }
+        }
+        return next
+      })
+      setConfirmedDestructiveTools((prev) => {
+        const next = { ...prev }
+        for (const [toolName, submittedValue] of Object.entries(overridesPayload)) {
+          if (submittedValue === 'direct') {
+            delete next[toolName]
+          }
+        }
+        return next
+      })
       if (call.result) {
         queryClient.setQueryData(queryKey, call.result)
       } else {
@@ -498,10 +516,10 @@ export function McpToolsPolicyPageClient() {
     } finally {
       setSaving(false)
     }
-  }, [data, dirtyChanges, queryClient, queryKey, runMutation, saving, t])
+  }, [data, dirtyChanges, isMutating, queryClient, queryKey, runMutation, t])
 
   const handleResetAll = React.useCallback(async () => {
-    if (!data || !data.canManage || resetting) return
+    if (!data || !data.canManage || isMutating) return
     const confirmed = await confirmDialog({
       title: t('ai_assistant.mcpPolicies.resetAll.title', 'Reset all overrides?'),
       text: t(
@@ -566,7 +584,7 @@ export function McpToolsPolicyPageClient() {
     } finally {
       setResetting(false)
     }
-  }, [confirmDialog, data, queryClient, queryKey, resetting, runMutation, scopeLabel, t])
+  }, [confirmDialog, data, isMutating, queryClient, queryKey, runMutation, scopeLabel, t])
 
   // Filtering pipeline (segment counts reflect search + chip filters)
   const filteredBeforeSegment = React.useMemo(() => {
@@ -1059,9 +1077,11 @@ export function McpToolsPolicyPageClient() {
                   {data.canManage && hasWritableTools ? (
                     <Select
                       value=""
+                      disabled={isMutating}
                       onValueChange={(action) => handleBulkModuleAction(moduleTools, action)}
                     >
                       <SelectTrigger
+                        disabled={isMutating}
                         className="h-8 w-52 text-xs"
                         aria-label={t(
                           'ai_assistant.mcpPolicies.bulk.ariaLabel',
@@ -1189,6 +1209,7 @@ export function McpToolsPolicyPageClient() {
                               <IconButton
                                 variant="ghost"
                                 size="sm"
+                                disabled={isMutating}
                                 aria-label={t(
                                   'ai_assistant.mcpPolicies.resetToolAria',
                                   'Reset {tool} to default',
@@ -1203,7 +1224,7 @@ export function McpToolsPolicyPageClient() {
                             <SegmentedControl
                               size="sm"
                               value={effectiveDraftMode ?? 'deny'}
-                              disabled={!data.canManage}
+                              disabled={!data.canManage || isMutating}
                               onValueChange={(value) =>
                                 handleModeSelection(tool, value as McpMutationMode)
                               }
@@ -1216,7 +1237,7 @@ export function McpToolsPolicyPageClient() {
                             >
                               <SegmentedControlItem
                                 value="deny"
-                                disabled={!data.canManage || !tool.allowedMutationModes.includes('deny')}
+                                disabled={!data.canManage || isMutating || !tool.allowedMutationModes.includes('deny')}
                               >
                                 {modeLabel(t, 'deny')}
                               </SegmentedControlItem>
@@ -1224,6 +1245,7 @@ export function McpToolsPolicyPageClient() {
                                 value="approval"
                                 disabled={
                                   !data.canManage ||
+                                  isMutating ||
                                   tool.approvalRefused ||
                                   !tool.allowedMutationModes.includes('approval')
                                 }
@@ -1232,7 +1254,7 @@ export function McpToolsPolicyPageClient() {
                               </SegmentedControlItem>
                               <SegmentedControlItem
                                 value="direct"
-                                disabled={!data.canManage || !tool.allowedMutationModes.includes('direct')}
+                                disabled={!data.canManage || isMutating || !tool.allowedMutationModes.includes('direct')}
                               >
                                 {modeLabel(t, 'direct')}
                               </SegmentedControlItem>
@@ -1299,7 +1321,7 @@ export function McpToolsPolicyPageClient() {
             <Button
               variant="outline"
               size="sm"
-              disabled={saving}
+              disabled={isMutating}
               onClick={() => {
                 setDraftOverrides({})
                 setConfirmedDestructiveTools({})
@@ -1310,7 +1332,7 @@ export function McpToolsPolicyPageClient() {
             </Button>
             <Button
               size="sm"
-              disabled={saving}
+              disabled={isMutating}
               onClick={() => void handleSave()}
               data-mcp-policy-save=""
             >
@@ -1374,7 +1396,7 @@ export function McpToolsPolicyPageClient() {
             </Button>
             <Button
               variant="destructive-solid"
-              disabled={!riskAckChecked}
+              disabled={!riskAckChecked || isMutating}
               onClick={confirmRiskModal}
               data-mcp-policy-risk-confirm=""
             >

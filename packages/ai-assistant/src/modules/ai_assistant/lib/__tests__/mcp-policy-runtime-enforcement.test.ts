@@ -16,7 +16,12 @@ const loadAgentRegistryMock = jest.fn(async () => undefined)
 const registeredAgents = new Map<string, AiAgentDefinition>()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async () => []),
+  findWithDecryption: jest.fn(async (em: EntityManager, entity: unknown, where: unknown, options?: unknown) => {
+    if (entity === AiMcpToolPolicy && em && typeof em.find === 'function') {
+      return em.find(entity as never, where as never, options as never)
+    }
+    return []
+  }),
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
 }))
 
