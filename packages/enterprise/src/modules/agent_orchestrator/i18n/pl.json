@@ -872,6 +872,7 @@
   "agent_orchestrator.evalRuns.detail.cancel": "Anuluj uruchomienie",
   "agent_orchestrator.evalRuns.detail.cancelDone": "Uruchomienie ewaluacji anulowane.",
   "agent_orchestrator.evalRuns.detail.cancelError": "Nie udało się anulować tego uruchomienia ewaluacji.",
+  "agent_orchestrator.evalRuns.detail.case": "Przypadek",
   "agent_orchestrator.evalRuns.detail.caseCountValue": "{cases} × {repeats}",
   "agent_orchestrator.evalRuns.detail.caseRuns": "Przypadki",
   "agent_orchestrator.evalRuns.detail.caseRunsEmpty": "Brak przypadków",

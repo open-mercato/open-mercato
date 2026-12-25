@@ -53,6 +53,7 @@ export type EvalRunDetailView = EvalRunRow & {
 export type EvalCaseRunRow = {
   id: string
   evalCaseId: string
+  evalCaseName: string | null
   agentRunId: string | null
   trialIndex: number
   status: EvalCaseRunStatusState
@@ -182,6 +183,7 @@ export function mapEvalCaseRun(item: Record<string, unknown>): EvalCaseRunRow | 
   return {
     id,
     evalCaseId: readString(item, 'eval_case_id') ?? '',
+    evalCaseName: readString(item, 'eval_case_name'),
     agentRunId: readString(item, 'agent_run_id'),
     trialIndex: readNumber(item, 'trial_index') ?? 0,
     status: readUnion(item, 'status', CASE_RUN_STATUSES, 'pending'),

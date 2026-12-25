@@ -872,6 +872,7 @@
   "agent_orchestrator.evalRuns.detail.cancel": "Lauf abbrechen",
   "agent_orchestrator.evalRuns.detail.cancelDone": "Bewertungslauf abgebrochen.",
   "agent_orchestrator.evalRuns.detail.cancelError": "Dieser Bewertungslauf konnte nicht abgebrochen werden.",
+  "agent_orchestrator.evalRuns.detail.case": "Fall",
   "agent_orchestrator.evalRuns.detail.caseCountValue": "{cases} × {repeats}",
   "agent_orchestrator.evalRuns.detail.caseRuns": "Fallläufe",
   "agent_orchestrator.evalRuns.detail.caseRunsEmpty": "Keine Fallläufe",

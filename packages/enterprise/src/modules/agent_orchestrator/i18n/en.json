@@ -872,6 +872,7 @@
   "agent_orchestrator.evalRuns.detail.cancel": "Cancel run",
   "agent_orchestrator.evalRuns.detail.cancelDone": "Evaluation run cancelled.",
   "agent_orchestrator.evalRuns.detail.cancelError": "Could not cancel this evaluation run.",
+  "agent_orchestrator.evalRuns.detail.case": "Case",
   "agent_orchestrator.evalRuns.detail.caseCountValue": "{cases} × {repeats}",
   "agent_orchestrator.evalRuns.detail.caseRuns": "Case runs",
   "agent_orchestrator.evalRuns.detail.caseRunsEmpty": "No case runs",
