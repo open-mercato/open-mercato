@@ -101,7 +101,7 @@ type RouteContext = { params: Promise<{ id: string }>; auth?: AuthContext | null
 
 async function loadPrincipalForManager(
   container: AwilixContainer,
-  auth: AuthContext,
+  auth: NonNullable<AuthContext>,
   organizationId: string | null,
   entry: Pick<AgentRegistryEntry, 'id' | 'principal'>,
 ): Promise<AgentPrincipalSummary | undefined> {
