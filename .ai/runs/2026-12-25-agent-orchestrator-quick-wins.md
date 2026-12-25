@@ -65,7 +65,7 @@ Deliver 5 independent, verified fixes in `packages/enterprise/src/modules/agent_
 
 ### Phase 1: G45-signal
 
-- [ ] 1.1 Pass `reason` in `agent_orchestrator.proposal.ready` signal payload and add unit tests
+- [x] 1.1 Pass `reason` in `agent_orchestrator.proposal.ready` signal payload and add unit tests — 5ab306e038d
 
 ### Phase 2: G8
 
