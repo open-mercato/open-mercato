@@ -3,7 +3,11 @@ import type { AddressInfo } from 'node:net'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import polishMessages from '../../i18n/pl.json'
-import { authenticateHttpApiKey, type HttpApiKeyRejectReason } from '../http-api-key-auth'
+import {
+  authenticateHttpApiKey,
+  type AuthenticateHttpApiKeyOptions,
+  type HttpApiKeyRejectReason,
+} from '../http-api-key-auth'
 
 const mockFindApiKey = jest.fn()
 const mockIsStaffTenantActive = jest.fn()
@@ -135,6 +139,39 @@ it('awaits async onReject before sending 401 and still responds if onReject reje
     const body = await response.text()
     expect(JSON.parse(body)).toEqual({ error: 'Invalid or expired API key' })
     expect(body).not.toContain('audit sink failure details')
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  }
+})
+
+it('accepts expression-bodied value-returning onReject callbacks for backward TypeScript compatibility', async () => {
+  mockFindApiKey.mockResolvedValue(null)
+  const rejectedReasons: HttpApiKeyRejectReason[] = []
+  // Compile-time regression checks: callers relying on the pre-PR `() => void`
+  // callback contract (e.g. expression-bodied `Array.push` returning `number`)
+  // must stay assignable to `AuthenticateHttpApiKeyOptions['onReject']`.
+  const valueReturningCallback: NonNullable<AuthenticateHttpApiKeyOptions['onReject']> = (reason) =>
+    rejectedReasons.push(reason)
+  const legacyVoidCallback: (reason: HttpApiKeyRejectReason) => void = () => undefined
+  const compatibleOptions: AuthenticateHttpApiKeyOptions = { onReject: legacyVoidCallback }
+  expect(compatibleOptions.onReject).toBe(legacyVoidCallback)
+
+  const server = createServer(async (request, response) => {
+    const record = await authenticateHttpApiKey(
+      () => ({} as EntityManager),
+      'omk_12345678.invalid',
+      response,
+      request.headers['accept-language'],
+      { onReject: valueReturningCallback },
+    )
+    if (record) response.end('authenticated')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = server.address() as AddressInfo
+    const response = await fetch(`http://127.0.0.1:${port}`)
+    expect(response.status).toBe(401)
+    expect(rejectedReasons).toEqual(['invalid_or_expired'])
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
   }

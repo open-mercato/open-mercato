@@ -21,8 +21,9 @@ export type AuthenticateHttpApiKeyOptions = {
    * Called on authentication rejection before the HTTP error response is sent.
    * `verifiedApiKey` is supplied only when bcrypt verification succeeded and the
    * rejection happened afterward (`tenant_inactive`); never for unverified keys.
+   * Returned promises are awaited; non-promise return values are ignored.
    */
-  onReject?: (reason: HttpApiKeyRejectReason, verifiedApiKey?: ApiKey) => void | Promise<void>
+  onReject?: (reason: HttpApiKeyRejectReason, verifiedApiKey?: ApiKey) => unknown
 }
 
 export async function authenticateHttpApiKey(

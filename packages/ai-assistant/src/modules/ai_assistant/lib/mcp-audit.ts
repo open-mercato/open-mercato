@@ -19,6 +19,8 @@ export const MCP_TRANSPORT_AUTH_LOG_WINDOW_MS = 60_000
 export const MCP_TRANSPORT_AUTH_LOG_MAX_KEYS = 1024
 export const MCP_TRANSPORT_AUTH_AUDIT_WINDOW_MS = 60_000
 export const MCP_TRANSPORT_AUTH_AUDIT_MAX_KEYS = 1024
+export const MCP_TRANSPORT_AUTH_AUDIT_RETRY_DELAY_MS = 5_000
+export const MCP_TRANSPORT_AUTH_AUDIT_MAX_ATTEMPTS_PER_WINDOW = 3
 export const MCP_AUDIT_WRITE_TIMEOUT_MS = 500
 export const CORRELATION_ID_HEADER = 'x-correlation-id'
 export const MAX_AUDIT_ARG_KEYS = 64
@@ -206,7 +208,7 @@ function tryResolveAccessLogService(container: ServiceResolver | null | undefine
   }
 }
 
-type BoundedWriteResult = { status: 'written' } | { status: 'timeout' }
+type BoundedWriteResult = { status: 'written' } | { status: 'dropped' } | { status: 'timeout' }
 
 function writeWithinBound(service: AccessLogWriter, input: McpAuditAccessLogInput): Promise<BoundedWriteResult> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -215,7 +217,8 @@ function writeWithinBound(service: AccessLogWriter, input: McpAuditAccessLogInpu
   })
   const write = Promise.resolve()
     .then(() => service.log(input))
-    .then((): BoundedWriteResult => ({ status: 'written' }))
+    .then((written): BoundedWriteResult => (written === null ? { status: 'dropped' } : { status: 'written' }))
+  write.catch(() => undefined)
   return Promise.race([write, timeout]).finally(() => {
     if (timer) clearTimeout(timer)
   })
@@ -432,16 +435,122 @@ function createSuppressedWindowGate(options: {
 export type TransportAuthFailureRecorderOptions = {
   windowMs?: number
   maxKeys?: number
+  retryDelayMs?: number
+  maxAttemptsPerWindow?: number
   now?: () => number
   onMetric?: (reason: McpTransportAuthRejectionReason, mcpServer: McpAuditServer) => void
+}
+
+type TransportAuthFailureBucket = {
+  windowStartedAt: number
+  nextAttemptAt: number
+  inFlight: boolean
+  suppressed: number
+  failedAttempts: number
 }
 
 export function createTransportAuthFailureRecorder(options: TransportAuthFailureRecorderOptions = {}) {
   const windowMs = options.windowMs ?? MCP_TRANSPORT_AUTH_AUDIT_WINDOW_MS
   const maxKeys = Math.max(1, options.maxKeys ?? MCP_TRANSPORT_AUTH_AUDIT_MAX_KEYS)
+  const retryDelayMs = Math.max(
+    0,
+    Math.min(windowMs, options.retryDelayMs ?? MCP_TRANSPORT_AUTH_AUDIT_RETRY_DELAY_MS),
+  )
+  const maxAttemptsPerWindow = Math.max(
+    1,
+    options.maxAttemptsPerWindow ?? MCP_TRANSPORT_AUTH_AUDIT_MAX_ATTEMPTS_PER_WINDOW,
+  )
   const nowFn = options.now ?? (() => Date.now())
   const metricFn = options.onMetric ?? recordTransportAuthRejectionMetric
-  const gate = createSuppressedWindowGate({ windowMs, maxKeys, now: nowFn })
+  const buckets = new Map<string, TransportAuthFailureBucket>()
+
+  const evictIfNeeded = (now: number) => {
+    if (buckets.size < maxKeys) return
+    for (const [key, bucket] of buckets) {
+      if (!bucket.inFlight && now - bucket.windowStartedAt >= windowMs) {
+        buckets.delete(key)
+      }
+    }
+    if (buckets.size < maxKeys) return
+    for (const [key, bucket] of buckets) {
+      if (!bucket.inFlight) {
+        buckets.delete(key)
+        if (buckets.size < maxKeys) return
+      }
+    }
+    while (buckets.size >= maxKeys) {
+      const oldestKey = buckets.keys().next().value
+      if (oldestKey === undefined) break
+      buckets.delete(oldestKey)
+    }
+  }
+
+  const admit = (
+    bucketKey: string,
+  ):
+    | { allowed: true; bucket: TransportAuthFailureBucket; admittedAt: number; suppressedCount: number }
+    | { allowed: false } => {
+    const now = nowFn()
+    const existing = buckets.get(bucketKey)
+
+    if (existing) {
+      if (existing.inFlight) {
+        existing.suppressed += 1
+        return { allowed: false }
+      }
+      const windowExpired = now - existing.windowStartedAt >= windowMs
+      if (!windowExpired && now < existing.nextAttemptAt) {
+        existing.suppressed += 1
+        return { allowed: false }
+      }
+      const suppressedCount = existing.suppressed
+      existing.suppressed = 0
+      existing.inFlight = true
+      if (windowExpired) {
+        existing.windowStartedAt = now
+        existing.failedAttempts = 0
+      }
+      buckets.delete(bucketKey)
+      buckets.set(bucketKey, existing)
+      return { allowed: true, bucket: existing, admittedAt: now, suppressedCount }
+    }
+
+    evictIfNeeded(now)
+    const bucket: TransportAuthFailureBucket = {
+      windowStartedAt: now,
+      nextAttemptAt: now + windowMs,
+      inFlight: true,
+      suppressed: 0,
+      failedAttempts: 0,
+    }
+    buckets.set(bucketKey, bucket)
+    return { allowed: true, bucket, admittedAt: now, suppressedCount: 0 }
+  }
+
+  const markConfirmed = (bucketKey: string, bucket: TransportAuthFailureBucket, admittedAt: number) => {
+    if (buckets.get(bucketKey) !== bucket) return
+    bucket.inFlight = false
+    bucket.failedAttempts = 0
+    bucket.windowStartedAt = admittedAt
+    bucket.nextAttemptAt = admittedAt + windowMs
+  }
+
+  const markDefinitiveFailure = (
+    bucketKey: string,
+    bucket: TransportAuthFailureBucket,
+    carriedSuppressed: number,
+  ) => {
+    if (buckets.get(bucketKey) !== bucket) return
+    const settledAt = nowFn()
+    bucket.inFlight = false
+    bucket.failedAttempts += 1
+    bucket.suppressed += carriedSuppressed + 1
+    const windowEnd = bucket.windowStartedAt + windowMs
+    bucket.nextAttemptAt =
+      bucket.failedAttempts < maxAttemptsPerWindow
+        ? Math.min(windowEnd, settledAt + retryDelayMs)
+        : windowEnd
+  }
 
   return {
     async record(
@@ -453,35 +562,51 @@ export function createTransportAuthFailureRecorder(options: TransportAuthFailure
       metricFn(reason, entry.mcpServer)
 
       const bucketKey = `${entry.mcpServer}:${reason}:${entry.apiKeyId ?? 'unknown'}`
-      const decision = gate.admit(bucketKey)
+      const decision = admit(bucketKey)
       if (!decision.allowed) return false
 
-      const suppressedCount = decision.suppressedCount
+      const { bucket, admittedAt, suppressedCount } = decision
       const service = tryResolveAccessLogService(container)
       if (!service) {
+        markDefinitiveFailure(bucketKey, bucket, suppressedCount)
         logger.warn('MCP transport auth audit row dropped: accessLogService unavailable', {
           correlationId,
           reason,
           mcpServer: entry.mcpServer,
           suppressedCount,
         })
-        return true
+        return false
       }
       try {
         const result = await writeWithinBound(
           service,
           buildMcpTransportAuthAuditAccessLogInput({ ...entry, suppressedCount }),
         )
-        if (result.status === 'timeout') {
-          logger.warn('MCP transport auth audit write abandoned after timeout', {
+        if (result.status === 'written') {
+          markConfirmed(bucketKey, bucket, admittedAt)
+          return true
+        }
+        if (result.status === 'dropped') {
+          markDefinitiveFailure(bucketKey, bucket, suppressedCount)
+          logger.warn('MCP transport auth audit row dropped: accessLogService refused write', {
             correlationId,
             reason,
             mcpServer: entry.mcpServer,
             suppressedCount,
-            timeoutMs: MCP_AUDIT_WRITE_TIMEOUT_MS,
           })
+          return false
         }
+        markConfirmed(bucketKey, bucket, admittedAt)
+        logger.warn('MCP transport auth audit write abandoned after timeout', {
+          correlationId,
+          reason,
+          mcpServer: entry.mcpServer,
+          suppressedCount,
+          timeoutMs: MCP_AUDIT_WRITE_TIMEOUT_MS,
+        })
+        return false
       } catch (error) {
+        markDefinitiveFailure(bucketKey, bucket, suppressedCount)
         logger.warn('MCP transport auth audit write failed', {
           correlationId,
           reason,
@@ -494,14 +619,14 @@ export function createTransportAuthFailureRecorder(options: TransportAuthFailure
           code: 'ai_assistant.mcp_transport_auth_audit_write_failed',
           attributes: { correlationId, reason, mcpServer: entry.mcpServer },
         })
+        return false
       }
-      return true
     },
     reset(): void {
-      gate.reset()
+      buckets.clear()
     },
     size(): number {
-      return gate.size()
+      return buckets.size
     },
   }
 }
