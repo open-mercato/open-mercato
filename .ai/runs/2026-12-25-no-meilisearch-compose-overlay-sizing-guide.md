@@ -54,9 +54,9 @@ Add a backward-compatible optional `no-meilisearch` Docker Compose overlay (`sta
 
 ### Phase 1: Compose wiring, overlay, and regression tests
 
-- [ ] 1.1 Update base fullapp Compose files for overridable Meilisearch wiring
-- [ ] 1.2 Add optional no-meilisearch Compose overlay and root duplicate
-- [ ] 1.3 Add root parity entry and Compose config regression tests
+- [x] 1.1 Update base fullapp Compose files for overridable Meilisearch wiring — acafd258a9f
+- [x] 1.2 Add optional no-meilisearch Compose overlay and root duplicate — e8a9ed6404d
+- [x] 1.3 Add root parity entry and Compose config regression tests — f64c1c97107
 
 ### Phase 2: Documentation
 
