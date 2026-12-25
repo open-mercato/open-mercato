@@ -54,7 +54,7 @@ Introduce a tenant- and organization-scoped async DI `AgentRegistryService` (`ag
 
 ### Phase 1: Scoped AgentRegistryService and prefix/source guards
 
-- [ ] 1.1 Add `AgentRegistryService`, register in `di.ts`, enforce `custom.` prefix guard, and widen `definitionSource` to `'code' | 'file' | 'ui'`
+- [x] 1.1 Add `AgentRegistryService`, register in `di.ts`, enforce `custom.` prefix guard, and widen `definitionSource` to `'code' | 'file' | 'ui'` — 3c5cba70a5d
 
 ### Phase 2: Call-site migration, index exports, and upgrade note
 
