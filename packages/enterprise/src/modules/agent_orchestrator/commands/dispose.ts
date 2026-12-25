@@ -717,6 +717,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
         stepId: proposal.stepId ?? null,
         disposition: proposal.disposition,
         proposalPayload: proposal.payload,
+        reason: proposal.dispositionReason ?? null,
         tenantId: proposal.tenantId,
         organizationId: proposal.organizationId,
         userId: actorUserId,

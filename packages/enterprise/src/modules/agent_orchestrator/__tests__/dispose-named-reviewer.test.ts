@@ -542,4 +542,48 @@ describe('dispose command — named reviewer authorization (#13895)', () => {
       overrideFeature: PROPOSAL_DISPOSE_OVERRIDE_FEATURE,
     })
   })
+
+  it('forwards dispositionReason to resumeWorkflowForProposal on reject, edit, and approve', async () => {
+    const rejected = setupFixture()
+    await rejected.executeDispose(REVIEWER, {
+      disposition: 'rejected',
+      reason: 'Duplicate request',
+      selectedOptionId: undefined,
+    })
+    expect(resumeWorkflowForProposal).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        disposition: 'rejected',
+        reason: 'Duplicate request',
+      }),
+    )
+
+    const edited = setupFixture()
+    await edited.executeDispose(REVIEWER, {
+      disposition: 'edited',
+      payload: PAYLOAD,
+      reason: 'Adjusted amount',
+      selectedOptionId: 'opt1',
+    })
+    expect(resumeWorkflowForProposal).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        disposition: 'edited',
+        reason: 'Adjusted amount',
+      }),
+    )
+
+    const approved = setupFixture()
+    await approved.executeDispose(REVIEWER)
+    expect(resumeWorkflowForProposal).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        disposition: 'approved',
+        reason: null,
+      }),
+    )
+  })
 })
