@@ -49,19 +49,21 @@ Record verified-key `tenant_inactive` rejections in `access_logs` (`ai_assistant
 
 ## Progress
 
+PR: #14353
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Transport auth audit & rate-limit implementation
 
-- [ ] 1.1 Pass verified `ApiKey` on `tenant_inactive` via `onReject` in `http-api-key-auth.ts` and route it to `recordMcpTransportAuthFailure` in `http-server.ts`
-- [ ] 1.2 Add `'tenant_inactive'` to `McpTransportAuthAuditReason` and add fixed-window DB-write rate limiting with `suppressedCount` in `mcp-audit.ts`
+- [x] 1.1 Pass verified `ApiKey` on `tenant_inactive` via `onReject` in `http-api-key-auth.ts` and route it to `recordMcpTransportAuthFailure` in `http-server.ts` — 488942dc831
+- [x] 1.2 Add `'tenant_inactive'` to `McpTransportAuthAuditReason` and add fixed-window DB-write rate limiting with `suppressedCount` in `mcp-audit.ts` — 488942dc831
 
 ### Phase 2: Tests and documentation
 
-- [ ] 2.1 Update and add unit tests in `http-api-key-auth.test.ts`, `mcp-audit.test.ts`, and `http-server.audit.test.ts`
-- [ ] 2.2 Update `packages/ai-assistant/AGENTS.md`, `apps/docs/docs/framework/ai-assistant/mcp.mdx`, and `.ai/specs/2026-10-21-mcp-tool-exposure-parity-and-audit.md`
+- [x] 2.1 Update and add unit tests in `http-api-key-auth.test.ts`, `mcp-audit.test.ts`, and `http-server.audit.test.ts` — 1fd241bb494
+- [x] 2.2 Update `packages/ai-assistant/AGENTS.md`, `apps/docs/docs/framework/ai-assistant/mcp.mdx`, and `.ai/specs/2026-10-21-mcp-tool-exposure-parity-and-audit.md` — bf274b5e159
 
 ### Phase 3: Validation and PR review
 
-- [ ] 3.1 Run scoped `@open-mercato/ai-assistant` unit tests and package typecheck/build
+- [x] 3.1 Run scoped `@open-mercato/ai-assistant` unit tests and package typecheck/build — 1fd241bb494
 - [ ] 3.2 Run `om-auto-review-pr` pass, address any actionable findings, and finalize the PR
