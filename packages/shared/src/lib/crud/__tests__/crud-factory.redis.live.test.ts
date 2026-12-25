@@ -4,10 +4,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import Redis from 'ioredis'
 import { z } from 'zod'
 import { createCacheService, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
+import { decodeCacheText } from '@open-mercato/cache/codec'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { collectCrudCacheStats, purgeCrudCacheSegment } from '@open-mercato/shared/lib/crud/cache-stats'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
+import { createTenantCacheRecordSealer } from '../../cache/tenant-record-sealer'
+import { generateDek } from '../../encryption/aes'
 
 const redisUrl = process.env.CACHE_REDIS_URL
 const describeWithRedis = redisUrl ? describe : describe.skip
@@ -62,7 +65,11 @@ async function invalidate(actor: Actor) {
 
 // Require an explicit test DB. Each fixture owns fresh tenant namespaces;
 // cleanup never uses FLUSHDB/FLUSHALL or removes another tenant's keys.
-async function fixture(compression: 'off' | 'gzip', run: (actors: Actor[], admin: Redis) => Promise<void>) {
+async function fixture(
+  compression: 'off' | 'gzip',
+  run: (actors: Actor[], admin: Redis) => Promise<void>,
+  sealed = false,
+) {
   const parsed = new URL(redisUrl!)
   expect(['redis:', 'rediss:']).toContain(parsed.protocol)
   expect(parsed.pathname).toMatch(/^\/\d+$/)
@@ -76,31 +83,57 @@ async function fixture(compression: 'off' | 'gzip', run: (actors: Actor[], admin
   ]
   mockActor = actors[0]; mockRevision = 0
   queryEngine.query.mockClear(); accessLogService.log.mockClear(); registerApiInterceptors([])
-  mockCache = createCacheService({ strategy: 'redis', redisUrl, compression, defaultTtl: 60_000 })
-  const admin = new Redis(redisUrl!, { protocol: 2, maxRetriesPerRequest: 1 })
+  const previousSealingMode = process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE
+  const previousEncryption = process.env.TENANT_DATA_ENCRYPTION
+  const restoreEnv = () => {
+    if (previousSealingMode === undefined) delete process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE
+    else process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = previousSealingMode
+    if (previousEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = previousEncryption
+  }
+  const tenantKeys = new Map(tenants.map((tenantId) => [tenantId, { tenantId, key: generateDek(), fetchedAt: 0 }]))
+  const lookup = (tenantId: string) => tenantKeys.get(tenantId) ?? null
+  const recordSealer = sealed ? createTenantCacheRecordSealer(async () => ({
+    getDek: async (tenantId) => lookup(tenantId ?? ''),
+    getReadDeks: async (tenantId) => {
+      const current = lookup(tenantId ?? '')
+      return current ? [current] : []
+    },
+  })) : undefined
+  let admin: Redis | undefined
   try {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = sealed ? 'write' : 'off'
+    if (sealed) process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    mockCache = createCacheService({ strategy: 'redis', redisUrl, compression, defaultTtl: 60_000, recordSealer })
+    admin = new Redis(redisUrl!, { protocol: 2, maxRetriesPerRequest: 1 })
     expect(mockCache.healthcheck).toEqual(expect.any(Function))
     await mockCache.healthcheck!()
     // A raw physical read in every fixture catches dependency fallback and missing tenant wrapping.
     const proof = `proof:${randomUUID()}`
     await scoped(actors[0], () => mockCache.set(proof, { physical: true }, { ttl: 60_000 }))
     const digest = createHash('sha256').update(proof).digest('hex')
-    expect(await admin.exists(`cache:tenant:${tenants[0]}:key:k:${digest}`)).toBe(1)
+    const recordRoot = sealed ? 'key:sealed:v1:' : 'key:'
+    expect(await admin.exists(`cache:tenant:${tenants[0]}:${recordRoot}k:${digest}`)).toBe(1)
     expect(await scoped(actors[0], () => mockCache.delete(proof))).toBe(true)
     await run(actors, admin)
   } finally {
     // Collect our tenant namespaces first so deleting pages does not perturb SCAN iteration.
     try {
-      for (const tenant of tenants) {
-        const keys = new Set<string>(); let cursor = '0'
-        do {
-          const [next, page] = await admin.scan(cursor, 'MATCH', `*tenant:${tenant}:*`, 'COUNT', 256)
-          cursor = next; for (const key of page) keys.add(key)
-        } while (cursor !== '0')
-        const ownKeys = [...keys]
-        for (let offset = 0; offset < ownKeys.length; offset += 256) await admin.del(...ownKeys.slice(offset, offset + 256))
+      if (admin) {
+        for (const tenant of tenants) {
+          const keys = new Set<string>(); let cursor = '0'
+          do {
+            const [next, page] = await admin.scan(cursor, 'MATCH', `*tenant:${tenant}:*`, 'COUNT', 256)
+            cursor = next; for (const key of page) keys.add(key)
+          } while (cursor !== '0')
+          const ownKeys = [...keys]
+          for (let offset = 0; offset < ownKeys.length; offset += 256) await admin.del(...ownKeys.slice(offset, offset + 256))
+        }
       }
-    } finally { await Promise.all([admin.quit(), mockCache.close?.()]) }
+    } finally {
+      restoreEnv()
+      await Promise.all([admin?.quit(), mockCache?.close?.()])
+    }
   }
 }
 
@@ -132,6 +165,31 @@ describeWithRedis.each(['off', 'gzip'] as const)('CRUD factory with live Redis (
     expect((await read('hit')).items).toEqual([fresh])
     expect(queryEngine.query).toHaveBeenCalledTimes(2)
   }))
+
+  it('serves sealed CRUD cache hits and invalidates without persisting response or lookup plaintext', async () => fixture(compression, async ([actor], admin) => {
+    const expected = lot()
+    expect((await read('miss')).items).toEqual([expected])
+    expect((await read('hit')).items).toEqual([expected])
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
+
+    const [key] = await scoped(actor, () => mockCache.keys('crud|*'))
+    const digest = createHash('sha256').update(key).digest('hex')
+    const root = `cache:tenant:${actor.tenantId}:key:`
+    for (const kind of ['k', 'meta']) {
+      const physicalKey = `${root}sealed:v1:${kind}:${digest}`
+      const stored = await admin.getBuffer(physicalKey)
+      expect(stored).not.toBeNull()
+      const decoded = decodeCacheText(stored!)
+      expect(decoded).not.toContain(expected.title)
+      expect(decoded).not.toContain(key)
+      expect(await admin.exists(`${root}${kind}:${digest}`)).toBe(0)
+    }
+
+    mockRevision = 1
+    await invalidate(actor)
+    expect(await scoped(actor, () => mockCache.keys('crud|*'))).toEqual([])
+    expect((await read('miss')).items).toEqual([lot()])
+  }, true))
 
   it('isolates users, organizations and tenants, including scoped invalidation', async () => fixture(compression, async actors => {
     const stored = []

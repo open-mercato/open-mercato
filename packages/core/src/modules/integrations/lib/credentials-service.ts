@@ -15,9 +15,9 @@ import {
 } from '@open-mercato/shared/modules/integrations/types'
 import { upsertCanonicalEncryptionMap } from '../../entities/lib/encryption-maps'
 import { IntegrationCredentials } from '../data/entities'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from './credentials-envelope'
 import { OAUTH_GRANT_ROW_SUFFIX } from './oauth/grant-blob'
 
-const ENCRYPTED_CREDENTIALS_BLOB_KEY = '__om_encrypted_credentials_blob_v1'
 const CREDENTIALS_ENCRYPTION_ENTITY_ID = 'integrations:integration_credentials'
 const CREDENTIALS_ENCRYPTION_FIELDS = [{ field: 'credentials' }]
 const CREDENTIAL_ROW_ORDER = { updatedAt: 'desc', id: 'asc' } as const

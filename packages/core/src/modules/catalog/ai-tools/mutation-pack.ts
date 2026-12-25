@@ -751,12 +751,13 @@ async function applyProductAndPricePatch(params: {
     if (guardPriceVersion) {
       guardHeaders.set(OPTIMISTIC_LOCK_HEADER_NAME, guardPriceVersion)
     }
+    const guardRequest = new Request('http://localhost/api/catalog/prices', {
+      method: pricePlan.operation === 'create' ? 'POST' : 'PUT',
+      headers: guardHeaders,
+    })
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
-      req: {
-        method: pricePlan.operation === 'create' ? 'POST' : 'PUT',
-        headers: guardHeaders,
-      },
+      req: guardRequest,
       auth: {
         userId: ctx.principalApiKeyId ? `api_key:${ctx.principalApiKeyId}` : (ctx.userId ?? ''),
         tenantId,

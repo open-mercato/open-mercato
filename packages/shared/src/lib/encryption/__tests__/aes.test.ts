@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import {
   decryptWithAesGcm,
   decryptWithAesGcmStrict,
@@ -58,5 +59,35 @@ describe('AES-GCM empty plaintext (#10849)', () => {
     expect(isEncryptedPayloadShape(malformed)).toBe(false)
     expect(looksLikeEncryptedPayload(malformed)).toBe(false)
     expect(() => decryptWithAesGcmStrict(malformed, key)).toThrow()
+  })
+})
+
+
+describe('optional UTF-8 validation for maintenance', () => {
+  it.each(['', 'text', 'Zażółć 😀', '{"number":9007199254740993}'])('preserves valid plaintext %j', (plaintext) => {
+    const { raw } = encryptWithAesGcm(plaintext, key)
+    expect(decryptWithAesGcm(raw, key, { requireValidUtf8: true })).toBe(plaintext)
+  })
+
+  it.each([[0xff], [0xc3], [0xc0, 0xaf], [0xed, 0xa0, 0x80]])('rejects invalid UTF-8 bytes %j only when requested', (...bytes) => {
+    const plaintext = Buffer.from(bytes)
+    const iv = crypto.randomBytes(12)
+    const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(key, 'base64'), iv)
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()])
+    const payload = [iv.toString('base64'), ciphertext.toString('base64'), cipher.getAuthTag().toString('base64'), 'v1'].join(':')
+
+    expect(decryptWithAesGcm(payload, key)).toBe(plaintext.toString('utf8'))
+    expect(decryptWithAesGcm(payload, key, {})).toBe(plaintext.toString('utf8'))
+    expect(decryptWithAesGcm(payload, key, { requireValidUtf8: false })).toBe(plaintext.toString('utf8'))
+    expect(decryptWithAesGcmStrict(payload, key)).toBe(plaintext.toString('utf8'))
+    expect(decryptWithAesGcm(payload, key, { requireValidUtf8: true })).toBeNull()
+  })
+
+  it('keeps null failures for malformed envelopes and wrong keys with the option enabled', () => {
+    const { raw } = encryptWithAesGcm('text', key)
+    for (const payload of ['', 'bad', raw + ':extra', raw.replace(/:v1$/, ':v2')]) {
+      expect(decryptWithAesGcm(payload, key, { requireValidUtf8: true })).toBeNull()
+    }
+    expect(decryptWithAesGcm(raw, Buffer.alloc(32, 29).toString('base64'), { requireValidUtf8: true })).toBeNull()
   })
 })

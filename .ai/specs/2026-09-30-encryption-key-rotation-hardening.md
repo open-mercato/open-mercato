@@ -16,6 +16,12 @@ Retirement requires an explicit tenant-scoped offline-maintenance confirmation. 
 
 No schema, ciphertext-format, route, key derivation or ordinary-write changes. Existing `--old-key`/`--oldKey` options are deprecated; the unsafe compatibility bridge remains available through explicit `--allow-unsafe-old-key`. Prefer `TENANT_DATA_ENCRYPTION_OLD_KEY`; no removal date is scheduled. Existing policy-retirement scripts must add `--confirm-offline-maintenance <tenantUuid>` after arranging an actual writer outage. These safety gates intentionally reject unacknowledged risky invocations. Operator and script migration is documented in UPGRADE_NOTES.md.
 
+## v0.10 credential-envelope backport (#11867)
+
+PR #13644 is a handwritten release-line adaptation permitted by CONTRIBUTING's “A backport conflicts, or the fix belongs elsewhere on the line” rule. The credential-envelope repair maps to main #11818 (`e9c0f652d2`); the optional shared `decryptWithAesGcm(..., { requireValidUtf8: true })` capability maps to main #9334 (`00e9340eafd85cc28fe98d5a4fbd18a229d2fe36`). Only that default-preserving helper capability is included from #9334; its Enterprise rotation machinery and additional shape helper are outside this repair.
+
+Credential rotation uses the shared helper after its existing envelope shape check. Two-argument calls, explicit false/default options and `decryptWithAesGcmStrict` retain their existing decoding and failure behavior. Rotation rejects malformed UTF-8 before JSON validation, preserves exact inner text and outer JSON numeric tokens, and retains dry-run, retry and compare-and-swap behavior. The v0.10 tenant/organization filters, system-entity exclusions and tenantless-map skip remain intact; replaying the complete main rotation fix would also introduce the excluded system-scope expansion. No workflow-provenance labels are claimed for this manual adaptation.
+
 ## Coverage
 
 Unit tests exercise compare-and-swap failures in rotation and decryption, fallback scopes without organization policy rows, organization-only fallback preservation, residual ciphertext at final sweep, explicit unsafe argv bridge, and refusal of online retirement without operator confirmation. Existing CLI redaction, metadata preflight, malformed payload, key failure and dry-run cases remain covered. A self-contained PostgreSQL integration fixture covers multi-organization/global fallback retirement, organization-only fallback preservation, compare-and-swap against an actual concurrent write, and rollback when ciphertext reappears before the locked sweep. Run it with `OM_PG_INTEGRATION=1` and `OM_ENCRYPTION_MAINTENANCE_TEST_DATABASE_URL` pointed at an isolated test database; it creates and removes unique schemas. All eight PostgreSQL scenarios passed locally, including a row moved to another tenant/organization between read and CAS and null-organization aggregate fields declared only by an organization map.
@@ -33,6 +39,8 @@ Persisted lookups include the digest for `LOOKUP_HASH_OLD_PEPPER` when configure
 The operator runbook covers a rolling deployment with both read candidates available before any writer switches peppers. Pause writes that assign lookup hashes during the cutover to keep existing unique indexes effective for concurrent creates. The PostgreSQL regression exercises staff email lookup and password verification with an old hash, the new lookup after dropping the old pepper, tenant and tenantless isolation, multiple batches, preview, retry, and concurrent source updates. No HTTP or database schema changes are needed.
 
 ## Changelog
+
+- 2026-12-21: Document the focused v0.10 credential-envelope adaptation and default-preserving shared UTF-8 helper backport (#13644).
 
 - 2026-11-27: Accept authenticated empty plaintext in strict AES decryption and both structural envelope checks; add negative crypto cases and maintenance batch coverage (#10849).
 
