@@ -177,6 +177,8 @@ export async function authorizeProcessWorkflowEdit(
       metadata?: Record<string, unknown> | null
       enabled: boolean
     }
+    /** Process-level execution changes (triggers, inputDefaults, ProcessDefinition re-enable). */
+    additionalExecutionChanged?: boolean
     scope?: ProcessWorkflowGrantScope
   },
 ): Promise<ProcessWorkflowGrantFailure | null> {
@@ -239,7 +241,8 @@ export async function authorizeProcessWorkflowEdit(
 
   const nextExecutionDef = asWorkflowExecutionDefinition(params.nextWorkflow.definition)
   const executionChanged =
-    !nextExecutionDef
+    Boolean(params.additionalExecutionChanged)
+    || !nextExecutionDef
     || changesExecution(
       asWorkflowExecutionDefinition(params.existingWorkflow.definition),
       nextExecutionDef,

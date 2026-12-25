@@ -8,6 +8,8 @@ import {
   deleteWorkflowDefinitionIfExists,
 } from '@open-mercato/core/helpers/integration/workflowsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['agent_orchestrator', 'workflows'] }
+
 /**
  * TC-AGENT-PROCDEF-004 — milestones: the declared, ordered business VOCABULARY
  * of a process.

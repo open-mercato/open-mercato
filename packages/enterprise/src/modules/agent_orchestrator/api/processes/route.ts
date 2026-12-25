@@ -91,7 +91,7 @@ function canonicalizeJsonValue(value: unknown): unknown {
     return value.map((item) => canonicalizeJsonValue(item))
   }
   if (value && typeof value === 'object') {
-    const sorted: Record<string, unknown> = {}
+    const sorted = Object.create(null) as Record<string, unknown>
     for (const key of Object.keys(value as Record<string, unknown>).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
       const entry = (value as Record<string, unknown>)[key]
       if (entry !== undefined) {
@@ -154,6 +154,11 @@ async function authorizeProcessWrite(
   },
 ): Promise<{ resolvedGrantedFeatures: string[] }> {
   const targetScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+  const reEnabling = input.currentEnabled === false && input.enabled === true
+  const triggersChanged = processTriggersChanged(input.currentTriggers ?? [], input.triggers)
+  const inputDefaultsChanged =
+    input.inputDefaults !== undefined
+    && !sameJsonValue(input.currentInputDefaults ?? null, input.inputDefaults ?? null)
 
   if (input.workflowMode === 'single_agent') {
     if (!input.singleAgent) {
@@ -190,6 +195,7 @@ async function authorizeProcessWrite(
     const grantFailure = await authorizeProcessWorkflowEdit(ctx, {
       requested: requestedGrant,
       scope: targetScope,
+      additionalExecutionChanged: reEnabling || triggersChanged || inputDefaultsChanged,
       existingWorkflow: existingWorkflow
         ? {
             ...existingWorkflow,
@@ -212,18 +218,13 @@ async function authorizeProcessWrite(
       input.workflowId !== (input.currentWorkflowId ?? null)
       || (input.currentWorkflowMode !== undefined && input.currentWorkflowMode !== 'workflow')
     )
-  const reEnabling = input.currentEnabled === false && input.enabled === true
-  const triggersChanged = processTriggersChanged(input.currentTriggers ?? [], input.triggers)
-  const inputDefaultsChanged =
-    input.inputDefaults !== undefined
-    && !sameJsonValue(input.currentInputDefaults ?? null, input.inputDefaults ?? null)
 
   if (input.workflowId && (bindingChanged || reEnabling)) {
     const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId, {
       scope: targetScope,
     })
     if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
-  } else if (input.workflowId && input.enabled && (triggersChanged || inputDefaultsChanged)) {
+  } else if (input.workflowId && (triggersChanged || inputDefaultsChanged)) {
     const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId, {
       scope: targetScope,
       verifyDefinition: false,

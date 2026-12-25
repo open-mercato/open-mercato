@@ -11,6 +11,8 @@ import {
 import en from '../i18n/en.json' with { type: 'json' }
 import pl from '../i18n/pl.json' with { type: 'json' }
 
+export const integrationMeta = { dependsOnModules: ['agent_orchestrator', 'workflows'] }
+
 const DEFINITIONS = '/api/agent_orchestrator/processes'
 const LIST_REQUEST = '**/api/agent_orchestrator/processes?*'
 type DefinitionFixture = { id: string; name: string; token: string; before: unknown }

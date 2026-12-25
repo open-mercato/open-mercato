@@ -11,6 +11,8 @@ import {
 import en from '../i18n/en.json' with { type: 'json' }
 import pl from '../i18n/pl.json' with { type: 'json' }
 
+export const integrationMeta = { dependsOnModules: ['agent_orchestrator', 'workflows'] }
+
 const definitionsPath = '/api/agent_orchestrator/processes'
 const listPath = '/backend/processes/definitions'
 

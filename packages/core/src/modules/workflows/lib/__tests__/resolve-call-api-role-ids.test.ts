@@ -296,6 +296,21 @@ describe('resolveCallApiRoleIds', () => {
     expect(findOneCalls().some((c) => c.entity === 'User' && c.filter.id === AUTHOR_ID)).toBe(false)
   })
 
+  test('returns empty array without querying User for api_key: initiators', async () => {
+    setupCommonStubs({ authorRoleIds: ['role-admin'] })
+
+    const result = await resolveCallApiRoleIds({}, {
+      id: 'inst-api-key',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      definitionId: DEFINITION_ID,
+      metadata: { initiatedBy: 'api_key:00000000-0000-4000-8000-000000000099' },
+    })
+
+    expect(result).toEqual([])
+    expect(findOneCalls().some((c) => c.entity === 'User')).toBe(false)
+  })
+
   test('returns empty array when no definitionId', async () => {
     setupCommonStubs()
     const result = await resolveCallApiRoleIds({}, {

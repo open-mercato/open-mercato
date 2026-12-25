@@ -22,7 +22,7 @@ export type ProcessWorkflowStartOptions = {
   /**
    * When `false`, checks `workflows.instances.create` in `scope` without
    * requiring the bound workflow definition to be active/published (used when
-   * editing triggers or `inputDefaults` on an already-bound enabled process).
+   * editing triggers or `inputDefaults` on an already-bound process).
    * Defaults to `true`.
    */
   verifyDefinition?: boolean
@@ -105,7 +105,7 @@ export async function authorizeProcessWorkflowStart(
       body: {
         error: await translatedError(
           'agent_orchestrator.errors.workflowStartAuthUnavailable',
-          'Process workflows cannot be authorised right now — the workflows module is unavailable.',
+          'Process workflows cannot be authorized right now — the workflows module is unavailable.',
         ),
       },
     }
@@ -139,7 +139,7 @@ export async function authorizeProcessWorkflowStart(
       body: {
         error: await translatedError(
           'agent_orchestrator.errors.workflowStartAuthUnavailable',
-          'Process workflows cannot be authorised right now — the workflows module is unavailable.',
+          'Process workflows cannot be authorized right now — the workflows module is unavailable.',
         ),
       },
     }
@@ -160,7 +160,7 @@ export async function authorizeProcessWorkflowStart(
       body: {
         error: await translatedError(
           'agent_orchestrator.errors.workflowStartAuthUnavailable',
-          'Process workflows cannot be authorised right now — the workflows module is unavailable.',
+          'Process workflows cannot be authorized right now — the workflows module is unavailable.',
         ),
       },
     }

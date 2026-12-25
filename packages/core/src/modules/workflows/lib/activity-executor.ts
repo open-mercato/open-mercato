@@ -2152,6 +2152,7 @@ async function resolveActiveRoleIdsForUser(
   userId: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<string[]> {
+  if (userId.startsWith('api_key:')) return []
   const { findOneWithDecryption, findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   const { User, UserRole, Role } = await import('../../auth/data/entities')
 
