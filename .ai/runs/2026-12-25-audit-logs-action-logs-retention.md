@@ -64,6 +64,8 @@ Add installation-wide OSS operational retention for `audit_logs.action_logs` con
 
 ## Progress
 
+PR: #14352
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared privacy retention contract & CLI facts
@@ -89,4 +91,7 @@ Add installation-wide OSS operational retention for `audit_logs.action_logs` con
 
 ### Phase 5: Full validation gate, UI QA, code review & PR completion
 
-- [ ] 5.1 Run full validation gate, UI QA on `/backend/privacy`, `om-auto-review-pr --autofix`, and finalize PR
+- [x] 5.1 Run full validation gate, UI QA on `/backend/privacy`, `om-auto-review-pr --autofix`, and finalize PR — 0ac82cd143
+- [x] Post-QA fix: advance past zero-progress targets in retention prune loop — 5ed8f1478a
+- [x] Post-QA fix: expect preview `days: null` for `0` opt-off in `TC-PRIVACY-010` — 43b6ddaad1
+- [x] Post-review fix: budget guard, fail-closed override parsing, tenantless error isolation, integration meta, upgrade note clarity — 0ac82cd143
