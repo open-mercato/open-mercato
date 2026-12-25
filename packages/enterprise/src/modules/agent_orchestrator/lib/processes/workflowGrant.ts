@@ -177,7 +177,7 @@ export async function authorizeProcessWorkflowEdit(
       metadata?: Record<string, unknown> | null
       enabled: boolean
     }
-    /** Process-level execution changes (triggers, inputDefaults, ProcessDefinition re-enable). */
+    /** Process-level execution changes (workflowMode switch, triggers, inputDefaults, inputSchema, ProcessDefinition re-enable). */
     additionalExecutionChanged?: boolean
     scope?: ProcessWorkflowGrantScope
   },

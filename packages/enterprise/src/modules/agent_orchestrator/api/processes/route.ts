@@ -175,6 +175,9 @@ async function authorizeProcessWrite(
       })
     }
     const targetWorkflowId = input.workflowId ?? generatedWorkflowId(input.processDefinitionId)
+    const switchingToSingleAgent =
+      (input.currentWorkflowMode !== undefined && input.currentWorkflowMode !== 'single_agent')
+      || (input.currentWorkflowId !== undefined && input.currentWorkflowId !== targetWorkflowId)
     const snapshot = await readOwnedWorkflowSnapshot(ctx.container, workflowEm, {
       workflowId: targetWorkflowId,
       ...targetScope,
@@ -200,7 +203,8 @@ async function authorizeProcessWrite(
     const grantFailure = await authorizeProcessWorkflowEdit(ctx, {
       requested: requestedGrant,
       scope: targetScope,
-      additionalExecutionChanged: reEnabling || triggersChanged || inputDefaultsChanged || inputSchemaChanged,
+      additionalExecutionChanged:
+        switchingToSingleAgent || reEnabling || triggersChanged || inputDefaultsChanged || inputSchemaChanged,
       existingWorkflow: existingWorkflow
         ? {
             ...existingWorkflow,
