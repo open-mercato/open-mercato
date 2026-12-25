@@ -51,8 +51,8 @@ Wire `@open-mercato/enterprise` Postgres integration tests (`OM_PG_INTEGRATION=1
 
 ### Phase 1: Enterprise Postgres integration script and local verification
 
-- [ ] 1.1 Add `test:pg-integration` script to `packages/enterprise/package.json`
-- [ ] 1.2 Verify `@open-mercato/enterprise` Postgres integration suites execute and pass against real Postgres
+- [x] 1.1 Add `test:pg-integration` script to `packages/enterprise/package.json` — 061aa2fea9a
+- [x] 1.2 Verify `@open-mercato/enterprise` Postgres integration suites execute and pass against real Postgres — 081da1f231a
 
 ### Phase 2: CI workflow, scope config, and scope tests
 
