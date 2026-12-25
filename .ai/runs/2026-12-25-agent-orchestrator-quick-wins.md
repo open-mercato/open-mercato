@@ -77,7 +77,7 @@ Deliver 5 independent, verified fixes in `packages/enterprise/src/modules/agent_
 
 ### Phase 4: G28
 
-- [ ] 4.1 Add `outcome` column to processes list with click-propagation fix and unit tests
+- [x] 4.1 Add `outcome` column to processes list with click-propagation fix and unit tests — e2e08d544b6
 
 ### Phase 5: G24
 
