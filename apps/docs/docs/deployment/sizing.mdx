@@ -1,0 +1,190 @@
+---
+title: Deployment Sizing Guide
+description: Choose a Minimal, Standard, or Scale-out / Enterprise topology and size CPU, RAM, PostgreSQL, Redis, and search for Open Mercato.
+---
+
+# Deployment Sizing Guide
+
+Use this guide to pick a deployment topology that matches your hardware and traffic, and to bound Node.js memory, PostgreSQL connections, Redis eviction, and search indexing before going live. Complete the [Production Readiness checklist](./production-readiness) alongside your chosen topology.
+
+## Topology comparison
+
+| Dimension | Minimal / Low-RAM VPS | Standard Production | Scale-out / Enterprise |
+|---|---|---|---|
+| **Host RAM / layout** | 4–8 GB RAM, single host | 8–32 GB RAM, single host | 64–500+ GB RAM / multi-node |
+| **Compose / runtime** | `compose.fullapp.yml` + `compose.fullapp.no-meilisearch.yml` | Default `compose.fullapp.yml` | Multi-node orchestrator (Kubernetes, Nomad, ECS, or dedicated VMs) |
+| **App processes** | 1 `app` container (`--max-old-space-size=2048`–`3072`) | 1 `app` container (`--max-old-space-size=3072`–`6144`) + optional dedicated `worker` | Multiple `app` replicas (`2–4 GB` heap each) behind `least_conn` LB + dedicated `worker` and `scheduler` replicas |
+| **PostgreSQL** | Co-located container (`DB_POOL_MAX=10`–`15`) | Co-located or managed single primary (`DB_POOL_MAX=20`) | Dedicated primary + read replicas (`DATABASE_READ_URL`), PgBouncer, tuned `shared_buffers` |
+| **Redis** | Single instance (`REDIS_MAXMEMORY=256mb`–`512mb`) | Single instance (`REDIS_MAXMEMORY=512mb`–`2gb`) | Split instances: LRU cache Redis (`CACHE_REDIS_URL`) + `noeviction` queue Redis (`QUEUE_REDIS_URL`) |
+| **Full-text search** | Disabled via `no-meilisearch` overlay (Postgres `search_tokens` + SQL `ILIKE`) | Bundled Meilisearch (`compose.fullapp.yml` default) | External / managed Meilisearch or Enterprise search provider (`FULLTEXT_DRIVER`) |
+| **Key tuning vars** | `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true`, `CACHE_TTL=300000` | `CACHE_TTL=300000`, `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true` | `OM_MULTI_INSTANCE=1`, `OPTIMIZE_INDEX_COVERAGE_STATS=true`, `SCHEDULE_AUTO_REINDEX=false`, `OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES` |
+
+---
+
+## 1. Minimal / Low-RAM VPS (4–8 GB RAM, single host)
+
+Use this topology for small teams, early production deployments, or cost-sensitive single-host VPS setups where every gigabyte of RAM counts.
+
+### Disable Meilisearch with the Compose overlay
+
+Default `compose.fullapp.yml` runs Meilisearch out of the box. On a 4–8 GB VPS, layer the optional `no-meilisearch` overlay instead of forking the base Compose file:
+
+```bash
+MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
+  -f starters/docker/compose.fullapp.yml \
+  -f starters/docker/compose.fullapp.no-meilisearch.yml up -d
+```
+
+If your deployment uses the repo-root backwards-compatibility paths, pass `-f docker-compose.fullapp.yml -f docker-compose.fullapp.no-meilisearch.yml`. You can also stack `-f starters/docker/compose.fullapp.traefik.yml` as an additional `-f` flag.
+
+:::info Why `MEILISEARCH_MASTER_KEY` is passed to Compose
+`compose.fullapp.yml` keeps fail-closed `${MEILISEARCH_MASTER_KEY:?...}` interpolation so default runs cannot start Meilisearch without a master key. Because Docker Compose evaluates variable interpolation in each `-f` file before merging overlays, `MEILISEARCH_MASTER_KEY` must still be non-empty in `.env` or inline (for example `MEILISEARCH_MASTER_KEY=unused`). The `no-meilisearch` overlay omits the `meilisearch` container and sets `MEILISEARCH_HOST=""` and `MEILISEARCH_API_KEY=""` on `app` and `mcp`, so that placeholder value is never delivered to any running container.
+:::
+
+### Trade-offs and savings
+
+- **Resource savings:** omitting Meilisearch typically reclaims **~1.0–1.34 GiB RAM** from the Meilisearch container, **~100 MiB RAM** of worker overhead, and **~1.74 GB disk** on mid-sized datasets, while avoiding background `fulltext-indexing` jobs.
+- **What keeps working:** PostgreSQL `search_tokens` (including encrypted PII fields) and list/CRUD search continue to work. The overlay defaults `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true`, routing `like`/`ilike` filters on non-encrypted base columns to per-word SQL `ILIKE` containment while keeping hashed token lookup on encrypted columns (see [Hybrid Search](../framework/database/hybrid-search)).
+- **What is traded off:** global typo-tolerant fuzzy search (Meilisearch's `FullTextSearchStrategy`). Exact, prefix, and multi-word matching via `search_tokens` and `ILIKE` remain available.
+
+### Memory and connection bounds
+
+Set conservative limits in the repository-root `.env` so Node.js, PostgreSQL, and Redis leave headroom for the OS and container runtime:
+
+```env
+# Bound V8 heap: 2048 MB on 4 GB VPS, 3072 MB on 8 GB VPS
+NODE_OPTIONS=--max-old-space-size=2048
+
+# Keep Postgres pool modest for a single host
+DB_POOL_MAX=10
+DB_POOL_MIN=2
+
+# Bound Redis cache memory and entry lifetime
+REDIS_MAXMEMORY=256mb
+CACHE_TTL=300000
+
+# Keep vector auto-indexing off unless explicitly provisioned
+OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true
+```
+
+For host setup, nginx reverse-proxy rules, and backup commands on a single server, see the [VPS / Production Deployment guide](../installation/vps).
+
+---
+
+## 2. Standard Production (8–32 GB RAM, single host)
+
+Use this topology for steady single-host production workloads that want full Meilisearch typo-tolerant global search alongside PostgreSQL and Redis.
+
+### Stack layout
+
+Start with the default `compose.fullapp.yml` stack (no `no-meilisearch` overlay), which includes `app`, `postgres`, `redis`, and `meilisearch` with fail-closed `MEILISEARCH_MASTER_KEY` enforcement:
+
+```bash
+docker compose --project-directory . -f starters/docker/compose.fullapp.yml up --build -d
+```
+
+- **In-process vs. dedicated worker:** at low background job volume, `app` can run workers in-process. As soon as imports, indexing, webhooks, or workflows grow, switch to `QUEUE_STRATEGY=async` (BullMQ over Redis), set `AUTO_SPAWN_WORKERS=false` and `AUTO_SPAWN_SCHEDULER=false` on `app`, and run a dedicated worker container (`yarn mercato queue worker --all`) and scheduler (`yarn mercato scheduler start`). See [Queue & Workers](../framework/events/queue-workers).
+
+### Recommended baseline settings
+
+```env
+# 3072 MB on 8 GB hosts; 4096-6144 MB on 16-32 GB hosts
+NODE_OPTIONS=--max-old-space-size=4096
+
+# Default ORM pool per process
+DB_POOL_MAX=20
+DB_POOL_MIN=2
+
+# Cache and Redis bounds
+REDIS_MAXMEMORY=1gb
+CACHE_TTL=300000
+
+# Keep vector auto-indexing off unless an embedding provider is sized for it
+OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true
+
+# Enable async BullMQ queues when running a dedicated worker process
+QUEUE_STRATEGY=async
+REDIS_URL=redis://mercato-redis-local:6379
+```
+
+Keep `SCHEDULE_AUTO_REINDEX=true` and `OPTIMIZE_INDEX_COVERAGE_STATS=false` (the defaults) while datasets are small-to-moderate so index coverage remains immediate. Watch `app` event-loop utilization and database pool wait times; once a single Node.js event loop approaches saturation, move to the Scale-out topology rather than only raising `DB_POOL_MAX` (see [Per-process capacity and scaling](./production-readiness#per-process-capacity-and-scaling)).
+
+---
+
+## 3. Scale-out / Enterprise (64–500+ GB RAM / multi-node)
+
+Use this topology when a single Node.js process or single host can no longer absorb concurrent web traffic, heavy background jobs, or multi-tenant data volume.
+
+### Horizontal `app` replicas + dedicated `worker` and `scheduler`
+
+One Node.js process serves every HTTP request on a single event loop. Scale horizontally with multiple stateless `app` replicas behind a load balancer using least-connections routing (such as nginx `least_conn` or Caddy `lb_policy least_conn`):
+
+- **Per-replica heap:** size each `app` replica to **2–4 GB V8 heap** (`NODE_OPTIONS=--max-old-space-size=2048` to `4096`) and add replicas to utilize additional CPU cores rather than running a single oversized Node process.
+- **Dedicated background tiers:** set `AUTO_SPAWN_WORKERS=false` and `AUTO_SPAWN_SCHEDULER=false` on every `app` replica. Run dedicated `worker` replicas (`yarn mercato queue worker --all` or per-queue workers for heavy workloads such as `fulltext-indexing` or `workflow-invoke-agent`) and a dedicated `scheduler` deployment (`yarn mercato scheduler start`). For high-volume agent workloads, see [Agent Orchestration Scaling](./agent-orchestration-scaling).
+- **Mandatory multi-instance settings:**
+
+```env
+OM_MULTI_INSTANCE=1
+AUTO_SPAWN_WORKERS=false
+AUTO_SPAWN_SCHEDULER=false
+
+CACHE_STRATEGY=redis
+QUEUE_STRATEGY=async
+RATE_LIMIT_STRATEGY=redis
+CACHE_TTL=300000
+OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true
+```
+
+`OM_MULTI_INSTANCE=1` activates the startup safety guard so production `start` refuses to boot if cache, queues, or rate limiting are still configured for single-instance local state (see [Rate Limiting](../framework/security/rate-limiting) and [Production Readiness](./production-readiness#per-process-capacity-and-scaling)). You can also evaluate `OM_PROCESS_CONTAINER_ROOT=on` once every enabled module registrar is process-safe to reduce per-request DI overhead.
+
+### Dedicated PostgreSQL, read replicas, and PgBouncer
+
+- **Memory (`shared_buffers`):** run PostgreSQL on dedicated compute/storage and start `shared_buffers` at ~25% of database host RAM (with `effective_cache_size` around 50–75% of RAM) alongside fast NVMe storage for WAL and indexes.
+- **Read replicas (`DATABASE_READ_URL`):** offload read-heavy CRUD list/detail routes, query-engine reads, search hydration, and dashboard widgets to streaming standbys or managed reader endpoints with `DATABASE_READ_URL` — and isolate hot modules onto dedicated replicas with `DATABASE_READ_URL__<MODULE_ID>` (for example `DATABASE_READ_URL__CATALOG`). See [Database Read Replicas](./read-replicas).
+- **Connection pooling (PgBouncer):** every web, worker, and scheduler replica opens up to `DB_POOL_MAX` primary connections plus up to `DB_READ_POOL_MAX` connections per configured replica. Keep the total across all processes below PostgreSQL `max_connections`, or front PostgreSQL with PgBouncer so dozens of Node replicas multiplex safely onto a bounded set of backend connections.
+
+### Split Redis: LRU cache vs. `noeviction` BullMQ queues
+
+Do not share a single evicting Redis instance between cache keys and BullMQ job queues at scale: an `allkeys-lru` eviction under cache pressure can drop BullMQ metadata keys and stall workers. Run **two separate Redis instances** (or dedicated clusters):
+
+- **Cache Redis (`CACHE_REDIS_URL`):** configured with `maxmemory-policy allkeys-lru` and bounded `CACHE_TTL=300000` so cached CRUD responses and tags evict gracefully under memory pressure.
+- **Queue & event Redis (`QUEUE_REDIS_URL`):** configured with `maxmemory-policy noeviction` and AOF/RDB persistence so BullMQ jobs, retries, and scheduled executions are never silently evicted.
+
+When multiple environments or apps share a Redis cluster, set a unique `REDIS_KEY_PREFIX` (wrapped in `{hash-tags}` on Redis Cluster / ElastiCache Serverless) on every process — see [Sharing Redis between environments](./shared-redis).
+
+### External Meilisearch or Enterprise search providers
+
+Run Meilisearch on its own host/cluster with dedicated NVMe storage and RAM sized for the active index footprint, pointing `app` and `worker` replicas at its internal endpoint via `MEILISEARCH_HOST` and `MEILISEARCH_API_KEY`. For managed cloud search backends (Algolia, AWS OpenSearch, Azure AI Search, Google Vertex AI Search), configure `FULLTEXT_DRIVER` per [Hybrid Search](../framework/database/hybrid-search).
+
+### High-scale query-index and KMS cache tuning
+
+On large datasets and high-tenant-count clusters, tune three additional runtime knobs:
+
+```env
+# Serve cached index coverage snapshots and refresh asynchronously instead of
+# recomputing counts inline on the request thread
+OPTIMIZE_INDEX_COVERAGE_STATS=true
+
+# Disable automatic background reindex triggers on partial-coverage reads;
+# run reindexes on a controlled operator schedule instead
+SCHEDULE_AUTO_REINDEX=false
+
+# Bound in-process derived tenant encryption keys (default: 1000).
+# Raise above your active tenant count on multi-tenant clusters so hot tenants
+# do not evict each other and trigger repeated PBKDF2 key derivations.
+OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES=5000
+```
+
+- `OPTIMIZE_INDEX_COVERAGE_STATS=true` avoids read-path herds when the 5-minute coverage cache expires (see [Query Index](../framework/database/query-index)).
+- `SCHEDULE_AUTO_REINDEX=false` keeps unexpected partial-coverage reads from enqueueing bulk `query_index.reindex` jobs during peak traffic.
+- `OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES` defaults to `1000` (with a 15-minute TTL controlled by `OM_KMS_DERIVED_KEY_CACHE_TTL_MS`). On clusters serving more than 1,000 active tenants per replica using derived keys, raising this cap prevents cache thrashing and CPU spikes; see [Data Encryption](../architecture/data-encryption).
+
+---
+
+## Verify capacity before launch
+
+Sizing guidelines are starting points, not substitutes for measuring your actual modules, custom fields, encryption mix, and data volume. Before sending production traffic:
+
+1. Run a load test against a production-sized dataset and track Node.js event-loop utilization, p95 latency, PostgreSQL connection wait times, and Redis memory/evictions.
+2. Confirm every replica and worker logs the expected pool limits and queue concurrency at boot.
+3. Walk through the [Production Readiness checklist](./production-readiness) and verify failover/backup recovery for PostgreSQL, Redis, and search.
