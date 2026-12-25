@@ -2,11 +2,11 @@
 
 ## TLDR
 
-Operators can exclude exact entity types from the query index and its PostgreSQL search tokens. The setting is optional and empty by default.
+Query-index exclusions ship with a built-in default set (`DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES`, 31 verified high-churn join, log, webhook, token, cursor, and `customers:customer_interaction` entities). `OM_QUERY_INDEX_ENTITY_BLOCKLIST` applies **additively** on top of those defaults and supports `-module:entity` opt-out syntax so operators can re-enable individual default-excluded entities without wiping the rest of the default list.
 
 ## Overview
 
-This design originated in [PR #12516](https://github.com/open-mercato/open-mercato/pull/12516), for [issue #5583](https://github.com/open-mercato/open-mercato/issues/5583). Runtime implementation merged through [PR #12518](https://github.com/open-mercato/open-mercato/pull/12518) at `0920ce4f5a2e5a421788962c11de02c5bf6b00dc` on 2026-12-14. This document preserves the design and reconciles it with current code; it introduces no runtime changes. Deployment has not been verified, so it remains outside `implemented/`.
+This design originated in [PR #12516](https://github.com/open-mercato/open-mercato/pull/12516), for [issue #5583](https://github.com/open-mercato/open-mercato/issues/5583). The initial runtime implementation merged through [PR #12518](https://github.com/open-mercato/open-mercato/pull/12518) at `0920ce4f5a2e5a421788962c11de02c5bf6b00dc` on 2026-12-14, and #13462 ([PR #13467](https://github.com/open-mercato/open-mercato/pull/13467)) added unified exclusion enforcement across status, coverage warmup, subscribers, and `search-tokens:purge --excluded`. [Issue #14330](https://github.com/open-mercato/open-mercato/issues/14330) ([PR #14332](https://github.com/open-mercato/open-mercato/pull/14332)) extends this design by replacing the empty default with a verified 31-entity `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` set and making `OM_QUERY_INDEX_ENTITY_BLOCKLIST` additive with `-module:entity` opt-out syntax. Deployment has not been verified, so it remains outside `implemented/`.
 
 ## Problem statement
 
@@ -14,7 +14,14 @@ Before this option, an operator could exclude individual fields from tokenizatio
 
 ## Proposed solution
 
-`OM_QUERY_INDEX_ENTITY_BLOCKLIST` accepts a comma-separated list of exact `module:entity` identifiers. Entries are trimmed, empty entries ignored, and matching uses literal set membership (no wildcard or prefix expansion). A typo is not rejected by this predicate; it can leave the intended entity indexed. The query index skips these entities during new projection writes, single and bulk rebuilds, and token replacement. When ordinary index maintenance revisits a blocked record, the existing missing-document path removes its projection and requests token cleanup in the record's resolved scope. Scope resolution still uses source metadata/rows when necessary; exclusion does not permit unscoped deletion. Token maintenance can fail or be deferred, so revisiting a record is not proof that all derived data has been erased.
+`packages/core/src/modules/query_index/lib/entity-exclusions.ts` defines and exports `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` (31 verified join/log/webhook/token/cursor entities plus `customers:customer_interaction`). `OM_QUERY_INDEX_ENTITY_BLOCKLIST` accepts a comma-separated list of exact `module:entity` or `-module:entity` entries applied **additively, left-to-right** (last entry wins) on top of a copy of `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES`:
+
+- Plain `module:entity` adds that entity to the active exclusion set without dropping built-in defaults.
+- `-module:entity` strips the leading `-`, trims, and deletes that entity from the active exclusion set (opting a default-excluded entity back into indexing).
+- Entries are trimmed, empty entries and bare `-` are ignored, and matching uses literal set membership (no wildcard or prefix expansion). A typo is not rejected by this predicate; it can leave the intended entity indexed.
+- `RESERVED_SYSTEM_ENTITY_TYPES` remain unconditional and cannot be opted back in via `-module:entity`.
+
+The query index skips excluded entities during new projection writes, single and bulk rebuilds, status listing, coverage warmup/refresh, and token replacement. When ordinary index maintenance revisits a blocked record, the existing missing-document path removes its projection and requests token cleanup in the record's resolved scope. Scope resolution still uses source metadata/rows when necessary; exclusion does not permit unscoped deletion. Token maintenance can fail or be deferred, so revisiting a record is not proof that all derived data has been erased.
 
 ## Architecture
 
@@ -32,11 +39,11 @@ Public route schemas and event scopes stay in place. The setting controls derive
 
 ## Migration & Backward Compatibility
 
-Set the same value wherever query-index work runs. An empty value preserves existing behavior. For queries requesting custom-field or localized data, the existing hybrid query engine treats a blocked entity as having no index rows and uses the basic query engine fallback. Automatic reindex scheduling is also skipped for blocked types. This does not imply every list query takes the fallback or that token-search behavior is unchanged. Token search for a blocked type may return fewer matches.
+Set the same `OM_QUERY_INDEX_ENTITY_BLOCKLIST` value wherever query-index work runs (app, workers, CLI). Leaving the variable unset or empty activates the 31 built-in defaults in `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES`. For queries requesting custom-field or localized data on an excluded entity (notably `customers:customer_interaction`), the existing hybrid query engine treats the entity as having no index rows and uses `BasicQueryEngine` fallback (encrypted `cf:*` `ilike` queries require opting back in). Automatic reindex scheduling is also skipped for blocked types. Token search for a blocked type may return fewer matches.
 
-Use the existing scoped `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` operation for old projection rows where needed. For organization-scoped entities, run it once per organization: omitting `--org` targets null-organization rows, not every organization. The command schedules a persistent purge job; verify its completion and any maintenance errors rather than treating scheduling as successful deletion. That purge removes projections, not search tokens. Historical tokens need successful per-record maintenance; the configuration itself does not scan or clear stored rows.
+Operators who rely on indexed `cf:*` queries for a default-excluded entity can opt back in across all processes with `-module:entity` (for example `OM_QUERY_INDEX_ENTITY_BLOCKLIST=-customers:customer_interaction`) and run `mercato query_index rebuild --entity <entityId> --global` to repopulate projections and search tokens. The source records are never deleted by this option.
 
-Removing an ID from the setting across the same processes allows existing rebuild commands to repopulate its index; restoration still depends on successful maintenance. The source records are not deleted by this option.
+To reclaim historical space on existing installations without destructive database migrations, run `mercato query_index search-tokens:purge --excluded --include-index --tenant <tenantId>` (or `--all-tenants` in a classified maintenance context), which automatically resolves the effective default + env exclusion set plus reserved `query_index:*` types. Follow with `VACUUM FULL search_tokens; VACUUM FULL entity_indexes;` and plain `VACUUM search_tokens; VACUUM entity_indexes; ANALYZE;` to reclaim physical storage and repopulate PostgreSQL's Visibility Map. The scoped `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` command also remains available for projection-only cleanup (omitting `--org` targets only null-organization rows).
 
 ## Risks & Impact Review
 
@@ -49,8 +56,10 @@ Removing an ID from the setting across the same processes allows existing rebuil
 
 ## Resolved assumptions (autonomous defaults)
 
-- Leave the opt-in list empty by default so existing deployments retain their current search behavior.
-- Retain the platform's separate unconditional reserved-entity safeguards.
+- Ship a built-in default exclusion set (`DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES`, 31 verified high-churn join, log, webhook, token, cursor, and `customers:customer_interaction` entities), superseding the original empty-default assumption (#14330).
+- Make `OM_QUERY_INDEX_ENTITY_BLOCKLIST` additive on top of defaults with `-module:entity` opt-out syntax applied left-to-right (last entry wins), so setting an extra exclusion never accidentally drops defaults.
+- Retain the platform's separate unconditional reserved-entity safeguards (`RESERVED_SYSTEM_ENTITY_TYPES`) and audit-log token exclusions (`TOKEN_EXCLUDED_ENTITY_TYPES`).
+- Keep historical row reclamation as an explicit CLI operation (`search-tokens:purge --excluded --include-index`) rather than destructive deletes inside automatic database migrations.
 - Keep full-text and vector behavior outside this option because this issue concerns the query-index projection and its tokens.
 
 ## Implementation Plan (historical)
@@ -67,7 +76,7 @@ The operator reference is [JSONB indexing layer — entity exclusions](../../app
 
 | Behavior | Current source | Existing coverage inspected |
 | --- | --- | --- |
-| Empty default; trimmed exact IDs; no source scan for excluded reindex | [Predicate](../../packages/core/src/modules/query_index/lib/entity-exclusions.ts) and [reindexer](../../packages/core/src/modules/query_index/lib/reindexer.ts) | [Entity guard tests](../../packages/core/src/modules/query_index/__tests__/reindexer-entity-guard.test.ts) |
+| 31 built-in defaults; additive env + `-module:entity` opt-out (left-to-right); no source scan for excluded reindex | [Predicate](../../packages/core/src/modules/query_index/lib/entity-exclusions.ts) and [reindexer](../../packages/core/src/modules/query_index/lib/reindexer.ts) | [Exclusion & purge tests](../../packages/core/src/modules/query_index/__tests__/entity-exclusion-and-purge.test.ts) and [Entity guard tests](../../packages/core/src/modules/query_index/__tests__/reindexer-entity-guard.test.ts) |
 | Projection/token cleanup stays within entity, record, tenant and organization; blocked batch inserts nothing | [Indexer](../../packages/core/src/modules/query_index/lib/indexer.ts) and [batch writer](../../packages/core/src/modules/query_index/lib/batch.ts) | [PostgreSQL orphan-token tests](../../packages/core/src/modules/query_index/__tests__/stale-orphan-tokens.pg.test.ts) |
 | Blocked types report no index rows and do not schedule automatic reindex | [Hybrid engine](../../packages/core/src/modules/query_index/lib/engine.ts) | [Index presence tests](../../packages/core/src/modules/query_index/__tests__/index-any-rows.test.ts) and [auto-reindex tests](../../packages/core/src/modules/query_index/__tests__/auto-reindex-debounce.test.ts) |
 | CLI skips blocked rebuild/reindex entries; projection purge remains distinct | [CLI](../../packages/core/src/modules/query_index/cli.ts), [purge subscriber](../../packages/core/src/modules/query_index/subscribers/purge.ts) and [purge helper](../../packages/core/src/modules/query_index/lib/purge.ts) | Static source comparison with the operator reference; no CLI operation executed |
@@ -96,3 +105,4 @@ No schema, public route, event, ACL, CLI or runtime contract is changed by this 
 
 - 2026-12-14 — Proposed query-index entity exclusions.
 - 2026-12-16 — Reconciled merged implementation status, historical plan, exact-match pitfalls, query fallback, scoped cleanup limits, existing coverage and original author/review provenance; retained the original design path.
+- 2026-12-25 — Extended with built-in 31-entity `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES`, additive `OM_QUERY_INDEX_ENTITY_BLOCKLIST` semantics, `-module:entity` opt-out syntax, and `search-tokens:purge --excluded --include-index` reclamation guidance (#14330, PR #14332).
