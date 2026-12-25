@@ -202,14 +202,14 @@ test.describe('TC-CAT-14356: catalog read routes organization scoping (#14356)',
       });
       const scopedToken = await getAuthToken(request, scopedEmail, OMNIBUS_ACTOR_PASSWORD);
 
-      // Narrow user (`dashboards.view` only)
+      // Narrow user (`directory.organizations.view` only — no catalog view permissions)
       narrowRoleId = await createRoleFixture(request, superadminToken, {
         name: `qa-14356-narrow-${stamp}`,
         tenantId,
       });
       await setRoleAclFeatures(request, superadminToken, {
         roleId: narrowRoleId,
-        features: ['dashboards.view'],
+        features: ['directory.organizations.view'],
         organizations: [orgA],
       });
       const narrowEmail = `qa-14356-narrow-${stamp}@test.invalid`;
