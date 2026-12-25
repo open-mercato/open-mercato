@@ -63,10 +63,10 @@ Goal: make querying base entities together with custom fields fast and simple by
 
 ## Exclude entity types from the query index
 
-Out of the box, `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` (`packages/core/src/modules/query_index/lib/entity-exclusions.ts`) excludes **31 high-churn operational, log, join, webhook, token, cursor, and interaction entities** from `entity_indexes` and PostgreSQL `search_tokens`:
+Out of the box, `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` (`packages/core/src/modules/query_index/lib/entity-exclusions.ts`) excludes **32 high-churn operational, log, append-only price history, join, webhook, token, cursor, and interaction entities** from `entity_indexes` and PostgreSQL `search_tokens`:
 
 - **CRM (7):** `customers:customer_deal_company_link`, `customers:customer_deal_person_link`, `customers:customer_deal_stage_transition`, `customers:customer_interaction`, `customers:customer_label_assignment`, `customers:customer_person_company_link`, `customers:customer_tag_assignment`
-- **Catalog / Sales / Resources M:N join tables (5):** `catalog:catalog_product_category_assignment`, `catalog:catalog_product_tag_assignment`, `catalog:catalog_product_variant_relation`, `resources:resources_resource_tag_assignment`, `sales:sales_document_tag_assignment`
+- **Catalog / Sales / Resources append-only history & M:N join tables (6):** `catalog:catalog_price_history_entry`, `catalog:catalog_product_category_assignment`, `catalog:catalog_product_tag_assignment`, `catalog:catalog_product_variant_relation`, `resources:resources_resource_tag_assignment`, `sales:sales_document_tag_assignment`
 - **Audit, operational logs, webhooks, tokens, scheduler executions, sync cursors (19):** `ai_assistant:ai_agent_run_step`, `ai_assistant:ai_agent_run_tool_call`, `ai_assistant:ai_token_usage_event`, `audit_logs:access_log`, `audit_logs:action_log`, `business_rules:rule_execution_log`, `communication_channels:channel_ingest_dead_letter`, `communication_channels:message_channel_link`, `communication_channels:system_email_delivery`, `data_sync:sync_cursor`, `data_sync:sync_mapping`, `integrations:integration_log`, `integrations:sync_external_id_mapping`, `messages:message_access_token`, `payment_gateways:webhook_processed_event`, `scheduler:scheduled_job_execution`, `scheduler:scheduled_job_occurrence`, `shipping_carriers:carrier_webhook_processed_event`, `workflows:workflow_event`
 
 Use `OM_QUERY_INDEX_ENTITY_BLOCKLIST` (comma-separated exact `module:entity` IDs) to adjust this effective set **additively**, evaluated left-to-right (last entry wins):
@@ -92,7 +92,7 @@ If a deployment relies on indexed custom-field queries (such as encrypted `cf:*`
 
 ### Reclaiming historical space on existing databases
 
-Configuration alone does not delete historical rows written before an entity was excluded. To purge historical `search_tokens`, `entity_indexes`, and `entity_index_coverage` rows for all effectively excluded entities (the 31 built-in defaults plus any additive `OM_QUERY_INDEX_ENTITY_BLOCKLIST` entries and reserved `query_index:*` types):
+Configuration alone does not delete historical rows written before an entity was excluded. To purge historical `search_tokens`, `entity_indexes`, and `entity_index_coverage` rows for all effectively excluded entities (the 32 built-in defaults plus any additive `OM_QUERY_INDEX_ENTITY_BLOCKLIST` entries and reserved `query_index:*` types):
 
 ```bash
 # Scoped to one tenant (add --org <organizationId> to narrow further, or --dry-run to preview):
