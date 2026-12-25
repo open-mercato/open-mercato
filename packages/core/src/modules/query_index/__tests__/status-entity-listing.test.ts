@@ -330,4 +330,30 @@ describe('query_index status route — entity listing and coverage semantics', (
     expect(entityIds).toEqual([SEARCH_ENTITY])
     expect(items[0]?.queryIndexOk).toBe(true)
   })
+
+  it('omits default-excluded entities when env is unset and includes them when opted back in via -entity', async () => {
+    const defaultExcluded = 'customers:customer_interaction'
+    mockFlattenSystemEntityIds.mockReturnValue([...ALL_ENTITIES, defaultExcluded])
+    mockReadCoverageSnapshots.mockImplementation(async (_db: unknown, batch: { entityTypes: string[] }) => {
+      const map = new Map()
+      for (const id of batch.entityTypes) {
+        if (id === SEARCH_ENTITY) map.set(id, snapshot(44, 44))
+        if (id === CF_ENTITY) map.set(id, snapshot(3, 3))
+        if (id === COVERED_ENTITY) map.set(id, snapshot(7, 7))
+        if (id === defaultExcluded) map.set(id, snapshot(12, 12))
+      }
+      return map
+    })
+
+    const defaultRes = await GET(makeRequest())
+    expect(defaultRes.status).toBe(200)
+    const defaultIds = (await readItems(defaultRes)).map((item) => item.entityId)
+    expect(defaultIds).not.toContain(defaultExcluded)
+
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${defaultExcluded}`
+    const optedInRes = await GET(makeRequest())
+    expect(optedInRes.status).toBe(200)
+    const optedInIds = (await readItems(optedInRes)).map((item) => item.entityId)
+    expect(optedInIds).toContain(defaultExcluded)
+  })
 })
