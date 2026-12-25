@@ -1,4 +1,6 @@
 import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
+import { resolveWorkerCacheTenantId, runWithNormalizedCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
+import { currentDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -114,6 +116,7 @@ function reportFailures(event: string, results: QueuedDispatchResult[]): void {
 // queued event forever, and a warning that fires in steady state is one operators
 // learn to skip past.
 const eventsReportedWithoutSubscribers = new Set<string>()
+const QUEUED_CACHE_TENANT_SYMBOL = Symbol.for('@open-mercato/events/queued-cache-tenant')
 
 /**
  * Events worker handler.
@@ -129,100 +132,113 @@ export default async function handle(
     return
   }
 
-  const bus = resolveEventBus(ctx, event)
-  const inferredTenant = hasDatabaseInferredTenant(options)
-  const unprovenLegacyTenant = scopeProvenance !== eventScopeProvenanceVersion
-    && !inferredTenant
-    && trimToUndefined(options?.tenantId) !== undefined
-    && trimToUndefined(options?.organizationId) === undefined
-  if (unprovenLegacyTenant) {
-    logger.warn('Outbound webhook dispatch withheld for legacy queued event without producer scope provenance', {
-      event,
-      jobId: ctx.jobId,
-    })
-  }
-  const dispatchOptions = {
-    tenantId: options?.tenantId,
-    organizationId: options?.organizationId,
-    organizationIds: options?.organizationIds,
-    allowAllTenants: options?.allowAllTenants,
-    ...(inferredTenant || unprovenLegacyTenant ? databaseTenantInferred : {}),
-  }
-  // `ctx.resolve` is the per-job request container `createPerJobWorkerHandler`
-  // built for this job. Handing it to the bus keeps subscribers on that job's
-  // `em` instead of whichever container happened to construct the bus.
-  // `ctx.container` (when present) is that SAME container with `.register()` —
-  // see `SubscriberContext.container`'s own doc for why a bound resolve alone
-  // cannot support a persistent subscriber's trusted-auth override.
-  const results = await bus.dispatchQueued(
-    event,
-    payload,
-    dispatchOptions,
-    ctx.resolve,
-    ctx.container,
-    targetSubscriberIds,
-  )
+  const cacheTenantId = resolveWorkerCacheTenantId({
+    databaseContext: currentDatabaseExecutionContext(),
+    payload: job.payload,
+    metadata: job.metadata,
+  })
 
-  // A resolvable bus with an empty registry is the residual silent-loss path:
-  // `core/bootstrap.ts` logs and continues when `getModules()` fails, leaving a
-  // valid bus with no subscribers, and this job would then complete green.
-  // Zero subscribers is legitimate for an event nobody listens to, so this
-  // cannot throw - but at job-dispatch time it is more often a bug than a no-op,
-  // so make it visible rather than silent. Once per event name: see the note on
-  // `eventsReportedWithoutSubscribers`.
-  if (results.length === 0) {
-    const alreadyReported = eventsReportedWithoutSubscribers.has(event)
-    eventsReportedWithoutSubscribers.add(event)
-    if (alreadyReported) {
-      logger.debug('Queued event dispatched to zero subscribers', { event, jobId: ctx.jobId })
-      return
-    }
-    logger.warn('Queued event dispatched to zero subscribers', { event, jobId: ctx.jobId })
-    return
-  }
-
-  const failures = results.filter((result) => !result.ok)
-  if (
-    failures.length > 0 &&
-    failures.length < results.length &&
-    !targetSubscriberIds?.length &&
-    new Set(results.map((result) => result.subscriberId)).size === results.length &&
-    typeof bus.enqueueQueuedRetry === 'function'
-  ) {
-    for (const failure of failures) {
-      const failureError = new Error('[internal] Isolated event subscriber failed')
-      reportTelemetryError(failureError, { module: 'events', code: 'events.subscriber_failed' })
-      logger.error('Subscriber failed for event', {
+  await runWithNormalizedCacheTenant(cacheTenantId, async () => {
+    const bus = resolveEventBus(ctx, event)
+    const inferredTenant = hasDatabaseInferredTenant(options)
+    const unprovenLegacyTenant = scopeProvenance !== eventScopeProvenanceVersion
+      && !inferredTenant
+      && trimToUndefined(options?.tenantId) !== undefined
+      && trimToUndefined(options?.organizationId) === undefined
+    if (unprovenLegacyTenant) {
+      logger.warn('Outbound webhook dispatch withheld for legacy queued event without producer scope provenance', {
         event,
-        subscriberId: failure.subscriberId,
-        err: failureError,
+        jobId: ctx.jobId,
       })
     }
-    const unqueuedFailures: QueuedDispatchResult[] = []
-    for (const failure of failures) {
-      try {
-        await bus.enqueueQueuedRetry(event, payload, dispatchOptions, [failure.subscriberId])
-      } catch {
-        const enqueueError = new Error('[internal] Failed to enqueue isolated event retry')
-        reportTelemetryError(enqueueError, { module: 'events', code: 'events.retry_enqueue_failed' })
-        logger.error('Failed to enqueue isolated retry for subscriber', {
-          event,
-          subscriberId: failure.subscriberId,
-          err: enqueueError,
-        })
-        unqueuedFailures.push(failure)
-      }
+    const dispatchOptions = {
+      tenantId: options?.tenantId,
+      organizationId: options?.organizationId,
+      organizationIds: options?.organizationIds,
+      allowAllTenants: options?.allowAllTenants,
+      ...(inferredTenant || unprovenLegacyTenant ? databaseTenantInferred : {}),
     }
-    if (unqueuedFailures.length === 0) {
+    const queuedDispatchOptions = Object.defineProperty(
+      { ...dispatchOptions },
+      QUEUED_CACHE_TENANT_SYMBOL,
+      { value: cacheTenantId, enumerable: false },
+    )
+    // `ctx.resolve` is the per-job request container `createPerJobWorkerHandler`
+    // built for this job. Handing it to the bus keeps subscribers on that job's
+    // `em` instead of whichever container happened to construct the bus.
+    // `ctx.container` (when present) is that SAME container with `.register()` —
+    // see `SubscriberContext.container`'s own doc for why a bound resolve alone
+    // cannot support a persistent subscriber's trusted-auth override.
+    const results = await bus.dispatchQueued(
+      event,
+      payload,
+      queuedDispatchOptions,
+      ctx.resolve,
+      ctx.container,
+      targetSubscriberIds,
+    )
+
+    // A resolvable bus with an empty registry is the residual silent-loss path:
+    // `core/bootstrap.ts` logs and continues when `getModules()` fails, leaving a
+    // valid bus with no subscribers, and this job would then complete green.
+    // Zero subscribers is legitimate for an event nobody listens to, so this
+    // cannot throw - but at job-dispatch time it is more often a bug than a no-op,
+    // so make it visible rather than silent. Once per event name: see the note on
+    // `eventsReportedWithoutSubscribers`.
+    if (results.length === 0) {
+      const alreadyReported = eventsReportedWithoutSubscribers.has(event)
+      eventsReportedWithoutSubscribers.add(event)
+      if (alreadyReported) {
+        logger.debug('Queued event dispatched to zero subscribers', { event, jobId: ctx.jobId })
+        return
+      }
+      logger.warn('Queued event dispatched to zero subscribers', { event, jobId: ctx.jobId })
       return
     }
-    const failedIds = unqueuedFailures.map((failure) => failure.subscriberId).join(', ')
-    throw new Error(
-      `[internal] ${unqueuedFailures.length}/${results.length} subscriber(s) failed for event "${event}": ${failedIds}`,
-    )
-  }
 
-  reportFailures(event, results)
+    const failures = results.filter((result) => !result.ok)
+    if (
+      failures.length > 0 &&
+      failures.length < results.length &&
+      !targetSubscriberIds?.length &&
+      new Set(results.map((result) => result.subscriberId)).size === results.length &&
+      typeof bus.enqueueQueuedRetry === 'function'
+    ) {
+      for (const failure of failures) {
+        const failureError = new Error('[internal] Isolated event subscriber failed')
+        reportTelemetryError(failureError, { module: 'events', code: 'events.subscriber_failed' })
+        logger.error('Subscriber failed for event', {
+          event,
+          subscriberId: failure.subscriberId,
+          err: failureError,
+        })
+      }
+      const unqueuedFailures: QueuedDispatchResult[] = []
+      for (const failure of failures) {
+        try {
+          await bus.enqueueQueuedRetry(event, payload, dispatchOptions, [failure.subscriberId])
+        } catch {
+          const enqueueError = new Error('[internal] Failed to enqueue isolated event retry')
+          reportTelemetryError(enqueueError, { module: 'events', code: 'events.retry_enqueue_failed' })
+          logger.error('Failed to enqueue isolated retry for subscriber', {
+            event,
+            subscriberId: failure.subscriberId,
+            err: enqueueError,
+          })
+          unqueuedFailures.push(failure)
+        }
+      }
+      if (unqueuedFailures.length === 0) {
+        return
+      }
+      const failedIds = unqueuedFailures.map((failure) => failure.subscriberId).join(', ')
+      throw new Error(
+        `[internal] ${unqueuedFailures.length}/${results.length} subscriber(s) failed for event "${event}": ${failedIds}`,
+      )
+    }
+
+    reportFailures(event, results)
+  })
 }
 
 /**

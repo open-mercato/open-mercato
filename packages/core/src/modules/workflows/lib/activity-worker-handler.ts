@@ -36,6 +36,8 @@ import './activity-registry-bootstrap'
 import { createInvokeAgentTriggerGrantError, CallApiRefusalError, SUB_WORKFLOW_SIGNAL_NAME, type ActivityContext } from './activity-executor'
 import { getActivityType, type ActivityExecuteDeps } from './activity-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { runWithWorkerCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
+import { currentDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
@@ -90,9 +92,15 @@ export function createActivityWorkerHandler(
   em: EntityManager,
   container: AwilixContainer
 ): JobHandler<WorkflowActivityJob> {
-  return async (job, ctx) => {
-    const { payload } = job
-    const startTime = Date.now()
+  return async (job, ctx) => runWithWorkerCacheTenant(
+    {
+      databaseContext: currentDatabaseExecutionContext(),
+      payload: job.payload,
+      metadata: job.metadata,
+    },
+    async () => {
+      const { payload } = job
+      const startTime = Date.now()
 
     // Timer jobs (kind: 'timer') are a distinct flow — they resume a paused
     // workflow instance rather than executing an activity. Handle them first.
@@ -328,7 +336,8 @@ export function createActivityWorkerHandler(
       // Re-throw to let BullMQ handle retry
       throw error
     }
-  }
+    },
+  )
 }
 
 /**

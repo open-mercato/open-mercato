@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithWorkerCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createCredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { createIntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
@@ -35,6 +36,17 @@ export function parseFlagsAndValues(args: string[]): { flags: Set<string>; value
     }
   }
   return { flags, values }
+}
+
+export function createDiscordGatewayWorkerHandler(
+  container: Pick<Awaited<ReturnType<typeof createRequestContainer>>, 'resolve'>,
+): (job: { payload?: Record<string, unknown>; metadata?: Record<string, unknown> }) => Promise<void> {
+  return async (job) => {
+    await runWithWorkerCacheTenant(
+      { payload: job.payload, metadata: job.metadata },
+      () => gatewayHandle(job as never, { resolve: (name: string) => container.resolve(name) } as never),
+    )
+  }
 }
 
 /**
@@ -85,9 +97,7 @@ const startGateway: ModuleCli = {
     // The worker context only needs `.resolve`; the queue runner's own ctx does
     // not carry the DI container, so we close over the request container here
     // (mirrors workflows' `start-worker`).
-    const handler = async (job: { payload?: Record<string, unknown> }): Promise<void> => {
-      await gatewayHandle(job as never, { resolve: (name: string) => container.resolve(name) } as never)
-    }
+    const handler = createDiscordGatewayWorkerHandler(container)
 
     await runWorker({
       queueName: CHANNEL_DISCORD_GATEWAY_QUEUE,
