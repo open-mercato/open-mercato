@@ -55,6 +55,7 @@ import { stringifyEvalSetFile, type EvalSetTextFormat } from './lib/eval/evalSet
 import { EvalSetUnresolvedError, resolveSnapshotPin } from './lib/eval/manifest'
 import { collectRubricRefs, ensureAgentRubricsLoaded, ensureRubricLibrary } from './lib/eval/rubrics'
 import { buildEvalReport } from './lib/eval/report/buildEvalReport'
+import { resolveAgentRegistry } from './lib/sdk/agentRegistry'
 import { buildEvalErrorReport, type BuildEvalErrorReportInput } from './lib/eval/report/errorReport'
 import { renderEvalReportJunit } from './lib/eval/report/renderJunit'
 import { renderEvalReportMarkdown } from './lib/eval/report/renderMarkdown'
@@ -937,7 +938,10 @@ const evalGate: ModuleCli = {
     if (reportDir || (gate && failOnFlaky)) {
       try {
         const em = (container.resolve('em') as EntityManager).fork()
-        report = await buildEvalReport(em, scope, result.suiteRunId, { includePayloads })
+        report = await buildEvalReport(em, scope, result.suiteRunId, {
+          includePayloads,
+          agentRegistry: resolveAgentRegistry(container),
+        })
         if (!report) throw new Error(`[internal] eval suite run ${result.suiteRunId} is not in scope`)
       } catch (error) {
         const message = errorMessageOf(error)
@@ -1474,7 +1478,7 @@ const otelExport: ModuleCli = {
           orderBy: { createdAt: 'asc' },
           limit,
         }),
-      loadBundle: (runId) => loadRunExportBundle(em.fork(), runId),
+      loadBundle: (runId) => loadRunExportBundle(container, runId),
       enqueue: (payload, options) =>
         getAgentOrchestratorQueue(AGENT_ORCHESTRATOR_OTEL_EXPORT_QUEUE).enqueue(payload, options),
       writeLine: (line) => {

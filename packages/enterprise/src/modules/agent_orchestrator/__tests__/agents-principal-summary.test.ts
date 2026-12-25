@@ -1,18 +1,14 @@
 /** @jest-environment node */
 import { z } from 'zod'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import { summarizeAgentPrincipal } from '../lib/identity/agentPrincipalSummary'
 
 const loadAcl = jest.fn()
 const findWithDecryption = jest.fn()
-const getAuthFromRequest = jest.fn()
 const listAgentEntries = jest.fn()
 const getAgentEntry = jest.fn()
 const resolveScope = jest.fn()
-
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: (...args: unknown[]) => getAuthFromRequest(...args),
-}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
@@ -85,13 +81,14 @@ function principalRow(agentDefinitionId: string, enabled: boolean) {
   return { tenantId: TENANT, organizationId: ORG, agentDefinitionId, enabled }
 }
 
+const DEFAULT_AUTH: AuthContext = { sub: 'user-1', tenantId: TENANT, orgId: ORG, roles: [] }
+
 beforeEach(() => {
   loadAcl.mockReset()
   findWithDecryption.mockReset().mockResolvedValue([
     principalRow('claims.triage', true),
     principalRow('external.agent', false),
   ])
-  getAuthFromRequest.mockReset().mockResolvedValue({ sub: 'user-1', tenantId: TENANT, orgId: ORG })
   listAgentEntries.mockReset().mockReturnValue([DECLARED, EXTERNAL, PLAIN, DECLARED_UNSYNCED])
   getAgentEntry.mockReset().mockImplementation((id: string) =>
     [DECLARED, EXTERNAL, PLAIN, DECLARED_UNSYNCED].find((candidate) => candidate.id === id),
@@ -105,7 +102,7 @@ function grant(features: string[], isSuperAdmin = false) {
 
 async function listAgents(): Promise<PrincipalItem[]> {
   const { GET } = await import('../api/agents/route')
-  const response = await GET(new Request('http://localhost/api/agent_orchestrator/agents'))
+  const response = await GET(new Request('http://localhost/api/agent_orchestrator/agents'), { auth: DEFAULT_AUTH })
   expect(response.status).toBe(200)
   const body = (await response.json()) as { items: PrincipalItem[] }
   return body.items
@@ -115,6 +112,7 @@ async function getAgent(id: string): Promise<{ status: number; body: Record<stri
   const { GET } = await import('../api/agents/[id]/route')
   const response = await GET(new Request(`http://localhost/api/agent_orchestrator/agents/${id}`), {
     params: Promise.resolve({ id }),
+    auth: DEFAULT_AUTH,
   })
   return { status: response.status, body: (await response.json()) as Record<string, unknown> }
 }

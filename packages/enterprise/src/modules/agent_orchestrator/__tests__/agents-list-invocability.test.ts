@@ -1,12 +1,9 @@
 /** @jest-environment node */
 import { z } from 'zod'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { AgentRegistryEntry } from '../lib/sdk/defineAgent'
 
 const loadAcl = jest.fn()
-
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(),
-}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
@@ -63,13 +60,13 @@ async function listAgents(
   registry: AgentRegistryEntry[] = REGISTRY,
   auth: Record<string, unknown> = { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
 ): Promise<ListedAgent[]> {
-  const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { listAgentEntries } = await import('../lib/sdk/defineAgent')
-  ;(getAuthFromRequest as jest.Mock).mockResolvedValue(auth)
   ;(listAgentEntries as jest.Mock).mockReturnValue(registry)
   loadAcl.mockResolvedValue({ features: acl.features, isSuperAdmin: acl.isSuperAdmin === true, organizations: null })
   const { GET } = await import('../api/agents/route')
-  const response = await GET(new Request('http://localhost/api/agent_orchestrator/agents'))
+  const response = await GET(new Request('http://localhost/api/agent_orchestrator/agents'), {
+    auth: auth as unknown as AuthContext,
+  })
   expect(response.status).toBe(200)
   const body = (await response.json()) as { items: ListedAgent[] }
   return body.items
@@ -193,13 +190,13 @@ describe('GET /api/agent_orchestrator/agents invocability', () => {
   })
 
   it('fails closed to unrestricted agents when the ACL cannot be loaded', async () => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { listAgentEntries } = await import('../lib/sdk/defineAgent')
-    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
     ;(listAgentEntries as jest.Mock).mockReturnValue(REGISTRY)
     loadAcl.mockRejectedValue(new Error('[internal] rbac down'))
     const { GET } = await import('../api/agents/route')
-    const response = await GET(new Request('http://localhost/api/agent_orchestrator/agents'))
+    const response = await GET(new Request('http://localhost/api/agent_orchestrator/agents'), {
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', roles: [] },
+    })
     const body = (await response.json()) as { items: ListedAgent[] }
     expect(summarize(body.items)).toEqual([{ id: 'open.agent', invocable: true }])
   })

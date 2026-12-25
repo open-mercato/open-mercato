@@ -22,7 +22,7 @@ import {
   type ProcessInstanceStatus,
 } from '../../../data/entities'
 import type { AgentType } from '../../../data/validators'
-import { getAgentEntry } from '../../sdk/defineAgent'
+import { createAgentRegistryService, resolveAgentRegistry } from '../../sdk/agentRegistry'
 import { isRunManifestSpan, parseRunManifestAttributes, type RunManifestView } from '../runManifestView'
 
 export const RUN_EXPORT_ROOT_RUN_MAX_DEPTH = 10
@@ -188,8 +188,13 @@ function readEffectorProposalId(span: Pick<RunExportSpan, 'externalSpanId' | 'na
   return null
 }
 
-function resolveAgentLabel(agentId: string): string {
-  const label = getAgentEntry(agentId)?.label
+async function resolveAgentLabel(
+  source: RunExportBundleSource,
+  agentId: string,
+  scope: RunExportScope,
+): Promise<string> {
+  const registry = isEntityManager(source) ? createAgentRegistryService() : resolveAgentRegistry(source)
+  const label = (await registry.get(agentId, scope))?.label
   return typeof label === 'string' && label.trim().length > 0 ? label : agentId
 }
 
@@ -300,7 +305,7 @@ export async function loadRunExportBundle(
   const scope: RunExportScope = { tenantId: run.tenantId, organizationId: run.organizationId }
   const where = { tenantId: scope.tenantId, organizationId: scope.organizationId }
 
-  const [spanRows, toolCallRows, proposalRows, evalRows, guardrailRows, processRow, rootRunId] = await Promise.all([
+  const [spanRows, toolCallRows, proposalRows, evalRows, guardrailRows, processRow, rootRunId, agentLabel] = await Promise.all([
     em.find(
       AgentSpan,
       { ...where, agentRunId: run.id },
@@ -351,6 +356,7 @@ export async function loadRunExportBundle(
         )
       : Promise.resolve(null),
     resolveRootRunId(em, scope, run),
+    resolveAgentLabel(source, run.agentId, scope),
   ])
 
   const proposalIds = proposalRows.map((proposal) => proposal.id)
@@ -423,7 +429,7 @@ export async function loadRunExportBundle(
       completedAt: run.completedAt ?? null,
     },
     rootRunId,
-    agentLabel: resolveAgentLabel(run.agentId),
+    agentLabel,
     manifest,
     spans,
     effectorSpans,
