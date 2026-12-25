@@ -68,7 +68,7 @@ Add installation-wide OSS operational retention for `audit_logs.action_logs` con
 
 ### Phase 1: Shared privacy retention contract & CLI facts
 
-- [ ] 1.1 Extend `PrivacyDataClass` with `retentionInstallationDefault`, update `privacy-coverage.ts` and `module-facts.ts`, and add unit tests
+- [x] 1.1 Extend `PrivacyDataClass` with `retentionInstallationDefault`, update `privacy-coverage.ts` and `module-facts.ts`, and add unit tests — aeb4cfaeb01
 
 ### Phase 2: OSS `audit_logs` retention pruner, schedule & `database_usage` provider
 
