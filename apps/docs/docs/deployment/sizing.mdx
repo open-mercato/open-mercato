@@ -104,7 +104,7 @@ OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true
 
 # Enable async BullMQ queues when running a dedicated worker process
 QUEUE_STRATEGY=async
-REDIS_URL=redis://mercato-redis-local:6379
+REDIS_URL=redis://redis:6379
 ```
 
 Keep `SCHEDULE_AUTO_REINDEX=true` and `OPTIMIZE_INDEX_COVERAGE_STATS=false` (the defaults) while datasets are small-to-moderate so index coverage remains immediate. Watch `app` event-loop utilization and database pool wait times; once a single Node.js event loop approaches saturation, move to the Scale-out topology rather than only raising `DB_POOL_MAX` (see [Per-process capacity and scaling](./production-readiness#per-process-capacity-and-scaling)).
