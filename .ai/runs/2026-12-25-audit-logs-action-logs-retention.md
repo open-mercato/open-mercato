@@ -84,8 +84,8 @@ Add installation-wide OSS operational retention for `audit_logs.action_logs` con
 
 ### Phase 4: Integration tests, env templates, docs, specs & upgrade note
 
-- [ ] 4.1 Add `TC-AUDIT-LOGS-RET-001.spec.ts` and update `TC-PRIVACY-009.spec.ts` and `TC-PRIVACY-010.spec.ts`
-- [ ] 4.2 Update `.env.example`, sync template, update `retention.mdx`, GDPR specs/capability doc, and add upgrade note
+- [x] 4.1 Add `TC-AUDIT-LOGS-RET-001.spec.ts` and update `TC-PRIVACY-009.spec.ts` and `TC-PRIVACY-010.spec.ts` — 0b24619524
+- [x] 4.2 Update `.env.example`, sync template, update `retention.mdx`, GDPR specs/capability doc, and add upgrade note — a88b77f0aa
 
 ### Phase 5: Full validation gate, UI QA, code review & PR completion
 
