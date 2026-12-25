@@ -103,13 +103,32 @@ describe('scorer registry — skipped verdicts never fail a gate', () => {
 })
 
 describe('registry regression — Phase 1 must not move an online verdict', () => {
-  // MANDATED FIXTURE (b): shipped min_confidence returned {passed:false, score:0}
-  // when the run had no confidence. Skipping instead would have removed an
-  // existing failure from the aggregate and could flip AgentRun.evalPassed.
-  it('confidence_threshold FAILS (does not skip) when the run has no confidence', () => {
-    const verdict = runScorer('confidence_threshold', runView({ confidence: null }), null, { threshold: 0.5 })
-    expect(verdict.passed).toBe(false)
-    expect(verdict.score).toBe(0)
+  it('confidence_threshold FAILS closed on null confidence for proposal and null resultKind, and SKIPS for research and artifact (G24-B)', () => {
+    for (const resultKind of ['proposal', null] as const) {
+      const failed = runScorer('confidence_threshold', runView({ resultKind, confidence: null }), null, {
+        threshold: 0.5,
+      })
+      expect(failed.passed).toBe(false)
+      expect(failed.score).toBe(0)
+    }
+
+    for (const resultKind of ['research', 'artifact'] as const) {
+      const skippedVerdict = runScorer('confidence_threshold', runView({ resultKind, confidence: null }), null, {
+        threshold: 0.5,
+      })
+      expect(skippedVerdict.passed).toBeNull()
+      expect(skippedVerdict.score).toBeNull()
+      expect(skippedVerdict.evidence).toMatchObject({ reason: 'not_applicable' })
+    }
+
+    expect(
+      runScorer('confidence_threshold', runView({ resultKind: 'research', confidence: 0.8 }), null, { threshold: 0.5 })
+        .passed,
+    ).toBe(true)
+    expect(
+      runScorer('confidence_threshold', runView({ resultKind: 'research', confidence: 0.3 }), null, { threshold: 0.5 })
+        .passed,
+    ).toBe(false)
   })
 
   // MANDATED FIXTURE (a): required_keys is not folded into json_match precisely
