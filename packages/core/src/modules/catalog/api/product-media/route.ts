@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
@@ -43,22 +46,47 @@ export async function GET(request: Request) {
     request,
     allowAllOrganizations: true,
   })
+  const scope = organizationId === null
+    ? await resolveOrganizationScopeForRequest({ container, auth, request })
+    : null
+  const allowedOrganizationIds = organizationId
+    ? [organizationId]
+    : scope?.selectedId
+      ? [scope.selectedId]
+      : Array.isArray(scope?.filterIds)
+        ? Array.from(new Set(scope.filterIds))
+        : Array.isArray(scope?.allowedIds)
+          ? Array.from(new Set(scope.allowedIds))
+          : null
+  if (allowedOrganizationIds !== null && allowedOrganizationIds.length === 0) {
+    throw new CrudHttpError(404, { error: 'Product not found' })
+  }
+  const tenantId = scope?.tenantId ?? auth.tenantId ?? null
+  const organizationFilter = allowedOrganizationIds === null
+    ? {}
+    : allowedOrganizationIds.length === 1
+      ? { organizationId: allowedOrganizationIds[0] }
+      : { organizationId: { $in: allowedOrganizationIds } }
   const em = (container.resolve('em') as EntityManager).fork()
 
   const product = await em.findOne(
     CatalogProduct,
     {
       id: parsed.data.productId,
-      organizationId: organizationId ?? undefined,
-      tenantId: auth.tenantId ?? undefined,
+      ...organizationFilter,
+      ...(tenantId ? { tenantId } : {}),
     },
     { fields: ['id', 'organizationId', 'tenantId'] },
   )
   if (!product) {
     throw new CrudHttpError(404, { error: 'Product not found' })
   }
-  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
-  if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id))) {
+  const recordAccess = resolveRouteRecordReadGuard(
+    container,
+    { request, auth, requiredFeatures: metadata.GET.requireFeatures },
+    { organizationScope: { allowedOrganizationIds } },
+  )
+  if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id, { organizationId: product.organizationId }))) {
     throw new CrudHttpError(404, { error: 'Product not found' })
   }
 
@@ -67,8 +95,8 @@ export async function GET(request: Request) {
     {
       entityId: E.catalog.catalog_product,
       recordId: product.id,
-      organizationId: product.organizationId ?? undefined,
-      tenantId: product.tenantId ?? undefined,
+      ...(product.organizationId ? { organizationId: product.organizationId } : {}),
+      ...(product.tenantId ? { tenantId: product.tenantId } : {}),
     },
     { fields: ['id', 'fileName', 'url'] },
   )

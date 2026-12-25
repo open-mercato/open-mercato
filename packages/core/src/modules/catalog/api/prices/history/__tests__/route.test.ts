@@ -42,9 +42,11 @@ function matchesWhere(row: Row, where: Record<string, unknown>): boolean {
 }
 
 let dataset: Row[] = []
+let productRecords: Row[] = []
 let authValue: Record<string, unknown> | null = null
 let scopeValue: Scope = { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
 const findWithDecryptionMock = jest.fn()
+const findOneMock = jest.fn()
 const countMock = jest.fn()
 
 function queryRows(where: Record<string, unknown>, options?: { limit?: number }): Row[] {
@@ -59,6 +61,7 @@ function queryRows(where: Record<string, unknown>, options?: { limit?: number })
 
 const em = {
   fork: () => em,
+  findOne: (...args: unknown[]) => findOneMock(...args),
   count: (...args: unknown[]) => countMock(...args),
 }
 
@@ -142,6 +145,10 @@ describe('GET /api/catalog/prices/history', () => {
     authValue = { tenantId, sub: userId, orgId: organizationId }
     scopeValue = { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId }
     dataset = []
+    productRecords = [{ id: productId, tenantId, organizationId }]
+    findOneMock.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
+      productRecords.find((row) => matchesWhere(row, where)) ?? null,
+    )
     findWithDecryptionMock.mockImplementation(
       async (_em: unknown, _entity: unknown, where: Record<string, unknown>, options?: { limit?: number }) =>
         queryRows(where, options),
@@ -304,6 +311,27 @@ describe('GET /api/catalog/prices/history', () => {
     expect(firstPage.total).toBe(3)
     expect(secondPage.total).toBe(3)
     expect((secondPage.items as Row[]).map((item) => item.id)).toEqual([uuidFor(2)])
+  })
+
+  it('returns history for an allowed-org product under multi-org (__all__ / no-org) scope and hides foreign-org products', async () => {
+    scopeValue = {
+      selectedId: null,
+      filterIds: [organizationId, otherOrganizationId],
+      allowedIds: [organizationId, otherOrganizationId],
+      tenantId,
+    }
+    dataset = [makeRow(1)]
+    const allowed = await GET(scopedRequest(''))
+    expect(allowed.status).toBe(200)
+    expect(((await readJson(allowed)).items as Row[]).map((item) => item.id)).toEqual([uuidFor(1)])
+
+    const foreignOrgId = '77777777-7777-4777-8777-777777777777'
+    productRecords = [{ id: productId, tenantId, organizationId: foreignOrgId }]
+    findWithDecryptionMock.mockClear()
+    const foreign = await GET(scopedRequest(''))
+    expect(foreign.status).toBe(200)
+    expect(await readJson(foreign)).toEqual({ items: [], nextCursor: null })
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })
 })
 
