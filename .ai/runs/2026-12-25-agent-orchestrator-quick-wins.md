@@ -61,6 +61,8 @@ Deliver 5 independent, verified fixes in `packages/enterprise/src/modules/agent_
 
 ## Progress
 
+PR: #14354
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: G45-signal
@@ -87,4 +89,4 @@ Deliver 5 independent, verified fixes in `packages/enterprise/src/modules/agent_
 
 ### Phase 6: Validation
 
-- [ ] 6.1 Run scoped enterprise tests, typecheck, and i18n checks
+- [x] 6.1 Run scoped enterprise tests, typecheck, and i18n checks — 211aad77c56
