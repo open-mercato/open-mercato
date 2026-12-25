@@ -77,6 +77,8 @@ type ProcessDetail = {
   description?: string | null
   workflowId: string
   enabled: boolean
+  triggers?: unknown[]
+  inputDefaults?: Record<string, unknown> | null
 }
 
 async function readProcess(
@@ -714,5 +716,178 @@ test.describe('TC-AGENT-PROCDEF-009: process triggers keep workflow identity', (
       await deleteDefinitionIfExists(request, admin, processId)
       await deleteWorkflowDefinitionIfExists(request, admin, workflowDefinitionId)
     }
+  })
+
+  test('re-enabling or changing triggers/inputDefaults on an enabled workflow process requires start permission', async ({ request }) => {
+    test.setTimeout(90_000)
+    const admin = await getAuthToken(request, 'admin')
+    const { tenantId, organizationId } = getTokenScope(admin)
+    const stamp = randomUUID()
+    const password = `QaProcess1!${stamp}`
+    let workflowDefinitionId: string | null = null
+    let processId: string | null = null
+    const workflowKey = `qa-proc-13891-unchanged-${stamp}`
+
+    await withCredentialIsolatedRequest(async (provisioning) => {
+      const superadmin = await getAuthToken(provisioning, 'superadmin')
+      const roleIds: string[] = []
+      const userIds: string[] = []
+
+      try {
+        workflowDefinitionId = await createWorkflowDefinitionFixture(request, admin, {
+          workflowId: workflowKey,
+          workflowName: `QA TC-AGENT-PROCDEF-009 unchanged ${stamp}`,
+          version: 1,
+          enabled: true,
+          definition: callApiDefinition(),
+        })
+
+        const initialTriggers = [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }]
+        const created = await apiRequest(request, 'POST', DEFINITIONS, {
+          token: admin,
+          data: {
+            name: `TC-PROCDEF-009 unchanged ${stamp}`,
+            description: 'before',
+            workflowMode: 'workflow',
+            workflowId: workflowKey,
+            enabled: false,
+            triggers: initialTriggers,
+            inputDefaults: { mode: 'safe' },
+          },
+        })
+        expect(created.status()).toBe(201)
+        processId = (await readJsonSafe<{ id?: string }>(created))?.id ?? null
+        expect(processId).toBeTruthy()
+        const initial = await readProcess(request, admin, processId!)
+
+        const roleId = await createRoleFixture(provisioning, superadmin, {
+          name: `qa-proc-13891-unchanged-${stamp}`,
+          tenantId,
+        })
+        roleIds.push(roleId)
+        await setRoleAclFeatures(provisioning, superadmin, {
+          roleId,
+          features: [
+            'agent_orchestrator.proposals.view',
+            'agent_orchestrator.processes.view',
+            'agent_orchestrator.processes.manage',
+            'workflows.definitions.view',
+          ],
+          organizations: [organizationId],
+        })
+        const email = `qa-proc-13891-unchanged-${stamp}@example.test`
+        userIds.push(await createUserFixture(provisioning, superadmin, {
+          email,
+          password,
+          organizationId,
+          roles: [roleId],
+        }))
+        const manager = await getAuthToken(request, email, password)
+
+        const reEnableDenied = await apiRequest(request, 'PUT', DEFINITIONS, {
+          token: manager,
+          data: {
+            id: processId,
+            name: initial.name,
+            workflowMode: 'workflow',
+            workflowId: workflowKey,
+            enabled: true,
+          },
+        })
+        expect(reEnableDenied.status(), 're-enabling without start permission is refused').toBe(403)
+        expect((await readProcess(request, admin, processId!)).enabled).toBe(false)
+
+        const enabledByAdmin = await apiRequest(request, 'PUT', DEFINITIONS, {
+          token: admin,
+          data: {
+            id: processId,
+            name: initial.name,
+            workflowMode: 'workflow',
+            workflowId: workflowKey,
+            enabled: true,
+          },
+        })
+        expect(enabledByAdmin.status(), 'admin with start permission can re-enable').toBe(200)
+
+        const addEventTriggerDenied = await apiRequest(request, 'PUT', DEFINITIONS, {
+          token: manager,
+          data: {
+            id: processId,
+            name: initial.name,
+            workflowMode: 'workflow',
+            workflowId: workflowKey,
+            enabled: true,
+            triggers: [
+              ...initialTriggers,
+              { kind: 'event', eventPattern: 'customers.person.created', enabled: true },
+            ],
+          },
+        })
+        expect(addEventTriggerDenied.status(), 'adding event trigger without start permission is refused').toBe(403)
+
+        const dropManualGateDenied = await apiRequest(request, 'PUT', DEFINITIONS, {
+          token: manager,
+          data: {
+            id: processId,
+            name: initial.name,
+            workflowMode: 'workflow',
+            workflowId: workflowKey,
+            enabled: true,
+            triggers: [{ kind: 'manual', requireFeatures: [] }],
+          },
+        })
+        expect(dropManualGateDenied.status(), 'dropping manual requireFeatures without start permission is refused').toBe(403)
+
+        const changeDefaultsDenied = await apiRequest(request, 'PUT', DEFINITIONS, {
+          token: manager,
+          data: {
+            id: processId,
+            name: initial.name,
+            workflowMode: 'workflow',
+            workflowId: workflowKey,
+            enabled: true,
+            inputDefaults: { mode: 'escalated' },
+          },
+        })
+        expect(changeDefaultsDenied.status(), 'changing inputDefaults without start permission is refused').toBe(403)
+
+        const metadataAllowed = await apiRequest(request, 'PUT', DEFINITIONS, {
+          token: manager,
+          data: {
+            id: processId,
+            name: initial.name,
+            description: 'safe metadata update',
+            workflowMode: 'workflow',
+            workflowId: workflowKey,
+            enabled: true,
+            triggers: initialTriggers,
+            inputDefaults: { mode: 'safe' },
+          },
+        })
+        expect(metadataAllowed.status(), 'pure metadata edit without start permission still succeeds').toBe(200)
+
+        const disableAllowed = await apiRequest(request, 'PUT', DEFINITIONS, {
+          token: manager,
+          data: {
+            id: processId,
+            name: initial.name,
+            workflowMode: 'workflow',
+            workflowId: workflowKey,
+            enabled: false,
+          },
+        })
+        expect(disableAllowed.status(), 'deactivating without start permission still succeeds').toBe(200)
+        expect(await readProcess(request, admin, processId!)).toMatchObject({
+          description: 'safe metadata update',
+          enabled: false,
+          inputDefaults: { mode: 'safe' },
+        })
+      } finally {
+        await deleteDefinitionIfExists(request, admin, processId)
+        await deleteWorkflowDefinitionIfExists(request, admin, workflowDefinitionId)
+        for (const id of userIds) await deleteUserIfExists(provisioning, superadmin, id)
+        for (const id of roleIds) await deleteRoleIfExists(provisioning, superadmin, id)
+      }
+    })
   })
 })

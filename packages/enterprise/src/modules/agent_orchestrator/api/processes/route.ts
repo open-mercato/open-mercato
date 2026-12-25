@@ -36,6 +36,7 @@ import {
 import { authorizeProcessWorkflowEdit, authorizeProcessWorkflowGrant } from '../../lib/processes/workflowGrant'
 import { authorizeProcessWorkflowStart } from '../../lib/processes/workflowStart'
 import { syncProcessSchedule } from '../../lib/tasks/schedule'
+import { parseProcessTriggers } from '../../lib/tasks/triggers'
 import {
   computeProcessKpiSummaries,
   type ProcessKpiSummary,
@@ -85,6 +86,37 @@ async function translatedProcessError(key: string, fallback: string): Promise<st
   }
 }
 
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJsonValue(item))
+  }
+  if (value && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key]
+      if (entry !== undefined) {
+        sorted[key] = canonicalizeJsonValue(entry)
+      }
+    }
+    return sorted
+  }
+  return value
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(canonicalizeJsonValue(left)) === JSON.stringify(canonicalizeJsonValue(right))
+}
+
+function processTriggersChanged(currentRaw: unknown, nextRaw: unknown): boolean {
+  if (nextRaw === undefined) return false
+  const currentNormalized = parseProcessTriggers(currentRaw)
+  const nextNormalized = parseProcessTriggers(nextRaw)
+  if (Array.isArray(currentRaw) && currentNormalized.length !== currentRaw.length) {
+    return !sameJsonValue(currentRaw, nextRaw)
+  }
+  return !sameJsonValue(currentNormalized, nextNormalized)
+}
+
 /**
  * Authorises a process write against the bound workflow's execution grant and
  * execution-edit rules BEFORE persisting the process row or materializing the
@@ -107,11 +139,17 @@ async function authorizeProcessWrite(
     tenantId: string
     organizationId: string
     workflowMode: ProcessWorkflowMode
+    currentWorkflowMode?: ProcessWorkflowMode
     workflowId: string | null
     currentWorkflowId?: string | null
     singleAgent?: ProcessSingleAgent | null
     milestones?: ProcessDefinition['milestones']
     enabled: boolean
+    currentEnabled?: boolean
+    triggers?: ProcessDefinitionUpdateInput['triggers']
+    currentTriggers?: ProcessDefinition['triggers']
+    inputDefaults?: ProcessDefinitionUpdateInput['inputDefaults']
+    currentInputDefaults?: ProcessDefinition['inputDefaults']
     grantedFeatures?: string[]
   },
 ): Promise<{ resolvedGrantedFeatures: string[] }> {
@@ -168,9 +206,28 @@ async function authorizeProcessWrite(
     return { resolvedGrantedFeatures: requestedGrant }
   }
 
-  const bindingChanged = Boolean(input.workflowId) && input.workflowId !== (input.currentWorkflowId ?? null)
-  if (bindingChanged && input.workflowId) {
-    const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId)
+  const bindingChanged =
+    Boolean(input.workflowId)
+    && (
+      input.workflowId !== (input.currentWorkflowId ?? null)
+      || (input.currentWorkflowMode !== undefined && input.currentWorkflowMode !== 'workflow')
+    )
+  const reEnabling = input.currentEnabled === false && input.enabled === true
+  const triggersChanged = processTriggersChanged(input.currentTriggers ?? [], input.triggers)
+  const inputDefaultsChanged =
+    input.inputDefaults !== undefined
+    && !sameJsonValue(input.currentInputDefaults ?? null, input.inputDefaults ?? null)
+
+  if (input.workflowId && (bindingChanged || reEnabling)) {
+    const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId, {
+      scope: targetScope,
+    })
+    if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
+  } else if (input.workflowId && input.enabled && (triggersChanged || inputDefaultsChanged)) {
+    const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId, {
+      scope: targetScope,
+      verifyDefinition: false,
+    })
     if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
   }
 
@@ -490,11 +547,17 @@ const crud = makeCrudRoute<
         tenantId: row.tenantId,
         organizationId: row.organizationId,
         workflowMode: binding.workflowMode,
+        currentWorkflowMode: row.workflowMode,
         workflowId: binding.workflowId ?? row.workflowId,
         currentWorkflowId: row.workflowId,
         singleAgent: input.singleAgent,
         milestones: nextMilestones,
         enabled: nextEnabled,
+        currentEnabled: row.enabled,
+        triggers: input.triggers,
+        currentTriggers: row.triggers,
+        inputDefaults: input.inputDefaults,
+        currentInputDefaults: row.inputDefaults,
         grantedFeatures: input.grantedFeatures,
       })
       if (binding.workflowMode === 'single_agent') {
@@ -554,7 +617,7 @@ const crud = makeCrudRoute<
       })
       if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
       if (input.workflowMode === 'workflow' && input.workflowId) {
-        const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId)
+        const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId, { scope })
         if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
       }
     },

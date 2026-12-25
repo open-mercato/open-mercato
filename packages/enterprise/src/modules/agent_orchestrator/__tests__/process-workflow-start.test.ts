@@ -13,20 +13,26 @@ function makeCtx(input: {
   held?: string[]
   rbacAvailable?: boolean
   workflowsAvailable?: boolean
+  selectedOrganizationId?: string
+  userHasAllFeatures?: jest.Mock
 }) {
   const held = new Set(input.held ?? [])
+  const userHasAllFeatures =
+    input.userHasAllFeatures
+    ?? jest.fn(async (_userId: string, features: string[]) =>
+      features.every((feature) => held.has(feature)),
+    )
   return {
     auth: input.userId === null ? null : { sub: input.userId ?? 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
-    selectedOrganizationId: 'org-1',
+    selectedOrganizationId: input.selectedOrganizationId ?? 'org-1',
     container: {
+      hasRegistration: (token: string) =>
+        token === 'workflowExecutor' ? input.workflowsAvailable !== false : true,
       resolve: (token: string) => {
         if (token === 'em') return {}
         if (token !== 'rbacService') throw new Error(`unexpected resolve(${token})`)
         if (input.rbacAvailable === false) throw new Error('[internal] rbacService not registered')
-        return {
-          userHasAllFeatures: async (_userId: string, features: string[]) =>
-            features.every((feature) => held.has(feature)),
-        }
+        return { userHasAllFeatures }
       },
     },
   } as never
@@ -75,5 +81,64 @@ describe('authorizeProcessWorkflowStart', () => {
       'admin-wf',
     )
     expect(failure?.status).toBe(503)
+  })
+
+  it('fails closed with 503 when the optional workflows module is unavailable', async () => {
+    const failure = await authorizeProcessWorkflowStart(
+      makeCtx({ held: ['workflows.instances.create'], workflowsAvailable: false }),
+      'admin-wf',
+    )
+    expect(failure?.status).toBe(503)
+    expect(findWorkflowDefinition).not.toHaveBeenCalled()
+  })
+
+  it('evaluates RBAC and workflow lookup in the explicit target scope instead of selectedOrganizationId', async () => {
+    const userHasAllFeatures = jest.fn(async () => true)
+    const failure = await authorizeProcessWorkflowStart(
+      makeCtx({
+        held: ['workflows.instances.create'],
+        selectedOrganizationId: 'org-parent',
+        userHasAllFeatures,
+      }),
+      'child-wf',
+      { scope: { tenantId: 'tenant-1', organizationId: 'org-child' } },
+    )
+    expect(failure).toBeNull()
+    expect(userHasAllFeatures).toHaveBeenCalledWith(
+      'user-1',
+      ['workflows.instances.create'],
+      { tenantId: 'tenant-1', organizationId: 'org-child' },
+    )
+    expect(findWorkflowDefinition).toHaveBeenCalledWith(
+      expect.anything(),
+      { workflowId: 'child-wf', tenantId: 'tenant-1', organizationId: 'org-child' },
+    )
+  })
+
+  it('checks only workflows.instances.create when verifyDefinition is false', async () => {
+    const userHasAllFeatures = jest.fn(async () => true)
+    const allowed = await authorizeProcessWorkflowStart(
+      makeCtx({
+        held: ['workflows.instances.create'],
+        workflowsAvailable: false,
+        userHasAllFeatures,
+      }),
+      'disabled-wf',
+      { scope: { tenantId: 'tenant-1', organizationId: 'org-child' }, verifyDefinition: false },
+    )
+    expect(allowed).toBeNull()
+    expect(userHasAllFeatures).toHaveBeenCalledWith(
+      'user-1',
+      ['workflows.instances.create'],
+      { tenantId: 'tenant-1', organizationId: 'org-child' },
+    )
+    expect(findWorkflowDefinition).not.toHaveBeenCalled()
+
+    const denied = await authorizeProcessWorkflowStart(
+      makeCtx({ held: ['agent_orchestrator.processes.manage'], workflowsAvailable: false }),
+      'disabled-wf',
+      { scope: { tenantId: 'tenant-1', organizationId: 'org-child' }, verifyDefinition: false },
+    )
+    expect(denied?.status).toBe(403)
   })
 })

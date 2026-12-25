@@ -3,12 +3,29 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { isWorkflowExecutorAvailable } from './workflowsAvailability'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'process-workflow-start' })
 
 export type ProcessWorkflowStartFailure = {
   status: number
   body: { error: string }
+}
+
+export type ProcessWorkflowStartScope = {
+  tenantId: string
+  organizationId: string
+}
+
+export type ProcessWorkflowStartOptions = {
+  scope?: ProcessWorkflowStartScope
+  /**
+   * When `false`, checks `workflows.instances.create` in `scope` without
+   * requiring the bound workflow definition to be active/published (used when
+   * editing triggers or `inputDefaults` on an already-bound enabled process).
+   * Defaults to `true`.
+   */
+  verifyDefinition?: boolean
 }
 
 type RbacServiceLike = {
@@ -49,17 +66,20 @@ async function translatedError(key: string, fallback: string): Promise<string> {
 
 /**
  * A process definition chooses the workflow every event, schedule, or manual
- * start will run. Binding one is therefore a start-authority decision: the
- * author must be allowed to start that workflow, and the workflow must exist
- * in the caller's tenant and organization.
+ * start will run. Binding, re-enabling, or changing execution triggers/defaults
+ * on one is therefore a start-authority decision: the author must be allowed to
+ * start that workflow in the target scope, and (unless `verifyDefinition` is
+ * `false`) the workflow must exist in that tenant and organization.
  */
 export async function authorizeProcessWorkflowStart(
   ctx: CrudCtx,
   workflowId: string,
+  options?: ProcessWorkflowStartOptions,
 ): Promise<ProcessWorkflowStartFailure | null> {
   const userId = ctx.auth?.sub ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const tenantId = options?.scope?.tenantId ?? ctx.auth?.tenantId ?? null
+  const organizationId =
+    options?.scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   if (!userId || !tenantId || !organizationId) {
     return {
       status: 403,
@@ -73,12 +93,8 @@ export async function authorizeProcessWorkflowStart(
   }
 
   let rbacService: RbacServiceLike
-  let findWorkflowDefinition: typeof import('@open-mercato/core/modules/workflows/lib/find-definition').findWorkflowDefinition
   try {
     rbacService = ctx.container.resolve('rbacService') as RbacServiceLike
-    ;({ findWorkflowDefinition } = (await import(
-      '@open-mercato/core/modules/workflows/lib/find-definition'
-    )) as typeof import('@open-mercato/core/modules/workflows/lib/find-definition'))
   } catch (error) {
     logger.warn('workflow start authorisation unavailable; refusing the bind', {
       error: error instanceof Error ? error.message : String(error),
@@ -107,6 +123,44 @@ export async function authorizeProcessWorkflowStart(
         error: await translatedError(
           'agent_orchestrator.errors.workflowStartPermissionRequired',
           'Binding a process workflow requires permission to start workflows.',
+        ),
+      },
+    }
+  }
+
+  if (options?.verifyDefinition === false) {
+    return null
+  }
+
+  if (!isWorkflowExecutorAvailable(ctx.container)) {
+    logger.warn('workflows module unavailable; refusing process workflow bind')
+    return {
+      status: 503,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowStartAuthUnavailable',
+          'Process workflows cannot be authorised right now — the workflows module is unavailable.',
+        ),
+      },
+    }
+  }
+
+  let findWorkflowDefinition: typeof import('@open-mercato/core/modules/workflows/lib/find-definition').findWorkflowDefinition
+  try {
+    ;({ findWorkflowDefinition } = (await import(
+      '@open-mercato/core/modules/workflows/lib/find-definition'
+    )) as typeof import('@open-mercato/core/modules/workflows/lib/find-definition'))
+  } catch (error) {
+    logger.warn('workflow start authorisation unavailable; refusing the bind', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    reportStartAuthError(error)
+    return {
+      status: 503,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowStartAuthUnavailable',
+          'Process workflows cannot be authorised right now — the workflows module is unavailable.',
         ),
       },
     }

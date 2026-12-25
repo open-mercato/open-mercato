@@ -5,6 +5,11 @@ const getAuthFromRequestMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const syncProcessScheduleMock = jest.fn(async () => undefined)
 const emitAgentOrchestratorEventMock = jest.fn(async () => undefined)
+const findWorkflowDefinitionMock = jest.fn()
+
+jest.mock('@open-mercato/core/modules/workflows/lib/find-definition', () => ({
+  findWorkflowDefinition: (...args: unknown[]) => findWorkflowDefinitionMock(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
@@ -66,9 +71,12 @@ function setupHarness(options: {
   selectedOrgId?: string
   entityOrgId?: string
   workflowAuthoringAvailable?: boolean
+  workflowExecutorAvailable?: boolean
   existingWorkflow?: Record<string, unknown> | null
   processEnabled?: boolean
   processWorkflowMode?: 'single_agent' | 'workflow'
+  processTriggers?: unknown[]
+  processInputDefaults?: Record<string, unknown> | null
 }) {
   const homeOrgId = options.homeOrgId ?? ORG_ID
   const selectedOrgId = options.selectedOrgId ?? ORG_ID
@@ -92,7 +100,8 @@ function setupHarness(options: {
         ? 'hand_authored_wf'
         : generatedWorkflowId(PROCESS_ID),
     milestones: [] as Array<{ key: string; label: string; order: number }>,
-    triggers: [] as unknown[],
+    triggers: (options.processTriggers ?? []) as unknown[],
+    inputDefaults: (options.processInputDefaults ?? null) as Record<string, unknown> | null,
     enabled: options.processEnabled ?? true,
     createdBy: ADMIN_ID,
     updatedAt: new Date('2026-12-24T00:00:00.000Z'),
@@ -172,6 +181,7 @@ function setupHarness(options: {
     em,
     rbacService,
     ...(options.workflowAuthoringAvailable === false ? {} : { workflowDefinitionAuthoring }),
+    ...(options.workflowExecutorAvailable === false ? {} : { workflowExecutor: {} }),
     dataEngine: {
       createOrmEntity,
       updateOrmEntity,
@@ -590,5 +600,193 @@ describe('PUT/POST /api/agent_orchestrator/processes — single-agent grant edit
     expect(processRow.workflowMode).toBe('workflow')
     expect(persistFlush).not.toHaveBeenCalled()
     expect(upsertOwnedDefinition).not.toHaveBeenCalled()
+  })
+})
+
+describe('PUT /api/agent_orchestrator/processes — workflow-mode start authorization (#13891)', () => {
+  beforeEach(() => {
+    findWorkflowDefinitionMock.mockReset()
+    findWorkflowDefinitionMock.mockResolvedValue({ workflowId: 'hand_authored_wf' })
+  })
+
+  it('refuses re-enabling a disabled workflow process without workflows.instances.create', async () => {
+    const { processRow, persistFlush } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: false,
+      processTriggers: [{ kind: 'event', eventPattern: 'customers.person.created', enabled: true }],
+    })
+
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(403)
+    expect(processRow.enabled).toBe(false)
+    expect(persistFlush).not.toHaveBeenCalled()
+  })
+
+  it('refuses adding triggers or changing inputDefaults on an enabled workflow process without workflows.instances.create', async () => {
+    const manualTriggers = [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }]
+    const triggerHarness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: true,
+      processTriggers: manualTriggers,
+      processInputDefaults: { mode: 'safe' },
+    })
+
+    const addEventRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          triggers: [
+            ...manualTriggers,
+            { kind: 'event', eventPattern: 'customers.person.created', enabled: true },
+          ],
+        }),
+      }),
+    )
+    expect(addEventRes.status).toBe(403)
+    expect(triggerHarness.persistFlush).not.toHaveBeenCalled()
+
+    const dropRequireFeaturesRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          triggers: [{ kind: 'manual', requireFeatures: [] }],
+        }),
+      }),
+    )
+    expect(dropRequireFeaturesRes.status).toBe(403)
+    expect(triggerHarness.persistFlush).not.toHaveBeenCalled()
+
+    const changeDefaultsRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          inputDefaults: { mode: 'escalated' },
+        }),
+      }),
+    )
+    expect(changeDefaultsRes.status).toBe(403)
+    expect(triggerHarness.persistFlush).not.toHaveBeenCalled()
+  })
+
+  it('still allows disabling and pure metadata edits (including unchanged triggers/inputDefaults) without workflows.instances.create', async () => {
+    const existingTriggers = [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }]
+    const existingDefaults = { a: 1, b: 2 }
+    const metadataHarness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: true,
+      processTriggers: existingTriggers,
+      processInputDefaults: existingDefaults,
+      workflowExecutorAvailable: false,
+    })
+
+    const renameRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Updated metadata name',
+          description: 'Safe description update',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          triggers: existingTriggers,
+          inputDefaults: { b: 2, a: 1 },
+        }),
+      }),
+    )
+    expect(renameRes.status).toBe(200)
+    expect(metadataHarness.processRow.name).toBe('Updated metadata name')
+
+    const disableRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Updated metadata name',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: false,
+        }),
+      }),
+    )
+    expect(disableRes.status).toBe(200)
+    expect(metadataHarness.processRow.enabled).toBe(false)
+    expect(findWorkflowDefinitionMock).not.toHaveBeenCalled()
+  })
+
+  it('authorizes workflow start in the target row organization when editing a descendant-org process', async () => {
+    const { rbacService } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage', 'workflows.instances.create'],
+      homeOrgId: ORG_ID,
+      selectedOrgId: ORG_ID,
+      entityOrgId: SECONDARY_ORG_ID,
+      processWorkflowMode: 'workflow',
+      processEnabled: false,
+    })
+
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Child org process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(
+      MANAGER_ID,
+      ['workflows.instances.create'],
+      { tenantId: TENANT_ID, organizationId: SECONDARY_ORG_ID },
+    )
+    expect(findWorkflowDefinitionMock).toHaveBeenCalledWith(
+      expect.anything(),
+      { workflowId: 'hand_authored_wf', tenantId: TENANT_ID, organizationId: SECONDARY_ORG_ID },
+    )
   })
 })

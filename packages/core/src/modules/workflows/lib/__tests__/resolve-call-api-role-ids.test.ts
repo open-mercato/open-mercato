@@ -237,10 +237,10 @@ describe('resolveCallApiRoleIds', () => {
     expect(calls.some((c) => c.entity === 'User' && c.filter.id === AUTHOR_ID)).toBe(false)
   })
 
-  test('refuses when metadata exists but initiatedBy is empty', async () => {
+  test('refuses when metadata exists but initiatedBy is empty or whitespace-only', async () => {
     setupCommonStubs({ authorRoleIds: ['role-admin'] })
 
-    const result = await resolveCallApiRoleIds({}, {
+    const nullResult = await resolveCallApiRoleIds({}, {
       id: 'inst-5',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -248,8 +248,34 @@ describe('resolveCallApiRoleIds', () => {
       metadata: { initiatedBy: null },
     })
 
-    expect(result).toEqual([])
-    expect(findOneCalls().some((c) => c.entity === 'User' && c.filter.id === AUTHOR_ID)).toBe(false)
+    expect(nullResult).toEqual([])
+
+    const blankResult = await resolveCallApiRoleIds({}, {
+      id: 'inst-5-blank',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      definitionId: DEFINITION_ID,
+      metadata: { initiatedBy: '   ' },
+    })
+
+    expect(blankResult).toEqual([])
+    expect(findOneCalls().some((c) => c.entity === 'User')).toBe(false)
+  })
+
+  test('trims padded manual initiatedBy in resolveCallApiRoleIds', async () => {
+    setupCommonStubs({ initiatorRoleIds: ['role-low-priv'] })
+
+    const result = await resolveCallApiRoleIds({}, {
+      id: 'inst-padded',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      definitionId: DEFINITION_ID,
+      metadata: { initiatedBy: `  ${INITIATOR_ID}  ` },
+    })
+
+    expect(result).toEqual(['role-low-priv'])
+    const userCalls = findOneCalls().filter((c) => c.entity === 'User')
+    expect(userCalls.map((c) => c.filter.id)).toEqual([INITIATOR_ID])
   })
 
   test('a soft-deleted definition never mints a key without an initiator', async () => {
@@ -378,5 +404,25 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
         metadata: { initiatedBy: 'error-handler:failed-1' },
       }),
     ).toBeNull()
+
+    expect(
+      await resolveWorkflowPrincipalUserId({}, {
+        id: 'inst-d',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: '   ' },
+      }),
+    ).toBeNull()
+
+    expect(
+      await resolveWorkflowPrincipalUserId({}, {
+        id: 'inst-e',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: `  ${INITIATOR_ID}  ` },
+      }),
+    ).toBe(INITIATOR_ID)
   })
 })

@@ -66,7 +66,8 @@ type ProcessExecutionJobPayload = {
  */
 function parseTriggeredByUser(triggeredBy: ProcessInstance['triggeredBy']): string | null {
   if (!triggeredBy || triggeredBy.kind !== 'manual') return null
-  return triggeredBy.ref ?? null
+  const ref = triggeredBy.ref?.trim()
+  return ref || null
 }
 
 function resolveProcessInitiatedBy(

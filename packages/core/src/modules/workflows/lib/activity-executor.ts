@@ -38,7 +38,7 @@ import {
   resolveWorkflowDefinitionExecutionUserId,
   WorkflowExecutionPrincipalMissingError,
 } from './definition-grant'
-import { isUnattendedWorkflowInitiator } from './unattended-initiator'
+import { isUnattendedWorkflowInitiator, normalizeWorkflowUserId } from './unattended-initiator'
 import {
   callWebhookConfigSchema,
   invokeAgentConfigSchema,
@@ -2226,8 +2226,7 @@ export async function resolveCallApiRoleIds(
   //    CALL_API never exceeds the initiator's permissions. Refuse if the
   //    initiator has no active scoped roles — do not fall back to the
   //    definition author, which would escalate the initiator's privileges.
-  const initiatorUserId = instance.metadata?.initiatedBy ?? null
-  if (isUnattendedWorkflowInitiator(initiatorUserId)) return []
+  const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
   if (initiatorUserId) {
     return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
   }
@@ -2269,8 +2268,7 @@ export async function resolveWorkflowPrincipalUserId(
     return resolveWorkflowDefinitionExecutionUserId(em, definition, null)
   }
 
-  const initiatorUserId = instance.metadata?.initiatedBy ?? null
-  if (isUnattendedWorkflowInitiator(initiatorUserId)) return null
+  const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
   if (initiatorUserId) return initiatorUserId
 
   return null
