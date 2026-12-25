@@ -28,6 +28,7 @@ import {
   MCP_TRANSPORT_AUTH_REJECTION_METRIC_UNIT,
   buildMcpAuditAccessLogInput,
   buildMcpTransportAuthAuditAccessLogInput,
+  createTransportAuthFailureRecorder,
   createTransportAuthRejectionLogger,
   MAX_AUDIT_ARG_KEYS,
   MAX_AUDIT_ARG_KEY_LENGTH,
@@ -37,6 +38,7 @@ import {
   mapToolResultToAuditOutcome,
   recordMcpToolCall,
   recordMcpTransportAuthFailure,
+  resetTransportAuthAuditStateForTests,
   resetTransportAuthRejectionLogStateForTests,
   resolveCorrelationId,
   type McpToolCallAuditEntry,
@@ -322,7 +324,7 @@ describe('extractSafeApiKeyPrefix', () => {
 })
 
 describe('recordMcpTransportAuthFailure', () => {
-  it('builds a tenant-scoped transport auth audit row', () => {
+  it('builds a tenant-scoped transport auth audit row with suppressedCount', () => {
     const input = buildMcpTransportAuthAuditAccessLogInput(makeTransportAuthEntry())
     expect(input).toEqual({
       tenantId: '11111111-1111-4111-8111-111111111111',
@@ -339,7 +341,16 @@ describe('recordMcpTransportAuthFailure', () => {
         outcome: 'denied',
         reason: 'session_token_invalid',
         correlationId: 'corr-transport-1',
+        suppressedCount: 0,
       },
+    })
+
+    const inactive = buildMcpTransportAuthAuditAccessLogInput(
+      makeTransportAuthEntry({ reason: 'tenant_inactive', suppressedCount: 4 }),
+    )
+    expect(inactive.context).toMatchObject({
+      reason: 'tenant_inactive',
+      suppressedCount: 4,
     })
   })
 
@@ -357,23 +368,125 @@ describe('recordMcpTransportAuthFailure', () => {
     expect(loggerMock.warn).not.toHaveBeenCalled()
   })
 
+  it('collapses repeated DB writes within a window while incrementing the metric on every rejection', async () => {
+    const log = jest.fn().mockResolvedValue({ id: 'row-1' })
+    const container = makeContainer({ log })
+    await recordMcpTransportAuthFailure(container, makeTransportAuthEntry({ reason: 'tenant_inactive', correlationId: 'corr-1' }))
+    await recordMcpTransportAuthFailure(container, makeTransportAuthEntry({ reason: 'tenant_inactive', correlationId: 'corr-2' }))
+    await recordMcpTransportAuthFailure(container, makeTransportAuthEntry({ reason: 'tenant_inactive', correlationId: 'corr-3' }))
+
+    expect(log).toHaveBeenCalledTimes(1)
+    expect(log.mock.calls[0][0].context).toMatchObject({
+      reason: 'tenant_inactive',
+      correlationId: 'corr-1',
+      suppressedCount: 0,
+    })
+    expect(recordTelemetryMetricMock).toHaveBeenCalledTimes(3)
+
+    resetTransportAuthAuditStateForTests()
+    await recordMcpTransportAuthFailure(container, makeTransportAuthEntry({ reason: 'tenant_inactive', correlationId: 'corr-4' }))
+    expect(log).toHaveBeenCalledTimes(2)
+  })
+
   it('does not throw when accessLogService is unavailable or throws', async () => {
-    await expect(recordMcpTransportAuthFailure(makeContainer(undefined), makeTransportAuthEntry())).resolves.toBeUndefined()
+    await expect(
+      recordMcpTransportAuthFailure(makeContainer(undefined), makeTransportAuthEntry({ apiKeyId: 'key-missing-svc' })),
+    ).resolves.toBeUndefined()
     expect(loggerMock.warn).toHaveBeenCalledWith(
       'MCP transport auth audit row dropped: accessLogService unavailable',
-      expect.objectContaining({ correlationId: 'corr-transport-1', reason: 'session_token_invalid' }),
+      expect.objectContaining({ correlationId: 'corr-transport-1', reason: 'session_token_invalid', suppressedCount: 0 }),
     )
 
     const log = jest.fn().mockRejectedValue(new Error('db down'))
-    await expect(recordMcpTransportAuthFailure(makeContainer({ log }), makeTransportAuthEntry())).resolves.toBeUndefined()
+    await expect(
+      recordMcpTransportAuthFailure(makeContainer({ log }), makeTransportAuthEntry({ apiKeyId: 'key-write-fail' })),
+    ).resolves.toBeUndefined()
     expect(loggerMock.warn).toHaveBeenCalledWith(
       'MCP transport auth audit write failed',
-      expect.objectContaining({ correlationId: 'corr-transport-1', reason: 'session_token_invalid' }),
+      expect.objectContaining({ correlationId: 'corr-transport-1', reason: 'session_token_invalid', suppressedCount: 0 }),
     )
     expect(reportErrorMock).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({ code: 'ai_assistant.mcp_transport_auth_audit_write_failed' }),
     )
+  })
+
+  describe('createTransportAuthFailureRecorder', () => {
+    it('rate-limits DB writes per (mcpServer, reason, apiKeyId) and reports suppressedCount on the next window', async () => {
+      let now = 1_000_000
+      const log = jest.fn().mockResolvedValue({ id: 'row-1' })
+      const container = makeContainer({ log })
+      const metricCalls: Array<{ reason: string; mcpServer: string }> = []
+      const recorder = createTransportAuthFailureRecorder({
+        windowMs: 60_000,
+        now: () => now,
+        onMetric: (reason, mcpServer) => metricCalls.push({ reason, mcpServer }),
+      })
+
+      // First failure writes a DB row
+      await expect(
+        recorder.record(container, makeTransportAuthEntry({ reason: 'tenant_inactive', apiKeyId: 'key-1', correlationId: 'corr-1' })),
+      ).resolves.toBe(true)
+
+      // Burst inside window is suppressed for DB writes, but metric still increments
+      now += 5_000
+      await expect(
+        recorder.record(container, makeTransportAuthEntry({ reason: 'tenant_inactive', apiKeyId: 'key-1', correlationId: 'corr-2' })),
+      ).resolves.toBe(false)
+      now += 10_000
+      await expect(
+        recorder.record(container, makeTransportAuthEntry({ reason: 'tenant_inactive', apiKeyId: 'key-1', correlationId: 'corr-3' })),
+      ).resolves.toBe(false)
+
+      // Different reason or different apiKeyId gets its own bucket
+      await expect(
+        recorder.record(container, makeTransportAuthEntry({ reason: 'session_token_invalid', apiKeyId: 'key-1', correlationId: 'corr-4' })),
+      ).resolves.toBe(true)
+      await expect(
+        recorder.record(container, makeTransportAuthEntry({ reason: 'tenant_inactive', apiKeyId: 'key-2', correlationId: 'corr-5' })),
+      ).resolves.toBe(true)
+
+      expect(log).toHaveBeenCalledTimes(3)
+      expect(log.mock.calls[0][0].context).toMatchObject({
+        reason: 'tenant_inactive',
+        apiKeyId: 'key-1',
+        correlationId: 'corr-1',
+        suppressedCount: 0,
+      })
+
+      // Next window writes one row carrying suppressedCount = 2
+      now += 60_000
+      await expect(
+        recorder.record(container, makeTransportAuthEntry({ reason: 'tenant_inactive', apiKeyId: 'key-1', correlationId: 'corr-6' })),
+      ).resolves.toBe(true)
+
+      expect(log).toHaveBeenCalledTimes(4)
+      expect(log.mock.calls[3][0].context).toMatchObject({
+        reason: 'tenant_inactive',
+        apiKeyId: 'key-1',
+        correlationId: 'corr-6',
+        suppressedCount: 2,
+      })
+      expect(metricCalls).toHaveLength(6)
+    })
+
+    it('enforces the maxKeys bound on rate-limit buckets', async () => {
+      const log = jest.fn().mockResolvedValue({ id: 'row-1' })
+      const container = makeContainer({ log })
+      const recorder = createTransportAuthFailureRecorder({
+        windowMs: 60_000,
+        maxKeys: 2,
+        now: () => 1_000_000,
+        onMetric: () => undefined,
+      })
+
+      await recorder.record(container, makeTransportAuthEntry({ apiKeyId: 'key-a' }))
+      await recorder.record(container, makeTransportAuthEntry({ apiKeyId: 'key-b' }))
+      await recorder.record(container, makeTransportAuthEntry({ apiKeyId: 'key-c' }))
+
+      expect(recorder.size()).toBe(2)
+      expect(log).toHaveBeenCalledTimes(3)
+    })
   })
 
   describe('with fake timers', () => {
@@ -395,6 +508,7 @@ describe('recordMcpTransportAuthFailure', () => {
         expect.objectContaining({
           correlationId: 'corr-transport-1',
           reason: 'session_token_invalid',
+          suppressedCount: 0,
           timeoutMs: MCP_AUDIT_WRITE_TIMEOUT_MS,
         }),
       )
