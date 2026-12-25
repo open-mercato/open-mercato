@@ -396,4 +396,46 @@ describe('domain ownership TXT proof, stale delete, and request-scoped guards (#
     expect((await DELETE(new Request(`${baseUrl}?id=${mappingId}`, { method: 'DELETE' }))).status).toBe(200)
     expect(mockCreateRequestContainer).toHaveBeenCalledTimes(1)
   })
+
+  it('returns localized 409 response from orgLimitGuard when an organization already has 2 domains', async () => {
+    registerMutationGuards([{ moduleId: 'customer_accounts', guards: domainGuards }])
+    mockService.findByOrganization.mockResolvedValueOnce([
+      mapping(organizationA, '55555555-5555-4555-8555-555555555551'),
+      mapping(organizationA, '55555555-5555-4555-8555-555555555552'),
+    ])
+
+    const response = await POST(createRequest(organizationA))
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: 'customer_accounts.domainMapping.registrationLimit',
+      guardId: 'customer_accounts.domain_mapping.org-limit',
+    })
+    expect(mockService.register).not.toHaveBeenCalled()
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns localized 409 response from hostnameUniqueGuard when an active domain belongs to another organization', async () => {
+    registerMutationGuards([{ moduleId: 'customer_accounts', guards: domainGuards }])
+    mockService.resolveByHostname.mockResolvedValueOnce({
+      domainMappingId: mappingId,
+      hostname: 'portal.example.test',
+      tenantId,
+      organizationId: organizationB,
+      orgSlug: null,
+      status: 'active',
+    })
+
+    const response = await POST(createRequest(organizationA))
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: 'customer_accounts.domainMapping.alreadyClaimed',
+      guardId: 'customer_accounts.domain_mapping.hostname-unique',
+    })
+    expect(mockService.register).not.toHaveBeenCalled()
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
+  })
 })

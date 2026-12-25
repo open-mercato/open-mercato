@@ -15,6 +15,7 @@ const DEAL_CHILDREN = [
   'customers:customer_comment',
   'customers:customer_activity',
   'customers:customer_interaction',
+  'customers:customer_deal_line_item',
 ] as const
 
 export const accessScopes: AccessScopeDeclarations = {
@@ -70,6 +71,10 @@ export const accessScopes: AccessScopeDeclarations = {
         'customers.interactions.complete',
         'customers.interactions.cancel',
       ],
+    }),
+    defineCommandBinding({
+      entityId: 'customers:customer_deal_line_item',
+      commandIds: ['customers.deal_line_items.create', 'customers.deal_line_items.update', 'customers.deal_line_items.delete'],
     }),
   ],
 }

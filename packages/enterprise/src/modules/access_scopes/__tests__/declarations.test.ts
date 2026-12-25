@@ -142,10 +142,11 @@ describe('access scope declaration helpers', () => {
     expect(bindings.filter((binding) => binding.kind === 'parent').map((binding) => binding.entityId).sort(compareCodeUnits)).toEqual([
       'customers:customer_activity',
       'customers:customer_comment',
+      'customers:customer_deal_line_item',
       'customers:customer_interaction',
     ])
     expect(accessScopes.commands?.flatMap((command) => command.commandIds)).toEqual(
-      expect.arrayContaining(['customers.deals.update', 'customers.deals.delete', 'customers.comments.create']),
+      expect.arrayContaining(['customers.deals.update', 'customers.deals.delete', 'customers.comments.create', 'customers.deal_line_items.create']),
     )
     expect(accessScopes.routes?.map((route) => route.path)).toContain('/api/customers/deals/[id]')
   })

@@ -1,3 +1,4 @@
+import { documentedCriteria } from './filingFixtures'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -67,6 +68,7 @@ type GeoJsonFeatureCollection = {
   features?: Array<{
     type?: string
     properties?: {
+      submissionId?: string
       plotId?: string
       supplierName?: string
     }
@@ -182,7 +184,7 @@ async function createRiskAssessment(
     token,
     data: {
       statementId,
-      criteria: {},
+      criteria: documentedCriteria,
       conclusion: 'negligible',
       ...overrides,
     },
@@ -266,15 +268,6 @@ async function deleteByCrudPath(
   await apiRequest(request, 'DELETE', `${path}?id=${encodeURIComponent(id)}`, { token }).catch(() => undefined)
 }
 
-function expectRetainUntilAboutFiveYears(retainUntil: string | null | undefined): void {
-  expect(typeof retainUntil === 'string' && retainUntil.length > 0, 'lifecycle.retainUntil should be present').toBe(true)
-  const expected = new Date()
-  expected.setUTCFullYear(expected.getUTCFullYear() + 5)
-  const actualTime = new Date(retainUntil ?? '').getTime()
-  expect(Number.isNaN(actualTime), 'lifecycle.retainUntil should parse as a date').toBe(false)
-  expect(Math.abs(actualTime - expected.getTime())).toBeLessThanOrEqual(7 * 24 * 60 * 60 * 1000)
-}
-
 /**
  * TC-EUDR-008: EUDR ecosystem surfaces.
  */
@@ -322,6 +315,14 @@ test.describe('TC-EUDR-008: Ecosystem surfaces', () => {
       expect(statements, 'dashboard response should include statements').toBeTruthy()
       expect(numberField(asRecord(statements?.byStatus), 'draft'), 'dashboard should count draft statements').toBeGreaterThanOrEqual(1)
       expect(numberField(dashboard, 'riskReviewsDueSoon'), 'dashboard should count risk reviews due soon').toBeGreaterThanOrEqual(1)
+      assessmentIds.push(await createRiskAssessment(request, token, assessedStatementId, {
+        reviewDueAt: isoDaysFromNow(180),
+      }))
+      const refreshed = await apiRequest(request, 'GET', DASHBOARD_PATH, { token })
+      expect(refreshed.status()).toBe(200)
+      const after = asRecord(await readJsonSafe(refreshed))
+      expect(numberField(after, 'riskReviewsDueSoon')).toBe(Number(dashboard?.riskReviewsDueSoon) - 1)
+      expect(asRecord(after?.queues)?.reviewsDue).not.toContainEqual(expect.objectContaining({ id: assessmentIds[0] }))
       const deadline = asRecord(dashboard?.deadline)
       // Assert against the reference-data constant, not a literal: the enforcement
       // date is law-versioned, and `daysLeft` counts down through zero on 2026-12-30.
@@ -351,9 +352,25 @@ test.describe('TC-EUDR-008: Ecosystem surfaces', () => {
     try {
       productId = await createCatalogProduct(request, token, stamp)
 
-      const suggestionsResponse = await apiRequest(request, 'GET', PRODUCT_MAPPING_SUGGESTIONS_PATH, { token })
-      expect(suggestionsResponse.status(), `GET mapping suggestions failed: ${suggestionsResponse.status()}`).toBe(200)
-      const suggestions = extractItems<SuggestionRow>(await readJsonSafe(suggestionsResponse))
+      const scan = async () => {
+        const suggestions: SuggestionRow[] = []
+        const visited = new Set<string>()
+        let cursor: string | null = null
+        do {
+          const path: string = PRODUCT_MAPPING_SUGGESTIONS_PATH + (cursor ? '?after=' + cursor : '')
+          const response = await apiRequest(request, 'GET', path, { token })
+          expect(response.status()).toBe(200)
+          const page = await readJsonSafe<{ items: SuggestionRow[]; nextCursor: string | null }>(response)
+          suggestions.push(...(page?.items ?? []))
+          cursor = page?.nextCursor ?? null
+          if (cursor) {
+            expect(visited.has(cursor)).toBe(false)
+            visited.add(cursor)
+          }
+        } while (cursor)
+        return suggestions
+      }
+      const suggestions = await scan()
       expect(suggestions).toContainEqual(expect.objectContaining({
         productId,
         suggestedCommodity: 'coffee',
@@ -372,9 +389,7 @@ test.describe('TC-EUDR-008: Ecosystem surfaces', () => {
       expect(mappings).toContainEqual(expect.objectContaining({ productId, commodity: 'coffee' }))
       for (const mapping of mappings) mappingIds.add(mapping.id)
 
-      const suggestionsAfterApplyResponse = await apiRequest(request, 'GET', PRODUCT_MAPPING_SUGGESTIONS_PATH, { token })
-      expect(suggestionsAfterApplyResponse.status(), `GET suggestions after apply failed: ${suggestionsAfterApplyResponse.status()}`).toBe(200)
-      const suggestionsAfterApply = extractItems<SuggestionRow>(await readJsonSafe(suggestionsAfterApplyResponse))
+      const suggestionsAfterApply = await scan()
       expect(suggestionsAfterApply.find((item) => item.productId === productId)).toBeUndefined()
 
       const duplicateApplyResponse = await apiRequest(request, 'POST', PRODUCT_MAPPING_SUGGESTIONS_APPLY_PATH, {
@@ -421,7 +436,14 @@ test.describe('TC-EUDR-008: Ecosystem surfaces', () => {
         commodity: 'coffee',
         statementId,
         plotIds: [plotId],
-        ...completeSubmissionFields(`${stamp}-export`, { geolocation: undefined }),
+        ...completeSubmissionFields(`${stamp}-export`, {
+          geolocation: {
+            type: 'FeatureCollection',
+            features: [[-48.5, -21.2], [-48.6, -21.3]].map((coordinates) => ({
+              type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates },
+            })),
+          },
+        }),
         status: 'verified',
       })
       assessmentId = await createRiskAssessment(request, token, statementId)
@@ -437,7 +459,7 @@ test.describe('TC-EUDR-008: Ecosystem surfaces', () => {
       expect(Object.prototype.hasOwnProperty.call(exportBody ?? {}, 'riskAssessment')).toBe(true)
       expect(Array.isArray(exportBody?.plots), 'export should include plots array').toBe(true)
       expect(Object.prototype.hasOwnProperty.call(exportBody ?? {}, 'lifecycle')).toBe(true)
-      expectRetainUntilAboutFiveYears(exportBody?.lifecycle?.retainUntil)
+      expect(exportBody?.lifecycle?.retainUntil).toBeNull()
 
       const geoJsonResponse = await apiRequest(
         request,
@@ -448,7 +470,7 @@ test.describe('TC-EUDR-008: Ecosystem surfaces', () => {
       expect(geoJsonResponse.status(), `GeoJSON export failed: ${geoJsonResponse.status()}`).toBe(200)
       const geoJson = await readJsonSafe<GeoJsonFeatureCollection>(geoJsonResponse)
       expect(geoJson?.type).toBe('FeatureCollection')
-      expect(geoJson?.features?.length ?? 0).toBeGreaterThanOrEqual(1)
+      expect(geoJson?.features?.filter((feature) => feature.properties?.submissionId === submissionId)).toHaveLength(2)
       expect(geoJson?.features?.some((feature) => (
         feature.properties?.plotId === plotId
         && typeof feature.properties?.supplierName === 'string'

@@ -79,14 +79,27 @@ export const plannerAvailabilityWeeklyReplaceSchema = z.object({
 
 export type PlannerAvailabilityWeeklyReplaceInput = z.infer<typeof plannerAvailabilityWeeklyReplaceSchema>
 
+export const PLANNER_DATE_SPECIFIC_MAX_DATES = 366
+export const PLANNER_DATE_SPECIFIC_MAX_WINDOWS = 24
+export const PLANNER_DATE_SPECIFIC_MAX_RULES = 1500
+
+const DATE_SPECIFIC_REPLACEMENT_LIMIT_REASON = 'planner_date_specific_replacement_limit'
+
+export function isDateSpecificReplacementLimitError(error: z.ZodError): boolean {
+  return error.issues.some((issue) => (
+    (issue.code === 'too_big' && issue.path.length === 1 && (issue.path[0] === 'dates' || issue.path[0] === 'windows'))
+    || (issue.code === 'custom' && (issue as { params?: Record<string, unknown> }).params?.reason === DATE_SPECIFIC_REPLACEMENT_LIMIT_REASON)
+  ))
+}
+
 export const plannerAvailabilityDateSpecificReplaceSchema = z.object({
   ...scopedCreateFields,
   subjectType: availabilitySubjectSchema,
   subjectId: z.string().uuid(),
   timezone: z.string().min(1),
   date: dateSpecificDateSchema.optional(),
-  dates: z.array(dateSpecificDateSchema).optional(),
-  windows: z.array(dateSpecificWindowSchema).default([]),
+  dates: z.array(dateSpecificDateSchema).max(PLANNER_DATE_SPECIFIC_MAX_DATES).optional(),
+  windows: z.array(dateSpecificWindowSchema).max(PLANNER_DATE_SPECIFIC_MAX_WINDOWS).default([]),
   isAvailable: z.boolean().default(true),
   kind: availabilityKindSchema.optional(),
   note: z.string().trim().max(200).optional().nullable(),
@@ -100,6 +113,17 @@ export const plannerAvailabilityDateSpecificReplaceSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ['date'],
       message: 'Date is required.',
+    })
+  }
+  const distinctDates = hasDates ? new Set(value.dates).size : (hasDate ? 1 : 0)
+  const effectiveKind = value.kind ?? (value.isAvailable === false ? 'unavailability' : 'availability')
+  const ruleCount = distinctDates * (effectiveKind === 'unavailability' ? 1 : value.windows.length)
+  if (ruleCount > PLANNER_DATE_SPECIFIC_MAX_RULES) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['windows'],
+      message: `Replacement cannot generate more than ${PLANNER_DATE_SPECIFIC_MAX_RULES} rules.`,
+      params: { reason: DATE_SPECIFIC_REPLACEMENT_LIMIT_REASON },
     })
   }
 })

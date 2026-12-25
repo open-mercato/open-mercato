@@ -5,6 +5,8 @@ import {
   type CheckRateLimitOptions,
   getClientIp,
   rateLimitUnavailableResponse,
+  resolveRateLimiterService,
+  shouldBypassRateLimitInTestMode,
   RATE_LIMIT_ERROR_KEY,
   RATE_LIMIT_ERROR_FALLBACK,
   RATE_LIMIT_FALLBACK_KEY,
@@ -15,7 +17,6 @@ import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { resolveVerifiedRateLimitClientId } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
@@ -77,18 +78,13 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
   try {
     if (failClosed && !readRateLimitEnabled()) return { error: null, compoundKey: null }
 
-    const isIntegrationTestMode = process.env.NODE_ENV !== 'production'
-      && parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
-      && process.env.OM_TEST_MODE === '1'
-      && process.env.OM_TEST_AUTH_RATE_LIMIT_MODE === 'opt-in'
-    if (isIntegrationTestMode) {
-      const rateLimitHeader = options.req.headers.get('x-om-test-rate-limit')
-      if (rateLimitHeader !== 'on') {
-        return { error: null, compoundKey: null }
-      }
+    if (shouldBypassRateLimitInTestMode(options.req, process.env, 'OM_TEST_AUTH_RATE_LIMIT_MODE')) {
+      return { error: null, compoundKey: null }
     }
 
-    const rateLimiterService = getCachedRateLimiterService()
+    const rateLimiterService = resolveRateLimiterService({
+      rateLimiterService: getCachedRateLimiterService(),
+    })
     if (!rateLimiterService) {
       if (!failClosed) return { error: null, compoundKey: null }
       const { translate } = await resolveTranslations()

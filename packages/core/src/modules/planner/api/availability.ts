@@ -120,6 +120,7 @@ const crud = makeCrudRoute({
             subjectType: input.subjectType,
             subjectId: input.subjectId,
             requiresUnavailability: input.kind === 'unavailability',
+            organizationId: input.organizationId,
           },
           translate,
         )
@@ -153,7 +154,7 @@ const crud = makeCrudRoute({
           const requiresUnavailability = record.kind === 'unavailability' || parsed.kind === 'unavailability'
           const access = await assertAvailabilityWriteAccess(
             ctx,
-            { subjectType, subjectId, requiresUnavailability },
+            { subjectType, subjectId, requiresUnavailability, organizationId: record.organizationId },
             translate,
           )
           if (!access.canManageAll) {
@@ -168,7 +169,7 @@ const crud = makeCrudRoute({
           const nextKind = parsed.kind ?? 'availability'
           await assertAvailabilityWriteAccess(
             ctx,
-            { subjectType, subjectId, requiresUnavailability: nextKind === 'unavailability' },
+            { subjectType, subjectId, requiresUnavailability: nextKind === 'unavailability', organizationId },
             translate,
           )
         }
@@ -198,7 +199,12 @@ const crud = makeCrudRoute({
         if (record) {
           await assertAvailabilityWriteAccess(
             ctx,
-            { subjectType: record.subjectType, subjectId: record.subjectId, requiresUnavailability: record.kind === 'unavailability' },
+            {
+              subjectType: record.subjectType,
+              subjectId: record.subjectId,
+              requiresUnavailability: record.kind === 'unavailability',
+              organizationId: record.organizationId,
+            },
             translate,
           )
         }

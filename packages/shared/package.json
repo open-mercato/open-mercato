@@ -85,9 +85,17 @@
       "types": "./src/lib/bootstrap/index.ts",
       "default": "./dist/lib/bootstrap/index.js"
     },
+    "./lib/encryption/kmsReadiness": {
+      "types": "./src/lib/encryption/kmsReadiness.ts",
+      "default": "./dist/lib/encryption/kmsReadiness.js"
+    },
     "./lib/bootstrap/dynamicLoader": {
       "types": "./src/lib/bootstrap/dynamicLoader.ts",
       "default": "./dist/lib/bootstrap/dynamicLoader.js"
+    },
+    "./lib/auth/cookies": {
+      "types": "./src/lib/auth/cookies.ts",
+      "default": "./dist/lib/auth/cookies.js"
     },
     "./lib/auth/principal-service": {
       "types": "./src/lib/auth/principal-service.ts",

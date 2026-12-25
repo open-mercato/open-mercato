@@ -8,7 +8,7 @@ This guide walks you through connecting your Akeneo PIM instance to Open Mercato
 
 ## Optional env preconfiguration
 
-If your deployment already knows the Akeneo credentials, you can preconfigure the integration automatically instead of filling the credentials form manually after every fresh install.
+If your deployment already knows the Akeneo credentials, you can preconfigure the integration automatically for the operator tenant created by `yarn initialize` (or tenants explicitly listed in `OM_INTEGRATION_PRESET_TENANTS`) instead of filling the credentials form manually after every fresh install. Self-service onboarding tenants never receive environment presets.
 
 Use these env vars:
 
@@ -21,6 +21,8 @@ OM_INTEGRATION_AKENEO_PASSWORD=yourpassword
 OM_INTEGRATION_AKENEO_ENABLED=true
 OM_INTEGRATION_AKENEO_FORCE_PRECONFIGURE=false
 ```
+
+`OM_INTEGRATION_AKENEO_ENABLED` defaults to `true`; set it to `false` to store credentials and mappings without enabling the integration immediately.
 
 To rerun the preset for an existing tenant:
 

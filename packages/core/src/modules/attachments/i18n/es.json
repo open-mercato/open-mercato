@@ -95,6 +95,7 @@
   "attachments.library.title": "Adjuntos",
   "attachments.library.upload.assignments.add": "Agregar asignación",
   "attachments.library.upload.assignments.description": "Opcionalmente vincule este archivo a registros existentes ahora o agréguelos después.",
+  "attachments.library.upload.assignments.empty": "Sin asignaciones aún.",
   "attachments.library.upload.assignments.href": "Enlace",
   "attachments.library.upload.assignments.id": "ID de registro",
   "attachments.library.upload.assignments.label": "Etiqueta",
@@ -229,7 +230,6 @@
   "attachments.partitions.table.title": "Título",
   "attachments.partitions.table.visibility": "Visibilidad",
   "attachments.partitions.title": "Particiones de archivos adjuntos",
-  "attachments.search.badge.section": "Sección",
   "attachments.search.fallback.title": "Sección del documento",
   "attachments.storage.nav.title": "Almacenamiento",
   "attachments.storageProviders.auth.env": "Variables de entorno",
@@ -257,6 +257,7 @@
   "attachments.storageProviders.errors.providerRequired": "Se requiere un proveedor de almacenamiento.",
   "attachments.storageProviders.errors.providerUnavailable": "La configuración del proveedor de almacenamiento no está disponible.",
   "attachments.storageProviders.errors.publicLinkExpired": "El enlace público ha caducado.",
+  "attachments.storageProviders.errors.reservedPartitionDenied": "Acceso denegado: esta partición de almacenamiento está reservada para uso del sistema.",
   "attachments.storageProviders.errors.uploadTokenInvalid": "El token de carga no es válido o ha caducado.",
   "attachments.storageProviders.gcs.description": "Almacena archivos en depósitos de Google Cloud Storage.",
   "attachments.storageProviders.gcs.label": "Almacenamiento en Google Cloud",
@@ -316,5 +317,6 @@
   "attachments.structure.status.pending": "En cola",
   "attachments.structure.status.processing": "Procesando",
   "attachments.structure.status.skipped": "Omitido",
-  "attachments.structure.summary": "{pages} páginas — {sections} secciones"
+  "attachments.structure.summary": "{pages} páginas — {sections} secciones",
+  "search.entityType.attachments.attachment_document_section": "Sección del documento"
 }

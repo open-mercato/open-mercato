@@ -1,6 +1,8 @@
+import { readApiAuthMode, readApiMethodMetadata, type RequireAuth } from '@open-mercato/shared/modules/api-auth'
+import { inspectApiRouteAuth, type ApiRouteAuthEntry } from './api-route-auth'
 import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
 import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
-import { sourceHasDefaultExport, sourceExportedHttpMethods } from './source-exports'
+import { sourceHasDefaultExport, sourceHasNamedExport, sourceExportedHttpMethods } from './source-exports'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -165,7 +167,7 @@ type WorkerGenerationEntry = DevSupervisorWorkerDescriptor & {
 }
 
 type RuntimeApiMethodMetadata = {
-  requireAuth?: boolean
+  requireAuth?: RequireAuth
   requireRoles?: string[]
   requireFeatures?: string[]
   /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
@@ -1452,6 +1454,14 @@ function hasDefaultExport(sourceFile: string): boolean {
   }
 }
 
+function sourceFileHasNamedExport(sourceFile: string, exportName: string): boolean {
+  try {
+    return sourceHasNamedExport(sourceFile, fs.readFileSync(sourceFile, 'utf8'), exportName)
+  } catch {
+    return false
+  }
+}
+
 function requiresRuntimePageMetadataFromSourceFile(sourceFile: string): boolean {
   const literal = extractNamedObjectLiteralSource(sourceFile, 'metadata')
   if (!literal) return false
@@ -2085,9 +2095,8 @@ function normalizeApiMethodMetadata(raw: unknown): RuntimeApiMethodMetadata | nu
   const source = raw as Record<string, unknown>
   const normalized: RuntimeApiMethodMetadata = {}
 
-  if (typeof source.requireAuth === 'boolean') {
-    normalized.requireAuth = source.requireAuth
-  }
+  const authMode = readApiAuthMode(source.requireAuth)
+  if (authMode !== undefined && authMode !== 'invalid') normalized.requireAuth = authMode
   if (Array.isArray(source.requireRoles)) {
     normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
   }
@@ -2112,20 +2121,12 @@ function normalizeApiMethodMetadata(raw: unknown): RuntimeApiMethodMetadata | nu
   return Object.keys(normalized).length > 0 ? normalized : null
 }
 
-function buildApiMetadataLiteral(metadata: unknown, method?: HttpMethod): string {
-  if (!metadata || typeof metadata !== 'object') return 'undefined'
-  const source = metadata as Record<string, unknown>
-  const methods: HttpMethod[] = method ? [method] : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+function buildApiMetadataLiteral(metadata: unknown, methods: HttpMethod[]): string {
   const normalized: Partial<Record<HttpMethod, RuntimeApiMethodMetadata>> = {}
-
-  for (const entryMethod of methods) {
-    const candidate = method ? source : source[entryMethod]
-    const value = normalizeApiMethodMetadata(candidate)
-    if (value) {
-      normalized[entryMethod] = value
-    }
+  for (const method of methods) {
+    const value = normalizeApiMethodMetadata(readApiMethodMetadata(metadata, method))
+    if (value) normalized[method] = value
   }
-
   return Object.keys(normalized).length > 0 ? toLiteral(normalized) : 'undefined'
 }
 
@@ -2172,6 +2173,37 @@ function buildManifestRouteLoader(importPath: string): WriterFunction {
       ])
     }),
   })
+}
+
+function buildManifestRouteMetadataLoader(importPath: string): WriterFunction {
+  return arrowFunction({
+    async: true,
+    body: block((writer) => {
+      writeStatements(writer, [
+        variableStatement({
+          name: 'mod',
+          initializer: awaitExpression(importExpression(sanitizeGeneratedModuleSpecifier(importPath))),
+        }),
+        returnStatement(
+          propertyAccess(asExpression(identifier('mod'), 'any'), 'generateMetadata'),
+        ),
+      ])
+    }),
+  })
+}
+
+function buildPageRouteManifestLoaders(options: {
+  type: 'frontend' | 'backend'
+  importPath: string
+  sourceFile: string
+}): GeneratedObjectEntry[] {
+  const entries: GeneratedObjectEntry[] = [
+    { name: 'load', value: buildManifestRouteLoader(options.importPath) },
+  ]
+  if (options.type === 'frontend' && sourceFileHasNamedExport(options.sourceFile, 'generateMetadata')) {
+    entries.push({ name: 'loadMetadata', value: buildManifestRouteMetadataLoader(options.importPath) })
+  }
+  return entries
 }
 
 function buildManifestApiLoader(importPath: string): WriterFunction {
@@ -2629,7 +2661,7 @@ async function processPageFiles(options: {
     ]
     const manifestEntry = objectLiteral([
       ...metadataEntries,
-      { name: 'load', value: buildManifestRouteLoader(importPath) },
+      ...buildPageRouteManifestLoaders({ type, importPath, sourceFile }),
     ])
     const shardImports = manifestImportStatement ? [manifestImportStatement] : []
     manifestRoutes.push(manifestEntry)
@@ -2728,7 +2760,7 @@ async function processPageFiles(options: {
     ]
     const manifestEntry = objectLiteral([
       ...metadataEntries,
-      { name: 'load', value: buildManifestRouteLoader(importPath) },
+      ...buildPageRouteManifestLoaders({ type, importPath, sourceFile }),
     ])
     const shardImports = manifestImportStatement ? [manifestImportStatement] : []
     manifestRoutes.push(manifestEntry)
@@ -2762,6 +2794,7 @@ async function processApiRoutes(options: {
   pkgImportBase: string
   eagerImports: string[]
   importIdRef: { value: number }
+  authAudit?: ApiRouteAuthEntry[]
 }): Promise<ApiRouteGenerationResult> {
   const { roots, modId, appImportBase, pkgImportBase, eagerImports, importIdRef } = options
   const apiApp = path.join(roots.appBase, 'api')
@@ -2775,6 +2808,11 @@ async function processApiRoutes(options: {
   const manifestApis: WriterFunction[] = []
   const manifestShardApis: RouteManifestShardEntry[] = []
   const metadataApis: RouteManifestShardEntry[] = []
+
+  const inspectAuth = (sourceFile: string, routePath: string, methods: HttpMethod[], metadata: unknown) => {
+    const entries = inspectApiRouteAuth(sourceFile, routePath, methods, metadata)
+    options.authAudit?.push(...entries)
+  }
 
   // route.* aggregations
   const routeFiles = scanModuleDir(roots, SCAN_CONFIGS.apiRoutes)
@@ -2799,7 +2837,9 @@ async function processApiRoutes(options: {
     if (!metadata && !hasNamedExport(sourceFile, 'metadata')) {
       console.warn(`[generate] ⚠ Route file exports handlers but no metadata — auth will default to required: ${sourceFile}`)
     }
-    const metadataLiteral = buildApiMetadataLiteral(metadata)
+    inspectAuth(sourceFile, resolvedPath, exportedMethods, metadata)
+    if (options.authAudit) continue
+    const metadataLiteral = buildApiMetadataLiteral(metadata, exportedMethods)
     const hasOpenApi = await moduleHasExport(sourceFile, 'openApi')
     const docsPart = hasOpenApi ? `, docs: ((${importName} as any).openApi as any)` : ''
     eagerImports.push(buildImportStatement(`* as ${importName}`, importPath))
@@ -2843,7 +2883,9 @@ async function processApiRoutes(options: {
     if (!metadata && !hasNamedExport(sourceFile, 'metadata')) {
       console.warn(`[generate] ⚠ Route file exports handlers but no metadata — auth will default to required: ${sourceFile}`)
     }
-    const metadataLiteral = buildApiMetadataLiteral(metadata)
+    inspectAuth(sourceFile, resolvedPath, exportedMethods, metadata)
+    if (options.authAudit) continue
+    const metadataLiteral = buildApiMetadataLiteral(metadata, exportedMethods)
     const hasOpenApi = await moduleHasExport(sourceFile, 'openApi')
     const docsPart = hasOpenApi ? `, docs: ((${importName} as any).openApi as any)` : ''
     eagerImports.push(buildImportStatement(`* as ${importName}`, importPath))
@@ -2897,7 +2939,9 @@ async function processApiRoutes(options: {
       const sourceModule = await loadModuleExportsFromSource<Record<string, unknown>>(sourceFile)
       const metadata = sourceModule?.metadata ?? extractNamedObjectLiteralExport(sourceFile, 'metadata')
       const resolvedPath = resolveApiPathFromMetadata(metadata, routePath)
-      const metadataLiteral = buildApiMetadataLiteral(metadata, method)
+      inspectAuth(sourceFile, resolvedPath, [method], metadata)
+      if (options.authAudit) continue
+      const metadataLiteral = buildApiMetadataLiteral(metadata, [method])
       const hasOpenApi = await moduleHasExport(sourceFile, 'openApi')
       const docsPart = hasOpenApi ? `, docs: ((${metaName} as any).openApi as any)` : ''
       const usesNamedMethod = !hasDefaultExport(sourceFile) && detectExportedHttpMethods(sourceFile).includes(method)
@@ -5800,6 +5844,30 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
   }
 
   return result
+}
+
+export async function auditApiRouteAuth(resolver: PackageResolver): Promise<ApiRouteAuthEntry[]> {
+  const discovery = await createModuleRegistryDiscovery(resolver, true)
+  const authAudit: ApiRouteAuthEntry[] = []
+  for (const { roots, modId, appImportBase, imps } of discovery.modules) {
+    await processApiRoutes({
+      roots, modId, appImportBase, pkgImportBase: imps.pkgBase, eagerImports: [], importIdRef: { value: 0 }, authAudit,
+    })
+  }
+  const derivedRoutes = writeDerivedCrudFormSectionRoutes({
+    modules: discovery.modules,
+    identities: discovery.identities,
+    requiresByModule: new Map(),
+    outputDir: resolver.getOutputDir(),
+    structureChecksum: discovery.getStructureChecksum(),
+    result: createGeneratorResult(),
+    quiet: true,
+    auditOnly: true,
+  })
+  for (const { routePath, methods } of derivedRoutes) {
+    for (const method of methods) authAudit.push({ path: routePath, method, mode: true })
+  }
+  return authAudit.sort((left, right) => left.path.localeCompare(right.path) || left.method.localeCompare(right.method))
 }
 
 export async function generateModuleRegistry(options: ModuleRegistryOptions): Promise<GeneratorResult> {

@@ -9,6 +9,8 @@ import {
 } from '@open-mercato/shared/lib/storage/storage-service'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
+  createReservedPartitionDeniedResponse,
+  isReservedSystemPartitionCode,
   mapStorageProviderHttpError,
   resolveStorageProviderRequest,
 } from '../../../../lib/storage-provider-http'
@@ -53,8 +55,12 @@ export async function GET(req: Request, ctx: RouteContext) {
   }
 
   const url = new URL(req.url)
+  const rawNamespace = url.searchParams.get('namespace') ?? ''
+  if (isReservedSystemPartitionCode(rawNamespace)) {
+    return createReservedPartitionDeniedResponse(t)
+  }
   const parsed = listQuerySchema.safeParse({
-    namespace: url.searchParams.get('namespace') ?? '',
+    namespace: rawNamespace,
     prefix: url.searchParams.get('prefix') ?? undefined,
     maxKeys: url.searchParams.get('maxKeys') ?? undefined,
     continuationToken: url.searchParams.get('continuationToken') ?? undefined,

@@ -137,7 +137,19 @@ test('fullSuitePatterns keep FULL_SUITE_PATTERN from the pre-resolver prepare jo
   assert.ok(match, 'FULL_SUITE_PATTERN not found in the frozen pre-resolver script')
   const legacyPatterns = match[1].split('|^').map((pattern, index) => (index === 0 ? pattern : `^${pattern}`))
   assert.deepEqual(config.fullSuitePatterns.slice(0, legacyPatterns.length), legacyPatterns)
-  assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), ['^scripts/ci/test-configs-omitted\\.sh$'])
+  assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), [
+    '^scripts/ci/test-configs-omitted\\.sh$',
+    '^\\.github/actions/',
+  ])
+})
+
+test('composite Yarn setup changes exercise integration and both package-scoped jobs', () => {
+  const changedFiles = ['.github/actions/setup-yarn-deps/action.yml']
+  assert.equal(resolve({ changedFiles }).level, 'full')
+  const jobs = jobScope({ changedFiles })
+  for (const name of ['core-timezone', 'documents-multi-instance']) {
+    assert.equal(jobs[name].run, true, name)
+  }
 })
 
 test('the prepare job no longer carries inline scope rules', () => {
@@ -886,7 +898,7 @@ test('prepare exposes run_<job> and <job>_reason for every package-scoped job', 
   const jobScopeIndex = steps.findIndex((step) => step.id === 'job-scope')
   const integrationScopeIndex = steps.findIndex((step) => step.id === 'integration-scope')
   assert.ok(integrationScopeIndex >= 0 && integrationScopeIndex < jobScopeIndex)
-  for (const stepName of ['Enable Corepack', 'Cache Yarn packages', 'Cache node_modules', 'Cache Turbo build outputs', 'Install dependencies', 'Plan integration shards']) {
+  for (const stepName of ['Setup Yarn dependencies', 'Cache Turbo build outputs', 'Plan integration shards']) {
     assert.ok(jobScopeIndex < steps.findIndex((step) => step.name === stepName), stepName)
   }
   assert.ok(steps.findIndex((step) => step.uses?.startsWith('actions/cache@')) > jobScopeIndex)
@@ -1625,10 +1637,10 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
   const integrationRunStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Run ephemeral integration tests with code coverage')
   assert.equal(integrationRunStep?.env?.OM_INTEGRATION_SPECS, '${{ needs.prepare.outputs.integration_specs }}')
 
-  const authRateLimitStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Verify staff and portal auth rate limits')
+  const authRateLimitStep = workflow.jobs['integration-profile-checks'].steps.find((step) => step.name === 'Verify staff and portal auth rate limits')
   assert.ok(authRateLimitStep?.if?.includes("needs.prepare.outputs.run_auth_rate_limit != 'false'"))
 
-  const configsOmittedStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Verify Entities settings with Configs omitted')
+  const configsOmittedStep = workflow.jobs['integration-profile-checks'].steps.find((step) => step.name === 'Verify Entities settings with Configs omitted')
   assert.ok(configsOmittedStep?.if?.includes("needs.prepare.outputs.run_configs_omitted != 'false'"))
 
   assert.ok(workflow.jobs['docker-build'].if?.includes("needs.prepare.outputs.run_docker_build != 'false'"))
@@ -1661,10 +1673,14 @@ test('resolveJobScope counts only packages changed directly, narrowed to the mod
   assert.deepEqual(pr11511['core-timezone'], { run: true, reason: 'changed or ci-area labelled: @open-mercato/core', packages: ['@open-mercato/core'] })
   assert.deepEqual(pr11511['documents-multi-instance'].packages, ['@open-mercato/core'], 'sales has Postgres suites')
 
+  const dashboardsOnly = directJobScope({ changedFiles: ['packages/core/src/modules/dashboards/lib/widgetRegistry.ts'] })
+  assert.equal(dashboardsOnly['core-timezone'].run, true)
+  assert.equal(dashboardsOnly['documents-multi-instance'].run, false, 'dashboards has no Postgres suite in documents-multi-instance')
+  assert.match(dashboardsOnly['documents-multi-instance'].reason, /^out of scope · /)
+
   const auditOnly = directJobScope({ changedFiles: ['packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts'] })
   assert.equal(auditOnly['core-timezone'].run, true)
-  assert.equal(auditOnly['documents-multi-instance'].run, false, 'audit_logs has no Postgres suite in documents-multi-instance')
-  assert.match(auditOnly['documents-multi-instance'].reason, /^out of scope · /)
+  assert.deepEqual(auditOnly['documents-multi-instance'].packages, ['@open-mercato/core'], 'audit_logs has a Postgres recovery suite in documents-multi-instance')
 
   const coreOutsideModules = directJobScope({ changedFiles: ['packages/core/src/__tests__/money-numeric-widening-migrations.integration.test.ts'] })
   assert.deepEqual(coreOutsideModules['documents-multi-instance'].packages, ['@open-mercato/core'])
@@ -1753,10 +1769,10 @@ test('documents-multi-instance core modules cover every module the core Postgres
 })
 
 test('the job-scope step scopes by directly changed workspaces and emits the matched packages', () => {
-  const audit = runJobScopeStep({ changes: { 'packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts': '' } })
-  assert.equal(audit.values.run_core_timezone, 'true')
-  assert.equal(audit.values.core_timezone_packages, '@open-mercato/core')
-  assert.equal(audit.values.run_documents_multi_instance, 'false')
+  const dashboards = runJobScopeStep({ changes: { 'packages/core/src/modules/dashboards/lib/widgetRegistry.ts': '' } })
+  assert.equal(dashboards.values.run_core_timezone, 'true')
+  assert.equal(dashboards.values.core_timezone_packages, '@open-mercato/core')
+  assert.equal(dashboards.values.run_documents_multi_instance, 'false')
 
   const cache = runJobScopeStep({ changes: { 'packages/cache/src/index.ts': '' } })
   assert.equal(cache.values.run_core_timezone, 'false')

@@ -87,7 +87,7 @@ jest.mock('../../../../components/detail/hooks/useCustomerDictionary', () => ({
   invalidateCustomerDictionary: jest.fn(async () => {}),
 }))
 
-jest.mock('../../../../components/detail/assignableStaff', () => ({
+jest.mock('@open-mercato/core/modules/customers/lib/assignableStaff', () => ({
   fetchAssignableStaffMembers: jest.fn(async () => []),
   mapAssignableStaffToFilterOptions: jest.fn(() => []),
   ensureCurrentUserFilterOption: jest.fn((options: unknown[]) => options),
@@ -99,8 +99,9 @@ const DEAL_ID = '11111111-1111-4111-8111-111111111111'
 const CREATED_AT = '2026-01-05T10:00:00.000Z'
 const UPDATED_AT = '2026-02-10T10:00:00.000Z'
 const EXPECTED_CLOSE_AT = '2026-03-20T10:00:00.000Z'
+const LAST_CONTACTED_AT = '2026-03-16T12:00:00.000Z'
 
-function mockDealsRoutes() {
+function mockDealsRoutes(withColumnChooser = false) {
   ;(apiCall as jest.Mock).mockImplementation(async (input: unknown) => {
     const url = typeof input === 'string' ? input : String(input)
     if (url.startsWith('/api/customers/deals?') || url === '/api/customers/deals') {
@@ -116,6 +117,7 @@ function mockDealsRoutes() {
               created_at: CREATED_AT,
               updated_at: UPDATED_AT,
               expected_close_at: EXPECTED_CLOSE_AT,
+              last_contacted_at: LAST_CONTACTED_AT,
             },
           ],
           total: 1,
@@ -124,6 +126,9 @@ function mockDealsRoutes() {
         response: {},
         cacheStatus: null,
       }
+    }
+    if (withColumnChooser && url === '/api/auth/feature-check') {
+      return { ok: true, status: 200, result: { granted: ['perspectives.use'] }, response: {}, cacheStatus: null }
     }
     if (url.startsWith('/api/perspectives/')) {
       return { ok: false, status: 404, result: null, response: {}, cacheStatus: null }
@@ -140,6 +145,20 @@ beforeEach(() => {
   jest.clearAllMocks()
   searchParams = new URLSearchParams('')
   mockDealsRoutes()
+})
+
+it('reveals Last contacted through the column chooser without enabling sorting', async () => {
+  mockDealsRoutes(true)
+  renderWithProviders(<CustomersDealsPage />, { dict })
+  await screen.findByText('Acme renewal')
+  const expectedDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(LAST_CONTACTED_AT))
+  expect(screen.queryByText('Last contacted')).not.toBeInTheDocument()
+  expect(screen.queryByText(expectedDate)).not.toBeInTheDocument()
+  fireEvent.click(await screen.findByTestId('data-table-open-views-sidebar'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Dates' }))
+  fireEvent.click(await screen.findByText('Last contacted'))
+  expect((await screen.findByText(expectedDate)).closest('td')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Last contacted' })).not.toBeInTheDocument()
 })
 
 describe('Deals list — the Created column', () => {

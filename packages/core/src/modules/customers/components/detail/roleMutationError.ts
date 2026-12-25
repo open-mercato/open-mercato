@@ -1,8 +1,13 @@
+import {
+  extractOptimisticLockConflict,
+  extractRecordLockConflict,
+} from '@open-mercato/ui/backend/utils/optimisticLock'
 import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
 
 type TranslateFn = (key: string, fallback?: string, params?: Record<string, string | number>) => string
 
 const GENERIC_HTTP_MESSAGE_PATTERN = /^Request failed \(\d+\)$/
+const RAW_CONFLICT_ERROR_TOKENS = new Set(['record_modified', 'record_lock_conflict'])
 
 export function getRoleMutationErrorStatus(error: unknown): number | null {
   if (!error || typeof error !== 'object') return null
@@ -51,7 +56,20 @@ export function resolveRoleMutationErrorMessage(
     return fallback
   }
 
+  if (extractOptimisticLockConflict(error) || extractRecordLockConflict(error)) {
+    return t(
+      'ui.forms.flash.recordModified',
+      'This record was modified by someone else. Refresh and try again.',
+    )
+  }
+
   const serverReason = extractServerReason(error, t)
+  if (status === 409 && serverReason && RAW_CONFLICT_ERROR_TOKENS.has(serverReason)) {
+    return t(
+      'ui.forms.flash.recordModified',
+      'This record was modified by someone else. Refresh and try again.',
+    )
+  }
   if (status === 404 || status === 409) {
     return t('customers.roles.staleRefreshHint', '{{reason}} Showing the latest assignments.', {
       reason: ensureSentenceEnding(serverReason ?? fallback),

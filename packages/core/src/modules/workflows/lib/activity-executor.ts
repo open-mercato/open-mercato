@@ -56,6 +56,11 @@ import {
   isDryRunRefusal,
 } from './dry-run'
 import {
+  resolveConcreteCallApiUrl,
+  resolveTemplatedCallApiUrl,
+  type CallApiEndpointResolution,
+} from './call-api-endpoint'
+import {
   applyTransforms,
   parseInterpolationToken,
   type WorkflowInterpolationMode,
@@ -72,7 +77,36 @@ import './activity-registry-bootstrap'
 import { bindActivityExecutor } from './activity-types'
 import { getActivityType } from './activity-registry'
 import { logWorkflowEvent } from './event-logger'
-import { MAX_INLINE_WAIT_MS, assertInProcessWaitDelay, calculateWaitDelayMs, parseDuration } from './duration'
+import {
+  assertInProcessWaitDelay,
+  calculateWaitDelayMs,
+  parseDuration,
+  resolveInlineWaitQueueThresholdMs,
+} from './duration'
+
+// Mirrors resolvePoolConfig().idleInTransactionTimeoutMs in @open-mercato/shared/lib/db/mikro
+// without importing mikro.ts (which runs dotenv/config and ORM setup at module load).
+const DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = 120_000
+
+function resolveConfiguredIdleInTransactionTimeoutMs(): number {
+  const parsed = parseInt(process.env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS || '', 10)
+  return Number.isFinite(parsed) ? parsed : DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS
+}
+
+function assertInProcessWaitWithinTransactionLimit(delayMs: number, elapsedWaitMs = 0): number {
+  const idleInTransactionTimeoutMs = resolveConfiguredIdleInTransactionTimeoutMs()
+  try {
+    return assertInProcessWaitDelay(delayMs, {
+      idleInTransactionTimeoutMs,
+      elapsedWaitMs,
+    })
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('cannot be slept in-process')) {
+      throw new ActivityRefusalError(error.message)
+    }
+    throw error
+  }
+}
 
 export { calculateWaitDelayMs } from './duration'
 import { resolveActivityTimeoutMs } from './activityTimeoutFields'
@@ -744,8 +778,10 @@ export async function executeActivity(
 
 export interface ExecuteActivitiesOptions {
   /**
-   * Hand a synchronous activity with a long `enqueueDelayMs` (a WAIT over
-   * `MAX_INLINE_WAIT_MS`) to the activity queue instead of sleeping in-process.
+   * Hand a synchronous activity with a long `enqueueDelayMs` (a WAIT exceeding
+   * `resolveInlineWaitQueueThresholdMs(DB_IDLE_IN_TRANSACTION_TIMEOUT_MS)`,
+   * including combined inline WAIT duration already consumed in this batch) to
+   * the activity queue instead of sleeping in-process.
    * Only the transition's LAST activity qualifies, so nothing authored after the
    * wait can run before it elapses. Only callers that park on an `async` result
    * (the transition handler) may opt in — a caller that does not would let the
@@ -754,16 +790,50 @@ export interface ExecuteActivitiesOptions {
   queueLongInlineWaits?: boolean
 }
 
-function isLongInlineWait(activity: ActivityDefinition, context: ActivityContext): boolean {
+function isLongInlineWait(
+  activity: ActivityDefinition,
+  context: ActivityContext,
+  elapsedWaitMs = 0
+): boolean {
   const entry = getActivityType(activity.activityType)
   if (!entry?.enqueueDelayMs || entry.async.capable === false) return false
   try {
     const delayMs = entry.enqueueDelayMs(
       interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
     )
-    return delayMs !== null && delayMs > MAX_INLINE_WAIT_MS
+    if (delayMs === null || delayMs <= 0) return false
+    const thresholdMs = resolveInlineWaitQueueThresholdMs(
+      resolveConfiguredIdleInTransactionTimeoutMs()
+    )
+    return delayMs + elapsedWaitMs > thresholdMs
   } catch {
     return false
+  }
+}
+
+function resolveCumulativeWaitRefusal(
+  activity: ActivityDefinition,
+  context: ActivityContext,
+  elapsedWaitMs: number
+): string | null {
+  if (activity.activityType !== 'WAIT' || elapsedWaitMs <= 0) return null
+  try {
+    const interpolatedConfig = interpolateActivityConfig(
+      activity.config,
+      context,
+      activity.activityType,
+      activity.activityName
+    )
+    assertInProcessWaitWithinTransactionLimit(
+      calculateWaitDelayMs(interpolatedConfig),
+      elapsedWaitMs
+    )
+    return null
+  } catch (error) {
+    if (isActivityRefusal(error)) {
+      return error.message
+    }
+    return null
   }
 }
 
@@ -791,6 +861,7 @@ export async function executeActivities(
   // connection — the isolation would leak out of the request that opted in.
   // Mocks are pure and synchronous, so running them inline loses nothing.
   const forceSynchronous = isDryRunInstance(context.workflowInstance)
+  let inlineWaitUsedMs = 0
 
   for (let i = 0; i < activities.length; i++) {
     const activity = activities[i]
@@ -799,7 +870,7 @@ export async function executeActivities(
       !activity.async &&
       options.queueLongInlineWaits === true &&
       isLastActivity &&
-      isLongInlineWait(activity, context)
+      isLongInlineWait(activity, context, inlineWaitUsedMs)
 
     // Check if activity should run async
     if ((activity.async || queueAsLongWait) && !forceSynchronous) {
@@ -817,6 +888,29 @@ export async function executeActivities(
         executionTimeMs: 0,
       })
     } else {
+      if (!forceSynchronous) {
+        const refusalMessage = resolveCumulativeWaitRefusal(activity, context, inlineWaitUsedMs)
+        if (refusalMessage) {
+          logger.error('Activity refused before sleeping past idle-in-transaction limit', {
+            activityId: activity.activityId,
+            activityType: activity.activityType,
+            instanceId: context.workflowInstance.id,
+            error: refusalMessage,
+          })
+          results.push({
+            activityId: activity.activityId,
+            activityName: activity.activityName,
+            activityType: activity.activityType,
+            success: false,
+            error: `Activity failed after 1 attempts: ${refusalMessage}`,
+            retryCount: 1,
+            executionTimeMs: 0,
+            async: false,
+          })
+          break
+        }
+      }
+
       // Execute synchronously (existing logic)
       const executed = await executeActivity(em, container, activity, context)
       // `executeActivity` echoes the AUTHORED `async` flag, which is what the
@@ -834,6 +928,16 @@ export async function executeActivities(
       // Stop execution if activity fails (fail-fast)
       if (!result.success) {
         break
+      }
+
+      if (
+        !forceSynchronous &&
+        activity.activityType === 'WAIT' &&
+        result.output &&
+        typeof result.output === 'object' &&
+        typeof (result.output as { durationMs?: unknown }).durationMs === 'number'
+      ) {
+        inlineWaitUsedMs += (result.output as { durationMs: number }).durationMs
       }
 
       // Update workflow context with activity output. SET_VARIABLE outputs
@@ -873,9 +977,12 @@ async function executeActivityByType(
   context: ActivityContext,
   signal?: AbortSignal
 ): Promise<any> {
-  const interpolatedConfig = activity.activityType === 'INVOKE_AGENT'
-    ? await interpolateInvokeAgentConfig(activity, context)
-    : interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
+  const interpolatedConfig =
+    activity.activityType === 'INVOKE_AGENT'
+      ? await interpolateInvokeAgentConfig(activity, context)
+      : activity.activityType === 'CALL_API'
+        ? activity.config
+        : interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
 
   const entry = getActivityType(activity.activityType)
   if (!entry) {
@@ -929,6 +1036,10 @@ async function executeActivityByType(
       organizationId: context.workflowInstance.organizationId,
     })
     return simulated
+  }
+
+  if (activity.activityType === 'WAIT') {
+    assertInProcessWaitWithinTransactionLimit(calculateWaitDelayMs(interpolatedConfig))
   }
 
   // `signal` MUST reach the registry entry: CALL_API / CALL_WEBHOOK thread it
@@ -1560,7 +1671,7 @@ export async function executeFunction(
  *   this handler returns immediately when called from the worker
  */
 export async function executeWait(config: any): Promise<any> {
-  const durationMs = assertInProcessWaitDelay(calculateWaitDelayMs(config))
+  const durationMs = assertInProcessWaitWithinTransactionLimit(calculateWaitDelayMs(config))
 
   // In sync mode, actually sleep for the duration
   // In async mode (called from worker), the delay already happened via queue scheduling
@@ -1883,24 +1994,27 @@ export async function executeCallApi(
 ): Promise<any> {
   assertTrustedEventTriggerIdentity(context.workflowInstance)
 
-  // 1. Interpolate variables in config (including {{workflow.*}}, {{context.*}}, allowlisted {{env.*}}, {{now}})
-  const interpolatedConfig = interpolateActivityConfig(config, context, 'CALL_API')
+  // 1. Validate raw endpoint presence, then interpolate non-endpoint fields once
+  //    and resolve/encode the endpoint template with traversal guards (#13908).
+  const rawConfig: Record<string, unknown> =
+    config && typeof config === 'object' ? (config as Record<string, unknown>) : {}
+  const rawEndpoint = rawConfig.endpoint
+  if (typeof rawEndpoint !== 'string' || !rawEndpoint) {
+    throw new Error('CALL_API requires "endpoint" field')
+  }
+
+  const { endpoint: _ignoredRawEndpoint, ...restRawConfig } = rawConfig
+  const interpolatedConfig = interpolateActivityConfig(restRawConfig, context, 'CALL_API')
 
   const {
-    endpoint,
     method = 'GET',
     headers = {},
     body,
     validateTenantMatch = true,
   } = interpolatedConfig
 
-
-  if (!endpoint) {
-    throw new Error('CALL_API requires "endpoint" field')
-  }
-
-  // 2. Build full URL (prepend APP_URL for relative paths)
-  const requestUrl = await resolveCallApiUrl(endpoint)
+  // 2. Interpolate endpoint safely and build full URL (prepend APP_URL for relative paths)
+  const requestUrl = await resolveCallApiEndpointTemplate(rawEndpoint, context)
 
   // 3. Soft-resolve the API Keys-owned one-time credential issuer from the active container.
   //    A missing registration takes the translated API Keys-unavailable refusal; a present
@@ -2186,58 +2300,77 @@ function createAppUrlNotHttpError(appUrl: string): Promise<Error> {
   )
 }
 
+async function unwrapCallApiEndpointResolution(resolution: CallApiEndpointResolution): Promise<URL> {
+  if (resolution.ok) return resolution.url
+  switch (resolution.code) {
+    case 'appUrlNotHttp':
+      throw await createAppUrlNotHttpError(resolution.appUrl)
+    case 'endpointCredentials':
+      throw await createCallApiError(
+        'workflows.errors.callApi.endpointCredentials',
+        'SSRF Prevention: CALL_API endpoint must not contain credentials',
+      )
+    case 'originMismatch':
+      throw await createCallApiError(
+        'workflows.errors.callApi.originMismatch',
+        'SSRF Prevention: CALL_API endpoint origin ({endpointOrigin}) does not match APP_URL origin ({appUrlOrigin})',
+        { endpointOrigin: resolution.endpointOrigin, appUrlOrigin: resolution.appUrlOrigin },
+      )
+    case 'invalidUrl':
+      throw new CallApiRefusalError(`Invalid endpoint URL: ${resolution.endpoint}`)
+    case 'apiPathOnly':
+      throw new CallApiRefusalError(`CALL_API only supports /api/* paths, got: ${resolution.endpoint}`)
+    case 'endpointMustDeclareStaticPath':
+      throw await createCallApiError(
+        'workflows.errors.callApi.endpointMustDeclareStaticPath',
+        'CALL_API endpoint must declare a static /api/* route prefix before any interpolated values',
+      )
+    case 'unsafeInterpolatedSegment':
+      throw await createCallApiError(
+        'workflows.errors.callApi.unsafeInterpolatedSegment',
+        'CALL_API refused an interpolated endpoint value that could alter the request path or query',
+      )
+    case 'pathPrefixMismatch':
+      throw await createCallApiError(
+        'workflows.errors.callApi.pathPrefixMismatch',
+        'CALL_API refused an endpoint whose resolved path escaped the configured route template',
+      )
+  }
+}
+
 /**
- * Resolve a CALL_API endpoint to the URL the one-time API key may be sent to
+ * Interpolate a CALL_API endpoint template with URL-part-aware encoding and
+ * traversal guards, then validate origin and `/api/` prefix against APP_URL.
+ */
+async function resolveCallApiEndpointTemplate(
+  endpointTemplate: string,
+  context: ActivityContext,
+): Promise<URL> {
+  const appUrl = process.env.APP_URL || 'http://localhost:3000'
+  const strict = context.interpolationMode === 'strict'
+  let resolution: CallApiEndpointResolution
+  try {
+    resolution = resolveTemplatedCallApiUrl(endpointTemplate, appUrl, (rawToken) =>
+      interpolateToken(rawToken, context.workflowContext, context.workflowInstance, strict),
+    )
+  } catch (error) {
+    if (error instanceof WorkflowInterpolationError) {
+      throw new ActivityExecutionError(error.message, 'CALL_API', undefined, { token: error.token })
+    }
+    throw error
+  }
+  return unwrapCallApiEndpointResolution(resolution)
+}
+
+/**
+ * Resolve a concrete CALL_API endpoint to the URL the one-time API key may be sent to
  * (SSRF prevention). Relative paths are joined to APP_URL; relative and absolute
  * endpoints must both resolve to APP_URL's exact origin (scheme, host and port)
  * and to a path under APP_URL's `/api/`.
  */
 async function resolveCallApiUrl(endpoint: string): Promise<URL> {
   const appUrl = process.env.APP_URL || 'http://localhost:3000'
-
-  let appUrlObj: URL
-  try {
-    appUrlObj = new URL(appUrl)
-  } catch {
-    throw await createAppUrlNotHttpError(appUrl)
-  }
-
-  let target: URL
-  try {
-    target = endpoint.startsWith('/')
-      ? new URL(`${appUrl.replace(/\/+$/, '')}${endpoint}`)
-      : new URL(endpoint)
-  } catch {
-    throw new CallApiRefusalError(`Invalid endpoint URL: ${endpoint}`)
-  }
-
-  if (appUrlObj.protocol !== 'http:' && appUrlObj.protocol !== 'https:') {
-    throw await createAppUrlNotHttpError(appUrl)
-  }
-
-  target.pathname = target.pathname.replace(/\/{2,}/g, '/')
-
-  if (target.username || target.password) {
-    throw await createCallApiError(
-      'workflows.errors.callApi.endpointCredentials',
-      'SSRF Prevention: CALL_API endpoint must not contain credentials',
-    )
-  }
-
-  if (target.origin !== appUrlObj.origin) {
-    throw await createCallApiError(
-      'workflows.errors.callApi.originMismatch',
-      'SSRF Prevention: CALL_API endpoint origin ({endpointOrigin}) does not match APP_URL origin ({appUrlOrigin})',
-      { endpointOrigin: target.origin, appUrlOrigin: appUrlObj.origin },
-    )
-  }
-
-  const apiPathPrefix = `${appUrlObj.pathname.replace(/\/+$/, '')}/api/`
-  if (!target.pathname.startsWith(apiPathPrefix)) {
-    throw new CallApiRefusalError(`CALL_API only supports /api/* paths, got: ${endpoint}`)
-  }
-
-  return target
+  return unwrapCallApiEndpointResolution(resolveConcreteCallApiUrl(endpoint, appUrl))
 }
 
 /**

@@ -4,6 +4,7 @@ import { LockMode } from '@mikro-orm/core'
 import { User, UserRole, Role } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
 import { SsoConfig, SsoIdentity, SsoRoleGrant, ScimToken } from '../data/entities'
 import { emitSsoEvent } from '../events'
 import { EmailNotVerifiedError, SsoRolesRevokedError, isSsoRolesRevokedError } from '../lib/errors'
@@ -60,6 +61,9 @@ export class AccountLinkingService {
       const resolvedTenantId = await authorization.resolveTenant(em, currentConfig)
       if (tenantId && tenantId !== resolvedTenantId) {
         throw new Error('[internal] SSO tenant scope does not match its organization')
+      }
+      if (isReservedInternalEmail(idpPayload.email, resolvedTenantId)) {
+        throw new Error('[internal] Email address is reserved for internal system use')
       }
       const existing = await this.findExistingLink(em, currentConfig, idpPayload.subject, resolvedTenantId)
       if (existing) {
@@ -159,6 +163,12 @@ export class AccountLinkingService {
       await em.flush()
       return null
     }
+    if (
+      (user.kind && user.kind !== 'human')
+      || (typeof user.email === 'string' && isReservedInternalEmail(user.email, tenantId))
+    ) {
+      throw new Error('[internal] Cannot authenticate into a reserved or non-human account via SSO')
+    }
 
     const authorization = await this.requireAuthorizationService().authorizeAccount(em, config, user)
     await this.requireActiveUser(user.id, config.id, tenantId, config.organizationId, em)
@@ -182,6 +192,7 @@ export class AccountLinkingService {
       {
         tenantId,
         organizationId: config.organizationId,
+        kind: 'human',
         deletedAt: null,
         $or: [
           { email: idpPayload.email },
@@ -192,6 +203,7 @@ export class AccountLinkingService {
       { tenantId, organizationId: config.organizationId },
     )
     if (!user) return null
+    if (user.kind && user.kind !== 'human') return null
 
     const authorization = await this.requireAuthorizationService().authorizeAccount(em, config, user)
     await this.requireActiveUser(user.id, config.id, tenantId, config.organizationId, em)

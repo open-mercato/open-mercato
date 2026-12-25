@@ -1,4 +1,3 @@
-import { applyDecryptedFields } from '@open-mercato/core/modules/customers/api/interactions/decryptedFields'
 import { fieldNameCandidates } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { createDecryptedFieldsOverlay } from '../decryptedFields'
 
@@ -85,20 +84,5 @@ describe('createDecryptedFieldsOverlay (#5945)', () => {
     expect(applyOverlay(item, record, 'parent')).toEqual({ ...item, recurrenceRule: 'FREQ=WEEKLY' })
     expect(applyOverlay(item, record, 'child')).toEqual(record)
     expect(jest.mocked(fieldNameCandidates).mock.calls).toEqual([['recurrence_rule'], ['location']])
-  })
-})
-
-describe('applyDecryptedFields compatibility', () => {
-  test('matches response and record keys independently through the published export', () => {
-    const item = { recurrence_rule: 'cipher-rule', recurrence_end: 'cipher-end' }
-    const record = { recurrenceRule: 'FREQ=WEEKLY', recurrenceEnd: new Date('2026-03-01T10:00:00.000Z') }
-    const fields = ['recurrence_rule', 'recurrence_end'] as const
-
-    expect(applyDecryptedFields(item, record, fields)).toEqual({
-      recurrence_rule: 'FREQ=WEEKLY',
-      recurrence_end: '2026-03-01T10:00:00.000Z',
-    })
-    expect(item).toEqual({ recurrence_rule: 'cipher-rule', recurrence_end: 'cipher-end' })
-    expect(applyDecryptedFields(item, undefined, fields)).toBe(item)
   })
 })

@@ -547,6 +547,15 @@ interface CustomerPurchaseApprovalService {
 
   getApproval(input: { scope: CommerceScope; approvalId: string }): Promise<ApprovalView | null>
 
+  // Optional, read-only (rev for cart CA7, RL-65): the buyer checks of requestApproval that end in
+  // invalid_buyer, answered as { eligible: false, reason: 'company_required' } instead of thrown.
+  // requestApproval runs the same checks, so the two never drift. No write, no event.
+  checkRequestEligibility?(input: {
+    scope: CommerceScope
+    buyer: { customerIds: string[] }
+    requestedBy: { actorType: 'customer_user'; actorId: string }
+  }): Promise<{ eligible: true } | { eligible: false; reason: 'company_required' }>
+
   // The pending request for the subject, or null.
   getActiveApprovalForSubject(input: {
     scope: CommerceScope
@@ -684,10 +693,12 @@ A redo of an undone adjustment posts a new entry under a fresh `adjust:auto:{uui
 
 **Order lifecycle (D-R5-CG1, D-R5-CG7, D-R5-CG8).** Persistent subscribers keep the credit hold in step with the order:
 
-- **Release on delete.** `sales.order.deleted` releases the open amount of every reservation linked to the order, exactly like `sales.order.cancelled`. A delivery that arrives after the order exists again (an undo of the delete) does nothing.
+- **Release on delete.** `sales.order.deleted` releases the open amount of every reservation linked to the order, exactly like `sales.order.cancelled`. A delivery that arrives after the order exists again (an undo of the delete) does nothing. The audit-log undo of `sales.orders.create` and of `sales.quotes.convert_to_order` removes the order and emits `sales.order.deleted`, and the redo of an undone create emits `sales.order.revived` (step SA4d, #13313). The handlers treat them as a delete and the undo of a delete. A fenced cancellation replay (step SA4c) delivers `sales.order.cancelled` again with the same `transitionId`, and the release is then a no-op (rule 4).
 - **Reinstatement on a transition out of a cancelled status.** When an order leaves a cancelled status — the undo of a cancellation, or a revival to any live status (`draft`, `sent`, `confirmed`, `in_fulfillment`, `fulfilled`, `on_hold`, directly or through intermediate statuses) — or is restored by the undo of a delete, each released reservation linked to the order is reserved again. `sales` emits `sales.order.revived` whenever an order leaves a cancelled status (D-R5-CG9, step SA2a); its payload has the shape of the other lifecycle events, `{ id, orderId, tenantId, organizationId, previousStatus, status }`, with `previousStatus` the cancelled status and `status` the live one. The trigger is the order's state, not the event's `previousStatus`: one state-based, idempotent handler subscribes to `sales.order.revived` and `sales.order.confirmed` (the undo of a delete restores the order without a revival), and acts only when the order is live and has a released reservation with no `reinstate:` entry. On an ordinary first confirmation it finds nothing and does nothing.
 - **Amount.** The reinstated amount is the amount the release freed (`−release.amount`), not the original reserve amount, so a partial settle is not counted twice.
+- **No floor (RL-10, D-CG5b-1).** A lifecycle release frees the reservation's open amount whatever the account's current exposure is. If the order's credit was already lowered by an account-level settle or adjust (one without `reserveIdempotencyKey`), the release takes exposure below zero and the account shows prepaid credit (D-R5-CG3, R9). The reinstatement reserves the amount the release freed, so a cancel followed by its undo leaves the account where it was.
 - **Refusal.** A reinstatement goes through `reserveCredit` (`sourceType: 'order'`, `sourceId` = order id), so it can be refused (`limit_exceeded`, `on_hold`, `not_permitted`, `no_account`). A refusal leaves the order live; the subscriber does not undo the order. It calls `reportError` and sends the in-app notification `customer_groups.credit.reinstatement_refused` with a link to the order (§10.2).
+- **Ledger note and list exposure.** A lifecycle release writes `note` = `order_cancelled` or `order_deleted`, and the credit panel translates both values (CG4). A reinstatement writes no note. A lifecycle pass changes no credit-account row, and the credit-account list computes `exposure` and `available` from the ledger in its `afterList` hook on every read, a CRUD-cache hit included, so the list shows the new exposure without a cache flush (CG5b).
 - **Status read.** The subscriber reads `sales_orders.status` by the order's FK id with SQL through its transaction's `em` (§4.2) and interprets it with `isCancelledOrderStatus`, never with literal status strings. A row that no longer exists counts as not live.
 - **Serialization.** Release and reinstatement for one order run inside one transaction that first takes `pg_advisory_xact_lock(hashtextextended('customer_groups_credit_lifecycle:' || orderId, 0))`, then re-reads the order status and the ledger, then writes through `customerCreditServiceFactory(tx)`. A delayed or redelivered event therefore never re-releases a reinstated reservation, nor reinstates credit for an order that was cancelled again.
 - **Delivery.** These subscribers are persistent and idempotent. Redelivery after a failure depends on `sales` emitting `sales.order.cancelled`, `.confirmed`, `.deleted` and the new `.revived` as persistent events (`persistent: true`), which ships in step SA2a (D-R5-CG8, D-R5-CG9). Before SA2a lands, delivery is best-effort, a failed release or reinstatement is not retried, and a revival to a status other than `confirmed` is not seen at all; CG5b therefore depends on SA2a (§14). `customer_groups` never subscribes to `sales.order.updated`.
@@ -746,6 +757,7 @@ The catalog price editor and sales tax-rate form replace the free-text UUID inpu
 
 - **Terms form (Release 5).** Adds `terms_currency_code`, `approval_policy`, `allow_quote_requests` and `requires_po_number`, each with Inherit / explicit value, like `allow_purchase_on_account`. When `approval_required_above` is set on the tenant's **default group**, the form shows a warning that it blocks guest orders and pay-link orders by guests above that amount: a guest cart over the threshold is refused at lock with `409 approval_requires_identified_buyer` (D-R5-12), and pay-link, `api` and `agent` carts get no channel exemption (D-R5-29). When a threshold or minimum order value resolves without a `terms_currency_code`, the form warns that every cart will then require approval and no minimum will be checked (D-R5-4).
 - **Credit panel (Release 5).** A tab injected on `detail:customers.company` and `detail:customers.person` with the account, its ledger and the adjust dialog (§17 Epic E). Accounts are created on the company; a person page with a company links to the company's account instead of offering a person-level one. The panel shows `available < 0` explicitly, a warning when `available > credit_limit` (prepaid credit, D-R5-CG3), and the statement that payments are not settled automatically. The adjust dialog sends an `idempotencyKey` per dialog submit. Limit and hold edits run the `customer_groups.credit_account.update` command (D-R5-CG6). On a person page the panel reads the host's primary company; with a company it links to the company page and offers no person-level account; when the host cannot tell (no `customers.companies.view`) it offers none either. The adjust dialog mints its `idempotencyKey` when it opens, reuses it for an identical resubmit and mints a new one when the amount or note changes. A list answer of `403` renders a no-access state, distinct from the empty state (§17 cross-cutting rules). (2026-12-18, CG4)
+- **Credit panel extensions (#8421).** Register a render widget on `detail:customer_groups.credit:sections` to append a section after the settlement notice. The host supplies `{ customerId }` for the viewed company or person after a successful account read, including an empty result. Changing customers remounts the section. Loading, failed and forbidden reads expose no section. Each widget declares its own required features and obtains any additional data through scoped APIs.
 - **"No credit account" banner and pre-fill (deferred, D-R5-CG4).** The banner of D-R5-5 (customers whose resolved terms allow purchase on account and who have no live account in their resolved `terms_currency_code`) and pre-filling the create form from `default_credit_limit` and `credit_currency_code` ship in a follow-up.
 - **Approvals page (deferred, D-R5-CG4).** A staff list of approval requests with a decide dialog for the merchant slot (§17 Epic F) ships in a follow-up. Until it ships, the in-app `customer_groups.approval.requested` notification links to the company's detail page.
 
@@ -1116,6 +1128,8 @@ Per `.ai/qa/AGENTS.md`, shipping in the same change. Tests create their own fixt
 - A stale `sales.order.confirmed` delivered after a second cancellation reinstates nothing; a stale `sales.order.cancelled` delivered after a revival releases nothing (advisory lock and status re-read)
 - An order with status `cancelled` and one with `canceled` are both treated as cancelled (`isCancelledOrderStatus`)
 - A refused reinstatement (account on hold; limit now exceeded) leaves the order live, calls `reportError` and creates one `customer_groups.credit.reinstatement_refused` notification linking to the order
+- The credit-account list served from the CRUD cache (`ENABLE_CRUD_API_CACHE` on) shows the exposure after a lifecycle release or reinstatement (CG5b)
+- The undo of an order create releases the order's linked credit, and the redo of that create reinstates it (SA4d)
 - `on_hold` refuses regardless of exposure; `no_account` with no account in the currency; `not_permitted` when terms forbid purchase on account
 - A person + company `customerIds` input resolves to the company's account (G11)
 - A service input `Money` with 4 dp is rescaled half-up to the 2-dp account precision (`0.005 → 0.01`, `-0.005 → -0.01`) and stored as `MoneyColumns` at dp 2; the audit then reports zero drift; an amount with more significant digits than a float holds is stored exactly (RL-13, §5.5)
@@ -1185,7 +1199,7 @@ Re-land steps, in order (one PR each; the ids match the Release 5 re-landing pla
 | **CG3b** — adjust | The `customer_groups.credit.adjust` command and `/adjust` route with a `MoneyInput` amount (§9), `adjustCredit` on the command's transactional `em`, emitting `credit.adjusted` (declared by CG2b), the adjust key scheme (§5.5) | CG2b, CG3a | Adjust and its undo are atomic with the audit log; a client key replays; exposure below zero is accepted (D-R5-CG3) |
 | **CG4** — credit panel | The injected credit panel: account, ledger, adjust dialog, company-first account creation, `available < 0` and prepaid warnings (§7.3). No banner, no pre-fill (D-R5-CG4) | CG3a, CG3b | The §13 Release 5 credit UI paths pass |
 | **CG5a** — notifications and audit worker | the `credit.limit_exceeded` type (`credit.reinstatement_refused` landed with #13000), the limit-exceeded subscriber, the `credit-exposure-audit` worker per organization, its registration in the shared schedule helper, `seedDefaults` and `onOrganizationCreated`, and the `customer_groups.register-credit-exposure-audit-schedule` upgrade action (the approval-expiry action landed with #13242), `reportError` in every catch (§10.2, §11) | CG2b, CG4, CG6 | A refused reserve notifies the account manager; a refused reinstatement notifies once; the audit reports zero drift on a real ledger; the action registers one audit schedule per organization |
-| **CG5b** — order-lifecycle subscribers | Release on `sales.order.cancelled` and `.deleted`, state-based reinstatement on `sales.order.revived` and `.confirmed`, the per-order advisory lock, the `isCancelledOrderStatus` status read (§6.5, §11; D-R5-CG1, D-R5-CG7) | CG2b, CG5a, **SA2a** (persistent sales emits, D-R5-CG8) | Every §13 order-lifecycle case passes, including the stale-redelivery and refused-reinstatement cases |
+| **CG5b** — order-lifecycle subscribers | Release on `sales.order.cancelled` and `.deleted`, state-based reinstatement on `sales.order.revived` and `.confirmed`, the per-order advisory lock, the `isCancelledOrderStatus` status read (§6.5, §11; D-R5-CG1, D-R5-CG7) — on main from #13000 (four subscribers incl. `sales.order.confirmed`, one handler); CG5b (re-scoped) adds the remaining §13 proofs | CG2b, CG5a, **SA2a** (persistent sales emits, D-R5-CG8) | Every §13 order-lifecycle case passes, including the stale-redelivery and refused-reinstatement cases |
 
 **Phase gate:** all step gates pass; a cancelled or deleted order releases its open reservation and a revived or restored one gets it back; tenant and company isolation hold on every route.
 
@@ -1214,6 +1228,22 @@ Re-land steps, in order (one PR each; the ids match the Release 5 re-landing pla
 Phases 1 and 2 unblock the rest of the ecommerce suite. Phase 3 is required by checkout (spec 7); Phase 4 by the cart's approval gate and checkout B.5. Both may land in parallel with specs 3–5. Phase 5 depends only on Phase 2 and is deliberately sequenced after the visibility spec's own Phase 3 (the cart write-side enforcement), so a merchandising convenience does not ship ahead of that spec's Critical fix.
 
 ---
+
+### Follow-up #6728 — customer-group write audit
+
+The existing group, membership, terms, and reorder endpoints use the command bus
+for writes. Each successful mutation records an undoable action. Preserve route
+ACLs, tenant and customer-organization boundaries, optimistic locks, request and
+response shapes, and lifecycle events. Undo restores the recorded changes in a
+transaction and refreshes the affected caches and indexes. A conflicting later
+write or an out-of-scope record prevents replay. The organization-restricted
+membership list uses the existing bounded customer join.
+
+#### Follow-up implementation progress
+
+- [x] 1.1 Route group and membership CRUD writes through commands and cover execute and undo.
+- [x] 1.2 Route terms saves through a command and make reorder undoable.
+- [ ] 1.3 Verify the existing bounded membership list and cover API writes and undo from the action log.
 
 ## 15) Open Questions
 
@@ -1375,6 +1405,28 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ## 18) Changelog
 
+### 2026-12-22 (Release 5 re-landing step CG5b implemented, #13854)
+
+- CG5b (re-scoped, RL-33): the order-lifecycle credit code was already on main. Out-of-plan #13000 added the four persistent subscribers (`customer_groups:order-cancelled-credit`, `-deleted-credit`, `-confirmed-credit`, `-revived-credit`) and one handler, `lib/orderCreditLifecycle.ts`. The handler takes the per-order advisory lock, re-reads the status through `isCancelledOrderStatus` with `tx.execute`, reinstates `−release.amount` under `reinstate:{reserveKey}`, links on replay, and reports and notifies a refusal. #13000 also added TC-CGRP-8406 (#8406). CG5a (#13351) fixed the refusal's recipients (#8819). CG5b adds no runtime code and keeps the four ids.
+- Differences from the plan card (R4): the card's three `…-credit-release` / `…-credit-reinstate` files, `handleOrderCreditRelease` and the telemetry code `customer_groups.order_confirmed_credit_reinstate_refused` do not apply. The revived subscriber is D-R5-CG9, which the card predates. The card's release reason `<eventId>:<orderNumber>` is dropped: the note stays `order_cancelled` / `order_deleted`, which CG4 translates. The real-Postgres cases run in the customer-groups `test:pg-integration` suite (RL-2), not in `*.pg.test.ts`.
+- Credit-account list cache: the re-scope expected a stale exposure after a lifecycle pass while `ENABLE_CRUD_API_CACHE` is on, and planned a flush. The defect does not reproduce. TC-CGRP-041 still passed with the flush disabled, because `makeCrudRoute` runs the route's `afterList` on a cache hit too, and that hook computes `exposure` and `available` from the ledger. A lifecycle pass changes no account row. No flush ships, and §6.5 "Ledger note and list exposure" states why. TC-CGRP-041 asserts the primed read is a cache hit.
+- Exposure floor (RL-10, owner decision RL-68, D-CG5b-1 = A): there is no floor on a lifecycle release (§6.5 "No floor"). No code.
+- §6.5 now states how SA4d's create undo and redo, and SA4c's fenced cancel replay, reach the handlers. §13 gains the cached-list and create undo/redo lines.
+- Tests:
+  - Unit: every path, the four subscriber ids, and a rolled-back pass that emits nothing. The paths are both cancelled spellings, stale deliveries, delete on a live row, reinstatement, nesting, link-only replay, refusal, failures and invalid deliveries.
+  - Real Postgres: the cancel path (reserve 100, settle 40, release 60, reinstate 60), the #9073 revivals, stale deliveries, a 10-round race with the balance check, two cycles and organization isolation.
+  - Playwright TC-CGRP-041, through real sales commands: (a) cancel and its undo (#8404), (b) Canceled → On hold → Confirmed (#9073), (c) the create undo and redo (SA4d).
+- Issues: #9073 is closed here (credit half; the promotion half is TC-PROM-092 from PR1c). #8404 is credit-verified; its owner keeps it open for the release lines (#13336). #9183 stays open for its other owners; this step covers its lifecycle part.
+- Gap for CH6a: `linkCreditReservationToOrder` runs after the order exists. A staff cancel that lands before the link finds no linked reservation, and the credit stays held on a cancelled order. CH6a should link inside the create transaction, or take the `customer_groups_credit_lifecycle:{orderId}` lock and re-check the status when it links.
+
+### 2026-12-22 (cart re-landing step CA7, RL-65)
+
+- §6: optional read-only `checkRequestEligibility` on `CustomerPurchaseApprovalService`. It runs the buyer checks of `requestApproval` that end in `invalid_buyer` and answers `{ eligible: false, reason: 'company_required' }` instead of throwing; `requestApproval` uses it. The cart reads it to tell a storefront before the click that a person buyer cannot request approval (cart §10.1 `approvalRequest`). Additive on a STABLE service type.
+
+### 2026-12-21 (Credit panel extensions, #8421)
+
+- Added the credit section spot in §7. TC-CGRP-037 registers a browser-only test widget on an empty company account list. The component integration tests cover a populated list, switching to a person, loading and failed reads. No API changes.
+
 ### 2026-12-19 (Release 5 re-landing step CG5a implemented, #13351)
 
 - CG5a implemented: the in-app type `customer_groups.credit.limit_exceeded` (warning, `in_app`, 168 h), the persistent subscriber `customer_groups:credit-limit-exceeded-notification`, the worker `customer_groups:credit-exposure-audit` on queue `customer_groups.credit_exposure_audit`, its daily per-organization schedule (cron `0 3 * * *`, UTC) in the shared helper `lib/scheduling.ts`, registered by `seedDefaults`, `onOrganizationCreated` (#8440, audit only) and the module upgrade action `customer_groups.register-credit-exposure-audit-schedule` (0.12.0, organization scope, owner decision RL-3).
@@ -1385,6 +1437,12 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 - Money (RL-13): the subscriber validates the payload with zod (`moneySnapshotSchema`, uuid ids, `sourceType` enum) and renders the snapshot amounts; two body keys, `creditLimitExceeded.body` (refusal) and `creditLimitExceeded.auditBody` (audit finding). The audit restores sum and balances with the credit service's `restoreExposure` and compares with `moneyEquals` / `compareMoney`.
 - Audit (§11 amended): one statement per page of 200 accounts reads the sum and the balances at the latest `created_at`; drifting when none equals the sum (same-millisecond ties). Read-only; never emits `credit.limit_exceeded`. Error reporting: `customer_groups.credit_exposure_drift`, `.credit_exposure_audit_account_failed` (run continues), `.credit_exposure_audit_failed` (rethrown), `.credit_limit_notification_failed` (subscriber rethrows), `.credit_event_scope_mismatch`, `.schedules.register_failed`.
 - Tests: unit suites for the lookups, the notification helper, the subscriber, the worker, the schedules and the upgrade action; a PostgreSQL audit suite (zero drift on a ledger written by reserve, release, settle and adjust; a tie at the latest `created_at`; an altered balance; organization isolation); Playwright TC-CGRP-040. A refused checkout reservation cannot be triggered over HTTP until CH6a.
+
+### 2026-12-18 (Customer-group write audit, #6728)
+
+- Group and membership mutations, terms saves, and group reordering record the operation in the action log. The response includes the standard operation header. Replaying a write requires the current manage feature and tenant and customer-organization scope.
+- Undo restores the previous default, the group-delete cascade, and exact original priorities. Cache and query-index refreshes follow a successful commit.
+- Integration coverage. `TC-CGRP-041` exercises the write endpoints, reads the corresponding entries through the action-log API, and uses the same undo endpoint as the admin action-log UI. `TC-CGRP-027` covers the organization-restricted list without a customer filter.
 
 ### 2026-12-18 (Release 5 re-landing step SA3 implemented, #13164)
 

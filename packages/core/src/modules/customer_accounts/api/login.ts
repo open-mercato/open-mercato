@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
@@ -62,8 +67,9 @@ async function handlePortalLoginRequest(req: Request) {
   }
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -73,6 +79,15 @@ async function handlePortalLoginRequest(req: Request) {
   }
 
   const { email, password } = parsed.data
+  const { error: rateLimitError, compoundKey } = await checkAuthRateLimit({
+    req,
+    ipConfig: customerLoginIpRateLimitConfig,
+    compoundConfig: customerLoginRateLimitConfig,
+    compoundIdentifier: email,
+    isolateByIdentifierWithoutTrustedIp: true,
+  })
+  if (rateLimitError) return rateLimitError
+
   let tenantId: string
   try {
     const context = await resolveTenantContext(req, parsed.data.tenantId, {
@@ -85,15 +100,6 @@ async function handlePortalLoginRequest(req: Request) {
     }
     throw err
   }
-
-  const { error: rateLimitError, compoundKey } = await checkAuthRateLimit({
-    req,
-    ipConfig: customerLoginIpRateLimitConfig,
-    compoundConfig: customerLoginRateLimitConfig,
-    compoundIdentifier: email,
-    isolateByIdentifierWithoutTrustedIp: true,
-  })
-  if (rateLimitError) return rateLimitError
 
   const container = await createRequestContainer()
   await requireCustomerPortalEnabled(container, tenantId)
@@ -213,6 +219,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Login successful, or second factor required (enterprise security module enabled and user enrolled/enforced)', schema: z.union([loginSuccessSchema, mfaRequiredResponseSchema]) },
   ],
   errors: [
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 400, description: 'Validation failed', schema: errorSchema },
     { status: 401, description: 'Invalid credentials', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },

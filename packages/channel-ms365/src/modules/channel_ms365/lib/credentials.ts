@@ -106,6 +106,7 @@ export const ms365ChannelStateSchema = z
     deltaFloor: z.string().datetime().optional(),
     receivedWatermark: z.string().datetime().optional(),
     pendingWatermark: z.string().datetime().optional(),
+    pageConsumedIds: z.array(z.string()).optional(),
     lastSyncedAt: z.string().datetime().optional(),
   })
   .partial()

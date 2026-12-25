@@ -262,7 +262,6 @@ export async function GET(req: Request) {
   if (!effectiveTenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
   const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
   if (!(await canSummarizeDealFields(recordAccess))) {
     const { translate } = await resolveTranslations()
@@ -271,11 +270,14 @@ export async function GET(req: Request) {
       { status: 403 },
     )
   }
-  const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals')
+  const [orgFilterIds, resolvedVocabulary, accessPredicate] = await Promise.all([
+    resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId }),
+    resolveDealStatusVocabulary(container, effectiveTenantId),
+    recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals'),
+  ])
   const accessFragment = accessPredicate
     ? compileRowAccessPredicatePositional(accessPredicate, (em as unknown as PgEntityManager).getKysely())
     : null
-  const resolvedVocabulary = await resolveDealStatusVocabulary(container, effectiveTenantId)
 
   const rangeParam = summaryRangeSchema.safeParse(new URL(req.url).searchParams.get('range'))
   const range = rangeParam.success ? rangeParam.data : DEFAULT_SUMMARY_RANGE
@@ -285,14 +287,9 @@ export async function GET(req: Request) {
   const { current: currentQuarter, previous: previousQuarter, trailingMonths } = resolveSummaryWindows(range, today)
   const seriesStart = trailingMonths[0]?.start ?? currentQuarter.start
 
-  const baseCurrencyCode = await resolveOptionalBaseCurrencyCode(
-    container,
-    effectiveTenantId,
-    orgFilterIds,
-  )
-
-  const { openRows, inflowRows: allInflowRows, wonRows: allWonRows, winLossRows, seriesRows, inflowSeriesRows, wonSeriesRows, attentionCount } =
-    await loadDealsSummaryQueryRows({
+  const [baseCurrencyCode, rows] = await Promise.all([
+    resolveOptionalBaseCurrencyCode(container, effectiveTenantId, orgFilterIds),
+    loadDealsSummaryQueryRows({
       em,
       tenantId: effectiveTenantId,
       organizationIds: orgFilterIds,
@@ -301,7 +298,9 @@ export async function GET(req: Request) {
       seriesStart,
       vocabulary: resolvedVocabulary.vocabulary,
       accessFragment,
-    })
+    }),
+  ])
+  const { openRows, inflowRows: allInflowRows, wonRows: allWonRows, winLossRows, seriesRows, inflowSeriesRows, wonSeriesRows, attentionCount } = rows
 
   const inflowRows = allInflowRows.filter(hasWindowActivity)
   const wonRows = allWonRows.filter(hasWindowActivity)

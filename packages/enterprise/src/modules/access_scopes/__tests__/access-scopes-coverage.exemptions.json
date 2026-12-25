@@ -20,6 +20,7 @@
     "customers.todos.*": "Todos link planner tasks to people and companies; they carry no deal data."
   },
   "children": {
+    "customers:customer_deal_line_create_receipt": "Internal idempotency receipt table for deal line creation (enabled: false, shouldIndex: () => false in search.ts); never indexed or exposed through routes.",
     "sales:sales_order_line": "Order lines snapshot product data at sale time; the sales document governs line visibility, not the product's supplier.",
     "sales:sales_quote_line": "Quote lines snapshot product data at quote time; the sales document governs line visibility, not the product's supplier.",
     "staff:staff_time_entry": "Time entries belong to the staff member's timesheet; the deal reference is an id only and the entry is governed by staff access.",

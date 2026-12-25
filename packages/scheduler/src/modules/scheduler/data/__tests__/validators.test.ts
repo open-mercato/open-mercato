@@ -1,5 +1,10 @@
-import { describe, it, expect, beforeAll, afterAll } from '@jest/globals'
+import { describe, it, expect, beforeAll, afterAll, jest } from '@jest/globals'
 import { createHash } from 'node:crypto'
+import { CronExpressionParser } from 'cron-parser'
+import {
+  MAX_CRON_EXPRESSION_LENGTH,
+  MAX_CRON_FIELD_LIST_ITEMS,
+} from '../../lib/cronParser'
 import {
   scheduleCreateSchema,
   scheduleUpdateSchema,
@@ -342,6 +347,34 @@ describe('scheduleCreateSchema', () => {
       ).toThrow(/Invalid schedule value/)
     })
 
+    it('should reject oversized and repeated-list cron expressions without invoking cron-parser (#13917)', () => {
+      const parseSpy = jest.spyOn(CronExpressionParser, 'parse')
+      try {
+        const tenKbRepeatedList = `${'*,'.repeat(5000)}* * * * *`
+        const overMaxBoundary = `${' '.repeat(MAX_CRON_EXPRESSION_LENGTH - 8)}0 0 * * *`
+        const sixtyOneItems = `${'*,'.repeat(MAX_CRON_FIELD_LIST_ITEMS)}* * * * *`
+
+        for (const scheduleValue of [tenKbRepeatedList, overMaxBoundary, sixtyOneItems]) {
+          const result = scheduleCreateSchema.safeParse({
+            name: 'Oversized cron',
+            scopeType: 'system',
+            scheduleType: 'cron',
+            scheduleValue,
+            targetType: 'queue',
+            targetQueue: 'test',
+          })
+          expect(result.success).toBe(false)
+          if (!result.success) {
+            expect(result.error.issues.some((issue) => issue.path.includes('scheduleValue'))).toBe(true)
+          }
+        }
+
+        expect(parseSpy).not.toHaveBeenCalled()
+      } finally {
+        parseSpy.mockRestore()
+      }
+    })
+
     it('should reject invalid interval format - missing unit', () => {
       expect(() =>
         scheduleCreateSchema.parse({
@@ -497,6 +530,30 @@ describe('scheduleUpdateSchema', () => {
         scheduleValue: 'invalid',
       })
     ).toThrow(/Invalid schedule value/)
+  })
+
+  it('should reject oversized and repeated-list cron expressions on update without invoking cron-parser (#13917)', () => {
+    const parseSpy = jest.spyOn(CronExpressionParser, 'parse')
+    try {
+      const tenKbRepeatedList = `${'*,'.repeat(5000)}* * * * *`
+      const sixtyOneItems = `${'*,'.repeat(MAX_CRON_FIELD_LIST_ITEMS)}* * * * *`
+
+      for (const scheduleValue of [tenKbRepeatedList, sixtyOneItems]) {
+        const result = scheduleUpdateSchema.safeParse({
+          id: scheduleId,
+          scheduleType: 'cron',
+          scheduleValue,
+        })
+        expect(result.success).toBe(false)
+        if (!result.success) {
+          expect(result.error.issues.some((issue) => issue.path.includes('scheduleValue'))).toBe(true)
+        }
+      }
+
+      expect(parseSpy).not.toHaveBeenCalled()
+    } finally {
+      parseSpy.mockRestore()
+    }
   })
 
   it('should reject invalid interval when updating', () => {
