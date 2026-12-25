@@ -1,12 +1,13 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
-import { asFunction, asValue } from 'awilix'
+import { asClass, asFunction, asValue } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { attachTrustedAuthContext } from '@open-mercato/shared/lib/auth/server'
 import { getOrm, registerOrmEntities } from '@open-mercato/shared/lib/db/mikro'
 import { registerAppDiRegistrar, registerDiRegistrars } from '@open-mercato/shared/lib/di/container'
 import { registerTelemetryRuntime, resetTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { ActionLog, CommandRecoveryNamespace } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { AuditCommandOperationLedger } from '@open-mercato/core/modules/audit_logs/services/commandOperationLedger'
 import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import {
@@ -47,6 +48,7 @@ const CATALOG_PRICE_ENTITIES = [
   Tenant,
   Organization,
   ActionLog,
+  CommandRecoveryNamespace,
   Currency,
   CustomEntity,
   CustomEntityStorage,
@@ -90,6 +92,8 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
   let postgres: StartedTestContainer | null = null
   let previousDatabaseUrl: string | undefined
   let previousEncryption: string | undefined
+  let previousPoolMax: string | undefined
+  let previousPoolMin: string | undefined
 
   const tenantId = randomUUID()
   const organizationId = randomUUID()
@@ -120,6 +124,8 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
           crudMutationGuardService: asValue(null),
           featureTogglesService: asValue(null),
           actionLogService: asValue(null),
+          tenantEncryptionService: asValue(null),
+          commandOperationLedger: asClass(AuditCommandOperationLedger).scoped(),
         })
         if (taxProviderMode !== 'unregistered') {
           container.register({
@@ -202,7 +208,11 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
   beforeAll(async () => {
     previousDatabaseUrl = process.env.DATABASE_URL
     previousEncryption = process.env.TENANT_DATA_ENCRYPTION
+    previousPoolMax = process.env.DB_POOL_MAX
+    previousPoolMin = process.env.DB_POOL_MIN
     process.env.TENANT_DATA_ENCRYPTION = 'no'
+    process.env.DB_POOL_MAX = '1'
+    process.env.DB_POOL_MIN = '0'
 
     const { GenericContainer, Wait } = await import('testcontainers')
     postgres = await new GenericContainer('postgres:16-alpine')
@@ -274,6 +284,10 @@ describeWithPostgres('Catalog price write routes with failing then recovering ta
       else process.env.DATABASE_URL = previousDatabaseUrl
       if (previousEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
       else process.env.TENANT_DATA_ENCRYPTION = previousEncryption
+      if (previousPoolMax === undefined) delete process.env.DB_POOL_MAX
+      else process.env.DB_POOL_MAX = previousPoolMax
+      if (previousPoolMin === undefined) delete process.env.DB_POOL_MIN
+      else process.env.DB_POOL_MIN = previousPoolMin
       await postgres?.stop()
     }
   }, 30_000)

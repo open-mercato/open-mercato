@@ -20,14 +20,25 @@ const updatedAt = '2026-12-22T10:00:00.000Z'
 const mockExecute = jest.fn()
 const mockAfterSuccess = jest.fn()
 const mockTimeline: string[] = []
-const mockEm = { fork: jest.fn(() => ({})) }
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
-    resolve: (key: string) => key === 'em' ? mockEm : { execute: mockExecute },
+    resolve: () => ({
+      executeInTransaction: async (...args: unknown[]) => {
+        mockTimeline.push('begin')
+        try {
+          const result = await mockExecute(...args)
+          mockTimeline.push('commit')
+          return result
+        } catch (error) {
+          mockTimeline.push('rollback')
+          throw error
+        }
+      },
+    }),
   }),
 }))
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
@@ -35,21 +46,6 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
-}))
-jest.mock('@open-mercato/shared/lib/commands/transaction-lifetime', () => ({
-  getTransactionLifetime: () => ({}),
-}))
-jest.mock('@open-mercato/shared/lib/commands/flush', () => ({
-  withAtomicFlush: async (_em: unknown, phases: Array<() => Promise<void>>) => {
-    mockTimeline.push('begin')
-    try {
-      for (const phase of phases) await phase()
-      mockTimeline.push('commit')
-    } catch (error) {
-      mockTimeline.push('rollback')
-      throw error
-    }
-  },
 }))
 
 const context = { auth: { sub: 'staff-1', tenantId, orgId: homeOrg } }
@@ -70,7 +66,6 @@ function post(body: unknown, handlerContext: Parameters<typeof POST>[1] = contex
 beforeEach(() => {
   jest.resetAllMocks()
   mockTimeline.length = 0
-  mockEm.fork.mockReturnValue({})
   jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
     selectedId: selectedOrg,
     filterIds: [selectedOrg],

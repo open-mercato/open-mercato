@@ -1,11 +1,8 @@
 import { z } from 'zod'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import type { CommandBus, CommandExecuteResult, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { getTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
@@ -181,34 +178,26 @@ async function mutatePriceRow(
       }
       guardedInput = parsePriceMutation(guardedBody, target, ctx, translate)
     }
-    const em = ctx.container.resolve<EntityManager>('em').fork()
     const commandBus = ctx.container.resolve<CommandBus>('commandBus')
-    let execution!: CommandExecuteResult<PriceMutationResult>
-    await withAtomicFlush(em, [async () => {
-      const transactionLifetime = getTransactionLifetime(em)
-      if (!transactionLifetime) throw new Error('[internal] Missing price batch transaction lifetime')
-      execution = await commandBus.execute<Record<string, unknown>, PriceMutationResult>(
-        `catalog.prices.${target.action}`,
-        {
-          input: guardedInput,
-          ctx: {
-            ...ctx,
-            request,
-            transactionalEm: em,
-            transactionLifetime,
-            beforeTransactionalWrite: async (_em, finalInput) => {
-              checkTarget(rowObject.parse(finalInput), target, ctx, translate)
-            },
-          },
-          metadata: {
-            resourceKind: RESOURCE_KIND,
-            tenantId: ctx.auth.tenantId,
-            organizationId: ctx.selectedOrganizationId,
-            resourceId: target.id,
+    const execution = await commandBus.executeInTransaction<Record<string, unknown>, PriceMutationResult>(
+      `catalog.prices.${target.action}`,
+      {
+        input: guardedInput,
+        ctx: {
+          ...ctx,
+          request,
+          beforeTransactionalWrite: async (_em, finalInput) => {
+            checkTarget(rowObject.parse(finalInput), target, ctx, translate)
           },
         },
-      )
-    }], { transaction: true, label: `catalog.prices.batch.${target.action}` })
+        metadata: {
+          resourceKind: RESOURCE_KIND,
+          tenantId: ctx.auth.tenantId,
+          organizationId: ctx.selectedOrganizationId,
+          resourceId: target.id,
+        },
+      },
+    )
 
     const { priceId, updatedAt } = execution.result
     const entry = execution.logEntry

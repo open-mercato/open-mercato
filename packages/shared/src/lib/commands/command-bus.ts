@@ -1138,6 +1138,40 @@ export class CommandBus {
     options: CommandExecutionOptions<TInput>
   ): Promise<CommandExecuteResult<TResult>> {
     await this.assertLegacyAdmission(commandId, options.redoLogEntry ? 'redo' : 'execute', options.ctx)
+    return this.executeAfterAdmission<TInput, TResult>(commandId, options)
+  }
+
+  /**
+   * Admits a legacy write before opening its owned transaction. The handler must
+   * honor transactionalEm and beforeTransactionalWrite, as for ambient execution.
+   * This does not opt a caller into the safe recovery protocol.
+   */
+  async executeInTransaction<TInput = unknown, TResult = unknown>(
+    commandId: string,
+    options: CommandExecutionOptions<TInput>,
+  ): Promise<CommandExecuteResult<TResult>> {
+    const rootEm = options.ctx.container.resolve<EntityManager>('em')
+    if (options.redoLogEntry || options.ctx.transactionalEm || options.ctx.transactionLifetime || isInTransaction(rootEm)) {
+      throw new Error('[internal] Transactional command execution requires an independent write transaction')
+    }
+    await this.assertLegacyAdmission(commandId, 'execute', options.ctx)
+    return this.runWithCommandWritePin(commandId, options, async () => {
+      const em = rootEm.fork({ clear: true, useContext: false, keepTransactionContext: false })
+      let execution!: CommandExecuteResult<TResult>
+      await withAtomicFlush(em, [async () => {
+        execution = await this.executeAfterAdmission<TInput, TResult>(commandId, {
+          ...options,
+          ctx: bindReplayTransactionContext(options.ctx, em),
+        })
+      }], { transaction: true, label: commandId })
+      return execution
+    })
+  }
+
+  private async executeAfterAdmission<TInput, TResult>(
+    commandId: string,
+    options: CommandExecutionOptions<TInput>,
+  ): Promise<CommandExecuteResult<TResult>> {
     const replayLogEntry = options.redoLogEntry ?? null
     const explicitOperationId = (options.operationId ?? options.ctx.operationId)?.trim()
     const operationId = explicitOperationId || randomUUID()

@@ -101,6 +101,46 @@ afterAll(() => {
 })
 
 describe('CommandBus write-key pin', () => {
+  it('pins transactional execution before begin and retains the key through audit and commit', async () => {
+    const runtime = createRuntime()
+    let active = false
+    const em = {
+      isInTransaction: () => active,
+      begin: async () => { active = true; runtime.loseKey() },
+      flush: async () => undefined,
+      commit: async () => { await runtime.seal('commit'); active = false },
+      rollback: async () => { active = false },
+    }
+    runtime.container.register({ em: asValue({ fork: () => em }) })
+    registerTestCommand(async (input, ctx) => {
+      await ctx.beforeTransactionalWrite?.(ctx.transactionalEm!, input)
+      await runtime.seal('entity')
+      return { ok: true }
+    })
+
+    await runtime.bus.executeInTransaction(COMMAND_ID, { input: {}, ctx: authContext(runtime.container) })
+
+    expect(runtime.sealedWith).toEqual([
+      { write: 'entity', key: KEY }, { write: 'action_log', key: KEY }, { write: 'commit', key: KEY },
+    ])
+    expect(active).toBe(false)
+    await expect(runtime.encryption.requireWriteDek(TENANT)).rejects.toMatchObject({ status: 503 })
+  })
+
+  it('refuses transactional execution before acquiring a connection when the key is unavailable', async () => {
+    const runtime = createRuntime()
+    const fork = jest.fn()
+    runtime.container.register({ em: asValue({ fork }) })
+    runtime.loseKey()
+    const handler = registerTestCommand(async () => ({ ok: true }))
+
+    await expect(runtime.bus.executeInTransaction(COMMAND_ID, { input: {}, ctx: authContext(runtime.container) }))
+      .rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+    expect(fork).not.toHaveBeenCalled()
+    expect(handler).not.toHaveBeenCalled()
+    expect(runtime.log).not.toHaveBeenCalled()
+  })
+
   it('refuses a command before its handler when no key is available, with no audit row', async () => {
     const runtime = createRuntime()
     runtime.loseKey()

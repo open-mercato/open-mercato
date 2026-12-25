@@ -22,6 +22,8 @@ The route uses the request's authenticated actor and the same pricing permission
 
 Each write runs through the corresponding `catalog.prices` command, with the version checked against the scoped, write-locked record inside the row's transaction. Keep the existing audit, undo, price history, event, search, and cache hooks. Later rows can proceed after a row fails. Mutation guard success callbacks run after a successful write and callback errors are handled independently of its result.
 
+`CommandBus.executeInTransaction` owns each row transaction. It performs the existing legacy recovery admission check before acquiring the write connection, then pins the tenant write key around the complete transaction and its completion callbacks. It delegates to the existing ambient command lifecycle, including isolated data-engine effects and transactional audit snapshots. Handlers must honor `transactionalEm` and `beforeTransactionalWrite`. Existing transactions and replay inputs are rejected by this entry point. The existing `execute` method and the safe recovery protocol retain their behavior. A PostgreSQL fixture with the stock recovery ledger and a single-connection pool verifies that admission cannot wait on the row's own connection.
+
 ## Data Models
 
 The batch writes existing Catalog price and price history records. It uses the existing price inputs, amount and exact-amount fields, and custom fields. The existing privacy and data-exit declarations cover these records.
@@ -74,6 +76,8 @@ Handle successful rows independently of failures so retrying the pending work do
 
 The batch route is additive. Existing single-price routes, payloads, price command IDs, events, and storage schema retain their public contracts. Clients can adopt the new route independently. There are no database migrations or release upgrade steps.
 
+The shared command bus gains the additive `executeInTransaction(commandId, options)` method for transaction-aware legacy handlers. It does not expose a way to skip recovery admission, enable safe recovery, or replay an existing command. Callers must reconcile an unknown transport outcome before retrying creates.
+
 ## Phasing and Integration Coverage
 
 1. Add the documented batch route and verify bounded requests, permission and scope enforcement, malformed and stale rows, guard transformations, and independent write outcomes.
@@ -94,9 +98,11 @@ Validation ran locally on Windows with isolated Docker PostgreSQL instances. The
 - The changed source and integration files passed TypeScript checking. Workspace package builds, route generation, OpenAPI generation, and the managed production application build completed.
 - Translation synchronization, key usage, and the value baseline passed. The repository template check reported existing drift in two example integration tests and official-modules.generated.ts.
 - Diff review identified and corrected single-write versus batch concurrency, verified home-organization fallback, association restoration during undo, the price index refresh after custom-field undo, hydrated price-input clearing, and timestamp normalization.
+- After rebasing onto the current upstream main, 2,830 Catalog tests passed. One unrelated upstream performance-seeding test fails on Windows because it expects POSIX paths. All five PostgreSQL tests passed again with the stock recovery ledger and a one-connection pool. The shared command regression suite passed 376 tests across 27 suites, including write-key pinning before transaction acquisition.
 
 ## Changelog
 
 - 2026-12-23 — Specify and implement the batch price API and editor integration for issue #8069. Add route, editor, PostgreSQL, and Playwright coverage.
 
 - 2026-12-24 — Complete code review corrections and validate all 21 managed integration scenarios.
+- 2026-12-25 — Integrate the current main and move recovery admission before row transaction acquisition. Cover atomic audit and effect handling and the stock ledger with a one-connection pool.
