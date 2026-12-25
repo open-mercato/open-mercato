@@ -50,6 +50,8 @@ Introduce a tenant- and organization-scoped async DI `AgentRegistryService` (`ag
 
 ## Progress
 
+PR: #14328
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Scoped AgentRegistryService and prefix/source guards
@@ -63,5 +65,5 @@ Introduce a tenant- and organization-scoped async DI `AgentRegistryService` (`ag
 
 ### Phase 3: Unit tests and validation gate
 
-- [ ] 3.1 Add unit tests (`agentRegistry.test.ts`, `defineAgent.customPrefix.test.ts`)
-- [ ] 3.2 Run scoped Jest suite, package build, and `@open-mercato/enterprise` typecheck
+- [x] 3.1 Add unit tests (`agentRegistry.test.ts`, `defineAgent.customPrefix.test.ts`) — 435c6a17b96
+- [x] 3.2 Run scoped Jest suite, package build, and `@open-mercato/enterprise` typecheck — 956d2a6757e
