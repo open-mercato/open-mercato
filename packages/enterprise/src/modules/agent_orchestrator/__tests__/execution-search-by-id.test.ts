@@ -1,10 +1,23 @@
 /** @jest-environment node */
 import fs from 'node:fs'
 import path from 'node:path'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
+import { clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { normalizeFilters } from '@open-mercato/shared/lib/query/join-utils'
+import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
+import {
+  clearSearchFieldPolicyCache,
+  isPlaintextBypassField,
+  resolveEntitySearchFieldPolicy,
+} from '@open-mercato/shared/lib/search/fieldPolicy'
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { HybridQueryEngine, clearBaseColumnsCache, clearBaseTableExistsCache } from '@open-mercato/core/modules/query_index/lib/engine'
+import { collectNormalizedSearchTokens } from '@open-mercato/core/modules/query_index/lib/search-tokens'
 import { buildExecutionSearchBranches } from '../lib/processes/executionSearch'
 import { uuidPrefixRange } from '../data/validators'
 import { mapProcessListRow, mapProcessProjection } from '../components/processTypes'
+import agentOrchestratorSearchConfig, { config as agentOrchestratorSearchConfigAlias } from '../search'
 
 /**
  * Issues #5989 & #12599 — the Processes list search matches all plaintext
@@ -187,6 +200,126 @@ describe('Processes list search (#5989, #12599)', () => {
       const combined = `${placeholder} ${hint}`.toLowerCase()
       expect(combined).toContain('id')
       expect(combined).toMatch(/idempoten|멱등/)
+    })
+  })
+
+  describe('search.ts policy and HybridQueryEngine plaintext bypass (#14331)', () => {
+    const originalEnv = { ...process.env }
+    let previousConfigs: ReturnType<typeof getSearchModuleConfigs>
+
+    const database = new Kysely<Record<string, Record<string, unknown>>>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (db) => new PostgresIntrospector(db),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    const makeBase = (table: string) => database.selectFrom(`${table} as b`).select('b.id')
+    type Builder = ReturnType<typeof makeBase>
+    type HybridInternals = {
+      applyColumnFilter: (
+        builder: Builder,
+        column: string,
+        filter: { field: string; op: 'ilike' | 'like'; value: string },
+        search: Record<string, unknown>,
+      ) => Builder
+    }
+    const hybrid = new HybridQueryEngine(
+      { getKysely: () => database } as unknown as EntityManager,
+      {} as never,
+    ) as unknown as HybridInternals
+
+    beforeAll(() => {
+      previousConfigs = getSearchModuleConfigs()
+    })
+
+    beforeEach(() => {
+      process.env = {
+        ...originalEnv,
+        OM_SEARCH_ENABLED: 'true',
+        OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: 'false',
+      }
+      clearSearchFieldPolicyCache()
+      clearSearchTokenPresenceCache()
+      clearEncryptedLikeFieldsCache()
+      clearBaseColumnsCache()
+      clearBaseTableExistsCache()
+      registerSearchModuleConfigs([agentOrchestratorSearchConfig])
+    })
+
+    afterAll(() => {
+      process.env = originalEnv
+      registerSearchModuleConfigs(previousConfigs)
+      clearSearchFieldPolicyCache()
+    })
+
+    it('declares a policy-only search config for agent_orchestrator:process_instance', () => {
+      expect(agentOrchestratorSearchConfigAlias).toBe(agentOrchestratorSearchConfig)
+      expect(agentOrchestratorSearchConfig.entities).toEqual([
+        {
+          entityId: 'agent_orchestrator:process_instance',
+          enabled: false,
+          fieldPolicy: {
+            literalSearchFields: ['idempotency_key'],
+          },
+          aclFeatures: ['agent_orchestrator.processes.view'],
+        },
+      ])
+    })
+
+    it('routes idempotency_key $ilike queries to SQL ILIKE while producing zero search_tokens', () => {
+      const entity = 'agent_orchestrator:process_instance'
+      const config = {
+        enabled: true,
+        minTokenLength: 3,
+        enablePartials: true,
+        hashAlgorithm: 'sha256' as const,
+        storeRawTokens: false,
+        blocklistedFields: [],
+        useIlikeForNonEncryptedFields: false,
+      }
+      const fieldPolicy = resolveEntitySearchFieldPolicy(entity, config)
+      expect(isPlaintextBypassField(fieldPolicy, 'idempotency_key')).toBe(true)
+
+      const tokens = collectNormalizedSearchTokens({
+        entityType: entity,
+        recordId: '11111111-1111-4111-8111-111111111111',
+        doc: {
+          idempotency_key: 'idem:order-9912',
+          subject_label: 'CASE-2026-04417',
+        },
+        guardCiphertext: false,
+        encryptedFields: new Set(),
+        config,
+      })
+      expect(tokens.some((entry) => entry.field === 'idempotency_key')).toBe(false)
+      expect(tokens.some((entry) => entry.field === 'subject_label')).toBe(true)
+
+      let seq = 0
+      const compiled = hybrid.applyColumnFilter(
+        makeBase('process_instances'),
+        'b.idempotency_key',
+        { field: 'idempotency_key', op: 'ilike', value: '%idem:order-9912%' },
+        {
+          enabled: true,
+          config,
+          fieldPolicy,
+          tenantId: 'tenant-1',
+          organizationScope: null,
+          searchSources: [{ entity, recordIdColumn: 'b.id' }],
+          mintAlias: () => `st_${seq++}`,
+          encryptedFields: null,
+          knownEncryptedFields: new Set(['input', 'failure_reason', 'subject_title', 'subject_facets']),
+          entity,
+          field: 'idempotency_key',
+          recordIdColumn: 'b.id',
+        },
+      ).compile()
+
+      expect(compiled.sql).not.toContain('search_tokens')
+      expect(compiled.sql).toContain('"b"."idempotency_key" ilike')
+      expect(compiled.parameters).toContain('%idem:order-9912%')
     })
   })
 })

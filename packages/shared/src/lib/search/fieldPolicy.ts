@@ -124,6 +124,10 @@ export const DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS: readonly string[] = 
   'background_color',
   'capacity_unit_icon',
   'capacity_unit_color',
+  'idempotency_key',
+  'putaway_key',
+  'source_key',
+  'applied_receive_idempotency_keys',
 ]
 
 export const DEFAULT_SEARCH_LITERAL_SEARCH_FIELDS: readonly string[] = []

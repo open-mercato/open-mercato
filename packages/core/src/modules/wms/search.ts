@@ -286,6 +286,7 @@ export const searchConfig: SearchModuleConfig = {
       },
       fieldPolicy: {
         searchable: ['reference_number', 'status', 'warehouse_id', 'vendor_id', 'notes'],
+        literalSearchFields: ['reference_number'],
       },
     },
     {
