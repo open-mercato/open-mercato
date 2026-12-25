@@ -56,9 +56,9 @@ Wire `@open-mercato/enterprise` Postgres integration tests (`OM_PG_INTEGRATION=1
 
 ### Phase 2: CI workflow, scope config, and scope tests
 
-- [ ] 2.1 Add `@open-mercato/enterprise` Postgres step to `documents-multi-instance` in `.github/workflows/ci.yml`
-- [ ] 2.2 Register `@open-mercato/enterprise` and covered modules in `.github/ci-scope.json`
-- [ ] 2.3 Add enterprise coverage and gating assertions in `scripts/__tests__/resolve-ci-scope.test.ts`
+- [x] 2.1 Add `@open-mercato/enterprise` Postgres step to `documents-multi-instance` in `.github/workflows/ci.yml` — b5ce50f2127
+- [x] 2.2 Register `@open-mercato/enterprise` and covered modules in `.github/ci-scope.json` — 628784fb1d5
+- [x] 2.3 Add enterprise coverage and gating assertions in `scripts/__tests__/resolve-ci-scope.test.ts` — b1ce1f03c89
 
 ### Phase 3: Validation, review, and PR finalization
 
