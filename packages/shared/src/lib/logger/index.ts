@@ -1,4 +1,5 @@
 import { selectTransport } from './transport'
+import { withoutRowValues } from './databaseError'
 import { getLoggerExtension, type LoggerExtensionRecord } from './extension'
 import { isLevelEnabled, type LogLevel } from './level'
 
@@ -49,7 +50,9 @@ function createExtendedLogger(
       // Observability must never alter application behavior.
     }
 
-    const mergedFields = { ...fields, ...context }
+    const mergedFields = Object.fromEntries(
+      Object.entries({ ...fields, ...context }).map(([key, value]) => [key, withoutRowValues(value)]),
+    )
     if (write) {
       try {
         write({ level, namespace, message: msg, fields: { ...bindings, ...mergedFields }, time: Date.now() })
