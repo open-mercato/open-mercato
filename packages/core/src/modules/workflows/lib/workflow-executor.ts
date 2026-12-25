@@ -46,6 +46,7 @@ import { scheduleWorkflowErrorHandler } from './error-handler'
 import { resolveRunOutcome } from './run-outcome'
 import { collectRunOutcomeEvidence } from './run-outcome-evidence'
 import { findWorkflowDefinition, findDefinitionForInstance } from './find-definition'
+import { normalizeWorkflowUserId } from './unattended-initiator'
 import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitWorkflowsEvent } from '../events'
@@ -124,13 +125,6 @@ export interface WorkflowEventSummary {
   eventType: string
   occurredAt: Date
   data?: any
-}
-
-function normalizeWorkflowUserId(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.startsWith('trigger:')) return null
-  return trimmed
 }
 
 function resolveWorkflowExecutionUserId(
