@@ -78,9 +78,9 @@ Add installation-wide OSS operational retention for `audit_logs.action_logs` con
 
 ### Phase 3: Enterprise `/backend/privacy` inheritance & per-tenant opt-off
 
-- [ ] 3.1 Update `retentionSettingsService.ts` and `apiSchemas.ts` for `installationDefaultDays` and `0` opt-off
-- [ ] 3.2 Update `PrivacyRetentionSettingsClient.tsx` and all 5 `privacy/i18n/*.json` locales
-- [ ] 3.3 Update and expand `retention-settings.test.ts`, `retention-runner.test.ts`, and `retention-settings-ui.test.tsx`
+- [x] 3.1 Update `retentionSettingsService.ts` and `apiSchemas.ts` for `installationDefaultDays` and `0` opt-off — 6940dc8de3d
+- [x] 3.2 Update `PrivacyRetentionSettingsClient.tsx` and all 5 `privacy/i18n/*.json` locales — ae500bb8420
+- [x] 3.3 Update and expand `retention-settings.test.ts`, `retention-runner.test.ts`, and `retention-settings-ui.test.tsx` — 7d486484669
 
 ### Phase 4: Integration tests, env templates, docs, specs & upgrade note
 
