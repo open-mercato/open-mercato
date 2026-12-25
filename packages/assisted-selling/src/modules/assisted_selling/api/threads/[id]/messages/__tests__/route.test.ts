@@ -74,10 +74,19 @@ const mockDictionary: Record<string, string> = {
   'assisted_selling.errors.thread_not_found': 'Selling conversation not found.',
   'assisted_selling.errors.thread_closed': 'This conversation is closed.',
   'assisted_selling.errors.unexpected': 'Something went wrong. Try again.',
+  'assisted_selling.errors.message_too_long': 'Message cannot exceed {max} characters.',
 }
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ translate: (key: string, fallback?: string) => mockDictionary[key] ?? fallback ?? key })),
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string, fallback?: string, params?: Record<string, string | number>) => {
+      const template = mockDictionary[key] ?? fallback ?? key
+      if (!params) return template
+      return template.replace(/\{(\w+)\}/g, (match, token: string) =>
+        params[token] !== undefined ? String(params[token]) : match,
+      )
+    },
+  })),
 }))
 
 import { POST, metadata, openApi } from '../route'
@@ -276,12 +285,13 @@ describe('POST /api/assisted_selling/threads/:id/messages', () => {
     expect((mockCommandBusExecute.mock.calls[0] as [string, { input: FakeRow }])[1].input.body).toBe('Four more units get the tier price')
   })
 
-  it('answers 400 with the zod too_big issue for a body over 2000 characters', async () => {
+  it('answers 400 with a localized 2000-character limit error and preserves the zod too_big issue for a body over 2000 characters', async () => {
     bodyPayload = { body: 'x'.repeat(2001) }
     const response = await callPost()
     expect(response.status).toBe(400)
     const body = await response.json()
-    expect(body.issues[0]).toMatchObject({ code: 'too_big', maximum: 2000, path: ['body'] })
+    expect(body.error).toBe('Message cannot exceed 2000 characters.')
+    expect(body.issues[0]).toMatchObject({ code: 'too_big', origin: 'string', maximum: 2000, path: ['body'] })
     expect(mockCommandBusExecute).not.toHaveBeenCalled()
   })
 

@@ -27,6 +27,14 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   ])
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
+  if (
+    ctx.auth.isApiKey ||
+    ctx.actor.isApiKey ||
+    Boolean(ctx.auth.keyId) ||
+    ctx.auth.sub.trim().toLowerCase().startsWith('api_key:')
+  ) {
+    return privacyApiError('approval_forbidden', 403)
+  }
   const { id } = await context.params
 
   const jsonBody = await readStrictJsonBody(req)
@@ -71,7 +79,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Updated privacy request detail', schema: privacyDetailSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: privacyErrorSchema },
-        { status: 403, description: 'Missing approval permission or self-approval denied', schema: privacyErrorSchema },
+        { status: 403, description: 'Missing approval permission, self-approval denied, API-key approver forbidden, or unknown requester', schema: privacyErrorSchema },
         { status: 404, description: 'Not found', schema: privacyErrorSchema },
         { status: 422, description: 'Invalid run reference or approval proof', schema: privacyErrorSchema },
         { status: 503, description: 'Data Exit erasure runner unavailable', schema: privacyErrorSchema },

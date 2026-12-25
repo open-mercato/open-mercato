@@ -14,6 +14,7 @@ import { emitMessagesEvent } from '../events'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../lib/constants'
 import {
   findResolvedMessageActionById,
+  hasDisallowedMessageActionCommand,
   isMessageSafeCommandId,
   isTerminalMessageAction,
   resolveActionCommandInput,
@@ -21,6 +22,10 @@ import {
   resolveMessageActionData,
 } from '../lib/actions'
 import { getMessageType } from '../lib/message-types-registry'
+import {
+  resolveMessageObjectPresentationWithVisibility,
+  resolveMessageViewerFeatures,
+} from '../lib/objectPresentation'
 import { assertOrganizationAccess, type MessageScopeInput } from './shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -164,6 +169,7 @@ async function isTerminalActionUndoable(
   const objects = await em.find(MessageObject, { messageId: message.id })
   const action = findResolvedMessageActionById(message, objects, actionId)
   if (!action) return false
+  if (hasDisallowedMessageActionCommand(action)) return false
   if (typeof action.commandId === 'string' && action.commandId.trim().length > 0) {
     return isTargetCommandUndoable(action.commandId)
   }
@@ -346,11 +352,48 @@ const executeActionCommand: CommandHandler<
       throw new Error('Action not found')
     }
 
-    // Confused-deputy guard: a composer-controlled action must not dispatch an
-    // arbitrary registered command with the recipient's auth. Only command ids
-    // declared by code-side message types / object types are dispatchable.
-    if (action.commandId && !isMessageSafeCommandId(action.commandId)) {
+    // Confused-deputy guard: commands may come only from the message type's
+    // default actions or from an attached, visible object — never from
+    // composer-controlled `actionData`. Enforced at click time so stored
+    // messages are covered too (#13916).
+    if (hasDisallowedMessageActionCommand(action)) {
       throw new Error('Action command is not allowed')
+    }
+
+    const actionCommandId = typeof action.commandId === 'string' ? action.commandId.trim() : ''
+    if (actionCommandId.length > 0) {
+      if (
+        (action.source !== 'type_default' && action.source !== 'object')
+        || !isMessageSafeCommandId(actionCommandId)
+      ) {
+        throw new Error('Action command is not allowed')
+      }
+
+      if (action.source === 'object') {
+        const attachedObject = action.objectRef
+          ? objects.find((item) => item.id === action.objectRef?.objectId)
+          : null
+        const objectEntityId = action.objectRef?.entityId?.trim() ?? ''
+        if (!attachedObject || !objectEntityId) {
+          throw new Error('Action command is not allowed')
+        }
+        const viewerScope = {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: input.userId,
+        }
+        const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, viewerScope)
+        const presentation = await resolveMessageObjectPresentationWithVisibility(
+          attachedObject,
+          viewerScope,
+          ctx.container,
+          grantedFeatures,
+          { loadPreview: false, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
+        )
+        if (!presentation.visible) {
+          throw new Error('Action command is not allowed')
+        }
+      }
     }
 
     if (message.actionTaken) {
@@ -430,7 +473,7 @@ const executeActionCommand: CommandHandler<
     let result: Record<string, unknown> = {}
     let operationLogEntry: unknown | null = null
 
-    if (action.commandId) {
+    if (actionCommandId.length > 0) {
       try {
         const actionInput = resolveActionCommandInput(
           action,
@@ -443,14 +486,11 @@ const executeActionCommand: CommandHandler<
           input.payload ?? {},
         )
 
-        if (actionInput.id == null) {
-          const fallbackId = action.objectRef?.entityId ?? message.sourceEntityId ?? null
-          if (typeof fallbackId === 'string' && fallbackId.trim().length > 0) {
-            actionInput.id = fallbackId
-          }
+        if (action.source === 'object') {
+          actionInput.id = action.objectRef!.entityId.trim()
         }
 
-        const commandResult = await commandBus.execute(action.commandId, {
+        const commandResult = await commandBus.execute(actionCommandId, {
           input: actionInput,
           ctx: {
             container: ctx.container,

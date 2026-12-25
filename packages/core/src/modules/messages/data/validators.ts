@@ -128,6 +128,13 @@ const messageActionResponseSchema = z.object({
 })
 
 export const messageActionSchema = messageActionResponseSchema.extend({
+  commandId: z
+    .string()
+    .optional()
+    .refine(
+      (value) => value === undefined,
+      { message: '[internal] message action commandId is not allowed in message payload' },
+    ),
   href: z.string().optional().refine(
     (value) => value == null || sanitizeMessageActionHref(value) != null,
     { message: '[internal] message action href must be a same-origin relative path' },

@@ -18,6 +18,8 @@ import type { DomainMappingService, ResolveResult } from '@open-mercato/core/mod
 import { DomainMapping } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import {
+  DOMAIN_LIMIT_MESSAGE,
+  DOMAIN_UNAVAILABLE_MESSAGE,
   MAX_DOMAINS_PER_ORG,
   MAX_VERIFIABLE_HOSTNAME_LENGTH,
   UNVERIFIED_DOMAIN_STATUSES,
@@ -197,8 +199,8 @@ export async function POST(req: Request) {
       const { translate } = await resolveTranslations()
       const limitReached = typeof err === 'object' && err !== null && 'reason' in err && err.reason === 'limit'
       const error = limitReached
-        ? translate('customer_accounts.domainMapping.registrationLimit', undefined, { limit: MAX_DOMAINS_PER_ORG })
-        : translate('customer_accounts.domainMapping.alreadyClaimed')
+        ? translate('customer_accounts.domainMapping.registrationLimit', DOMAIN_LIMIT_MESSAGE, { limit: MAX_DOMAINS_PER_ORG })
+        : translate('customer_accounts.domainMapping.alreadyClaimed', DOMAIN_UNAVAILABLE_MESSAGE)
       return NextResponse.json({ ok: false, error }, { status: 409 })
     }
     if (hasDomainMappingErrorCode(err, 'domain_mapping_org_scope')) {

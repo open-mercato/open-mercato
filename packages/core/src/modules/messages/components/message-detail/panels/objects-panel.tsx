@@ -39,7 +39,7 @@ export function MessageDetailObjectsSection(props: ObjectsPanelProps) {
             const storedActions = Array.from(objectActions?.entries() ?? [])
             const actions = storedActions.length > 0
               ? storedActions.map(([actionId, action]) => toObjectAction(actionId, action))
-              : registeredActions
+              : registeredActions.filter((action) => !action.commandId)
             const navigationActions = objectType
               ? registeredActions
               : storedActions

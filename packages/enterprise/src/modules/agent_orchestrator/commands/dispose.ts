@@ -7,6 +7,7 @@ import type {
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -32,6 +33,175 @@ const logger = createLogger('agent_orchestrator').child({ command: 'dispose' })
 
 const RESOURCE_KIND = 'agent_orchestrator.proposal'
 const RESOURCE_KIND_GUARD = 'agent_orchestrator:proposal'
+export const PROPOSAL_DISPOSE_OVERRIDE_FEATURE = 'agent_orchestrator.proposals.dispose_override'
+
+type ReviewerOverrideAuditMetadata = {
+  overriddenReviewerUserId: string | null
+  overrideFeature: string
+  userTaskId: string
+  missingReviewTask?: true
+}
+
+type OverrideRbacServiceLike = {
+  userHasAllFeatures?: (
+    userId: string,
+    features: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
+}
+
+function normalizeTaskPrincipalId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+async function hasProposalDisposeOverride(
+  container: CommandRuntimeContext['container'],
+  principalId: string | null,
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  if (!principalId) return false
+  try {
+    const rbac = container.resolve('rbacService') as OverrideRbacServiceLike
+    if (typeof rbac?.userHasAllFeatures !== 'function') return false
+    return await rbac.userHasAllFeatures(principalId, [PROPOSAL_DISPOSE_OVERRIDE_FEATURE], scope)
+  } catch (error) {
+    logger.warn('failed to evaluate proposal dispose override permission; failing closed', {
+      principalId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.proposal_dispose_override_acl_failed',
+    })
+    return false
+  }
+}
+
+/**
+ * Enforce named-reviewer assignment on a proposal's linked workflow `UserTask`.
+ *
+ * Mirrors `packages/core/src/modules/workflows/lib/task-handler.ts` (`claimedBy ?? assignedTo`):
+ * when the linked task names a specific user (or has been claimed by one), only that
+ * user may dispose the proposal unless the caller holds `agent_orchestrator.proposals.dispose_override`.
+ * Role-assigned and unassigned tasks (`claimedBy === null && assignedTo === null`) stay open
+ * to any holder of `agent_orchestrator.proposals.dispose`.
+ *
+ * Fails closed when the linked task cannot be loaded or is missing from the caller's scope.
+ */
+async function enforceReviewTaskAssignment(
+  container: CommandRuntimeContext['container'],
+  em: EntityManager,
+  options: {
+    proposalId: string
+    userTaskId: string
+    tenantId: string
+    organizationId: string
+    reviewerIdentityId: string | null
+    featurePrincipalId: string | null
+  },
+): Promise<ReviewerOverrideAuditMetadata | null> {
+  let task: {
+    assignedTo?: string | null
+    assigneeKind?: string | null
+    claimedBy?: string | null
+  } | null
+  try {
+    const { UserTask } = (await import(
+      '@open-mercato/core/modules/workflows/data/entities'
+    )) as typeof import('@open-mercato/core/modules/workflows/data/entities')
+    task = await findOneWithDecryption(
+      em,
+      UserTask,
+      {
+        id: options.userTaskId,
+        tenantId: options.tenantId,
+        organizationId: options.organizationId,
+      },
+      undefined,
+      { tenantId: options.tenantId, organizationId: options.organizationId },
+    )
+  } catch (error) {
+    logger.warn('unable to load linked workflow task to verify proposal reviewer; failing closed', {
+      proposalId: options.proposalId,
+      userTaskId: options.userTaskId,
+      tenantId: options.tenantId,
+      organizationId: options.organizationId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.proposal_review_task_load_failed',
+    })
+    throw new CrudHttpError(503, {
+      error: 'Unable to verify proposal reviewer assignment',
+      code: 'PROPOSAL_REVIEWER_VERIFICATION_UNAVAILABLE',
+    })
+  }
+
+  if (!task) {
+    const canOverride = await hasProposalDisposeOverride(container, options.featurePrincipalId, {
+      tenantId: options.tenantId,
+      organizationId: options.organizationId,
+    })
+    if (canOverride) {
+      return {
+        overriddenReviewerUserId: null,
+        overrideFeature: PROPOSAL_DISPOSE_OVERRIDE_FEATURE,
+        userTaskId: options.userTaskId,
+        missingReviewTask: true,
+      }
+    }
+    throw new CrudHttpError(403, {
+      error: 'Proposal review is assigned to another reviewer',
+      code: 'PROPOSAL_ASSIGNED_TO_ANOTHER_REVIEWER',
+    })
+  }
+
+  const claimedBy = normalizeTaskPrincipalId(task.claimedBy)
+  const assignedTo = normalizeTaskPrincipalId(task.assignedTo)
+  const assigneeKind = task.assigneeKind ?? 'user'
+
+  let requiredReviewerId: string | null = null
+  let isBackofficeReviewer = true
+  if (claimedBy !== null) {
+    requiredReviewerId = claimedBy
+  } else if (assignedTo !== null) {
+    requiredReviewerId = assignedTo
+    isBackofficeReviewer = assigneeKind !== 'customer'
+  }
+
+  // Role-assigned or unassigned tasks stay out of scope and preserve existing behavior.
+  if (requiredReviewerId === null) return null
+
+  if (
+    isBackofficeReviewer &&
+    options.reviewerIdentityId !== null &&
+    options.reviewerIdentityId === requiredReviewerId
+  ) {
+    return null
+  }
+
+  const canOverride = await hasProposalDisposeOverride(container, options.featurePrincipalId, {
+    tenantId: options.tenantId,
+    organizationId: options.organizationId,
+  })
+  if (canOverride) {
+    return {
+      overriddenReviewerUserId: requiredReviewerId,
+      overrideFeature: PROPOSAL_DISPOSE_OVERRIDE_FEATURE,
+      userTaskId: options.userTaskId,
+    }
+  }
+
+  throw new CrudHttpError(403, {
+    error: 'Proposal review is assigned to another reviewer',
+    code: 'PROPOSAL_ASSIGNED_TO_ANOTHER_REVIEWER',
+  })
+}
 
 /**
  * Internal command input. The public dispose endpoint only sends the human
@@ -152,7 +322,11 @@ function snapshotProposal(proposal: AgentProposal, includePayload: boolean): Pro
 
 const proposalAuditSnapshots = new WeakMap<
   DisposeProposalCommandResult,
-  { before: ProposalAuditSnapshot; after: ProposalAuditSnapshot }
+  {
+    before: ProposalAuditSnapshot
+    after: ProposalAuditSnapshot
+    reviewerOverride?: ReviewerOverrideAuditMetadata | null
+  }
 >()
 
 const DISPOSITION_ACTION_LABELS: Record<DisposeProposalCommandInput['disposition'], { key: string; fallback: string }> = {
@@ -196,7 +370,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
   async buildLog({ input, result }) {
     const snapshots = proposalAuditSnapshots.get(result)
     if (!snapshots) return { skipLog: true }
-    const { before, after } = snapshots
+    const { before, after, reviewerOverride } = snapshots
     const correlation = buildProposalAuditCorrelation({
       id: before.id,
       runId: before.runId,
@@ -220,6 +394,15 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
         dispositionByUserId: result.dispositionByUserId,
         dispositionRule: result.dispositionRule,
         correlation,
+        ...(reviewerOverride
+          ? {
+              reviewerOverride: true,
+              overriddenReviewerUserId: reviewerOverride.overriddenReviewerUserId,
+              overrideFeature: reviewerOverride.overrideFeature,
+              userTaskId: reviewerOverride.userTaskId,
+              ...(reviewerOverride.missingReviewTask ? { missingReviewTask: true } : {}),
+            }
+          : {}),
       },
     }
   },
@@ -287,6 +470,26 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     // id is reachable from the trace inspector, which renders a run's proposals.
     if (proposal.source === 'eval') {
       throw new CrudHttpError(422, { error: '[internal] eval-replay proposals cannot be disposed' })
+    }
+
+    // 2b. Named-reviewer authorization (human path only). When this proposal
+    // raised a workflows review task naming a specific person (assignedTo or
+    // claimedBy), only that reviewer — or a caller holding the explicit
+    // `agent_orchestrator.proposals.dispose_override` feature — may dispose it.
+    // Runs before option validation, idempotent re-dispose, and optimistic lock
+    // checks so an unauthorized colleague always gets 403 without leaking
+    // option ids or stored verdicts.
+    let reviewerOverride: ReviewerOverrideAuditMetadata | null = null
+    if (!isAuto && proposal.userTaskId) {
+      const featurePrincipalId = ctx.auth?.sub ?? actorUserId
+      reviewerOverride = await enforceReviewTaskAssignment(container, em, {
+        proposalId: proposal.id,
+        userTaskId: proposal.userTaskId,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        reviewerIdentityId: featurePrincipalId,
+        featurePrincipalId,
+      })
     }
 
     // Capture the agent's ORIGINAL proposal payload before an `edited` verdict
@@ -407,6 +610,17 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
 
     const after = snapshotProposal(proposal, includePayload)
 
+    if (reviewerOverride) {
+      logger.info('proposal reviewer assignment overridden', {
+        proposalId: proposal.id,
+        userTaskId: reviewerOverride.userTaskId,
+        actorUserId: nextDispositionByUserId,
+        overriddenReviewerUserId: reviewerOverride.overriddenReviewerUserId,
+        overrideFeature: reviewerOverride.overrideFeature,
+        ...(reviewerOverride.missingReviewTask ? { missingReviewTask: true } : {}),
+      })
+    }
+
     // 6b. Flush the cached caseload/detail reads. The verdict is committed, but
     // the list route these are read through is a cached CRUD GET whose tags only
     // this write can clear — without it the operator watches the row they just
@@ -517,7 +731,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
       selectedOptionId: proposal.selectedOptionId ?? null,
       updatedAt: proposal.updatedAt.toISOString(),
     }
-    proposalAuditSnapshots.set(result, { before, after })
+    proposalAuditSnapshots.set(result, { before, after, reviewerOverride })
     return result
   },
 }

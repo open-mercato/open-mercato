@@ -259,7 +259,7 @@ describe('optimistic-lock-command-coverage: command-layer guard', () => {
       'packages/core/src/modules/feature_toggles/api/overrides/route.ts',
       'packages/core/src/modules/auth/api/roles/acl/route.ts',
       'packages/core/src/modules/staff/commands/job-histories.ts',
-      'packages/core/src/modules/inbox_ops/api/settings/route.ts',
+      'packages/inbox-ops/src/modules/inbox_ops/api/settings/route.ts',
     ]
     const missing: string[] = []
     for (const rel of migratedSamples) {

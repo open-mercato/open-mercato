@@ -1,5 +1,5 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import { registerCommand, type CommandHandler, type CommandReplayAuthorizationArgs } from '@open-mercato/shared/lib/commands'
 import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -71,8 +71,13 @@ function validateAndNormalizeBindingHostname(rawHostname: string): string {
   return normalized
 }
 
+async function authorizeLegalDocumentDomainReplay({ ctx }: CommandReplayAuthorizationArgs<unknown>): Promise<void> {
+  await requirePublicAccessOperator(ctx.container, ctx.auth)
+}
+
 const createLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainCreateInput, { id: string; hostname: string }> = {
   id: 'content.legal_document_domains.create',
+  authorizeReplay: authorizeLegalDocumentDomainReplay,
   async execute(rawInput, ctx) {
     await requirePublicAccessOperator(ctx.container, ctx.auth)
     const parsed = legalDocumentDomainCreateSchema.parse(rawInput)
@@ -155,6 +160,7 @@ const createLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainCreate
     }
   },
   undo: async ({ logEntry, ctx }) => {
+    await requirePublicAccessOperator(ctx.container, ctx.auth)
     const id = logEntry?.resourceId ?? null
     if (!id) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -170,6 +176,7 @@ const createLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainCreate
 
 const updateLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainUpdateInput, { id: string }> = {
   id: 'content.legal_document_domains.update',
+  authorizeReplay: authorizeLegalDocumentDomainReplay,
   async prepare(rawInput, ctx) {
     await requirePublicAccessOperator(ctx.container, ctx.auth)
     const parsed = legalDocumentDomainUpdateSchema.parse(rawInput)
@@ -278,6 +285,7 @@ const updateLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainUpdate
     }
   },
   undo: async ({ logEntry, ctx }) => {
+    await requirePublicAccessOperator(ctx.container, ctx.auth)
     const payload = extractUndoPayload(logEntry)
     const before = payload?.before
     if (!before) return
@@ -315,6 +323,7 @@ const deleteLegalDocumentDomainCommand: CommandHandler<
   { id: string }
 > = {
   id: 'content.legal_document_domains.delete',
+  authorizeReplay: authorizeLegalDocumentDomainReplay,
   async prepare(input, ctx) {
     await requirePublicAccessOperator(ctx.container, ctx.auth)
     const id = requireId(input, 'Domain binding id required')
@@ -369,6 +378,7 @@ const deleteLegalDocumentDomainCommand: CommandHandler<
     }
   },
   undo: async ({ logEntry, ctx }) => {
+    await requirePublicAccessOperator(ctx.container, ctx.auth)
     const payload = extractUndoPayload(logEntry)
     const before = payload?.before
     if (!before) return
