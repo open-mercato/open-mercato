@@ -14,7 +14,7 @@ Before this option, an operator could exclude individual fields from tokenizatio
 
 ## Proposed solution
 
-`packages/core/src/modules/query_index/lib/entity-exclusions.ts` defines and exports `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` (31 verified join/log/webhook/token/cursor entities plus `customers:customer_interaction`). `OM_QUERY_INDEX_ENTITY_BLOCKLIST` accepts a comma-separated list of exact `module:entity` or `-module:entity` entries applied **additively, left-to-right** (last entry wins) on top of a copy of `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES`:
+`packages/core/src/modules/query_index/lib/entity-exclusions.ts` defines and exports `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` (31 verified join, log, webhook, token, cursor, and interaction entities, including `customers:customer_interaction`). `OM_QUERY_INDEX_ENTITY_BLOCKLIST` accepts a comma-separated list of exact `module:entity` or `-module:entity` entries applied **additively, left-to-right** (last entry wins) on top of a copy of `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES`:
 
 - Plain `module:entity` adds that entity to the active exclusion set without dropping built-in defaults.
 - `-module:entity` strips the leading `-`, trims, and deletes that entity from the active exclusion set (opting a default-excluded entity back into indexing).
