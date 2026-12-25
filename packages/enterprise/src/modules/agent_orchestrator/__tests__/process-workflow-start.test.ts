@@ -67,6 +67,16 @@ describe('authorizeProcessWorkflowStart', () => {
     expect(failure?.status).toBe(400)
   })
 
+  it('refuses binding a reusable component workflow', async () => {
+    findWorkflowDefinition.mockResolvedValue({ workflowId: 'reusable-comp', kind: 'component' })
+    const failure = await authorizeProcessWorkflowStart(
+      makeCtx({ held: ['workflows.instances.create'] }),
+      'reusable-comp',
+    )
+    expect(failure?.status).toBe(400)
+    expect(failure?.body.error).toContain('SUB_WORKFLOW')
+  })
+
   it('allows an author who can start an existing workflow', async () => {
     const failure = await authorizeProcessWorkflowStart(
       makeCtx({ held: ['workflows.instances.create'] }),

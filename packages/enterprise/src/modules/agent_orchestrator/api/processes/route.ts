@@ -150,6 +150,8 @@ async function authorizeProcessWrite(
     currentTriggers?: ProcessDefinition['triggers']
     inputDefaults?: ProcessDefinitionUpdateInput['inputDefaults']
     currentInputDefaults?: ProcessDefinition['inputDefaults']
+    inputSchema?: ProcessDefinitionUpdateInput['inputSchema']
+    currentInputSchema?: ProcessDefinition['inputSchema']
     grantedFeatures?: string[]
   },
 ): Promise<{ resolvedGrantedFeatures: string[] }> {
@@ -159,6 +161,9 @@ async function authorizeProcessWrite(
   const inputDefaultsChanged =
     input.inputDefaults !== undefined
     && !sameJsonValue(input.currentInputDefaults ?? null, input.inputDefaults ?? null)
+  const inputSchemaChanged =
+    input.inputSchema !== undefined
+    && !sameJsonValue(input.currentInputSchema ?? null, input.inputSchema ?? null)
 
   if (input.workflowMode === 'single_agent') {
     if (!input.singleAgent) {
@@ -195,7 +200,7 @@ async function authorizeProcessWrite(
     const grantFailure = await authorizeProcessWorkflowEdit(ctx, {
       requested: requestedGrant,
       scope: targetScope,
-      additionalExecutionChanged: reEnabling || triggersChanged || inputDefaultsChanged,
+      additionalExecutionChanged: reEnabling || triggersChanged || inputDefaultsChanged || inputSchemaChanged,
       existingWorkflow: existingWorkflow
         ? {
             ...existingWorkflow,
@@ -224,7 +229,7 @@ async function authorizeProcessWrite(
       scope: targetScope,
     })
     if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
-  } else if (input.workflowId && (triggersChanged || inputDefaultsChanged)) {
+  } else if (input.workflowId && (triggersChanged || inputDefaultsChanged || inputSchemaChanged)) {
     const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId, {
       scope: targetScope,
       verifyDefinition: false,
@@ -559,6 +564,8 @@ const crud = makeCrudRoute<
         currentTriggers: row.triggers,
         inputDefaults: input.inputDefaults,
         currentInputDefaults: row.inputDefaults,
+        inputSchema: input.inputSchema,
+        currentInputSchema: row.inputSchema,
         grantedFeatures: input.grantedFeatures,
       })
       if (binding.workflowMode === 'single_agent') {

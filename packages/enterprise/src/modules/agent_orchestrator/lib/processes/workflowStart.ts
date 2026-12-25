@@ -22,7 +22,7 @@ export type ProcessWorkflowStartOptions = {
   /**
    * When `false`, checks `workflows.instances.create` in `scope` without
    * requiring the bound workflow definition to be active/published (used when
-   * editing triggers or `inputDefaults` on an already-bound process).
+   * editing triggers, `inputDefaults`, or `inputSchema` on an already-bound process).
    * Defaults to `true`.
    */
   verifyDefinition?: boolean
@@ -66,10 +66,11 @@ async function translatedError(key: string, fallback: string): Promise<string> {
 
 /**
  * A process definition chooses the workflow every event, schedule, or manual
- * start will run. Binding, re-enabling, or changing execution triggers/defaults
- * on one is therefore a start-authority decision: the author must be allowed to
- * start that workflow in the target scope, and (unless `verifyDefinition` is
- * `false`) the workflow must exist in that tenant and organization.
+ * start will run. Binding, re-enabling, or changing execution triggers, defaults,
+ * or input schema on one is therefore a start-authority decision: the author must
+ * be allowed to start that workflow in the target scope, and (unless
+ * `verifyDefinition` is `false`) the workflow must exist in that tenant and
+ * organization and not be a reusable component.
  */
 export async function authorizeProcessWorkflowStart(
   ctx: CrudCtx,
@@ -146,10 +147,16 @@ export async function authorizeProcessWorkflowStart(
   }
 
   let findWorkflowDefinition: typeof import('@open-mercato/core/modules/workflows/lib/find-definition').findWorkflowDefinition
+  let isComponentKind: typeof import('@open-mercato/core/modules/workflows/lib/component-guard').isComponentKind
   try {
-    ;({ findWorkflowDefinition } = (await import(
-      '@open-mercato/core/modules/workflows/lib/find-definition'
-    )) as typeof import('@open-mercato/core/modules/workflows/lib/find-definition'))
+    ;[{ findWorkflowDefinition }, { isComponentKind }] = await Promise.all([
+      import('@open-mercato/core/modules/workflows/lib/find-definition') as Promise<
+        typeof import('@open-mercato/core/modules/workflows/lib/find-definition')
+      >,
+      import('@open-mercato/core/modules/workflows/lib/component-guard') as Promise<
+        typeof import('@open-mercato/core/modules/workflows/lib/component-guard')
+      >,
+    ])
   } catch (error) {
     logger.warn('workflow start authorisation unavailable; refusing the bind', {
       error: error instanceof Error ? error.message : String(error),
@@ -179,6 +186,18 @@ export async function authorizeProcessWorkflowStart(
         error: await translatedError(
           'agent_orchestrator.errors.workflowStartNotFound',
           'The chosen workflow was not found in this organization.',
+        ),
+      },
+    }
+  }
+
+  if (isComponentKind(definition.kind)) {
+    return {
+      status: 400,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowStartComponentNotAllowed',
+          'Reusable component workflows cannot be bound to a process; invoke them from a SUB_WORKFLOW step.',
         ),
       },
     }

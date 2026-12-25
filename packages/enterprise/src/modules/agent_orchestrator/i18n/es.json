@@ -512,6 +512,7 @@
   "agent_orchestrator.errors.workflowOwnedByOther": "Ya existe un flujo de trabajo con el identificador generado y pertenece a otro propietario.",
   "agent_orchestrator.errors.workflowStartAuthUnavailable": "No se pueden autorizar los flujos de trabajo del proceso en este momento: el módulo de flujos de trabajo no está disponible.",
   "agent_orchestrator.errors.workflowStartAuthorRequired": "Iniciar un flujo de trabajo de proceso requiere un autor autenticado.",
+  "agent_orchestrator.errors.workflowStartComponentNotAllowed": "Los flujos de trabajo de componentes reutilizables no pueden vincularse a un proceso; invócalos desde un paso SUB_WORKFLOW.",
   "agent_orchestrator.errors.workflowStartNotFound": "El flujo de trabajo elegido no se encontró en esta organización.",
   "agent_orchestrator.errors.workflowStartPermissionRequired": "Vincular un flujo de trabajo de proceso requiere permiso para iniciar flujos de trabajo.",
   "agent_orchestrator.errors.workflowsModuleDisabled": "El módulo de flujos de trabajo no está habilitado",
