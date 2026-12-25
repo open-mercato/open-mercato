@@ -1,0 +1,56 @@
+# Optional no-meilisearch overlay for the Open Mercato fullapp stack.
+#
+# Use this overlay on low-RAM single-host deployments (4-8 GB VPS) where running
+# Meilisearch is not worth the extra RAM/CPU/disk footprint. The application
+# runs cleanly on PostgreSQL `search_tokens` plus per-word SQL `ILIKE` on
+# plaintext columns (`OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true`),
+# trading off only global fuzzy/typo-tolerant search.
+#
+# Compose interpolation note:
+#   `compose.fullapp.yml` keeps fail-closed `${MEILISEARCH_MASTER_KEY:?...}`
+#   validation so default runs cannot boot Meilisearch without a master key.
+#   Because Docker Compose interpolates each `-f` file independently before
+#   merging overlays, `MEILISEARCH_MASTER_KEY` must still be non-empty in `.env`
+#   or on the command line (for example `MEILISEARCH_MASTER_KEY=unused`).
+#   This overlay omits the `meilisearch` container and clears
+#   `MEILISEARCH_HOST` and `MEILISEARCH_API_KEY` on `app` and `mcp`, so that
+#   placeholder is never passed into any running container.
+#
+# Usage:
+#   # Canonical path (anchor --project-directory at the repo root):
+#   MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
+#     -f starters/docker/compose.fullapp.yml \
+#     -f starters/docker/compose.fullapp.no-meilisearch.yml up -d
+#
+#   # Root backwards-compatibility path:
+#   MEILISEARCH_MASTER_KEY=unused docker compose \
+#     -f docker-compose.fullapp.yml \
+#     -f docker-compose.fullapp.no-meilisearch.yml up -d
+#
+#   # Stack with the bundled Traefik overlay:
+#   MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
+#     -f starters/docker/compose.fullapp.yml \
+#     -f starters/docker/compose.fullapp.no-meilisearch.yml \
+#     -f starters/docker/compose.fullapp.traefik.yml up -d
+#
+# If you add a dedicated `worker` service in a custom override, also set
+# `MEILISEARCH_HOST: ""`, `MEILISEARCH_API_KEY: ""`, and
+# `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: "${OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS:-true}"`
+# on that service.
+
+services:
+  app:
+    environment:
+      MEILISEARCH_HOST: ""
+      MEILISEARCH_API_KEY: ""
+      OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: "${OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS:-true}"
+
+  mcp:
+    environment:
+      MEILISEARCH_HOST: ""
+      MEILISEARCH_API_KEY: ""
+      OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: "${OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS:-true}"
+
+  meilisearch:
+    profiles:
+      - meilisearch-disabled
