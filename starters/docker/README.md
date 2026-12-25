@@ -17,6 +17,7 @@ Compose files for every containerized way to run Open Mercato, plus the hardened
 | `compose.infra.yml` | OpenCode + postgres/redis/meilisearch (published ports); app + MCP run on the **host** | The default [hybrid starter](../hybrid/), `yarn infra:up` |
 | `compose.fullapp.dev.yml` | Everything containerized, app in watch mode (dev bind mounts, keycloak, file-watch limits) | `yarn docker:dev:up`, the Windows launcher |
 | `compose.fullapp.yml` | Everything containerized, production build | `yarn docker:up` |
+| `compose.fullapp.no-meilisearch.yml` | Disables Meilisearch and switches plaintext search to SQL `ILIKE` — layer with `-f` on top of `compose.fullapp.yml` | Low-RAM VPS (4–8 GB) deployments |
 | `compose.fullapp.traefik.yml` | Traefik overlay (ports 80/443, ACME) — layer with `-f` on top of a fullapp file | Self-hosted deployments |
 | `compose.fullapp.traefik.dev.yml` | Flips Traefik ACME to Let's Encrypt staging — third `-f` layer | Deployment testing |
 | `compose.preview.yml` | Ephemeral preview runner (testcontainers) | `yarn docker:ephemeral`, QA deployments |
@@ -30,6 +31,23 @@ uses HTTPS. Base files without the overlay retain their port mappings for
 external proxies or deliberate direct access. Existing installations must
 recreate affected containers and migrate direct-port probes/collaboration
 URLs. See [private ports, overrides, WSS, and deployment checks](../../docker/traefik/README.md#private-application-ports-and-migration).
+
+## Running without Meilisearch (low-RAM VPS)
+
+Meilisearch remains enabled by default in `compose.fullapp.yml`. On smaller single-host deployments (4–8 GB RAM), omit the `meilisearch` container with the `compose.fullapp.no-meilisearch.yml` overlay:
+
+```bash
+MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
+  -f starters/docker/compose.fullapp.yml \
+  -f starters/docker/compose.fullapp.no-meilisearch.yml up -d
+```
+
+Stack it with `compose.fullapp.traefik.yml` by adding another `-f` flag.
+
+- **What changes:** the overlay moves `meilisearch` onto an inactive profile (`meilisearch-disabled`), sets `MEILISEARCH_HOST=""` and `MEILISEARCH_API_KEY=""` on `app` and `mcp`, and defaults `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true`. PostgreSQL `search_tokens` (including encrypted fields) and per-word SQL `ILIKE` on plaintext columns remain active; only Meilisearch's global fuzzy/typo-tolerant search is traded off.
+- **Why `MEILISEARCH_MASTER_KEY` is still set for Compose:** Docker Compose interpolates every `-f` file independently before merging overlays, so `compose.fullapp.yml` still enforces `${MEILISEARCH_MASTER_KEY:?...}` at parse time to stay fail-closed when Meilisearch is enabled. Passing a non-empty placeholder (such as `MEILISEARCH_MASTER_KEY=unused` in `.env` or inline) satisfies YAML parsing; the overlay clears `MEILISEARCH_API_KEY` and never starts `meilisearch`, so the placeholder is not passed to any container.
+- **Custom dedicated workers:** if you add a separate `worker` service in a local override, also set `MEILISEARCH_HOST=""`, `MEILISEARCH_API_KEY=""`, and `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true` on that service.
+- **Sizing guidance:** see the [Deployment Sizing Guide](../../apps/docs/docs/deployment/sizing.mdx) for Minimal, Standard, and Scale-out / Enterprise topologies.
 
 ## Production encryption configuration
 
