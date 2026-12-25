@@ -1,6 +1,15 @@
-import { expect, test } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
+import { expect, request as playwrightRequest, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
+import {
+  createRoleFixture,
+  createUserFixture,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 /**
  * TC-AI-HEALTH-AND-LEGACY-REMOVAL-001:
@@ -74,6 +83,51 @@ test.describe('TC-AI-HEALTH-AND-LEGACY-REMOVAL-001: removed legacy routes, live 
         mcpDirectHealthy = false
       }
       expect(body.mcpHealth.healthy).toBe(mcpDirectHealthy)
+    }
+  })
+
+  test('GET /api/ai_assistant/health enforces 401 when unauthenticated and 403 without ai_assistant.view', async ({
+    request,
+    baseURL,
+  }) => {
+    const adminToken = await getAuthToken(request, 'superadmin')
+    const { tenantId, organizationId } = getTokenScope(adminToken)
+    const stamp = randomUUID()
+    const email = `ai-health-no-view-${stamp}@example.com`
+    const password = `Secret-${stamp}!`
+    let roleId: string | null = null
+    let userId: string | null = null
+    const isolated = await playwrightRequest.newContext({ baseURL })
+
+    try {
+      const unauthRes = await isolated.get('/api/ai_assistant/health')
+      expect(unauthRes.status(), 'unauthenticated GET /api/ai_assistant/health must return 401').toBe(401)
+
+      roleId = await createRoleFixture(request, adminToken, {
+        name: `AI Health No View ${stamp}`,
+        tenantId,
+      })
+      await setRoleAclFeatures(request, adminToken, {
+        roleId,
+        features: [],
+        organizations: organizationId ? [organizationId] : null,
+      })
+      userId = await createUserFixture(request, adminToken, {
+        email,
+        password,
+        organizationId,
+        roles: [roleId],
+      })
+
+      const minimalToken = await getAuthToken(isolated, email, password)
+      const forbiddenRes = await apiRequest(isolated, 'GET', '/api/ai_assistant/health', {
+        token: minimalToken,
+      })
+      expect(forbiddenRes.status(), 'user without ai_assistant.view must receive 403').toBe(403)
+    } finally {
+      await isolated.dispose()
+      await deleteUserIfExists(request, adminToken, userId)
+      await deleteRoleIfExists(request, adminToken, roleId)
     }
   })
 
