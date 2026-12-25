@@ -25,11 +25,13 @@ import {
   throwUserDestinationOrganizationNotFound,
 } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { findAndCountWithDecryption, findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import { MAX_USER_LOOKUP_IDS, resolveUserIdFilter } from '@open-mercato/core/modules/auth/lib/userIdFilter'
 import {
+  findEntityIdsBySearchTokens,
   findEntityIdsBySearchTokensCompat,
   type SearchTokenDatabase,
   type SearchTokenScope,
@@ -417,19 +419,22 @@ export async function GET(req: Request) {
     const tenantScope: string | null | undefined = isSuperAdmin ? (effectiveTenantId ?? undefined) : auth.tenantId ?? null
     const searchFilters: any[] = []
 
-    const matchedIds = await findUserIdsBySearchTokens(
-      em,
-      E.auth.user,
-      trimmedSearch,
-      { tenantId: tenantScope, ...searchTokenOrganizationScope },
-      undefined,
-      resolveSearchTokenKeyDepsFromContainer(container),
-    )
-    if (matchedIds && matchedIds.length) {
-      searchFilters.push(buildUserIdListPredicate(matchedIds))
+    const tokenMatch = await findEntityIdsBySearchTokens({
+      db: em.getKysely<SearchTokenDatabase>(),
+      entityType: E.auth.user,
+      query: trimmedSearch,
+      scope: { tenantId: tenantScope, ...searchTokenOrganizationScope },
+      keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
+    })
+    if (tokenMatch.matched && tokenMatch.ids.length) {
+      searchFilters.push(buildUserIdListPredicate(tokenMatch.ids))
     }
 
     const searchPattern = `%${escapeLikePattern(trimmedSearch)}%`
+    if (!tokenMatch.matched && tokenMatch.reason === 'search-disabled' && !isTenantDataEncryptionEnabled()) {
+      searchFilters.push({ email: { $ilike: searchPattern } })
+      searchFilters.push({ name: { $ilike: searchPattern } })
+    }
     const organizationSearchFilters: any[] = [
       { deletedAt: null },
       { name: { $ilike: searchPattern } },

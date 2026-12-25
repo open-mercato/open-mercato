@@ -5,6 +5,7 @@
   "api.docs.title": "Open Mercato API",
   "api.errors.badRequest": "잘못된 요청",
   "api.errors.databaseUnavailable": "일시적으로 서비스를 이용할 수 없습니다",
+  "api.errors.encryptedNegationUnsupported": "암호화된 필드에 대한 부정 텍스트 필터링은 색인 가능한 검색어와 활성화된 검색 토큰이 필요합니다",
   "api.errors.fieldQueryDenied": "이 필드로 필터링, 정렬 또는 검색할 권한이 없습니다",
   "api.errors.forbidden": "접근 금지",
   "api.errors.foreignKeyViolation": "레코드가 아직 다른 데이터에서 참조되고 있거나 존재하지 않는 레코드를 참조합니다",

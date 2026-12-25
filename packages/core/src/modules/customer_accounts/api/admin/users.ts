@@ -14,6 +14,8 @@ import {
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { adminCreateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { findAndCountWithDecryption, findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { E } from '#generated/entities.ids.generated'
@@ -142,6 +144,10 @@ export async function GET(req: Request) {
     })
     if (tokenMatch.matched && tokenMatch.ids.length > 0) {
       searchFilter.push({ id: { $in: tokenMatch.ids } })
+    } else if (!tokenMatch.matched && tokenMatch.reason === 'search-disabled' && !isTenantDataEncryptionEnabled()) {
+      const searchPattern = `%${escapeLikePattern(trimmedSearch)}%`
+      searchFilter.push({ email: { $ilike: searchPattern } })
+      searchFilter.push({ displayName: { $ilike: searchPattern } })
     }
 
     // Also support exact email lookup via emailHash

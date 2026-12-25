@@ -186,6 +186,7 @@ export type BackfillSearchTokensResult = {
   rowsCleared: number
   catchUpRowsScanned: number
   indexesBuilt: boolean
+  skippedReason?: 'search-disabled'
 }
 
 export type BuildSearchTokenIndexesOptions = {
@@ -316,6 +317,7 @@ export type RekeySearchTokensResult = {
   recordsRekeyed: number
   remainingStaleRows: number
   remainingStaleEntityTypes: string[]
+  skippedReason?: 'search-disabled'
 }
 
 type SourceTarget = {
@@ -1579,6 +1581,21 @@ export async function backfillSearchTokens(
   const targetPartitionIndex = validatePartitionIndex(options.partitionIndex, partitions)
   const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
 
+  if (!resolveSearchConfig().enabled) {
+    logger.info('Skipping search-tokens backfill because search tokens are disabled (OM_SEARCH_ENABLED=false)')
+    return {
+      storageMode: 'compact_v2',
+      targetTable: 'search_tokens',
+      entitiesProcessed: 0,
+      rowsScanned: 0,
+      rowsWritten: 0,
+      rowsCleared: 0,
+      catchUpRowsScanned: 0,
+      indexesBuilt: false,
+      skippedReason: 'search-disabled',
+    }
+  }
+
   const db = getDb(em)
   const kmsService = options.kmsService ?? createKmsService()
   assertSearchTokenKeyConfigured(kmsService)
@@ -2505,6 +2522,22 @@ export async function rekeySearchTokens(
   const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
   const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1, SEARCH_TOKENS_MAX_PARTITIONS)
   const targetPartitionIndex = validatePartitionIndex(options.partitionIndex, partitions)
+
+  if (!resolveSearchConfig().enabled) {
+    logger.info('Skipping search-tokens rekey because search tokens are disabled (OM_SEARCH_ENABLED=false)', {
+      tenantId: options.tenantId,
+    })
+    return {
+      tenantId: options.tenantId,
+      targetKeyVersion: 0,
+      entitiesScanned: 0,
+      recordsScanned: 0,
+      recordsRekeyed: 0,
+      remainingStaleRows: 0,
+      remainingStaleEntityTypes: [],
+      skippedReason: 'search-disabled',
+    }
+  }
 
   const db = getDb(em)
   const kmsService = options.kmsService ?? createKmsService()

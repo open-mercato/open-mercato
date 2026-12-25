@@ -298,9 +298,12 @@ export async function upsertIndexBatch(
     }
   }
 
+  const debugEnabled = isSearchDebugEnabled()
+  const searchConfig = resolveSearchConfig()
+
   let cfDefinitionIndex: ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null = null
   let cfDefinitionLookupFailed = false
-  if (cfFieldKeysSet.size > 0) {
+  if (searchConfig.enabled && cfFieldKeysSet.size > 0) {
     try {
       const batchTenantIds = Array.from(new Set(
         [
@@ -381,9 +384,6 @@ export async function upsertIndexBatch(
   }
 
   const basePayloads: IndexRowPayload[] = []
-
-  const debugEnabled = isSearchDebugEnabled()
-  const searchConfig = resolveSearchConfig()
 
   const builtDocs: IndexDocEnrichmentTarget[] = []
   const verifiedActiveProfileParentIds = new Set<string>()
@@ -471,7 +471,7 @@ export async function upsertIndexBatch(
         continue
       }
     }
-    if (typeof options.decryptDoc === 'function') {
+    if (searchConfig.enabled && typeof options.decryptDoc === 'function') {
       try {
         const decrypted = await options.decryptDoc(entityType, doc, {
           organizationId: scopeOrg ?? null,
@@ -515,7 +515,9 @@ export async function upsertIndexBatch(
         ).catch(() => undefined)
       }
     }
-    guardCiphertext ??= options.ciphertextGuard?.()
+    if (searchConfig.enabled) {
+      guardCiphertext ??= options.ciphertextGuard?.()
+    }
     basePayloads.push({
       entity_type: entityType,
       entity_id: recordId,
@@ -556,22 +558,24 @@ export async function upsertIndexBatch(
     deleted_at: null,
   }))
 
-  const tokenGates = resolveSearchTokenIndexGates(entityType)
   const gateRejectedPayloads: IndexRowPayload[] = []
   const tokenSourcePayloads: IndexRowPayload[] = []
-  for (const payload of basePayloads) {
-    if (verifiedActiveProfileParentIds.has(payload.entity_id)) {
-      markCustomerProfileParentVerifiedActive(payload.tokenDoc)
+  if (searchConfig.enabled) {
+    const tokenGates = resolveSearchTokenIndexGates(entityType)
+    for (const payload of basePayloads) {
+      if (verifiedActiveProfileParentIds.has(payload.entity_id)) {
+        markCustomerProfileParentVerifiedActive(payload.tokenDoc)
+      }
+      const allowed = !tokenGates.length || await passesSearchTokenIndexGates(entityType, tokenGates, {
+        recordId: payload.entity_id,
+        record: payload.tokenDoc,
+        tenantId: payload.tenant_id,
+        organizationId: payload.organization_id,
+        queryEngine: options.searchTokenGateQueryEngine,
+      })
+      if (allowed) tokenSourcePayloads.push(payload)
+      else gateRejectedPayloads.push(payload)
     }
-    const allowed = !tokenGates.length || await passesSearchTokenIndexGates(entityType, tokenGates, {
-      recordId: payload.entity_id,
-      record: payload.tokenDoc,
-      tenantId: payload.tenant_id,
-      organizationId: payload.organization_id,
-      queryEngine: options.searchTokenGateQueryEngine,
-    })
-    if (allowed) tokenSourcePayloads.push(payload)
-    else gateRejectedPayloads.push(payload)
   }
 
   const tenantEncryptedFieldsCache = new Map<string, Promise<Set<string> | null>>()
@@ -597,42 +601,44 @@ export async function upsertIndexBatch(
     return pending
   }
 
-  const tokenPayloads = await Promise.all(tokenSourcePayloads.map(async (payload) => {
-    const baseEncrypted = await resolveBaseEncryptedFields(payload.tenant_id, payload.organization_id)
-    const multilineCustomFields = new Set<string>(recordMultilineCfKeys.get(payload.entity_id) ?? [])
-    let encryptedFields: Set<string> | null = cfDefinitionLookupFailed || baseEncrypted === null
-      ? null
-      : new Set<string>(baseEncrypted)
-    const recordCfRows = customFieldMap.get(payload.entity_id) ?? []
-    if (cfDefinitionIndex && recordCfRows.length > 0) {
-      for (const cfRow of recordCfRows) {
-        const allDefs = cfDefinitionIndex.get(normalizeDefinitionKey(cfRow.field_key)) ?? []
-        const scopedDefs = allDefs.filter((entry) =>
-          (entry.tenantId == null || entry.tenantId === payload.tenant_id)
-          && (entry.organizationId == null || entry.organizationId === payload.organization_id),
-        )
-        const def = selectDefinitionForRecord(scopedDefs, payload.organization_id, payload.tenant_id)
-        const normalizedCf = `cf:${String(cfRow.field_key).toLowerCase()}`
-        if (def?.kind === 'multiline') {
-          multilineCustomFields.add(normalizedCf)
+  const tokenPayloads = searchConfig.enabled
+    ? await Promise.all(tokenSourcePayloads.map(async (payload) => {
+        const baseEncrypted = await resolveBaseEncryptedFields(payload.tenant_id, payload.organization_id)
+        const multilineCustomFields = new Set<string>(recordMultilineCfKeys.get(payload.entity_id) ?? [])
+        let encryptedFields: Set<string> | null = cfDefinitionLookupFailed || baseEncrypted === null
+          ? null
+          : new Set<string>(baseEncrypted)
+        const recordCfRows = customFieldMap.get(payload.entity_id) ?? []
+        if (cfDefinitionIndex && recordCfRows.length > 0) {
+          for (const cfRow of recordCfRows) {
+            const allDefs = cfDefinitionIndex.get(normalizeDefinitionKey(cfRow.field_key)) ?? []
+            const scopedDefs = allDefs.filter((entry) =>
+              (entry.tenantId == null || entry.tenantId === payload.tenant_id)
+              && (entry.organizationId == null || entry.organizationId === payload.organization_id),
+            )
+            const def = selectDefinitionForRecord(scopedDefs, payload.organization_id, payload.tenant_id)
+            const normalizedCf = `cf:${String(cfRow.field_key).toLowerCase()}`
+            if (def?.kind === 'multiline') {
+              multilineCustomFields.add(normalizedCf)
+            }
+            if (encryptedFields !== null && def?.encrypted === true && isTenantDataEncryptionEnabled()) {
+              encryptedFields.add(normalizedCf)
+            }
+          }
         }
-        if (encryptedFields !== null && def?.encrypted === true && isTenantDataEncryptionEnabled()) {
-          encryptedFields.add(normalizedCf)
+        return {
+          entityType: payload.entity_type,
+          recordId: payload.entity_id,
+          organizationId: payload.organization_id,
+          tenantId: payload.tenant_id,
+          doc: payload.tokenDoc,
+          encryptedFields,
+          multilineCustomFields,
+          ...(options.keyDeps ? { keyDeps: options.keyDeps } : {}),
+          ...(payload.guardCiphertext === undefined ? {} : { guardCiphertext: payload.guardCiphertext }),
         }
-      }
-    }
-    return {
-      entityType: payload.entity_type,
-      recordId: payload.entity_id,
-      organizationId: payload.organization_id,
-      tenantId: payload.tenant_id,
-      doc: payload.tokenDoc,
-      encryptedFields,
-      multilineCustomFields,
-      ...(options.keyDeps ? { keyDeps: options.keyDeps } : {}),
-      ...(payload.guardCiphertext === undefined ? {} : { guardCiphertext: payload.guardCiphertext }),
-    }
-  }))
+      }))
+    : []
 
   const writeSearchTokens = async (payloads = tokenPayloads): Promise<void> => {
     if (!payloads.length && !gateRejectedPayloads.length) return
