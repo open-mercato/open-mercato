@@ -9,6 +9,7 @@ import { pipelinesQueryOptions } from '../../../components/pipelineQueries'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { ApplyContentWidth } from '@open-mercato/ui/backend/AppShell'
 import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { createEmptyTree, makeRuleTree, makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
@@ -1294,6 +1295,7 @@ export default function CustomersDealsPage() {
 
   return (
     <Page>
+      <ApplyContentWidth width="full" />
       <PageBody>
         <DealsViewTabsRow active="list" className="mb-4" />
         {vocabularyError ? (

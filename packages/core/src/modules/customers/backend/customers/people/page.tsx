@@ -6,6 +6,7 @@ import { extensionPoints } from '@open-mercato/core/modules/customers/extension-
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { ApplyContentWidth } from '@open-mercato/ui/backend/AppShell'
 import { DataTableWithFieldDefinitions, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
@@ -989,6 +990,7 @@ export default function CustomersPeoplePage() {
 
   return (
     <Page>
+      <ApplyContentWidth width="full" />
       <PageBody>
         <DataTableWithFieldDefinitions<PersonRow>
           tourAnchor={{ anchor: 'customers.people.row' }}
