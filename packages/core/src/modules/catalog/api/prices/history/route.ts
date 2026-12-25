@@ -4,7 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -87,13 +87,15 @@ export async function GET(req: Request) {
 
     const emptyResponse = { items: [], nextCursor: null, ...(query.includeTotal === 'true' ? { total: 0 } : {}) }
     const em = (container.resolve('em') as EntityManager).fork()
+    const decryptionScope = { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null }
     const recordAccess = resolveRouteRecordReadGuard(
       container,
       { request: req, auth, requiredFeatures: metadata.GET.requireFeatures },
       { organizationScope: { allowedOrganizationIds: organizationIds } },
     )
     if (query.productId) {
-      const product = await em.findOne(
+      const product = await findOneWithDecryption(
+        em,
         CatalogProduct,
         {
           id: query.productId,
@@ -101,13 +103,13 @@ export async function GET(req: Request) {
           ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}),
         },
         { fields: ['id', 'organizationId'] },
+        decryptionScope,
       )
       if (!product || !(await recordAccess.canRead(E.catalog.catalog_product, product.id, { organizationId: product.organizationId }))) {
         return NextResponse.json(emptyResponse)
       }
     }
 
-    const decryptionScope = { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null }
     const queryWhere = buildPriceHistoryWhere(
       { tenantId, organizationIds },
       query,

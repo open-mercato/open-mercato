@@ -123,7 +123,7 @@ describe('catalog direct reads — record access', () => {
 
   it('price history is empty for an unreadable product', async () => {
     mockFixture = createRecordAccessFixture({ decisions: deny })
-    mockEmFindOne.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: ORG_ID })
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: ORG_ID })
 
     const response = await getPriceHistory(new Request(`http://localhost/api/catalog/prices/history?productId=${PRODUCT_ID}&includeTotal=true`))
 
@@ -253,6 +253,39 @@ describe('catalog direct reads — record access', () => {
       expect(mockEmFindOne).not.toHaveBeenCalled()
     })
 
+    it('product media honors a selected organization that differs from the user home organization', async () => {
+      mockAuthorizedOrgId = SECOND_ORG_ID
+      mockEmFindOne.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: SECOND_ORG_ID, tenantId: TENANT_ID })
+      mockEmFind.mockResolvedValueOnce([])
+
+      const allowedResponse = await getProductMedia(
+        new Request(`http://localhost/api/catalog/product-media?productId=${PRODUCT_ID}`, {
+          headers: { cookie: `om_selected_org=${SECOND_ORG_ID}` },
+        }),
+      )
+      expect(allowedResponse.status).toBe(200)
+      expect(mockEmFindOne).toHaveBeenCalledWith(
+        CatalogProduct,
+        { id: PRODUCT_ID, organizationId: SECOND_ORG_ID, tenantId: TENANT_ID },
+        { fields: ['id', 'organizationId', 'tenantId'] },
+      )
+      expect(mockCanReadSpy).toHaveBeenCalledWith(PRODUCT_ENTITY, PRODUCT_ID, { organizationId: SECOND_ORG_ID })
+
+      mockCanReadSpy.mockReset()
+      mockEmFind.mockReset()
+      mockEmFindOne.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: ORG_ID, tenantId: TENANT_ID })
+
+      await expect(
+        getProductMedia(
+          new Request(`http://localhost/api/catalog/product-media?productId=${PRODUCT_ID}`, {
+            headers: { cookie: `om_selected_org=${SECOND_ORG_ID}` },
+          }),
+        ),
+      ).rejects.toMatchObject({ status: 404 })
+      expect(mockCanReadSpy).toHaveBeenCalledWith(PRODUCT_ENTITY, PRODUCT_ID, { organizationId: ORG_ID })
+      expect(mockEmFind).not.toHaveBeenCalled()
+    })
+
     it.each(multiOrgCases)('omnibus preview returns 200 for an allowed-org product and 404 for a foreign-org product with %s', async (_label, headers) => {
       mockOrgScope = { selectedId: null, filterIds: [ORG_ID, SECOND_ORG_ID], allowedIds: [ORG_ID, SECOND_ORG_ID], tenantId: TENANT_ID }
       mockGuardAllowedOrgIds = [ORG_ID]
@@ -291,7 +324,7 @@ describe('catalog direct reads — record access', () => {
     it.each(multiOrgCases)('price history returns rows for an allowed-org product and empty for a foreign-org product with %s', async (_label, headers) => {
       mockOrgScope = { selectedId: null, filterIds: [ORG_ID, SECOND_ORG_ID], allowedIds: [ORG_ID, SECOND_ORG_ID], tenantId: TENANT_ID }
       mockGuardAllowedOrgIds = [ORG_ID]
-      mockEmFindOne.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: ORG_ID })
+      mockFindOneWithDecryption.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: ORG_ID })
       mockFindWithDecryption.mockResolvedValueOnce([
         {
           id: '10000000-0000-4000-8000-000000000001',
@@ -330,7 +363,7 @@ describe('catalog direct reads — record access', () => {
 
       mockCanReadSpy.mockReset()
       mockFindWithDecryption.mockReset()
-      mockEmFindOne.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: FOREIGN_ORG_ID })
+      mockFindOneWithDecryption.mockResolvedValueOnce({ id: PRODUCT_ID, organizationId: FOREIGN_ORG_ID })
 
       const foreignResponse = await getPriceHistory(
         new Request(`http://localhost/api/catalog/prices/history?productId=${PRODUCT_ID}`, { headers }),

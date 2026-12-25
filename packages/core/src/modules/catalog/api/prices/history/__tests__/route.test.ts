@@ -46,7 +46,7 @@ let productRecords: Row[] = []
 let authValue: Record<string, unknown> | null = null
 let scopeValue: Scope = { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
 const findWithDecryptionMock = jest.fn()
-const findOneMock = jest.fn()
+const findOneWithDecryptionMock = jest.fn()
 const countMock = jest.fn()
 
 function queryRows(where: Record<string, unknown>, options?: { limit?: number }): Row[] {
@@ -61,7 +61,6 @@ function queryRows(where: Record<string, unknown>, options?: { limit?: number })
 
 const em = {
   fork: () => em,
-  findOne: (...args: unknown[]) => findOneMock(...args),
   count: (...args: unknown[]) => countMock(...args),
 }
 
@@ -85,6 +84,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
 }))
 
@@ -146,7 +146,7 @@ describe('GET /api/catalog/prices/history', () => {
     scopeValue = { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId }
     dataset = []
     productRecords = [{ id: productId, tenantId, organizationId }]
-    findOneMock.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) =>
       productRecords.find((row) => matchesWhere(row, where)) ?? null,
     )
     findWithDecryptionMock.mockImplementation(
