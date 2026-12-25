@@ -60,9 +60,9 @@ Add a backward-compatible optional `no-meilisearch` Docker Compose overlay (`sta
 
 ### Phase 2: Documentation
 
-- [ ] 2.1 Document no-meilisearch overlay in starters/docker/README.md
-- [ ] 2.2 Add deployment sizing guide and sidebar entry
+- [x] 2.1 Document no-meilisearch overlay in starters/docker/README.md — 48304cbea4f
+- [x] 2.2 Add deployment sizing guide and sidebar entry — b10b7c6175b
 
 ### Phase 3: Verification
 
-- [ ] 3.1 Verify Compose rendering, tests, and docs build
+- [x] 3.1 Verify Compose rendering, tests, and docs build — verified (docker compose config 4/4, Compose tests 71/71 + encryption suite 99/99, apps/docs build + tests 43/43)
