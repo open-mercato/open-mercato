@@ -111,6 +111,7 @@
     "@types/jest": "^30.0.0",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.5",
+    "cross-env": "^10.1.0",
     "ioredis": "^6.0.0",
     "jest": "^30.4.2",
     "react": "19.2.8",
