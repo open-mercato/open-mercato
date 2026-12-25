@@ -17,6 +17,8 @@ export const MCP_TRANSPORT_AUTH_REJECTION_METRIC_NAME = 'om.mcp.transport_auth.r
 export const MCP_TRANSPORT_AUTH_REJECTION_METRIC_UNIT = '{rejection}' as const
 export const MCP_TRANSPORT_AUTH_LOG_WINDOW_MS = 60_000
 export const MCP_TRANSPORT_AUTH_LOG_MAX_KEYS = 1024
+export const MCP_TRANSPORT_AUTH_AUDIT_WINDOW_MS = 60_000
+export const MCP_TRANSPORT_AUTH_AUDIT_MAX_KEYS = 1024
 export const MCP_AUDIT_WRITE_TIMEOUT_MS = 500
 export const CORRELATION_ID_HEADER = 'x-correlation-id'
 export const MAX_AUDIT_ARG_KEYS = 64
@@ -253,12 +255,11 @@ export async function recordMcpToolCall(
   }
 }
 
-export type McpTransportAuthAuditReason = 'session_token_invalid'
+export type McpTransportAuthAuditReason = 'session_token_invalid' | 'tenant_inactive'
 
 export type McpTransportAuthRejectionReason =
   | 'api_key_missing'
   | 'invalid_or_expired'
-  | 'tenant_inactive'
   | 'throttled'
   | McpTransportAuthAuditReason
 
@@ -271,6 +272,7 @@ export type McpTransportAuthAuditEntry = {
   reason: McpTransportAuthAuditReason
   correlationId: string
   mcpServer: McpAuditServer
+  suppressedCount?: number
 }
 
 export type LogTransportAuthRejectionInput = {
@@ -363,64 +365,27 @@ export function buildMcpTransportAuthAuditAccessLogInput(
       outcome: 'denied',
       reason: entry.reason,
       correlationId: entry.correlationId,
+      suppressedCount: entry.suppressedCount ?? 0,
     },
   }
 }
 
-export async function recordMcpTransportAuthFailure(
-  container: ServiceResolver | null | undefined,
-  entry: McpTransportAuthAuditEntry,
-): Promise<void> {
-  const correlationId = entry.correlationId
-  const reason = entry.reason
-  recordTransportAuthRejectionMetric(reason, entry.mcpServer)
-  const service = tryResolveAccessLogService(container)
-  if (!service) {
-    logger.warn('MCP transport auth audit row dropped: accessLogService unavailable', {
-      correlationId,
-      reason,
-      mcpServer: entry.mcpServer,
-    })
-    return
-  }
-  try {
-    const result = await writeWithinBound(service, buildMcpTransportAuthAuditAccessLogInput(entry))
-    if (result.status === 'timeout') {
-      logger.warn('MCP transport auth audit write abandoned after timeout', {
-        correlationId,
-        reason,
-        mcpServer: entry.mcpServer,
-        timeoutMs: MCP_AUDIT_WRITE_TIMEOUT_MS,
-      })
-    }
-  } catch (error) {
-    logger.warn('MCP transport auth audit write failed', {
-      correlationId,
-      reason,
-      mcpServer: entry.mcpServer,
-      err: error,
-    })
-    getTelemetryRuntime()?.reportError(error, {
-      module: 'ai_assistant',
-      code: 'ai_assistant.mcp_transport_auth_audit_write_failed',
-      attributes: { correlationId, reason, mcpServer: entry.mcpServer },
-    })
-  }
-}
-
-type TransportAuthRejectionBucket = {
+type SuppressedWindowBucket = {
   windowStartedAt: number
   suppressed: number
 }
 
-export function createTransportAuthRejectionLogger(options: TransportAuthRejectionLoggerOptions = {}) {
-  const windowMs = options.windowMs ?? MCP_TRANSPORT_AUTH_LOG_WINDOW_MS
-  const maxKeys = Math.max(1, options.maxKeys ?? MCP_TRANSPORT_AUTH_LOG_MAX_KEYS)
-  const nowFn = options.now ?? (() => Date.now())
-  const warnFn =
-    options.onWarn ?? ((message: string, payload: TransportAuthRejectionLogPayload) => logger.warn(message, payload))
-  const metricFn = options.onMetric ?? recordTransportAuthRejectionMetric
-  const buckets = new Map<string, TransportAuthRejectionBucket>()
+type SuppressedWindowDecision =
+  | { allowed: true; suppressedCount: number }
+  | { allowed: false }
+
+function createSuppressedWindowGate(options: {
+  windowMs: number
+  maxKeys: number
+  now: () => number
+}) {
+  const { windowMs, maxKeys, now: nowFn } = options
+  const buckets = new Map<string, SuppressedWindowBucket>()
 
   const evictIfNeeded = (now: number) => {
     if (buckets.size < maxKeys) return
@@ -437,19 +402,13 @@ export function createTransportAuthRejectionLogger(options: TransportAuthRejecti
   }
 
   return {
-    log(input: LogTransportAuthRejectionInput): boolean {
-      const mcpServer: McpAuditServer = input.mcpServer ?? 'http'
-      const remoteAddress = sanitizeRemoteAddress(input.remoteAddress)
-      const keyPrefix = sanitizeKeyPrefix(input.keyPrefix)
-      metricFn(input.reason, mcpServer)
-
+    admit(bucketKey: string): SuppressedWindowDecision {
       const now = nowFn()
-      const bucketKey = `${mcpServer}:${input.reason}:${remoteAddress}`
       const existing = buckets.get(bucketKey)
 
       if (existing && now - existing.windowStartedAt < windowMs) {
         existing.suppressed += 1
-        return false
+        return { allowed: false }
       }
 
       const suppressedCount = existing ? existing.suppressed : 0
@@ -459,16 +418,7 @@ export function createTransportAuthRejectionLogger(options: TransportAuthRejecti
         evictIfNeeded(now)
       }
       buckets.set(bucketKey, { windowStartedAt: now, suppressed: 0 })
-
-      warnFn('MCP transport authentication rejected', {
-        reason: input.reason,
-        mcpServer,
-        keyPrefix,
-        remoteAddress,
-        correlationId: input.correlationId,
-        suppressedCount,
-      })
-      return true
+      return { allowed: true, suppressedCount }
     },
     reset(): void {
       buckets.clear()
@@ -479,12 +429,142 @@ export function createTransportAuthRejectionLogger(options: TransportAuthRejecti
   }
 }
 
+export type TransportAuthFailureRecorderOptions = {
+  windowMs?: number
+  maxKeys?: number
+  now?: () => number
+  onMetric?: (reason: McpTransportAuthRejectionReason, mcpServer: McpAuditServer) => void
+}
+
+export function createTransportAuthFailureRecorder(options: TransportAuthFailureRecorderOptions = {}) {
+  const windowMs = options.windowMs ?? MCP_TRANSPORT_AUTH_AUDIT_WINDOW_MS
+  const maxKeys = Math.max(1, options.maxKeys ?? MCP_TRANSPORT_AUTH_AUDIT_MAX_KEYS)
+  const nowFn = options.now ?? (() => Date.now())
+  const metricFn = options.onMetric ?? recordTransportAuthRejectionMetric
+  const gate = createSuppressedWindowGate({ windowMs, maxKeys, now: nowFn })
+
+  return {
+    async record(
+      container: ServiceResolver | null | undefined,
+      entry: McpTransportAuthAuditEntry,
+    ): Promise<boolean> {
+      const correlationId = entry.correlationId
+      const reason = entry.reason
+      metricFn(reason, entry.mcpServer)
+
+      const bucketKey = `${entry.mcpServer}:${reason}:${entry.apiKeyId ?? 'unknown'}`
+      const decision = gate.admit(bucketKey)
+      if (!decision.allowed) return false
+
+      const suppressedCount = decision.suppressedCount
+      const service = tryResolveAccessLogService(container)
+      if (!service) {
+        logger.warn('MCP transport auth audit row dropped: accessLogService unavailable', {
+          correlationId,
+          reason,
+          mcpServer: entry.mcpServer,
+          suppressedCount,
+        })
+        return true
+      }
+      try {
+        const result = await writeWithinBound(
+          service,
+          buildMcpTransportAuthAuditAccessLogInput({ ...entry, suppressedCount }),
+        )
+        if (result.status === 'timeout') {
+          logger.warn('MCP transport auth audit write abandoned after timeout', {
+            correlationId,
+            reason,
+            mcpServer: entry.mcpServer,
+            suppressedCount,
+            timeoutMs: MCP_AUDIT_WRITE_TIMEOUT_MS,
+          })
+        }
+      } catch (error) {
+        logger.warn('MCP transport auth audit write failed', {
+          correlationId,
+          reason,
+          mcpServer: entry.mcpServer,
+          suppressedCount,
+          err: error,
+        })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'ai_assistant',
+          code: 'ai_assistant.mcp_transport_auth_audit_write_failed',
+          attributes: { correlationId, reason, mcpServer: entry.mcpServer },
+        })
+      }
+      return true
+    },
+    reset(): void {
+      gate.reset()
+    },
+    size(): number {
+      return gate.size()
+    },
+  }
+}
+
+const defaultTransportAuthFailureRecorder = createTransportAuthFailureRecorder()
+
+export async function recordMcpTransportAuthFailure(
+  container: ServiceResolver | null | undefined,
+  entry: McpTransportAuthAuditEntry,
+): Promise<void> {
+  await defaultTransportAuthFailureRecorder.record(container, entry)
+}
+
+export function createTransportAuthRejectionLogger(options: TransportAuthRejectionLoggerOptions = {}) {
+  const windowMs = options.windowMs ?? MCP_TRANSPORT_AUTH_LOG_WINDOW_MS
+  const maxKeys = Math.max(1, options.maxKeys ?? MCP_TRANSPORT_AUTH_LOG_MAX_KEYS)
+  const nowFn = options.now ?? (() => Date.now())
+  const warnFn =
+    options.onWarn ?? ((message: string, payload: TransportAuthRejectionLogPayload) => logger.warn(message, payload))
+  const metricFn = options.onMetric ?? recordTransportAuthRejectionMetric
+  const gate = createSuppressedWindowGate({ windowMs, maxKeys, now: nowFn })
+
+  return {
+    log(input: LogTransportAuthRejectionInput): boolean {
+      const mcpServer: McpAuditServer = input.mcpServer ?? 'http'
+      const remoteAddress = sanitizeRemoteAddress(input.remoteAddress)
+      const keyPrefix = sanitizeKeyPrefix(input.keyPrefix)
+      metricFn(input.reason, mcpServer)
+
+      const bucketKey = `${mcpServer}:${input.reason}:${remoteAddress}`
+      const decision = gate.admit(bucketKey)
+      if (!decision.allowed) return false
+
+      warnFn('MCP transport authentication rejected', {
+        reason: input.reason,
+        mcpServer,
+        keyPrefix,
+        remoteAddress,
+        correlationId: input.correlationId,
+        suppressedCount: decision.suppressedCount,
+      })
+      return true
+    },
+    reset(): void {
+      gate.reset()
+    },
+    size(): number {
+      return gate.size()
+    },
+  }
+}
+
 const defaultTransportAuthRejectionLogger = createTransportAuthRejectionLogger()
 
 export function logTransportAuthRejection(input: LogTransportAuthRejectionInput): boolean {
   return defaultTransportAuthRejectionLogger.log(input)
 }
 
+export function resetTransportAuthAuditStateForTests(): void {
+  defaultTransportAuthFailureRecorder.reset()
+}
+
 export function resetTransportAuthRejectionLogStateForTests(): void {
   defaultTransportAuthRejectionLogger.reset()
+  defaultTransportAuthFailureRecorder.reset()
 }
