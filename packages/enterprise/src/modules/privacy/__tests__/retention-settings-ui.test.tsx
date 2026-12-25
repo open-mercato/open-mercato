@@ -56,6 +56,7 @@ const sampleSnapshot = {
       labelKey: 'archive.privacy.classes.case_files',
       minDays: 183,
       recommendedDays: 365,
+      installationDefaultDays: null,
     },
     {
       classId: 'sales.documents',
@@ -65,6 +66,7 @@ const sampleSnapshot = {
       labelKey: null,
       minDays: 1,
       recommendedDays: null,
+      installationDefaultDays: null,
     },
   ],
   updatedAt: null,
@@ -197,5 +199,104 @@ describe('PrivacyRetentionSettingsClient', () => {
     await waitFor(() =>
       expect(screen.getByTestId('mock-crud-form').getAttribute('data-lock')).toBe('2026-12-14T16:20:00.000Z'),
     )
+  })
+
+  it('renders inherited placeholder/hint when installationDefaultDays > 0, allows 0 opt-off, rejects 1..minDays-1, and keeps legacy copy when null', async () => {
+    const inheritedSnapshot = {
+      classes: [
+        {
+          classId: 'audit_logs.action_logs',
+          settingKey: 'audit_logs.retention.actionLogDays',
+          days: null,
+          moduleId: 'audit_logs',
+          labelKey: 'audit_logs.privacy.classes.action_logs',
+          minDays: 90,
+          recommendedDays: 365,
+          installationDefaultDays: 365,
+        },
+        {
+          classId: 'sales.documents',
+          settingKey: 'sales.retention.commercialRecordsDays',
+          days: null,
+          moduleId: 'sales',
+          labelKey: null,
+          minDays: 1,
+          recommendedDays: null,
+          installationDefaultDays: null,
+        },
+      ],
+      updatedAt: null,
+    }
+
+    render(
+      <PrivacyRetentionSettingsClient
+        initialSettings={inheritedSnapshot}
+        initialAuthorized
+        tenantId="00000000-0000-4000-8000-000000000001"
+      />,
+    )
+
+    const actionFieldId = toRetentionFieldId('audit_logs.retention.actionLogDays')
+    const salesFieldId = toRetentionFieldId('sales.retention.commercialRecordsDays')
+    const actionField = capturedCrudFormProps?.fields.find((field) => field.id === actionFieldId)
+    const salesField = capturedCrudFormProps?.fields.find((field) => field.id === salesFieldId)
+
+    expect(actionField?.placeholder).toBe('Inherited from installation default (365 days)')
+    expect(actionField?.description).toContain(
+      'Leave empty to inherit installation default (365 days), enter 0 to keep records indefinitely for this tenant, or enter at least 90 days.',
+    )
+    expect(salesField?.placeholder).toBe('Unset (keep records)')
+    expect(salesField?.description).toContain('Leave empty to keep records indefinitely.')
+    expect(
+      screen.getByText('Classes left unset keep records unless an installation default applies. Enter 0 to opt out a tenant from an installation default.'),
+    ).toBeTruthy()
+
+    const writeMock = jest.fn()
+
+    // 1..89 still rejected client-side
+    await expect(
+      capturedCrudFormProps!.onSubmit!(
+        { [actionFieldId]: '89', [salesFieldId]: '' },
+        { mutation: { write: writeMock, request: jest.fn() } },
+      ),
+    ).rejects.toMatchObject({
+      fieldErrors: {
+        [actionFieldId]: expect.stringContaining('90'),
+      },
+    })
+    expect(writeMock).not.toHaveBeenCalled()
+
+    // 0 (explicit per-tenant opt-off) is accepted and submitted as 0
+    writeMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: {
+        classes: [
+          { ...inheritedSnapshot.classes[0], days: 0 },
+          { ...inheritedSnapshot.classes[1], days: null },
+        ],
+        updatedAt: '2026-12-25T10:00:00.000Z',
+      },
+    })
+
+    await act(async () => {
+      await capturedCrudFormProps!.onSubmit!(
+        { [actionFieldId]: '0', [salesFieldId]: '' },
+        { mutation: { write: writeMock, request: jest.fn() } },
+      )
+    })
+
+    expect(writeMock).toHaveBeenCalledWith(
+      '/api/privacy/settings',
+      {
+        days: {
+          'audit_logs.retention.actionLogDays': 0,
+          'sales.retention.commercialRecordsDays': null,
+        },
+      },
+      { method: 'PUT' },
+      expect.anything(),
+    )
+    expect(capturedCrudFormProps?.initialValues?.[actionFieldId]).toBe(0)
   })
 })

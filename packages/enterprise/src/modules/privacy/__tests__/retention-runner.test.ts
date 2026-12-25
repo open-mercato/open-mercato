@@ -199,6 +199,10 @@ function createFakeSettingsService(
       tables: ['action_logs'],
       minDays: 90,
       recommendedDays: 365,
+      installationDefault: {
+        envVar: 'OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS',
+        defaultDays: 365,
+      },
       labelKey: null,
     },
     {
@@ -210,6 +214,7 @@ function createFakeSettingsService(
       tables: ['sales_orders'],
       minDays: 1,
       recommendedDays: null,
+      installationDefault: null,
       labelKey: null,
     },
   ]
@@ -232,6 +237,7 @@ function createFakeSettingsService(
         moduleId: c.moduleId,
         minDays: c.minDays,
         recommendedDays: c.recommendedDays,
+        installationDefaultDays: c.installationDefault ? c.installationDefault.defaultDays : null,
         labelKey: c.labelKey,
       })),
       updatedAt: updatedAtByTenant[tenantId] ?? null,
@@ -244,6 +250,7 @@ function createFakeSettingsService(
         moduleId: c.moduleId,
         minDays: c.minDays,
         recommendedDays: c.recommendedDays,
+        installationDefaultDays: c.installationDefault ? c.installationDefault.defaultDays : null,
         labelKey: c.labelKey,
       })),
       updatedAt: updatedAtByTenant[tenantId] ?? null,
@@ -894,5 +901,73 @@ describe('Enterprise retention Phase 2 — workers, schedule, ledger, runner, AP
       expect((error as { code: string; status: number }).code).toBe('tenant_ineligible')
       expect((error as { code: string; status: number }).status).toBe(422)
     }
+  })
+
+  it('treats days = 0 (explicit per-tenant opt-off) as disabled across preview, apply, and scheduled runs', async () => {
+    const { em } = createInMemoryGovernanceEm()
+    const auditHandler = {
+      pruneExpired: jest.fn(async () => ({ deleted: 10, anonymized: 0, done: true })),
+    }
+    const salesHandler = {
+      pruneExpired: jest.fn(async () => ({ deleted: 5, anonymized: 0, done: true })),
+    }
+    const container = {
+      hasRegistration: (k: string) => k === 'auditLogsPrivacyHandler' || k === 'salesPrivacyHandler',
+      resolve: (k: string) => {
+        if (k === 'auditLogsPrivacyHandler') return auditHandler
+        if (k === 'salesPrivacyHandler') return salesHandler
+        return undefined
+      },
+    } as unknown as AwilixContainer
+
+    const settingsService = createFakeSettingsService({
+      [TENANT_A]: {
+        'audit_logs.retention.actionLogDays': 0,
+        'sales.retention.commercialRecordsDays': null,
+      },
+    })
+    const runner = createPrivacyRetentionRunnerService({
+      container,
+      em,
+      settingsService,
+      enqueueJob: jest.fn(async () => {}),
+    })
+
+    const preview = await runner.previewTenantRetention({
+      actor: makeActor({ tenantId: TENANT_A }),
+      tenantId: TENANT_A,
+    })
+    expect(preview.classes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          classId: 'audit_logs.action_logs',
+          days: null,
+          status: 'unset',
+          deleted: 0,
+        }),
+      ]),
+    )
+    expect(preview.totals.activeClasses).toBe(0)
+    expect(preview.totals.unsetClasses).toBe(2)
+
+    const applied = await runner.applyTenantRetention({
+      actor: makeActor({ tenantId: TENANT_A }),
+      tenantId: TENANT_A,
+      planHash: preview.planHash,
+    })
+    const executed = await runner.executeOperation(applied.operationId)
+    expect(executed.status).toBe('completed')
+    expect(executed.counts?.classes['audit_logs.action_logs']).toMatchObject({
+      days: null,
+      deleted: 0,
+      skipped: true,
+      done: true,
+    })
+
+    const scheduled = await runner.runScheduledRetention()
+    expect(scheduled.tenantsProcessed).toBe(0)
+    expect(scheduled.tenantsSkipped).toBe(2)
+    expect(auditHandler.pruneExpired).not.toHaveBeenCalled()
+    expect(salesHandler.pruneExpired).not.toHaveBeenCalled()
   })
 })

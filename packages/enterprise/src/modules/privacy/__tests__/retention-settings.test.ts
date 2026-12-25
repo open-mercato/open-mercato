@@ -71,6 +71,10 @@ const sampleModules: ReadonlyArray<Pick<Module, 'id' | 'privacy'>> = [
           retentionSetting: 'audit_logs.retention.actionLogDays',
           retentionMinDays: 90,
           retentionRecommendedDays: 365,
+          retentionInstallationDefault: {
+            envVar: 'OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS',
+            defaultDays: 365,
+          },
           labelKey: 'audit_logs.privacy.classes.action_logs',
         },
       ],
@@ -408,7 +412,7 @@ describe('privacy retention settings service & helpers', () => {
       getModules: () => sampleModules,
     })
 
-    for (const invalidValue of [0, 1, 89, 90.5, -10]) {
+    for (const invalidValue of [1, 89, 90.5, -1, -10]) {
       let caught: unknown
       try {
         await service.updateSettings({
@@ -454,6 +458,72 @@ describe('privacy retention settings service & helpers', () => {
       expectedUpdatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
     })
     expect(ok.classes.find((c) => c.settingKey === 'audit_logs.retention.actionLogDays')?.days).toBe(90)
+  })
+
+  it('resolves installationDefaultDays from env and distinguishes null (inherit) from 0 (per-tenant opt-off)', async () => {
+    const store = createInMemoryConfigStore()
+    const defaultEnvService = createPrivacyRetentionSettingsService({
+      container: store.container,
+      getModules: () => sampleModules,
+      env: {},
+    })
+
+    const initial = await defaultEnvService.getSettings({ actor: makeActor(), tenantId: TENANT_A })
+    expect(initial.classes).toEqual([
+      expect.objectContaining({
+        classId: 'audit_logs.action_logs',
+        days: null,
+        installationDefaultDays: 365,
+      }),
+      expect.objectContaining({
+        classId: 'sales.documents',
+        days: null,
+        installationDefaultDays: null,
+      }),
+    ])
+    expect(privacyRetentionSettingsResponseSchema.parse(initial)).toEqual(initial)
+
+    // Saving 0 persists explicit per-tenant opt-off and round-trips as 0 (not null)
+    const optedOff = await defaultEnvService.updateSettings({
+      actor: makeActor(),
+      tenantId: TENANT_A,
+      days: { 'audit_logs.retention.actionLogDays': 0 },
+      expectedUpdatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+    })
+    expect(optedOff.classes.find((c) => c.settingKey === 'audit_logs.retention.actionLogDays')).toMatchObject({
+      days: 0,
+      installationDefaultDays: 365,
+    })
+    expect(privacyRetentionSettingsResponseSchema.parse(optedOff)).toEqual(optedOff)
+
+    const reloadedOptOff = await defaultEnvService.getEffectiveTenantSettings(TENANT_A)
+    expect(reloadedOptOff.classes.find((c) => c.settingKey === 'audit_logs.retention.actionLogDays')?.days).toBe(0)
+
+    // Clearing back to null restores inheritance
+    const inherited = await defaultEnvService.updateSettings({
+      actor: makeActor(),
+      tenantId: TENANT_A,
+      days: { 'audit_logs.retention.actionLogDays': null },
+      expectedUpdatedAt: optedOff.updatedAt,
+    })
+    expect(inherited.classes.find((c) => c.settingKey === 'audit_logs.retention.actionLogDays')?.days).toBeNull()
+
+    // Custom env and disabled env ('0') are reflected in installationDefaultDays
+    const customEnvService = createPrivacyRetentionSettingsService({
+      container: store.container,
+      getModules: () => sampleModules,
+      env: { OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS: '14' },
+    })
+    const customSnap = await customEnvService.getEffectiveTenantSettings(TENANT_A)
+    expect(customSnap.classes.find((c) => c.settingKey === 'audit_logs.retention.actionLogDays')?.installationDefaultDays).toBe(14)
+
+    const disabledEnvService = createPrivacyRetentionSettingsService({
+      container: store.container,
+      getModules: () => sampleModules,
+      env: { OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS: '0' },
+    })
+    const disabledSnap = await disabledEnvService.getEffectiveTenantSettings(TENANT_A)
+    expect(disabledSnap.classes.find((c) => c.settingKey === 'audit_logs.retention.actionLogDays')?.installationDefaultDays).toBeNull()
   })
 
   it('enforces optimistic locking for version-zero first save, stale version, gone record, and unique violations', async () => {
