@@ -486,3 +486,91 @@ describe('ActionLogService.pruneExpiredActionLogs', () => {
     expect(applyMock.deletes[0].wheres).toContainEqual(['id', 'in', ['00000000-0000-4000-8000-000000000201']])
   })
 })
+
+describe('ActionLogService.pruneExpiredTenantlessActionLogs', () => {
+  it('returns zero on invalid cutoff or non-positive limit without querying', async () => {
+    const { em, kysely } = createPruneMockEm()
+    const service = new ActionLogService(em)
+
+    await expect(service.pruneExpiredTenantlessActionLogs(new Date('invalid'), { dryRun: false, limit: 10 })).resolves.toEqual({
+      deleted: 0,
+      anonymized: 0,
+      done: true,
+    })
+    await expect(service.pruneExpiredTenantlessActionLogs(CUTOFF, { dryRun: false, limit: 0 })).resolves.toEqual({
+      deleted: 0,
+      anonymized: 0,
+      done: true,
+    })
+    expect(kysely.selectFrom).not.toHaveBeenCalled()
+  })
+
+  it('deletes ordinary tenant_id IS NULL rows while protecting DSR evidence, encrypted envelopes, and tenant-owned rows', async () => {
+    const dek = generateDek()
+    const rows: MockRow[] = [
+      {
+        id: 'null-ordinary-1',
+        tenant_id: null,
+        command_id: 'system.bootstrap.run',
+        resource_kind: 'configs.setting',
+        created_at: new Date('2025-01-01T00:00:00.000Z'),
+      },
+      {
+        id: 'null-dsr-protected',
+        tenant_id: null,
+        command_id: 'privacy.retention.run',
+        resource_kind: 'privacy.retention_operation',
+        created_at: new Date('2025-01-02T00:00:00.000Z'),
+      },
+      {
+        id: 'null-encrypted-fail-closed',
+        tenant_id: null,
+        command_id: encryptWithAesGcm('system.bootstrap.run', dek).value,
+        resource_kind: null,
+        created_at: new Date('2025-01-03T00:00:00.000Z'),
+      },
+      {
+        id: 'unexpected-tenant-row',
+        tenant_id: TENANT_ID,
+        command_id: 'customers.people.update',
+        resource_kind: 'customers.person',
+        created_at: new Date('2025-01-04T00:00:00.000Z'),
+      },
+    ]
+
+    const { em, selectCalls, deletes } = createPruneMockEm({ selectPages: [rows] })
+    const service = new ActionLogService(em)
+
+    const result = await service.pruneExpiredTenantlessActionLogs(CUTOFF, { dryRun: false, limit: 10 })
+
+    expect(result).toEqual({ deleted: 1, anonymized: 0, done: true })
+    expect(selectCalls[0].wheres).toContainEqual(['action_logs.tenant_id', 'is', null])
+    expect(deletes).toHaveLength(1)
+    expect(deletes[0].wheres).toEqual(
+      expect.arrayContaining([
+        ['id', 'in', ['null-ordinary-1']],
+        ['tenant_id', 'is', null],
+        ['execution_state', 'not in', ['undoing', 'redoing']],
+      ]),
+    )
+  })
+
+  it('supports dryRun without issuing delete queries', async () => {
+    const { em, deletes } = createPruneMockEm({
+      selectPages: [[
+        {
+          id: 'null-ordinary-dry',
+          tenant_id: null,
+          command_id: 'system.bootstrap.run',
+          resource_kind: null,
+          created_at: new Date('2025-01-01T00:00:00.000Z'),
+        },
+      ]],
+    })
+    const service = new ActionLogService(em)
+
+    const result = await service.pruneExpiredTenantlessActionLogs(CUTOFF, { dryRun: true, limit: 10 })
+    expect(result).toEqual({ deleted: 1, anonymized: 0, done: true })
+    expect(deletes).toHaveLength(0)
+  })
+})

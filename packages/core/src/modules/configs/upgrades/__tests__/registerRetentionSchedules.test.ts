@@ -19,6 +19,7 @@ import configsUpgrades, { upgradeActions } from '../../upgrades'
 import action from '../0.11.0-register-retention-schedules'
 
 import auth from '@open-mercato/core/modules/auth/privacy'
+import auditLogs from '@open-mercato/core/modules/audit_logs/privacy'
 import messages from '@open-mercato/core/modules/messages/privacy'
 import customerAccounts from '@open-mercato/core/modules/customer_accounts/privacy'
 import integrations from '@open-mercato/core/modules/integrations/privacy'
@@ -42,6 +43,7 @@ const LOCALES: Record<string, Record<string, string>> = { de, en, es, ko, pl }
 
 const MODULE_PRIVACY = {
   auth,
+  audit_logs: auditLogs,
   messages,
   customer_accounts: customerAccounts,
   integrations,
@@ -70,6 +72,12 @@ const EXPECTED_SCHEDULES = [
     sourceModule: 'auth',
     targetQueue: 'retention-prune',
     targetPayload: { module: 'auth' },
+  },
+  {
+    key: 'audit_logs:retention-prune',
+    sourceModule: 'audit_logs',
+    targetQueue: 'retention-prune',
+    targetPayload: { module: 'audit_logs' },
   },
   {
     key: 'messages:retention-prune',

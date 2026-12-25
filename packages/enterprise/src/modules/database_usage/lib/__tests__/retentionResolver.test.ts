@@ -46,7 +46,7 @@ function makeContainer(providers: Record<string, ModuleRetentionPolicyProvider>)
 }
 
 describe('createRetentionPolicyResolver & owning-module providers', () => {
-  it('resolves verified audit_logs AccessLog (active) and ActionLog (unsupported) policies', async () => {
+  it('resolves verified audit_logs AccessLog (active) and ActionLog (active by default, custom window, and disabled when 0) policies', async () => {
     const provider = createAuditLogsRetentionProvider({
       AUDIT_LOGS_CORE_RETENTION_DAYS: '14',
       AUDIT_LOGS_NON_CORE_RETENTION_HOURS: '12',
@@ -72,9 +72,39 @@ describe('createRetentionPolicyResolver & owning-module providers', () => {
     expect(accessPolicy.effectiveRules?.[2]?.valueParams).toEqual({ seconds: 120 })
 
     const actionPolicy = await resolve(makeEntity('audit_logs', 'ActionLog'))
-    expect(actionPolicy.status).toBe('unsupported')
-    expect(actionPolicy.triggerKind).toBe('none')
-    expect(actionPolicy.summaryKey).toBe('database_usage.retention.auditAction.summary')
+    expect(actionPolicy.status).toBe('active')
+    expect(actionPolicy.triggerKind).toBe('scheduled_worker')
+    expect(actionPolicy.summaryKey).toBe('database_usage.retention.auditAction.summaryActive')
+    expect(actionPolicy.summaryParams).toEqual({ days: 365 })
+    expect(actionPolicy.effectiveRules?.[0]?.valueParams).toEqual({
+      days: 365,
+      envVar: 'OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS',
+    })
+
+    const customResolve = createRetentionPolicyResolver({
+      container: makeContainer({
+        [databaseUsageRetentionProviderKey('audit_logs')]: createAuditLogsRetentionProvider({
+          OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS: '90',
+        }),
+      }),
+      enabledModuleIds: new Set(['audit_logs']),
+    })
+    const customActionPolicy = await customResolve(makeEntity('audit_logs', 'ActionLog'))
+    expect(customActionPolicy.status).toBe('active')
+    expect(customActionPolicy.summaryParams).toEqual({ days: 90 })
+
+    const disabledResolve = createRetentionPolicyResolver({
+      container: makeContainer({
+        [databaseUsageRetentionProviderKey('audit_logs')]: createAuditLogsRetentionProvider({
+          OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS: '0',
+        }),
+      }),
+      enabledModuleIds: new Set(['audit_logs']),
+    })
+    const disabledActionPolicy = await disabledResolve(makeEntity('audit_logs', 'ActionLog'))
+    expect(disabledActionPolicy.status).toBe('disabled')
+    expect(disabledActionPolicy.triggerKind).toBe('none')
+    expect(disabledActionPolicy.summaryKey).toBe('database_usage.retention.auditAction.summaryDisabled')
   })
 
   it('resolves customer_accounts CustomerUserSession (active) and auth Session (unsupported)', async () => {
