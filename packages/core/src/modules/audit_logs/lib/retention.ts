@@ -102,7 +102,7 @@ const ACTION_LOG_TENANT_CONFIG_KEYS: readonly ModuleConfigKeyRefLike[] = [
   { moduleId: AUDIT_LOGS_MODULE_ID, name: ACTION_LOGS_LEGACY_CONFIG_NAME },
 ]
 
-function parseTenantOverrideValue(raw: unknown): 'inherit' | 'disabled' | 'custom' {
+function parseTenantOverrideValue(raw: unknown): TenantActionLogRetentionOverrideState {
   if (raw === null || raw === undefined) return 'inherit'
   let numeric: number | null = null
   if (typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw)) {
@@ -113,10 +113,10 @@ function parseTenantOverrideValue(raw: unknown): 'inherit' | 'disabled' | 'custo
       numeric = parsed
     }
   }
-  if (numeric === null) return 'inherit'
+  if (numeric === null) return 'error'
   if (numeric === 0) return 'disabled'
   if (numeric > 0) return 'custom'
-  return 'inherit'
+  return 'error'
 }
 
 /**
@@ -175,7 +175,15 @@ export async function resolveTenantActionLogRetentionOverride(
     )
 
     const rawValue = primary !== undefined ? primary.value : legacy?.value
-    return parseTenantOverrideValue(rawValue)
+    const state = parseTenantOverrideValue(rawValue)
+    if (state === 'error') {
+      activeLogger.warn('Unrecognized tenant action log retention override value; skipping tenant', {
+        moduleId: AUDIT_LOGS_MODULE_ID,
+        tenantId,
+        valueType: typeof rawValue,
+      })
+    }
+    return state
   } catch (error) {
     activeLogger.warn('Failed to read tenant action log retention override; skipping tenant', {
       moduleId: AUDIT_LOGS_MODULE_ID,
@@ -266,6 +274,9 @@ export async function pruneAuditLogsOperationalData(
   const now = options.now ?? new Date()
   const activeLogger = options.logger ?? logger
   const batchSize = options.batchSize ?? DEFAULT_RETENTION_BATCH_SIZE
+  const budgetMs = options.budgetMs ?? DEFAULT_RETENTION_BUDGET_MS
+  const activeClock = options.clock ?? Date.now
+  const startedAt = activeClock()
 
   const windowDays = readActionLogsRetentionDays({
     env: options.env,
@@ -315,8 +326,8 @@ export async function pruneAuditLogsOperationalData(
     moduleId: AUDIT_LOGS_MODULE_ID,
     em: options.em,
     now,
-    budgetMs: options.budgetMs ?? DEFAULT_RETENTION_BUDGET_MS,
-    clock: options.clock,
+    budgetMs,
+    clock: activeClock,
     continuation,
     logger: activeLogger,
     logReport: options.logReport,
@@ -342,6 +353,14 @@ export async function pruneAuditLogsOperationalData(
           const pruner = getPruner()
 
           while (targetIndex < targets.length) {
+            if (activeClock() - startedAt >= budgetMs) {
+              activeLogger.warn('Stopping action_logs retention target scan after time budget exhausted', {
+                moduleId: AUDIT_LOGS_MODULE_ID,
+                remainingTargets: targets.length - targetIndex,
+              })
+              return { affected: 0, scanned: 0, hasMore: false }
+            }
+
             const target = targets[targetIndex]
 
             if (target.kind === 'tenant') {
@@ -355,6 +374,9 @@ export async function pruneAuditLogsOperationalData(
                 overrideDecisions.set(target.tenantId, decision)
                 if (decision !== 'inherit') {
                   skippedTenants += 1
+                }
+                if (decision === 'error') {
+                  tenantErrors += 1
                 }
               }
 
@@ -402,25 +424,39 @@ export async function pruneAuditLogsOperationalData(
               }
             }
 
-            const outcome = await pruner.pruneExpiredTenantlessActionLogs(cutoff, {
-              dryRun: false,
-              limit,
-            })
-            if (outcome.done || outcome.deleted === 0) {
-              if (!outcome.done && outcome.deleted === 0) {
-                activeLogger.warn('Stopping tenantless action_logs prune batch after zero progress', {
-                  moduleId: AUDIT_LOGS_MODULE_ID,
-                })
+            try {
+              const outcome = await pruner.pruneExpiredTenantlessActionLogs(cutoff, {
+                dryRun: false,
+                limit,
+              })
+              if (outcome.done || outcome.deleted === 0) {
+                if (!outcome.done && outcome.deleted === 0) {
+                  activeLogger.warn('Stopping tenantless action_logs prune batch after zero progress', {
+                    moduleId: AUDIT_LOGS_MODULE_ID,
+                  })
+                }
+                targetIndex += 1
               }
+              if (outcome.deleted === 0) {
+                continue
+              }
+              return {
+                affected: outcome.deleted,
+                scanned: outcome.deleted,
+                hasMore: targetIndex < targets.length,
+              }
+            } catch (error) {
+              tenantErrors += 1
+              activeLogger.warn('Failed to prune expired tenantless action_logs; skipping', {
+                moduleId: AUDIT_LOGS_MODULE_ID,
+                err: error,
+              })
+              reportTelemetryError(error, {
+                module: AUDIT_LOGS_MODULE_ID,
+                code: 'audit_logs.retention_tenantless_prune_failed',
+              })
               targetIndex += 1
-            }
-            if (outcome.deleted === 0) {
               continue
-            }
-            return {
-              affected: outcome.deleted,
-              scanned: outcome.deleted,
-              hasMore: targetIndex < targets.length,
             }
           }
 

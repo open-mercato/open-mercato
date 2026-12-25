@@ -22,7 +22,7 @@ import {
 } from '../lib/retentionConfig'
 
 export const integrationMeta = {
-  dependsOnModules: ['audit_logs'],
+  dependsOnModules: ['audit_logs', 'configs'],
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url))

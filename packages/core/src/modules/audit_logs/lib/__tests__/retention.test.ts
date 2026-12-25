@@ -432,4 +432,85 @@ describe('audit_logs operational retention helpers & worker', () => {
     expect(result2.continuationQueued).toBe(false)
     expect(enqueue2).not.toHaveBeenCalled()
   })
+
+  it('fails closed on corrupted non-null override values, respects budgetMs during zero-progress scans, and isolates tenantless prune errors', async () => {
+    const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() }
+    const corruptedContainer = createConfigContainer({
+      getTenantRecords: jest.fn(async () => [
+        {
+          moduleId: AUDIT_LOGS_MODULE_ID,
+          name: ACTION_LOGS_TENANT_CONFIG_NAME,
+          value: 'off',
+          tenantId: TENANT_INHERIT,
+          source: 'tenant' as const,
+        },
+      ]),
+    })
+    await expect(
+      resolveTenantActionLogRetentionOverride(corruptedContainer, TENANT_INHERIT, logger),
+    ).resolves.toBe('error')
+
+    // Tenantless error is isolated and preserves earlier tenant batch totals + counts tenantErrors
+    const { em: emErr } = createMockEm([TENANT_INHERIT, TENANT_NULL_ROW])
+    const prunerWithTenantlessFailure: AuditLogsActionLogPruner = {
+      pruneExpiredActionLogs: jest.fn(async () => ({ deleted: 3, anonymized: 0, done: true })),
+      pruneExpiredTenantlessActionLogs: jest.fn(async () => {
+        throw new Error('tenantless failure')
+      }),
+    }
+    const errResult = await pruneAuditLogsOperationalData({
+      em: emErr,
+      container: createConfigContainer({
+        getTenantRecords: jest.fn(async (tenantId: string) => {
+          if (tenantId === TENANT_INHERIT) throw new Error('config read boom')
+          return []
+        }),
+      }),
+      actionLogService: prunerWithTenantlessFailure,
+      now: new Date('2026-12-25T03:00:00.000Z'),
+      env: {},
+      logger,
+      logReport: false,
+    })
+    expect(errResult.totalAffected).toBe(3)
+    expect(errResult.skippedTenants).toBe(1)
+    expect(errResult.tenantErrors).toBe(2)
+
+    // Time budget exhausted while scanning skipped/zero-progress targets stops cleanly without infinite continuation
+    let tick = 1000
+    const clock = () => tick
+    const { em: emBudget } = createMockEm(['t-1', 't-2', 't-3'])
+    const enqueueBudget = jest.fn(async () => {})
+    const budgetResult = await pruneAuditLogsOperationalData({
+      em: emBudget,
+      container: createConfigContainer({
+        getTenantRecords: jest.fn(async () => {
+          tick += 50
+          return [
+            {
+              moduleId: AUDIT_LOGS_MODULE_ID,
+              name: ACTION_LOGS_TENANT_CONFIG_NAME,
+              value: 0,
+              tenantId: 't-1',
+              source: 'tenant' as const,
+            },
+          ]
+        }),
+      }),
+      actionLogService: {
+        pruneExpiredActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
+        pruneExpiredTenantlessActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
+      },
+      now: new Date('2026-12-25T03:00:00.000Z'),
+      budgetMs: 60,
+      clock,
+      env: {},
+      continuationQueue: { enqueue: enqueueBudget },
+      logger,
+      logReport: false,
+    })
+    expect(budgetResult.hasMore).toBe(false)
+    expect(budgetResult.continuationQueued).toBe(false)
+    expect(enqueueBudget).not.toHaveBeenCalled()
+  })
 })
