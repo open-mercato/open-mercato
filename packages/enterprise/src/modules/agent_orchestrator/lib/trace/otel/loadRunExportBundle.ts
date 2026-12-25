@@ -1,4 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
 import {
   AgentEvalResult,
@@ -24,6 +26,8 @@ import {
 import type { AgentType } from '../../../data/validators'
 import { createAgentRegistryService, resolveAgentRegistry } from '../../sdk/agentRegistry'
 import { isRunManifestSpan, parseRunManifestAttributes, type RunManifestView } from '../runManifestView'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'otel-export-bundle' })
 
 export const RUN_EXPORT_ROOT_RUN_MAX_DEPTH = 10
 export const EFFECTOR_CLAIM_SPAN_PREFIX = 'proposal-execution:'
@@ -192,10 +196,32 @@ async function resolveAgentLabel(
   source: RunExportBundleSource,
   agentId: string,
   scope: RunExportScope,
+  runId: string,
 ): Promise<string> {
-  const registry = isEntityManager(source) ? createAgentRegistryService() : resolveAgentRegistry(source)
-  const label = (await registry.get(agentId, scope))?.label
-  return typeof label === 'string' && label.trim().length > 0 ? label : agentId
+  try {
+    const registry = isEntityManager(source) ? createAgentRegistryService() : resolveAgentRegistry(source)
+    const label = (await registry.get(agentId, scope))?.label
+    return typeof label === 'string' && label.trim().length > 0 ? label : agentId
+  } catch (error) {
+    logger.warn('otel export agent label lookup failed; falling back to agentId', {
+      runId,
+      agentId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      err: error,
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.otel_export_agent_label_failed',
+      attributes: {
+        runId,
+        agentId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
+    })
+    return agentId
+  }
 }
 
 const SPAN_FIELDS = [
@@ -356,7 +382,7 @@ export async function loadRunExportBundle(
         )
       : Promise.resolve(null),
     resolveRootRunId(em, scope, run),
-    resolveAgentLabel(source, run.agentId, scope),
+    resolveAgentLabel(source, run.agentId, scope, run.id),
   ])
 
   const proposalIds = proposalRows.map((proposal) => proposal.id)

@@ -4,7 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveAgentRegistry } from '../../../../lib/sdk/agentRegistry'
@@ -38,9 +38,11 @@ export async function PUT(req: Request, ctx: RouteContext) {
   const container = await createRequestContainer()
   let organizationId: string | null = null
   try {
-    organizationId = await resolveRequestOrganizationId({ req, auth, container })
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
+    }
     throw err
   }
   if (!organizationId) {
@@ -93,6 +95,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Missing agent_orchestrator.agents.manage', schema: errorSchema },
         { status: 404, description: 'Unknown agent id', schema: errorSchema },
         { status: 409, description: 'Optimistic lock conflict', schema: errorSchema },
+        {
+          status: 422,
+          description: 'Selected organization is no longer available',
+          schema: z.object({ error: z.string(), code: z.literal('organization_selection_invalid') }),
+        },
       ],
     },
   },

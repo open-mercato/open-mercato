@@ -3,6 +3,7 @@ import { asValue, createContainer } from 'awilix'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   AGENT_REGISTRY_DI_KEY,
   createAgentRegistryService,
@@ -18,6 +19,7 @@ const mockGetAgentEntry = jest.fn<AgentRegistryEntry | undefined, [string]>(() =
 const mockListAgentEntries = jest.fn<AgentRegistryEntry[], []>(() => [])
 const mockCreateRequestContainer = jest.fn()
 const mockResolveScope = jest.fn()
+const mockResolveAuthorizedOrgId = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockWriteAgentSettingAtomically = jest.fn()
@@ -39,6 +41,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveScope(...args),
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) => mockResolveAuthorizedOrgId(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -92,6 +95,7 @@ beforeEach(() => {
     allowedIds: [SCOPE.organizationId],
     tenantId: SCOPE.tenantId,
   })
+  mockResolveAuthorizedOrgId.mockReset().mockResolvedValue(SCOPE.organizationId)
   mockLoadAcl.mockReset().mockResolvedValue({ features: ['agent_orchestrator.agents.view'], isSuperAdmin: false, organizations: null })
   mockFindWithDecryption.mockReset().mockResolvedValue([])
   mockWriteAgentSettingAtomically.mockReset().mockResolvedValue({
@@ -315,6 +319,24 @@ describe('scoped call-site delegation to DI agentRegistry', () => {
       { params: Promise.resolve({ id: 'unknown.agent' }), auth: AUTH },
     )
     expect(missing.status).toBe(404)
+
+    mockResolveAuthorizedOrgId.mockRejectedValueOnce(
+      new CrudHttpError(422, { error: 'Invalid organization', code: 'organization_selection_invalid' }),
+    )
+    ;(registry.get as jest.Mock).mockClear()
+    mockWriteAgentSettingAtomically.mockClear()
+    const rejectedOrg = await PUT(
+      new Request('http://localhost/api/agent_orchestrator/agents/custom.scoped_agent/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ icon: 'sparkles' }),
+      }),
+      { params: Promise.resolve({ id: 'custom.scoped_agent' }), auth: AUTH },
+    )
+    expect(rejectedOrg.status).toBe(422)
+    expect(await rejectedOrg.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(registry.get).not.toHaveBeenCalled()
+    expect(mockWriteAgentSettingAtomically).not.toHaveBeenCalled()
   })
 
   it('AgentWorkflowBridgeService uses DI agentRegistry when scoped and stays static-only when unscoped', async () => {
