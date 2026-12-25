@@ -2,12 +2,12 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import {
-  resolveAuthorizedOrganizationIdForRequest,
-  resolveOrganizationScopeForRequest,
-} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercato/core/modules/attachments/lib/imageUrls'
 import { CatalogProduct } from '../../data/entities'
@@ -40,28 +40,32 @@ export async function GET(request: Request) {
   }
 
   const container = await createRequestContainer()
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
-    container,
-    auth,
-    request,
-    allowAllOrganizations: true,
-  })
-  const scope = organizationId === null
-    ? await resolveOrganizationScopeForRequest({ container, auth, request })
-    : null
-  const allowedOrganizationIds = organizationId
-    ? [organizationId]
-    : scope?.selectedId
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(
+      422,
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      { headers: { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` } },
+    )
+  }
+  const allowedOrganizationIds = Array.isArray(scope.filterIds)
+    ? Array.from(new Set(scope.filterIds))
+    : scope.selectedId
       ? [scope.selectedId]
-      : Array.isArray(scope?.filterIds)
-        ? Array.from(new Set(scope.filterIds))
-        : Array.isArray(scope?.allowedIds)
-          ? Array.from(new Set(scope.allowedIds))
-          : null
-  if (allowedOrganizationIds !== null && allowedOrganizationIds.length === 0) {
+      : Array.isArray(scope.allowedIds)
+        ? Array.from(new Set(scope.allowedIds))
+        : null
+  if (isExplicitlyEmptyOrganizationScope(scope) || (allowedOrganizationIds !== null && allowedOrganizationIds.length === 0)) {
     throw new CrudHttpError(404, { error: 'Product not found' })
   }
-  const tenantId = scope?.tenantId ?? auth.tenantId ?? null
+  const tenantId = scope.tenantId ?? auth.tenantId ?? null
   const organizationFilter = allowedOrganizationIds === null
     ? {}
     : allowedOrganizationIds.length === 1

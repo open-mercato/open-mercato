@@ -105,7 +105,25 @@ export async function GET(req: Request) {
         { fields: ['id', 'organizationId'] },
         decryptionScope,
       )
-      if (!product || !(await recordAccess.canRead(E.catalog.catalog_product, product.id, { organizationId: product.organizationId }))) {
+      // `catalog.products.delete` hard-deletes the product row while recording an immutable
+      // `'delete'` history entry; fall back to a scoped history entry so deleted products'
+      // Omnibus audit history remains readable within the caller's allowed organizations.
+      let targetOrganizationId = product?.organizationId ?? null
+      if (!targetOrganizationId) {
+        const deletedProductEntry = await findOneWithDecryption(
+          em,
+          CatalogPriceHistoryEntry,
+          {
+            productId: query.productId,
+            tenantId,
+            ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}),
+          },
+          { fields: ['id', 'organizationId'] },
+          decryptionScope,
+        )
+        targetOrganizationId = deletedProductEntry?.organizationId ?? null
+      }
+      if (!targetOrganizationId || !(await recordAccess.canRead(E.catalog.catalog_product, query.productId, { organizationId: targetOrganizationId }))) {
         return NextResponse.json(emptyResponse)
       }
     }

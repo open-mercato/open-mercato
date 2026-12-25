@@ -89,6 +89,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import { GET, metadata } from '../route'
+import { CatalogPriceHistoryEntry } from '../../../../data/entities'
 import { decodePriceHistoryCursor, encodePriceHistoryCursor } from '../../../../lib/priceHistoryQuery'
 
 function uuidFor(index: number): string {
@@ -146,9 +147,12 @@ describe('GET /api/catalog/prices/history', () => {
     scopeValue = { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId }
     dataset = []
     productRecords = [{ id: productId, tenantId, organizationId }]
-    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) =>
-      productRecords.find((row) => matchesWhere(row, where)) ?? null,
-    )
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === CatalogPriceHistoryEntry) {
+        return dataset.find((row) => matchesWhere(row, where)) ?? null
+      }
+      return productRecords.find((row) => matchesWhere(row, where)) ?? null
+    })
     findWithDecryptionMock.mockImplementation(
       async (_em: unknown, _entity: unknown, where: Record<string, unknown>, options?: { limit?: number }) =>
         queryRows(where, options),
@@ -327,10 +331,29 @@ describe('GET /api/catalog/prices/history', () => {
 
     const foreignOrgId = '77777777-7777-4777-8777-777777777777'
     productRecords = [{ id: productId, tenantId, organizationId: foreignOrgId }]
+    dataset = [makeRow(1, { organizationId: foreignOrgId })]
     findWithDecryptionMock.mockClear()
     const foreign = await GET(scopedRequest(''))
     expect(foreign.status).toBe(200)
     expect(await readJson(foreign)).toEqual({ items: [], nextCursor: null })
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves immutable price history for hard-deleted products in allowed orgs and hides foreign-org deleted products', async () => {
+    productRecords = []
+    dataset = [makeRow(1, { changeType: 'delete' }), makeRow(2, { changeType: 'create' })]
+    const allowed = await GET(scopedRequest('?includeTotal=true'))
+    expect(allowed.status).toBe(200)
+    const allowedBody = await readJson(allowed)
+    expect((allowedBody.items as Row[]).map((item) => item.id)).toEqual([uuidFor(2), uuidFor(1)])
+    expect(allowedBody.total).toBe(2)
+
+    const foreignOrgId = '77777777-7777-4777-8777-777777777777'
+    dataset = [makeRow(1, { organizationId: foreignOrgId, changeType: 'delete' })]
+    findWithDecryptionMock.mockClear()
+    const foreign = await GET(scopedRequest('?includeTotal=true'))
+    expect(foreign.status).toBe(200)
+    expect(await readJson(foreign)).toEqual({ items: [], nextCursor: null, total: 0 })
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })
 })
