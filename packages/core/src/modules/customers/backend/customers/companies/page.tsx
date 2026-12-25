@@ -1069,6 +1069,7 @@ export default function CustomersCompaniesPage() {
           />
         ) : null}
         <DataTableWithFieldDefinitions<CompanyRow>
+          variant="flat"
           error={loadError}
           stickyFirstColumn
           stickyActionsColumn
