@@ -72,9 +72,9 @@ Add installation-wide OSS operational retention for `audit_logs.action_logs` con
 
 ### Phase 2: OSS `audit_logs` retention pruner, schedule & `database_usage` provider
 
-- [ ] 2.1 Add `pruneExpiredTenantlessActionLogs`, `audit_logs/lib/retention.ts`, and `audit_logs/workers/retention-prune.ts`
-- [ ] 2.2 Wire `audit_logs/privacy.ts`, `setup.ts`, `di.ts`, and `database_usage` i18n locales
-- [ ] 2.3 Add OSS retention unit tests and update `data-exit.test.ts`, `registerRetentionSchedules.test.ts`, and `retentionResolver.test.ts`
+- [x] 2.1 Add `pruneExpiredTenantlessActionLogs`, `audit_logs/lib/retention.ts`, and `audit_logs/workers/retention-prune.ts` — eb6240454f1
+- [x] 2.2 Wire `audit_logs/privacy.ts`, `setup.ts`, `di.ts`, and `database_usage` i18n locales — 9d2879f270c
+- [x] 2.3 Add OSS retention unit tests and update `data-exit.test.ts`, `registerRetentionSchedules.test.ts`, and `retentionResolver.test.ts` — fbd07657d3e
 
 ### Phase 3: Enterprise `/backend/privacy` inheritance & per-tenant opt-off
 
