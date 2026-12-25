@@ -60,5 +60,5 @@ Add a built-in `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` set (31 verified high
 
 ### Phase 3: Documentation, env examples, spec, and upgrade note
 
-- [ ] 3.1 Update .env.example and sync create-app template
-- [ ] 3.2 Update query-index docs, spec, and add upgrade note fragment
+- [x] 3.1 Update .env.example and sync create-app template — c8280306356
+- [x] 3.2 Update query-index docs, spec, and add upgrade note fragment — 8dadf05e3ee
