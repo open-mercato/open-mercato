@@ -199,6 +199,21 @@ export async function listCandidateActionLogTenantIds(
      from action_logs
      where tenant_id is not null
        and created_at < ?
+       and execution_state not in ('undoing', 'redoing')
+       and command_id not like 'privacy.%' escape '\\'
+       and command_id not like 'data\\_exit.subject.%' escape '\\'
+       and command_id not like 'data\\_exit.subject\\_erasure.%' escape '\\'
+       and (
+         resource_kind is null
+         or (
+           resource_kind not like 'privacy.%' escape '\\'
+           and resource_kind != 'data_exit.subject_export'
+           and resource_kind != 'data_exit.subject_erasure'
+           and resource_kind not like 'data\\_exit.subject.%' escape '\\'
+           and resource_kind not like 'data\\_exit.subject\\_export.%' escape '\\'
+           and resource_kind not like 'data\\_exit.subject\\_erasure.%' escape '\\'
+         )
+       )
      order by tenant_id asc`,
     [cutoff],
     'all',
@@ -363,6 +378,9 @@ export async function pruneAuditLogsOperationalData(
                   }
                   targetIndex += 1
                 }
+                if (outcome.deleted === 0) {
+                  continue
+                }
                 return {
                   affected: outcome.deleted,
                   scanned: outcome.deleted,
@@ -395,6 +413,9 @@ export async function pruneAuditLogsOperationalData(
                 })
               }
               targetIndex += 1
+            }
+            if (outcome.deleted === 0) {
+              continue
             }
             return {
               affected: outcome.deleted,

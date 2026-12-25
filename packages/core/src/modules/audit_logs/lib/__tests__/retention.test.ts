@@ -378,4 +378,58 @@ describe('audit_logs operational retention helpers & worker', () => {
     )
     expect('isEnabled' in (register.mock.calls[0]?.[0] as Record<string, unknown>)).toBe(false)
   })
+
+  it('skips zero-progress tenants in the same batch so unreadable/protected rows never trigger infinite continuations', async () => {
+    const { em } = createMockEm(['tenant-unreadable', 'tenant-prunable'])
+    const actionLogService: AuditLogsActionLogPruner = {
+      pruneExpiredActionLogs: jest.fn(async (scope) => {
+        if (scope.tenantId === 'tenant-unreadable') {
+          return { deleted: 0, anonymized: 0, done: true }
+        }
+        return { deleted: 2, anonymized: 0, done: true }
+      }),
+      pruneExpiredTenantlessActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
+    }
+    const enqueue = jest.fn(async () => {})
+
+    const result = await pruneAuditLogsOperationalData({
+      em,
+      container: createConfigContainer({ getTenantRecords: jest.fn(async () => []) }),
+      actionLogService,
+      now: new Date('2026-12-25T03:00:00.000Z'),
+      env: {},
+      maxBatches: 1,
+      continuationQueue: { enqueue },
+      logReport: false,
+    })
+
+    // First batch advances past tenant-unreadable (0 deleted) and deletes tenant-prunable (2 deleted)
+    expect(actionLogService.pruneExpiredActionLogs).toHaveBeenCalledTimes(2)
+    expect(result.totalAffected).toBe(2)
+    expect(result.hasMore).toBe(true)
+    expect(result.continuationQueued).toBe(true)
+    expect(enqueue).toHaveBeenCalledTimes(1)
+
+    // Continuation run where only unreadable/protected rows remain terminates with hasMore: false and zero enqueues
+    const { em: em2 } = createMockEm(['tenant-unreadable'])
+    const enqueue2 = jest.fn(async () => {})
+    const actionLogService2: AuditLogsActionLogPruner = {
+      pruneExpiredActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
+      pruneExpiredTenantlessActionLogs: jest.fn(async () => ({ deleted: 0, anonymized: 0, done: true })),
+    }
+    const result2 = await pruneAuditLogsOperationalData({
+      em: em2,
+      container: createConfigContainer({ getTenantRecords: jest.fn(async () => []) }),
+      actionLogService: actionLogService2,
+      now: new Date('2026-12-25T03:00:00.000Z'),
+      env: {},
+      maxBatches: 1,
+      continuationQueue: { enqueue: enqueue2 },
+      logReport: false,
+    })
+
+    expect(result2.hasMore).toBe(false)
+    expect(result2.continuationQueued).toBe(false)
+    expect(enqueue2).not.toHaveBeenCalled()
+  })
 })
