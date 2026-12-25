@@ -58,8 +58,8 @@ Introduce a tenant- and organization-scoped async DI `AgentRegistryService` (`ag
 
 ### Phase 2: Call-site migration, index exports, and upgrade note
 
-- [ ] 2.1 Migrate all 12 scoped call-site files (16 calls) to DI `agentRegistry` and update touched `api/agents/**` routes to `ctx.auth ?? null`
-- [ ] 2.2 Update `index.ts` exports, affected route unit tests, and add Phase 0 upgrade note
+- [x] 2.1 Migrate all 12 scoped call-site files (16 calls) to DI `agentRegistry` and update touched `api/agents/**` routes to `ctx.auth ?? null` — 3281aaf41e5
+- [x] 2.2 Update `index.ts` exports, affected route unit tests, and add Phase 0 upgrade note — cebbd6f77a6
 
 ### Phase 3: Unit tests and validation gate
 
