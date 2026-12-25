@@ -47,6 +47,8 @@ Wire `@open-mercato/enterprise` Postgres integration tests (`OM_PG_INTEGRATION=1
 
 ## Progress
 
+PR: #14324
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Enterprise Postgres integration script and local verification
@@ -62,4 +64,4 @@ Wire `@open-mercato/enterprise` Postgres integration tests (`OM_PG_INTEGRATION=1
 
 ### Phase 3: Validation, review, and PR finalization
 
-- [ ] 3.1 Run validation gate, normalize labels, and complete `om-auto-review-pr` pass
+- [x] 3.1 Run validation gate, normalize labels, and complete `om-auto-review-pr` pass — edad9359d88
