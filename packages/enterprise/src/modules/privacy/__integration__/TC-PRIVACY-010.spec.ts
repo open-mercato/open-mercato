@@ -235,7 +235,7 @@ test('TC-PRIVACY-010: action-log retention enforces 90-day floor, prunes expired
     }
     expect(optOffPreview.classes.find((c) => c.classId === 'audit_logs.action_logs')).toMatchObject({
       classId: 'audit_logs.action_logs',
-      days: 0,
+      days: null,
       status: 'unset',
       deleted: 0,
       anonymized: 0,
