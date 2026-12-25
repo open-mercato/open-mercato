@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
+import { login } from '@open-mercato/core/helpers/integration/auth'
 
 /**
  * TC-AI-HEALTH-AND-LEGACY-REMOVAL-001:
@@ -49,18 +49,32 @@ test.describe('TC-AI-HEALTH-AND-LEGACY-REMOVAL-001: removed legacy routes, live 
     expect(typeof body.mcpHealth?.healthy).toBe('boolean')
     expect(typeof body.search?.available).toBe('boolean')
 
-    // Probe the reported MCP server directly to confirm health parity
-    let mcpDirectHealthy = false
+    // Probe the reported MCP server directly when reachable on loopback
+    // (skip non-loopback Compose-internal hostnames such as http://mcp:3001)
+    let mcpHostname: string | null = null
     try {
-      const probe = await request.get(`${body.mcpUrl.replace(/\/+$/, '')}/health`, { timeout: 3_000 })
-      if (probe.ok()) {
-        const probeJson = (await probe.json()) as { status?: string }
-        mcpDirectHealthy = probeJson.status === 'ok'
-      }
+      mcpHostname = new URL(body.mcpUrl).hostname
     } catch {
-      mcpDirectHealthy = false
+      mcpHostname = null
     }
-    expect(body.mcpHealth.healthy).toBe(mcpDirectHealthy)
+    if (
+      mcpHostname === 'localhost' ||
+      mcpHostname === '127.0.0.1' ||
+      mcpHostname === '[::1]' ||
+      mcpHostname === '::1'
+    ) {
+      let mcpDirectHealthy = false
+      try {
+        const probe = await request.get(`${body.mcpUrl.replace(/\/+$/, '')}/health`, { timeout: 3_000 })
+        if (probe.ok()) {
+          const probeJson = (await probe.json()) as { status?: string }
+          mcpDirectHealthy = probeJson.status === 'ok'
+        }
+      } catch {
+        mcpDirectHealthy = false
+      }
+      expect(body.mcpHealth.healthy).toBe(mcpDirectHealthy)
+    }
   })
 
   test('Settings → Connections renders only MCP Server and Meilisearch cards for connected and disconnected MCP', async ({

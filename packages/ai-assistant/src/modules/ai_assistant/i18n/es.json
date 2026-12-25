@@ -715,7 +715,7 @@
   "ai_assistant.settings.sessionKeyDescription": "Genere una clave de sesión de 2 horas para acceso programático.",
   "ai_assistant.settings.sessionKeyTitle": "Clave de sesión de IA",
   "ai_assistant.settings.sourceColumn": "Fuente",
-  "ai_assistant.settings.visibilityTitle": "Visibilidad del asistente de IA",
+  "ai_assistant.settings.visibilityTitle": "Asistente de IA",
   "ai_assistant.share.addParticipant": "Añadir participante",
   "ai_assistant.share.allUsersAdded": "Todos los usuarios ya añadidos",
   "ai_assistant.share.dialogDescription": "Comparta esta conversación con otros usuarios. Obtendrán acceso de solo lectura.",

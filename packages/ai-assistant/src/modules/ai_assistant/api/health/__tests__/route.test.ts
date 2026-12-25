@@ -27,6 +27,7 @@ describe('GET /api/ai_assistant/health', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    jest.mocked(getTelemetryRuntime).mockReset()
     process.env = { ...originalEnv }
     delete process.env.MCP_URL
     delete process.env.MCP_DEV_PORT
@@ -140,11 +141,78 @@ describe('GET /api/ai_assistant/health', () => {
     })
   })
 
+  it('degrades search health without reporting when searchService is unregistered', async () => {
+    const reportError = jest.fn()
+    const dispose = jest.fn(async () => undefined)
+    const missingServiceError = Object.assign(new Error("Could not resolve 'searchService'."), {
+      name: 'AwilixResolutionError',
+    })
+    jest.mocked(createRequestContainer).mockResolvedValueOnce({
+      resolve: jest.fn(() => {
+        throw missingServiceError
+      }),
+      dispose,
+    } as never)
+    jest.mocked(checkMcpHealth).mockResolvedValueOnce({ healthy: true, status: 'ok', tools: 1 })
+    jest.mocked(getTelemetryRuntime).mockReturnValue({ reportError } as ReturnType<typeof getTelemetryRuntime>)
+
+    const request = new NextRequest('https://app.example.test/api/ai_assistant/health')
+    const response = await GET(request)
+
+    expect(response.status).toBe(200)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(reportError).not.toHaveBeenCalled()
+    expect((await response.json()).search).toEqual({
+      available: false,
+      driver: null,
+      url: null,
+    })
+  })
+
+  it('reports unexpected search health and container dispose errors while keeping 200', async () => {
+    const reportError = jest.fn()
+    const searchError = new Error('meilisearch timeout')
+    const disposeError = new Error('container dispose failed')
+    jest.mocked(createRequestContainer).mockResolvedValueOnce({
+      resolve: jest.fn(() => ({
+        isStrategyAvailable: jest.fn(async () => {
+          throw searchError
+        }),
+      })),
+      dispose: jest.fn(async () => {
+        throw disposeError
+      }),
+    } as never)
+    jest.mocked(checkMcpHealth).mockResolvedValueOnce({ healthy: true, status: 'ok', tools: 1 })
+    jest.mocked(getTelemetryRuntime).mockReturnValue({ reportError } as ReturnType<typeof getTelemetryRuntime>)
+
+    const request = new NextRequest('https://app.example.test/api/ai_assistant/health')
+    const response = await GET(request)
+
+    expect(response.status).toBe(200)
+    expect(reportError).toHaveBeenCalledWith(searchError, {
+      module: 'ai_assistant',
+      code: 'ai_assistant.health_search_failed',
+    })
+    expect(reportError).toHaveBeenCalledWith(disposeError, {
+      module: 'ai_assistant',
+      code: 'ai_assistant.health_container_dispose_failed',
+    })
+    expect((await response.json()).search).toEqual({
+      available: false,
+      driver: null,
+      url: null,
+    })
+  })
+
   it('keeps the health error envelope and reports a synthetic failure', async () => {
     const error = new Error('Synthetic health check diagnostic')
     const reportError = jest.fn()
     jest.mocked(checkMcpHealth).mockRejectedValueOnce(error)
-    jest.mocked(createRequestContainer).mockRejectedValueOnce(new Error('search unavailable'))
+    jest.mocked(createRequestContainer).mockResolvedValueOnce({
+      resolve: jest.fn(() => undefined),
+      dispose: jest.fn(async () => undefined),
+    } as never)
     jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
     const request = new NextRequest('https://app.example.test/api/ai_assistant/health', {
       headers: { 'x-request-id': 'health-check' },

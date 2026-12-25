@@ -1,10 +1,12 @@
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { checkMcpHealth } from '../../lib/mcp-health'
+import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -30,16 +32,25 @@ async function checkSearchHealth(meilisearchHost: string | null): Promise<Search
   let container: Awaited<ReturnType<typeof createRequestContainer>> | null = null
   try {
     container = await createRequestContainer()
-    const searchService = container.resolve<{
+    const searchService = tryResolve<{
       isStrategyAvailable: (strategy: string) => Promise<boolean> | boolean
-    }>('searchService')
+    }>(container, 'searchService')
+    if (!searchService) {
+      return {
+        available: false,
+        driver: null,
+        url: meilisearchHost,
+      }
+    }
     const available = Boolean(await searchService.isStrategyAvailable('fulltext'))
     return {
       available,
       driver: available ? 'meilisearch' : null,
       url: meilisearchHost,
     }
-  } catch {
+  } catch (error) {
+    logger.warn('AI Health — Search health check failed', { err: error })
+    reportAiAssistantError(error, 'ai_assistant.health_search_failed')
     return {
       available: false,
       driver: null,
@@ -47,7 +58,12 @@ async function checkSearchHealth(meilisearchHost: string | null): Promise<Search
     }
   } finally {
     if (container && typeof container.dispose === 'function') {
-      await container.dispose().catch(() => undefined)
+      try {
+        await container.dispose()
+      } catch (disposeError) {
+        logger.warn('AI Health — Failed to dispose request container', { err: disposeError })
+        reportAiAssistantError(disposeError, 'ai_assistant.health_container_dispose_failed')
+      }
     }
   }
 }
