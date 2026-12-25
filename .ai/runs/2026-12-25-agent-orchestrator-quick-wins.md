@@ -83,7 +83,7 @@ Deliver 5 independent, verified fixes in `packages/enterprise/src/modules/agent_
 
 - [x] 5.1 Persist and return `name` in `eval-cases` API routes with unit tests — 82321c37e16
 - [x] 5.2 Support per-agent non-gate assertion disable with order-independent gate floor across all eval paths — f58abfe1596
-- [ ] 5.3 Return `SKIP` from `confidence_threshold` on null confidence for `research` and `artifact` runs
+- [x] 5.3 Return `SKIP` from `confidence_threshold` on null confidence for `research` and `artifact` runs — 211aad77c56
 
 ### Phase 6: Validation
 
