@@ -42,15 +42,21 @@ function createFakeEm(seed: {
   const findOne = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     return (stores.get(entity) ?? []).find((row) => matches(row, where)) ?? null
   })
+  const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+    return (stores.get(entity) ?? []).filter((row) => matches(row, where))
+  })
   const count = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     return (stores.get(entity) ?? []).filter((row) => matches(row, where)).length
   })
-  return { em: { findOne, count } as unknown as EntityManager, findOne, count }
+  return { em: { findOne, find, count } as unknown as EntityManager, findOne, find, count }
 }
 
 function judgeAssertion(overrides: Record<string, unknown> = {}) {
   return {
     id: 'assert-judge-1',
+    key: 'llm_judge_helpfulness',
+    scorerKey: 'llm_judge',
+    severity: 'warn',
     ...SCOPE,
     type: 'llm_judge',
     enabled: true,
@@ -118,9 +124,25 @@ describe('enqueueSampledLiveJudge', () => {
     expect(mockEnqueue).toHaveBeenCalledWith({ runId: RUN_ID, scope: SCOPE })
   })
 
+  it('does not enqueue when an agent-scoped enabled:false row suppresses a wildcard warn judge assertion (G24-A)', async () => {
+    process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
+    const { em } = createFakeEm({
+      runs: [{ id: RUN_ID, ...SCOPE, source: 'runtime' }],
+      assertions: [
+        judgeAssertion({ id: 'assert-wild', key: 'llm_judge_helpfulness', appliesTo: '*', severity: 'warn', enabled: true }),
+        judgeAssertion({ id: 'assert-agent', key: 'llm_judge_helpfulness', appliesTo: AGENT_ID, severity: 'warn', enabled: false }),
+      ],
+    })
+
+    const enqueued = await enqueueSampledLiveJudge(em, SCOPE, RUN_ID, AGENT_ID)
+
+    expect(enqueued).toBe(false)
+    expect(mockEnqueue).not.toHaveBeenCalled()
+  })
+
   it('never enqueues and skips DB queries when sample rate is 0', async () => {
     process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '0'
-    const { em, findOne, count } = createFakeEm({
+    const { em, findOne, find } = createFakeEm({
       runs: [{ id: RUN_ID, ...SCOPE, source: 'runtime' }],
       assertions: [judgeAssertion({ appliesTo: '*' })],
     })
@@ -129,13 +151,13 @@ describe('enqueueSampledLiveJudge', () => {
 
     expect(enqueued).toBe(false)
     expect(findOne).not.toHaveBeenCalled()
-    expect(count).not.toHaveBeenCalled()
+    expect(find).not.toHaveBeenCalled()
     expect(mockEnqueue).not.toHaveBeenCalled()
   })
 
   it('skips runs whose persisted AgentRun.source is eval', async () => {
     process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
-    const { em, count } = createFakeEm({
+    const { em, find } = createFakeEm({
       runs: [{ id: RUN_ID, ...SCOPE, source: 'eval' }],
       assertions: [judgeAssertion({ appliesTo: '*' })],
     })
@@ -143,13 +165,13 @@ describe('enqueueSampledLiveJudge', () => {
     const enqueued = await enqueueSampledLiveJudge(em, SCOPE, RUN_ID, AGENT_ID)
 
     expect(enqueued).toBe(false)
-    expect(count).not.toHaveBeenCalled()
+    expect(find).not.toHaveBeenCalled()
     expect(mockEnqueue).not.toHaveBeenCalled()
   })
 
   it('skips without querying AgentRun when options.source is eval', async () => {
     process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
-    const { em, findOne, count } = createFakeEm({
+    const { em, findOne, find } = createFakeEm({
       runs: [{ id: RUN_ID, ...SCOPE, source: 'eval' }],
       assertions: [judgeAssertion({ appliesTo: '*' })],
     })
@@ -158,7 +180,7 @@ describe('enqueueSampledLiveJudge', () => {
 
     expect(enqueued).toBe(false)
     expect(findOne).not.toHaveBeenCalled()
-    expect(count).not.toHaveBeenCalled()
+    expect(find).not.toHaveBeenCalled()
     expect(mockEnqueue).not.toHaveBeenCalled()
   })
 

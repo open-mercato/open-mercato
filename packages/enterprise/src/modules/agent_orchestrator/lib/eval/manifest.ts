@@ -250,7 +250,7 @@ export async function freezeManifest(
   const assertions = await findWithDecryption(
     em,
     AgentEvalAssertion,
-    { ...scope, appliesTo: { $in: [agentId, '*'] }, enabled: true, deletedAt: null },
+    { ...scope, appliesTo: { $in: [agentId, '*'] }, deletedAt: null },
     undefined,
     scope,
   )
