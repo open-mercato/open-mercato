@@ -109,13 +109,8 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
   let tagsByAgent = new Map<string, string[]>()
   if (auth.tenantId) {
     container = await createRequestContainer()
-    try {
-      scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-      selectedOrganizationId = scope?.selectedId ?? null
-    } catch {
-      scope = null
-      selectedOrganizationId = null
-    }
+    scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    selectedOrganizationId = scope?.selectedId ?? null
     // Per-tenant presentation overrides. Best-effort: a missing scope or a
     // settings read failure must not break the registry listing — agents still
     // render with their initials fallback and no tags.

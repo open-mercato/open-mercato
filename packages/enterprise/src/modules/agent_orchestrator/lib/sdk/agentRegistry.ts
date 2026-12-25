@@ -112,7 +112,7 @@ export function createAgentRegistryService(_deps: CreateAgentRegistryServiceDeps
 const defaultStaticAgentRegistry: AgentRegistryService = createAgentRegistryService()
 
 type ResolvableContainer = {
-  resolve: (...args: any[]) => unknown
+  resolve: (name: string, options?: { allowUnregistered?: boolean }) => unknown
 }
 
 function isAgentRegistryService(value: unknown): value is AgentRegistryService {
