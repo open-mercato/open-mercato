@@ -51,7 +51,7 @@ Add a built-in `DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES` set (31 verified high
 
 ### Phase 1: Core default exclusions & additive/opt-out parser
 
-- [ ] 1.1 Add default exclusion set and additive/opt-out parser in entity-exclusions.ts
+- [x] 1.1 Add default exclusion set and additive/opt-out parser in entity-exclusions.ts — 8ff7a3461ea
 
 ### Phase 2: Unit tests and existing test audits
 
