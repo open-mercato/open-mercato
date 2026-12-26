@@ -1191,13 +1191,22 @@ const DOUBLE_DOT_SEGMENTS = new Set(['..', '.%2e', '%2e.', '%2e%2e'])
 /**
  * Rejects request paths that the WHATWG URL parser would rewrite before the
  * actual fetch (`..`/`.` path segments — including their percent-encoded forms
- * — backslashes, and percent-encoded separators). Code Mode authorizes the
+ * — backslashes, percent-encoded separators, and `#` fragments). Code Mode authorizes the
  * literal path it was given, but `new URL()` collapses dot segments and
  * normalizes backslashes for http(s) URLs, so without this guard the wire
  * request can resolve to a different endpoint than the one that was authorized.
  */
 export function isUnsafeApiRequestPath(path: string): boolean {
-  const [rawPath] = String(path ?? '').split('?')
+  const fullPath = String(path ?? '')
+
+  // A `#` starts the URL fragment, which `fetch` never sends: everything after
+  // it (later path segments and the enforced scope query) would be authorized
+  // here but dropped from the wire request, so a different endpoint is called.
+  if (fullPath.includes('#')) {
+    return true
+  }
+
+  const [rawPath] = fullPath.split('?')
 
   // The WHATWG URL parser strips ASCII tab/newline/carriage-return from the URL
   // before parsing, so a smuggled `.<TAB>.` segment collapses to `..` on the
