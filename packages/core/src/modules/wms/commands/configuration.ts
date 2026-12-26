@@ -1522,6 +1522,7 @@ const deleteWarehouseCommand: CommandHandler<{ id?: string }, { warehouseId: str
       resolveScope(ctx, { tenantId: before.tenantId, organizationId: before.organizationId }),
     )
     if (!record) {
+      await ensureWarehouseCodeUnique(em, before.tenantId, before.organizationId, before.code, before.id)
       record = em.create(Warehouse, {
         id: before.id,
         organizationId: before.organizationId,
@@ -1543,6 +1544,7 @@ const deleteWarehouseCommand: CommandHandler<{ id?: string }, { warehouseId: str
     } else {
       ensureTenantScope(ctx, before.tenantId)
       ensureOrganizationScope(ctx, before.organizationId)
+      await ensureWarehouseCodeUnique(em, before.tenantId, before.organizationId, before.code, before.id)
       record.deletedAt = null
       record.name = before.name
       record.code = before.code
