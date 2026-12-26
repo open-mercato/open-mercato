@@ -41,6 +41,10 @@ export async function POST(req: Request) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const reindexScope = await resolveReindexOrganizationScope(container, em, req, auth, auth.tenantId, EMBEDDINGS_REINDEX_FEATURES)
+    .catch(async (error: unknown) => {
+      await disposeContainer(container)
+      throw error
+    })
   if (!reindexScope.ok || (reindexScope.organizationIds !== null && reindexScope.organizationId === null)) {
     await disposeContainer(container)
     return reindexScope.ok || reindexScope.status === 403

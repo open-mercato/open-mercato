@@ -21,7 +21,7 @@ import {
   failReindexProgress,
 } from '../../../lib/reindex-progress'
 import { tryResolve } from '../../../lib/tryResolve'
-import { resolveReindexOrganizationScope } from '../../../lib/reindex-scope'
+import { canReadReindexProgress, resolveReindexOrganizationScope } from '../../../lib/reindex-scope'
 import { embeddingsReindexOpenApi } from '../../openapi'
 
 const EMBEDDINGS_REINDEX_FEATURES = ['search.embeddings.manage']
@@ -57,6 +57,10 @@ export async function POST(req: Request) {
 
   const em = container.resolve('em') as EntityManager
   const reindexScope = await resolveReindexOrganizationScope(container, em, req, auth, auth.tenantId, EMBEDDINGS_REINDEX_FEATURES)
+    .catch(async (error: unknown) => {
+      await disposeContainer()
+      throw error
+    })
   if (!reindexScope.ok || (reindexScope.organizationIds !== null && reindexScope.organizationId === null)) {
     await disposeContainer()
     return reindexScope.ok || reindexScope.status === 403
@@ -94,17 +98,18 @@ export async function POST(req: Request) {
   if (existingLock) {
     await disposeContainer()
     const startedAt = new Date(existingLock.startedAt)
+    const canReadProgress = canReadReindexProgress(reindexScope.organizationIds, existingLock.organizationId)
     return NextResponse.json(
       {
         error: t('search.api.errors.reindexInProgress', 'A reindex operation is already in progress'),
-        lock: {
+        ...(canReadProgress ? { lock: {
           type: existingLock.type,
           action: existingLock.action,
           startedAt: existingLock.startedAt,
           elapsedMinutes: Math.round((Date.now() - startedAt.getTime()) / 60000),
           processedCount: existingLock.processedCount,
           totalCount: existingLock.totalCount,
-        },
+        } } : {}),
       },
       { status: 409 }
     )
