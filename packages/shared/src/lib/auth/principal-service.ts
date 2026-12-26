@@ -61,6 +61,12 @@ export type IssueOneTimeApiKeyInput = {
   organizationId: string | null
   roles: readonly string[]
   expiresAt?: Date | null
+  /**
+   * Optional acting user whose effective ACL (including any personal UserAcl
+   * override for features and organizations) caps the issued key at request
+   * time without classifying the key as session-bound.
+   */
+  actingUserId?: string | null
 }
 
 /**
