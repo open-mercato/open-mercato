@@ -1376,6 +1376,7 @@
   "staff.time_tracking.entries.copyDay.skipped": "Pominięto {count} wpisów, ponieważ są zablokowane.",
   "staff.time_tracking.entries.copyDay.success": "Skopiowano {count} wpisów jako wersje robocze — sprawdź je.",
   "staff.time_tracking.entries.empty": "Brak wpisów czasu w tym okresie.",
+  "staff.time_tracking.entries.entityPlural": "wpisów czasu",
   "staff.time_tracking.entries.errors.copyDay": "Nie udało się skopiować dnia.",
   "staff.time_tracking.entries.errors.delete": "Nie udało się usunąć wpisu czasu.",
   "staff.time_tracking.entries.errors.duplicate": "Nie udało się zduplikować wpisu czasu.",
