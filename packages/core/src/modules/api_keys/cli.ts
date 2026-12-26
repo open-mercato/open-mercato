@@ -7,6 +7,8 @@ import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/email
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 function parseArgs(rest: string[]): Record<string, string> {
   const args: Record<string, string> = {}
   for (let i = 0; i < rest.length; i += 2) {
@@ -55,12 +57,16 @@ const addApiKey: ModuleCli = {
     const roleIds: string[] = []
     if (roleInputs.length) {
       for (const token of roleInputs) {
-        let role = await em.findOne(Role, { id: token })
+        // Roles belong to one tenant. Only a UUID-shaped token can match the uuid
+        // `id` column; any other value would make Postgres reject the query.
+        let role = UUID_SHAPE.test(token)
+          ? await em.findOne(Role, { id: token, tenantId, deletedAt: null })
+          : null
         if (!role) {
-          role = await em.findOne(Role, { name: token })
+          role = await em.findOne(Role, { name: token, tenantId, deletedAt: null })
         }
         if (!role) {
-          console.error(`Role not found: ${token}`)
+          console.error(`Role not found in tenant ${tenantId}: ${token}`)
           return
         }
         roleIds.push(String(role.id))
