@@ -259,7 +259,7 @@ function buildWarehouseAvailability(
 
 const ORDER_HOLD_LIFECYCLE_LOCK_PREFIX = 'wms_sales_order_hold_lifecycle:'
 
-type OrderHoldAutomation = 'sales.order.confirmed' | 'sales.order.revived'
+type OrderHoldAutomation = 'sales.order.confirmed' | 'sales.order.revived' | 'wms.sales-order.re-run-reservation'
 
 type OrderHoldReleaseReason = 'sales.order.cancelled' | 'sales.order.deleted'
 
@@ -684,7 +684,10 @@ const LIFECYCLE_RELEASE_REASONS: ReadonlySet<string> = new Set<OrderHoldReleaseR
 
 function isOrderClosedForHolds(order: SalesOrderRow): boolean {
   if (isCancelledOrderStatus(order.status) || isCancelledOrderStatus(order.fulfillment_status)) return true
-  return (order.fulfillment_status ?? '').trim().toLowerCase() === 'fulfilled'
+  return (
+    (order.status ?? '').trim().toLowerCase() === 'fulfilled' ||
+    (order.fulfillment_status ?? '').trim().toLowerCase() === 'fulfilled'
+  )
 }
 
 function wasReleasedByOrderLifecycle(reservation: WarehouseInventoryReservation): boolean {
@@ -722,6 +725,43 @@ export async function reholdInventoryForRevivedOrder(
     await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
       automation: 'sales.order.revived',
     })
+  })
+}
+
+/**
+ * `wms.sales-order.re-run-reservation`: staff top up an order's `order` holds to its line
+ * demand. Eligible are the orders the confirm or the revive automation would hold: a reservable
+ * confirmed order, or an order not closed for holds whose holds the lifecycle released (RL-24),
+ * whatever its status. Runs under the order hold lifecycle lock and reads the order there.
+ * Reports a cancelled order so the command can refuse it.
+ */
+export async function reRunReservationForOrder(
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+): Promise<{ cancelled: boolean }> {
+  if (!payload.orderId || !payload.tenantId || !payload.organizationId) return { cancelled: false }
+  const orderId = payload.orderId
+  const scope: Scope = {
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId,
+  }
+  return withOrderHoldLifecycleLock(ctx, orderId, async () => {
+    const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+    if (!order || typeof order.id !== 'string') return { cancelled: false }
+    if (isCancelledOrderStatus(order.status) || isCancelledOrderStatus(order.fulfillment_status)) {
+      return { cancelled: true }
+    }
+    if (isOrderClosedForHolds(order)) return { cancelled: false }
+    if (!(await isInventoryAutomationEnabled(ctx, scope.tenantId))) return { cancelled: false }
+    if (!isReservableOrderStatus(order.status, order.fulfillment_status)) {
+      const em = ctx.resolve<EntityManager>('em').fork()
+      const releasedReservations = await loadInventoryReservations(em, 'order', order.id, scope, 'released')
+      if (!releasedReservations.some(wasReleasedByOrderLifecycle)) return { cancelled: false }
+    }
+    await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
+      automation: 'wms.sales-order.re-run-reservation',
+    })
+    return { cancelled: false }
   })
 }
 
