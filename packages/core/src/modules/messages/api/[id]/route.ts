@@ -41,6 +41,7 @@ import {
 } from '../openapi'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
+import { resolveDraftRouting } from '../../lib/externalParticipants'
 import { getOutboundPolicyErrorResponse } from '../../lib/outboundPolicy'
 
 const draftErrorResponseSchema = errorResponseSchema.extend({
@@ -400,7 +401,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   }
 
   const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
-  const senderChannelId = input.senderChannelId === undefined ? message.senderChannelId ?? null : input.senderChannelId
+  const { senderChannelId } = resolveDraftRouting(message, input)
   if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
     const { t } = await resolveTranslations()
     const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')

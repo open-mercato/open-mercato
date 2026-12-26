@@ -27,7 +27,7 @@ import {
 } from '../data/entities'
 import { normalizedInboundMessageSchema } from '../data/validators'
 import { buildInboundIdempotencyKey } from '../lib/inbound-message-origin'
-import { buildInboundExtraParticipants } from '../lib/inbound-participants'
+import { buildInboundExtraParticipants, sameInboundRecipients } from '../lib/inbound-participants'
 import { classifyOutboundError } from '../lib/error-classification'
 import { resolveCommunicationChannelsSystemUserId } from '../lib/system-user'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
@@ -1003,6 +1003,7 @@ async function findLegacyInboundCopy(
   const payload = link?.channelPayload
   if (!link || !payload || payload.messageId !== legacyId) return null
   if (['subject', 'text', 'html'].some((key) => (payload[key] ?? null) !== (message.channelPayload[key] ?? null))) return null
+  if (!sameInboundRecipients(payload, message.channelPayload)) return null
   return {
     status: 'duplicate',
     externalMessageId: stored.id,

@@ -123,6 +123,8 @@ function buildComposePayload(
   const publicMessage = params.visibility === 'public'
   const editingDraft = 'messageId' in params && Boolean(params.messageId)
   const savingDraft = editingDraft && input.isDraft
+  const switchingToInternal = editingDraft && params.defaultValues?.visibility === 'public' && !publicMessage
+  const externalEmails = publicMessage && (params.externalEmails.length > 0 || savingDraft) ? params.externalEmails : undefined
   const senderChannelId = publicMessage && params.senderChannelId
     ? params.senderChannelId
     : editingDraft && params.defaultValues?.senderChannelId ? null : undefined
@@ -153,7 +155,7 @@ function buildComposePayload(
     type: params.messageType,
     priority: params.priority,
     visibility: preserveStoredVisibility ? undefined : params.visibility,
-    externalEmails: publicMessage && (params.externalEmails.length > 0 || savingDraft) ? params.externalEmails : undefined,
+    externalEmails: switchingToInternal ? [] : externalEmails,
     sendSeparately: publicMessage ? params.sendSeparately : undefined,
     externalName: undefined,
     recipients: publicMessage ? [] : mapRecipients(params.recipientIds),

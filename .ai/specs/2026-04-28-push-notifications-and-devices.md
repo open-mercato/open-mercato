@@ -505,6 +505,7 @@ The sibling `.meta.ts` (`requiredEnvVars: ['OM_PUSH_FAKE_PROVIDERS']`) already s
 
 ### 2026-12-26
 - #14418 preserves provider-only registrations, skips stale provider jobs, tracks receipt cleanup separately and reports custom push queue outcomes. Clarified APNs token retention.
+- Changing an existing push provider without supplying its new token retires the previous token and timestamp. The device remains active and can receive a token-only update later. A same-provider registration keeps the current token.
 
 ### 2026-12-09
 - Device command replay now checks the current device owner through the existing super-admin target guard for undo and redo. API integration regressions cover denied writes without side effects, allowed targets, tenant/org isolation and owner promotion between execution and replay (#12015).

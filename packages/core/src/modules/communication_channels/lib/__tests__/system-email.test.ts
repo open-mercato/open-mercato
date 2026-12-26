@@ -570,6 +570,24 @@ describe('sendSystemEmail', () => {
       })
     })
 
+    it('exposes temporary SMTP refusals individually when nobody was accepted', async () => {
+      const sendMessage = jest.fn().mockResolvedValue({
+        externalMessageId: '',
+        status: 'failed',
+        transient: false,
+        error: 'all refused',
+        metadata: { accepted: [], rejected: payload.recipients, rejectedTransient: ['B@example.com'] },
+      })
+      const container = buildContainer({ fork: {}, sendMessage, credentials: null })
+      await expect(sendSystemEmail(container as never, payload)).rejects.toMatchObject({
+        transient: false,
+        rejected: [
+          { address: 'a@example.com', error: 'all refused' },
+          { address: 'b@example.com', error: 'all refused', transient: true },
+        ],
+      })
+    })
+
     it('still throws when the adapter accepted nobody', async () => {
       const sendMessage = jest.fn().mockResolvedValue({
         externalMessageId: '',

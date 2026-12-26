@@ -1,9 +1,9 @@
+import { nextDeliveryLease, withDeliveryHeartbeat } from '@open-mercato/core/helpers/deliveryLease'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Notification } from '../data/entities'
 
-const CLAIM_MS = 5 * 60_000
 const COMPLETED = 'completed'
 
 async function transitionDelivery(
@@ -43,16 +43,37 @@ async function transitionDelivery(
   })
 }
 
+const DISPATCH = '$dispatch'
+const PENDING = 'pending'
+
+export async function markDispatchPending(em: EntityManager, notification: Notification): Promise<void> {
+  await transitionDelivery(em, notification, DISPATCH, null, PENDING)
+}
+
+export function needsDispatch(notification: Notification): boolean {
+  return notification.deliveryState?.[DISPATCH] === PENDING
+}
+
+export async function confirmDispatch(em: EntityManager, notification: Notification): Promise<void> {
+  await transitionDelivery(em, notification, DISPATCH, PENDING, null)
+}
+
 export async function deliverNotificationOnce(
   em: EntityManager,
   notification: Notification,
   channel: string,
   deliver: () => void | Promise<void>,
 ): Promise<void> {
-  const lease = new Date(Date.now() + CLAIM_MS).toISOString()
+  let lease = nextDeliveryLease().toISOString()
   if (!(await transitionDelivery(em, notification, channel, null, lease))) return
+  const renew = async (until: Date) => {
+    const next = until.toISOString()
+    const owned = await transitionDelivery(em, notification, channel, lease, next)
+    if (owned) lease = next
+    return owned
+  }
   try {
-    await deliver()
+    await withDeliveryHeartbeat('notifications', renew, deliver)
   } catch (error) {
     await transitionDelivery(em, notification, channel, lease, null)
     throw error

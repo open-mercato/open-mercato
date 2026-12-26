@@ -434,6 +434,39 @@ describe('deliverOutboundMessageCommand — participants', () => {
     expect(adapter.sendMessage).toHaveBeenCalledTimes(1)
   })
 
+  it('propagates a thrown provider retry deadline on a legacy link without participants', async () => {
+    const retryAt = new Date(Date.now() + 60_000)
+    const { ctx, adapter } = makeCtx({ status: 'failed' }, { claimed: 0 })
+    adapter.sendMessage.mockRejectedValueOnce(Object.assign(new Error('throttled'), { status: 429, transient: true, retryAt }))
+    primeFinds({ id: 'link-1', deliveryStatus: 'pending', channelMetadata: { to: ['a@example.com'] } }, [])
+    const result = await deliverOutboundMessageCommand.execute({ messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } }, ctx)
+    expect(result).toMatchObject({ status: 'failed', transient: true, retryAt: retryAt.toISOString() })
+    expect(result).not.toHaveProperty('participantDelivery')
+  })
+
+  it('retries only temporary SMTP refusals when every recipient was rejected', async () => {
+    const link = { id: 'link-1', deliveryStatus: 'pending', channelMetadata: { subject: 'Hi' } }
+    const { ctx, em } = makeCtx({
+      status: 'failed',
+      error: 'all refused',
+      transient: false,
+      metadata: { accepted: [], rejected: ['a@example.com', 'b@example.com'], rejectedTransient: ['B@example.com'] },
+    }, { pendingAfter: 1 })
+    primeFinds(link, participants.slice(0, 2))
+    const before = Date.now()
+    const result = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG }, transientRetryDelayMs: 2000 },
+      ctx,
+    )
+    expect(result).toMatchObject({ status: 'failed', participantDelivery: { nextAttemptAt: expect.any(String) } })
+    expect(link.deliveryStatus).toBe('pending')
+    const updates = participantUpdates(em)
+    expect(updates.find(([, where]) => where.id === 'p-a')?.[2]).toMatchObject({ deliveryStatus: 'failed' })
+    const retryAt = updates.find(([, where]) => where.id === 'p-b')?.[2].nextAttemptAt as Date
+    expect(retryAt.getTime()).toBeGreaterThanOrEqual(before + 2000)
+    expect(retryAt.getTime()).toBeLessThanOrEqual(Date.now() + 2000)
+  })
+
   it('uses the retry time the provider asked for', async () => {
     const retryAt = new Date(Date.now() + 3_600_000)
     const link: Record<string, unknown> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: { subject: 'Hi' } }

@@ -53,10 +53,12 @@ export function useNotificationActions(
   notifications: NotificationDto[],
   setNotifications: React.Dispatch<React.SetStateAction<NotificationDto[]>>,
   setUnreadCount: SetUnreadCount,
+  liveItemsRef?: React.MutableRefObject<NotificationDto[]>,
 ): NotificationActionsResult {
   const markAsReadRef = React.useRef<(id: string) => Promise<void>>(async () => {})
   const dismissRef = React.useRef<(id: string) => Promise<void>>(async () => {})
-  const notificationsRef = React.useRef<NotificationDto[]>(notifications)
+  const localItemsRef = React.useRef(notifications)
+  const notificationsRef = liveItemsRef ?? localItemsRef
   notificationsRef.current = notifications
   const [dismissUndo, setDismissUndo] = React.useState<NotificationDismissUndoState>(null)
   const dismissUndoTimerRef = React.useRef<number | null>(null)
@@ -68,18 +70,24 @@ export function useNotificationActions(
   })
 
   const markAsRead = React.useCallback(async (id: string) => {
+    const original = notificationsRef.current.find((item) => item.id === id)
     await runMutation({
       operation: () => apiCallOrThrow(`/api/notifications/${id}/read`, { method: 'PUT' }),
       context: { formId: NOTIFICATION_ACTIONS_CONTEXT_ID, resourceKind: 'notification', retryLastMutation },
       mutationPayload: { id },
     })
-    setNotifications((prev) =>
-      prev.map((n) =>
-        n.id === id ? { ...n, status: 'read', readAt: new Date().toISOString() } : n,
-      ),
+    const current = notificationsRef.current.find((item) => item.id === id)
+    if (current?.status !== 'unread' || current.createdAt !== original?.createdAt) return
+    const readAt = new Date().toISOString()
+    const update = (items: NotificationDto[]) => items.map((item) =>
+      item.id === id && item.status === 'unread' && item.createdAt === current.createdAt
+        ? { ...item, status: 'read' as const, readAt }
+        : item,
     )
+    notificationsRef.current = update(notificationsRef.current)
+    setNotifications(update)
     setUnreadCount((prev) => Math.max(0, prev - 1))
-  }, [runMutation, retryLastMutation, setNotifications, setUnreadCount])
+  }, [runMutation, retryLastMutation, setNotifications, setUnreadCount, notificationsRef])
 
   React.useEffect(() => {
     markAsReadRef.current = markAsRead
@@ -156,7 +164,7 @@ export function useNotificationActions(
     }
 
     return { href: result.result?.href }
-  }, [runMutation, retryLastMutation, setNotifications, setUnreadCount, t])
+  }, [runMutation, retryLastMutation, setNotifications, setUnreadCount, notificationsRef, t])
 
   const dismiss = React.useCallback(
     async (id: string) => {

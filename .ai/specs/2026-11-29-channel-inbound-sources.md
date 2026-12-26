@@ -88,7 +88,7 @@ interface ChannelAdapter {
 - With the setting: cursor keeps INBOX in the top-level `uidValidity` / `uidNext` (only when INBOX is configured; otherwise those fields are cleared) and other folders in an additive `folders: { [path]: { uidValidity, uidNext } }` map, plus `folderRotation`. `fetchHistory` reconciles the map with the configured set on every call: a folder without a start bootstraps at this poll, a removed folder is dropped. The schema is `.passthrough()`, so a downgrade ignores the map and those folders bootstrap again later.
 - One connection per tick issues a STATUS for each configured folder; a folder that fails STATUS or SELECT is reported in `sourceIssues` and keeps its cursor; the others continue.
 - When the MIME `Message-ID` is missing, polling and history import use `imap:<encodeURIComponent(path)>:<uidValidity>:<uid>@<account>` for all mailboxes, including `INBOX`. An INBOX without a known UIDVALIDITY keeps `imap:<uid>@<account>`. The same message moved between folders can still be ingested twice.
-- A qualified INBOX fallback also carries the older key in `channelMetadata.legacyExternalMessageId`. Ingest checks the current key first. It treats an older inbound row as a replay only within the same tenant, organization, channel and provider, with the same sender, provider timestamp, subject and message bodies. Old keys do not record UIDVALIDITY, so identical copies with the same timestamps cannot be distinguished during this transition.
+- A qualified INBOX fallback also carries the older key in `channelMetadata.legacyExternalMessageId`. Ingest checks the current key first. It treats an older inbound row as a replay only within the same tenant, organization, channel and provider, with the same sender, To, CC and BCC addresses by role, provider timestamp, subject and message bodies. Old keys do not record UIDVALIDITY, so identical copies with the same timestamps cannot be distinguished during this transition.
 - Default INBOX history import records UIDVALIDITY in the cursor when available and verifies it during SEARCH and FETCH. A changed mailbox stops a running import so a new search can obtain fresh UIDs.
 - `importHistory` with the setting searches each configured folder (D15).
 
@@ -348,7 +348,7 @@ Provider behaviour (IMAP folders, Gmail labels, SENT/DRAFT rule, cursor reconcil
 
 ## Changelog
 
-- 2026-12-26 — Qualified INBOX fallback identities with UIDVALIDITY and retained replay detection for older imports. Gmail watch renewal preserves sync progress, and temporary RAW read failures retain the unprocessed reference (#14418).
+- 2026-12-26 — Qualified INBOX fallback identities with UIDVALIDITY and compared recipient addresses by role for older imports. Gmail watch renewal preserves sync progress. Temporary RAW read failures, including dropped connections, retain the unprocessed reference (#14418).
 
 - 2026-12-19 — Bounded Gmail inbound response and message batch sizes with resumable provider pages (#13189).
 

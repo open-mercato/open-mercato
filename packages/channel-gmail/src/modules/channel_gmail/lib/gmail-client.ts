@@ -227,6 +227,19 @@ const GMAIL_BACKOFF_BASE_MS = 500
 const GMAIL_BACKOFF_CAP_MS = 8_000
 const GMAIL_DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 
+const GMAIL_NETWORK_ERRORS = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EPIPE',
+  'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT', 'UND_ERR_CLOSED',
+])
+
+function isNetworkError(error: unknown): boolean {
+  if (error instanceof TypeError && (error.message === 'fetch failed' || error.message === 'terminated')) return true
+  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null
+  const code = failure?.code ?? failure?.cause?.code
+  return typeof code === 'string' && GMAIL_NETWORK_ERRORS.has(code)
+}
+
 function resolveGmailRequestTimeoutMs(): number {
   const fromEnv = Number.parseInt(process.env.OM_CHANNEL_GMAIL_REQUEST_TIMEOUT_MS ?? '', 10)
   return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : GMAIL_DEFAULT_REQUEST_TIMEOUT_MS
@@ -380,15 +393,16 @@ class FetchGmailApiClient implements GmailApiClient {
         // not subclass Error across realms) — treat both as transient.
         const errName = (err as { name?: unknown } | null)?.name
         const aborted = err instanceof FetchTimeoutError || errName === 'TimeoutError' || errName === 'AbortError'
-        if (!aborted) throw err
-        const timeoutError = new GmailApiError(
-          `Gmail API ${method} ${url.pathname} timed out`,
+        if (!aborted && !(method === 'GET' && isNetworkError(err))) throw err
+        const detail = aborted ? 'request timed out' : 'network error'
+        const transportError = new GmailApiError(
+          `Gmail API ${method} ${url.pathname} ${detail}`,
           599,
-          'request timed out',
+          detail,
           { transient: true },
         )
-        if (options?.messageSend || attempt === maxRetries) throw timeoutError
-        lastError = timeoutError
+        if (options?.messageSend || attempt === maxRetries) throw transportError
+        lastError = transportError
         await sleep(computeBackoff(attempt))
         attempt += 1
         continue
@@ -399,6 +413,7 @@ class FetchGmailApiClient implements GmailApiClient {
       }
       const detail = parseErrorMessage(text) ?? `${res.status} ${res.statusText}`
       const transient =
+        (method === 'GET' && res.status === 408) ||
         res.status === 429 ||
         (res.status >= 500 && res.status < 600) ||
         // Gmail signals per-user/project quota exhaustion with HTTP 403 +

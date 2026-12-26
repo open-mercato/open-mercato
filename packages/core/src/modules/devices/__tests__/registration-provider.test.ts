@@ -52,15 +52,31 @@ it('retains the selected provider through registration, a heartbeat and a later 
   expect(read()).toMatchObject({ pushProvider: 'expo', pushToken: 'replacement', pushTokenUpdatedAt: expect.any(Date) })
 })
 
-it('ignores a rejection for the previous provider when only the provider changed in flight', async () => {
+it.each(['register', 'update'])('retires the old token on a provider-only %s and accepts the delayed replacement', async (command) => {
   const { execute, read } = createDeviceStore()
-  await execute('register', { deviceId: 'installation', platform: 'ios', pushProvider: 'expo', pushToken: 'current' })
+  const registration = { deviceId: 'installation', platform: 'ios' }
+  await execute('register', { ...registration, pushProvider: 'expo', pushToken: 'current' })
+  const identity = command === 'register' ? registration : { id }
+  const originalVersion = read()?.pushTokenUpdatedAt
+  await execute(command, { ...identity, pushProvider: 'expo' })
+  expect(read()).toMatchObject({ pushToken: 'current', pushTokenUpdatedAt: originalVersion })
   const expectedPushToken = {
     provider: 'expo',
     hash: createHash('sha256').update('current').digest('hex'),
-    updatedAt: read()?.pushTokenUpdatedAt,
+    updatedAt: originalVersion,
   }
-  await execute('update', { id, pushProvider: 'apns' })
+  await execute(command, { ...identity, pushProvider: 'apns' })
+  expect(read()).toMatchObject({ pushProvider: 'apns', pushToken: null, pushTokenUpdatedAt: null })
+  await execute('update', { id, pushToken: 'replacement' })
   expect(await execute('deactivate', { id, expectedPushToken })).toEqual({ id, deactivated: false })
-  expect(read()).toMatchObject({ pushProvider: 'apns', deletedAt: null })
+  expect(read()).toMatchObject({ pushProvider: 'apns', pushToken: 'replacement', pushTokenUpdatedAt: expect.any(Date), deletedAt: null })
+})
+
+it('preserves a replacement supplied with the provider and dates an explicit token revocation', async () => {
+  const { execute, read } = createDeviceStore()
+  await execute('register', { deviceId: 'installation', platform: 'ios', pushProvider: 'expo', pushToken: 'current' })
+  await execute('update', { id, pushProvider: 'apns', pushToken: 'replacement' })
+  expect(read()).toMatchObject({ pushProvider: 'apns', pushToken: 'replacement', pushTokenUpdatedAt: expect.any(Date) })
+  await execute('update', { id, pushToken: null })
+  expect(read()).toMatchObject({ pushProvider: 'apns', pushToken: null, pushTokenUpdatedAt: expect.any(Date) })
 })

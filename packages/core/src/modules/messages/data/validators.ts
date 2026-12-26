@@ -377,7 +377,7 @@ export const updateDraftSchema = z.object({
   scheduledAt: scheduledAtSchema.nullable().optional(),
 }).superRefine((value, ctx) => {
   refineExternalEmailsExclusive(value, ctx)
-  if (value.externalEmails?.length === 0 && (value.isDraft === false || value.scheduledAt instanceof Date)) {
+  if (value.visibility !== 'internal' && value.externalEmails?.length === 0 && (value.isDraft === false || value.scheduledAt instanceof Date)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['externalEmails'], message: 'externalEmails must contain at least one recipient when sending or scheduling' })
   }
   if (value.scheduledAt instanceof Date && value.isDraft === false) {

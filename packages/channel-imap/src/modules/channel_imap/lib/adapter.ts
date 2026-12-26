@@ -55,6 +55,7 @@ import { convertOutboundForEmail } from './convert-outbound'
 import { normalizeInboundImapMessage } from './normalize-inbound'
 import { validateImapCredentials } from './validate-credentials'
 import { emailResolveContact } from '@open-mercato/core/modules/communication_channels/lib/email-contact'
+import { smtpRecipientFailure } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
 import {
   decodeCursor,
   encodeCursor,
@@ -150,6 +151,8 @@ class ImapChannelAdapter implements ChannelAdapter {
         attachments,
       })
     } catch (error) {
+      const refusal = smtpRecipientFailure(error)
+      if (refusal) return refusal
       if (isSmtpMessageTooLarge(error)) {
         return {
           externalMessageId: '',

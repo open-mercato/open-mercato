@@ -422,4 +422,5 @@ Decisions taken while implementing, with their reasons. Where they differ from t
 ### 2026-12-26 — Delivery corrections (#14418)
 
 - Restore external participants, separate-send mode and the sender together. Check the saved draft again before release.
+- Changing a public draft to internal removes its external To, Cc and Bcc recipients and mailbox. Email copies then go only to the selected internal users.
 - Cover editing, undo, invalid scheduled state and explicit cancellation in `TC-API-MSG-14418`. Exercise recipient claim expiry, notification replay and synchronous provider rejection in the worker suites.

@@ -26,7 +26,10 @@ test('TC-PUSH-011: a delayed token enables push, then a provider switch invalida
     channelId = await connectFakePushChannel(request, token, 'expo', 'TC-PUSH-011 Expo')
     for (const pushProvider of ['apns', 'expo']) {
       const registration = await apiRequest(request, 'POST', DEVICES_PATH, {
-        token, data: { deviceId, platform: 'ios', pushProvider },
+        token, data: {
+          deviceId, platform: 'ios', pushProvider,
+          ...(pushProvider === 'apns' ? { pushToken: makeFakePushToken('apns').pushToken } : {}),
+        },
       })
       expect(registration.status()).toBe(201)
       const registeredId = expectId((await readJsonSafe<{ id: string }>(registration))?.id, 'Expected a device ID')
@@ -34,6 +37,11 @@ test('TC-PUSH-011: a delayed token enables push, then a provider switch invalida
       id = registeredId
     }
     const registeredDeviceId = expectId(id, 'Expected a registered device')
+    const beforeToken = await apiRequest(request, 'POST', '/api/push_notifications/custom-send', {
+      token, data: { recipientUserId: userId, deviceId: registeredDeviceId, title: 'TC-PUSH-011 awaiting Expo token' },
+    })
+    expect(beforeToken.status()).toBe(200)
+    expect(await readJsonSafe(beforeToken)).toMatchObject({ matched: 0, enqueued: 0, failed: 0, warning: 'no_matching_devices_in_scope' })
     const updated = await apiRequest(request, 'PUT', `${DEVICES_PATH}/${registeredDeviceId}`, {
       token, data: { pushToken: makeFakePushToken('expo').pushToken },
     })

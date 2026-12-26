@@ -284,7 +284,8 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         deliveryStatus: 'failed',
         channelMetadata: { to: ['qa@example.test'], lastError: 'email_delivery_disabled', transient: false },
       })
-      expect(em.flush).toHaveBeenCalledTimes(1)
+      expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('delivery_outcome_unknown'), expect.any(Array))
+      expect(em.flush).not.toHaveBeenCalled()
       expect(mockEmit).toHaveBeenCalledTimes(1)
       expect(mockEmit).toHaveBeenCalledWith(
         'communication_channels.message.delivery_failed',
@@ -1692,6 +1693,8 @@ describe('deliverOutboundMessageCommand — redelivery claim and providerMessage
           if (sql.includes('SELECT delivery_status')) {
             return [{ delivery_status: row.deliveryStatus }]
           }
+          if (sql.includes("channel_metadata->>'lastError' IS DISTINCT FROM 'delivery_outcome_unknown'") &&
+            row.deliveryStatus === 'failed' && row.channelMetadata?.lastError === 'delivery_outcome_unknown') return []
           if (sql.includes("SET delivery_status = 'pending'")) {
             const [claimToken, expiresAtIso, , , , , nowIso] = params as string[]
             const meta = row.channelMetadata ?? {}
@@ -1869,6 +1872,37 @@ describe('deliverOutboundMessageCommand — redelivery claim and providerMessage
     })
     expect(fixture.row.channelMetadata).not.toHaveProperty('deliveryClaimToken')
     expect(fixture.row.channelMetadata).not.toHaveProperty('deliveryClaimExpiresAt')
+  })
+
+  it('keeps an ambiguous outcome when an overlapping conversion fails before claiming the link', async () => {
+    const fixture = createAtomicFixture({
+      initialLink: {
+        id: 'link-1',
+        deliveryStatus: 'pending',
+        externalMessageId: null,
+        channelPayload: { text: 'hello' },
+        channelMetadata: { to: ['bob@example.com'] },
+      },
+      sendMessage: async () => ({ status: 'failed', error: 'delivery_outcome_unknown', transient: false }),
+    })
+    const conversionStarted = deferred()
+    const finishConversion = deferred()
+    fixture.adapter.convertOutbound.mockImplementationOnce(async () => {
+      conversionStarted.resolve()
+      await finishConversion.promise
+      throw new Error('connection timed out')
+    })
+    const deliver = () => deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } }, fixture.makeCtx(),
+    )
+    const pending = deliver()
+    await conversionStarted.promise
+    await expect(deliver()).resolves.toMatchObject({ status: 'failed', error: 'delivery_outcome_unknown' })
+    finishConversion.resolve()
+    await expect(pending).resolves.toMatchObject({ status: 'already_delivered' })
+    await expect(deliver()).resolves.toMatchObject({ status: 'not_due' })
+    expect(fixture.row.channelMetadata?.lastError).toBe('delivery_outcome_unknown')
+    expect(fixture.adapter.sendMessage).toHaveBeenCalledTimes(1)
   })
 
   it('does not let a failing loser overwrite a winner that already marked the link sent', async () => {

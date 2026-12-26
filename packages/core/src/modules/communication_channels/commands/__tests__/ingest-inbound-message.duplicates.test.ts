@@ -283,6 +283,28 @@ describe('ingest_inbound — duplicate results identify the stored message (#111
     expect(receivedEvents()).toHaveLength(2)
   })
 
+  it.each(['to', 'cc', 'bcc'])('distinguishes a reused legacy INBOX UID with different %s recipients', async (role) => {
+    const store = createStore()
+    seedChannel(store)
+    const { ctx } = createRuntime(store)
+    const legacyExternalMessageId = 'imap:7@alice@example.com'
+    const ingest = (externalMessageId: string, address: string) => {
+      const input = emailInput({
+        externalMessageId,
+        providerTimestamp: new Date('2026-11-20T10:00:00Z'),
+        channelPayload: { messageId: externalMessageId, text: 'Invoice', [role]: [{ address }] },
+        channelMetadata: externalMessageId === legacyExternalMessageId ? {} : { legacyExternalMessageId },
+      })
+      return ingestInboundMessageCommand.execute({ ...input, providerKey: 'imap' } as never, ctx)
+    }
+
+    const old = await ingest(legacyExternalMessageId, 'previous@example.com')
+    await expect(ingest('imap:INBOX:5:7@alice@example.com', 'Previous@example.com'))
+      .resolves.toMatchObject({ status: 'duplicate', messageId: old.messageId })
+    await expect(ingest('imap:INBOX:6:7@alice@example.com', 'new@example.com')).resolves.toMatchObject({ status: 'created' })
+    expect(receivedEvents()).toHaveLength(2)
+  })
+
   it('pre-check: reports an outbound stored row as outbound', async () => {
     const store = createStore()
     seedChannel(store)

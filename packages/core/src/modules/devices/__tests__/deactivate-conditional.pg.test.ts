@@ -208,7 +208,7 @@ describePostgres('conditional device deactivation', () => {
   })
 
   it('keeps the device when the provider changes during a send without a token rotation', async () => {
-    await command('update').execute({ ...scope, pushProvider: 'apns' }, ctx)
+    await orm.em.fork().nativeUpdate(UserDevice, { id: device.id, tenantId: device.tenantId }, { pushProvider: 'apns' })
     const result = await command('deactivate').execute({ ...scope, expectedPushToken: { ...expectedPushToken, provider: 'expo' } }, ctx)
     expect(result).toEqual({ id: device.id, deactivated: false })
     expect(await readDevice()).toMatchObject({ deletedAt: null, pushProvider: 'apns', pushToken: TOKEN, pushTokenUpdatedAt: VERSION })

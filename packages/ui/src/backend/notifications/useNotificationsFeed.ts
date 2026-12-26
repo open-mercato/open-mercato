@@ -28,6 +28,7 @@ export type UseNotificationsFeedResult = {
 
 export type UseNotificationsFeedOptions = {
   refreshNotificationsOnDispatch?: boolean
+  liveItemsRef?: React.MutableRefObject<NotificationDto[]>
 }
 
 export type UseNotificationsFeedInternal = {
@@ -65,7 +66,6 @@ export function useNotificationsFeed(
   const lastIdRef = React.useRef<string | null>(null)
   const seenIdsRef = React.useRef<Set<string>>(new Set())
   const optimisticEntriesRef = React.useRef<Array<{ notification: NotificationDto; atSeq: number }>>([])
-  const optimisticUnreadRevisionRef = React.useRef(0)
   const localUnreadRevisionRef = React.useRef(0)
   const initialFetchDoneRef = React.useRef(false)
   const prevUnreadRef = React.useRef(0)
@@ -86,7 +86,7 @@ export function useNotificationsFeed(
     markAllRead,
     markAsReadRef,
     dismissRef,
-  } = useNotificationActions(notifications, setNotifications, setLocalUnreadCount)
+  } = useNotificationActions(notifications, setNotifications, setLocalUnreadCount, options.liveItemsRef)
 
   const recordSeenId = React.useCallback((id: string) => {
     const seen = seenIdsRef.current
@@ -112,7 +112,6 @@ export function useNotificationsFeed(
     recordSeenId(notification.id)
     const delta = Number(notification.status === 'unread') - Number(previous?.status === 'unread')
     if (delta !== 0) {
-      optimisticUnreadRevisionRef.current += 1
       setLocalUnreadCount((prev) => Math.max(0, prev + delta))
     }
     setIsLoading(false)
@@ -162,7 +161,7 @@ export function useNotificationsFeed(
   const fetchNotifications = React.useCallback(async () => {
     const seq = ++fetchSeqRef.current
     const isCurrentFetch = () => mountedRef.current && seq === fetchSeqRef.current
-    const optimisticUnreadRevision = optimisticUnreadRevisionRef.current
+    const unreadRevision = localUnreadRevisionRef.current
     try {
       const [notifResult, initialCountResult] = await Promise.all([
         apiCall<{ items: NotificationDto[] }>('/api/notifications?pageSize=50'),
@@ -176,10 +175,14 @@ export function useNotificationsFeed(
       if (notifResult.ok && notifResult.result) {
         const fetched = Array.isArray(notifResult.result.items) ? notifResult.result.items : []
         const fetchedIds = new Set(fetched.map((item) => item.id))
-        const pendingIds = new Set(pendingOptimistic.map((entry) => entry.notification.id))
+        const pending = new Map(pendingOptimistic.map(({ notification }) => [notification.id, notification] as const))
         const merged = [
-          ...pendingOptimistic.map((entry) => entry.notification),
-          ...fetched.filter((item) => !pendingIds.has(item.id)),
+          ...Array.from(pending.values()).filter((item) => item.status !== 'read' || !fetchedIds.has(item.id)),
+          ...fetched.flatMap((item) => {
+            const update = pending.get(item.id)
+            if (!update) return [item]
+            return update.status === 'read' ? [update] : []
+          }),
         ].slice(0, MAX_NOTIFICATIONS)
 
         if (
@@ -206,7 +209,7 @@ export function useNotificationsFeed(
       }
 
       let countResult = initialCountResult
-      if (optimisticUnreadRevision !== optimisticUnreadRevisionRef.current) {
+      if (unreadRevision !== localUnreadRevisionRef.current) {
         let localUnreadRevision: number
         do {
           localUnreadRevision = localUnreadRevisionRef.current

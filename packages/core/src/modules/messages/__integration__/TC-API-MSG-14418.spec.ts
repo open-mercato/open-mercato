@@ -4,7 +4,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectOperation, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
+import { composeMessageWithToken, decodeJwtSubject, deleteMessageIfExists } from './helpers'
 import { isSchedulingAvailable, QA_RECIPIENTS, scheduledAtInMinutes } from './scheduledSendFixtures'
 
 export const integrationMeta = { dependsOnModules: ['audit_logs'] }
@@ -70,7 +70,19 @@ test('TC-API-MSG-14418 restores scheduled addressees on undo and clears the sche
     })
     expect((await patch(restored, { body: '' })).status()).toBe(422)
     expect((await patch(restored, { externalEmails: [] })).status()).toBe(422)
-    const saved = await patch(restored, { externalEmails: [], body: '', scheduledAt: null, senderChannelId: null })
+    const internalUserId = decodeJwtSubject(await getAuthToken(request, 'employee'))
+    const internal = await patch(restored, {
+      visibility: 'internal', recipients: [{ userId: internalUserId, type: 'to' }], sendViaEmail: true, scheduledAt,
+    })
+    expect(internal.status()).toBe(200)
+    expect(await readDetail()).toMatchObject({
+      visibility: 'internal', status: 'scheduled', externalEmail: null, externalParticipants: [],
+      recipients: [{ userId: internalUserId }],
+    })
+    await undoOk(request, token, expectOperation(internal, 'change to internal').undoToken, 'change to internal')
+    const publicAgain = await readDetail()
+    expect(publicAgain).toMatchObject({ visibility: 'public', externalEmail: original, recipients: [] })
+    const saved = await patch(publicAgain, { externalEmails: [], body: '', scheduledAt: null, senderChannelId: null })
     expect(saved.status()).toBe(200)
     expect(await readDetail()).toMatchObject({
       status: 'draft',

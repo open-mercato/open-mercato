@@ -79,6 +79,7 @@ import {
 import {
   MAILBOX_UNAVAILABLE_ERROR,
   planComposeExternalParticipants,
+  resolveDraftRouting,
   settleExternalParticipants,
   type ComposeExternalParticipantsPlan,
   type PlannedExternalParticipant,
@@ -884,10 +885,10 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     const isScheduling = input.scheduledAt instanceof Date
     if (isScheduling) assertSchedulingScope(message.organizationId)
     const isUnscheduling = input.scheduledAt === null && message.status === 'scheduled'
-    const senderChannelId = input.senderChannelId === undefined ? message.senderChannelId ?? null : input.senderChannelId
+    const { switchingToInternal, senderChannelId, externalEmail, externalEmails } = resolveDraftRouting(message, input)
     const statusBeforeSend = { status: message.status, scheduledAt: message.scheduledAt ?? null }
-    const draftAddressing = input.externalEmails !== undefined || input.externalEmail !== undefined
-      ? planComposeExternalParticipants({ externalEmail: input.externalEmail, externalEmails: input.externalEmails, isDraft: true })
+    const draftAddressing = externalEmails !== undefined || externalEmail !== undefined
+      ? planComposeExternalParticipants({ externalEmail, externalEmails, isDraft: true })
       : null
     const staysScheduled = message.status === 'scheduled' && input.scheduledAt === undefined
     const delivery = isSending || isScheduling || staysScheduled ? draftDelivery(input, message, draftAddressing) : undefined
@@ -1046,8 +1047,11 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
 
       const lockedDelivery = delivery ? draftDelivery(input, message, draftAddressing) : undefined
+      const lockedRouting = resolveDraftRouting(message, input)
       if (
         message.updatedAt.getTime() !== checkedVersionTime ||
+        lockedRouting.switchingToInternal !== switchingToInternal ||
+        lockedRouting.senderChannelId !== senderChannelId ||
         (delivery && lockedDelivery && (
           delivery.visibility !== lockedDelivery.visibility ||
           delivery.threadId !== lockedDelivery.threadId ||
@@ -1077,22 +1081,25 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
         message.externalEmailHash = draftAddressing.participants[0]?.emailHash ?? null
         if (!message.externalEmail) message.externalName = null
       }
-      if (input.sendSeparately !== undefined) message.emailSendSeparately = input.sendSeparately
-      if (input.externalName !== undefined) message.externalName = input.externalName
+      if (switchingToInternal) message.emailSendSeparately = false
+      else if (input.sendSeparately !== undefined) message.emailSendSeparately = input.sendSeparately
+      if (!switchingToInternal && input.externalName !== undefined) message.externalName = input.externalName
       if (input.subject !== undefined) message.subject = input.subject
       if (input.body !== undefined) message.body = input.body
       if (input.bodyFormat !== undefined) message.bodyFormat = input.bodyFormat
       if (input.priority !== undefined) message.priority = input.priority
       if (input.actionData !== undefined) message.actionData = input.actionData
       if (input.sendViaEmail !== undefined) message.sendViaEmail = input.sendViaEmail
-      if (input.senderChannelId !== undefined) message.senderChannelId = input.senderChannelId
-      if (input.senderChannelId === null && message.sourceEntityType === SEND_AS_USER_SOURCE_ENTITY_TYPE) {
+      if (switchingToInternal || input.senderChannelId !== undefined) message.senderChannelId = senderChannelId
+      if ((switchingToInternal || input.senderChannelId === null) && message.sourceEntityType === SEND_AS_USER_SOURCE_ENTITY_TYPE) {
         message.sourceEntityType = null
         message.sourceEntityId = null
       }
     }, async () => {
       const participantScope = { messageId: message.id, tenantId: input.tenantId, organizationId: input.organizationId }
-      if (draftAddressing) {
+      if (switchingToInternal) {
+        await em.nativeDelete(MessageExternalParticipant, participantScope)
+      } else if (draftAddressing) {
         // The draft editor addresses only "to"; copies set by a mailbox or CRM send are kept.
         await em.nativeDelete(MessageExternalParticipant, { ...participantScope, role: 'to' })
         persistExternalParticipants(em, message.id, draftAddressing.participants, input)

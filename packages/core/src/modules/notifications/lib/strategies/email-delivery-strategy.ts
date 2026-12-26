@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import NotificationEmail from '../../emails/NotificationEmail'
@@ -42,20 +43,28 @@ export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
       footer: t('notifications.delivery.email.footer', 'Open Mercato notifications'),
     }
 
-    await sendEmail({
-      to: recipient.email,
-      subject,
-      from: deliveryConfig.strategies.email.from,
-      replyTo: deliveryConfig.strategies.email.replyTo,
-      tenantId: notification.tenantId,
-      organizationId: notification.organizationId ?? null,
-      react: NotificationEmail({
-        title,
-        body,
-        actions: actionLinks,
-        panelUrl: panelLink,
-        copy,
-      }),
-    })
+    try {
+      await sendEmail({
+        to: recipient.email,
+        subject,
+        from: deliveryConfig.strategies.email.from,
+        replyTo: deliveryConfig.strategies.email.replyTo,
+        tenantId: notification.tenantId,
+        organizationId: notification.organizationId ?? null,
+        react: NotificationEmail({
+          title,
+          body,
+          actions: actionLinks,
+          panelUrl: panelLink,
+          copy,
+        }),
+      })
+    } catch (error) {
+      if (!(error && typeof error === 'object' && 'transient' in error && error.transient === false)) throw error
+      getTelemetryRuntime()?.reportError(new Error('[internal] Notification email permanently rejected'), {
+        module: 'notifications',
+        code: 'notifications.email_rejected',
+      })
+    }
   },
 }

@@ -99,6 +99,25 @@ export function applySnapshot(device: UserDevice, snapshot: DeviceSnapshot): voi
   device.deletedAt = toDate(snapshot.deletedAt)
 }
 
+export function applyPushRegistration(
+  device: UserDevice,
+  provider: string | null | undefined,
+  token: string | null | undefined,
+  now: Date,
+): void {
+  if (provider !== undefined) {
+    if (device.pushProvider && device.pushProvider !== provider && token === undefined) {
+      device.pushToken = null
+      device.pushTokenUpdatedAt = null
+    }
+    device.pushProvider = provider
+  }
+  if (token !== undefined) {
+    device.pushToken = token
+    device.pushTokenUpdatedAt = now
+  }
+}
+
 export async function loadExistingDevice(
   em: EntityManager,
   // organizationId is part of the device identity (a null value matches IS NULL, mirroring the

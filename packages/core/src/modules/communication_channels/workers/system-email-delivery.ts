@@ -1,3 +1,4 @@
+import { nextDeliveryLease, withDeliveryHeartbeat } from '@open-mercato/core/helpers/deliveryLease'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { EmailAttachment, ResolvedEmailPayload } from '@open-mercato/shared/lib/email/send'
@@ -18,8 +19,6 @@ import {
   resolveSystemEmailMaxAttempts,
   type SystemEmailDeliveryJob,
 } from '../lib/system-email-queue'
-
-const CLAIM_DURATION_MS = 5 * 60_000
 
 const logger = createLogger('communication_channels').child({ component: 'system-email-delivery' })
 
@@ -101,7 +100,7 @@ export default async function handle(
     await enqueueSystemEmailDeliveryJob(job.payload, wait)
     return
   }
-  const claimedUntil = new Date(now.getTime() + CLAIM_DURATION_MS)
+  let claimedUntil = nextDeliveryLease()
   const claim = {
     id: deliveryId,
     tenantId: scope.tenantId,
@@ -116,6 +115,13 @@ export default async function handle(
   }, { claimedUntil })
   if (!claimed) return
 
+  const renew = async (until: Date) => {
+    const updated = await em.fork().nativeUpdate(
+      SystemEmailDelivery, { ...claim, claimedUntil }, { claimedUntil: until },
+    )
+    if (updated === 1) claimedUntil = until
+    return updated === 1
+  }
   const settle = async (): Promise<boolean> => {
     const closed = delivery.status !== 'pending'
     const updated = await em.nativeUpdate(SystemEmailDelivery, { ...claim, claimedUntil }, {
@@ -135,7 +141,9 @@ export default async function handle(
   const containerProxy = { resolve: ctx.resolve.bind(ctx) }
   let delivered: { providerKey: string }
   try {
-    delivered = await deliverSystemEmail(containerProxy as never, toPayload(delivery), toBody(delivery))
+    delivered = await withDeliveryHeartbeat('communication_channels', renew, () =>
+      deliverSystemEmail(containerProxy as never, toPayload(delivery), toBody(delivery)),
+    )
   } catch (error) {
     await recordFailedAttempt(settle, delivery, job.payload, attempt, error)
     return

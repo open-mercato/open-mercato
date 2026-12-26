@@ -25,9 +25,7 @@ export const registerDeviceAdminSchema = registerDeviceSchema.extend({
 export type RegisterDeviceAdminInput = z.infer<typeof registerDeviceAdminSchema>
 
 // PUT /api/devices/:id — partial update.
-// pushToken/pushProvider are tri-state: absent (leave unchanged) vs explicit null (clear).
-// `.nullable().optional()` distinguishes `undefined` from `null`; the command relies on
-// own-property presence to decide whether to touch the column.
+// An omitted token survives same-provider updates. Explicit null revokes the token.
 export const updateDeviceSchema = z
   .object({
     clientAppVersion: z.string().trim().max(64).nullable().optional(),

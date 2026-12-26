@@ -66,7 +66,7 @@ worker system-email-delivery({ deliveryId, scope, attempt })
   ├─ row = findOneWithDecryption(SystemEmailDelivery, { id, tenantId, organizationId })
   ├─ row missing or status ∈ {sent, failed} → return
   ├─ reject stale attempts and delay early jobs until due
-  ├─ atomically claim the pending attempt for five minutes and guard settlement with that claim
+  ├─ claim a pending attempt for five minutes, renew each minute during transport and guard settlement with the last claim
   ├─ deliverSystemEmail(container, toPayload(row), toBody(row))
   │    ├─ ok        → status='sent', sentAt=now, purge content fields
   │    └─ throws    → c = classifyOutboundError(err)
@@ -218,4 +218,4 @@ Backward compatibility: no contract surface is removed or changed; the default m
 - 2026-10-29 — Implemented: entity + migration (with encryption map backfill), queue, worker, per-call `delivery` option, env docs, test-seed hooks, unit and integration tests. Added `OM_SYSTEM_EMAIL_RETRY_BASE_MS`; integration coverage moved to the test-seed endpoint because the delivery mode is instance-wide.
 - 2026-10-29 — Review: resend-invite and quote send pin `delivery: 'sync'`; an enqueue failure now reaches `reportError`.
 - 2026-12-16 — Privacy review: terminal diagnostics are purged; added tenant-wide historical cleanup and operator retention guidance. Regression paths: `TC-CHANNEL-SYSEMAIL-001` asserts terminal `lastError: null`; `TC-CHANNEL-SYSEMAIL-002` covers real database cleanup across organizations and null-organization rows, tenant isolation, pending/content preservation and idempotence. Live execution awaits isolated QA provisioning.
-- 2026-12-26 — #14418 adds conditional worker claims, retry deadlines, SMTP recipient hints and synchronous transport for custom headers. Test concurrent claimants, early redelivery, transient rejection and final purge.
+- 2026-12-26 — #14418 adds conditional worker claims, retry deadlines, SMTP recipient hints and synchronous transport for custom headers. Test concurrent claimants, long-running sends, early redelivery, transient rejection and final purge.

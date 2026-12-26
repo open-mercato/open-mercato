@@ -85,7 +85,7 @@ function makeCtx(flush: jest.Mock = jest.fn(async () => undefined), claim = jest
     attemptNumber: 1,
     queueName: 'communication-channels-system-email',
     resolve: ((name: string) => {
-      if (name === 'em') return { fork: () => ({ nativeUpdate }) }
+      if (name === 'em') return { fork: () => ({ nativeUpdate, fork: () => ({ nativeUpdate }) }) }
       return null
     }) as <T>(name: string) => T,
   }
@@ -172,6 +172,30 @@ describe('system-email-delivery worker', () => {
     expectContentPurged(row)
     expect(flush).toHaveBeenCalledTimes(1)
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('renews ownership during a slow send and stops after settlement', async () => {
+    jest.useFakeTimers()
+    try {
+      const row = makeRow()
+      const claim = jest.fn(async () => 1)
+      const flush = jest.fn(async () => undefined)
+      findOneWithDecryptionMock.mockResolvedValue(row)
+      deliverSystemEmailMock.mockImplementationOnce(() =>
+        new Promise((resolve) => setTimeout(() => resolve({ providerKey: 'smtp' }), 365_000)),
+      )
+
+      const send = handler(makeJob(), makeCtx(flush, claim))
+      await jest.advanceTimersByTimeAsync(365_000)
+      await send
+      expect(claim).toHaveBeenCalledTimes(7)
+      expect(flush).toHaveBeenCalledTimes(1)
+      expect(row.status).toBe('sent')
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(claim).toHaveBeenCalledTimes(7)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('re-enqueues a transient failure with backoff and keeps the content', async () => {

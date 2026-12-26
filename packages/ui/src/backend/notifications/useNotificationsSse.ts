@@ -3,6 +3,7 @@ import * as React from 'react'
 import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injection'
 import type { NotificationDto } from '@open-mercato/shared/modules/notifications/types'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '../injection/useAppEvent'
+import { useAppEventCoalesced } from '../injection/useAppEventCoalesced'
 import { MAX_NOTIFICATIONS, useNotificationsFeed, type UseNotificationsFeedResult } from './useNotificationsFeed'
 
 type NotificationCreatedPayload = {
@@ -18,6 +19,7 @@ type NotificationBatchCreatedPayload = {
 export type UseNotificationsSseResult = UseNotificationsFeedResult
 
 export function useNotificationsSse(): UseNotificationsSseResult {
+  const currentItems = React.useRef<NotificationDto[]>([])
   const {
     result,
     fetchNotifications,
@@ -27,10 +29,19 @@ export function useNotificationsSse(): UseNotificationsSseResult {
     setNotifications,
     triggerPulse,
     dispatchNotifications,
-  } = useNotificationsFeed()
+  } = useNotificationsFeed({ liveItemsRef: currentItems })
 
-  const currentItems = React.useRef(result.notifications)
-  currentItems.current = result.notifications
+  const isOffPageRead = (notification?: NotificationDto) =>
+    notification?.status === 'read'
+    && (notification.readAt != null || currentItems.current.length >= MAX_NOTIFICATIONS)
+    && !currentItems.current.some((item) => item.id === notification.id)
+
+  useAppEventCoalesced(
+    'notifications.notification.created',
+    () => { void fetchNotifications() },
+    [fetchNotifications],
+    { filter: (event) => isOffPageRead((event.payload as NotificationCreatedPayload)?.notification) },
+  )
 
   useAppEvent(
     'notifications.notification.created',
@@ -41,8 +52,16 @@ export function useNotificationsSse(): UseNotificationsSseResult {
         void fetchNotifications()
         return
       }
+      if (isOffPageRead(notification)) return
       const previous = currentItems.current.find((item) => item.id === notification.id)
       const identical = previous && JSON.stringify(previous) === JSON.stringify(notification)
+      if (notification.status === 'read' && previous && (notification.readAt || previous.status === 'unread')) {
+        if (identical || Date.parse(notification.createdAt) < Date.parse(previous.createdAt)) return
+        currentItems.current = currentItems.current.map((item) => item.id === notification.id ? notification : item)
+        setNotifications(currentItems.current)
+        recordOptimisticNotification(notification, previous)
+        return
+      }
       if (identical && notification.id === lastIdRef.current) return
       const alreadySeen = seenIdsRef.current.has(notification.id)
       if (alreadySeen && !previous) {
@@ -53,7 +72,7 @@ export function useNotificationsSse(): UseNotificationsSseResult {
       currentItems.current = [notification, ...currentItems.current.filter((item) => item.id !== notification.id)].slice(0, MAX_NOTIFICATIONS)
       setNotifications(currentItems.current)
       if (!identical) recordOptimisticNotification(notification, previous)
-      if (!alreadySeen) triggerPulse()
+      if (!alreadySeen && notification.status === 'unread') triggerPulse()
       dispatchNotifications([notification])
     },
     [

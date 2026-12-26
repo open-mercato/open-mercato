@@ -345,6 +345,52 @@ describe('messages.messages.update_draft command send transition', () => {
     expect(assertExternalEmailBudgetMock).toHaveBeenCalledTimes(1)
   })
 
+  const rescheduledAt = new Date(Date.now() + 7_200_000)
+  rescheduledAt.setUTCSeconds(0, 0)
+  it.each([
+    ['send', { isDraft: false, externalEmails: [] }, 'sent'],
+    ['reschedule', { isDraft: undefined, scheduledAt: rescheduledAt, externalEmails: [] }, 'scheduled'],
+    ['edit', { isDraft: undefined }, 'scheduled'],
+    ['save draft', { isDraft: undefined, scheduledAt: null }, 'draft'],
+  ] as const)('drops every external addressee and mailbox on public to internal %s', async (_operation, patch, status) => {
+    const { command, draft, emFork, ctx } = createHarness({
+      visibility: 'public',
+      status: 'scheduled',
+      scheduledAt: new Date(Date.now() + 3_600_000),
+      externalEmail: 'original@example.com',
+      externalName: 'Original',
+      emailSendSeparately: true,
+      senderChannelId: mailboxId,
+      sourceEntityType: 'communication_channels.send_as_user',
+      sourceEntityId: mailboxId,
+    })
+
+    await command.execute(updateInput({
+      ...patch,
+      visibility: 'internal',
+      recipients: [{ userId: recipientUserId, type: 'to' }],
+      sendViaEmail: true,
+    }), ctx)
+
+    expect(draft).toMatchObject({
+      status, visibility: 'internal', externalEmail: null, externalName: null, externalEmailHash: null,
+      emailSendSeparately: false, senderChannelId: null, sourceEntityType: null, sourceEntityId: null,
+    })
+    expect(emFork.nativeDelete).toHaveBeenCalledWith(MessageExternalParticipant, { messageId, tenantId, organizationId })
+    expect(emFork.create).not.toHaveBeenCalledWith(MessageExternalParticipant, expect.anything())
+    expect(emFork.nativeUpdate).not.toHaveBeenCalledWith(MessageExternalParticipant, expect.anything(), expect.anything())
+    expect(assertExternalEmailBudgetMock).not.toHaveBeenCalled()
+    expect(handOffMessageToSenderMock).not.toHaveBeenCalled()
+    if (status === 'sent') {
+      expect(draft.emailDeliveryRoute).toBeNull()
+      expect(emitMessagesEventMock).toHaveBeenCalledWith(
+        'messages.message.sent',
+        expect.objectContaining({ recipientUserIds: [recipientUserId], sendViaEmail: true, externalEmail: null }),
+        expect.anything(),
+      )
+    }
+  })
+
   it('keeps an empty address list and body only after cancelling the schedule', async () => {
     const { command, draft, emFork, ctx } = createHarness({
       visibility: 'public',
