@@ -111,7 +111,6 @@
     "R1:promotions:scheduler",
     "R1:push_notifications:scheduler",
     "R1:query_index:entities",
-    "R1:query_index:search",
     "R1:record_locks:audit_logs",
     "R1:record_locks:catalog",
     "R1:record_locks:configs",
