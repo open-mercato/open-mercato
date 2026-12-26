@@ -143,6 +143,12 @@ test('fullSuitePatterns keep FULL_SUITE_PATTERN from the pre-resolver prepare jo
   ])
 })
 
+test('composite Playwright setup changes exercise the full integration suite', () => {
+  const result = resolve({ changedFiles: ['.github/actions/setup-playwright/action.yml'] })
+  assert.equal(result.level, 'full')
+  assert.equal(result.skipIntegration, false)
+})
+
 test('composite Yarn setup changes exercise integration and both package-scoped jobs', () => {
   const changedFiles = ['.github/actions/setup-yarn-deps/action.yml']
   assert.equal(resolve({ changedFiles }).level, 'full')
