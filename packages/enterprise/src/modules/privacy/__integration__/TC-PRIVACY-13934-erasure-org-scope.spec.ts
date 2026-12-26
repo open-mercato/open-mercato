@@ -112,18 +112,19 @@ async function createVerifiedRemovalRequest(input: {
   return { requestId, updatedAt: verified.updatedAt }
 }
 
-async function admitPendingHardDelete(input: {
+async function admitPendingRemoval(input: {
   request: APIRequestContext
   token: string
   organizationId: string
   personId: string
+  action: 'anonymize' | 'hard_delete'
   cleanup: Cleanup
 }): Promise<{ requestId: string; runId: string }> {
   const { requestId, updatedAt } = await createVerifiedRemovalRequest(input)
 
   const previewRes = await apiRequest(input.request, 'POST', `/api/privacy/requests/${requestId}/actions/preview`, {
     token: input.token,
-    data: { action: 'hard_delete' },
+    data: { action: input.action },
   })
   expect(previewRes.status()).toBe(200)
   const preview = (await readJsonSafe<{ planReference: string; requiresIndependentApproval: boolean }>(previewRes))!
@@ -132,7 +133,7 @@ async function admitPendingHardDelete(input: {
   const reviewRes = await apiRequest(input.request, 'POST', `/api/privacy/requests/${requestId}/actions/review`, {
     token: input.token,
     headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: updatedAt },
-    data: { action: 'hard_delete', planReference: preview.planReference },
+    data: { action: input.action, planReference: preview.planReference },
   })
   expect(reviewRes.status()).toBe(200)
   const reviewed = (await readJsonSafe<{ reviewToken: string; phrase: string; requestVersion: string }>(reviewRes))!
@@ -166,7 +167,7 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
     cleanup.unshift(() => deleteOrganizationIfExists(request, superToken, orgBId))
     await requireTwoPersonErasureApproval(orgA.tenantId, cleanup)
 
-    // Requester operates strictly in org B and creates removal requests + linked hard_delete runs there
+    // Requester operates strictly in org B and creates removal requests + linked erasure runs there
     const requesterB = await createMultiRoleUser(
       request,
       superToken,
@@ -181,6 +182,7 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
               'privacy.requests.review',
               'privacy.requests.execute',
               'data_exit.view',
+              'data_exit.subject_anonymize',
               'data_exit.subject_delete',
               'customers.people.view',
               'customers.people.manage',
@@ -192,7 +194,7 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
       cleanup,
     )
 
-    // Negative actor: logged into org A, holds view/execute/approve in A & B, but subject_delete ONLY in org A
+    // Negative actor: logged into org A, holds view/execute/approve in A & B, but erasure mode permissions ONLY in org A
     const orgAOnlyApprover = await createMultiRoleUser(
       request,
       superToken,
@@ -210,7 +212,7 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
             organizations: [orgA.id, orgBId],
           },
           {
-            features: ['data_exit.subject_delete'],
+            features: ['data_exit.subject_anonymize', 'data_exit.subject_delete'],
             organizations: [orgA.id],
           },
         ],
@@ -218,7 +220,7 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
       cleanup,
     )
 
-    // Positive control actor: logged into org A, holds view/execute/approve in A & B, and subject_delete ONLY in org B
+    // Positive control actor: logged into org A, holds view/execute/approve in A & B, and erasure mode permissions ONLY in org B
     const orgBApprover = await createMultiRoleUser(
       request,
       superToken,
@@ -236,7 +238,7 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
             organizations: [orgA.id, orgBId],
           },
           {
-            features: ['data_exit.subject_delete'],
+            features: ['data_exit.subject_anonymize', 'data_exit.subject_delete'],
             organizations: [orgBId],
           },
         ],
@@ -256,17 +258,33 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
       return id
     }
 
-    // Fixture 1: pending_approval hard_delete request in org B (tests approve)
+    // Fixture 1: pending_approval removal request in org B (tests approve — anonymize completes end-to-end without open-case hard_delete blocker)
     const personApprove = await createOrgBPerson('Approve')
-    const pending = await admitPendingHardDelete({
+    const pending = await admitPendingRemoval({
       request,
       token: requesterB.token,
       organizationId: orgBId,
       personId: personApprove,
+      action: 'anonymize',
       cleanup,
     })
 
-    // Fixture 2: verified removal request in org B (tests preview)
+    // Fixture 1b: pending_approval hard_delete linked run in org B (specifically exercises data_exit.subject_delete refusal on approve)
+    const personHardDelete = await createOrgBPerson('HardDelete')
+    const pendingDelete = await admitPendingRemoval({
+      request,
+      token: requesterB.token,
+      organizationId: orgBId,
+      personId: personHardDelete,
+      action: 'anonymize',
+      cleanup,
+    })
+    await withClient(async (client) => {
+      await client.query(`update data_exit_runs set kind = 'subject_delete' where id = $1`, [pendingDelete.runId])
+      await client.query(`update privacy_requests set linked_run_action = 'hard_delete' where id = $1`, [pendingDelete.requestId])
+    })
+
+    // Fixture 2: verified removal request in org B (tests preview for both hard_delete and anonymize)
     const personPreview = await createOrgBPerson('Preview')
     const previewCase = await createVerifiedRemovalRequest({
       request,
@@ -276,13 +294,14 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
       cleanup,
     })
 
-    // Fixture 3: incomplete hard_delete linked run in org B (tests retry)
+    // Fixture 3: incomplete erasure linked run in org B (tests retry)
     const personRetry = await createOrgBPerson('Retry')
-    const retryCase = await admitPendingHardDelete({
+    const retryCase = await admitPendingRemoval({
       request,
       token: requesterB.token,
       organizationId: orgBId,
       personId: personRetry,
+      action: 'anonymize',
       cleanup,
     })
     await withClient(async (client) => {
@@ -300,8 +319,8 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
       )
     })
 
-    // --- NEGATIVE ASSERTIONS: orgAOnlyApprover (delete only in org A) MUST get 403 on all 3 org B actions ---
-    const crossOrgApproveRes = await apiRequest(
+    // --- NEGATIVE ASSERTIONS: orgAOnlyApprover (erasure perms only in org A) MUST get 403 on all org B actions ---
+    const crossOrgApproveAnonRes = await apiRequest(
       request,
       'POST',
       `/api/privacy/requests/${pending.requestId}/actions/approve`,
@@ -310,9 +329,25 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
         data: { runId: pending.runId, approvalProof: 'v1.forged.proof' },
       },
     )
-    expect(crossOrgApproveRes.status()).toBe(403)
-    expect(await readJsonSafe(crossOrgApproveRes)).toMatchObject({ code: 'approval_forbidden' })
+    expect(crossOrgApproveAnonRes.status()).toBe(403)
+    expect(await readJsonSafe(crossOrgApproveAnonRes)).toMatchObject({ code: 'approval_forbidden' })
     expect((await getRunDetail(request, requesterB.token, pending.runId)).body?.run).toMatchObject({
+      status: 'pending_approval',
+      approvedByUserId: null,
+    })
+
+    const crossOrgApproveDeleteRes = await apiRequest(
+      request,
+      'POST',
+      `/api/privacy/requests/${pendingDelete.requestId}/actions/approve`,
+      {
+        token: orgAOnlyApprover.token,
+        data: { runId: pendingDelete.runId, approvalProof: 'v1.forged.proof' },
+      },
+    )
+    expect(crossOrgApproveDeleteRes.status()).toBe(403)
+    expect(await readJsonSafe(crossOrgApproveDeleteRes)).toMatchObject({ code: 'approval_forbidden' })
+    expect((await getRunDetail(request, requesterB.token, pendingDelete.runId)).body?.run).toMatchObject({
       status: 'pending_approval',
       approvedByUserId: null,
     })
@@ -320,7 +355,7 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
     const directApproveRes = await apiRequest(
       request,
       'POST',
-      `/api/data_exit/runs/${pending.runId}/approve`,
+      `/api/data_exit/runs/${pendingDelete.runId}/approve`,
       {
         token: orgAOnlyApprover.token,
         data: { freshPlanHash: 'v1.forged.proof', confirmationText: 'PERMANENTLY DELETE 1 SUBJECT' },
@@ -343,7 +378,7 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
       status: 'incomplete',
     })
 
-    const crossOrgPreviewRes = await apiRequest(
+    const crossOrgPreviewDeleteRes = await apiRequest(
       request,
       'POST',
       `/api/privacy/requests/${previewCase.requestId}/actions/preview`,
@@ -352,14 +387,29 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
         data: { action: 'hard_delete' },
       },
     )
-    expect(crossOrgPreviewRes.status()).toBe(403)
-    expect(await readJsonSafe(crossOrgPreviewRes)).toMatchObject({
+    expect(crossOrgPreviewDeleteRes.status()).toBe(403)
+    expect(await readJsonSafe(crossOrgPreviewDeleteRes)).toMatchObject({
       code: 'forbidden',
       missingFeature: 'data_exit.subject_delete',
     })
 
-    // --- POSITIVE CONTROLS: orgBApprover (session in org A, delete in org B) succeeds on preview, approve, and retry ---
-    const allowedPreviewRes = await apiRequest(
+    const crossOrgPreviewAnonRes = await apiRequest(
+      request,
+      'POST',
+      `/api/privacy/requests/${previewCase.requestId}/actions/preview`,
+      {
+        token: orgAOnlyApprover.token,
+        data: { action: 'anonymize' },
+      },
+    )
+    expect(crossOrgPreviewAnonRes.status()).toBe(403)
+    expect(await readJsonSafe(crossOrgPreviewAnonRes)).toMatchObject({
+      code: 'forbidden',
+      missingFeature: 'data_exit.subject_anonymize',
+    })
+
+    // --- POSITIVE CONTROLS: orgBApprover (session in org A, erasure perms in org B) succeeds on preview, approve, and retry ---
+    const allowedPreviewDeleteRes = await apiRequest(
       request,
       'POST',
       `/api/privacy/requests/${previewCase.requestId}/actions/preview`,
@@ -368,9 +418,24 @@ test('TC-PRIVACY-13934: erasure approve, retry, and preview resolve delete permi
         data: { action: 'hard_delete' },
       },
     )
-    expect(allowedPreviewRes.status()).toBe(200)
-    expect(await readJsonSafe(allowedPreviewRes)).toMatchObject({
+    expect(allowedPreviewDeleteRes.status()).toBe(200)
+    expect(await readJsonSafe(allowedPreviewDeleteRes)).toMatchObject({
       action: 'hard_delete',
+      scope: { tenantId: orgA.tenantId, organizationId: orgBId },
+    })
+
+    const allowedPreviewAnonRes = await apiRequest(
+      request,
+      'POST',
+      `/api/privacy/requests/${previewCase.requestId}/actions/preview`,
+      {
+        token: orgBApprover.token,
+        data: { action: 'anonymize' },
+      },
+    )
+    expect(allowedPreviewAnonRes.status()).toBe(200)
+    expect(await readJsonSafe(allowedPreviewAnonRes)).toMatchObject({
+      action: 'anonymize',
       scope: { tenantId: orgA.tenantId, organizationId: orgBId },
     })
 
