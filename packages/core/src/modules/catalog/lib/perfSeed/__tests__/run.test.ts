@@ -353,6 +353,14 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
       )
       expect(collisionCode).toBe(SEED_PERF_EXIT.usage)
       expect(collisionErrors.some((line) => line.includes('SKU-000001'))).toBe(true)
+      expect(countByColumnValuesMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        'catalog_products',
+        'id',
+        { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
+        [expect.any(String)],
+        { includeDeleted: true },
+      )
       expect(seedUnits).not.toHaveBeenCalled()
       expect(second.dispose).toHaveBeenCalledTimes(1)
     } finally {

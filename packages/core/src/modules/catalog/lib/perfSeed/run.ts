@@ -310,7 +310,7 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
                 'id',
                 scope,
                 [probeProductId],
-                { schema: tableSchema },
+                { includeDeleted: true },
               )
               const collisionCheck = checkFreshCollisionGuard({
                 decisionKind: 'fresh',
