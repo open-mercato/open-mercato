@@ -56,28 +56,34 @@ export async function waitForRedisReady(client: ConnectingRedis, timeoutMs: numb
   })
 }
 
-function extractRedisConstructor(loaded: unknown): RedisConstructor | null {
-  if (typeof loaded === 'function') return loaded as RedisConstructor
-  if (loaded && typeof loaded === 'object') {
-    const mod = loaded as { default?: unknown; Redis?: unknown }
-    if (typeof mod.default === 'function') return mod.default as RedisConstructor
+export function extractRedisConstructor(loaded: unknown): RedisConstructor | null {
+  if (loaded && (typeof loaded === 'object' || typeof loaded === 'function')) {
+    const mod = loaded as { Redis?: unknown; default?: unknown }
     if (typeof mod.Redis === 'function') return mod.Redis as RedisConstructor
+    if (mod.default && (typeof mod.default === 'object' || typeof mod.default === 'function') && mod.default !== loaded) {
+      const nested = mod.default as { Redis?: unknown; default?: unknown }
+      if (typeof nested.Redis === 'function') return nested.Redis as RedisConstructor
+      if (typeof nested.default === 'function') return nested.default as RedisConstructor
+    }
+    if (typeof mod.default === 'function') return mod.default as RedisConstructor
   }
+  if (typeof loaded === 'function') return loaded as RedisConstructor
   return null
 }
 
 async function loadRedisConstructor(): Promise<RedisConstructor> {
   let lastError: unknown
   try {
-    const imported = await import('ioredis')
-    const candidate = extractRedisConstructor(imported)
+    const required = createRequire(`${process.cwd()}/package.json`)('ioredis')
+    const candidate = extractRedisConstructor(required)
     if (candidate) return candidate
   } catch (error) {
     lastError = error
   }
   try {
-    const required = createRequire(`${process.cwd()}/package.json`)('ioredis')
-    const candidate = extractRedisConstructor(required)
+    // Keep the static import literal so Next.js / @vercel/nft traces ioredis into standalone bundles.
+    const imported = await import('ioredis')
+    const candidate = extractRedisConstructor(imported)
     if (candidate) return candidate
   } catch (error) {
     lastError = error
