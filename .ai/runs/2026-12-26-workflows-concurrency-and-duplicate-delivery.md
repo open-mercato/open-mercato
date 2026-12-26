@@ -70,8 +70,8 @@ Eliminate four duplicate-delivery race conditions in `@open-mercato/core` (`work
 
 ### Phase 2: Error Handler & Sub-Workflow Parent Resume Races
 
-- [ ] 2.1 Harden workflow_error_handler idempotency with unit and Postgres tests
-- [ ] 2.2 Harden resume_subworkflow_parent FAILED path and completeWorkflow locking with unit and Postgres tests
+- [x] 2.1 Harden workflow_error_handler idempotency with unit and Postgres tests — c9ab05d63f0
+- [x] 2.2 Harden resume_subworkflow_parent FAILED path and completeWorkflow locking with unit and Postgres tests — eaba043608b
 
 ### Phase 3: Task SLA Reminder Race
 
