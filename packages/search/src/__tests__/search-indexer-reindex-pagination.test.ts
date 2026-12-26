@@ -79,9 +79,14 @@ function createPlanShiftingQueryEngine(fixtures: FixtureRow[]) {
       return true
     })
 
-    const filters = options.filters as { id?: string } | undefined
+    const filters = options.filters as { id?: string | { $in?: string[]; $gt?: string } } | undefined
     if (typeof filters?.id === 'string') {
       const matched = scoped.filter((row) => row.id === filters.id)
+      return { items: matched, total: matched.length } as QueryResult
+    }
+    if (filters?.id && typeof filters.id === 'object' && Array.isArray(filters.id.$in)) {
+      const wanted = new Set(filters.id.$in)
+      const matched = scoped.filter((row) => wanted.has(row.id))
       return { items: matched, total: matched.length } as QueryResult
     }
 
@@ -95,17 +100,22 @@ function createPlanShiftingQueryEngine(fixtures: FixtureRow[]) {
       options.sort[0]?.field === 'id' &&
       options.sort[0]?.dir === SortDir.Asc
 
+    const afterId = filters?.id && typeof filters.id === 'object' && typeof filters.id.$gt === 'string'
+      ? filters.id.$gt
+      : null
+    const filtered = afterId !== null ? scoped.filter((row) => row.id > afterId) : scoped
+
     // Mirror PostgreSQL changing execution plan order across offsets when ORDER BY is omitted.
     const ordered = hasDeterministicIdSort
-      ? [...scoped].sort((left, right) => left.id.localeCompare(right.id))
+      ? [...filtered].sort((left, right) => left.id.localeCompare(right.id))
       : page % 2 === 0
-        ? [...scoped].reverse()
-        : scoped
+        ? [...filtered].reverse()
+        : filtered
 
     const start = (page - 1) * pageSize
     return {
       items: ordered.slice(start, start + pageSize),
-      total: scoped.length,
+      total: filtered.length,
     } as QueryResult
   })
 
@@ -189,6 +199,31 @@ function createRecordingStrategy(id: 'fulltext' | 'vector'): {
   return { strategy, indexedIds, records }
 }
 
+function assertKeysetPaginationCalls(
+  paginatedCalls: Array<{ entity: EntityId; options: QueryOptions }>,
+  expectedCursors: Array<string | null>,
+  options?: { queueMode?: boolean },
+) {
+  expect(paginatedCalls).toHaveLength(expectedCursors.length)
+  for (const [index, expectedCursor] of expectedCursors.entries()) {
+    expect(paginatedCalls[index]).toMatchObject({
+      entity: ENTITY_ID,
+      options: {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        sort: [{ field: 'id', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 200 },
+        skipAutoReindex: true,
+        ...(expectedCursor !== null ? { filters: { id: { $gt: expectedCursor } } } : {}),
+        ...(options?.queueMode ? { fields: ['id'], decryptEncryptedFields: false } : {}),
+      },
+    })
+    if (expectedCursor === null) {
+      expect(paginatedCalls[index].options.filters).toBeUndefined()
+    }
+  }
+}
+
 function assertDeterministicPaginationCalls(
   paginatedCalls: Array<{ entity: EntityId; options: QueryOptions }>,
   expectedPages: number[],
@@ -236,7 +271,7 @@ describe('SearchIndexer deterministic id pagination across reindex paths (#9070)
       recreateIndex: false,
     })
 
-    assertDeterministicPaginationCalls(paginatedCalls, [1, 2, 3])
+    assertKeysetPaginationCalls(paginatedCalls, [null, 'entry-0199', 'entry-0399'], { queueMode: useQueue })
 
     if (useQueue) {
       expect(jobs).toHaveLength(3)
@@ -296,7 +331,7 @@ describe('SearchIndexer deterministic id pagination across reindex paths (#9070)
       recreateIndex: false,
     })
 
-    assertDeterministicPaginationCalls(paginatedCalls, [1, 2, 3])
+    assertKeysetPaginationCalls(paginatedCalls, [null, 'entry-0199', 'entry-0399'])
     expect(result).toMatchObject({ success: true, recordsIndexed: scopedCount, errors: [] })
     expect(writtenIds).toHaveLength(scopedCount)
     expect(new Set(documents.keys())).toEqual(expectedIds)

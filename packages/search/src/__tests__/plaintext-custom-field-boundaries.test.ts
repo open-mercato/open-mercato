@@ -94,9 +94,13 @@ function createHarness(options: {
     : options.resolver
   const queryEngine: QueryEngine = {
     query: async (_entity, query) => {
-      const id = (query?.filters as { id?: string } | undefined)?.id
+      const idFilter = (query?.filters as { id?: string | { $in?: string[] } } | undefined)?.id
       const rows = options.records ?? [makeFields()]
-      const items = id ? rows.filter((row) => row.id === id) : rows
+      const items = typeof idFilter === 'string'
+        ? rows.filter((row) => row.id === idFilter)
+        : Array.isArray(idFilter?.$in)
+          ? rows.filter((row) => typeof row.id === 'string' && idFilter.$in!.includes(row.id))
+          : rows
       return { items, total: items.length } as QueryResult
     },
   }
