@@ -1,7 +1,7 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAiRequestAuth, getAiRequestContainer } from '../../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   aiChatConversationCreateSchema,

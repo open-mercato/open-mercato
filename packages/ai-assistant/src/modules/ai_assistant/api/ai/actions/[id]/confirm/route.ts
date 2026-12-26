@@ -1,9 +1,10 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAiRequestAuth, getAiRequestContainer } from '../../../../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { AiPendingActionRepository } from '../../../../../data/repositories/AiPendingActionRepository'
 import { hasRequiredFeatures } from '../../../../../lib/auth'
@@ -92,6 +93,11 @@ interface RouteContext {
   params: Promise<{ id: string }>
 }
 
+async function executionInProgressResponse() {
+  const { t } = await resolveTranslations()
+  return jsonError(409, t('ai_assistant.errors.executionInProgress'), 'execution_still_active')
+}
+
 function jsonError(
   status: number,
   message: string,
@@ -171,7 +177,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
 
     // Idempotency short-circuit — a prior confirm already ran.
     if (row.status === 'executing' || (row.status === 'confirmed' && !row.executionResult)) {
-      return jsonError(409, 'Execution is in progress.', 'execution_still_active')
+      return executionInProgressResponse()
     }
     if (row.status === 'confirmed' || row.status === 'failed') {
       const executionResult = serializeExecutionResult(row.executionResult)
@@ -238,7 +244,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     }, recheckResult.executionPlan)
 
     if (!executed.ok && executed.executionResult.error?.code === 'execution_still_active') {
-      return jsonError(409, 'Execution is in progress.', 'execution_still_active')
+      return executionInProgressResponse()
     }
     return NextResponse.json({
       ok: executed.ok,

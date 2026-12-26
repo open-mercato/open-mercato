@@ -1118,7 +1118,7 @@ console.log('[AI Chat] DIAGNOSTIC - Request received:', {
 
 ## Request and policy boundaries
 
-- Use `lib/request-scope.ts` in AI API handlers to resolve the authorized selection. Audit queries also apply the authorized organization filters.
+- Use `api/request-scope.ts` in AI API handlers to resolve the authorized selection. Audit queries also apply the authorized organization filters.
 - Use `lib/chat-attachment-access.ts` for chat uploads. Require both the trusted upload provenance and current owner policy before passing files to a model.
 - Use a fresh MCP request scope for each HTTP request or tool invocation. Dispose it on completion, including aborts.
 - Lock each override slot before a write, including the first insert. UI editors retain the original updated timestamp while dirty. Clearing a model override preserves independent loop, moderation and allowlist settings.

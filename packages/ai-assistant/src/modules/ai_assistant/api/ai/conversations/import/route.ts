@@ -1,8 +1,9 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { validateChatUploads } from '../../../../lib/chat-attachment-access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAiRequestAuth, getAiRequestContainer } from '../../../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { aiChatConversationImportSchema } from '../../../../data/validators'
 import { hasRequiredFeatures } from '../../../../lib/auth'
@@ -91,7 +92,8 @@ export async function POST(req: NextRequest): Promise<Response> {
 
     const ids = parseResult.data.messages.flatMap(message => message.attachmentIds ?? [])
     if (!(await validateChatUploads(container, auth, ids))) {
-      return jsonError(403, 'Attachment unavailable.', 'attachment_access_denied')
+      const { t } = await resolveTranslations()
+      return jsonError(403, t('ai_assistant.errors.attachmentAccessDenied'), 'attachment_access_denied')
     }
 
     const repo = createConversationStorage(container)

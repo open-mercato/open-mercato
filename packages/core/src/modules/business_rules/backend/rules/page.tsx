@@ -95,12 +95,12 @@ export default function RulesListPage() {
     if (!confirmed) return
 
     const record = data.find((item) => item.id === id)
-    if (record) await mutateRecord(record, { method: 'DELETE' })
+    if (record) await mutateRecord(record, { action: 'delete' })
   }
 
   const handleToggleEnabled = async (id: string, currentEnabled: boolean) => {
     const record = data.find((item) => item.id === id)
-    if (record) await mutateRecord(record, { method: 'PUT', enabled: !currentEnabled })
+    if (record) await mutateRecord(record, { action: 'setEnabled', enabled: !currentEnabled })
   }
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {

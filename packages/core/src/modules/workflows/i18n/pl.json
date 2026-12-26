@@ -1630,6 +1630,7 @@
   "workflows.selectors.agent.close": "Zamknij wybór agenta",
   "workflows.selectors.businessRule.close": "Zamknij wybór reguły biznesowej",
   "workflows.selectors.workflow.close": "Zamknij wybór procesu",
+  "workflows.settings.unavailable": "Ustawienia przepływów pracy są niedostępne. Spróbuj ponownie później.",
   "workflows.signals.awaiting": "Oczekiwanie na sygnał",
   "workflows.signals.correlationKey": "Klucz Korelacji",
   "workflows.signals.errors.deliveryFailed": "Nie udało się dostarczyć sygnału",

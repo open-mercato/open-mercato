@@ -102,6 +102,49 @@ afterEach(() => {
 })
 
 describe('GET /api/workflows/command-settings', () => {
+  test('pairs the fresh tenant value and version without consulting the stale cache', async () => {
+    registerCatalogue()
+    const updatedAt = '2026-07-29T14:00:00.000Z'
+    const getScopedRecordFresh = jest.fn(async () => ({ value: ['customers.deals.update'], updatedAt }))
+    Object.assign(moduleConfigService, { getScopedRecordFresh })
+    stored[TENANT_ID] = ['sales.orders.update']
+    const body = await (await getCommandSettings(getRequest())).json()
+    expect(body.updatedAt).toBe(updatedAt)
+    expect(body.items).toMatchObject([
+      { commandId: 'sales.orders.update', enabled: false },
+      { commandId: 'customers.deals.update', enabled: true },
+    ])
+    expect(getScopedRecordFresh).toHaveBeenCalledTimes(1)
+    expect(getScopedRecordFresh).toHaveBeenCalledWith('workflows', 'update_entity_enabled_commands', { tenantId: TENANT_ID })
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+  })
+
+  test('uses the inherited value until a tenant override exists and rejects a stale first save', async () => {
+    registerCatalogue()
+    const getScopedRecordFresh = jest.fn(async (_moduleId: string, _key: string, scope?: { tenantId: string }) =>
+      scope ? null : { value: ['customers.deals.update'], updatedAt: '2026-07-29T14:00:00.000Z' })
+    const apply = jest.fn()
+    const current = { value: ['sales.orders.update'], updatedAt: '2026-07-29T14:05:00.000Z' }
+    Object.assign(moduleConfigService, {
+      getScopedRecordFresh,
+      mutateScopedRecord: async (_module: string, _key: string, _scope: unknown, mutate: (row: typeof current) => Promise<unknown>) =>
+        apply(await mutate(current)),
+    })
+    const body = await (await getCommandSettings(getRequest())).json()
+    expect(body.updatedAt).toBe('1970-01-01T00:00:00.000Z')
+    expect(body.items[1]).toMatchObject({ commandId: 'customers.deals.update', enabled: true })
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+    const request = putRequest({ enabledCommandIds: [] })
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', body.updatedAt)
+    const result = await putCommandSettings(request)
+    expect(result.status).toBe(409)
+    await expect(result.json()).resolves.toMatchObject({
+      code: 'optimistic_lock_conflict', expectedUpdatedAt: body.updatedAt, currentUpdatedAt: current.updatedAt,
+    })
+    expect(apply).not.toHaveBeenCalled()
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
   test('a tenant that never saved reads the grandfathered set and configured:false', async () => {
     registerCatalogue()
 
@@ -133,6 +176,27 @@ describe('GET /api/workflows/command-settings', () => {
 })
 
 describe('PUT /api/workflows/command-settings', () => {
+  test('sends the version committed by the atomic write and preserves unavailable commands', async () => {
+    registerCatalogue()
+    const before = { value: ['wms.stock.update'], updatedAt: '2026-07-29T14:00:00.000Z' }
+    const updatedAt = '2026-07-29T14:05:00.000Z'
+    const write = jest.fn()
+    Object.assign(moduleConfigService, {
+      mutateScopedRecord: async (_module: string, _key: string, _scope: unknown, mutate: (row: typeof before) => Promise<{ value: string[] }>) => {
+        const decision = await mutate(before)
+        write(decision)
+        return { after: { value: decision.value, updatedAt } }
+      },
+    })
+    const request = putRequest({ enabledCommandIds: ['customers.deals.update'] })
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', before.updatedAt)
+    const result = await putCommandSettings(request)
+    expect(result.status).toBe(200)
+    await expect(result.json()).resolves.toMatchObject({ ok: true, updatedAt })
+    expect(write).toHaveBeenCalledWith({ action: 'write', value: ['customers.deals.update', 'wms.stock.update'] })
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
   test('ticking a candidate persists it against the authenticated tenant only', async () => {
     registerCatalogue()
 

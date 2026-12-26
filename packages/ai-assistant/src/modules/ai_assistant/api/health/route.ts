@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -41,11 +42,13 @@ export async function GET(req: NextRequest) {
     })
   } catch (error) {
     logger.error('AI Health — Error', { err: error })
+    const { translate } = await resolveTranslations()
     return toRouteErrorResponse(error, {
       request: req,
       module: 'ai_assistant',
       code: 'ai_assistant.health_failed',
-      body: () => ({ error: 'Failed to check health', message: 'Internal server error' }),
+      translate,
+      body: (message) => ({ error: translate('ai_assistant.errors.healthCheckFailed'), message }),
     })
   }
 }

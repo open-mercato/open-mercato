@@ -2,7 +2,7 @@ import { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { WorkflowInstance, WorkflowDefinition, WorkflowEvent } from '../data/entities'
-import { executeActivity } from './activity-executor'
+import { executeActivity, type ActivityDefinition } from './activity-executor'
 import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import { logWorkflowEvent } from './event-logger'
 import { resolveDefinitionInterpolationMode } from './interpolation-pipeline'
@@ -10,6 +10,8 @@ import { normalizeWorkflowUserId } from './unattended-initiator'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('workflows')
+
+type SagaActivity = ActivityDefinition & { compensation?: { activityId?: string } }
 
 /**
  * Compensation Handler - Implements Saga pattern for workflow rollback
@@ -318,11 +320,11 @@ async function getCompletedActivitiesForCompensation(
 function findActivityInDefinition(
   definition: WorkflowDefinition,
   activityId: string
-): any | undefined {
+): SagaActivity | undefined {
   // Check activities in transitions (new structure)
   for (const transition of definition.definition.transitions || []) {
     if (transition.activities) {
-      const activity = transition.activities.find((a: any) => a.activityId === activityId)
+      const activity = transition.activities.find((activity: SagaActivity) => activity.activityId === activityId)
       if (activity) return activity
     }
   }
@@ -330,14 +332,14 @@ function findActivityInDefinition(
   // Check activities in steps (AUTOMATED steps)
   for (const step of definition.definition.steps || []) {
     if (step.activities) {
-      const activity = step.activities.find((a: any) => a.activityId === activityId)
+      const activity = step.activities.find((activity: SagaActivity) => activity.activityId === activityId)
       if (activity) return activity
     }
   }
 
   // Check root-level activities (legacy structure)
   if (definition.definition.activities) {
-    return definition.definition.activities.find((a: any) => a.activityId === activityId)
+    return definition.definition.activities.find((activity: SagaActivity) => activity.activityId === activityId)
   }
 
   return undefined

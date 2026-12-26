@@ -1,10 +1,11 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 import { checkAiChatRateLimit } from '../../lib/rate-limit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAiRequestAuth, getAiRequestContainer } from '../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
@@ -35,7 +36,10 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    if (auth.isApiKey || !auth.tenantId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    if (auth.isApiKey || !auth.tenantId) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
+    }
     const container = await getAiRequestContainer(req)
     const limited = await checkAiChatRateLimit({ req, container, userId: auth.sub, tenantId: auth.tenantId })
     if (limited) return limited

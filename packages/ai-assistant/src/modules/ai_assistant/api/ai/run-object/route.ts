@@ -6,7 +6,7 @@ import { NoObjectGeneratedError, NoOutputGeneratedError, type UIMessage } from '
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getAiRequestAuth, getAiRequestContainer } from '../../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getAgent, loadAgentRegistry } from '../../../lib/agent-registry'
 import { checkAgentPolicy, type AgentPolicyDenyCode } from '../../../lib/agent-policy'
@@ -328,7 +328,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
 
     const attachmentMediaTypes = await validateChatUploads(container, auth, bodyResult.data.attachmentIds)
-    if (!attachmentMediaTypes) return jsonError(403, 'Attachment unavailable.', 'attachment_access_denied')
+    if (!attachmentMediaTypes) {
+      const { t } = await resolveTranslations()
+      return jsonError(403, t('ai_assistant.errors.attachmentAccessDenied'), 'attachment_access_denied')
+    }
 
     const decision = checkAgentPolicy({
       agentId: bodyResult.data.agent,

@@ -20,7 +20,7 @@
  */
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { workflowSettingsVersion, writeWorkflowSettings } from '../../lib/settings-write'
+import { readWorkflowSettings, reportSettingsUnavailable, writeWorkflowSettings } from '../../lib/settings-write'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { workflowRouteAuth, type WorkflowRouteAuth } from '../../lib/route-context'
@@ -34,12 +34,7 @@ import {
   resolveWorkflowCommandCatalogue,
   UNSET_WORKFLOW_COMMAND_POLICY,
 } from '../../lib/workflow-command-enablement'
-import {
-  readEnabledWorkflowCommandIds,
-  resolveWorkflowCommandConfigService,
-  UPDATE_ENTITY_ENABLED_COMMANDS_KEY,
-  type WorkflowCommandConfigService,
-} from '../../lib/workflow-command-settings'
+import { UPDATE_ENTITY_ENABLED_COMMANDS_KEY } from '../../lib/workflow-command-settings'
 import {
   workflowsTag,
   workflowErrorSchema,
@@ -61,29 +56,19 @@ const putBodySchema = z.object({
   enabledCommandIds: z.array(z.string().min(1)).max(500),
 })
 
-async function resolveModuleConfigService(): Promise<WorkflowCommandConfigService | null> {
-  try {
-    const container = await createRequestContainer()
-    return resolveWorkflowCommandConfigService(container)
-  } catch {
-    // Fails to the UNSET policy, i.e. the grandfathered set — never to
-    // "everything enabled".
-    return null
-  }
-}
-
 export async function GET(request: Request, context?: WorkflowRouteAuth) {
   const auth = await workflowRouteAuth(request, context)
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const moduleConfigService = await resolveModuleConfigService()
-  const stored = await readEnabledWorkflowCommandIds(moduleConfigService, auth.tenantId)
+  const container = await createRequestContainer().catch(reportSettingsUnavailable)
+  const { value, updatedAt } = await readWorkflowSettings(container, auth.tenantId, UPDATE_ENTITY_ENABLED_COMMANDS_KEY)
+  const stored = parseStoredEnabledCommandIds(value)
   const catalogue = listWorkflowSafeCommands()
 
   return NextResponse.json({
-    ...await workflowSettingsVersion(moduleConfigService, auth.tenantId, UPDATE_ENTITY_ENABLED_COMMANDS_KEY),
+    updatedAt,
     configured: stored !== null,
     items: resolveWorkflowCommandCatalogue(
       catalogue,
@@ -126,7 +111,9 @@ export async function PUT(request: Request, context?: WorkflowRouteAuth) {
     )
   }
 
+  const container = await createRequestContainer().catch(reportSettingsUnavailable)
   return writeWorkflowSettings(
+    container,
     request,
     { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId },
     UPDATE_ENTITY_ENABLED_COMMANDS_KEY,

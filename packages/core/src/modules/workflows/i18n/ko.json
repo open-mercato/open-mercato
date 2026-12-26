@@ -1630,6 +1630,7 @@
   "workflows.selectors.agent.close": "Close agent picker",
   "workflows.selectors.businessRule.close": "Close business rule picker",
   "workflows.selectors.workflow.close": "Close workflow picker",
+  "workflows.settings.unavailable": "워크플로 설정을 사용할 수 없습니다. 나중에 다시 시도하세요.",
   "workflows.signals.awaiting": "신호 대기 중",
   "workflows.signals.correlationKey": "상관 키",
   "workflows.signals.errors.deliveryFailed": "신호를 전달하지 못했습니다",

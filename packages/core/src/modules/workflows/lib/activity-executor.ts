@@ -2371,7 +2371,7 @@ export type CallApiInstanceLike = {
 }
 
 async function resolveActiveRoleIdsForUser(
-  em: any,
+  em: PostgreSqlEntityManager,
   userId: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<string[]> {
@@ -2394,7 +2394,7 @@ async function resolveActiveRoleIdsForUser(
     scope,
   )
   const roleIds = userRoles
-    .map((ur: any) => (typeof ur.role === 'string' ? ur.role : ur.role?.id))
+    .map(ur => typeof ur.role === 'string' ? ur.role : ur.role?.id)
     .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
 
   if (roleIds.length === 0) return []
@@ -2404,14 +2404,14 @@ async function resolveActiveRoleIdsForUser(
     tenantId: scope.tenantId,
     deletedAt: null,
   }, {}, scope)
-  return scopedRoles.map((r: any) => r.id as string)
+  return scopedRoles.map(role => role.id)
 }
 
 /**
  * Loads the instance's definition (including soft-deleted rows, so an execution
  * grant on a deleted definition still binds a run that is still executing).
  */
-async function loadInstanceDefinition(em: any, instance: CallApiInstanceLike) {
+async function loadInstanceDefinition(em: PostgreSqlEntityManager, instance: CallApiInstanceLike) {
   if (!instance.definitionId) return null
   const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   const { WorkflowDefinition } = await import('../data/entities')
@@ -2425,7 +2425,7 @@ async function loadInstanceDefinition(em: any, instance: CallApiInstanceLike) {
 }
 
 async function resolveCallApiPrincipalAndRoles(
-  em: any,
+  em: PostgreSqlEntityManager,
   instance: CallApiInstanceLike,
 ): Promise<{ sessionUserId: string | null; roleIds: string[] }> {
   assertTrustedEventTriggerIdentity(instance)
@@ -2464,7 +2464,7 @@ async function resolveCallApiPrincipalAndRoles(
 }
 
 export async function resolveCallApiRoleIds(
-  em: any,
+  em: PostgreSqlEntityManager,
   instance: CallApiInstanceLike
 ): Promise<string[]> {
   const { roleIds } = await resolveCallApiPrincipalAndRoles(em, instance)
@@ -2489,7 +2489,7 @@ export async function resolveCallApiRoleIds(
  * bypasses RBAC attribution).
  */
 export async function resolveWorkflowPrincipalUserId(
-  em: any,
+  em: PostgreSqlEntityManager,
   instance: CallApiInstanceLike
 ): Promise<string | null> {
   assertTrustedEventTriggerIdentity(instance)

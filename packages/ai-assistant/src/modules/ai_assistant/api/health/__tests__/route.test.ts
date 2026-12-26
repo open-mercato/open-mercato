@@ -3,6 +3,13 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { handleOpenCodeHealth } from '../../../lib/opencode-handlers'
 import { GET } from '../route'
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => {
+    const { createFallbackTranslator } = jest.requireActual('@open-mercato/shared/lib/i18n/translate')
+    return { translate: createFallbackTranslator(jest.requireActual('../../../i18n/en.json')) }
+  },
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ sub: 'staff' })),
 }))

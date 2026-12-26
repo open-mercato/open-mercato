@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 import { checkAiChatRateLimit } from '../../lib/rate-limit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -5,7 +6,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { generateObject } from '../../lib/ai-sdk'
 import { z } from 'zod'
-import { getAiRequestAuth, getAiRequestContainer } from '../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
 import { AiTenantModelAllowlistRepository } from '../../data/repositories/AiTenantModelAllowlistRepository'
 import { joinProviderModel } from '@open-mercato/shared/lib/ai/model-id'
 import {
@@ -46,7 +47,10 @@ export async function POST(req: NextRequest) {
       query: z.string().trim().min(1).max(16_384),
       availableTools: z.array(z.object({ name: z.string().min(1).max(256), description: z.string().max(4096) })).max(250),
     }).safeParse(await req.json().catch(() => null))
-    if (!parsed.success) return NextResponse.json({ error: 'Invalid routing request' }, { status: 400 })
+    if (!parsed.success) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('ai_assistant.errors.invalidRoutingRequest') }, { status: 400 })
+    }
     const { query, availableTools } = parsed.data
     const container = await getAiRequestContainer(req)
     const limited = await checkAiChatRateLimit({ req, container, userId: auth.sub, tenantId: auth.tenantId })

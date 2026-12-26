@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAiRequestAuth, getAiRequestContainer } from '../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   handleOpenCodeMessageStreaming,
@@ -174,7 +174,10 @@ export async function POST(req: NextRequest) {
         sessionId: z.string().min(1).max(256),
       }).optional(),
     }).safeParse(await req.json().catch(() => null))
-    if (!parsed.success) return NextResponse.json({ error: 'Invalid chat request' }, { status: 400 })
+    if (!parsed.success) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('ai_assistant.errors.invalidChatRequest') }, { status: 400 })
+    }
     const { messages, sessionId, answerQuestion } = parsed.data
 
     // Resolve a request-scoped EntityManager once — needed both by the

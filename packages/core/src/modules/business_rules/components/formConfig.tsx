@@ -97,7 +97,7 @@ export const businessRuleFormSchema = createBusinessRuleFormSchema(
   (key, fallback) => fallback ?? key,
 )
 
-export const createRuleSetFormSchema = (t: (key: string) => string) =>
+export const createRuleSetFormSchema = (t: (key: string, fallback?: string) => string) =>
   z.object({
     setId: z.string().min(1, t('business_rules.sets.form.validation.setIdRequired')).max(50),
     setName: z.string().min(1, t('business_rules.sets.form.validation.setNameRequired')).max(200),

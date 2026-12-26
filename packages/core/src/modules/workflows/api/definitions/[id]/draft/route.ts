@@ -1,7 +1,8 @@
 import { reportErrorSafely } from '../../../../lib/report-error-safely'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Workflow Definition Draft API (spec §4.7 save model)
@@ -255,9 +256,10 @@ export async function PUT(
         organizationId,
       }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId, organizationId })) as WorkflowDefinitionDraft | null
 
-      enforceCommandOptimisticLock({
-        resourceKind: DRAFT_RESOURCE_KIND, resourceId: definitionId,
-        current: existingDraft?.updatedAt ?? new Date(0), request,
+      // Drafts have their own per-user version, independent of the published definition.
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: DRAFT_RESOURCE_KIND, resourceId: existingDraft?.id ?? definitionId,
+        current: existingDraft && !existingDraft.deletedAt ? existingDraft.updatedAt : OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION, request,
       })
       let savedDraft: WorkflowDefinitionDraft
       if (existingDraft) {
@@ -347,14 +349,21 @@ export async function DELETE(
       return NextResponse.json(guarded.errorBody, { status: guarded.errorStatus })
     }
 
-    enforceCommandOptimisticLock({
-      resourceKind: DRAFT_RESOURCE_KIND, resourceId: definitionId, current: draft.updatedAt, request,
+    const discarded = await em.transactional(async tx => {
+      const current = await findOneWithDecryption(tx, WorkflowDefinitionDraft, {
+        id: draft.id, definitionId, userId, tenantId, organizationId, deletedAt: null,
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId, organizationId })
+      if (!current) return false
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: DRAFT_RESOURCE_KIND, resourceId: current.id, current: current.updatedAt, request,
+      })
+      const now = new Date()
+      current.deletedAt = now
+      current.updatedAt = now
+      await tx.flush()
+      return true
     })
-    draft.deletedAt = new Date()
-    draft.updatedAt = new Date()
-    await em.flush()
-
-    await guarded.runAfterSuccess()
+    if (discarded) await guarded.runAfterSuccess()
 
     return NextResponse.json({ message: 'Workflow definition draft discarded' })
   } catch (error) {
@@ -404,6 +413,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Malformed draft payload or invalid definition id', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
         { status: 404, description: 'Workflow definition not found', schema: workflowErrorSchema },
+        { status: 409, description: 'The draft changed since it was loaded', schema: workflowErrorSchema },
       ],
     },
     DELETE: {
@@ -415,6 +425,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid definition id', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
+        { status: 409, description: 'The draft changed since it was loaded', schema: workflowErrorSchema },
       ],
     },
   },

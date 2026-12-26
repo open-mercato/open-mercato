@@ -2,7 +2,9 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -20,6 +22,7 @@ type CommandSettingsItem = {
 }
 
 type CommandSettingsResponse = {
+  updatedAt?: string
   configured?: boolean
   items?: CommandSettingsItem[]
   error?: string
@@ -57,6 +60,7 @@ function groupByModule(items: CommandSettingsItem[]): Array<[string, CommandSett
 export function CommandSettingsPageClient() {
   const t = useT()
   const [items, setItems] = React.useState<CommandSettingsItem[] | null>(null)
+  const [updatedAt, setUpdatedAt] = React.useState<string>()
   const [configured, setConfigured] = React.useState(true)
   const [enabled, setEnabled] = React.useState<Set<string>>(new Set())
   const [loading, setLoading] = React.useState(true)
@@ -75,6 +79,7 @@ export function CommandSettingsPageClient() {
   const applyResponse = React.useCallback((body: CommandSettingsResponse | null) => {
     const loaded = Array.isArray(body?.items) ? body.items : []
     setItems(loaded)
+    setUpdatedAt(body?.updatedAt)
     setConfigured(body?.configured !== false)
     setEnabled(new Set(loaded.filter((item) => item.enabled).map((item) => item.commandId)))
   }, [])
@@ -117,18 +122,15 @@ export function CommandSettingsPageClient() {
     setSaving(true)
     try {
       const enabledCommandIds = [...enabled]
-      // optimistic-lock-exempt: tenant-scoped preference setting stored as a
-      // single `module_configs` row. There is no loaded record version to lock
-      // against, and the PUT replaces the whole set, so a concurrent
-      // administrator's save is last-write-wins by design rather than a
-      // field-level lost update.
       const response = await runMutation({
-        operation: () =>
-          apiCall<CommandSettingsResponse>('/api/workflows/command-settings', {
+        operation: () => withScopedApiRequestHeaders(
+          buildUpsertOptimisticLockHeader(updatedAt),
+          () => apiCallOrThrow<CommandSettingsResponse>('/api/workflows/command-settings', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ enabledCommandIds }),
-          }),
+          }, { errorMessage: t('workflows.commandSettings.saveError') }),
+        ),
         context: {
           formId: SETTINGS_CONTEXT_ID,
           resourceKind: 'workflows.commandSettings',
@@ -136,18 +138,16 @@ export function CommandSettingsPageClient() {
         },
         mutationPayload: { enabledCommandIds },
       })
-      if (!response.ok) {
-        throw new Error(response.result?.error || t('workflows.commandSettings.saveError'))
-      }
       applyResponse(response.result ?? null)
       flash(t('workflows.commandSettings.saveSuccess'), 'success')
     } catch (err) {
+      if (surfaceRecordConflict(err, t, { onRefresh: load })) return
       const message = err instanceof Error ? err.message : t('workflows.commandSettings.saveError')
       flash(message, 'error')
     } finally {
       setSaving(false)
     }
-  }, [applyResponse, enabled, retryLastMutation, runMutation, t])
+  }, [applyResponse, enabled, load, retryLastMutation, runMutation, t, updatedAt])
 
   if (loading) {
     return (

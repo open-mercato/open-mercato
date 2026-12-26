@@ -13,11 +13,14 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { CommandSettingsPageClient } from '../settings/CommandSettingsPageClient'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: jest.fn(),
+  apiCallOrThrow: jest.fn(),
+  withScopedApiRequestHeaders: jest.fn((_headers: unknown, run: () => Promise<unknown>) => run()),
   readApiResultOrThrow: jest.fn(),
 }))
 
@@ -25,7 +28,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
 }))
 
-const apiCallMock = apiCall as jest.Mock
+const apiCallMock = apiCallOrThrow as jest.Mock
 const readApiResultOrThrowMock = readApiResultOrThrow as jest.Mock
 
 const items = [
@@ -45,14 +48,16 @@ const items = [
   },
 ]
 
-async function renderPage(configured = false) {
-  readApiResultOrThrowMock.mockResolvedValue({ configured, items })
+async function renderPage(configured = false, updatedAt?: string) {
+  readApiResultOrThrowMock.mockResolvedValue({ configured, items, updatedAt })
   await act(async () => {
     renderWithProviders(<CommandSettingsPageClient />)
   })
 }
 
 beforeEach(() => {
+  jest.clearAllMocks()
+  dismissRecordConflict()
   apiCallMock.mockReset()
   readApiResultOrThrowMock.mockReset()
   apiCallMock.mockResolvedValue({ ok: true, result: { configured: true, items } })
@@ -108,6 +113,7 @@ describe('CommandSettingsPageClient', () => {
       expect(apiCallMock).toHaveBeenCalledWith(
         '/api/workflows/command-settings',
         expect.objectContaining({ method: 'PUT' }),
+        expect.objectContaining({ errorMessage: 'workflows.commandSettings.saveError' }),
       )
     })
     const [, init] = apiCallMock.mock.calls[0]
@@ -115,6 +121,49 @@ describe('CommandSettingsPageClient', () => {
       'customers.deals.update',
       'sales.orders.update',
     ])
+  })
+
+  it('sends the loaded token and adopts the version returned by the first save', async () => {
+    const updatedAt = '2026-07-29T14:00:00.000Z'
+    await renderPage(false)
+    apiCallMock.mockResolvedValue({ ok: true, result: { configured: true, items, updatedAt } })
+    for (const token of ['1970-01-01T00:00:00.000Z', updatedAt]) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'workflows.commandSettings.save' }))
+      })
+      expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith({
+        'x-om-ext-optimistic-lock-expected-updated-at': token,
+      }, expect.any(Function))
+    }
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('surfaces a stale save through the shared conflict banner and reloads on refresh', async () => {
+    const updatedAt = '2026-07-29T14:00:00.000Z'
+    const newVersion = '2026-07-29T14:05:00.000Z'
+    await renderPage(true, updatedAt)
+    apiCallMock.mockRejectedValueOnce({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict', currentUpdatedAt: newVersion, expectedUpdatedAt: updatedAt },
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'workflows.commandSettings.save' }))
+    })
+    expect(withScopedApiRequestHeaders).toHaveBeenCalledWith({
+      'x-om-ext-optimistic-lock-expected-updated-at': updatedAt,
+    }, expect.any(Function))
+    const conflict = getRecordConflictForTest()
+    expect(conflict?.currentUpdatedAt).toBe(newVersion)
+    expect(flash).not.toHaveBeenCalled()
+    readApiResultOrThrowMock.mockResolvedValueOnce({ configured: true, items, updatedAt: newVersion })
+    await act(async () => { await conflict?.onRefresh?.() })
+    expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'workflows.commandSettings.save' }))
+    })
+    expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith({
+      'x-om-ext-optimistic-lock-expected-updated-at': newVersion,
+    }, expect.any(Function))
   })
 
   it('says so when the tenant has never saved the setting', async () => {

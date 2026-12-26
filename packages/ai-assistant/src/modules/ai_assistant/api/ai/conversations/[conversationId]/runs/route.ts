@@ -1,3 +1,4 @@
+import { resolveAgentRunCaller } from '../../../../agent-run-caller'
 import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
@@ -13,7 +14,6 @@ import {
   agentRunJsonError,
   canReadConversationRuns,
   listAgentRunPage,
-  resolveAgentRunCaller,
 } from '../../../../../lib/agent-run-access'
 
 const logger = createLogger('ai_assistant')

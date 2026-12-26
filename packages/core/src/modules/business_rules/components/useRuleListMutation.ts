@@ -11,7 +11,7 @@ import { buildOptimisticLockHeader, extractRecordLockConflict } from '@open-merc
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 
 type RuleListRecord = { id: string; updatedAt: string }
-type RuleMutation = { method: 'DELETE' } | { method: 'PUT'; enabled: boolean }
+type RuleMutation = { action: 'delete' } | { action: 'setEnabled'; enabled: boolean }
 
 export function useRuleListMutation(kind: 'rules' | 'sets', scopeVersion: number) {
   const t = useT()
@@ -24,8 +24,8 @@ export function useRuleListMutation(kind: 'rules' | 'sets', scopeVersion: number
     const isCurrent = () => scopeVersion === getCurrentOrganizationScopeVersion()
     if (!isCurrent()) return
     const { id, updatedAt } = record
-    const isDelete = change.method === 'DELETE'
-    const payload = change.method === 'PUT' ? { id, enabled: change.enabled } : { id }
+    const isDelete = change.action === 'delete'
+    const payload = change.action === 'setEnabled' ? { id, enabled: change.enabled } : { id }
     const url = '/api/business_rules/' + kind + (isDelete ? '?id=' + encodeURIComponent(id) : '')
     const refresh = () => queryClient.invalidateQueries({ queryKey: ['business-rules'] })
     const success = isSet
@@ -41,7 +41,7 @@ export function useRuleListMutation(kind: 'rules' | 'sets', scopeVersion: number
         mutationPayload: payload,
         isCurrent,
         operation: (headers) => apiCallOrThrow(url, {
-          method: change.method,
+          method: isDelete ? 'DELETE' : 'PUT',
           headers: { 'Content-Type': 'application/json', ...headers, ...buildOptimisticLockHeader(updatedAt) },
           body: isDelete ? undefined : JSON.stringify(payload),
         }, { errorMessage: failure }),

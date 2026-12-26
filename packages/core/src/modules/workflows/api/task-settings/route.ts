@@ -19,16 +19,16 @@
  */
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { workflowSettingsVersion, writeWorkflowSettings } from '../../lib/settings-write'
+import { readWorkflowSettings, reportSettingsUnavailable, writeWorkflowSettings } from '../../lib/settings-write'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { workflowRouteAuth, type WorkflowRouteAuth } from '../../lib/route-context'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import {
-  readTaskPermissionsBusinessContext,
+  TASK_PERMISSIONS_BUSINESS_CONTEXT_DEFAULT,
   TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY,
-  type TaskPermissionsConfigService,
 } from '../../lib/task-permission-settings'
 import { workflowsTag, workflowErrorSchema } from '../openapi'
 
@@ -51,29 +51,16 @@ const putBodySchema = z.object({
 
 const putResponseSchema = settingsResponseSchema.extend({ ok: z.boolean() })
 
-async function resolveModuleConfigService(): Promise<TaskPermissionsConfigService | null> {
-  try {
-    const { resolve } = await createRequestContainer()
-    return resolve('moduleConfigService') as TaskPermissionsConfigService
-  } catch {
-    // Fails to the default, which is the NEW model — never the permissive one.
-    return null
-  }
-}
-
 export async function GET(request: Request, context?: WorkflowRouteAuth) {
   const auth = await workflowRouteAuth(request, context)
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const moduleConfigService = await resolveModuleConfigService()
-  const taskPermissionsBusinessContext = await readTaskPermissionsBusinessContext(
-    moduleConfigService,
-    auth.tenantId,
-  )
+  const container = await createRequestContainer().catch(reportSettingsUnavailable)
+  const { value, updatedAt } = await readWorkflowSettings(container, auth.tenantId, TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY)
   return NextResponse.json({
-    taskPermissionsBusinessContext,
-    ...await workflowSettingsVersion(moduleConfigService, auth.tenantId, TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY),
+    taskPermissionsBusinessContext: parseBooleanFromUnknown(value) ?? TASK_PERMISSIONS_BUSINESS_CONTEXT_DEFAULT,
+    updatedAt,
   })
 }
 
@@ -98,7 +85,9 @@ export async function PUT(request: Request, context?: WorkflowRouteAuth) {
     )
   }
 
+  const container = await createRequestContainer().catch(reportSettingsUnavailable)
   return writeWorkflowSettings(
+    container,
     request,
     { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId },
     TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY,

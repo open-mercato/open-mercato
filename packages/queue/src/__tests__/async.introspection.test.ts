@@ -128,10 +128,9 @@ async function runNext(outcome: 'complete' | { fail: string } = 'complete'): Pro
   if (!job) throw new Error('no waiting job to run')
   job.state = 'active'
   job.processedOn = tick()
-  job.attemptsMade += 0
   try {
     if (outcome !== 'complete') throw new Error(outcome.fail)
-    await fake.processor!({ id: job.id, data: job.data, attemptsMade: job.attemptsMade })
+    await fake.processor!(toBullJob(job))
     job.state = 'completed'
     job.finishedOn = tick()
     const retention = job.opts.removeOnComplete
@@ -193,6 +192,33 @@ describe('Queue - async strategy - introspection against enqueue/complete/fail f
       removeOnComplete: { count: COMPLETED_RETENTION_COUNT },
       removeOnFail: { age: 168 * 3600, count: 1000 },
     })
+  })
+
+  it('persists retry state on the original BullMQ envelope without replacing its payload or metadata', async () => {
+    const queue = createQueue<Payload>('q', 'async', { attempts: 2 })
+    const checkpoint = { targetSubscriberIds: ['events:unfinished'] }
+    const attempts: Array<{ id: string; attempt: number; retryState: unknown }> = []
+    await queue.process(async (job, ctx) => {
+      attempts.push({ id: ctx.jobId, attempt: ctx.attemptNumber, retryState: job.metadata?.retryState })
+      if (ctx.attemptNumber === 1) {
+        await ctx.saveRetryState!(checkpoint)
+        throw new Error('retry unfinished work')
+      }
+    })
+    const id = await queue.enqueue({ jobType: 'event', note: 'preserve before retry' })
+    const original = structuredClone(fake.jobs[0].data)
+    const failed = await runNext()
+    expect(failed.failedReason).toBe('retry unfinished work')
+    expect(failed.data).toEqual({ ...original, metadata: { ...original.metadata, retryState: checkpoint } })
+
+    failed.state = 'waiting'
+    expect((await runNext()).state).toBe('completed')
+    expect(attempts).toEqual([
+      { id, attempt: 1, retryState: undefined },
+      { id, attempt: 2, retryState: checkpoint },
+    ])
+    expect(fake.addOpts).toHaveLength(1)
+    await queue.close()
   })
 
   it('applies the type filter to failed, in-flight and recent reads for jobs created by enqueue()', async () => {

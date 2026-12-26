@@ -1,8 +1,11 @@
+import { reportAiAssistantError } from '../report-ai-assistant-error'
 import {
   AiOutboundRedirectError,
   createHardenedAiFetch,
   UnsafeOutboundUrlError,
 } from '../llm-fetch'
+
+jest.mock('../report-ai-assistant-error', () => ({ reportAiAssistantError: jest.fn() }))
 
 describe('createHardenedAiFetch (AI-12)', () => {
   it('blocks 307/308 redirects with redirect: manual so API keys are never forwarded', async () => {
@@ -30,6 +33,24 @@ describe('createHardenedAiFetch (AI-12)', () => {
       expect.objectContaining({ redirect: 'manual' }),
     )
     expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a body cancellation failure without masking the original redirect', async () => {
+    const error = new Error('Body cancellation failed')
+    const hardened = createHardenedAiFetch({
+      lookupHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      fetchImpl: async () => ({
+        status: 308,
+        body: { cancel: jest.fn().mockRejectedValue(error) },
+      }) as unknown as Response,
+    })
+
+    await expect(hardened('https://api.example.com/messages')).rejects.toMatchObject({
+      name: 'AiOutboundRedirectError', status: 308,
+    })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(
+      error, 'ai_assistant.provider_redirect_body_cancel_failed', { status: 308 },
+    )
   })
 
   it.each([

@@ -8,7 +8,7 @@ import type { UIMessage } from 'ai'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAiRequestAuth, getAiRequestContainer } from '../../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { llmProviderRegistry } from '../../../lib/llm-registry'
@@ -501,7 +501,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     })
 
     const attachmentMediaTypes = await validateChatUploads(container, auth, bodyResult.data.attachmentIds)
-    if (!attachmentMediaTypes) return jsonError(403, 'Attachment unavailable.', 'attachment_access_denied')
+    if (!attachmentMediaTypes) {
+      const { t } = await resolveTranslations()
+      return jsonError(403, t('ai_assistant.errors.attachmentAccessDenied'), 'attachment_access_denied')
+    }
 
     const decision = checkAgentPolicy({
       agentId,
@@ -678,10 +681,12 @@ export async function POST(req: NextRequest): Promise<Response> {
         tenantAllowlist: tenantAllowlistSnapshot,
       })
       if (!isProviderAllowedInEffective(effectiveAllowlist, pair.providerId)) {
-        return jsonError(400, 'Provider is not allowed.', 'provider_not_allowlisted')
+        const { t } = await resolveTranslations()
+        return jsonError(400, t('ai_assistant.errors.providerNotAllowed'), 'provider_not_allowlisted')
       }
       if (!isModelAllowedForProviderInEffective(effectiveAllowlist, pair.providerId, pair.modelId)) {
-        return jsonError(400, 'Model is not allowed.', 'model_not_allowlisted')
+        const { t } = await resolveTranslations()
+        return jsonError(400, t('ai_assistant.errors.modelNotAllowed'), 'model_not_allowlisted')
       }
     }
     if (requestBaseUrl && requiresScopedCheck) {
@@ -774,7 +779,10 @@ export async function POST(req: NextRequest): Promise<Response> {
       runId,
     })
   } catch (error) {
-    if (error instanceof AiModelFactoryError) return jsonError(400, 'Model selection unavailable.', error.code)
+    if (error instanceof AiModelFactoryError) {
+      const { t } = await resolveTranslations()
+      return jsonError(400, t('ai_assistant.errors.modelSelectionUnavailable'), error.code)
+    }
     if (error instanceof RuntimeBaseurlNotAllowlistedError || error instanceof StoredAiBaseUrlNotAllowlistedError) {
       const { t } = await resolveTranslations()
       const messageKey = error instanceof StoredAiBaseUrlNotAllowlistedError

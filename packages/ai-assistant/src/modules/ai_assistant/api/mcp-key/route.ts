@@ -1,9 +1,10 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAiRequestAuth, getAiRequestContainer } from '../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
 import { createApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getUserRoleIds } from '../../lib/user-role-ids'
@@ -37,10 +38,16 @@ export async function POST(req: NextRequest) {
   try {
     const raw = await req.json().catch(() => ({}))
     const parsed = bodySchema.safeParse(raw ?? {})
-    if (!parsed.success) return NextResponse.json({ error: 'Invalid key request' }, { status: 400 })
+    if (!parsed.success) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('ai_assistant.errors.invalidKeyRequest') }, { status: 400 })
+    }
     const body = parsed.data
 
-    if (auth.isApiKey || !auth.tenantId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    if (auth.isApiKey || !auth.tenantId) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
+    }
     const container = await getAiRequestContainer(req)
     const em = container.resolve<EntityManager>('em')
 

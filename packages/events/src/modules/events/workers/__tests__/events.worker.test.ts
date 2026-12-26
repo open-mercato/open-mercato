@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import type { JobContext } from '@open-mercato/queue'
+import { createQueue } from '@open-mercato/queue/factory'
 import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -512,6 +514,47 @@ describe('Events Worker', () => {
       expect(completed).toHaveBeenCalledTimes(1)
       expect(transient).toHaveBeenCalledTimes(2)
     })
+
+    const redisUrl = process.env.QUEUE_TEST_REDIS_URL
+    const itWithRedis = redisUrl ? it : it.skip
+    itWithRedis('retries only unfinished subscribers on the original BullMQ job after an isolated enqueue failure', async () => {
+      const completed = jest.fn()
+      const transient = jest.fn().mockRejectedValueOnce(new Error('retry')).mockResolvedValue(undefined)
+      const enqueueQueuedRetry = jest.fn().mockRejectedValue(new Error('unavailable'))
+      const bus = createBusWith([
+        { id: 'events:a', event: 'test.event', persistent: true, handler: completed },
+        { id: 'events:b', event: 'test.event', persistent: true, handler: transient },
+      ])
+      const { resolve } = createMockContext({ ...bus, enqueueQueuedRetry })
+      const queue = createQueue<WorkerJob['payload']>(`events-checkpoint-${randomUUID()}`, 'async', {
+        connection: { url: redisUrl }, attempts: 2, concurrency: 1,
+      })
+      const attempts: Array<{ id: string; attempt: number; retryState: unknown }> = []
+      try {
+        await queue.process(async (job, ctx) => {
+          attempts.push({ id: ctx.jobId, attempt: ctx.attemptNumber, retryState: job.metadata?.retryState })
+          await handle(job, { ...ctx, resolve })
+        })
+        const id = await queue.enqueue({ event: 'test.event', payload: { data: 'test' } })
+        const deadline = Date.now() + 15_000
+        let counts = await queue.getJobCounts()
+        while (!counts.completed && !counts.failed && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          counts = await queue.getJobCounts()
+        }
+        expect(counts).toMatchObject({ completed: 1, failed: 0, waiting: 0, active: 0 })
+        expect(attempts).toEqual([
+          { id, attempt: 1, retryState: undefined },
+          { id, attempt: 2, retryState: { targetSubscriberIds: ['events:b'] } },
+        ])
+        expect(enqueueQueuedRetry).toHaveBeenCalledTimes(1)
+        expect(completed).toHaveBeenCalledTimes(1)
+        expect(transient).toHaveBeenCalledTimes(2)
+      } finally {
+        await queue.clear().catch(() => undefined)
+        await queue.close()
+      }
+    }, 30_000)
 
     it('falls back to throwing when isolated retry enqueue fails', async () => {
       const bus = createBusWith([

@@ -1,3 +1,4 @@
+import { reportAiAssistantError } from './report-ai-assistant-error'
 import {
   assertStaticallySafeOutboundUrl,
   safeOutboundFetch,
@@ -107,7 +108,11 @@ export function createHardenedAiFetch(
     }
 
     if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel?.().catch(() => {})
+      try {
+        await response.body?.cancel()
+      } catch (error) {
+        reportAiAssistantError(error, 'ai_assistant.provider_redirect_body_cancel_failed', { status: response.status })
+      }
       throw new AiOutboundRedirectError(response.status)
     }
     return response

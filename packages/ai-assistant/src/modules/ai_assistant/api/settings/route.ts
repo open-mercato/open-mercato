@@ -7,7 +7,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAiRequestAuth, getAiRequestContainer } from '../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -548,12 +548,13 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  if (auth.isApiKey || !auth.tenantId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const { t } = await resolveTranslations()
+  if (auth.isApiKey || !auth.tenantId) return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
   const scopeContainer = await getAiRequestContainer(req)
   const manager = scopeContainer.resolve<RbacService>('rbacService')
   if (!await manager.userHasAllFeatures(auth.sub, ['ai_assistant.settings.manage'], {
     tenantId: auth.tenantId, organizationId: auth.orgId,
-  })) return NextResponse.json({ error: 'Forbidden', code: 'forbidden' }, { status: 403 })
+  })) return NextResponse.json({ error: t('api.errors.forbidden'), code: 'forbidden' }, { status: 403 })
 
   let parsedBody: unknown
   try {
@@ -620,7 +621,7 @@ export async function PUT(req: NextRequest) {
           })
         } catch (error) {
           reportAiAssistantError(error, 'ai_assistant.settings_allowlist_failed')
-          return NextResponse.json({ error: 'Model selection unavailable' }, { status: 503 })
+          return NextResponse.json({ error: t('ai_assistant.errors.modelSelectionUnavailable') }, { status: 503 })
         }
       }
       putEffectiveAllowlist = intersectAllowlists(
@@ -630,7 +631,7 @@ export async function PUT(req: NextRequest) {
       )
     } catch (error) {
       reportAiAssistantError(error, 'ai_assistant.settings_allowlist_failed')
-      return NextResponse.json({ error: 'Model selection unavailable' }, { status: 503 })
+      return NextResponse.json({ error: t('ai_assistant.errors.modelSelectionUnavailable') }, { status: 503 })
     }
 
     if (providerId && putEffectiveAllowlist) {
@@ -754,10 +755,10 @@ export async function PUT(req: NextRequest) {
         if (verifySelectedModel && putEffectiveAllowlist) {
           const pair = resolveRequestedModel(selection)
           if (!isProviderAllowedInEffective(putEffectiveAllowlist, pair.providerId)) {
-            throw new CrudHttpError(400, { error: 'Provider is not allowed.', code: 'provider_not_allowlisted' })
+            throw new CrudHttpError(400, { error: t('ai_assistant.errors.providerNotAllowed'), code: 'provider_not_allowlisted' })
           }
           if (!isProviderModelAllowedInEffective(putEffectiveAllowlist, pair.providerId, pair.modelId)) {
-            throw new CrudHttpError(400, { error: 'Model is not allowed.', code: 'model_not_allowlisted' })
+            throw new CrudHttpError(400, { error: t('ai_assistant.errors.modelNotAllowed'), code: 'model_not_allowlisted' })
           }
         }
         if (baseURL && requiresScopedCheck) assertRuntimeBaseurlForModelInput(baseURL, baseurlAllowlist, selection)
@@ -808,7 +809,9 @@ export async function PUT(req: NextRequest) {
       updatedAt: row.updatedAt,
     })
   } catch (error) {
-    if (error instanceof AiModelFactoryError) return NextResponse.json({ code: error.code, error: 'Model selection unavailable.' }, { status: 400 })
+    if (error instanceof AiModelFactoryError) {
+      return NextResponse.json({ code: error.code, error: t('ai_assistant.errors.modelSelectionUnavailable') }, { status: 400 })
+    }
     if (error instanceof RuntimeBaseurlNotAllowlistedError) {
       return baseurlNotAllowlistedResponse(error.code)
     }

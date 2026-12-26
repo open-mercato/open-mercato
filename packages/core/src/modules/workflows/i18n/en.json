@@ -1630,6 +1630,7 @@
   "workflows.selectors.agent.close": "Close agent picker",
   "workflows.selectors.businessRule.close": "Close business rule picker",
   "workflows.selectors.workflow.close": "Close workflow picker",
+  "workflows.settings.unavailable": "Workflow settings are unavailable. Try again later.",
   "workflows.signals.awaiting": "Waiting for signal",
   "workflows.signals.correlationKey": "Correlation Key",
   "workflows.signals.errors.deliveryFailed": "Failed to deliver signal",

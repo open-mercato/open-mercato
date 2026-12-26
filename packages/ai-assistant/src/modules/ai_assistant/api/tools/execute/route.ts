@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAiRequestAuth, getAiRequestContainer } from '../../../lib/request-scope'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { executeTool } from '../../../lib/tool-executor'
 import { loadAllModuleTools } from '../../../lib/tool-loader'
@@ -120,7 +120,10 @@ export async function POST(req: NextRequest) {
       toolName: z.string().trim().min(1).max(256),
       args: z.record(z.string(), z.unknown()).default({}),
     }).safeParse(await req.json().catch(() => null))
-    if (!parsed.success) return NextResponse.json({ error: 'Invalid tool request' }, { status: 400 })
+    if (!parsed.success) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('ai_assistant.errors.invalidToolRequest') }, { status: 400 })
+    }
     const { toolName, args } = parsed.data
     auditedToolName = toolName
     auditedArgs = args

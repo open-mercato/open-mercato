@@ -815,20 +815,14 @@ export async function findApplicableRules(
   ruleDiscoveryOptionsSchema.parse(options)
 
   const { entityType, eventType, tenantId, organizationId, ruleType } = options
-  const baseWhere: Record<string, unknown> = {
+  const baseWhere = {
     entityType,
     tenantId,
     organizationId,
     enabled: true,
     deletedAt: null,
-  }
-
-  if (eventType) {
-    baseWhere.$or = [{ eventType }, { eventType: null }]
-  }
-
-  if (ruleType) {
-    baseWhere.ruleType = ruleType
+    ...(eventType ? { $or: [{ eventType }, { eventType: null }] } : {}),
+    ...(ruleType ? { ruleType } : {}),
   }
 
   const decryptScope = { tenantId, organizationId }
@@ -846,11 +840,11 @@ export async function findApplicableRules(
         {
           ...baseWhere,
           id: { $in: cached.ruleIds },
-        } as any,
+        },
         {
           orderBy: { priority: 'DESC', ruleId: 'ASC' },
           limit: MAX_RULES_PER_EXECUTION + 1,
-        } as any,
+        },
         decryptScope,
       )
       const byId = new Map(cachedRules.map((rule) => [rule.id, rule]))
@@ -862,11 +856,11 @@ export async function findApplicableRules(
     rules = await findWithDecryption(
       pgEm,
       BusinessRule,
-      baseWhere as any,
+      baseWhere,
       {
         orderBy: { priority: 'DESC', ruleId: 'ASC' },
         limit: MAX_RULES_PER_EXECUTION + 1,
-      } as any,
+      },
       decryptScope,
     )
 

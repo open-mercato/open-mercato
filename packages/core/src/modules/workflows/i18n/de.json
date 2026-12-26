@@ -1630,6 +1630,7 @@
   "workflows.selectors.agent.close": "Agentenauswahl schließen",
   "workflows.selectors.businessRule.close": "Geschäftsregel-Auswahl schließen",
   "workflows.selectors.workflow.close": "Workflow-Auswahl schließen",
+  "workflows.settings.unavailable": "Die Workflow-Einstellungen sind nicht verfügbar. Versuchen Sie es später erneut.",
   "workflows.signals.awaiting": "Wartet auf Signal",
   "workflows.signals.correlationKey": "Korrelationsschlüssel",
   "workflows.signals.errors.deliveryFailed": "Signal konnte nicht zugestellt werden",

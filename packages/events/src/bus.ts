@@ -422,30 +422,30 @@ function registerBroadcastCoalescerShutdownHook(): void {
     () => flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
     { deadlineMs: BROADCAST_FLUSH_DEADLINE_MS },
   )
-  const flushAllImmediate = () => Promise.allSettled(
-    isDeferredShutdownEnabled()
-      ? []
-      : [
-          flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
-          flushRoutedEventsProducer(),
-        ],
-  )
+  const flushImmediate = async (beforeExit: boolean) => {
+    const deferred = isDeferredShutdownEnabled()
+    if (deferred && !beforeExit) return
+    const results = await Promise.allSettled([
+      flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
+      ...(deferred ? [] : [flushRoutedEventsProducer()]),
+    ])
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        logger.warn('Failed to flush pending events during shutdown', { err: result.reason })
+      }
+    }
+  }
   const handleSignal = (signal: NodeJS.Signals) => {
-    void flushAllImmediate()
-      .catch(() => {})
-      .finally(() => {
-        if (process.listenerCount(signal) === 0) {
-          process.kill(process.pid, signal)
-        }
-      })
+    void flushImmediate(false).finally(() => {
+      if (process.listenerCount(signal) === 0) {
+        process.kill(process.pid, signal)
+      }
+    })
   }
   process.once('SIGTERM', () => handleSignal('SIGTERM'))
   process.once('SIGINT', () => handleSignal('SIGINT'))
   process.once('beforeExit', () => {
-    void Promise.allSettled([
-      flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
-      ...(isDeferredShutdownEnabled() ? [] : [flushRoutedEventsProducer()]),
-    ]).catch(() => {})
+    void flushImmediate(true)
   })
   ;(globalThis as Record<string, unknown>)[BROADCAST_COALESCER_SHUTDOWN_KEY] = true
 }

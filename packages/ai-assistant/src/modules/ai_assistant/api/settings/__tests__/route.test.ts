@@ -28,6 +28,7 @@ jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
 const authMock = jest.fn()
 const userHasAllFeaturesMock = jest.fn()
 const createRequestContainerMock = jest.fn()
+const getSnapshotMock = jest.fn().mockResolvedValue(null)
 const upsertDefaultMock = jest.fn()
 const clearDefaultMock = jest.fn()
 const getDefaultMock = jest.fn()
@@ -73,7 +74,7 @@ jest.mock('../../../lib/baseurl-allowlist', () => ({
 
 jest.mock('../../../data/repositories/AiTenantModelAllowlistRepository', () => ({
   AiTenantModelAllowlistRepository: jest.fn().mockImplementation(() => ({
-    getSnapshot: jest.fn().mockResolvedValue(null),
+    getSnapshot: getSnapshotMock,
   })),
 }))
 
@@ -109,6 +110,16 @@ jest.mock('../../../lib/model-factory', () => ({
   resolveAllowRuntimeOverride: (...args: unknown[]) => resolveAllowRuntimeOverrideMock(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/i18n/server'),
+  resolveTranslations: async () => {
+    const { createTranslator, createFallbackTranslator } = jest.requireActual('@open-mercato/shared/lib/i18n/translate')
+    const dict = jest.requireActual('../../../i18n/pl.json')
+    return { t: createTranslator(dict), translate: createFallbackTranslator(dict) }
+  },
+}))
+
+import { AiModelFactoryError } from '../../../lib/model-factory'
 import { NextRequest } from 'next/server'
 import { llmProviderRegistry } from '@open-mercato/shared/lib/ai/llm-provider-registry'
 import { GET, PUT, DELETE } from '../route'
@@ -204,6 +215,26 @@ describe('PUT /api/ai_assistant/settings', () => {
     const response = await PUT(buildRequest('PUT', 'not-json') as any)
 
     expect(response.status).toBe(400)
+  })
+
+  it('returns a localized service error when the tenant allowlist is unavailable', async () => {
+    getSnapshotMock.mockRejectedValueOnce(new Error('Failed to read tenant allowlist'))
+    const response = await PUT(buildRequest('PUT', { modelId: 'gpt-5-mini' }) as NextRequest)
+
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'Wybór modelu jest niedostępny.' })
+    expect(upsertDefaultMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the factory error code when localizing a rejected model selection', async () => {
+    upsertDefaultMock.mockRejectedValueOnce(new AiModelFactoryError('allowlist_no_allowed_model', 'Internal detail'))
+    const response = await PUT(buildRequest('PUT', { modelId: 'gpt-5-mini' }) as NextRequest)
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      code: 'allowlist_no_allowed_model',
+      error: 'Wybór modelu jest niedostępny.',
+    })
   })
 
   it('upserts the override and returns the saved row on success', async () => {
