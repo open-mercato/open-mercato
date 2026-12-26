@@ -1,3 +1,5 @@
+import { countDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import { parseLocaleDecimal, parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { POINT_MAX_AREA_HA, validatePlotGeometry, type EudrPlotGeometryType } from '../lib/geometry'
 import type { Translator } from './formConfig'
@@ -41,12 +43,12 @@ export function parsePlotAreaInput(value: unknown, translate: Translator): numbe
   if (typeof value !== 'string' && typeof value !== 'number') return null
   const text = String(value).trim()
   if (!text.length) return null
-  const parsed = Number(text)
-  if (!Number.isFinite(parsed)) {
+  const decimal = parseLocaleDecimal(text)
+  if (decimal === null || countDecimalPlaces(decimal) > 4) {
     const message = translate('eudr.plots.form.areaHaInvalid')
     throw createCrudFormError(message, { areaHa: message })
   }
-  return parsed
+  return Number(decimal)
 }
 
 export function assertPointAreaWithinLimit(
@@ -68,8 +70,6 @@ export function assertPointAreaWithinLimit(
 export function pointAreaExceedsLimit(plotType: EudrPlotGeometryType, areaHa: unknown): boolean {
   if (plotType !== 'point') return false
   if (typeof areaHa !== 'string' && typeof areaHa !== 'number') return false
-  const text = String(areaHa).trim()
-  if (!text.length) return false
-  const parsed = Number(text)
-  return Number.isFinite(parsed) && parsed > POINT_MAX_AREA_HA
+  const parsed = parseLocaleNumber(String(areaHa))
+  return parsed !== null && parsed > POINT_MAX_AREA_HA
 }

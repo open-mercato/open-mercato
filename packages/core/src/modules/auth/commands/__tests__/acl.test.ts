@@ -115,6 +115,8 @@ describe('auth ACL audit commands', () => {
       failChannelStatePrune?: boolean
       withChannelStatePrune?: boolean
       actorFeatures?: string[]
+      actorOrganizations?: string[] | null
+      actorTenantWideFeatures?: string[]
       assignedRoleAcl?: AclRow
       role?: TargetRow | null
       user?: TargetRow | null
@@ -181,12 +183,23 @@ describe('auth ACL audit commands', () => {
     } as unknown as EntityManager
 
     const rbacService = {
-      loadAclWithEntityManager: async () => {
+      loadAclWithEntityManager: async (
+        _em: unknown,
+        _userId: string,
+        scope?: { tenantWide?: boolean },
+      ) => {
         calls.actorAclLoads += 1
+        if (scope?.tenantWide && options.actorTenantWideFeatures !== undefined) {
+          return {
+            isSuperAdmin: false,
+            features: options.actorTenantWideFeatures,
+            organizations: options.actorOrganizations ?? null,
+          }
+        }
         return {
           isSuperAdmin: options.actorFeatures === undefined,
           features: options.actorFeatures ?? [],
-          organizations: null,
+          organizations: options.actorOrganizations ?? null,
         }
       },
       invalidateTenantCache: async (id: string) => {
@@ -534,7 +547,7 @@ describe('auth ACL audit commands', () => {
       expect(harness.calls.rollback).toBe(1)
     })
 
-    it('loads the actor ACL once when checking the assigned role and existing override', async () => {
+    it('loads the actor ACL once per scope when checking the assigned role and existing override', async () => {
       const features = ['audit_logs.view_self']
       const harness = makeHarness(
         { id: 'user-acl', isSuperAdmin: false, featuresJson: features, tenantId },
@@ -546,7 +559,7 @@ describe('auth ACL audit commands', () => {
 
       await userHandler().execute(userInput, harness.ctx)
 
-      expect(harness.calls.actorAclLoads).toBe(1)
+      expect(harness.calls.actorAclLoads).toBe(2)
       expect(harness.calls.commit).toBe(1)
     })
 
@@ -743,6 +756,38 @@ describe('auth ACL audit commands', () => {
         resourceId: userId,
         tenantId,
       })
+    })
+
+    it('allows a restricted admin to edit a deny-all user override (organizations: []) while refusing the same empty list on a role ACL', async () => {
+      const existingDenyAll: AclRow = {
+        id: 'acl-deny-all',
+        isSuperAdmin: false,
+        featuresJson: ['audit_logs.view_self'],
+        organizationsJson: [],
+        tenantId,
+      }
+      const restrictedActor = {
+        actorFeatures: ['audit_logs.view_self'],
+        actorOrganizations: ['org-1'],
+        actorTenantWideFeatures: [],
+      }
+
+      const userHarness = makeHarness(existingDenyAll, restrictedActor)
+      await expect(userHandler().execute({
+        ...userInput,
+        features: ['audit_logs.view_self'],
+        organizations: [],
+      }, userHarness.ctx)).resolves.toMatchObject({
+        resourceId: userId,
+        tenantId,
+      })
+
+      const roleHarness = makeHarness(existingDenyAll, restrictedActor)
+      await expect(roleHandler().execute({
+        ...roleInput,
+        features: ['audit_logs.view_self'],
+        organizations: [],
+      }, roleHarness.ctx)).rejects.toMatchObject({ status: 403 })
     })
   })
 

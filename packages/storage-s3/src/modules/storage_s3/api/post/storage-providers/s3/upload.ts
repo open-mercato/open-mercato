@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveStorageProviderRequest } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import {
+  isReservedStoragePath,
+  resolveStorageProviderRequest,
+} from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import {
   detectAttachmentMimeType,
   hasDangerousExecutableExtension,
@@ -90,6 +93,13 @@ export async function POST(req: Request) {
   }
 
   const keyOverride = form.get('key') ? String(form.get('key')) : null
+
+  if (keyOverride !== null && isReservedStoragePath(keyOverride)) {
+    return NextResponse.json(
+      { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
+      { status: 403 },
+    )
+  }
 
   if (keyOverride !== null && !isS3KeyScopedToTenant(keyOverride, scope.organizationId, scope.tenantId)) {
     return NextResponse.json(
@@ -236,7 +246,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Missing file, blocked file type, or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Key override not scoped to this tenant', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Key override not scoped to this tenant or targets a reserved system partition', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload too large or tenant storage quota exceeded', schema: z.object({ error: z.string() }) },
       ],
     },

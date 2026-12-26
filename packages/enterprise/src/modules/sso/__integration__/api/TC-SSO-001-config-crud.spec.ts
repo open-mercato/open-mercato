@@ -18,7 +18,11 @@ test.describe('TC-SSO-001: SSO Config CRUD', () => {
       // Update
       const updateResponse = await apiRequest(request, 'PUT', `/api/sso/config/${configId}`, {
         token,
-        data: { name: 'Updated Config Name', issuer: 'https://updated.example.com' },
+        data: {
+          name: 'Updated Config Name',
+          issuer: 'https://updated.example.com',
+          clientSecret: 'updated-client-secret',
+        },
       })
       expect(updateResponse.ok()).toBeTruthy()
 
