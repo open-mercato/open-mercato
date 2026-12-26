@@ -62,6 +62,8 @@ Eliminate four duplicate-delivery race conditions in `@open-mercato/core` (`work
 
 ## Progress
 
+PR: #14472
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Branch Timer & Parallel Resume Race
@@ -83,4 +85,4 @@ Eliminate four duplicate-delivery race conditions in `@open-mercato/core` (`work
 
 ### Phase 5: Validation, Review & PR Finalization
 
-- [ ] 5.1 Run validation gate, code review pass, and finalize PR
+- [x] 5.1 Run validation gate, code review pass, and finalize PR — e5a9ca45623
