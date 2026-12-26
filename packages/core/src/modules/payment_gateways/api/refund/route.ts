@@ -132,7 +132,7 @@ export const openApi = {
         { status: 404, description: 'Transaction not found in the current scope' },
         { status: 400, description: 'Amount has more decimal places than the transaction currency supports' },
         { status: 404, description: 'Transaction not found' },
-        { status: 409, description: 'Invalid payment status transition' },
+        { status: 409, description: 'Invalid payment status transition, cumulative refund ceiling exceeded, or conflicting refund operation' },
         { status: 422, description: 'Invalid payload' },
         { status: 502, description: 'Gateway provider error' },
       ],
