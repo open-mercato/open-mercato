@@ -80,7 +80,7 @@ export function resolveScaledCounts(
     teamCount: Math.max(3, Math.round(base.teams * scale)),
     projectCount: Math.max(4, Math.round(base.projects * scale)),
     memberCount: Math.max(6, Math.round(base.members * scale)),
-    taskCount: Math.max(10, Math.round(base.tasks * scale)),
+    taskCount: Math.max(16, Math.round(base.tasks * scale)),
     entryCount: Math.max(16, Math.round(base.entries * scale)),
     reportCount: Math.max(4, Math.round(base.reports * scale)),
   }

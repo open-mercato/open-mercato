@@ -755,7 +755,13 @@ export function entryIndicesForReport(ctx: StaffGeneratorContext, reportIndex: n
 export function findReportForEntry(
   ctx: StaffGeneratorContext,
   entryIndex: number,
-): { reportIndex: number; reportId: string; status: StaffTimeReportStatus; closedAt: Date | null } | null {
+): {
+  reportIndex: number
+  reportId: string
+  status: StaffTimeReportStatus
+  nonbillableMode: (typeof REPORT_NONBILLABLE_MODES)[number]
+  closedAt: Date | null
+} | null {
   const projectCount = ctx.refs.projects.length
   const projectIndex = entryIndex % projectCount
   const projectReports = reportsForProjectCount(ctx.reportCount, projectCount, projectIndex)
@@ -770,12 +776,15 @@ export function findReportForEntry(
 
   const reportIndex = projectIndex + slot * projectCount
   const status = REPORT_STATUSES[reportIndex % REPORT_STATUSES.length]
+  const nonbillableMode =
+    REPORT_NONBILLABLE_MODES[Math.floor(reportIndex / REPORT_STATUSES.length) % REPORT_NONBILLABLE_MODES.length]
   const createdAt = addDays(ctx.anchor, -(reportIndex % 30))
   const closedAt = status === 'closed' ? addDays(createdAt, 1) : null
   return {
     reportIndex,
     reportId: seedRecordId(ctx.namespace, 'time-report', reportIndex),
     status,
+    nonbillableMode,
     closedAt,
   }
 }
@@ -828,7 +837,8 @@ export function planTimeEntry(ctx: StaffGeneratorContext, entryIndex: number): P
   })
   const startHour = 8 + (entryIndex % 6)
   const startedAt = new Date(entryDateObj.getTime() + startHour * 60 * MINUTE_MS)
-  const endedAt = new Date(startedAt.getTime() + durationMinutes * MINUTE_MS)
+  const breakMinutes = durationMinutes >= 180 ? 15 : 0
+  const endedAt = new Date(startedAt.getTime() + (durationMinutes + breakMinutes) * MINUTE_MS)
 
   const isBillable = entryIndex % 5 !== 4
   const hasRateOverride = isBillable && entryIndex % 5 === 0
@@ -844,8 +854,13 @@ export function planTimeEntry(ctx: StaffGeneratorContext, entryIndex: number): P
   const applicableRateAmount = rateOverrideAmount ?? project.hourlyRate
 
   const reportLink = findReportForEntry(ctx, entryIndex)
-  const lockedReportId = reportLink && reportLink.status === 'closed' ? reportLink.reportId : null
-  const lockedAt = reportLink && reportLink.status === 'closed' ? reportLink.closedAt : null
+  const isLockedByReport = Boolean(
+    reportLink
+    && reportLink.status === 'closed'
+    && (isBillable || reportLink.nonbillableMode !== 'exclude'),
+  )
+  const lockedReportId = isLockedByReport ? reportLink!.reportId : null
+  const lockedAt = isLockedByReport ? reportLink!.closedAt : null
   const source = TIME_ENTRY_SOURCES[entryIndex % TIME_ENTRY_SOURCES.length]
   const notes = `${ENTRY_NOTE_TEMPLATES[entryIndex % ENTRY_NOTE_TEMPLATES.length]} [${project.code} #${entryIndex + 1}]`
 
@@ -1001,8 +1016,9 @@ export function planTimeReport(ctx: StaffGeneratorContext, reportIndex: number):
   const reference = `${REPORT_REFERENCE_PREFIX}-${year}-${nsShort}-${String(reportIndex + 1).padStart(4, '0')}`
   const periodKind = REPORT_PERIOD_KINDS[reportIndex % REPORT_PERIOD_KINDS.length]
   const grouping = REPORT_GROUPINGS[reportIndex % REPORT_GROUPINGS.length]
-  const nonbillableMode = REPORT_NONBILLABLE_MODES[reportIndex % REPORT_NONBILLABLE_MODES.length]
   const status = REPORT_STATUSES[reportIndex % REPORT_STATUSES.length]
+  const nonbillableMode =
+    REPORT_NONBILLABLE_MODES[Math.floor(reportIndex / REPORT_STATUSES.length) % REPORT_NONBILLABLE_MODES.length]
   const createdAt = addDays(ctx.anchor, -(reportIndex % 30))
   const closedAt = status === 'closed' ? addDays(createdAt, 1) : null
   const periodTo = isoDateOnly(addDays(ctx.anchor, -1))
@@ -1047,45 +1063,48 @@ export function buildReportBatch(
     const plan = planTimeReport(ctx, reportIndex)
     const actorUserId = owners.length > 0 ? owners[reportIndex % owners.length] : null
 
-    let totalBillableMinutes = 0
-    let totalNonbillableMinutes = 0
+    const isClosed = plan.status === 'closed'
+    let totalBillableMinutes: number | null = isClosed ? 0 : null
+    let totalNonbillableMinutes: number | null = isClosed ? 0 : null
     const billableAmounts: string[] = []
 
-    for (const entryIndex of plan.entryIndices) {
-      const entry = planTimeEntry(ctx, entryIndex)
-      if (!entry.isBillable && plan.nonbillableMode === 'exclude') continue
+    if (isClosed) {
+      for (const entryIndex of plan.entryIndices) {
+        const entry = planTimeEntry(ctx, entryIndex)
+        if (!entry.isBillable && plan.nonbillableMode === 'exclude') continue
 
-      const frozenAmount = computeTimeEntryMoneyAmount({
-        isBillable: entry.isBillable,
-        roundedMinutes: entry.roundedMinutes,
-        rateAmount: entry.applicableRateAmount,
-        currencyCode: plan.project.currencyCode,
-      })
+        const frozenAmount = computeTimeEntryMoneyAmount({
+          isBillable: entry.isBillable,
+          roundedMinutes: entry.roundedMinutes,
+          rateAmount: entry.applicableRateAmount,
+          currencyCode: plan.project.currencyCode,
+        })
 
-      if (entry.isBillable) {
-        totalBillableMinutes += entry.roundedMinutes
-        if (frozenAmount !== null) billableAmounts.push(frozenAmount)
-      } else {
-        totalNonbillableMinutes += entry.roundedMinutes
+        if (entry.isBillable) {
+          totalBillableMinutes = (totalBillableMinutes ?? 0) + entry.roundedMinutes
+          if (frozenAmount !== null) billableAmounts.push(frozenAmount)
+        } else {
+          totalNonbillableMinutes = (totalNonbillableMinutes ?? 0) + entry.roundedMinutes
+        }
+
+        rows.staff_time_report_entries.push({
+          id: seedRecordId(ctx.namespace, 'report-entry', reportIndex, entryIndex),
+          tenant_id: ctx.scope.tenantId,
+          organization_id: ctx.scope.organizationId,
+          report_id: plan.id,
+          time_entry_id: entry.id,
+          frozen_raw_minutes: entry.durationMinutes,
+          frozen_rounded_minutes: entry.roundedMinutes,
+          frozen_rate_amount: entry.isBillable ? entry.applicableRateAmount : null,
+          frozen_currency_code: plan.project.currencyCode,
+          frozen_amount: frozenAmount,
+          frozen_is_billable: entry.isBillable,
+          created_at: plan.createdAt,
+        })
       }
-
-      rows.staff_time_report_entries.push({
-        id: seedRecordId(ctx.namespace, 'report-entry', reportIndex, entryIndex),
-        tenant_id: ctx.scope.tenantId,
-        organization_id: ctx.scope.organizationId,
-        report_id: plan.id,
-        time_entry_id: entry.id,
-        frozen_raw_minutes: entry.durationMinutes,
-        frozen_rounded_minutes: entry.roundedMinutes,
-        frozen_rate_amount: entry.isBillable ? entry.applicableRateAmount : null,
-        frozen_currency_code: plan.project.currencyCode,
-        frozen_amount: frozenAmount,
-        frozen_is_billable: entry.isBillable,
-        created_at: plan.createdAt,
-      })
     }
 
-    const totalAmount = sumMoneyAmounts(plan.project.currencyCode, billableAmounts)
+    const totalAmount = isClosed ? sumMoneyAmounts(plan.project.currencyCode, billableAmounts) : null
 
     rows.staff_time_reports.push({
       id: plan.id,

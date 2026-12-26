@@ -416,9 +416,8 @@ export async function runStaffPerfSeed(
 
   const effectiveAnchor = resolveResumeAnchor(existingState, options)
   options = { ...options, anchor: effectiveAnchor }
-  let anchorDate: Date
   try {
-    anchorDate = parseAnchorDate(options.anchor)
+    parseAnchorDate(options.anchor)
   } catch {
     deps.writeError(`[staff:seed-perf] --anchor: invalid date ${options.anchor}`)
     return SEED_PERF_EXIT.usage
@@ -485,10 +484,42 @@ export async function runStaffPerfSeed(
       db,
       { moduleName: STAFF_PERF_SUITE, scope, outDir: options.outDir },
       async (): Promise<SeedPerfExitCode> => {
+        let lockedExistingState: StaffSeedState | null
+        try {
+          lockedExistingState = await readSeedState(options.outDir, staffSeedStateSchema)
+        } catch (error) {
+          deps.writeError(`[staff:seed-perf] cannot read seed state: ${errorMessage(error)}`)
+          return SEED_PERF_EXIT.usage
+        }
+        const lockedEffectiveAnchor = resolveResumeAnchor(lockedExistingState, options)
+        let lockedAnchorDate: Date
+        try {
+          lockedAnchorDate = parseAnchorDate(lockedEffectiveAnchor)
+        } catch {
+          deps.writeError(`[staff:seed-perf] --anchor: invalid date ${lockedEffectiveAnchor}`)
+          return SEED_PERF_EXIT.usage
+        }
+        const lockedIdentity: StaffSeedIdentity = {
+          ...identity,
+          anchor: lockedEffectiveAnchor,
+        }
+        const lockedDecision = decideResume(lockedExistingState, lockedIdentity, options.resume, {
+          progressLimits: {
+            nextMemberIndex: scaled.memberCount,
+            nextTaskIndex: scaled.taskCount,
+            nextEntryIndex: scaled.entryCount,
+            nextReportIndex: scaled.reportCount,
+          },
+        })
+        if (lockedDecision.kind === 'error') {
+          deps.writeError(`[staff:seed-perf] ${lockedDecision.message}`)
+          return SEED_PERF_EXIT.usage
+        }
+
         const encryptionService = resolvePerfEncryptionService(container, em)
         const encryptionEnabled = isTenantDataEncryptionEnabled()
         deps.writeLine(
-          `[staff:seed-perf] profile=${options.profile} tier=${options.tier} scale=${options.scale} members=${scaled.memberCount} tasks=${scaled.taskCount} entries=${scaled.entryCount} reports=${scaled.reportCount} seed=${options.seed} anchor=${options.anchor} encryption=${encryptionEnabled ? 'on' : 'off'} out=${options.outDir}`,
+          `[staff:seed-perf] profile=${options.profile} tier=${options.tier} scale=${options.scale} members=${scaled.memberCount} tasks=${scaled.taskCount} entries=${scaled.entryCount} reports=${scaled.reportCount} seed=${options.seed} anchor=${lockedEffectiveAnchor} encryption=${encryptionEnabled ? 'on' : 'off'} out=${options.outDir}`,
         )
 
         let state: StaffSeedState
@@ -503,12 +534,12 @@ export async function runStaffPerfSeed(
           }
 
           schema = await inspectSchemas(db, ALL_STAFF_INSPECT_TABLES)
-          const baseline = decision.kind === 'resume'
-            ? decision.state.baseline
+          const baseline = lockedDecision.kind === 'resume'
+            ? lockedDecision.state.baseline
             : await captureStaffTableCounts(db, scope, schema)
 
           const nonEmptyCheck = checkNonEmptyGuard({
-            decisionKind: decision.kind,
+            decisionKind: lockedDecision.kind,
             existingCount: baseline.staff_team_members,
             allowNonEmpty: options.allowNonEmpty,
             tableLabel: 'staff_team_members',
@@ -516,6 +547,166 @@ export async function runStaffPerfSeed(
           if (!nonEmptyCheck.ok) {
             deps.writeError(`[staff:seed-perf] ${nonEmptyCheck.message}`)
             return SEED_PERF_EXIT.usage
+          }
+
+          // Inspect existing dictionaries/routing read-only BEFORE any DB mutation so guard failures
+          // (fresh collisions or resume checksum drift) commit zero rows.
+          const preDictionaries = await loadDicts(em, scope)
+          const preExistingRoutingCategories = await loadRouting(em, scope)
+
+          const preSetupBundle = buildStaffSetupBundle({
+            profile,
+            tier: options.tier,
+            scope,
+            namespace,
+            anchor: lockedAnchorDate,
+            teamCount: scaled.teamCount,
+            projectCount: scaled.projectCount,
+            owners,
+            dictionaries: preDictionaries,
+            existingRoutingCategories: preExistingRoutingCategories,
+          })
+
+          const preCtx: StaffGeneratorContext = {
+            profile,
+            tier: options.tier,
+            seed: options.seed,
+            anchor: lockedAnchorDate,
+            scale: options.scale,
+            scope,
+            namespace,
+            ...scaled,
+            refs: preSetupBundle.refs,
+          }
+
+          if (lockedDecision.kind === 'fresh') {
+            const firstMemberBatch = buildMemberBatch(preCtx, 0, 1)
+            const firstTaskBatch = buildTaskBatch(preCtx, 0, 1)
+            const firstEntryBatch = buildEntryBatch(preCtx, 0, 1)
+            const firstReportBatch = buildReportBatch(preCtx, 0, 1)
+
+            const collisionChecks: Array<{ table: string; column: string; values: string[] }> = [
+              {
+                table: 'staff_team_members',
+                column: 'id',
+                values: firstMemberBatch.rows.staff_team_members.map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_teams',
+                column: 'id',
+                values: preSetupBundle.rows.staff_teams.map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_team_roles',
+                column: 'id',
+                values: preSetupBundle.rows.staff_team_roles.map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_time_projects',
+                column: 'id',
+                values: preSetupBundle.rows.staff_time_projects.map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_time_projects',
+                column: 'code',
+                values: preSetupBundle.refs.projects.map((project) => project.code),
+              },
+              {
+                table: 'staff_time_tags',
+                column: 'id',
+                values: preSetupBundle.rows.staff_time_tags.map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_time_tags',
+                column: 'slug',
+                values: preSetupBundle.refs.tags.map((tag) => tag.slug),
+              },
+              {
+                table: 'staff_time_task_statuses',
+                column: 'id',
+                values: preSetupBundle.rows.staff_time_task_statuses.slice(0, 64).map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_support_routing_rules',
+                column: 'id',
+                values: preSetupBundle.rows.staff_support_routing_rules.map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_time_tasks',
+                column: 'id',
+                values: firstTaskBatch.rows.staff_time_tasks.map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_support_tickets',
+                column: 'id',
+                values: firstTaskBatch.rows.staff_support_tickets.map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_time_entries',
+                column: 'id',
+                values: firstEntryBatch.rows.staff_time_entries.map((row) => String(row.id)),
+              },
+              {
+                table: 'staff_time_reports',
+                column: 'id',
+                values: firstReportBatch.rows.staff_time_reports.map((row) => String(row.id)),
+              },
+              {
+                table: 'custom_field_values',
+                column: 'id',
+                values: firstMemberBatch.customFields.map((draft) => customFieldRowId(namespace, draft)),
+              },
+            ]
+
+            let totalCollisions = 0
+            const conflictingKeys: string[] = []
+            for (const check of collisionChecks) {
+              if (!check.values.length) continue
+              const found = await countByColumnValues(
+                db,
+                check.table,
+                check.column,
+                scope,
+                check.values,
+                { schema, includeDeleted: true },
+              )
+              if (found > 0) {
+                totalCollisions += found
+                conflictingKeys.push(`${check.table}.${check.column}`)
+              }
+            }
+
+            const collision = checkFreshCollisionGuard({
+              decisionKind: lockedDecision.kind,
+              existingRowCount: totalCollisions,
+              conflictingKeys,
+            })
+            if (!collision.ok) {
+              deps.writeError(`[staff:seed-perf] ${collision.message}`)
+              return SEED_PERF_EXIT.usage
+            }
+          }
+
+          if (lockedDecision.kind === 'resume') {
+            const preInputsChecksum = computeInputsChecksum({
+              refs: {
+                owners,
+                activityTypes: preDictionaries.activityTypes.map((entry) => entry.value),
+                addressTypes: preDictionaries.addressTypes.map((entry) => entry.value),
+                supportCategories: preDictionaries.supportCategories.map((entry) => entry.value),
+              },
+              encryptionEnabled,
+            })
+            const preChecksumGuard = checkInputsChecksumGuard({
+              decisionKind: lockedDecision.kind,
+              savedChecksum: lockedDecision.state.inputsChecksum,
+              currentChecksum: preInputsChecksum,
+              detail: 'owners, dictionaries, or encryption setting changed',
+            })
+            if (!preChecksumGuard.ok) {
+              deps.writeError(`[staff:seed-perf] ${preChecksumGuard.message}`)
+              return SEED_PERF_EXIT.usage
+            }
           }
 
           await em.transactional(async (transactionalEm) => {
@@ -529,7 +720,7 @@ export async function runStaffPerfSeed(
             tier: options.tier,
             scope,
             namespace,
-            anchor: anchorDate,
+            anchor: lockedAnchorDate,
             teamCount: scaled.teamCount,
             projectCount: scaled.projectCount,
             owners,
@@ -541,53 +732,12 @@ export async function runStaffPerfSeed(
             profile,
             tier: options.tier,
             seed: options.seed,
-            anchor: anchorDate,
+            anchor: lockedAnchorDate,
             scale: options.scale,
             scope,
             namespace,
             ...scaled,
             refs: setupBundle.refs,
-          }
-
-          const firstMemberId = buildMemberBatch(ctx, 0, 1).rows.staff_team_members[0]?.id
-          if (decision.kind === 'fresh' && typeof firstMemberId === 'string') {
-            const existingMembers = await countByColumnValues(
-              db,
-              'staff_team_members',
-              'id',
-              scope,
-              [firstMemberId],
-              { schema, includeDeleted: true },
-            )
-            const existingProjects = await countByColumnValues(
-              db,
-              'staff_time_projects',
-              'code',
-              scope,
-              setupBundle.refs.projects.slice(0, 4).map((project) => project.code),
-              { schema, includeDeleted: true },
-            )
-            const existingTags = await countByColumnValues(
-              db,
-              'staff_time_tags',
-              'slug',
-              scope,
-              setupBundle.refs.tags.slice(0, 4).map((tag) => tag.slug),
-              { schema, includeDeleted: true },
-            )
-            const collision = checkFreshCollisionGuard({
-              decisionKind: decision.kind,
-              existingRowCount: existingMembers + existingProjects + existingTags,
-              conflictingKeys: [
-                ...(existingMembers > 0 ? ['staff_team_members.id'] : []),
-                ...(existingProjects > 0 ? ['staff_time_projects.code'] : []),
-                ...(existingTags > 0 ? ['staff_time_tags.slug'] : []),
-              ],
-            })
-            if (!collision.ok) {
-              deps.writeError(`[staff:seed-perf] ${collision.message}`)
-              return SEED_PERF_EXIT.usage
-            }
           }
 
           const currentInputsChecksum = computeInputsChecksum({
@@ -601,8 +751,8 @@ export async function runStaffPerfSeed(
           })
 
           const checksumGuard = checkInputsChecksumGuard({
-            decisionKind: decision.kind,
-            savedChecksum: decision.kind === 'resume' ? decision.state.inputsChecksum : undefined,
+            decisionKind: lockedDecision.kind,
+            savedChecksum: lockedDecision.kind === 'resume' ? lockedDecision.state.inputsChecksum : undefined,
             currentChecksum: currentInputsChecksum,
             detail: 'owners, dictionaries, or encryption setting changed',
           })
@@ -625,12 +775,12 @@ export async function runStaffPerfSeed(
             customFields: {
               definitions: customFieldDefs,
               rowId: (draft) => customFieldRowId(namespace, draft),
-              createdAt: anchorDate,
+              createdAt: lockedAnchorDate,
             },
           })
 
-          if (decision.kind === 'resume') {
-            state = decision.state
+          if (lockedDecision.kind === 'resume') {
+            state = lockedDecision.state
             deps.writeLine(
               `[staff:seed-perf] resuming at member ${state.progress.nextMemberIndex}/${ctx.memberCount}, task ${state.progress.nextTaskIndex}/${ctx.taskCount}, entry ${state.progress.nextEntryIndex}/${ctx.entryCount}, report ${state.progress.nextReportIndex}/${ctx.reportCount}`,
             )
@@ -645,7 +795,7 @@ export async function runStaffPerfSeed(
               nextReportIndex: 0,
             }
             state = createInitialSeedState({
-              identity,
+              identity: lockedIdentity,
               initialProgress,
               initialCounts,
               baseline,

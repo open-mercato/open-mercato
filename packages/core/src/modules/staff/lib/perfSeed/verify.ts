@@ -47,14 +47,31 @@ export type StaffVerifyResult = {
 
 export const VERIFY_SAMPLE_SIZE = 24
 
-export function sampleIndices(totalCount: number, sampleSize: number = VERIFY_SAMPLE_SIZE): number[] {
+export function sampleIndices(
+  totalCount: number,
+  sampleSize: number = VERIFY_SAMPLE_SIZE,
+  cycle: number = 20,
+): number[] {
   if (totalCount <= 0 || sampleSize <= 0) return []
   const count = Math.min(totalCount, sampleSize)
+  if (count === totalCount) {
+    return Array.from({ length: totalCount }, (_, index) => index)
+  }
+  const mod = Math.max(1, Math.trunc(cycle))
   const indices = new Set<number>()
   for (let position = 0; position < count; position += 1) {
-    indices.add(Math.floor((position * totalCount) / count))
+    const bucketStart = Math.floor((position * totalCount) / count)
+    const bucketEnd = Math.max(bucketStart + 1, Math.floor(((position + 1) * totalCount) / count))
+    const bucketWidth = bucketEnd - bucketStart
+    const desiredResidue = position % mod
+    const delta = (desiredResidue - (bucketStart % mod) + mod) % mod
+    const candidate =
+      delta < bucketWidth
+        ? bucketStart + delta
+        : bucketStart + (position % bucketWidth)
+    indices.add(candidate)
   }
-  return Array.from(indices)
+  return Array.from(indices).sort((a, b) => a - b)
 }
 
 export async function captureStaffTableCounts(
@@ -285,7 +302,7 @@ export async function verifyStaffSeed(input: {
     }, failures)
   }
 
-  const sampledProjectIds = sampleIndices(ctx.refs.projects.length, 10).map((idx) => ctx.refs.projects[idx].id)
+  const sampledProjectIds = sampleIndices(ctx.refs.projects.length, 10, 12).map((idx) => ctx.refs.projects[idx].id)
   const projects = sampledProjectIds.length
     ? await findWithDecryption(em, StaffTimeProject, { ...baseWhere, id: { $in: sampledProjectIds } }, {}, decryptionScope)
     : []
@@ -302,7 +319,7 @@ export async function verifyStaffSeed(input: {
     }
   }
 
-  const taskBatches = sampleIndices(ctx.taskCount).map((idx) => buildTaskBatch(ctx, idx, idx + 1))
+  const taskBatches = sampleIndices(ctx.taskCount, VERIFY_SAMPLE_SIZE, 20).map((idx) => buildTaskBatch(ctx, idx, idx + 1))
   const taskRows = taskBatches.flatMap((batch) => batch.rows.staff_time_tasks)
   const ticketRows = taskBatches.flatMap((batch) => batch.rows.staff_support_tickets)
 
@@ -348,7 +365,7 @@ export async function verifyStaffSeed(input: {
     }
   }
 
-  const entryBatches = sampleIndices(ctx.entryCount).map((idx) => buildEntryBatch(ctx, idx, idx + 1))
+  const entryBatches = sampleIndices(ctx.entryCount, VERIFY_SAMPLE_SIZE, 20).map((idx) => buildEntryBatch(ctx, idx, idx + 1))
   const entryRows = entryBatches.flatMap((batch) => batch.rows.staff_time_entries)
   const entries = entryRows.length
     ? await findWithDecryption(
@@ -369,7 +386,7 @@ export async function verifyStaffSeed(input: {
     }, failures)
   }
 
-  const reportBatches = sampleIndices(ctx.reportCount, 8).map((idx) => buildReportBatch(ctx, idx, idx + 1))
+  const reportBatches = sampleIndices(ctx.reportCount, 8, 4).map((idx) => buildReportBatch(ctx, idx, idx + 1))
   const reportRows = reportBatches.flatMap((batch) => batch.rows.staff_time_reports)
   const reports = reportRows.length
     ? await findWithDecryption(

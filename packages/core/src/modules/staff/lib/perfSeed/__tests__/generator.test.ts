@@ -186,10 +186,21 @@ describe('staff perfSeed generator', () => {
     const entryById = new Map(entries.rows.staff_time_entries.map((row) => [String(row.id), row]))
     const projectById = new Map(ctx.refs.projects.map((project) => [project.id, project]))
 
+    const reportCombos = new Set<string>()
     for (const reportRow of reports.rows.staff_time_reports) {
+      reportCombos.add(`${String(reportRow.status)}:${String(reportRow.nonbillable_mode)}`)
       const reportEntries = reports.rows.staff_time_report_entries.filter(
         (re) => re.report_id === reportRow.id,
       )
+
+      if (reportRow.status === 'draft') {
+        expect(reportEntries).toHaveLength(0)
+        expect(reportRow.total_billable_minutes).toBeNull()
+        expect(reportRow.total_nonbillable_minutes).toBeNull()
+        expect(reportRow.total_amount).toBeNull()
+        continue
+      }
+
       const expectedAmounts: Array<string | null> = []
 
       for (const re of reportEntries) {
@@ -197,6 +208,10 @@ describe('staff perfSeed generator', () => {
         expect(entry).toBeDefined()
         const project = projectById.get(String(entry!.time_project_id))
         expect(project).toBeDefined()
+
+        if (reportRow.nonbillable_mode === 'exclude') {
+          expect(entry!.is_billable).toBe(true)
+        }
 
         const expectedFrozen = entryAmountExact(
           {
@@ -209,16 +224,25 @@ describe('staff perfSeed generator', () => {
         expect(re.frozen_amount).toBe(expectedFrozen)
         expectedAmounts.push(expectedFrozen)
 
-        if (reportRow.status === 'closed') {
-          expect(entry!.locked_report_id).toBe(reportRow.id)
-          expect(entry!.locked_at).toEqual(reportRow.closed_at)
-        } else {
-          expect(entry!.locked_report_id).toBeNull()
-        }
+        expect(entry!.locked_report_id).toBe(reportRow.id)
+        expect(entry!.locked_at).toEqual(reportRow.closed_at)
       }
 
       const expectedTotal = sumAmountsExact(expectedAmounts)
       expect(reportRow.total_amount).toBe(expectedTotal)
+    }
+
+    // All 4 combinations of (status, nonbillable_mode) are covered
+    expect(reportCombos).toEqual(new Set(['closed:separate', 'draft:separate', 'closed:exclude', 'draft:exclude']))
+
+    // Entries with duration >= 180 include the 15-minute break in ended_at matching their final segment
+    const longEntries = entries.rows.staff_time_entries.filter((row) => Number(row.duration_minutes) >= 180)
+    expect(longEntries.length).toBeGreaterThan(0)
+    for (const longEntry of longEntries) {
+      const segs = entries.rows.staff_time_entry_segments.filter((seg) => seg.time_entry_id === longEntry.id)
+      const lastSeg = segs[segs.length - 1]
+      expect(lastSeg).toBeDefined()
+      expect((longEntry.ended_at as Date).getTime()).toBe((lastSeg!.ended_at as Date).getTime())
     }
 
     // Edge cases: zero minutes, non-billable, fractional rate

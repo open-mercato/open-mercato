@@ -223,7 +223,7 @@ describe('staff perfSeed run orchestration', () => {
       const collisionQueries = executedSql.filter(
         (query) => /"id" in \(/i.test(query) || /"code" in \(/i.test(query) || /"slug" in \(/i.test(query),
       )
-      expect(collisionQueries.length).toBe(3)
+      expect(collisionQueries.length).toBeGreaterThanOrEqual(13)
       for (const query of collisionQueries) {
         expect(query.toLowerCase()).not.toContain('deleted_at is null')
       }
@@ -244,7 +244,7 @@ describe('staff perfSeed run orchestration', () => {
 
       const finalState = JSON.parse(await fs.readFile(path.join(tmpDir, 'seed-state.json'), 'utf8'))
       expect(finalState.insertFinishedAt).toBeTruthy()
-      expect(finalState.progress.nextTaskIndex).toBe(12)
+      expect(finalState.progress.nextTaskIndex).toBe(16)
       expect(finalState.progress.nextEntryIndex).toBe(30)
       expect(finalState.progress.nextReportIndex).toBe(4)
 
@@ -257,5 +257,41 @@ describe('staff perfSeed run orchestration', () => {
     } finally {
       unregisterReporter()
     }
+  })
+
+  it('does not call ensurePrerequisites when fresh collision guard or resume checksum guard fails', async () => {
+    const ensurePrereqsSpy = jest.fn(async () => undefined)
+    const collidingDb = makeFakeDb(1)
+    const errors: string[] = []
+    const collisionExit = await runStaffPerfSeed(
+      [
+        '--tenant', TENANT_ID,
+        '--org', ORG_ID,
+        '--tier', 'XS',
+        '--scale', '0.1',
+        '--anchor', '2026-11-26',
+        '--allow-non-empty',
+        '--out-dir', tmpDir,
+      ],
+      {
+        createContainer: async () => makeFakeContainer(collidingDb),
+        writeLine: () => undefined,
+        writeError: (line) => errors.push(line),
+        validateScope: async () => null,
+        ensurePrerequisites: ensurePrereqsSpy,
+        loadDictionaries: async () => defaultStaffSeedDictionaries(),
+        loadExistingRoutingCategories: async () => new Set(),
+        loadCustomFieldDefs: async () => new Map(),
+        withLock: async (_db, _input, fn) => fn(),
+        inspectSchemas: async () => ({
+          columns: new Map(),
+          jsonbColumns: new Map(),
+          softDeleteTables: new Set(),
+        }),
+      },
+    )
+    expect(collisionExit).toBe(SEED_PERF_EXIT.usage)
+    expect(ensurePrereqsSpy).not.toHaveBeenCalled()
+    expect(errors.some((line) => line.includes('staff_teams.id') || line.includes('staff_team_members.id'))).toBe(true)
   })
 })

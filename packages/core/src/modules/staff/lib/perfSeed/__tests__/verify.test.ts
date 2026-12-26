@@ -33,7 +33,7 @@ import { buildEntryBatch, buildMemberBatch, buildReportBatch, buildTaskBatch } f
 import { resolveScaledCounts, STAFF_PERF_PROFILE_V1, STAFF_PERF_SUITE } from '../profile'
 import { buildStaffSetupBundle, defaultStaffSeedDictionaries } from '../setup'
 import { emptyStaffManifestCounts, type StaffGeneratorContext, type StaffManifestCounts } from '../types'
-import { verifyStaffSeed } from '../verify'
+import { sampleIndices, verifyStaffSeed } from '../verify'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
@@ -335,5 +335,33 @@ describe('staff perfSeed verify', () => {
     expect(result.failures.some((f) => f.includes('count staff_team_members'))).toBe(true)
     expect(result.failures.some((f) => f.includes('staff_leave_requests.note'))).toBe(true)
     expect(result.failures.some((f) => f.includes('staff_support_tickets.customer_request_snapshot'))).toBe(true)
+  })
+
+  it('sampleIndices stratifies across task/entry/project cycles on Tiers XS/S/M/L without modulo aliasing', () => {
+    for (const totalTasks of [120, 1_200, 6_000, 24_000]) {
+      const sampled = sampleIndices(totalTasks, 24, 20)
+      expect(sampled).toHaveLength(24)
+      expect(sampled.some((i) => i % 5 === 0)).toBe(true)
+      expect(sampled.some((i) => i % 5 !== 0)).toBe(true)
+      const portalSeqMods = new Set(
+        sampled.filter((i) => i % 5 === 0).map((i) => (Math.floor(i / 5) + 1) % 4),
+      )
+      expect(portalSeqMods.size).toBe(4)
+    }
+
+    for (const totalEntries of [300, 3_000, 15_000, 60_000]) {
+      const sampled = sampleIndices(totalEntries, 24, 20)
+      expect(sampled).toHaveLength(24)
+      expect(sampled.some((i) => i % 5 === 4)).toBe(true)
+      expect(sampled.some((i) => i % 5 !== 4)).toBe(true)
+      expect(new Set(sampled.map((i) => i % 4)).size).toBe(4)
+    }
+
+    for (const totalProjects of [40, 120, 300]) {
+      const sampled = sampleIndices(totalProjects, 10, 12)
+      expect(sampled).toHaveLength(10)
+      expect(new Set(sampled.map((i) => i % 4)).size).toBe(4)
+      expect(new Set(sampled.map((i) => i % 3)).size).toBe(3)
+    }
   })
 })

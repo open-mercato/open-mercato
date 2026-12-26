@@ -105,4 +105,13 @@ describe('staff perfSeed catalog and manifest', () => {
       expect(matches).toHaveLength(0)
     }
   })
+
+  it('populates every support ticket category bucket at --tier XS --scale 0.1', () => {
+    const ctx = makeContext(0.1)
+    const catalog = buildStaffCatalog(ctx)
+    expect(catalog.supportTickets.all.length).toBeGreaterThanOrEqual(4)
+    for (const category of ctx.refs.dictionaries.supportCategories) {
+      expect(catalog.supportTickets.byCategory[category.value]?.length).toBeGreaterThan(0)
+    }
+  })
 })
