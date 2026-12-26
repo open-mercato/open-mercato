@@ -31,6 +31,7 @@ import { sendAsUser, validateSenderChannel } from '../send-as-user'
 import { ChannelMutationBlockedError, guardOutboundCreate } from '../mutation-guards'
 import { CommunicationChannel, ExternalConversation, MessageChannelLink } from '../../data/entities'
 import { Message, MessageExternalParticipant } from '../../../messages/data/entities'
+import { DELIVERY_WINDOW_EXCEEDED_ERROR } from '../../../messages/lib/externalParticipants'
 
 const mockFindOne = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 const mockFind = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
@@ -125,6 +126,15 @@ describe('sendAsUser — existing message', () => {
       outboundPolicyContext: { version: 1, channel: 'email', personId: 'person-1' },
     }
 
+    it('leaves ordinary partial rejection to the sender without locking its pending channel link', async () => {
+      const { container, em } = makeContainer()
+      await reconcileExpiredDelivery({ ...scope, messageId: input.messageId, failedCount: 1, sentCount: 1 }, container)
+      expect(em.count).toHaveBeenCalledWith(MessageExternalParticipant, {
+        ...scope, messageId: input.messageId, deliveryStatus: 'failed', sentAt: null, deliveryError: DELIVERY_WINDOW_EXCEEDED_ERROR,
+      })
+      expect(em.transactional).not.toHaveBeenCalled()
+    })
+
     it('reconciles an expired retry once and allows resending only to the unsent recipients', async () => {
       const retryLink = {
         id: 'link-1', externalConversationId: 'conv-1', externalMessageId: 'sent-copy',
@@ -133,14 +143,18 @@ describe('sendAsUser — existing message', () => {
       prime({ message, retryLink })
       const { container, em } = makeContainer()
       const event = { ...scope, messageId: input.messageId, failedCount: 1, sentCount: 1 }
-      em.count.mockResolvedValueOnce(1)
+      em.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1)
       await reconcileExpiredDelivery(event, container)
       expect(retryLink.deliveryStatus).toBe('pending')
-      em.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1)
+      em.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0).mockResolvedValueOnce(0)
+      await reconcileExpiredDelivery(event, container)
+      expect(retryLink.deliveryStatus).toBe('pending')
+      em.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0).mockResolvedValueOnce(1)
       await reconcileExpiredDelivery(event, container)
       expect(retryLink.deliveryStatus).toBe('sent')
       const deliveryFailureId = retryLink.channelMetadata.deliveryFailureId
       expect(deliveryFailureId).not.toEqual(retryFailed.deliveryFailureId)
+      em.count.mockResolvedValueOnce(1)
       await reconcileExpiredDelivery(event, container)
       expect(retryLink.channelMetadata.deliveryFailureId).toBe(deliveryFailureId)
       const retry = { ...input, retryFailed: { ...retryFailed, deliveryFailureId } }

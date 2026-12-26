@@ -27,6 +27,10 @@ export default async function handle(payload: unknown, ctx: { resolve: <T>(name:
   const scope = { tenantId, organizationId }
   const participants = { ...scope, messageId }
   const em = ctx.resolve<EntityManager>('em')
+  const expired = {
+    ...participants, deliveryStatus: 'failed' as const, sentAt: null, deliveryError: DELIVERY_WINDOW_EXCEEDED_ERROR,
+  }
+  if (!await em.count(MessageExternalParticipant, expired)) return
   await em.transactional(async (trx) => {
     const link = await findOneWithDecryption(
       trx,
@@ -37,10 +41,7 @@ export default async function handle(payload: unknown, ctx: { resolve: <T>(name:
     )
     if (!link || link.deliveryStatus !== 'pending' || !link.channelMetadata?.crmPersonId) return
     if (await trx.count(MessageExternalParticipant, { ...participants, deliveryStatus: 'pending' })) return
-    const expired = await trx.count(MessageExternalParticipant, {
-      ...participants, deliveryStatus: 'failed', sentAt: null, deliveryError: DELIVERY_WINDOW_EXCEEDED_ERROR,
-    })
-    if (!expired) return
+    if (!await trx.count(MessageExternalParticipant, expired)) return
     link.deliveryStatus = link.externalMessageId ? 'sent' : 'failed'
     link.channelMetadata = { ...link.channelMetadata, deliveryFailureId: randomUUID() }
     await trx.flush()
