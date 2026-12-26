@@ -5,6 +5,7 @@ import type { AppContainer } from '../di/container'
 import { isMfaPendingJwtPayload, verifyJwt } from './jwt'
 import { isMfaPendingAccessAllowed } from './mfaPendingAccess'
 import { getSharedApiKeyAuthCache } from './apiKeyAuthCache'
+import { isSessionOwnerEligibleByCheckers } from './sessionOwnerEligibility'
 import { ApiKeyVerificationRateLimitError } from './apiKeyVerificationRateLimit'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
@@ -361,6 +362,17 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
       }
       const requiresExactOrganization = isSessionBoundKey || Boolean(record.organizationId)
       if (requiresExactOrganization && (user.organizationId ?? null) !== (record.organizationId ?? null)) {
+        cache.setMiss(secret)
+        return null
+      }
+      if (
+        isSessionBoundKey
+        && !(await isSessionOwnerEligibleByCheckers(em, {
+          userId: actualUserId,
+          tenantId: user.tenantId ?? null,
+          organizationId: user.organizationId ?? null,
+        }))
+      ) {
         cache.setMiss(secret)
         return null
       }

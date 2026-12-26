@@ -1093,4 +1093,152 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     if (deleted) expect(auth?.roles).not.toContain('privileged')
   })
 
+  describe('session owner eligibility checkers (SSO deactivation)', () => {
+    afterEach(async () => {
+      const { resetSessionOwnerEligibilityCheckersForTests } = await import('@open-mercato/shared/lib/auth/sessionOwnerEligibility')
+      resetSessionOwnerEligibilityCheckersForTests()
+    })
+
+    it.each(['mcp-key', 'ephemeral-session'] as const)(
+      'denies %s keys on cold lookup and across independently prewarmed caches when a checker rejects the owner',
+      async (kind) => {
+        const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+        const cacheModule = await import('@open-mercato/shared/lib/auth/apiKeyAuthCache')
+        const { registerSessionOwnerEligibilityChecker } = await import('@open-mercato/shared/lib/auth/sessionOwnerEligibility')
+        const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+        const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+        const { Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
+
+        let ssoDeactivated = false
+        const checker = jest.fn(async () => !ssoDeactivated)
+        registerSessionOwnerEligibilityChecker('sso', checker)
+
+        const keyRecord = {
+          id: `key-sso-${kind}`,
+          name: `SSO ${kind}`,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          rolesJson: [],
+          sessionUserId: 'sso-owner-1',
+          ...(kind === 'ephemeral-session' ? { sessionTokenHash: 'sess-hash-1' } : {}),
+          createdBy: 'sso-owner-1',
+          expiresAt: kind === 'ephemeral-session' ? new Date(Date.now() + 30 * 60_000) : null,
+        }
+        findApiKeyBySecret.mockResolvedValue(keyRecord)
+        emFindOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+          if (entity === ApiKey && where.id === keyRecord.id) return keyRecord
+          if (entity === Tenant && where.id === 'tenant-1') return { id: 'tenant-1' }
+          if (entity === User && where.id === 'sso-owner-1') {
+            return { id: 'sso-owner-1', tenantId: 'tenant-1', organizationId: 'org-1', isConfirmed: true, deletedAt: null }
+          }
+          return null
+        })
+
+        const caches = [cacheModule.createApiKeyAuthCache(), cacheModule.createApiKeyAuthCache()]
+        const cacheSpy = jest.spyOn(cacheModule, 'getSharedApiKeyAuthCache')
+        try {
+          for (const cache of caches) {
+            cacheSpy.mockReturnValue(cache)
+            await expect(getAuthFromRequest(buildRequest(`sso-secret-${kind}`))).resolves.toMatchObject({
+              keyId: keyRecord.id,
+              userId: 'sso-owner-1',
+            })
+          }
+
+          ssoDeactivated = true
+
+          for (const cache of caches) {
+            cacheSpy.mockReturnValue(cache)
+            await expect(getAuthFromRequest(buildRequest(`sso-secret-${kind}`))).resolves.toBeNull()
+          }
+          expect(checker).toHaveBeenCalledWith(expect.anything(), {
+            userId: 'sso-owner-1',
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+          })
+          // Cold lookup after deactivation must also be denied
+          cacheSpy.mockReturnValue(cacheModule.createApiKeyAuthCache())
+          await expect(getAuthFromRequest(buildRequest(`sso-secret-${kind}-cold`))).resolves.toBeNull()
+        } finally {
+          cacheSpy.mockRestore()
+        }
+      },
+    )
+
+    it('keeps regular creator-bound API keys working even when a session-owner checker rejects', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { registerSessionOwnerEligibilityChecker } = await import('@open-mercato/shared/lib/auth/sessionOwnerEligibility')
+      const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+      const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+      const { Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
+
+      const checker = jest.fn(async () => false)
+      registerSessionOwnerEligibilityChecker('sso', checker)
+
+      findApiKeyBySecret.mockResolvedValue({
+        id: 'key-regular-sso',
+        name: 'Regular key',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        rolesJson: [],
+        sessionUserId: null,
+        createdBy: 'sso-owner-1',
+        expiresAt: null,
+      })
+      emFindOne.mockImplementation(async (entity: unknown) => {
+        if (entity === ApiKey) return { expiresAt: null }
+        if (entity === Tenant) return { id: 'tenant-1' }
+        if (entity === User) return { id: 'sso-owner-1', tenantId: 'tenant-1', organizationId: 'org-1', isConfirmed: true, deletedAt: null }
+        return null
+      })
+
+      await expect(getAuthFromRequest(buildRequest('regular-sso-secret'))).resolves.toMatchObject({
+        keyId: 'key-regular-sso',
+        userId: 'sso-owner-1',
+      })
+      expect(checker).not.toHaveBeenCalled()
+    })
+
+    it('returns retryable error status without poisoning cache when an eligibility checker hits a transient DB failure', async () => {
+      const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+      const { registerSessionOwnerEligibilityChecker } = await import('@open-mercato/shared/lib/auth/sessionOwnerEligibility')
+      const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+      const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+      const { Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
+
+      let failTransiently = false
+      registerSessionOwnerEligibilityChecker('sso', async () => {
+        if (failTransiently) {
+          throw Object.assign(new Error('connection pool exhausted'), { code: '53300' })
+        }
+        return true
+      })
+
+      const keyRecord = {
+        id: 'key-sso-transient',
+        name: 'Transient SSO key',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        rolesJson: [],
+        sessionUserId: 'sso-owner-1',
+        createdBy: 'sso-owner-1',
+        expiresAt: null,
+      }
+      findApiKeyBySecret.mockResolvedValue(keyRecord)
+      emFindOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === ApiKey && where.id === keyRecord.id) return keyRecord
+        if (entity === Tenant && where.id === 'tenant-1') return { id: 'tenant-1' }
+        if (entity === User && where.id === 'sso-owner-1') {
+          return { id: 'sso-owner-1', tenantId: 'tenant-1', organizationId: 'org-1', isConfirmed: true, deletedAt: null }
+        }
+        return null
+      })
+
+      await expect(resolveAuthFromRequestDetailed(buildRequest('sso-transient-secret'))).resolves.toMatchObject({ status: 'authenticated' })
+      failTransiently = true
+      await expect(resolveAuthFromRequestDetailed(buildRequest('sso-transient-secret'))).resolves.toEqual({ auth: null, status: 'error' })
+      failTransiently = false
+      await expect(resolveAuthFromRequestDetailed(buildRequest('sso-transient-secret'))).resolves.toMatchObject({ status: 'authenticated' })
+    })
+  })
 })

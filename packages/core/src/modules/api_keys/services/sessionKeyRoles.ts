@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ApiKey } from '../data/entities'
 import { User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { isSessionOwnerEligibleByCheckers } from '@open-mercato/shared/lib/auth/sessionOwnerEligibility'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 export function isSessionBoundApiKey(key: ApiKey): boolean {
@@ -26,6 +27,7 @@ export async function resolveVerifiedSessionKeyUserId(em: EntityManager, key: Ap
     organizationId,
   }, { refresh: true }, { tenantId, organizationId })
   if (!user || (user.tenantId ?? null) !== tenantId || (user.organizationId ?? null) !== organizationId) return null
+  if (!(await isSessionOwnerEligibleByCheckers(em, { userId, tenantId, organizationId }))) return null
   return userId
 }
 
@@ -40,6 +42,11 @@ export async function resolveApiKeyRoleIds(
   if (!isSessionBoundApiKey(key)) return issuedRoleIds
   const ownerId = key.sessionUserId?.trim()
   if (!ownerId || !tenantId || tenantId !== key.tenantId || !issuedRoleIds.length) return []
+  if (!(await isSessionOwnerEligibleByCheckers(em, {
+    userId: ownerId,
+    tenantId,
+    organizationId: key.organizationId ?? null,
+  }))) return []
 
   const links = await findWithDecryption(
     em,
