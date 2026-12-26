@@ -18,6 +18,10 @@ export type StaffCommandScope = {
   requireOrganization: boolean
 }
 
+export function canReassignAuthor(ctx: CommandRuntimeContext): boolean {
+  return ctx.auth?.isSuperAdmin === true && ctx.auth.isApiKey !== true
+}
+
 export function commandActorScope(ctx: CommandRuntimeContext): StaffCommandScope {
   const isPrivilegedActor = ctx.auth?.isSuperAdmin === true || ctx.systemActor === true
   const tenantId = isPrivilegedActor ? null : (ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId ?? null)
