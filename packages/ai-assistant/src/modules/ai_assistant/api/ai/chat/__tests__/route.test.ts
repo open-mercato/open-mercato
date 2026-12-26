@@ -28,6 +28,12 @@ jest.mock('../../../../lib/api-key-principal', () => ({
   resolveToolPrincipalIds: (...args: unknown[]) => resolveToolPrincipalIdsMock(...args),
 }))
 
+const resolveAiToolScopeMock = jest.fn()
+
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  resolveAiToolScope: (...args: unknown[]) => resolveAiToolScopeMock(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
 }))
@@ -1079,6 +1085,125 @@ describe('POST /api/ai/chat', () => {
       const response = await POST(buildRequestWithLoopBudget('tight') as any)
 
       expect(response.status).toBe(200)
+    })
+  })
+
+  describe('organization allowlist resolution for org-less callers (#13997)', () => {
+    it('passes resolved allowedOrganizationIds to runAiAgentText for an org-less API key', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          requiredFeatures: ['catalog.products.view'],
+        }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-org-b',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-org-b',
+      })
+      loadAclMock.mockResolvedValueOnce({
+        features: ['ai_assistant.view', 'catalog.products.view'],
+        isSuperAdmin: false,
+      })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-org-b' })
+      resolveAiToolScopeMock.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: ['org-b'],
+        denyAll: false,
+        where: { tenantId: 'tenant-1', organizationId: { $in: ['org-b'] } },
+      })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'catalog.assistant',
+          body: {
+            messages: [{ role: 'user', content: 'Inspect attachment' }],
+            attachmentIds: ['att-org-a'],
+          },
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      expect(resolveAiToolScopeMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          organizationId: null,
+          userId: 'api_key:key-org-b',
+          principalApiKeyId: 'key-org-b',
+          tool: { requiredFeatures: ['ai_assistant.view', 'catalog.products.view'] },
+        }),
+      )
+      const callArg = runAiAgentTextMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toEqual(['org-b'])
+    })
+
+    it('passes allowedOrganizationIds: [] when resolveAiToolScope denies an org-less API key', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'catalog.assistant', moduleId: 'catalog' }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-empty',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-empty',
+      })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-empty' })
+      resolveAiToolScopeMock.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: [],
+        denyAll: true,
+        where: { tenantId: 'tenant-1', organizationId: { $in: [] } },
+      })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'catalog.assistant',
+          body: { messages: [{ role: 'user', content: 'hi' }], attachmentIds: ['att-1'] },
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      const callArg = runAiAgentTextMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toEqual([])
+    })
+
+    it('does not restrict allowedOrganizationIds for a superadmin with orgId: null', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'catalog.assistant', moduleId: 'catalog' }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-super',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-super',
+      })
+      loadAclMock.mockResolvedValueOnce({ features: ['*'], isSuperAdmin: true })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-super' })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'catalog.assistant',
+          body: { messages: [{ role: 'user', content: 'hi' }], attachmentIds: ['att-1'] },
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      expect(resolveAiToolScopeMock).not.toHaveBeenCalled()
+      const callArg = runAiAgentTextMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toBeUndefined()
     })
   })
 })
