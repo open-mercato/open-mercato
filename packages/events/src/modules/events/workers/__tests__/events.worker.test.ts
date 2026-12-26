@@ -1,4 +1,5 @@
 import type { JobContext } from '@open-mercato/queue'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -700,6 +701,55 @@ describe('Events Worker', () => {
         event: 'nobody.listens.here',
         jobId: 'test-job-id',
       })
+    })
+  })
+
+  describe('cache tenant binding', () => {
+    const tenantA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const tenantB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+    it('binds normalized lowercase cache tenant, clears outer tenant on global events, ignores metadata._tenant, and fails closed on conflicts', async () => {
+      const observed: Array<string | null> = []
+      const bus = createBusWith([
+        {
+          id: 'cache:observer',
+          event: 'cache.worker.test',
+          persistent: true,
+          handler: () => {
+            observed.push(getCurrentCacheTenant())
+          },
+        },
+      ])
+
+      await runWithCacheTenant(tenantA, async () => {
+        // Valid uppercase tenant UUID in event options
+        await handle(
+          createMockJob('cache.worker.test', {}, { tenantId: ` ${tenantB.toUpperCase()} ` }),
+          createMockContext(bus),
+        )
+        // Global event explicitly clears outer tenant
+        await handle(
+          createMockJob('cache.worker.test', {}, { tenantId: null, allowAllTenants: true }),
+          createMockContext(bus),
+        )
+        // Observability-only metadata._tenant must be ignored
+        await handle(
+          { ...createMockJob('cache.worker.test', {}), metadata: { _tenant: tenantB } },
+          createMockContext(bus),
+        )
+        // Conflicting metadata.tenantId vs options.tenantId must fail closed to null all the way into subscribers
+        await handle(
+          {
+            ...createMockJob('cache.worker.test', {}, { tenantId: tenantB }),
+            metadata: { tenantId: tenantA },
+          },
+          createMockContext(bus),
+        )
+        expect(getCurrentCacheTenant()).toBe(tenantA)
+      })
+
+      expect(observed).toEqual([tenantB, null, null, null])
+      expect(getCurrentCacheTenant()).toBeNull()
     })
   })
 })

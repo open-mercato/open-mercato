@@ -3,6 +3,8 @@ jest.mock('@open-mercato/queue', () => ({
   createModuleQueue: jest.fn(),
 }))
 
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
+
 describe('webhooks queue', () => {
   const originalQueueStrategy = process.env.QUEUE_STRATEGY
 
@@ -168,5 +170,74 @@ describe('webhooks queue', () => {
       jobId: 'webhook-inbound-recheck-ingestion-1-1000',
     })
     expect(processQueue).not.toHaveBeenCalled()
+  })
+
+  it('binds normalized cache tenant inside local delivery and inbound queue workers and fails closed on conflicts or _tenant', async () => {
+    process.env.QUEUE_STRATEGY = 'local'
+    const tenantA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const tenantB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const observedDelivery: Array<string | null> = []
+    const observedInbound: Array<string | null> = []
+
+    const createRequestContainer = jest.fn(async () => ({
+      resolve: jest.fn((name: string) => {
+        if (name === 'em') return { fork: () => ({ id: 'forked-em' }) }
+        return undefined
+      }),
+    }))
+    const processWebhookDeliveryJob = jest.fn(async () => {
+      observedDelivery.push(getCurrentCacheTenant())
+    })
+    const processInboundDispatchJob = jest.fn(async () => {
+      observedInbound.push(getCurrentCacheTenant())
+    })
+    const maybeReclaimStaleInboundIngestions = jest.fn(async () => {
+      observedInbound.push(getCurrentCacheTenant())
+    })
+
+    jest.doMock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer }))
+    jest.doMock('../delivery', () => ({ processWebhookDeliveryJob }))
+    jest.doMock('../inbound-dispatch', () => ({
+      processInboundDispatchJob,
+      maybeReclaimStaleInboundIngestions,
+    }))
+
+    let deliveryHandler: ((job: { payload: unknown; metadata?: Record<string, unknown> }) => Promise<void>) | undefined
+    let inboundHandler: ((job: { payload: unknown; metadata?: Record<string, unknown> }) => Promise<void>) | undefined
+    const createModuleQueue = jest.requireMock('@open-mercato/queue').createModuleQueue as jest.Mock
+    createModuleQueue.mockImplementation((queueName: string) => ({
+      enqueue: jest.fn(async () => 'job-id'),
+      process: jest.fn(async (handler: (job: { payload: unknown; metadata?: Record<string, unknown> }) => Promise<void>) => {
+        if (queueName === 'webhook-deliveries') deliveryHandler = handler
+        else inboundHandler = handler
+        return { processed: 0, failed: 0 }
+      }),
+      clear: jest.fn(),
+      close: jest.fn(),
+      getJobCounts: jest.fn(),
+    }))
+
+    const { enqueueWebhookDelivery, ensureLocalInboundQueueWorkerStarted } = await import('../queue')
+    await enqueueWebhookDelivery({ deliveryId: 'd-1', tenantId: tenantA, organizationId: 'org-1' })
+    await ensureLocalInboundQueueWorkerStarted()
+
+    expect(deliveryHandler).toBeDefined()
+    expect(inboundHandler).toBeDefined()
+
+    await runWithCacheTenant(tenantA, async () => {
+      await deliveryHandler!({ payload: { deliveryId: 'd-1', tenantId: tenantB.toUpperCase(), organizationId: 'org-1' } })
+      await deliveryHandler!({ payload: { deliveryId: 'd-2' }, metadata: { _tenant: tenantB } })
+      await deliveryHandler!({ payload: { deliveryId: 'd-3', tenantId: tenantB }, metadata: { tenantId: tenantA } })
+
+      await inboundHandler!({ payload: { ...inboundJob, tenantId: tenantB.toUpperCase() } })
+      await inboundHandler!({ payload: { ...inboundJob, tenantId: '' }, metadata: { _tenant: tenantB } })
+      await inboundHandler!({ payload: { ...inboundJob, tenantId: tenantB }, metadata: { tenantId: tenantA } })
+
+      expect(getCurrentCacheTenant()).toBe(tenantA)
+    })
+
+    expect(observedDelivery).toEqual([tenantB, null, null])
+    expect(observedInbound).toEqual([tenantB, tenantB, null, null, null])
+    expect(getCurrentCacheTenant()).toBeNull()
   })
 })

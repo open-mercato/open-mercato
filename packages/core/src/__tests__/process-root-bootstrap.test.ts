@@ -13,7 +13,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/db/mikro', () => ({ getOrm: jest.fn() }))
 jest.mock('@open-mercato/events/index', () => jest.requireActual('../../../events/src/index'), { virtual: true })
-jest.mock('@open-mercato/cache', () => ({ createCacheService: () => ({ close: jest.fn().mockResolvedValue(undefined) }) }))
+jest.mock('@open-mercato/cache', () => ({
+  ...jest.requireActual('@open-mercato/cache'),
+  createCacheService: () => ({ close: jest.fn().mockResolvedValue(undefined) }),
+}))
 jest.mock('@open-mercato/shared/lib/ratelimit/service', () => ({
   RateLimiterService: class {
     initialize() { return Promise.resolve() }
