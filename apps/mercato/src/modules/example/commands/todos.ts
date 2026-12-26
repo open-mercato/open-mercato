@@ -149,6 +149,7 @@ export const todoCrudEvents: CrudEventsConfig<Todo> = {
     title: ctx.entity?.title ?? null,
     isDone: typeof ctx.entity?.isDone === 'boolean' ? ctx.entity.isDone : null,
     ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
+    ...(ctx.actorUserId ? { actorUserId: ctx.actorUserId } : {}),
   }),
 }
 
@@ -247,6 +248,7 @@ const createTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
         organizationId: scope.organizationId,
       },
       syncOrigin: ctx.syncOrigin,
+      actorUserId: ctx.auth?.sub ?? null,
       events: todoCrudEvents,
       indexer: todoCrudIndexer,
     })
@@ -319,6 +321,7 @@ const createTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
           organizationId: scope.organizationId,
         },
         syncOrigin: ctx.syncOrigin,
+        actorUserId: ctx.auth?.sub ?? null,
         events: todoCrudEvents,
         indexer: todoCrudIndexer,
       })
@@ -344,6 +347,7 @@ const createTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
           entity,
           identifiers: { id: snapshot.id, ...scope },
           syncOrigin: ctx.syncOrigin,
+          actorUserId: ctx.auth?.sub ?? null,
           events: todoCrudEvents,
           indexer: todoCrudIndexer,
         })
@@ -440,6 +444,7 @@ const updateTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
         organizationId: scope.organizationId,
       },
       syncOrigin: ctx.syncOrigin,
+      actorUserId: ctx.auth?.sub ?? null,
       events: todoCrudEvents,
       indexer: todoCrudIndexer,
     })
@@ -533,6 +538,7 @@ const updateTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
           organizationId: scope.organizationId,
         },
         syncOrigin: ctx.syncOrigin,
+        actorUserId: ctx.auth?.sub ?? null,
         events: todoCrudEvents,
         indexer: todoCrudIndexer,
       })
@@ -600,6 +606,7 @@ const deleteTodoCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         organizationId: scope.organizationId,
       },
       syncOrigin: ctx.syncOrigin,
+      actorUserId: ctx.auth?.sub ?? null,
       events: todoCrudEvents,
       indexer: todoCrudIndexer,
     })
@@ -673,6 +680,7 @@ const deleteTodoCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           organizationId: scope.organizationId,
         },
         syncOrigin: ctx.syncOrigin,
+        actorUserId: ctx.auth?.sub ?? null,
         events: todoCrudEvents,
         indexer: todoCrudIndexer,
       })

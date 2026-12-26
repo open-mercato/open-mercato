@@ -10,7 +10,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
-import '../todos'
+import { todoCrudEvents } from '../todos'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -143,6 +143,7 @@ describe('example todos update', () => {
     expect(markOrmEntityChange).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'updated',
+        actorUserId: '44444444-4444-4444-8444-444444444444',
         identifiers: expect.objectContaining({
           id: '11111111-1111-4111-8111-111111111111',
           tenantId: '33333333-3333-4333-8333-333333333333',
@@ -169,5 +170,22 @@ describe('example todos update', () => {
       id: '11111111-1111-4111-8111-111111111111',
       title: 'Updated title',
     }))
+  })
+
+  it('carries the acting user in the todo event payload', () => {
+    const identifiers = {
+      id: '11111111-1111-4111-8111-111111111111',
+      tenantId: '33333333-3333-4333-8333-333333333333',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+    }
+    const entity = { title: 'Todo', isDone: false } as Todo
+
+    expect(todoCrudEvents.buildPayload?.({
+      action: 'deleted',
+      entity,
+      identifiers,
+      actorUserId: '44444444-4444-4444-8444-444444444444',
+    })).toEqual(expect.objectContaining({ actorUserId: '44444444-4444-4444-8444-444444444444' }))
+    expect(todoCrudEvents.buildPayload?.({ action: 'deleted', entity, identifiers })).not.toHaveProperty('actorUserId')
   })
 })

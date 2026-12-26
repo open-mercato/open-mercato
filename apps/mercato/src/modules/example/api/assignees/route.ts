@@ -75,6 +75,7 @@ const reservedProbePayloadKeys = new Set([
   'recipientRoleId',
   'recipientRoleIds',
   'syncOrigin',
+  'actorUserId',
 ])
 
 function forbiddenResponse(): Response {
