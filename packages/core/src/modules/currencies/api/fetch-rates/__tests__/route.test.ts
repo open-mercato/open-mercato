@@ -13,7 +13,7 @@ const reportError = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
-    if (name === 'em') return { find, flush }
+    if (name === 'em') return { find, flush, persist: jest.fn() }
     if (name === 'rateFetchingService') return { fetchRatesForDate }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
@@ -84,6 +84,21 @@ describe('POST /api/currencies/fetch-rates', () => {
       ok: true,
       runAfterSuccess,
     })
+  })
+
+  it.each([
+    [{ count: 0, errors: ['Provider unavailable'] }, 'error', 'Provider unavailable'],
+    [{ count: 0 }, 'success', 'currencies.fetch.sync_no_rates'],
+    [{ count: 0, reason: 'no_pairs' }, 'partial', 'currencies.fetch.sync_no_pairs'],
+    [{ count: 0, reason: 'deleted' }, 'partial', 'currencies.fetch.sync_deleted'],
+    [undefined, 'error', 'Failed to fetch rates'],
+  ] as const)('saves the correct sync outcome for %j', async (outcome, status, message) => {
+    const config = { provider: 'NBP' }
+    find.mockResolvedValueOnce([config])
+    fetchRatesForDate.mockResolvedValueOnce({ totalFetched: 0, byProvider: { NBP: outcome }, errors: [] })
+    const response = await POST(request({ providers: ['NBP'] }) as never)
+    expect(response.status).toBe(200)
+    expect(config).toMatchObject({ lastSyncStatus: status, lastSyncCount: 0, lastSyncMessage: message })
   })
 
   it('reports an unexpected fetch failure while preserving the error response', async () => {

@@ -20,5 +20,5 @@ Check how the two branches combine before handoff. No historical data rewrites o
 - [ ] Protect historical balances, settings and dimensions.
 - [ ] Reconcile payments and Checkout.
 - [ ] Protect lot and reservation operations.
-- [ ] Align exchange rates and financial previews.
+- [x] Align exchange rates and financial previews.
 - [ ] Validate the combined changes and record results in the PR.

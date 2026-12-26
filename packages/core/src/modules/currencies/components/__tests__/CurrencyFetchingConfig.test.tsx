@@ -141,6 +141,21 @@ describe('CurrencyFetchingConfig', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Provider unavailable')
     })
 
+    it.each([
+      [{ count: 0, errors: ['offline'] }, 'sync_error', 'error'],
+      [undefined, 'sync_error', 'error'],
+      [{ count: 0 }, 'sync_no_rates', 'warning'],
+      [{ count: 0, reason: 'no_pairs' }, 'sync_no_pairs', 'warning'],
+      [{ count: 0, reason: 'deleted' }, 'sync_deleted', 'warning'],
+    ] as const)('gives specific advice for %j', async (result, key, level) => {
+      apiCallMock.mockImplementation(async (url: string) => url === '/api/currencies/fetch-rates'
+        ? { result: { byProvider: { NBP: result } } }
+        : { result: { configs: [enabledNbp, disabledNbpAverage, disabledRaiffeisen] } })
+      renderWithProviders(<CurrencyFetchingConfig />)
+      fireEvent.click(await screen.findByRole('button', { name: 'currencies.fetch.fetch_now' }))
+      await waitFor(() => expect(flashMock).toHaveBeenCalledWith(`currencies.fetch.${key}`, level))
+    })
+
     it('flashes a localized success message without hardcoded copy after fetching rates', async () => {
       apiCallMock.mockImplementation((url: string) => {
         if (url === '/api/currencies/fetch-rates') {

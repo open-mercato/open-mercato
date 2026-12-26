@@ -8,6 +8,8 @@ import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { Currency, ExchangeRate } from '../../data/entities'
 import { RateFetchingService } from '../../services/rateFetchingService'
+import { NBPProvider } from '../../services/providers/nbp'
+import { RaiffeisenPolandProvider } from '../../services/providers/raiffeisen'
 import { NBPAverageRateProvider } from '../../services/providers/nbpAverage'
 import { ExchangeRateService } from '../../services/exchangeRateService'
 import { deleteExchangeRateCommand, updateExchangeRateCommand } from '../exchange-rates'
@@ -257,36 +259,92 @@ testWithPostgres.each(['organizationId', 'tenantId'] as const)('cannot undo a re
   })
 })
 
-testWithPostgres('preserves both rows when a publication is inserted after undo preflight', async () => {
+testWithPostgres('serializes a provider refresh behind undo preflight without a duplicate or lost publication', async () => {
   await withPostgres(async ({ scope, date, fetchRates, context, bus, edit, rows, logs, sideEffects }) => {
     const original = (await rows(scope))[0]
     const { token, logId } = await edit(original.id)
-    const manual = (await rows(scope))[0]
     const effectsBeforeUndo = sideEffects.mock.calls.length
     const originalFlush = EntityManager.prototype.flush
-    let pendingFetch = true
+    let refresh: ReturnType<RateFetchingService['fetchRatesForDate']> | undefined
     const flushSpy = jest.spyOn(EntityManager.prototype, 'flush').mockImplementation(async function (this: EntityManager) {
-      if (pendingFetch && this.isInTransaction()) {
-        pendingFetch = false
-        const fetched = await fetchRates.fetchRatesForDate(date, scope, { providers: ['nbp_average'] })
-        expect(fetched.errors).toEqual([])
-        expect(fetched.totalFetched).toBe(1)
+      if (!refresh && this.isInTransaction()) {
+        refresh = fetchRates.fetchRatesForDate(date, scope, { providers: ['nbp_average'] })
+        const deadline = Date.now() + 3000
+        while (true) {
+          const waiters = await this.execute(
+            "select pid from pg_locks where locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid))",
+          )
+          if (waiters.length) break
+          if (Date.now() >= deadline) throw new Error('[internal] Provider did not wait for the undo lock')
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
       }
       await originalFlush.call(this)
     })
     try {
-      await expect(bus.undo(token, context())).rejects.toMatchObject({ status: 409 })
+      await bus.undo(token, context())
     } finally {
       flushSpy.mockRestore()
+      await refresh
     }
-    expect(pendingFetch).toBe(false)
-    expect(await rows(scope)).toEqual(expect.arrayContaining([
-      manual,
-      expect.objectContaining({ source: 'nbp_average', rate: '4.25', externalReference: '011/A/NBP/2024' }),
+    await expect(refresh).resolves.toMatchObject({ errors: [], totalFetched: 1 })
+    expect(await rows(scope)).toEqual([
+      expect.objectContaining({ id: original.id, source: 'nbp_average', rate: '4.25', externalReference: '011/A/NBP/2024' }),
+    ])
+    expect(await logs()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: logId, executionState: 'undone', undoToken: null }),
     ]))
-    expect(await rows(scope)).toHaveLength(2)
-    expect(await logs()).toEqual([expect.objectContaining({ id: logId, executionState: 'done', undoToken: token })])
-    expect(sideEffects).toHaveBeenCalledTimes(effectsBeforeUndo)
+    expect(sideEffects).toHaveBeenCalledTimes(effectsBeforeUndo + 1)
+  })
+})
+
+testWithPostgres.each([
+  ['2024-01-15', '2024-01-14T23:00:00Z', '2024-01-15T07:00:00Z'],
+  ['2024-07-15', '2024-07-14T22:00:00Z', '2024-07-15T06:00:00Z'],
+])('round-trips both Warsaw providers on %s and preserves UTC publication instants', async (day, nbp, bank) => {
+  await withPostgres(async ({ orm, fetchRates, scope }) => {
+    fetchRates.registerProvider(new NBPProvider())
+    fetchRates.registerProvider(new RaiffeisenPolandProvider())
+    globalThis.fetch = async (input) => String(input).includes('/tables/c/')
+      ? Response.json([{ table: 'C', no: '010/C/NBP', effectiveDate: day, rates: [{ code: 'USD', bid: 4.3, ask: 4.4 }] }])
+      : Response.json({ date: day, rates: { '08:00': [
+        { code: 'USD', units: 1, buy: '4.30', sell: '4.50', spread: '0.2', date: day, time: '08:00' },
+      ] } })
+    const date = new Date(day)
+    expect(await fetchRates.fetchRatesForDate(date, scope)).toMatchObject({ totalFetched: 4, errors: [] })
+    const service = new ExchangeRateService(orm.em.fork(), fetchRates)
+    const pair = { fromCurrencyCode: 'USD', toCurrencyCode: 'PLN' }
+    const expected = expect.arrayContaining([
+      expect.objectContaining({ source: 'NBP', date: new Date(nbp) }),
+      expect.objectContaining({ source: 'Raiffeisen Bank Polska', date: new Date(bank) }),
+    ])
+    for (const daysBack of [0, 1]) {
+      const requested = new Date(date)
+      requested.setUTCDate(requested.getUTCDate() + daysBack)
+      const single = await service.getRate({ ...pair, scope, date: requested, options: { maxDaysBack: daysBack, autoFetch: false } })
+      const batch = await service.getStoredRatesForOrganizations({
+        tenantId: scope.tenantId, date: requested, maxDaysBack: daysBack,
+        requests: [{ organizationId: scope.organizationId, pairs: [pair] }],
+      })
+      for (const result of [single, batch.get(scope.organizationId)?.get('USD/PLN')]) {
+        expect(result?.rates).toHaveLength(2)
+        expect(result?.rates).toEqual(expected)
+        expect(result?.actualDate).toEqual(date)
+      }
+    }
+  })
+})
+
+testWithPostgres('leaves deleted publications and their undo versions intact on refresh', async () => {
+  await withPostgres(async ({ scope, date, fetchRates, context, bus, rows }) => {
+    const original = (await rows(scope))[0]
+    const deletion = await bus.execute(deleteExchangeRateCommand.id, { input: { ...scope, id: original.id }, ctx: context() })
+    const beforeRefresh = await rows(scope)
+    const result = await fetchRates.fetchRatesForDate(date, scope, { providers: ['nbp_average'] })
+    expect(result).toMatchObject({ totalFetched: 0, byProvider: { nbp_average: { count: 0, reason: 'deleted' } }, errors: [] })
+    expect(await rows(scope)).toEqual(beforeRefresh)
+    await bus.undo(deletion.logEntry.undoToken, context())
+    expect(await rows(scope)).toEqual([expect.objectContaining({ id: original.id, isActive: true, deletedAt: null, rate: original.rate })])
   })
 })
 

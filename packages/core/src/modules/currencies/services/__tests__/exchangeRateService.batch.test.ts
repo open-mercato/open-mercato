@@ -39,6 +39,26 @@ describe('ExchangeRateService.getStoredRatesForOrganizations', () => {
     jest.clearAllMocks()
   })
 
+  it('keeps the last quote per source and type, without including the next Warsaw day or intraday manual rows', async () => {
+    const pair = { fromCurrencyCode: 'EUR', toCurrencyCode: 'USD' }
+    const scope = { tenantId, organizationId: orgA }
+    const quote = (source: string, time: string) => createTestExchangeRate({
+      ...scope, ...pair, source, date: new Date('2024-03-31T' + time + ':00Z'),
+    })
+    const latest = quote('Raiffeisen Bank Polska', '13:45')
+    const manual = quote('manual', '00:00')
+    const { service } = buildService([
+      latest, manual, quote('manual', '12:00'), quote('Raiffeisen Bank Polska', '06:00'), quote('NBP', '22:00'),
+    ])
+    const date = day('2024-03-31')
+    const direct = await service.getRate({ ...pair, scope, date, options: { maxDaysBack: 0, autoFetch: false } })
+    const batch = await service.getStoredRatesForOrganizations({
+      tenantId, date, maxDaysBack: 0, requests: [{ organizationId: orgA, pairs: [pair] }],
+    })
+    expect(direct.rates).toEqual([latest, manual])
+    expect(batch.get(orgA)?.get('EUR/USD')).toEqual(direct)
+  })
+
   it('resolves every organization with its own stored rates and never borrows another organization\'s rate', async () => {
     const { service } = buildService([
       createTestExchangeRate({ organizationId: orgA, tenantId, fromCurrencyCode: 'EUR', toCurrencyCode: 'USD', rate: '1.10', date: day('2024-03-10') }),
@@ -152,7 +172,12 @@ describe('ExchangeRateService.getStoredRatesForOrganizations', () => {
       deletedAt: null,
       isActive: true,
     })
-    expect(filter.date).toEqual({ $in: [day('2024-03-10'), day('2024-03-09'), day('2024-03-08')] })
+    expect(filter.$or).toEqual([
+      { date: { $in: [day('2024-03-10'), day('2024-03-09'), day('2024-03-08')] } },
+      { source: { $in: ['NBP', 'Raiffeisen Bank Polska'] }, date: {
+        $gte: new Date('2024-03-07T23:00:00Z'), $lt: new Date('2024-03-10T23:00:00Z'),
+      } },
+    ])
   })
 
   it('reads through the decryption-aware helper, bound to the tenant and to no single organization', async () => {

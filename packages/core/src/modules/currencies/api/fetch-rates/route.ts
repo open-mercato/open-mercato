@@ -120,16 +120,27 @@ export async function POST(req: NextRequest) {
 
       if (config) {
         const providerData = result.byProvider[providerSource]
-        const providerErrors = providerData?.errors || []
+        const providerErrors = providerData
+          ? providerData.errors ?? []
+          : [translate('currencies.fetch.sync_error', 'Failed to fetch rates')]
 
         config.lastSyncAt = new Date()
         config.lastSyncCount = providerData?.count || 0
-        config.lastSyncStatus =
-          providerErrors.length > 0 ? 'error' : 'success'
-        config.lastSyncMessage =
-          providerErrors.length > 0
-            ? providerErrors.join('; ')
-            : `Successfully fetched ${config.lastSyncCount} rates`
+        if (providerErrors.length) {
+          config.lastSyncStatus = 'error'
+          config.lastSyncMessage = providerErrors.join('; ')
+        } else if (providerData?.reason === 'deleted') {
+          config.lastSyncStatus = 'partial'
+          config.lastSyncMessage = translate('currencies.fetch.sync_deleted')
+        } else if (providerData?.reason === 'no_pairs') {
+          config.lastSyncStatus = 'partial'
+          config.lastSyncMessage = translate('currencies.fetch.sync_no_pairs')
+        } else {
+          config.lastSyncStatus = 'success'
+          config.lastSyncMessage = config.lastSyncCount
+            ? translate('currencies.fetch.sync_success', undefined, { count: config.lastSyncCount })
+            : translate('currencies.fetch.sync_no_rates')
+        }
 
         em.persist(config)
       }
@@ -166,6 +177,7 @@ const fetchRatesResponseSchema = z.object({
     z.object({
       count: z.number(),
       errors: z.array(z.string()).optional(),
+      reason: z.enum(['no_pairs', 'deleted']).optional(),
     })
   ),
   errors: z.array(z.string()),

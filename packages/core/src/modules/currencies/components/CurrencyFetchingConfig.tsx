@@ -326,20 +326,25 @@ export default function CurrencyFetchingConfig() {
         mutationPayload: { providers: [provider] },
       })
 
-      const result = call.result as { byProvider?: Record<string, { count: number; errors?: string[] }> } | null
-      if (result) {
-        const byProvider = result.byProvider as Record<string, { count: number; errors?: string[] }>
-        const count = byProvider?.[provider]?.count || 0
-
-        if (count === 0) {
-          flash(t('currencies.fetch.sync_no_rates'), 'warning')
-        } else {
-          flash(t('currencies.fetch.sync_success', { count }), 'success')
-        }
-        await loadConfigs()
+      const result = call.result as {
+        byProvider?: Record<string, { count: number; errors?: string[]; reason?: string }>
+        errors?: string[]
+      } | null
+      const outcome = result?.byProvider?.[provider]
+      if (!outcome || outcome.errors?.length || result?.errors?.length || call.ok === false) {
+        flash(t('currencies.fetch.sync_error'), 'error')
+      } else if (outcome.reason === 'deleted') {
+        flash(t('currencies.fetch.sync_deleted'), 'warning')
+      } else if (outcome.reason === 'no_pairs') {
+        flash(t('currencies.fetch.sync_no_pairs'), 'warning')
+      } else if (outcome.count === 0) {
+        flash(t('currencies.fetch.sync_no_rates'), 'warning')
+      } else {
+        flash(t('currencies.fetch.sync_success', { count: outcome.count }), 'success')
       }
-    } catch (err: any) {
-      flash(err.message || t('currencies.fetch.sync_error'), 'error')
+      await loadConfigs()
+    } catch (err) {
+      flash(err instanceof Error && err.message ? err.message : t('currencies.fetch.sync_error'), 'error')
     } finally {
       setFetching(null)
     }
@@ -481,8 +486,8 @@ export default function CurrencyFetchingConfig() {
                   </div>
                 )}
 
-                {config.lastSyncMessage && config.lastSyncStatus === 'error' && (
-                  <Alert status="error" style="lighter" size="xs" className="mt-2">
+                {config.lastSyncMessage && (config.lastSyncStatus === 'error' || config.lastSyncStatus === 'partial') && (
+                  <Alert status={config.lastSyncStatus === 'error' ? 'error' : 'warning'} style="lighter" size="xs" className="mt-2">
                     {config.lastSyncMessage}
                   </Alert>
                 )}
