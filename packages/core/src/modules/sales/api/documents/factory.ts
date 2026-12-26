@@ -25,6 +25,14 @@ import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+<<<<<<< HEAD
+=======
+import { readDocumentEmail } from '../../lib/documentEmail'
+import { addressCustomValuesSchema, loadAddressCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
+import { serializePrimaryAddressValues } from '../../lib/addressCustomValues'
+import { computeDocumentLineSubtotals } from '../../lib/lineSubtotals'
+import { sanitizeMethodSnapshot } from '../../lib/providers/sanitization'
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
 
 type DocumentKind = 'order' | 'quote'
 
@@ -236,10 +244,10 @@ const mapUpdateResponse = (entity: any) => {
     billingAddressSnapshot: normalizeJsonRecord(entity?.billingAddressSnapshot),
     shippingMethodId: entity?.shippingMethodId ?? null,
     shippingMethodCode: entity?.shippingMethodCode ?? null,
-    shippingMethodSnapshot: normalizeJsonRecord(entity?.shippingMethodSnapshot),
+    shippingMethodSnapshot: sanitizeMethodSnapshot('shipping', normalizeJsonRecord(entity?.shippingMethodSnapshot)),
     paymentMethodId: entity?.paymentMethodId ?? null,
     paymentMethodCode: entity?.paymentMethodCode ?? null,
-    paymentMethodSnapshot: normalizeJsonRecord(entity?.paymentMethodSnapshot),
+    paymentMethodSnapshot: sanitizeMethodSnapshot('payment', normalizeJsonRecord(entity?.paymentMethodSnapshot)),
     // Return the fresh version so the client can refresh its optimistic-lock
     // token after a successful inline save — otherwise a second save on the same
     // page sends the now-stale updatedAt and falsely 409s (#2055 QA).
@@ -490,10 +498,10 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
           shippingAddressId: item.shipping_address_id ?? null,
           shippingMethodId: item.shipping_method_id ?? null,
           shippingMethodCode: item.shipping_method_code ?? null,
-          shippingMethodSnapshot: normalizeJsonRecord(item.shipping_method_snapshot),
+          shippingMethodSnapshot: sanitizeMethodSnapshot('shipping', normalizeJsonRecord(item.shipping_method_snapshot)),
           paymentMethodId: item.payment_method_id ?? null,
           paymentMethodCode: item.payment_method_code ?? null,
-          paymentMethodSnapshot: normalizeJsonRecord(item.payment_method_snapshot),
+          paymentMethodSnapshot: sanitizeMethodSnapshot('payment', normalizeJsonRecord(item.payment_method_snapshot)),
           currencyCode: item.currency_code ?? null,
           channelId: item.channel_id ?? null,
           externalReference: item.external_reference ?? null,

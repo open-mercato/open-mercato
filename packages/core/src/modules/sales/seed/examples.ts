@@ -21,6 +21,7 @@ import {
   type SalesLineKind,
 } from '../data/entities'
 import { seedSalesDictionaries } from '../lib/dictionaries'
+import { buildPaymentMethodSnapshotFromEntity, buildShippingMethodSnapshotFromEntity } from '../lib/providers/sanitization'
 import { refreshShipmentItemsSnapshot } from '../lib/shipments/snapshots'
 import { toNumericString } from '../commands/shared'
 import type { SalesCalculationService } from '../services/salesCalculationService'
@@ -1132,31 +1133,11 @@ function buildAddressSnapshot(address: ExampleAddress) {
 }
 
 function buildShippingMethodSnapshot(method?: SalesShippingMethod | null) {
-  if (!method) return null
-  return {
-    id: method.id,
-    code: method.code,
-    name: method.name,
-    providerKey: method.providerKey ?? null,
-    serviceLevel: method.serviceLevel ?? null,
-    estimatedTransitDays: method.estimatedTransitDays ?? null,
-    baseRateNet: method.baseRateNet,
-    baseRateGross: method.baseRateGross,
-    currencyCode: method.currencyCode,
-    metadata: method.metadata ?? null,
-  }
+  return buildShippingMethodSnapshotFromEntity(method)
 }
 
 function buildPaymentMethodSnapshot(method?: SalesPaymentMethod | null) {
-  if (!method) return null
-  return {
-    id: method.id,
-    code: method.code,
-    name: method.name,
-    providerKey: method.providerKey ?? null,
-    terms: method.terms ?? null,
-    metadata: method.metadata ?? null,
-  }
+  return buildPaymentMethodSnapshotFromEntity(method)
 }
 
 function attachDocumentAddresses(

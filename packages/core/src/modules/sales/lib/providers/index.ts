@@ -14,6 +14,24 @@ export {
   registerShippingProvider,
 } from './registry'
 export { registerStripeProvider } from './defaultProviders'
+export {
+  buildPaymentMethodSnapshotFromEntity,
+  buildShippingMethodSnapshotFromEntity,
+  getDeclaredSecretSettingKeys,
+  isLikelySecretSettingKey,
+  isSecretSettingKey,
+  mergeSanitizedProviderSettings,
+  readSanitizedProviderSettings,
+  resolveProviderFromCalculatorKey,
+  salesProviderSecretActionLogRedactor,
+  sanitizeDocumentCommandInput,
+  sanitizeMethodCommandInput,
+  sanitizeMethodMetadata,
+  sanitizeMethodSnapshot,
+  sanitizeProviderAdjustmentMetadata,
+  sanitizeProviderSettings,
+  sanitizeSalesAuditPayload,
+} from './sanitization'
 
 export type {
   PaymentProvider,
