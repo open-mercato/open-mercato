@@ -10,6 +10,7 @@
 
 import { describe, it, expect, jest } from '@jest/globals'
 import {
+  hasAllOrganizationsAccess,
   resolveScheduleAccess,
   resolveScheduleRequestScope,
   type ScheduleOrganizationScope,
@@ -311,6 +312,122 @@ describe('resolveScheduleAccess — resolved OrganizationScope (#5385)', () => {
     expect(
       resolveScheduleAccess(systemSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: true }, unresolvedTenantScope),
     ).toBe('allowed')
+  })
+})
+
+describe('resolveScheduleAccess — tenant-wide mutation/trigger guard (#13945)', () => {
+  const mutateOpts = { requireAllOrganizationsForTenantScope: true } as const
+
+  it('forbids an org-limited admin from mutating/triggering a tenant-wide schedule while keeping read access allowed', () => {
+    const restrictedScope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: 'o1',
+      filterIds: ['o1'],
+      allowedIds: ['o1'],
+    }
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: false }, restrictedScope),
+    ).toBe('allowed')
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: false }, restrictedScope, mutateOpts),
+    ).toBe('forbidden')
+  })
+
+  it('forbids a multi-org restricted admin (subset, not all organizations) on a tenant-wide schedule', () => {
+    const subsetScope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: ['o1', 'o2'],
+    }
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: null, isSuperAdmin: false }, subsetScope, mutateOpts),
+    ).toBe('forbidden')
+  })
+
+  it('allows an all-organizations admin on a tenant-wide schedule whether viewing one org or All organizations', () => {
+    const homeOrgView: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: 'o1',
+      filterIds: ['o1'],
+      allowedIds: null,
+    }
+    const allOrgsView: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: false }, homeOrgView, mutateOpts),
+    ).toBe('allowed')
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: null, isSuperAdmin: false }, allOrgsView, mutateOpts),
+    ).toBe('allowed')
+  })
+
+  it('allows a super admin on a tenant-wide schedule in the matched tenant', () => {
+    const scope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: 'o1',
+      filterIds: ['o1'],
+      allowedIds: null,
+    }
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: true }, scope, mutateOpts),
+    ).toBe('allowed')
+  })
+
+  it('returns not_found across tenants even when requireAllOrganizationsForTenantScope is enabled', () => {
+    const restrictedOtherTenant: ScheduleOrganizationScope = {
+      tenantId: 't2',
+      selectedId: 'o2',
+      filterIds: ['o2'],
+      allowedIds: ['o2'],
+    }
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't2', orgId: 'o2', isSuperAdmin: false }, restrictedOtherTenant, mutateOpts),
+    ).toBe('not_found')
+  })
+
+  it('fails closed when scope is malformed or omitted for an org-bound actor', () => {
+    const malformedScope = {
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: null,
+    } as unknown as ScheduleOrganizationScope
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: null, isSuperAdmin: false }, malformedScope, mutateOpts),
+    ).toBe('forbidden')
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: false }, null, mutateOpts),
+    ).toBe('forbidden')
+    expect(
+      resolveScheduleAccess(
+        tenantSchedule,
+        { tenantId: 't1', orgId: null, isSuperAdmin: false },
+        null,
+        { requireAllOrganizationsForTenantScope: true, organizationIds: ['o1'] },
+      ),
+    ).toBe('forbidden')
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: null, isSuperAdmin: false }, null, mutateOpts),
+    ).toBe('allowed')
+  })
+
+  it('hasAllOrganizationsAccess rejects explicit empty filterIds or null tenantId even when allowedIds is null', () => {
+    expect(
+      hasAllOrganizationsAccess(
+        { tenantId: 't1', orgId: null, isSuperAdmin: false },
+        { tenantId: 't1', selectedId: null, filterIds: [], allowedIds: null },
+      ),
+    ).toBe(false)
+    expect(
+      hasAllOrganizationsAccess(
+        { tenantId: 't1', orgId: null, isSuperAdmin: false },
+        { tenantId: null, selectedId: null, filterIds: null, allowedIds: null },
+      ),
+    ).toBe(false)
   })
 })
 
