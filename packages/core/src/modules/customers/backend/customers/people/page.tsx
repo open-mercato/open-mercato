@@ -1092,6 +1092,7 @@ export default function CustomersPeoplePage() {
             />
           )}
           virtualized
+          fillViewport
           pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage, cacheStatus, pageSizeOptions: [10, 25, 50, 100], onPageSizeChange: handlePageSizeChange }}
           isLoading={isLoading || customFieldDefsLoading}
         />

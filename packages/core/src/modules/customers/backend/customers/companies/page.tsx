@@ -1173,6 +1173,7 @@ export default function CustomersCompaniesPage() {
             />
           )}
           virtualized
+          fillViewport
           pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage, pageSizeOptions: [10, 25, 50, 100], onPageSizeChange: handlePageSizeChange, cacheStatus }}
           isLoading={isLoading || customFieldDefsLoading}
         />
