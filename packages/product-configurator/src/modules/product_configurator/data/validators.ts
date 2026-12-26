@@ -385,7 +385,6 @@ export const modelListQuerySchema = z
     sortField: z.enum(['title', 'modelKey', 'updatedAt']).optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
-  .passthrough()
 
 export const modelVersionsQuerySchema = z
   .object({
