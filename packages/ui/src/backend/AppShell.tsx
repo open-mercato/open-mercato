@@ -536,9 +536,12 @@ function renderIcon(
   return fallback
 }
 
+export type AppShellContentWidth = 'contained' | 'full'
+
 const HeaderContext = createContext<{
   setBreadcrumb: (b?: Breadcrumb) => void
   setTitle: (t?: string) => void
+  setContentWidth?: (width: AppShellContentWidth) => void
 } | null>(null)
 
 /**
@@ -597,6 +600,17 @@ export function ApplyBreadcrumb({ breadcrumb, title, titleKey }: { breadcrumb?: 
     ctx?.setBreadcrumb(resolvedBreadcrumb)
     if (resolvedTitle !== undefined) ctx?.setTitle(resolvedTitle)
   }, [ctx, resolvedBreadcrumb, resolvedTitle])
+  return null
+}
+
+export function ApplyContentWidth({ width }: { width: AppShellContentWidth }) {
+  const ctx = useContext(HeaderContext)
+  const setContentWidth = ctx?.setContentWidth
+  React.useEffect(() => {
+    if (!setContentWidth) return
+    setContentWidth(width)
+    return () => setContentWidth('contained')
+  }, [setContentWidth, width])
   return null
 }
 
@@ -747,6 +761,7 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
   const [openGroupsLoaded, setOpenGroupsLoaded] = React.useState(false)
   const [headerTitle, setHeaderTitle] = React.useState<string | undefined>(currentTitle)
   const [headerBreadcrumb, setHeaderBreadcrumb] = React.useState<Breadcrumb | undefined>(breadcrumb)
+  const [contentWidth, setContentWidth] = React.useState<AppShellContentWidth>('contained')
   const [navQuery, setNavQuery] = React.useState('')
   const navQueryNorm = navQuery.trim().toLowerCase()
   const navQueryActive = navQueryNorm.length > 0
@@ -1500,7 +1515,9 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
   const headerCtxValue = React.useMemo(() => ({
     setBreadcrumb: setHeaderBreadcrumb,
     setTitle: setHeaderTitle,
+    setContentWidth,
   }), [])
+  const contentMaxWidthClass = contentWidth === 'full' ? 'max-w-none' : 'max-w-screen-2xl'
   const renderedTopbarInjectedActions = React.useMemo(
     () =>
       topbarInjectedMenuItems.map((item) => {
@@ -1734,14 +1751,14 @@ function AppShellBody({ productName, logo, initialBrand, email, groups, rightHea
           <div id={APP_SHELL_SUBHEADER_SLOT_ID} data-slot="app-shell-subheader" className="shrink-0 empty:hidden" />
           <div
             data-testid="appshell-conflict-banner-slot"
-            className="pointer-events-none shrink-0 mx-auto w-full max-w-screen-2xl px-4 lg:px-6 pt-3 empty:hidden"
+            className={`pointer-events-none shrink-0 mx-auto w-full ${contentMaxWidthClass} px-4 lg:px-6 pt-3 empty:hidden`}
           >
             <RecordConflictBanner />
           </div>
           <ProgressTopBar t={t} completedAutoHideMs={progressCompletedAutoHideMs} />
           <ClientBulkOperationSwitchGuard />
         </div>
-        <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-6 mx-auto w-full max-w-screen-2xl">
+        <main id="main-content" tabIndex={-1} className={`flex-1 p-4 lg:p-6 mx-auto w-full ${contentMaxWidthClass}`}>
           <InjectionSpot spotId={BACKEND_NAV_BADGES_INJECTION_SPOT_ID} context={injectionContext} />
           <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={injectionContext} />
           <FlashMessages />

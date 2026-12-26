@@ -4,7 +4,7 @@
 
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { AppShell, ApplyBreadcrumb } from '../AppShell'
+import { AppShell, ApplyBreadcrumb, ApplyContentWidth } from '../AppShell'
 import { saveBrandStyle } from '../../theme/brand-style'
 import { dismissRecordConflict, showRecordConflict } from '../conflicts/store'
 import { clearNavBadge, setNavBadge } from '../nav/navBadges'
@@ -1346,6 +1346,35 @@ describe('AppShell', () => {
       expect(conflictSlot).toBeEmptyDOMElement()
 
       unmount()
+    })
+  })
+
+  describe('content width (#8640)', () => {
+    it('lifts the content cap while ApplyContentWidth is mounted and restores it on unmount', () => {
+      const { rerender } = renderWithProviders(
+        <AppShell email="demo@example.com" groups={groups}>
+          <ApplyContentWidth width="full" />
+          <div>Wide page content</div>
+        </AppShell>,
+        { dict },
+      )
+
+      const main = document.getElementById('main-content') as HTMLElement
+      const conflictSlot = screen.getByTestId('appshell-conflict-banner-slot')
+      expect(main).toHaveClass('max-w-none')
+      expect(main).not.toHaveClass('max-w-screen-2xl')
+      expect(conflictSlot).toHaveClass('max-w-none')
+      expect(conflictSlot).not.toHaveClass('max-w-screen-2xl')
+
+      rerender(
+        <AppShell email="demo@example.com" groups={groups}>
+          <div>Regular page content</div>
+        </AppShell>,
+      )
+
+      expect(document.getElementById('main-content')).toHaveClass('max-w-screen-2xl')
+      expect(document.getElementById('main-content')).not.toHaveClass('max-w-none')
+      expect(screen.getByTestId('appshell-conflict-banner-slot')).toHaveClass('max-w-screen-2xl')
     })
   })
 
