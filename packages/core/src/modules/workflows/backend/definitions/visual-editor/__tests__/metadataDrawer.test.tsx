@@ -67,7 +67,7 @@ const LOADED_DEFINITION = {
 type ApiCallArgs = [string, RequestInit | undefined]
 const apiCalls: ApiCallArgs[] = []
 let serverMetadata: Record<string, unknown> | null = LOADED_DEFINITION.metadata
-let serverDraft: { definition: unknown; metadata?: Record<string, unknown> | null } | undefined
+let serverDraft: { definition: unknown; metadata?: Record<string, unknown> | null; updatedAt?: string } | undefined
 let rejectExecutionChange = false
 
 const apiCallMock = jest.fn(async (url: string, init?: RequestInit) => {
@@ -171,8 +171,8 @@ describe('workflow definition metadata drawer', () => {
 
   afterEach(() => { jest.useRealTimers() })
 
-  async function renderLoaded(dict: Record<string, string> = {}) {
-    const view = renderWithProviders(<VisualEditorPage />, { dict })
+  async function renderLoaded(dict: Record<string, string> = {}, locale = 'en') {
+    const view = renderWithProviders(<VisualEditorPage />, { dict, locale })
     await waitFor(() => expect(screen.getByTestId('canvas')).toBeTruthy())
     return view
   }
@@ -238,6 +238,28 @@ describe('workflow definition metadata drawer', () => {
     expect(field('category').value).toBe(category)
     await act(async () => { await jest.advanceTimersByTimeAsync(2100) })
     expect(apiCalls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
+  })
+
+  test('uses the selected application language for the restore prompt and the saved draft age', async () => {
+    jest.useFakeTimers()
+    const dict = {
+      'workflows.visualEditor.draft.bannerTitle': 'Wersja robocza ({time})',
+      'workflows.visualEditor.draft.saved': 'Zapisano {time}',
+    }
+    const first = await renderLoaded(dict, 'pl')
+    await openDrawer()
+    await type('category', 'Restock review')
+    await act(async () => {
+      fireEvent.keyDown(drawer(), { key: 'Escape' })
+      await jest.advanceTimersByTimeAsync(2100)
+    })
+    expect(screen.getByText('Zapisano teraz')).toBeTruthy()
+    first.unmount()
+
+    if (!serverDraft) throw new Error('[internal] Expected an autosaved draft')
+    serverDraft.updatedAt = new Date(Date.now() - 17_000).toISOString()
+    await renderLoaded(dict, 'pl')
+    expect(await screen.findByText('Wersja robocza (17 sekund temu)')).toBeTruthy()
   })
 
   test('translates a refused execution edit and keeps the personal draft', async () => {

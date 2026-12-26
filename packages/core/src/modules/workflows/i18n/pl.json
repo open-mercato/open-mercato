@@ -2166,7 +2166,7 @@
   "workflows.visualEditor.collapsePalette": "Zwiń paletę",
   "workflows.visualEditor.deleteStep": "Usuń krok",
   "workflows.visualEditor.draft.bannerConflict": "Definicja przepływu pracy zmieniła się od czasu utworzenia tej wersji roboczej. Przywrócenie nadpisze nowszą wersję Twoją wersją roboczą.",
-  "workflows.visualEditor.draft.bannerTitle": "Masz niezapisaną wersję roboczą z {time}",
+  "workflows.visualEditor.draft.bannerTitle": "Masz wersję roboczą zapisaną {time}.",
   "workflows.visualEditor.draft.discard": "Odrzuć",
   "workflows.visualEditor.draft.restore": "Przywróć wersję roboczą",
   "workflows.visualEditor.draft.restoreFailed": "Nie udało się przywrócić wersji roboczej",

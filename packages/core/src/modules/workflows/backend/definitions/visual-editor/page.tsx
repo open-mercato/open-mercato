@@ -125,7 +125,7 @@ import {
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { ConfirmDialog, useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { FormHeader, ActionsDropdown, type ActionMenuEntry } from '@open-mercato/ui/backend/forms'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -293,6 +293,7 @@ export default function VisualEditorPage() {
 
 function ScopedVisualEditor() {
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
   const pathname = usePathname()
@@ -807,9 +808,9 @@ function ScopedVisualEditor() {
 
   const draftSavedLabel = useMemo(() => {
     if (!draftSavedAt) return null
-    return formatRelativeTime(draftSavedAt, { translate: t })
+    return formatRelativeTime(draftSavedAt, { locale, translate: t })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftSavedAt, draftClock, t])
+  }, [draftSavedAt, draftClock, locale, t])
 
   const handleRestoreDraft = useCallback(() => {
     if (!pendingDraft) return
@@ -3064,7 +3065,7 @@ function ScopedVisualEditor() {
       <Alert variant="info">
         <AlertTitle>
           {t('workflows.visualEditor.draft.bannerTitle', 'You have an unsaved draft from {time}', {
-            time: formatRelativeTime(pendingDraft.draft.updatedAt, { translate: t }) ?? '',
+            time: formatRelativeTime(pendingDraft.draft.updatedAt, { locale, translate: t }) ?? '',
           })}
         </AlertTitle>
         {pendingDraft.baseMismatch && (

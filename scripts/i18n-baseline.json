@@ -11267,7 +11267,7 @@
         "empty": []
       },
       "workflows": {
-        "count": 1078,
+        "count": 1070,
         "identical": [
           "run.agentActivity.subtitle",
           "run.agentActivity.title",
@@ -12137,14 +12137,6 @@
           "workflows.visualEditor.codeView.validationTitle",
           "workflows.visualEditor.collapsePalette",
           "workflows.visualEditor.deleteStep",
-          "workflows.visualEditor.draft.bannerConflict",
-          "workflows.visualEditor.draft.bannerTitle",
-          "workflows.visualEditor.draft.discard",
-          "workflows.visualEditor.draft.restore",
-          "workflows.visualEditor.draft.restoreFailed",
-          "workflows.visualEditor.draft.restored",
-          "workflows.visualEditor.draft.saveFailed",
-          "workflows.visualEditor.draft.saved",
           "workflows.visualEditor.editSafety.bannerDescription",
           "workflows.visualEditor.editSafety.bannerTitle",
           "workflows.visualEditor.editSafety.createVersion",
