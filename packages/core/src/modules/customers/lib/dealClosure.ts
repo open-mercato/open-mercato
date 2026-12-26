@@ -36,7 +36,8 @@ export function resolveDealClosure(
       ? vocabulary[input.closureOutcome!][0]!
       : previousStatus
   const statusOutcome = effectiveDealOutcome({ status }, vocabulary)
-  if (input.closureOutcome && !outcomeOnly && input.closureOutcome !== statusOutcome) return null
+  const neutralTerminal = statusOutcome === null && isClosedDealStatus(status, vocabulary)
+  if (input.closureOutcome && !outcomeOnly && !neutralTerminal && input.closureOutcome !== statusOutcome) return null
 
   if (
     !options.reopen && current && (current.closedAt || current.closureOutcome) && input.status === current.status && input.closureOutcome === undefined
@@ -52,7 +53,7 @@ export function resolveDealClosure(
     }
   }
   const outcome = input.closureOutcome ?? statusOutcome
-  const isClosed = outcome !== null || isClosedDealStatus(status, vocabulary)
+  const isClosed = outcome !== null || neutralTerminal
   const reopens = wasClosed && !isClosed
   return {
     status,

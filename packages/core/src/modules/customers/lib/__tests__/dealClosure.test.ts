@@ -19,6 +19,26 @@ describe('deal closure cycles', () => {
     })
   })
 
+  it.each(['won', 'lost'] as const)('accepts a neutral closed status with the explicit %s outcome', (outcome) => {
+    const current = { status: 'open', closedAt: null }
+    const input = { status: 'closed', closureOutcome: outcome }
+    const closed = resolveDealClosure(current, input, defaults)
+    expect(closed).toMatchObject({
+      status: 'closed', closureOutcome: outcome, closedAt: expect.any(Date), event: outcome, clearLoss: outcome !== 'lost',
+    })
+    expect(resolveDealClosure(closed, input, defaults)).toMatchObject({
+      closedAt: closed?.closedAt, closureOutcome: outcome, event: null,
+    })
+  })
+
+  it('distinguishes tenant-specific neutral statuses from open or conflicting statuses', () => {
+    const input = { status: 'archived', closureOutcome: 'lost' } as const
+    expect(resolveDealClosure(null, input, vocabulary)).toMatchObject({ status: 'archived', closureOutcome: 'lost' })
+    expect(resolveDealClosure(null, input, defaults)).toBeNull()
+    expect(resolveDealClosure(null, { ...input, status: 'open' }, defaults)).toBeNull()
+    expect(resolveDealClosure(null, { ...input, status: 'signed' }, vocabulary)).toBeNull()
+  })
+
   it('recognizes neutral terminal aliases only in the owning tenant', () => {
     expect(resolveDealClosure(null, { status: 'archived' }, vocabulary)).toMatchObject({
       closedAt: expect.any(Date), closureOutcome: null, event: null,
