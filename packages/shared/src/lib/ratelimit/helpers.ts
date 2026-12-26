@@ -3,14 +3,28 @@ import { z } from 'zod'
 import { parseBooleanWithDefault } from '../boolean'
 import { getRequestScopeContainer } from '../di/request-scope'
 import { resolveTranslations } from '../i18n/server'
-import { getTelemetryRuntime, reportTelemetryError } from '../telemetry/runtime'
+import {
+  getTelemetryRuntime,
+  hasTelemetryMetricConsumer,
+  hasTelemetryRateLimitObserver,
+  recordTelemetryRateLimitEvent,
+  reportTelemetryError,
+  type TelemetryRateLimitClientKindHint,
+  type TelemetryRateLimitOutcome,
+} from '../telemetry/runtime'
 import { readRateLimitEnabled } from './config'
+import {
+  getRateLimitRequestTelemetryContext,
+  markRateLimitRequestObserved,
+  markRateLimitUnavailableObserved,
+} from './telemetryContext'
 import type { RateLimitConfig } from './types'
 import type { RateLimiterService } from './service'
 
 import {
   RATE_LIMIT_ERROR_FALLBACK,
   RATE_LIMIT_ERROR_KEY,
+  RATE_LIMIT_FALLBACK_KEY,
   RATE_LIMIT_UNAVAILABLE_FALLBACK,
   RATE_LIMIT_UNAVAILABLE_KEY,
 } from './messages'
@@ -175,8 +189,75 @@ export type EnforceIpRateLimitOptions = {
   onTelemetryError?: (telemetryError: unknown, originalError: unknown) => void
 }
 
-export function rateLimitUnavailableResponse(message = RATE_LIMIT_UNAVAILABLE_FALLBACK): NextResponse {
+function isRateLimitTelemetryActive(): boolean {
+  return (
+    (typeof hasTelemetryRateLimitObserver === 'function' && hasTelemetryRateLimitObserver())
+    || (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer())
+  )
+}
+
+function buildRateLimitUnavailableResponse(message = RATE_LIMIT_UNAVAILABLE_FALLBACK): NextResponse {
   return NextResponse.json({ error: message }, { status: 503 })
+}
+
+type StoreTelemetryEmission = {
+  outcome: TelemetryRateLimitOutcome
+  policyKey: string
+  providerId?: string
+  clientKey?: string | null
+  clientKindHint?: TelemetryRateLimitClientKindHint
+  retryAfterSec?: number
+  reason?: string
+  markObserved: boolean
+}
+
+function emitStoreRateLimitTelemetry(emission: StoreTelemetryEmission): void {
+  if (!isRateLimitTelemetryActive() || typeof recordTelemetryRateLimitEvent !== 'function') return
+  const ctx = getRateLimitRequestTelemetryContext()
+  if (ctx?.skipApm) return
+  recordTelemetryRateLimitEvent({
+    outcome: emission.outcome,
+    source: 'store',
+    policyKey: emission.policyKey,
+    providerId: emission.providerId,
+    route: ctx?.route ?? '<unscoped>',
+    method: ctx?.method ?? 'UNKNOWN',
+    moduleId: ctx?.moduleId,
+    tenantId: ctx?.tenantId ?? null,
+    organizationId: ctx?.organizationId ?? null,
+    clientKey: emission.clientKey,
+    clientKindHint: emission.clientKindHint,
+    retryAfterSec: emission.retryAfterSec,
+    reason: emission.reason,
+  })
+  if (emission.markObserved) {
+    if (emission.outcome === 'fail_closed_503') {
+      markRateLimitUnavailableObserved()
+    } else if (emission.outcome === 'limited_429') {
+      markRateLimitRequestObserved()
+    }
+  }
+}
+
+export function rateLimitUnavailableResponse(message = RATE_LIMIT_UNAVAILABLE_FALLBACK): NextResponse {
+  if (isRateLimitTelemetryActive() && typeof recordTelemetryRateLimitEvent === 'function') {
+    const ctx = getRateLimitRequestTelemetryContext()
+    if (!ctx?.skipApm && !ctx?.rateLimitUnavailableObserved) {
+      recordTelemetryRateLimitEvent({
+        outcome: 'fail_closed_503',
+        source: 'store',
+        policyKey: 'rate_limit_unavailable',
+        route: ctx?.route ?? '<unscoped>',
+        method: ctx?.method ?? 'UNKNOWN',
+        moduleId: ctx?.moduleId,
+        tenantId: ctx?.tenantId ?? null,
+        organizationId: ctx?.organizationId ?? null,
+        reason: 'rate_limit_unavailable',
+      })
+      markRateLimitUnavailableObserved()
+    }
+  }
+  return buildRateLimitUnavailableResponse(message)
 }
 
 /**
@@ -227,8 +308,14 @@ export async function enforceIpRateLimit(
       }
     }
   }
+  let resolvedService: RateLimiterService | null = null
+  let extractedClientIp: string | null = null
+  let telemetryClientKey: string | null = null
+  let telemetryClientKindHint: TelemetryRateLimitClientKindHint | undefined
+  const policyKey = config.keyPrefix?.trim() || 'default'
   try {
     const rateLimiterService = resolveRateLimiterService(options)
+    resolvedService = rateLimiterService
     if (!rateLimiterService) {
       try {
         options.onMissingRateLimiter?.()
@@ -243,22 +330,37 @@ export async function enforceIpRateLimit(
         unavailableResolved = true
       }
       reportFailure(new Error('[internal] Rate limiter service missing'))
-      return rateLimitUnavailableResponse(unavailableMessage)
+      emitStoreRateLimitTelemetry({
+        outcome: 'fail_closed_503',
+        policyKey,
+        reason: 'missing_rate_limiter',
+        markObserved: true,
+      })
+      return buildRateLimitUnavailableResponse(unavailableMessage)
     }
 
     const rawKey = typeof options.key === 'string'
       ? options.key
       : (() => {
-        const clientIp = getClientIp(req, rateLimiterService.trustProxyDepth)
+        extractedClientIp = getClientIp(req, rateLimiterService.trustProxyDepth)
         if (typeof options.key === 'function') {
-          return options.key(clientIp)
+          return options.key(extractedClientIp)
         }
-        return clientIp ?? options.fallbackKey ?? null
+        return extractedClientIp ?? options.fallbackKey ?? null
       })()
 
     if (!rawKey) return null
 
     const resolvedKey = options.keyPrefix ? `${options.keyPrefix}:${rawKey}` : rawKey
+    if (extractedClientIp) {
+      telemetryClientKey = extractedClientIp
+      telemetryClientKindHint = 'ip'
+    } else if (rawKey === RATE_LIMIT_FALLBACK_KEY) {
+      telemetryClientKey = resolvedKey
+      telemetryClientKindHint = 'fallback'
+    } else {
+      telemetryClientKey = resolvedKey
+    }
     const needsErrorTranslation = options.errorMessage === undefined
     const needsUnavailableTranslation = failClosed && !unavailableResolved
     const translations = needsErrorTranslation || needsUnavailableTranslation
@@ -273,12 +375,16 @@ export async function enforceIpRateLimit(
       unavailableResolved = true
     }
 
-    const response = await checkRateLimit(
+    const response = await checkRateLimitInternal(
       rateLimiterService,
       config,
       resolvedKey,
       errorMessage,
       failClosed ? { failClosed: true, unavailableMessage } : undefined,
+      {
+        clientKey: telemetryClientKey,
+        clientKindHint: telemetryClientKindHint,
+      },
     )
     if (failClosed && response?.status === 503) {
       reportFailure(new Error('[internal] Rate limiter degraded'))
@@ -297,10 +403,93 @@ export async function enforceIpRateLimit(
         unavailableMessage = fallbackTranslations?.translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
           ?? RATE_LIMIT_UNAVAILABLE_FALLBACK
       }
-      return rateLimitUnavailableResponse(unavailableMessage)
+      emitStoreRateLimitTelemetry({
+        outcome: 'fail_closed_503',
+        policyKey,
+        providerId: typeof resolvedService?.strategyLabel === 'string' ? resolvedService.strategyLabel : undefined,
+        clientKey: extractedClientIp ?? telemetryClientKey,
+        clientKindHint: extractedClientIp ? 'ip' : telemetryClientKindHint,
+        reason: 'rate_limiter_error',
+        markObserved: true,
+      })
+      return buildRateLimitUnavailableResponse(unavailableMessage)
     }
     return null
   }
+}
+
+type CheckRateLimitTelemetryHint = {
+  clientKey?: string | null
+  clientKindHint?: TelemetryRateLimitClientKindHint
+}
+
+async function checkRateLimitInternal(
+  rateLimiterService: RateLimiterService,
+  config: RateLimitConfig,
+  key: string,
+  errorMessage: string,
+  options: CheckRateLimitOptions = {},
+  telemetryHint?: CheckRateLimitTelemetryHint,
+): Promise<NextResponse | null> {
+  const result = await rateLimiterService.consume(key, config)
+  const policyKey = config.keyPrefix?.trim() || 'default'
+  const providerId = typeof rateLimiterService.strategyLabel === 'string'
+    ? rateLimiterService.strategyLabel
+    : undefined
+  const clientKey = telemetryHint?.clientKey ?? key
+  const clientKindHint = telemetryHint?.clientKindHint
+
+  if (result.degraded && options.failClosed) {
+    emitStoreRateLimitTelemetry({
+      outcome: 'fail_closed_503',
+      policyKey,
+      providerId,
+      clientKey,
+      clientKindHint,
+      reason: 'store_degraded',
+      markObserved: true,
+    })
+    return buildRateLimitUnavailableResponse(options.unavailableMessage)
+  }
+
+  if (result.degraded && !options.failClosed) {
+    emitStoreRateLimitTelemetry({
+      outcome: 'fail_open_degraded',
+      policyKey,
+      providerId,
+      clientKey,
+      clientKindHint,
+      reason: 'store_degraded',
+      markObserved: false,
+    })
+  }
+
+  if (!result.allowed) {
+    const retryAfterSec = Math.ceil(result.msBeforeNext / 1000)
+    emitStoreRateLimitTelemetry({
+      outcome: 'limited_429',
+      policyKey,
+      providerId,
+      clientKey,
+      clientKindHint,
+      retryAfterSec,
+      markObserved: true,
+    })
+    return NextResponse.json(
+      { error: errorMessage },
+      {
+        status: 429,
+        headers: {
+          'Retry-After': String(retryAfterSec),
+          'X-RateLimit-Limit': String(config.points),
+          'X-RateLimit-Remaining': String(result.remainingPoints),
+          'X-RateLimit-Reset': String(retryAfterSec),
+        },
+      },
+    )
+  }
+
+  return null
 }
 
 /**
@@ -317,29 +506,7 @@ export async function checkRateLimit(
   errorMessage: string,
   options: CheckRateLimitOptions = {},
 ): Promise<NextResponse | null> {
-  const result = await rateLimiterService.consume(key, config)
-
-  if (result.degraded && options.failClosed) {
-    return rateLimitUnavailableResponse(options.unavailableMessage)
-  }
-
-  if (!result.allowed) {
-    const retryAfterSec = Math.ceil(result.msBeforeNext / 1000)
-    return NextResponse.json(
-      { error: errorMessage },
-      {
-        status: 429,
-        headers: {
-          'Retry-After': String(retryAfterSec),
-          'X-RateLimit-Limit': String(config.points),
-          'X-RateLimit-Remaining': String(result.remainingPoints),
-          'X-RateLimit-Reset': String(retryAfterSec),
-        },
-      },
-    )
-  }
-
-  return null
+  return checkRateLimitInternal(rateLimiterService, config, key, errorMessage, options)
 }
 
 /**
