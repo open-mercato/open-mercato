@@ -161,6 +161,23 @@ test('Missing fence, active producer, legacy data or approximate provider refuse
   assert.equal(await raw(), before)
   assert.equal(rotations, 1)
 })
+test('Cancellation after approval and a missing source key both leave the spool unchanged', async () => {
+  const before = await raw()
+  const controller = new AbortController()
+  Object.defineProperty(process, 'stdin', { configurable: true, value: new PassThrough() })
+  answer = event => 'DISCARD ' + event.challenge
+  let checks = 0
+  const queueHold = { ...input.queueHold, async assertLive() {
+    if (++checks === 2) controller.abort()
+  } }
+  await assert.rejects(withQueueRotation({ ...input, queueHold, signal: controller.signal, discardQueueStdin: true }, rotate), /UNKNOWN/)
+  assert.equal(checks, 2)
+  await assert.rejects(withQueueRotation({ ...input, previousKey: randomBytes(32).toString('hex') }, rotate), /UNKNOWN/)
+  assert.equal(await raw(), before)
+  assert.equal(rotations, 1)
+  Object.defineProperty(process, 'stdin', { configurable: true, value: new PassThrough() })
+})
+
 test('Current consent purges two affected jobs, proves zero, rotates and preserves tenant B and system', async () => {
   answer = event => 'DISCARD ' + event.challenge
   await withQueueRotation({ ...input, discardQueueStdin: true }, rotate)
@@ -201,6 +218,11 @@ test('BullMQ standalone producer and worker protect synthetic Redis records', { 
     const raw = (await inspect.getJob(id)).data
     assert.ok(raw.sealedPayload.startsWith('omq:1:'))
     assert.ok(!JSON.stringify(raw).includes(data.secret))
+    process.env.QUEUE_STRATEGY = 'async'
+    try {
+      await assert.rejects(withQueueRotation({ ...input, discardQueueStdin: true }, rotate), /QUEUE_COVERAGE_UNKNOWN/)
+      assert.deepEqual((await inspect.getJob(id)).data, raw)
+    } finally { process.env.QUEUE_STRATEGY = 'local' }
     const result = Promise.withResolvers()
     await worker.process(job => { result.resolve(job.payload) })
     assert.deepEqual(await result.promise, data)

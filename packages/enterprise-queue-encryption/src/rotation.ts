@@ -11,6 +11,8 @@ type Input = Scope & {
   dryRun: boolean
   queueHold?: MaintenanceHold | null
   discardQueueStdin?: boolean
+  previousKey?: string | null
+  signal?: AbortSignal
 }
 type RecordJob = {
   id: string
@@ -91,8 +93,9 @@ async function confirm(input: Input, challenge: string) {
   if (!interactive && !input.discardQueueStdin) return false
   const reader = createInterface({ input: process.stdin, output: process.stderr, terminal: Boolean(interactive) })
   try {
+    const timeout = AbortSignal.timeout(60000)
     const answer = await reader.question(interactive ? 'Permanently discard exactly these jobs? Type DISCARD to continue [No] ' : '',
-      { signal: AbortSignal.timeout(60000) })
+      { signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout })
     return answer === (interactive ? 'DISCARD' : 'DISCARD ' + challenge)
   } catch { return false } finally { reader.close() }
 }
@@ -110,9 +113,29 @@ export async function withQueueRotation(input: Input, rotate: () => Promise<void
     code, run, scope, operator: userInfo().username, at: new Date().toISOString(), deleted, ...details,
   }))
   try {
-    const policy = await queueProtection()
+    input.signal?.throwIfAborted()
     if (input.organizationId && !input.tenantId) unknown()
-    if (!policy || !root || !isAbsolute(root) || await realpath(root) !== root
+    const installed = await queueProtection()
+    if (!installed) unknown()
+    // CLI serving configuration can already point at the target. Only the
+    // explicit derived rotation source may authenticate the old spool here.
+    let reader: QueueProtection | undefined
+    const policy = { ...installed, async open(...args: Parameters<QueueProtection['open']>) {
+      if (!input.previousKey) return installed.open(...args)
+      if (!reader) {
+        if ((process.env.OM_ROTATION_SOURCE_PROVIDER ?? 'derived').trim() !== 'derived') unknown()
+        const { createDerivedKeyKmsService } = await import('@open-mercato/shared/lib/encryption/kms')
+        const { createProtection } = await import('./index')
+        const previous = createDerivedKeyKmsService(input.previousKey)
+        reader = createProtection(async () => ({
+          getCurrentReadDek: id => id ? previous.getTenantDek(id) : Promise.resolve(null),
+          getReadDeks: async () => [],
+          requireWriteDek: async () => unknown(),
+        }))
+      }
+      return reader.open(...args)
+    } }
+    if (!root || !isAbsolute(root) || await realpath(root) !== root
       || process.env.QUEUE_STRATEGY !== 'local' || process.env.QUEUE_ROUTES?.trim()) unknown()
     if (!input.dryRun) {
       if (!hold?.windowId || !hold.drainReport.drained) unknown()
@@ -135,13 +158,16 @@ export async function withQueueRotation(input: Input, rotate: () => Promise<void
       if (!await confirm(input, challenge)) throw new Error('QUEUE_NOT_EMPTY')
       await hold.assertLive()
       if ((await inventory(root, scope, policy, true)).digest !== before.digest || Date.now() >= expires) unknown()
+      input.signal?.throwIfAborted()
       audit('QUEUE_DISCARD_APPROVED', { routes: before.routes })
       for (const change of before.changes) {
         await hold.assertLive()
         if (await readFile(change.file, 'utf8') !== change.raw || Date.now() >= expires) unknown()
+        input.signal?.throwIfAborted()
         mutating = true
         const temp = change.file + '.' + randomUUID()
         await writeFile(temp, JSON.stringify(change.retained), { flag: 'wx', mode: 0o600 })
+        input.signal?.throwIfAborted()
         await rename(temp, change.file)
         deleted += change.removed
         audit('QUEUE_DISCARDED')
@@ -150,6 +176,7 @@ export async function withQueueRotation(input: Input, rotate: () => Promise<void
     const after = await inventory(root, scope, policy, true)
     if (after.count || deleted !== before.count || (!deleted && before.digest !== after.digest)) unknown()
     await hold.assertLive()
+    input.signal?.throwIfAborted()
     audit('QUEUE_VERIFIED_EMPTY', { remaining: 0 })
     started = true
     await rotate()

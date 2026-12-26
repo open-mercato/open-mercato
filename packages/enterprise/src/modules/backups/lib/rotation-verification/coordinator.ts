@@ -159,7 +159,7 @@ export function createEnterpriseRotationProtection(options: RotationCoordinatorO
       let admitted = false
       try {
         await lock.writeFile(JSON.stringify({ pid: process.pid, host: hostname(), id, startedAt: new Date().toISOString() })); await lock.sync()
-        await withQueueRotation(context, runProtected)
+        await withQueueRotation({ ...context, signal: options.signal }, runProtected)
       } catch (error) {
         if (!admitted) throw error
         const code = error instanceof Error ? error.message.match(/\bROTATION_[A-Z_]+\b/)?.[0] ?? 'ROTATION_FAILED' : 'ROTATION_FAILED'

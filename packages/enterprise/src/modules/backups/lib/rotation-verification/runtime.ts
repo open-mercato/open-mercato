@@ -156,6 +156,7 @@ export function createConfiguredRotationProtection(environment: NodeJS.ProcessEn
           const hint = translate('backups.rotation.loopbackTlsUnavailable', 'The local PostgreSQL service does not support TLS. Set sslmode=disable in its backup service entry if this loopback connection is intended.')
           throw new Error(`BACKUP_CONNECTION_FAILED: ${hint}`)
         }
+        if (error instanceof Error && /^(QUEUE_NOT_EMPTY|QUEUE_PARTIAL_PURGE|QUEUE_COVERAGE_UNKNOWN)$/.test(error.message)) throw error
         if (error instanceof RecoveryConfigurationError) throw new Error(`[internal] ${error.code}:${error.field.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()}`)
         const code = error instanceof Error && /^\[internal\] [A-Z][A-Z0-9_]*(?::[A-Z][A-Z0-9_]*)?$/.test(error.message) ? error.message : '[internal] ROTATION_VERIFICATION_FAILED'
         throw new Error(code)

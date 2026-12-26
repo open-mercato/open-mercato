@@ -2,6 +2,7 @@
   "name": "@open-mercato/enterprise-queue-encryption",
   "version": "0.12.0",
   "private": true,
+  "files": ["dist/*.js", "src/index.ts", "src/rotation.ts", "LICENSE.md", "README.md"],
   "license": "SEE LICENSE IN LICENSE.md",
   "description": "Tenant queue protection and scoped rotation admission",
   "type": "module",
