@@ -20,6 +20,36 @@ type FeatureScopeContext = {
   selectedOrganizationId?: string | null
 }
 
+export async function resolveOrganizationsWithFeatures(input: {
+  container: AwilixContainer
+  auth: AuthContext | null
+  tenantId: string | null
+  organizationIds: readonly string[]
+  features: readonly string[]
+}): Promise<Map<string, Set<string>>> {
+  const { container, auth, tenantId, organizationIds, features } = input
+  const allowed = new Map(features.map((feature) => [feature, new Set<string>()]))
+  const ids = [...new Set(organizationIds.filter((id) => typeof id === 'string' && id.trim().length > 0))]
+  if (!auth || !tenantId || !ids.length || !features.length) return allowed
+  const rbacService = container.resolve<RbacService>('rbacService')
+  if (ids.length === 1) {
+    const [organizationId] = ids
+    for (const feature of features) {
+      if (await rbacService.userHasAllFeatures(auth.sub, [feature], { tenantId, organizationId })) allowed.get(feature)?.add(organizationId)
+    }
+    return allowed
+  }
+  const acls = await rbacService.loadOrganizationAcls(auth.sub, tenantId, ids)
+  for (const id of ids) {
+    const acl = acls.get(id)
+    if (!acl) continue
+    for (const feature of features) {
+      if (authorizeFeatures([feature], { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin })) allowed.get(feature)?.add(id)
+    }
+  }
+  return allowed
+}
+
 export async function resolveOrganizationsWithFeature(input: {
   container: AwilixContainer
   auth: AuthContext | null
@@ -27,22 +57,9 @@ export async function resolveOrganizationsWithFeature(input: {
   organizationIds: readonly string[]
   feature: string
 }): Promise<Set<string>> {
-  const { container, auth, tenantId, organizationIds, feature } = input
-  const allowed = new Set<string>()
-  const ids = [...new Set(organizationIds.filter((id) => typeof id === 'string' && id.trim().length > 0))]
-  if (!auth || !tenantId || !ids.length) return allowed
-  const rbacService = container.resolve<RbacService>('rbacService')
-  if (ids.length === 1) {
-    const [organizationId] = ids
-    if (await rbacService.userHasAllFeatures(auth.sub, [feature], { tenantId, organizationId })) allowed.add(organizationId)
-    return allowed
-  }
-  const acls = await rbacService.loadOrganizationAcls(auth.sub, tenantId, ids)
-  for (const id of ids) {
-    const acl = acls.get(id)
-    if (acl && authorizeFeatures([feature], { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin })) allowed.add(id)
-  }
-  return allowed
+  const { feature, ...rest } = input
+  const allowed = await resolveOrganizationsWithFeatures({ ...rest, features: [feature] })
+  return allowed.get(feature) ?? new Set<string>()
 }
 
 export async function hasFeatureInListScope(ctx: FeatureScopeContext, feature: string): Promise<boolean> {
@@ -54,7 +71,8 @@ export async function hasFeatureInListScope(ctx: FeatureScopeContext, feature: s
     : [ctx.selectedOrganizationId ?? auth.orgId ?? null].filter((id): id is string => typeof id === 'string' && id.length > 0)
   if (!scopedIds.length) {
     const rbacService = container.resolve<RbacService>('rbacService')
-    return rbacService.userHasAllFeatures(auth.sub, [feature], { tenantId, organizationId: null })
+    const acl = await rbacService.loadAcl(auth.sub, { tenantId, organizationId: null, tenantWide: true })
+    return authorizeFeatures([feature], { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin })
   }
   const allowed = await resolveOrganizationsWithFeature({ container, auth, tenantId, organizationIds: scopedIds, feature })
   return scopedIds.every((id) => allowed.has(id))
@@ -68,19 +86,19 @@ export function readItemOrganizationId(item: Record<string, unknown>): string | 
 export async function resolveListItemFeatureOrganizations(
   ctx: FeatureScopeContext,
   items: unknown[],
-  feature: string,
-): Promise<Set<string>> {
+  features: readonly string[],
+): Promise<Map<string, Set<string>>> {
   const organizationIds = items.flatMap((item) => {
     if (!item || typeof item !== 'object') return []
     const organizationId = readItemOrganizationId(item as Record<string, unknown>)
     return organizationId ? [organizationId] : []
   })
-  return resolveOrganizationsWithFeature({
+  return resolveOrganizationsWithFeatures({
     container: ctx.container,
     auth: ctx.auth,
     tenantId: ctx.auth?.tenantId ?? null,
     organizationIds,
-    feature,
+    features,
   })
 }
 
@@ -93,6 +111,6 @@ export function redactNextInteraction<T extends Record<string, unknown>>(record:
 }
 
 export function withNextInteractionFieldsDenied(allows: (field: string) => boolean): (field: string) => boolean {
-  const denied = new Set<string>([...NEXT_INTERACTION_LIST_FIELDS, 'nextInteractionAt', 'nextInteractionName'])
+  const denied = new Set<string>(NEXT_INTERACTION_LIST_FIELDS)
   return (field) => !denied.has(field) && allows(field)
 }

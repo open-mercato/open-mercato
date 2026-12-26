@@ -53,22 +53,28 @@ const USER_ID = '44444444-4444-4444-8444-444444444444'
 const PERSON_GRANTED = '55555555-5555-4555-8555-555555555555'
 const PERSON_DENIED = '66666666-6666-4666-8666-666666666666'
 const COMPANY_ID = '77777777-7777-4777-8777-777777777777'
+const SECOND_COMPANY_ID = '99999999-9999-4999-8999-999999999999'
 const INTERACTION_ID = '88888888-8888-4888-8888-888888888888'
 const NEXT_AT = new Date('2027-01-15T10:00:00.000Z')
 
 type Grants = Record<string, string[]>
 
-function buildContext(grants: Grants, organizationIds: string[] = [ORG_GRANTED]) {
+function buildContext(grants: Grants, organizationIds: string[] = [ORG_GRANTED], tenantWideFeatures: string[] = []) {
   const rbacService = {
+    loadAcl: jest.fn(async (_userId: string, scope: { organizationId: string | null; tenantWide?: boolean }) => ({
+      isSuperAdmin: false,
+      features: scope.organizationId === null && scope.tenantWide === true ? tenantWideFeatures : [],
+      organizations: null,
+    })),
     userHasAllFeatures: jest.fn(async (_userId: string, required: string[], scope: { organizationId: string | null }) =>
       required.every((feature) => (grants[scope.organizationId ?? ''] ?? []).includes(feature))),
     loadOrganizationAcls: jest.fn(async (_userId: string, _tenantId: string, ids: string[]) =>
       new Map(ids.map((id) => [id, { features: grants[id] ?? [], isSuperAdmin: false }]))),
   }
   return {
-    auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: organizationIds[0] },
+    auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: organizationIds[0] ?? null },
     selectedOrganizationId: organizationIds.length === 1 ? organizationIds[0] : null,
-    organizationIds,
+    organizationIds: organizationIds.length ? organizationIds : null,
     container: {
       resolve: (token: string) => {
         if (token === 'rbacService') return rbacService
@@ -161,6 +167,24 @@ describe.each([
     expect(filters.next_interaction_at).toEqual({ $exists: true })
   })
 
+  it('requires a tenant-wide grant when the list spans every organization', async () => {
+    mockResolveListSearchEntityIds.mockResolvedValue(null)
+    const denied = buildContext({}, [], [])
+    const granted = buildContext({}, [], ['customers.interactions.view'])
+
+    const deniedFilters = await crudOptions(commandId).list.buildFilters({ search: 'pricing', hasNextInteraction: 'true' }, denied)
+    const grantedFilters = await crudOptions(commandId).list.buildFilters({ search: 'pricing', hasNextInteraction: 'true' }, granted)
+
+    expect(denied.container.resolve('rbacService').loadAcl).toHaveBeenCalledWith(
+      USER_ID,
+      expect.objectContaining({ organizationId: null, tenantWide: true }),
+    )
+    expect(deniedFilters.$or).not.toContainEqual({ next_interaction_name: expect.anything() })
+    expect(deniedFilters.next_interaction_at).toBeUndefined()
+    expect(grantedFilters.$or).toContainEqual({ next_interaction_name: { $ilike: '%pricing%' } })
+    expect(grantedFilters.next_interaction_at).toEqual({ $exists: true })
+  })
+
   it('drops the next interaction search when one organization in scope lacks the feature', async () => {
     mockResolveListSearchEntityIds.mockResolvedValue(null)
     const ctx = buildContext({ [ORG_GRANTED]: ['customers.interactions.view'] }, [ORG_GRANTED, ORG_DENIED])
@@ -227,7 +251,7 @@ describe('customers companies list next interaction visibility (#13986)', () => 
     const payload: ListPayload = {
       items: [
         { id: COMPANY_ID, organization_id: ORG_GRANTED, ...nextInteractionValues() },
-        { id: PERSON_DENIED, organization_id: ORG_DENIED, ...nextInteractionValues() },
+        { id: SECOND_COMPANY_ID, organization_id: ORG_DENIED, ...nextInteractionValues() },
       ],
     }
 

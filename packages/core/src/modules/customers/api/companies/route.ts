@@ -579,7 +579,8 @@ const crud = makeCrudRoute({
         })
       }
 
-      const nextInteractionOrganizations = await resolveListItemFeatureOrganizations(ctx, items, NEXT_INTERACTION_REQUIRED_FEATURE)
+      const featureOrganizations = await resolveListItemFeatureOrganizations(ctx, items, [NEXT_INTERACTION_REQUIRED_FEATURE])
+      const nextInteractionOrganizations = featureOrganizations.get(NEXT_INTERACTION_REQUIRED_FEATURE) ?? new Set<string>()
       payload.items = items.map((item) => {
         if (!item || typeof item !== 'object') return item
         const { relationship_health_hash: _hash, relationshipHealthHash: _entityHash, ...record } = item as Record<string, unknown>

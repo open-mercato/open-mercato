@@ -129,7 +129,7 @@ describe('customers people route', () => {
     }
     const em = {}
     const ctx = {
-      auth: { tenantId: 'tenant-1', orgId: 'org-1' },
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
       selectedOrganizationId: 'org-1',
       container: {
         resolve: (token: string) => {

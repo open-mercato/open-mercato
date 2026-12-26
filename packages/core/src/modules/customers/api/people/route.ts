@@ -520,10 +520,13 @@ const crud = makeCrudRoute({
         if (entityId) profilesByEntityId.set(entityId, profile)
       }
 
-      const [nextInteractionOrganizations, companyOrganizations] = await Promise.all([
-        resolveListItemFeatureOrganizations(ctx, items, NEXT_INTERACTION_REQUIRED_FEATURE),
-        resolveListItemFeatureOrganizations(ctx, items, LINKED_COMPANY_REQUIRED_FEATURE),
-      ])
+      const featureOrganizations = await resolveListItemFeatureOrganizations(
+        ctx,
+        items,
+        [NEXT_INTERACTION_REQUIRED_FEATURE, LINKED_COMPANY_REQUIRED_FEATURE],
+      )
+      const nextInteractionOrganizations = featureOrganizations.get(NEXT_INTERACTION_REQUIRED_FEATURE) ?? new Set<string>()
+      const companyOrganizations = featureOrganizations.get(LINKED_COMPANY_REQUIRED_FEATURE) ?? new Set<string>()
 
       payload.items = items.map((item: unknown) => {
         if (!item || typeof item !== 'object') return item
