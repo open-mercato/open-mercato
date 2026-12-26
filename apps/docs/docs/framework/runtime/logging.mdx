@@ -26,6 +26,7 @@ logger.error('Handler error', { event, pattern, err: error })
 - Four levels: `debug`, `info`, `warn`, `error`.
 - The **message is a stable, un-interpolated string**; dynamic values go into the optional `fields` object so they land as queryable JSON keys instead of being baked into the message text.
 - Pass an `Error` under the `err` key. The server transport routes it through pino's `err` serializer (type, message, stack); the console transport prints its stack.
+- A PostgreSQL error, also one behind `cause`, is logged with its type, code, table, column, constraint and stack frames only. Its text can repeat the values of the refused row, so no transport writes it. Do not put `error.message` in a field of your own.
 
 On the server, the line above emits structured JSON:
 

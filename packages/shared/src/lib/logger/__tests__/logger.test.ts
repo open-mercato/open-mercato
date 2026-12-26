@@ -468,6 +468,26 @@ describe('structured logging facade', () => {
       expect(entry.err?.stack).toContain('kaboom-cause')
     })
 
+    it.each(['err', 'error'])('keeps the values of a refused row out of the line for fields.%s', (key) => {
+      const lines = captureRealPino()
+      const rowText = 'Failing row contains (Jan Kowalski, 80010112345).'
+      const databaseError = Object.assign(
+        new Error(`null value in column "name" violates not-null constraint\n${rowText}`),
+        { code: '23502', severity: 'ERROR', detail: rowText, table: 'people', column: 'name' },
+      )
+      const failure = new Error(`insert failed: ${databaseError.message}`, { cause: databaseError })
+      const originalMessage = failure.message
+
+      createLogger('db-err-ns').error('Write failed', { [key]: failure })
+
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).not.toContain('Jan Kowalski')
+      expect(lines[0]).not.toContain('80010112345')
+      expect(lines[0]).toContain('23502')
+      expect(lines[0]).toContain('people')
+      expect(failure.message).toBe(originalMessage)
+    })
+
     it('redacts sensitive top-level and one-level-nested keys', () => {
       const lines = captureRealPino()
       createLogger('redact-ns').warn('credential touch', {

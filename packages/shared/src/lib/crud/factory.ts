@@ -894,7 +894,7 @@ async function handleError(err: unknown, request?: Request, resourceKind?: strin
     const requestId = resolveRequestId(request)
     const constraint = getForeignKeyViolationConstraint(err)
     logger.warn('Foreign key violation during CRUD handler', {
-      message: err instanceof Error ? err.message : undefined,
+      err,
       constraint,
       requestId,
     })
@@ -926,7 +926,7 @@ async function handleError(err: unknown, request?: Request, resourceKind?: strin
     const requestId = resolveRequestId(request)
     const constraint = getUniqueViolationConstraint(err)
     logger.warn('Unique constraint violation during CRUD handler', {
-      message: err instanceof Error ? err.message : undefined,
+      err,
       constraint,
       requestId,
     })
@@ -951,12 +951,10 @@ async function handleError(err: unknown, request?: Request, resourceKind?: strin
   // detail leaked), but a requestId ties that response to this log line and to whatever
   // reaches APM, so a client/support ticket citing it can be correlated with server-side
   // detail (issue #5608).
-  const message = err instanceof Error ? err.message : undefined
-  const stack = err instanceof Error ? err.stack : undefined
   const errorName = err instanceof Error ? err.name : undefined
   const requestId = resolveRequestId(request)
   const { code, pgSqlState } = classifyCrudError(err)
-  logger.error('Unexpected CRUD error', { message, stack, err, requestId, code })
+  logger.error('Unexpected CRUD error', { err, requestId, code })
   getTelemetryRuntime()?.reportError(err, {
     module: 'crud',
     code: `crud.${code.toLowerCase()}`,
