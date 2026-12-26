@@ -25,7 +25,11 @@ const context = {
   auth: { tenantId, orgId: organizationId },
   selectedOrganizationId: organizationId,
   organizationIds: [organizationId, '44444444-4444-4444-8444-444444444444'],
-  container: { resolve: jest.fn() },
+  container: {
+    resolve: jest.fn((token: string) => token === 'rbacService'
+      ? { loadOrganizationAcls: async (_userId: string, _tenantId: string, ids: string[]) => new Map(ids.map((id) => [id, { features: ['*'], isSuperAdmin: false }])) }
+      : undefined),
+  },
 } as unknown as CrudCtx
 
 describe('customers exact organization owner reads (#7780)', () => {

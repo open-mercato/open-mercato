@@ -2,8 +2,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { sql, type RawBuilder, type SqlBool } from 'kysely'
 import { z } from 'zod'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
 import { createRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
@@ -12,6 +10,7 @@ import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { E } from '#generated/entities.ids.generated'
 import { resolveSharedChannelRelation } from './conversationShares'
+import { resolveOrganizationsWithFeature } from './listFeatureAccess'
 import type { CustomerKyselyDb } from './kysely'
 import { applyRelationalEmailVisibilityFilter, type SharedChannelRelation } from './visibilityFilter'
 
@@ -62,25 +61,9 @@ export async function resolveLastContactAccess(input: {
   const organizations = new Set(organizationIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
   if (!auth || !organizations.size) return denied
 
-  const rbacService = container.resolve<RbacService>('rbacService')
-  const allowedOrganizationIds: string[] = []
-  const ids = [...organizations]
-  if (ids.length === 1) {
-    // Reuse the route's cached ACL for a single scope. Batch projection always reads organizations.
-    const [organizationId] = ids
-    if (await rbacService.userHasAllFeatures(auth.sub, [LAST_CONTACT_REQUIRED_FEATURE], { tenantId, organizationId })) {
-      allowedOrganizationIds.push(organizationId)
-    }
-  } else {
-    const acls = await rbacService.loadOrganizationAcls(auth.sub, tenantId, ids)
-    for (const id of ids) {
-      const acl = acls.get(id)
-      if (acl && authorizeFeatures([LAST_CONTACT_REQUIRED_FEATURE], {
-        grantedFeatures: acl.features,
-        unrestricted: acl.isSuperAdmin,
-      })) allowedOrganizationIds.push(id)
-    }
-  }
+  const allowedOrganizationIds = [...await resolveOrganizationsWithFeature({
+    container, auth, tenantId, organizationIds: [...organizations], feature: LAST_CONTACT_REQUIRED_FEATURE,
+  })]
   if (!allowedOrganizationIds.length) return denied
 
   const routeContext = getRouteFeatureContext(request)
