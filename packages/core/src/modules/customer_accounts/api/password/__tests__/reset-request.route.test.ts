@@ -81,6 +81,7 @@ describe('customer /api/customer_accounts/password/reset-request — token deliv
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+<<<<<<< HEAD
     expect(mockCreateToken).toHaveBeenCalledWith(userId, tenantId)
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
     expect(mockSendEmail).toHaveBeenCalledWith({
@@ -90,6 +91,17 @@ describe('customer /api/customer_accounts/password/reset-request — token deliv
       email: 'buyer@example.com',
       rawToken: 'raw-one-time-token',
     })
+=======
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
+      compoundIdentifier: 'buyer@example.com',
+    }))
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.not.objectContaining({
+      accountConfig: expect.anything(),
+    }))
+    expect(readBoundedRequestBytes).toHaveBeenCalledTimes(1)
+    expect(mockEnqueue).toHaveBeenCalledTimes(1)
+    expect(mockEnqueue).toHaveBeenCalledWith({ email: 'buyer@example.com', tenantId, locale: 'en' })
+>>>>>>> 5c10918d63 (fix(auth): group IPv6 /64 prefixes and add per-account and recipient rate limits (#13907) (#14226))
   })
 
   it('never puts the raw token on the event bus', async () => {
