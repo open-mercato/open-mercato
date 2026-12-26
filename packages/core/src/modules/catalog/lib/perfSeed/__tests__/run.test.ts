@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -353,14 +353,35 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
       )
       expect(collisionCode).toBe(SEED_PERF_EXIT.usage)
       expect(collisionErrors.some((line) => line.includes('SKU-000001'))).toBe(true)
-      expect(countByColumnValuesMock).toHaveBeenLastCalledWith(
-        expect.anything(),
-        'catalog_products',
-        'id',
-        { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
-        [expect.any(String)],
-        { includeDeleted: true },
+      for (const [column, value] of [['id', expect.any(String)], ['sku', 'SKU-000001']]) {
+        expect(countByColumnValuesMock).toHaveBeenCalledWith(
+          expect.anything(),
+          'catalog_products',
+          column,
+          { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
+          [value],
+          { includeDeleted: true },
+        )
+      }
+
+      // Different --seed against an existing or soft-deleted SKU-000001 (id probe misses) -> exit 2
+      countByColumnValuesMock.mockResolvedValueOnce(0).mockResolvedValueOnce(1)
+      const skuErrors: string[] = []
+      const third = makeFakeContainer()
+      const skuCode = await runPerfSeed(
+        ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XS', '--seed', '43', '--out-dir', outDir],
+        {
+          createContainer: async () => third.container as unknown as never,
+          seedUnits,
+          writeLine: () => undefined,
+          writeError: (line) => skuErrors.push(line),
+          now: () => now,
+          cwd: tempDir,
+        },
       )
+      expect(skuCode).toBe(SEED_PERF_EXIT.usage)
+      expect(skuErrors.some((line) => line.includes('SKU-000001'))).toBe(true)
+      await expect(access(path.join(outDir, STATE_FILE_NAME))).rejects.toThrow()
       expect(seedUnits).not.toHaveBeenCalled()
       expect(second.dispose).toHaveBeenCalledTimes(1)
     } finally {

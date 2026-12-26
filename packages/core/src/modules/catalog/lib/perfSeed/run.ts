@@ -304,18 +304,21 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
 
             if (decision.kind === 'fresh') {
               const probeProductId = seedRecordId({ profile, seed: options.seed, scope }, 'product', 0)
-              const collisionCount = await countByColumnValues(
-                db,
-                'catalog_products',
-                'id',
-                scope,
-                [probeProductId],
-                { includeDeleted: true },
-              )
+              const probes = [
+                ['id', probeProductId],
+                ['sku', productSku(0)],
+              ] as const
+              let collisionCount = 0
+              for (const [column, value] of probes) {
+                collisionCount += await countByColumnValues(db, 'catalog_products', column, scope, [value], {
+                  includeDeleted: true,
+                })
+              }
               const collisionCheck = checkFreshCollisionGuard({
                 decisionKind: 'fresh',
                 existingRowCount: collisionCount,
                 conflictingKeys: [productSku(0)],
+                detail: 'The selected scope already has perf seed products, possibly soft-deleted or from another seed',
               })
               if (!collisionCheck.ok) {
                 deps.writeError(`[catalog:seed-perf] ${collisionCheck.message}`)
