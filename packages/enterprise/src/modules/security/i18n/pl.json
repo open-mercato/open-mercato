@@ -370,7 +370,6 @@
   "security.login.mfaChallenge.totp.description": "Wpisz poniżej kod z aplikacji do uwierzytelniania dwuskładnikowego lub rozszerzenia przeglądarki.",
   "security.login.mfaChallenge.totp.placeholder": "XXXXXX",
   "security.login.mfaChallenge.totp.title": "Uwierzytelnianie dwuskładnikowe",
-  "security.menu.profile.securityMfa": "Bezpieczeństwo i MFA",
   "security.notifications.enforcementDeadline.bodyImmediate": "Twoja organizacja wymaga teraz MFA. Skonfiguruj MFA natychmiast, aby zachować dostęp do konta.",
   "security.notifications.enforcementDeadline.bodyOverdue": "Twój termin rejestracji MFA minął {deadline}. Skonfiguruj MFA natychmiast, aby zachować dostęp do konta.",
   "security.notifications.enforcementDeadline.bodyWithDeadline": "Twoja organizacja wymaga teraz MFA. Skonfiguruj je w ciągu {days} dnia/dni przed {deadline}, aby zachować dostęp do konta.",
