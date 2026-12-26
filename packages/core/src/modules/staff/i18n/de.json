@@ -2405,11 +2405,14 @@
   "staff.timesheets.projects.table.type": "Typ",
   "staff.timesheets.projects.table.updatedAt": "Aktualisiert",
   "staff.timesheets.sidebar.timerRunning": "Timer läuft — klicken zum Anzeigen",
+  "staff.timesheets.widgets.hoursByProject.description": "Erfasste Stunden, nach Projekt für einen ausgewählten Zeitraum gruppiert.",
   "staff.timesheets.widgets.hoursByProject.empty": "In diesem Zeitraum wurden keine Stunden erfasst.",
   "staff.timesheets.widgets.hoursByProject.error": "Daten konnten nicht geladen werden",
   "staff.timesheets.widgets.hoursByProject.loading": "Wird geladen...",
   "staff.timesheets.widgets.hoursByProject.settings.dateRange": "Zeitraum",
+  "staff.timesheets.widgets.hoursByProject.title": "Stunden nach Projekt",
   "staff.timesheets.widgets.hoursByProject.total": "Gesamt",
+  "staff.timesheets.widgets.timeReporting.description": "Den Timer für das aktuelle Arbeitselement schnell starten und stoppen.",
   "staff.timesheets.widgets.timeReporting.error": "Timer-Status konnte nicht geladen werden",
   "staff.timesheets.widgets.timeReporting.loading": "Wird geladen...",
   "staff.timesheets.widgets.timeReporting.noProjects": "Keine Projekte zugewiesen.",
@@ -2424,6 +2427,7 @@
   "staff.timesheets.widgets.timeReporting.stop": "Timer stoppen",
   "staff.timesheets.widgets.timeReporting.stopError": "Timer konnte nicht gestoppt werden",
   "staff.timesheets.widgets.timeReporting.taskNote": "Aufgabe / Notiz",
+  "staff.timesheets.widgets.timeReporting.title": "Zeiterfassung",
   "staff.timesheets.widgets.timeReporting.unknownProject": "Unbekanntes Projekt",
   "staff.validation.nonNegativeAmount": "Geben Sie einen gültigen Betrag ein."
 }
