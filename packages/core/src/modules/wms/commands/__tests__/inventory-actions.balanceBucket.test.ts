@@ -426,9 +426,7 @@ describe('wms inventory balance bucket creation', () => {
 
     await commandRegistry.get('wms.inventory.move')!.execute!(moveInput(4), createCtx(em) as never)
 
-    const movementLookups = findOneWithDecryption.mock.calls.filter(
-      (call) => call[1] === InventoryMovement && Array.isArray((call[2] as Record<string, unknown>).$or),
-    )
+    const movementLookups = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryMovement)
     expect(movementLookups.length).toBeGreaterThan(0)
     for (const call of movementLookups) {
       expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))

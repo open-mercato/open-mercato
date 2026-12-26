@@ -36,7 +36,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { decimalToString } from '@open-mercato/shared/lib/decimal'
+import { addDecimals, decimalToNumber, decimalToString, decimalsEqual, subtractDecimals } from '@open-mercato/shared/lib/decimal'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -70,7 +70,13 @@ import {
   type InventoryReservationCreateInput,
   type InventoryReservationReleaseInput,
 } from '../data/validators'
-import { enforceInventoryTrackingRequirements } from '../lib/inventoryTrackingValidation'
+import {
+  assertNoActiveSerialBalance,
+  assertSerialUnitQuantity,
+  enforceInventoryTrackingRequirements,
+  isValidSerialStockChange,
+  lockInventorySerials,
+} from '../lib/inventoryTrackingValidation'
 import {
   extractReservationMetadata,
   findReservationBucketBalance,
@@ -82,6 +88,7 @@ import {
   buildCycleCountIdempotencyKey,
   buildMovementIdempotencyKey,
 } from '../lib/inventoryIdempotency'
+import { resolveReceivedAtForBalance } from '../lib/inventoryReceiptAge'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from '../lib/inventoryImportIdentity'
 import {
   emitLowStockEventSafely,
@@ -206,14 +213,21 @@ async function findExistingMovementByIdempotencyKey(
   em: EntityManager,
   scope: Scope,
   idempotencyKey: string,
+  movement?: MovementMutationInput,
 ): Promise<InventoryMovement | null> {
+  const identity = movement ? {
+    referenceType: movement.referenceType,
+    referenceId: movement.referenceId,
+    serialNumber: movement.serialNumber?.trim() || null,
+    idempotencyKey: { $ilike: idempotencyKey.replace(/[\\%_]/g, '\\$&') },
+  } : { idempotencyKey }
   return findOneWithDecryption(
     em,
     InventoryMovement,
     {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
-      idempotencyKey,
+      ...identity,
       deletedAt: null,
     },
     undefined,
@@ -469,6 +483,41 @@ async function throwMissingStockVariant(): Promise<never> {
   throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
 }
 
+type LockedWarehouse = { trx: EntityManager; warehouse: Warehouse }
+type LockedReceiptBatch = LockedWarehouse & { catalogVariantId: string; serials: Set<string> }
+
+async function lockStockWrite(
+  trx: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  input: { warehouseId: string; catalogVariantId: string; serialNumber?: string | null },
+  held?: LockedWarehouse | LockedReceiptBatch,
+): Promise<boolean> {
+  if (held?.trx !== trx || held.warehouse.id !== input.warehouseId ||
+      held.warehouse.tenantId !== scope.tenantId || held.warehouse.organizationId !== scope.organizationId) {
+    await requireWarehouse(trx, ctx, input.warehouseId, scope)
+  } else if (input.serialNumber && 'serials' in held && held.catalogVariantId === input.catalogVariantId &&
+      held.serials.delete(input.serialNumber)) {
+    return true
+  }
+  if (input.serialNumber) await lockInventorySerials(trx, scope, input.catalogVariantId, [input.serialNumber])
+  return false
+}
+
+async function enforceSerialStockChange(
+  trx: EntityManager,
+  scope: Scope,
+  input: { catalogVariantId: string; serialNumber?: string | null },
+  delta: number,
+  balance: InventoryBalance,
+): Promise<void> {
+  if (!input.serialNumber) return
+  if (!isValidSerialStockChange(delta, toNumber(balance.quantityOnHand))) {
+    throw new CrudHttpError(422, { error: 'invalid_serial_quantity' })
+  }
+  if (delta > 0) await assertNoActiveSerialBalance(trx, scope, input.catalogVariantId, [input.serialNumber])
+}
+
 async function enforceTrackingForNewBucket(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -480,39 +529,6 @@ async function enforceTrackingForNewBucket(
     lotId: input.lotId ?? null,
     serialNumber: input.serialNumber ?? null,
   })
-}
-
-async function resolveReceivedAtForBalance(
-  em: EntityManager,
-  balance: InventoryBalance | null,
-  scope: Scope,
-  fallback: Date,
-): Promise<Date> {
-  if (!balance) return fallback
-  const warehouseId = typeof balance.warehouse === 'string' ? balance.warehouse : balance.warehouse.id
-  const locationId = typeof balance.location === 'string' ? balance.location : balance.location.id
-  const lotIdRaw = balance.lot ?? null
-  const lotId = typeof lotIdRaw === 'string' ? lotIdRaw : lotIdRaw?.id ?? null
-  const movement = await findOneWithDecryption(
-    em,
-    InventoryMovement,
-    {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      warehouse: warehouseId,
-      catalogVariantId: balance.catalogVariantId,
-      lot: lotId,
-      serialNumber: balance.serialNumber ?? null,
-      deletedAt: null,
-      $or: [
-        { locationFrom: locationId },
-        { locationTo: locationId },
-      ],
-    },
-    { orderBy: { receivedAt: 'asc' } },
-    scope,
-  )
-  return movement?.receivedAt ?? fallback
 }
 
 async function createMovement(
@@ -863,7 +879,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
     const adjust = async (trx: EntityManager) => {
       await ctx.beforeTransactionalWrite?.(trx, input)
       const scope = resolveScope(ctx, input)
-      await requireWarehouse(trx, ctx, input.warehouseId, scope)
+      await lockStockWrite(trx, ctx, scope, input)
       const location = await requireLocation(trx, ctx, input.locationId, scope)
       const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
       if (locationWarehouseId !== input.warehouseId) {
@@ -913,7 +929,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         serialNumber: movementInput.serialNumber,
         quantity: movementInput.quantity,
       })
-      const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey)
+      const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey, movementInput)
       if (existingMovement) {
         return {
           movementId: existingMovement.id,
@@ -928,6 +944,10 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
+      const target = importIdentity?.metadata.targetQuantity
+      if (target !== undefined && !decimalsEqual(addDecimals(balance.quantityOnHand, delta), target)) {
+        throw new CrudHttpError(409, { error: 'import_delta_tampering', rowNumber: importIdentity?.metadata.importRowNumber })
+      }
       if (delta > 0) {
         if (!catalogVariantPresent) await throwMissingStockVariant()
         assertLocationAcceptsStock(location)
@@ -935,6 +955,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
         }
       }
+      await enforceSerialStockChange(trx, scope, input, delta, balance)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -955,11 +976,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
-      setNumeric(
-        balance as unknown as Record<string, unknown>,
-        'quantityOnHand',
-        toNumber(balance.quantityOnHand) + delta,
-      )
+      balance.quantityOnHand = decimalToString(addDecimals(balance.quantityOnHand, delta))
       await trx.flush()
       return {
         movementId: movement.id,
@@ -1051,9 +1068,10 @@ export async function applyInventoryReceiveInTransaction(
   trx: EntityManager,
   ctx: CommandRuntimeContext,
   input: InventoryReceiveInput,
+  batch?: LockedReceiptBatch,
 ): Promise<InventoryReceiveMutationResult> {
   const scope = resolveScope(ctx, input)
-  await requireWarehouse(trx, ctx, input.warehouseId, scope)
+  const serialChecked = await lockStockWrite(trx, ctx, scope, input, batch)
   const location = await requireLocation(trx, ctx, input.locationId, scope)
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== input.warehouseId) {
@@ -1099,7 +1117,7 @@ export async function applyInventoryReceiveInTransaction(
     serialNumber: movementInput.serialNumber,
     quantity: movementInput.quantity,
   })
-  const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey)
+  const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey, movementInput)
   if (existingMovement) {
     const existingLotRaw = existingMovement.lot ?? null
     const existingLotId =
@@ -1125,6 +1143,8 @@ export async function applyInventoryReceiveInTransaction(
     lotId: resolvedLotId ?? null,
     serialNumber: input.serialNumber ?? null,
   })
+  if (serialChecked) assertSerialUnitQuantity(input.quantity)
+  else await enforceSerialStockChange(trx, scope, input, input.quantity, balance)
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1144,11 +1164,7 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
-  setNumeric(
-    balance as unknown as Record<string, unknown>,
-    'quantityOnHand',
-    toNumber(balance.quantityOnHand) + input.quantity,
-  )
+  balance.quantityOnHand = decimalToString(addDecimals(balance.quantityOnHand, input.quantity))
   await trx.flush()
   return {
     movementId: movement.id,
@@ -1245,9 +1261,13 @@ export async function applyInventoryMoveInTransaction(
   trx: EntityManager,
   ctx: CommandRuntimeContext,
   input: InventoryMoveInput,
+  lockedWarehouse?: LockedWarehouse,
 ): Promise<InventoryMoveMutationResult> {
   const scope = resolveScope(ctx, input)
-  await requireWarehouse(trx, ctx, input.warehouseId, scope)
+  await lockStockWrite(trx, ctx, scope, input, lockedWarehouse)
+  if (input.fromLocationId.toLowerCase() === input.toLocationId.toLowerCase()) {
+    throw new CrudHttpError(422, { error: 'invalid_location' })
+  }
   const sourceLocation = await requireLocation(trx, ctx, input.fromLocationId, scope)
   const targetLocation = await requireLocation(trx, ctx, input.toLocationId, scope)
   const sourceWarehouseId =
@@ -1312,7 +1332,7 @@ export async function applyInventoryMoveInTransaction(
     serialNumber: movementInput.serialNumber,
     quantity: movementInput.quantity,
   })
-  const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey)
+  const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, idempotencyKey, movementInput)
   if (existingMovement) {
     return {
       movementId: existingMovement.id,
@@ -1330,6 +1350,12 @@ export async function applyInventoryMoveInTransaction(
     }
   }
   assertLocationAcceptsStock(targetLocation)
+  if (input.serialNumber) {
+    assertSerialUnitQuantity(input.quantity)
+    if (toNumber(sourceBalance.quantityOnHand) > 1 || toNumber(targetBalance.quantityOnHand) > 0) {
+      throw new CrudHttpError(422, { error: 'duplicate_serial' })
+    }
+  }
   // Persist movement before mutating balances so unique-constraint replay cannot
   // leave skewed source/target on-hand and still report a fresh write.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -1352,16 +1378,8 @@ export async function applyInventoryMoveInTransaction(
   if (getAvailableQuantity(sourceBalance) < input.quantity - 0.000001) {
     throw new CrudHttpError(409, { error: 'insufficient_stock' })
   }
-  setNumeric(
-    sourceBalance as unknown as Record<string, unknown>,
-    'quantityOnHand',
-    toNumber(sourceBalance.quantityOnHand) - input.quantity,
-  )
-  setNumeric(
-    targetBalance as unknown as Record<string, unknown>,
-    'quantityOnHand',
-    toNumber(targetBalance.quantityOnHand) + input.quantity,
-  )
+  sourceBalance.quantityOnHand = decimalToString(subtractDecimals(sourceBalance.quantityOnHand, input.quantity))
+  targetBalance.quantityOnHand = decimalToString(addDecimals(targetBalance.quantityOnHand, input.quantity))
   await trx.flush()
   return {
     movementId: movement.id,
@@ -1469,7 +1487,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
     const em = resolveEm(ctx)
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
-      await requireWarehouse(trx, ctx, input.warehouseId, scope)
+      await lockStockWrite(trx, ctx, scope, input)
       const location = await requireLocation(trx, ctx, input.locationId, scope)
       const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
       if (locationWarehouseId !== input.warehouseId) {
@@ -1527,9 +1545,9 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       const balance = existingBalance ?? await createBalanceBucket(trx, scope, bucket, undefined, () =>
         enforceTrackingForNewBucket(trx, ctx, scope, bucket),
       )
-      const delta = input.countedQuantity - toNumber(currentOnHand)
+      const delta = decimalToNumber(subtractDecimals(input.countedQuantity, currentOnHand))
       const performedAt = input.performedAt ?? new Date()
-      const receivedAt = await resolveReceivedAtForBalance(trx, balance, scope, performedAt)
+      const receivedAt = delta < 0 ? await resolveReceivedAtForBalance(trx, balance, scope, performedAt) : performedAt
       const movementInput: MovementMutationInput = {
         warehouseId: input.warehouseId,
         locationToId: input.locationId,
@@ -1579,6 +1597,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
         }
       }
+      await enforceSerialStockChange(trx, scope, input, delta, balance)
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',

@@ -64,7 +64,7 @@ import {
   computeUncommittedPutawaySourceQuantity,
   selectCoveringOpenPutawayTask,
 } from '../lib/putaway'
-import { buildSqlInClause } from '../lib/sqlInClause'
+import { assertNoActiveSerialBalance, lockInventorySerials } from '../lib/inventoryTrackingValidation'
 import {
   applyInventoryReceiveInTransaction,
   emitInventoryReceiveSideEffects,
@@ -81,6 +81,7 @@ import {
   receivingLineCrudEvents,
   receivingLineCrudIndexer,
   requireId,
+  requireWarehouse as lockInventoryWarehouse,
   toNumericString,
   WMS_ASN_RESOURCE,
   WMS_INVENTORY_BALANCE_RESOURCE,
@@ -706,65 +707,6 @@ function assertIncomingSerialsAreNew(
     if (known.has(serialNumber)) {
       throw new CrudHttpError(422, { error: 'duplicate_serial' })
     }
-  }
-}
-
-function activeSerialLockKey(scope: Scope, catalogVariantId: string, serialNumber: string): string {
-  return [
-    'wms:active-serial',
-    scope.organizationId,
-    scope.tenantId,
-    catalogVariantId,
-    serialNumber,
-  ].join(':')
-}
-
-function compareSerialNumber(left: string, right: string): number {
-  if (left < right) return -1
-  if (left > right) return 1
-  return 0
-}
-
-/**
- * Reject a serial that still has on-hand stock for this variant, including on another ASN.
- * An empty list issues no statements. Any non-empty list issues exactly two, independent of
- * how many serials arrived: one ordered advisory-lock batch, then one scoped balance read.
- * em.execute keeps both inside the caller's transaction.
- */
-async function assertNoActiveSerialBalance(
-  em: EntityManager,
-  scope: Scope,
-  catalogVariantId: string,
-  serialNumbers: string[],
-): Promise<void> {
-  if (serialNumbers.length === 0) return
-  const orderedSerials = [...serialNumbers].sort(compareSerialNumber)
-  const lockKeys = orderedSerials.map((serialNumber) =>
-    activeSerialLockKey(scope, catalogVariantId, serialNumber),
-  )
-  const lockRows = lockKeys.map(() => '(?)').join(', ')
-  await em.execute(
-    `select pg_advisory_xact_lock(hashtextextended(lock_key, 0))
-     from (values ${lockRows}) as lock_keys(lock_key)
-     order by lock_key`,
-    lockKeys,
-  )
-  const serials = buildSqlInClause('serial_number', orderedSerials)
-  const rows = await em.execute<Array<{ id: string }>>(
-    `select id
-     from wms_inventory_balances
-     where organization_id = ?
-       and tenant_id = ?
-       and catalog_variant_id = ?
-       and deleted_at is null
-       and quantity_on_hand > 0
-       and ${serials.sql}
-     limit 1
-     for update`,
-    [scope.organizationId, scope.tenantId, catalogVariantId, ...serials.params],
-  )
-  if (rows.length > 0) {
-    throw new CrudHttpError(422, { error: 'duplicate_serial' })
   }
 }
 
@@ -1869,7 +1811,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           asnId: locked.asn.id,
           lineId: locked.line.id,
           catalogVariantId: locked.line.catalogVariantId,
-          receivedQty: toNumericString(input.receivedQty),
+          receivedQty: toNumericString(locked.applyQty),
           rejectionReason: locked.line.rejectionReason,
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
@@ -2091,7 +2033,14 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       if (serialNumbers.length > 0 && serialNumbers.length !== attempt.applyQty) {
         throw new CrudHttpError(422, { error: 'tracking_required' })
       }
-      if (serialNumbers.length > 0) {
+      const batch = serialNumbers.length > 0 ? {
+        trx,
+        warehouse: await lockInventoryWarehouse(trx, ctx, warehouseId, scope),
+        catalogVariantId: line.catalogVariantId,
+        serials: new Set(serialNumbers),
+      } : undefined
+      if (batch) {
+        await lockInventorySerials(trx, scope, line.catalogVariantId, serialNumbers)
         await assertNoActiveSerialBalance(trx, scope, line.catalogVariantId, serialNumbers)
       }
 
@@ -2128,7 +2077,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
             source: 'asn_receive',
           },
         }
-        movementResults.push(await applyInventoryReceiveInTransaction(trx, ctx, receiveInput))
+        movementResults.push(await applyInventoryReceiveInTransaction(trx, ctx, receiveInput, batch))
       }
 
       if (serialNumbers.length > 0) {

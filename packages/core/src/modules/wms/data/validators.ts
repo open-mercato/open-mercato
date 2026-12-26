@@ -1,10 +1,17 @@
 import { z } from 'zod'
-import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
+import { countDecimalPlaces, decimalStringSchema, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
-const numericQuantity = z.coerce.number().finite()
-const positiveQuantity = numericQuantity.gt(0)
-const nonNegativeQuantity = numericQuantity.min(0)
+const numericQuantity = z.preprocess((value) => {
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined
+  const decimal = parseDecimal(value)
+  if (!decimal || decimal.abs().gte(1e12) || countDecimalPlaces(decimal) > 4) return undefined
+  const quantity = Number(decimal.toFixed())
+  return decimal.eq(quantity) ? quantity : undefined
+}, z.number().finite())
+const positiveQuantity = numericQuantity.refine((value) => value > 0)
+export const inventoryQuantitySchema = numericQuantity.refine((value) => value >= 0)
+const serialNumber = z.string().trim().max(120).transform((value) => value || undefined).optional()
 
 const scopedSchema = z.object({
   organizationId: uuid(),
@@ -80,8 +87,8 @@ export const warehouseLocationCreateSchema = scopedSchema.extend({
   type: warehouseLocationTypeSchema,
   parentId: uuid().nullable().optional(),
   isActive: z.boolean().optional(),
-  capacityUnits: nonNegativeQuantity.optional(),
-  capacityWeight: nonNegativeQuantity.optional(),
+  capacityUnits: inventoryQuantitySchema.optional(),
+  capacityWeight: inventoryQuantitySchema.optional(),
   constraints: z.record(z.string(), z.unknown()).optional(),
   metadata: metadataSchema,
 })
@@ -96,8 +103,8 @@ const productInventoryProfileBaseSchema = scopedSchema.extend({
   trackSerial: z.boolean().optional(),
   trackExpiration: z.boolean().optional(),
   defaultStrategy: inventoryStrategySchema,
-  reorderPoint: nonNegativeQuantity.optional(),
-  safetyStock: nonNegativeQuantity.optional(),
+  reorderPoint: inventoryQuantitySchema.optional(),
+  safetyStock: inventoryQuantitySchema.optional(),
   metadata: metadataSchema,
 })
 
@@ -209,7 +216,7 @@ export const inventoryBalanceListQuerySchema = z.object({
   locationId: uuid().optional(),
   catalogVariantId: uuid().optional(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   lowStock: inventoryLowStockFilterSchema.optional(),
   hideEmpty: z.string().optional(),
   search: z.string().optional(),
@@ -246,7 +253,7 @@ export const inventoryReceiveSchema = scopedSchema.extend({
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
   lotNumber: z.string().trim().max(120).optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   quantity: positiveQuantity,
   referenceType: inventoryMovementReferenceTypeSchema,
   referenceId: uuid(),
@@ -262,7 +269,7 @@ export const inventoryReservationCreateSchema = scopedSchema.extend({
   warehouseId: uuid(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   quantity: positiveQuantity,
   sourceType: inventoryReservationSourceTypeSchema,
   sourceId: uuid(),
@@ -301,7 +308,7 @@ export const inventoryAdjustSchema = scopedSchema.extend({
   locationId: uuid(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   delta: numericQuantity.refine((value) => value !== 0, {
     message: 'Inventory delta must be non-zero.',
   }),
@@ -320,7 +327,7 @@ export const inventoryMoveSchema = scopedSchema.extend({
   toLocationId: uuid(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   quantity: positiveQuantity,
   type: inventoryMovementTypeSchema.optional(),
   reason: z.string().trim().min(1).max(500),
@@ -330,6 +337,8 @@ export const inventoryMoveSchema = scopedSchema.extend({
   performedBy: uuid(),
   performedAt: z.coerce.date().optional(),
   metadata: metadataSchema,
+}).refine((value) => value.fromLocationId.toLowerCase() !== value.toLocationId.toLowerCase(), {
+  path: ['toLocationId'],
 })
 
 export const inventoryCycleCountSchema = scopedSchema.extend({
@@ -337,8 +346,8 @@ export const inventoryCycleCountSchema = scopedSchema.extend({
   locationId: uuid(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
-  countedQuantity: nonNegativeQuantity,
+  serialNumber,
+  countedQuantity: inventoryQuantitySchema,
   expectedOnHand: decimalStringSchema.optional(),
   autoAdjust: z.boolean().default(true),
   reason: z.string().trim().min(1).max(500),
@@ -354,7 +363,7 @@ export const inventoryMovementCreateSchema = scopedSchema.extend({
   locationToId: uuid().optional(),
   catalogVariantId: uuid(),
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
   quantity: positiveQuantity,
   type: inventoryMovementTypeSchema,
   referenceType: inventoryMovementReferenceTypeSchema,
@@ -681,10 +690,10 @@ export const inventoryImportApplyRowSchema = z.object({
   warehouseId: uuid(),
   locationId: uuid(),
   catalogVariantId: uuid(),
-  quantity: nonNegativeQuantity,
+  quantity: inventoryQuantitySchema,
   delta: numericQuantity,
   lotId: uuid().optional(),
-  serialNumber: z.string().trim().max(120).optional(),
+  serialNumber,
 })
 
 export const inventoryImportApplySchema = scopedSchema.extend({

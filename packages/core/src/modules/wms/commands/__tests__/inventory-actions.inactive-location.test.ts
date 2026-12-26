@@ -144,7 +144,7 @@ describe('wms inventory writes into an inactive location', () => {
 
   beforeEach(() => {
     findOneWithDecryption.mockReset()
-    findWithDecryption.mockReset()
+    findWithDecryption.mockReset().mockResolvedValue([])
   })
 
   it.each([

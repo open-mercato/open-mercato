@@ -2,7 +2,7 @@ import { organizationEventScope } from '@open-mercato/shared/lib/events/organiza
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitWmsEvent } from '../events'
-import { evaluateLowStock, isBalanceLocationReservable, isLotEligible } from '../lib/inventoryPolicy'
+import { evaluateLowStock, isBalanceReservable } from '../lib/inventoryPolicy'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -384,7 +384,7 @@ async function listLowStockBalancesForVariant(
       catalogVariantId,
       deletedAt: null,
     },
-    { populate: ['lot', 'location'] },
+    { populate: ['lot', 'location', 'warehouse'] },
     scope,
   )
   const now = new Date()
@@ -392,11 +392,7 @@ async function listLowStockBalancesForVariant(
   for (const balance of balances) {
     ensureTenantScope(ctx, balance.tenantId)
     ensureOrganizationScope(ctx, balance.organizationId)
-    // Mirror the availability sales/reservations rely on — staging/dock
-    // locations and ineligible lots are not counted as available stock.
-    if (!isBalanceLocationReservable(balance)) continue
-    if (!isLotEligible(typeof balance.lot === 'string' ? null : balance.lot ?? null, now)) continue
-    reservable.push(balance)
+    if (isBalanceReservable(balance, now)) reservable.push(balance)
   }
   return reservable
 }

@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
+import { decimalToNumber, subtractDecimals } from '@open-mercato/shared/lib/decimal'
+import { inventoryQuantitySchema } from '../data/validators'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -28,8 +30,8 @@ import type {
   InventoryImportMode,
   InventoryImportValidateInput,
 } from '../data/validators'
-import { ensureOrganizationScope, ensureTenantScope } from '../commands/shared'
-import { resolveInventoryTrackingError } from './inventoryTrackingValidation'
+import { ensureOrganizationScope, ensureTenantScope, requireWarehouse } from '../commands/shared'
+import { isValidSerialStockChange, resolveInventoryTrackingError } from './inventoryTrackingValidation'
 import type { InventoryImportRawRow } from './inventoryImportCsv'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from './inventoryImportIdentity'
 
@@ -109,10 +111,10 @@ function buildBucketKey(input: {
   serialNumber?: string | null
 }): string {
   return [
-    input.warehouseId,
-    input.locationId,
-    input.catalogVariantId,
-    input.lotId ?? '',
+    input.warehouseId.toLowerCase(),
+    input.locationId.toLowerCase(),
+    input.catalogVariantId.toLowerCase(),
+    input.lotId?.toLowerCase() ?? '',
     input.serialNumber ?? '',
   ].join('::')
 }
@@ -321,6 +323,7 @@ async function loadCurrentOnHand(
     InventoryBalance,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -378,6 +381,7 @@ async function verifyApplyRowDeltas(
   scope: ImportScope,
   mode: InventoryImportMode,
   rows: InventoryImportApplyRowInput[],
+  recordedRows: () => Promise<Map<number, string>>,
 ): Promise<InventoryImportApplyRowInput[]> {
   if (mode === 'additive') {
     // Additive mode: the delta posted to the ledger always equals the row's
@@ -398,7 +402,13 @@ async function verifyApplyRowDeltas(
   // quantity is the target on-hand balance, so the delta must be recalculated
   // against the current balance to guard against staleness between validate/apply.
   const recalculated: InventoryImportApplyRowInput[] = []
+  const seen = new Set<string>()
   for (const row of rows) {
+    const key = buildBucketKey(row)
+    if (seen.has(key)) {
+      throw new CrudHttpError(400, { error: 'duplicate_row', rowNumber: row.rowNumber })
+    }
+    seen.add(key)
     const currentOnHand = (await loadCurrentOnHand(em, scope, {
       warehouseId: row.warehouseId,
       locationId: row.locationId,
@@ -406,8 +416,12 @@ async function verifyApplyRowDeltas(
       lotId: row.lotId,
       serialNumber: row.serialNumber,
     })) ?? 0
-    const serverDelta = row.quantity - currentOnHand
+    const serverDelta = decimalToNumber(subtractDecimals(row.quantity, currentOnHand))
     if (Math.abs(serverDelta - row.delta) > 0.000001) {
+      if ((await recordedRows()).has(row.rowNumber)) {
+        recalculated.push(row)
+        continue
+      }
       throw new CrudHttpError(400, {
         error: 'import_delta_tampering',
         rowNumber: row.rowNumber,
@@ -418,6 +432,49 @@ async function verifyApplyRowDeltas(
     recalculated.push({ ...row, delta: serverDelta })
   }
   return recalculated
+}
+
+async function validateImportSerials(
+  em: EntityManager,
+  scope: ImportScope,
+  rows: InventoryImportRowResult[],
+): Promise<void> {
+  const candidates = new Map<string, { row_number: number; catalog_variant_id: string; serial_number: string }>()
+  for (const row of rows) {
+    const stock = row.resolved
+    if (!stock?.serialNumber) continue
+    if (!isValidSerialStockChange(stock.delta, stock.currentOnHand)) {
+      row.status = 'error'
+      row.errors.push('invalid_serial_quantity')
+      continue
+    }
+    if (stock.delta <= 0) continue
+    const key = `${stock.catalogVariantId.toLowerCase()}:${stock.serialNumber}`
+    if (candidates.has(key)) {
+      row.status = 'error'
+      row.errors.push('duplicate_serial')
+      continue
+    }
+    candidates.set(key, {
+      row_number: row.rowNumber,
+      catalog_variant_id: stock.catalogVariantId,
+      serial_number: stock.serialNumber,
+    })
+  }
+  if (!candidates.size) return
+  const active = await em.execute<Array<{ row_number: number }>>(
+    `select distinct candidate.row_number
+     from jsonb_to_recordset(?::jsonb) as candidate(row_number int, catalog_variant_id uuid, serial_number text)
+     join wms_inventory_balances balance using (catalog_variant_id, serial_number)
+     where balance.organization_id = ? and balance.tenant_id = ?
+       and balance.deleted_at is null and balance.quantity_on_hand > 0`,
+    [JSON.stringify([...candidates.values()]), scope.organizationId, scope.tenantId],
+  )
+  for (const { row_number } of active) {
+    const row = rows[row_number - 1]
+    row.status = 'error'
+    row.errors.push('duplicate_serial')
+  }
 }
 
 export async function validateInventoryImport(
@@ -448,7 +505,7 @@ export async function validateInventoryImport(
     const quantity = Number(raw.quantity)
     if (raw.quantity === undefined || raw.quantity.trim().length === 0) {
       errors.push('quantity_required')
-    } else if (!Number.isFinite(quantity) || quantity < 0) {
+    } else if (!inventoryQuantitySchema.safeParse(raw.quantity).success) {
       errors.push('quantity_invalid')
     }
 
@@ -509,7 +566,7 @@ export async function validateInventoryImport(
     // Additive mode (default): quantity is the amount to receive into this bucket,
     // so the delta never depends on currentOnHand. Reconcile mode (opt-in) treats
     // quantity as the target on-hand balance instead, so it can also reduce stock.
-    const delta = mode === 'additive' ? quantity : quantity - currentOnHand
+    const delta = mode === 'additive' ? quantity : decimalToNumber(subtractDecimals(quantity, currentOnHand))
 
     if (!location.isActive && delta > 0.000001) {
       errors.push('inactive_location')
@@ -635,6 +692,7 @@ export async function validateInventoryImport(
     })
   }
 
+  await validateImportSerials(em, scope, rows)
   const errorRows = rows.filter((row) => row.status === 'error').length
   const warningRows = rows.filter((row) => row.status === 'warning').length
   const skipRows = rows.filter((row) => row.status === 'skip').length
@@ -795,19 +853,18 @@ export async function applyInventoryImport(
     tenantId: input.tenantId,
     organizationId: input.organizationId,
   }
-  const applyRows = await verifyApplyRowDeltas(em, scope, mode, input.rows)
+  let legacyMovementIdsByRow: Promise<Map<number, string>> | undefined
+  const recordedRows = () => legacyMovementIdsByRow ??= loadLegacyImportRowMovementIds(em, scope, input.importBatchId)
+  const applyRows = await verifyApplyRowDeltas(em, scope, mode, input.rows, recordedRows)
   const resultRows: InventoryImportApplyResult['rows'] = []
   let applied = 0
   let skipped = 0
   let failed = 0
 
-  let legacyMovementIdsByRow: Promise<Map<number, string>> | undefined
-
   for (const row of applyRows) {
     try {
-      legacyMovementIdsByRow ??= loadLegacyImportRowMovementIds(em, scope, input.importBatchId)
       const referenceId = buildImportRowReferenceId(input.importBatchId, row.rowNumber)
-      const legacyMovementId = (await legacyMovementIdsByRow).get(row.rowNumber)
+      const legacyMovementId = (await recordedRows()).get(row.rowNumber)
       const lockKey = buildImportRowLockKey(scope, input.importBatchId, row.rowNumber)
       const fingerprint = fingerprintImportRow(row, mode)
 
@@ -837,7 +894,16 @@ export async function applyInventoryImport(
           }
           return existingMovement.id
         }
-        if (Math.abs(row.delta) < 0.000001) return null
+        if (Math.abs(row.delta) < 0.000001) {
+          if (mode === 'reconcile') {
+            await requireWarehouse(trx, ctx, row.warehouseId, scope)
+            const current = (await loadCurrentOnHand(trx, scope, row)) ?? 0
+            if (current !== row.quantity) {
+              throw new CrudHttpError(409, { error: 'import_delta_tampering', rowNumber: row.rowNumber })
+            }
+          }
+          return null
+        }
 
         const importMetadata = {
           importBatchId: input.importBatchId,

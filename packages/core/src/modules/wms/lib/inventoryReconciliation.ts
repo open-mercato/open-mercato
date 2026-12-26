@@ -1,10 +1,12 @@
+import { IsolationLevel, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { lockCatalogVariantForStockWrite } from '../commands/shared'
 import {
+  Warehouse,
   InventoryBalance,
   InventoryMovement,
   InventoryReservation,
-  type InventoryLot,
 } from '../data/entities'
 
 type Scope = {
@@ -34,7 +36,8 @@ export type BalanceBucketKey = {
 }
 
 export type BalanceDriftRow = {
-  balanceId: string
+  balanceId: string | null
+  issue?: 'missing_balance' | 'duplicate_balance'
   bucket: BalanceBucketKey
   storedOnHand: number
   expectedOnHand: number
@@ -59,7 +62,7 @@ function buildBucketKey(bucket: BalanceBucketKey): string {
     bucket.locationId,
     bucket.catalogVariantId,
     bucket.lotId ?? '',
-    bucket.serialNumber ?? '',
+    bucket.serialNumber?.trim() || '',
   ].join('::')
 }
 
@@ -75,8 +78,13 @@ function extractReservationMetadata(reservation: InventoryReservation): Reservat
   return { ...(reservation.metadata as Record<string, unknown>) }
 }
 
-export function recomputeBalanceFromMovements(
+export function recomputeBalanceFromMovements(movements: InventoryMovement[]): Map<string, number> {
+  return sumMovements(movements, buildBucketKey)
+}
+
+function sumMovements(
   movements: InventoryMovement[],
+  keyFor: typeof buildBucketKey,
 ): Map<string, number> {
   const onHandByBucket = new Map<string, number>()
   for (const movement of movements) {
@@ -90,7 +98,7 @@ export function recomputeBalanceFromMovements(
     const locationFromId = resolveRelationId(movement.locationFrom)
 
     if (locationToId) {
-      const key = buildBucketKey({
+      const key = keyFor({
         warehouseId,
         locationId: locationToId,
         catalogVariantId,
@@ -100,7 +108,7 @@ export function recomputeBalanceFromMovements(
       onHandByBucket.set(key, (onHandByBucket.get(key) ?? 0) + quantity)
     }
     if (locationFromId) {
-      const key = buildBucketKey({
+      const key = keyFor({
         warehouseId,
         locationId: locationFromId,
         catalogVariantId,
@@ -115,6 +123,7 @@ export function recomputeBalanceFromMovements(
 
 function recomputeReservedAllocatedFromReservations(
   reservations: InventoryReservation[],
+  keyFor: typeof buildBucketKey,
 ): {
   reservedByBucket: Map<string, number>
   allocatedByBucket: Map<string, number>
@@ -129,7 +138,7 @@ function recomputeReservedAllocatedFromReservations(
     const buckets = Array.isArray(metadata.allocatedBuckets) ? metadata.allocatedBuckets : []
     const allocationState = metadata.allocationState ?? 'reserved'
     for (const bucket of buckets) {
-      const key = buildBucketKey({
+      const key = keyFor({
         warehouseId,
         locationId: bucket.locationId,
         catalogVariantId: reservation.catalogVariantId,
@@ -146,87 +155,88 @@ function recomputeReservedAllocatedFromReservations(
   return { reservedByBucket, allocatedByBucket }
 }
 
+type ScanFilters = { warehouseId?: string; catalogVariantId?: string }
+
 export async function verifyBalances(
   em: EntityManager,
   scope: Scope,
-  filters?: {
-    warehouseId?: string
-    catalogVariantId?: string
-  },
+  filters?: ScanFilters,
 ): Promise<BalanceDriftRow[]> {
-  const balanceWhere: Record<string, unknown> = {
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
+  const scan = (trx: EntityManager) => scanBalances(trx, scope, filters)
+  if (em.isInTransaction()) return scan(em)
+  return em.transactional(scan, { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true, clear: true })
+}
+
+async function scanBalances(
+  em: EntityManager,
+  scope: Scope,
+  filters?: ScanFilters,
+  lockedBalances?: InventoryBalance[],
+): Promise<BalanceDriftRow[]> {
+  const where = {
+    ...scope,
     deletedAt: null,
+    ...(filters?.warehouseId && { warehouse: filters.warehouseId }),
+    ...(filters?.catalogVariantId && { catalogVariantId: filters.catalogVariantId }),
   }
-  if (filters?.warehouseId) balanceWhere.warehouse = filters.warehouseId
-  if (filters?.catalogVariantId) balanceWhere.catalogVariantId = filters.catalogVariantId
-
-  const movementWhere: Record<string, unknown> = {
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    deletedAt: null,
+  const balances = lockedBalances ?? await findWithDecryption(em, InventoryBalance, where, { refresh: true }, scope)
+  const movements = await findWithDecryption(em, InventoryMovement, where, { refresh: true }, scope)
+  const reservations = await findWithDecryption(em, InventoryReservation, { ...where, status: 'active' }, { refresh: true }, scope)
+  const buckets = new Map<string, BalanceBucketKey>()
+  const keyFor = (bucket: BalanceBucketKey) => {
+    const key = buildBucketKey(bucket)
+    buckets.set(key, bucket)
+    return key
   }
-  if (filters?.warehouseId) movementWhere.warehouse = filters.warehouseId
-  if (filters?.catalogVariantId) movementWhere.catalogVariantId = filters.catalogVariantId
-
-  const reservationWhere: Record<string, unknown> = {
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    status: 'active',
-    deletedAt: null,
-  }
-  if (filters?.warehouseId) reservationWhere.warehouse = filters.warehouseId
-  if (filters?.catalogVariantId) reservationWhere.catalogVariantId = filters.catalogVariantId
-
-  const [balances, movements, reservations] = await Promise.all([
-    findWithDecryption(em, InventoryBalance, balanceWhere, undefined, scope),
-    findWithDecryption(em, InventoryMovement, movementWhere, undefined, scope),
-    findWithDecryption(em, InventoryReservation, reservationWhere, undefined, scope),
-  ])
-
-  const onHandByBucket = recomputeBalanceFromMovements(movements)
-  const { reservedByBucket, allocatedByBucket } = recomputeReservedAllocatedFromReservations(reservations)
-
-  const driftRows: BalanceDriftRow[] = []
+  const onHandByBucket = sumMovements(movements, keyFor)
+  const { reservedByBucket, allocatedByBucket } = recomputeReservedAllocatedFromReservations(reservations, keyFor)
+  const balancesByKey = new Map<string, InventoryBalance[]>()
   for (const balance of balances) {
     const warehouseId = resolveRelationId(balance.warehouse)
     const locationId = resolveRelationId(balance.location)
     if (!warehouseId || !locationId) continue
-    const lotId = resolveRelationId(balance.lot)
-    const bucket: BalanceBucketKey = {
+    const key = keyFor({
       warehouseId,
       locationId,
       catalogVariantId: balance.catalogVariantId,
-      lotId,
+      lotId: resolveRelationId(balance.lot),
       serialNumber: balance.serialNumber ?? null,
-    }
-    const key = buildBucketKey(bucket)
+    })
+    const group = balancesByKey.get(key) ?? []
+    group.push(balance)
+    balancesByKey.set(key, group)
+  }
+
+  const drift: BalanceDriftRow[] = []
+  for (const [key, bucket] of buckets) {
+    const group = balancesByKey.get(key) ?? []
     const expectedOnHand = onHandByBucket.get(key) ?? 0
     const expectedReserved = reservedByBucket.get(key) ?? 0
     const expectedAllocated = allocatedByBucket.get(key) ?? 0
-    const storedOnHand = toNumber(balance.quantityOnHand)
-    const storedReserved = toNumber(balance.quantityReserved)
-    const storedAllocated = toNumber(balance.quantityAllocated)
+    const duplicate = group.length > 1
+    for (const balance of group.length ? group : [null]) {
+      const storedOnHand = toNumber(balance?.quantityOnHand)
+      const storedReserved = toNumber(balance?.quantityReserved)
+      const storedAllocated = toNumber(balance?.quantityAllocated)
+      if (!duplicate &&
+        Math.abs(storedOnHand - expectedOnHand) <= 0.000001 &&
+        Math.abs(storedReserved - expectedReserved) <= 0.000001 &&
+        Math.abs(storedAllocated - expectedAllocated) <= 0.000001) continue
 
-    const onHandDrift = Math.abs(storedOnHand - expectedOnHand) > 0.000001
-    const reservedDrift = Math.abs(storedReserved - expectedReserved) > 0.000001
-    const allocatedDrift = Math.abs(storedAllocated - expectedAllocated) > 0.000001
-    if (!onHandDrift && !reservedDrift && !allocatedDrift) continue
-
-    driftRows.push({
-      balanceId: balance.id,
-      bucket,
-      storedOnHand,
-      expectedOnHand,
-      storedReserved,
-      expectedReserved,
-      storedAllocated,
-      expectedAllocated,
-    })
+      drift.push({
+        balanceId: balance?.id ?? null,
+        issue: duplicate ? 'duplicate_balance' : balance ? undefined : 'missing_balance',
+        bucket,
+        storedOnHand,
+        expectedOnHand,
+        storedReserved,
+        expectedReserved,
+        storedAllocated,
+        expectedAllocated,
+      })
+    }
   }
-
-  return driftRows
+  return drift
 }
 
 export async function repairBalanceDrift(
@@ -234,30 +244,44 @@ export async function repairBalanceDrift(
   scope: Scope,
   driftRows: BalanceDriftRow[],
 ): Promise<number> {
-  let repaired = 0
+  if (!em.isInTransaction()) {
+    return em.transactional((trx) => repairBalanceDrift(trx, scope, driftRows), { clear: true })
+  }
+  const groups = new Map<string, Set<string>>()
   for (const row of driftRows) {
-    const balance = await findOneWithDecryption(
+    if (!row.balanceId || row.issue) continue
+    const key = [row.bucket.warehouseId, row.bucket.catalogVariantId].join(':')
+    const ids = groups.get(key) ?? new Set<string>()
+    ids.add(row.balanceId)
+    groups.set(key, ids)
+  }
+
+  let repaired = 0
+  for (const key of [...groups.keys()].sort()) {
+    const [warehouseId, catalogVariantId] = key.split(':')
+    const locked = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
+    const warehouse = await findOneWithDecryption(em, Warehouse, { ...scope, id: warehouseId, deletedAt: null }, locked, scope)
+    if (!warehouse || !await lockCatalogVariantForStockWrite(em, scope, catalogVariantId)) continue
+    const balances = await findWithDecryption(
       em,
       InventoryBalance,
-      {
-        id: row.balanceId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        deletedAt: null,
-      },
-      undefined,
+      { ...scope, warehouse: warehouseId, catalogVariantId, deletedAt: null },
+      { ...locked, orderBy: { id: 'asc' } },
       scope,
     )
-    if (!balance) continue
-    balance.quantityOnHand = String(row.expectedOnHand)
-    balance.quantityReserved = String(row.expectedReserved)
-    balance.quantityAllocated = String(row.expectedAllocated)
-    repaired += 1
+    const fresh = await scanBalances(em, scope, { warehouseId, catalogVariantId }, balances)
+    const byId = new Map(balances.map((balance) => [balance.id, balance]))
+    for (const row of fresh) {
+      if (!row.balanceId || row.issue || !groups.get(key)?.has(row.balanceId)) continue
+      const balance = byId.get(row.balanceId)
+      if (!balance || row.expectedOnHand < 0 || row.expectedReserved < 0 || row.expectedAllocated < 0 ||
+        row.expectedReserved + row.expectedAllocated > row.expectedOnHand + 0.000001) continue
+      balance.quantityOnHand = row.expectedOnHand.toFixed(4)
+      balance.quantityReserved = row.expectedReserved.toFixed(4)
+      balance.quantityAllocated = row.expectedAllocated.toFixed(4)
+      repaired += 1
+    }
   }
-  if (repaired > 0) {
-    await em.flush()
-  }
+  if (repaired) await em.flush()
   return repaired
 }
-
-export type { InventoryLot }

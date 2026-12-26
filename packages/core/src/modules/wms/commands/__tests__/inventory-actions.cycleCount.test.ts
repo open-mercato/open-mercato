@@ -91,7 +91,7 @@ describe('wms inventory cycle count command', () => {
 
   beforeEach(() => {
     findOneWithDecryption.mockReset()
-    findWithDecryption.mockReset()
+    findWithDecryption.mockReset().mockResolvedValue([])
     ;(emitWmsEvent as jest.Mock).mockClear()
     ;(emitCrudSideEffects as jest.Mock).mockClear()
   })
