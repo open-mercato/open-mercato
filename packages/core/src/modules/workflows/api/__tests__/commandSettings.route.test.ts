@@ -176,6 +176,93 @@ describe('GET /api/workflows/command-settings', () => {
 })
 
 describe('PUT /api/workflows/command-settings', () => {
+  test('preserves inherited commands from an unloaded module on the first atomic tenant save', async () => {
+    registerCatalogue()
+    const getScopedRecordFresh = jest.fn(async () => ({
+      value: ['sales.orders.update', 'wms.stock.update'], updatedAt: '2026-07-29T14:00:00.000Z',
+    }))
+    const write = jest.fn()
+    Object.assign(moduleConfigService, {
+      getScopedRecordFresh,
+      mutateScopedRecord: async (_module: string, _key: string, _scope: unknown, mutate: (row: null) => Promise<{ value: string[] }>) => {
+        const decision = await mutate(null)
+        write(decision)
+        return { after: { value: decision.value, updatedAt: '2026-07-29T14:05:00.000Z' } }
+      },
+    })
+    const request = putRequest({ enabledCommandIds: ['customers.deals.update'] })
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', '1970-01-01T00:00:00.000Z')
+    const result = await putCommandSettings(request)
+    expect(result.status).toBe(200)
+    expect(getScopedRecordFresh).toHaveBeenCalledWith('workflows', 'update_entity_enabled_commands')
+    expect(write).toHaveBeenCalledWith({ action: 'write', value: ['customers.deals.update', 'wms.stock.update'] })
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+  })
+
+  test('round-trips two tenant saves and rejects a stale version with the original getRecord service', async () => {
+    registerCatalogue()
+    let record: { source: string; tenantId: string | null; value: unknown; updatedAt: string } = {
+      source: 'instance', tenantId: null, value: ['sales.orders.update'], updatedAt: '2026-07-29T13:00:00.000Z',
+    }
+    const getRecord = jest.fn(async () => record)
+    Object.assign(moduleConfigService, { getRecord })
+    const versions = ['2026-07-29T14:00:00.000Z', '2026-07-29T14:05:00.000Z']
+    let writes = 0
+    moduleConfigService.setValue.mockImplementation(async (_module, _key, value) => {
+      record = { source: 'tenant', tenantId: TENANT_ID, value, updatedAt: versions[writes++] }
+      return record
+    })
+    const initial = await (await getCommandSettings(getRequest())).json()
+    expect(initial.updatedAt).toBe('1970-01-01T00:00:00.000Z')
+    let token = initial.updatedAt
+    for (const version of versions) {
+      const request = putRequest({ enabledCommandIds: ['customers.deals.update'] })
+      request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', token)
+      const result = await putCommandSettings(request)
+      expect(result.status).toBe(200)
+      token = (await result.json()).updatedAt
+      expect(token).toBe(version)
+      expect((await (await getCommandSettings(getRequest())).json()).updatedAt).toBe(version)
+    }
+    const stale = putRequest({ enabledCommandIds: [] })
+    stale.headers.set('x-om-ext-optimistic-lock-expected-updated-at', versions[0])
+    expect((await putCommandSettings(stale)).status).toBe(409)
+    expect(getRecord).toHaveBeenCalledWith('workflows', 'update_entity_enabled_commands', { tenantId: TENANT_ID })
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+    expect(moduleConfigService.setValue).toHaveBeenCalledTimes(2)
+  })
+
+  test('does not advertise an unreadable timestamp from a getValue/setValue-only override', async () => {
+    registerCatalogue()
+    moduleConfigService.setValue.mockImplementation(async (_module, _key, value) => {
+      stored[TENANT_ID] = value
+      return { value, source: 'tenant', tenantId: TENANT_ID, updatedAt: '2026-07-29T14:00:00.000Z' }
+    })
+    let token = (await (await getCommandSettings(getRequest())).json()).updatedAt
+    for (const enabledCommandIds of [['sales.orders.update'], ['customers.deals.update']]) {
+      const request = putRequest({ enabledCommandIds })
+      request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', token ?? '1970-01-01T00:00:00.000Z')
+      const result = await putCommandSettings(request)
+      expect(result.status).toBe(200)
+      token = (await result.json()).updatedAt
+      expect(token).toBeUndefined()
+      expect(stored[TENANT_ID]).toEqual(enabledCommandIds)
+    }
+    expect(moduleConfigService.setValue).toHaveBeenCalledTimes(2)
+  })
+
+  test('ignores a mismatched tenant record and refuses to use it for an update', async () => {
+    registerCatalogue()
+    Object.assign(moduleConfigService, { getRecord: async () => ({
+      source: 'tenant', tenantId: OTHER_TENANT_ID, value: ['customers.deals.update'], updatedAt: '2026-07-29T14:00:00.000Z',
+    }) })
+    const result = await (await getCommandSettings(getRequest())).json()
+    expect(result.updatedAt).toBeUndefined()
+    expect(result.configured).toBe(false)
+    expect((await putCommandSettings(putRequest({ enabledCommandIds: [] }))).status).toBe(503)
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
   test('sends the version committed by the atomic write and preserves unavailable commands', async () => {
     registerCatalogue()
     const before = { value: ['wms.stock.update'], updatedAt: '2026-07-29T14:00:00.000Z' }

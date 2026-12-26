@@ -23,8 +23,39 @@ async function settingsUnavailable() {
   )
 }
 
-/** Pair a tenant value with its own uncached version. Inherited values are
- * read at instance scope and never carry a tenant override's version. */
+async function inheritedValue(service: ModuleConfigService, key: string): Promise<unknown> {
+  if (service.getScopedRecordFresh) return (await service.getScopedRecordFresh('workflows', key))?.value
+  return service.getValue('workflows', key)
+}
+
+/** A tenant override owns its version. An inherited value still means the
+ * first write will create a new tenant row, regardless of the global version. */
+async function settingsSnapshot(
+  service: ModuleConfigService,
+  tenantId: string,
+  key: string,
+): Promise<{ value: unknown } & SettingsVersion> {
+  if (service.getScopedRecordFresh) {
+    const row = await service.getScopedRecordFresh('workflows', key, { tenantId })
+    if (row) return { value: row.value, updatedAt: row.updatedAt }
+    return { value: await inheritedValue(service, key), updatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION }
+  }
+  if (typeof service.getRecord === 'function') {
+    // The original service returns either a tenant record or the instance default.
+    const row = await service.getRecord('workflows', key, { tenantId })
+    if (row?.source === 'tenant' && row.tenantId === tenantId) {
+      return { value: row.value, updatedAt: row.updatedAt }
+    }
+    if (row && (row.source !== 'instance' || row.tenantId !== null)) {
+      throw new Error('[internal] Unexpected workflow settings record scope')
+    }
+    return { value: row?.value, updatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION }
+  }
+  // Minimal overrides can read only the value. They cannot compare a version
+  // on the next save, even if setValue happens to return a dated record.
+  return { value: await service.getValue('workflows', key, { scope: { tenantId } }) }
+}
+
 export async function readWorkflowSettings(
   container: AwilixContainer | null,
   tenantId: string,
@@ -33,14 +64,7 @@ export async function readWorkflowSettings(
   try {
     const service = container?.resolve<ModuleConfigService>('moduleConfigService')
     if (!service) return { value: undefined }
-    if (!service.getScopedRecordFresh) {
-      // Older custom services expose only getValue/setValue.
-      return { value: await service.getValue('workflows', key, { scope: { tenantId } }) }
-    }
-    const row = await service.getScopedRecordFresh('workflows', key, { tenantId })
-    if (row) return { value: row.value, updatedAt: row.updatedAt }
-    const inherited = await service.getScopedRecordFresh('workflows', key)
-    return { value: inherited?.value, updatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION }
+    return await settingsSnapshot(service, tenantId, key)
   } catch (error) {
     reportErrorSafely(error, { module: 'workflows', code: 'workflows.settings_read_failed' })
     return { value: undefined }
@@ -71,24 +95,23 @@ export async function writeWorkflowSettings(
     if (!guard.ok) return guard.response
     const input = { ...payload, ...guard.modifiedPayload }
     const validate = (current: string | null | undefined) => enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind, resourceId: tenantId, current: current ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION, request,
+      resourceKind, resourceId: tenantId, current, request,
     })
     let result: unknown
     let version: SettingsVersion = {}
     if (service.mutateScopedRecord) {
       const updated = await service.mutateScopedRecord('workflows', key, { tenantId }, async current => {
-        await validate(current?.updatedAt)
-        result = resolveValue(input, current?.value)
+        await validate(current?.updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION)
+        result = resolveValue(input, current ? current.value : await inheritedValue(service, key))
         return { action: 'write' as const, value: result }
       })
       version = { updatedAt: updated.after?.updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION }
     } else {
-      // Compatibility with a module config service implementing only get/set.
-      const current = await service.getScopedRecordFresh?.('workflows', key, { tenantId })
-      await validate(current?.updatedAt)
-      result = resolveValue(input, current?.value ?? await service.getValue('workflows', key, { scope: { tenantId } }))
+      const current = await settingsSnapshot(service, tenantId, key)
+      await validate(current.updatedAt)
+      result = resolveValue(input, current.value)
       const written = await service.setValue('workflows', key, result, { tenantId })
-      if (written?.updatedAt) version = { updatedAt: written.updatedAt }
+      if (current.updatedAt && written?.updatedAt) version = { updatedAt: written.updatedAt }
     }
     await guard.runAfterSuccess()
     return NextResponse.json(respond(result, version))

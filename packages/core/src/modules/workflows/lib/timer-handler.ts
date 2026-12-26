@@ -232,11 +232,11 @@ export async function fireTimer(
       fallbackActorUserId,
     )) ?? undefined
 
-  const outgoingNormal = excludeNonNormalTransitions(definition.definition.transitions || []).filter(
-    (t: any) => t.fromStepId === instance.currentStepId
-  )
-  const autoTransitions = outgoingNormal.filter((t: any) => t.trigger === 'auto')
-  const hasManualTransition = outgoingNormal.some((t: any) => t.trigger === 'manual')
+  const outgoingNormal = excludeNonNormalTransitions<{ fromStepId: string; kind?: string; trigger: string }>(
+    definition.definition.transitions || [],
+  ).filter(transition => transition.fromStepId === instance.currentStepId)
+  const autoTransitions = outgoingNormal.filter(transition => transition.trigger === 'auto')
+  const hasManualTransition = outgoingNormal.some(transition => transition.trigger === 'manual')
 
   const parkNoValidTransition = async (reasonDetail: string): Promise<void> => {
     if (hasManualTransition) {

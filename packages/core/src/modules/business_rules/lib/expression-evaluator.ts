@@ -54,7 +54,7 @@ type TraversalBudget = {
  */
 export function evaluateExpression(
   expression: ConditionExpression,
-  data: any,
+  data: unknown,
   context: EvaluationContext
 ): boolean {
   return evaluateExpressionNode(expression, data, context, 0, { nodes: 0 })
@@ -62,7 +62,7 @@ export function evaluateExpression(
 
 function evaluateExpressionNode(
   expression: ConditionExpression,
-  data: any,
+  data: unknown,
   context: EvaluationContext,
   depth: number,
   budget: TraversalBudget,
@@ -94,13 +94,13 @@ function isGroupCondition(expression: ConditionExpression): expression is GroupC
  */
 function evaluateSimpleCondition(
   condition: SimpleCondition,
-  data: any,
+  data: unknown,
   context: EvaluationContext
 ): boolean {
   // Left side: always resolve from data (field path)
   const leftValue = resolveFieldPath(condition.field, data)
 
-  let rightValue: any
+  let rightValue: unknown
   if (condition.valueField) {
     // Field-to-field comparison: resolve from data
     rightValue = resolveFieldPath(condition.valueField, data)
@@ -128,7 +128,7 @@ function evaluateSimpleCondition(
  */
 function evaluateGroupCondition(
   condition: GroupCondition,
-  data: any,
+  data: unknown,
   context: EvaluationContext,
   depth: number,
   budget: TraversalBudget,
@@ -174,7 +174,7 @@ function evaluateGroupCondition(
 /**
  * Resolve a field path from data
  */
-function resolveFieldPath(path: string, data: any): any {
+function resolveFieldPath(path: string, data: unknown): unknown {
   return getNestedValue(data, path)
 }
 
