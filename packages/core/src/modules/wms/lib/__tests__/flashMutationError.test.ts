@@ -78,6 +78,7 @@ describe('flashMutationError', () => {
   })
 
   it.each([
+    ['duplicate_balance', 'wms.errors.codes.duplicateBalance'],
     ['duplicate_serial', 'wms.errors.codes.duplicateSerial'],
     ['invalid_serial_quantity', 'wms.errors.codes.invalidSerialQuantity'],
     ['invalid_qc_transition', 'wms.errors.invalidQcTransition'],

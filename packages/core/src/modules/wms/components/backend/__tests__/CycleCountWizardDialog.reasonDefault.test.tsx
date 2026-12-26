@@ -144,6 +144,9 @@ async function advanceToReviewStep(countedQuantity = '0', assigneeId?: string): 
   fireEvent.change(screen.getByPlaceholderText('Select location'), {
     target: { value: UUID_LOCATION },
   })
+  fireEvent.change(screen.getByRole('spinbutton'), {
+    target: { value: countedQuantity },
+  })
   await waitFor(() =>
     expect(
       (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
@@ -151,9 +154,6 @@ async function advanceToReviewStep(countedQuantity = '0', assigneeId?: string): 
   )
   await act(async () => {
     await Promise.resolve()
-  })
-  fireEvent.change(screen.getByRole('spinbutton'), {
-    target: { value: countedQuantity },
   })
   fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
 
@@ -224,6 +224,7 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
     fireEvent.change(screen.getByPlaceholderText('Select location'), {
       target: { value: UUID_LOCATION },
     })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
     await waitFor(() =>
       expect(
         (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
@@ -343,6 +344,7 @@ describe('CycleCountWizardDialog reference id per posted line (issue #11344)', (
     await screen.findByPlaceholderText('Select lot (optional)')
     fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
     fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
     await waitFor(() =>
       expect((screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled).toBe(false),
     )

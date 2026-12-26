@@ -5,6 +5,7 @@ import { SafeCommandPreconditionError } from '@open-mercato/shared/lib/commands/
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { isTransientLockDbError } from '@open-mercato/shared/lib/db/pg-errors'
+import { decimalToNumber, subtractDecimals } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
@@ -252,15 +253,21 @@ type OrderHoldReleaseReason = 'sales.order.cancelled' | 'sales.order.deleted'
  */
 async function withOrderHoldLifecycleLock<T>(
   ctx: EventContext,
-  orderId: string,
-  work: () => Promise<T>,
+  rawOrderId: string,
+  work: (orderId: string) => Promise<T>,
 ): Promise<T> {
   const em = ctx.resolve<EntityManager>('em')
+  const orderId = rawOrderId.toLowerCase()
   const key = `${ORDER_HOLD_LIFECYCLE_LOCK_PREFIX}${orderId}`
   return withOrderHoldSlot(em, key, () => runLockedOrderWork(em, key, orderId, work))
 }
 
-async function runLockedOrderWork<T>(em: EntityManager, key: string, orderId: string, work: () => Promise<T>): Promise<T> {
+async function runLockedOrderWork<T>(
+  em: EntityManager,
+  key: string,
+  orderId: string,
+  work: (orderId: string) => Promise<T>,
+): Promise<T> {
   const lockEm = em.fork({ disableContextResolution: true, useContext: false, disableTransactions: false })
   let started = false
   let acquired = false
@@ -270,7 +277,7 @@ async function runLockedOrderWork<T>(em: EntityManager, key: string, orderId: st
     await lockEm.execute("select set_config('lock_timeout', '5000ms', true) where current_setting('lock_timeout') = '0'")
     await lockEm.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [key])
     acquired = true
-    const result = await work()
+    const result = await work(orderId)
     await lockEm.commit()
     return result
   } catch (error) {
@@ -458,12 +465,11 @@ export async function reserveInventoryForConfirmedOrder(
   if (!payload.orderId || !payload.tenantId || !payload.organizationId) return
   if (!(await isInventoryAutomationEnabled(ctx, payload.tenantId))) return
 
-  const orderId = payload.orderId
   const scope: Scope = {
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   }
-  await withOrderHoldLifecycleLock(ctx, orderId, async () => {
+  await withOrderHoldLifecycleLock(ctx, payload.orderId, async (orderId) => {
     const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
     if (!order || typeof order.id !== 'string') return
     if (!isReservableOrderStatus(order.status, order.fulfillment_status)) return
@@ -476,13 +482,13 @@ export async function reserveInventoryForConfirmedOrder(
 export async function rerunOrderReservations(
   ctx: EventContext,
   scope: Scope,
-  orderId: string,
+  salesOrderId: string,
 ): Promise<
   | { outcome: 'missing' | 'cancelled' | 'ineligible' }
   | { outcome: 'attempted'; status: ReservationStatus; unitMismatch: boolean }
 > {
   if (!(await isInventoryAutomationEnabled(ctx, scope.tenantId))) return { outcome: 'ineligible' }
-  return withOrderHoldLifecycleLock(ctx, orderId, async () => {
+  return withOrderHoldLifecycleLock(ctx, salesOrderId, async (orderId) => {
     const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
     if (!order?.id) return { outcome: 'missing' }
     if (isCancelledOrderStatus(order.status) || isCancelledOrderStatus(order.fulfillment_status)) {
@@ -495,7 +501,7 @@ export async function rerunOrderReservations(
     if (!confirmed && !reservations.some((row) => row.status === 'released' && wasReleasedByOrderLifecycle(row))) {
       return { outcome: 'ineligible' }
     }
-    const demand = await reserveMissingOrderHolds(ctx, scope, { ...order, id: orderId }, {
+    const demand = await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
       automation: confirmed ? 'sales.order.confirmed' : 'sales.order.revived',
       reservations,
     })
@@ -666,7 +672,7 @@ async function runOrderHoldLifecycleHandler(
   const { orderId, scope } = target
   try {
     if (!(await isInventoryAutomationEnabled(ctx, scope.tenantId))) return
-    await withOrderHoldLifecycleLock(ctx, orderId, () => work(orderId, scope))
+    await withOrderHoldLifecycleLock(ctx, orderId, (lockedOrderId) => work(lockedOrderId, scope))
   } catch (error) {
     logger.error('[internal] order hold lifecycle handler failed', {
       err: error,
@@ -766,12 +772,11 @@ export async function releaseInventoryForCancelledOrder(
   if (!payload.orderId || !payload.tenantId || !payload.organizationId) return
   if (!(await isInventoryAutomationEnabled(ctx, payload.tenantId))) return
 
-  const orderId = payload.orderId
   const scope: Scope = {
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   }
-  await withOrderHoldLifecycleLock(ctx, orderId, async () => {
+  await withOrderHoldLifecycleLock(ctx, payload.orderId, async (orderId) => {
     const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
     if (order && !isCancelledOrderStatus(order.status) && !isCancelledOrderStatus(order.fulfillment_status)) return
     await releaseActiveOrderHolds(ctx, scope, orderId, { reason: 'sales.order.cancelled' })
@@ -822,7 +827,7 @@ async function trimExcessOrderHolds(ctx: EventContext, scope: Scope, orderId: st
   const excessByVariant = new Map<string, number>()
   for (const [variantId, reservedQuantity] of reservedByVariant.entries()) {
     if (allocatedVariantIds.has(variantId) || unresolvedUnitVariantIds.has(variantId)) continue
-    const excess = Number((reservedQuantity - (requiredByVariant.get(variantId) ?? 0)).toFixed(4))
+    const excess = decimalToNumber(subtractDecimals(reservedQuantity, requiredByVariant.get(variantId) ?? 0))
     if (excess > 0.000001) excessByVariant.set(variantId, excess)
   }
   if (excessByVariant.size === 0) return
@@ -860,7 +865,7 @@ async function trimExcessOrderHolds(ctx: EventContext, scope: Scope, orderId: st
         },
         ctx: commandCtx,
       })
-      excessByVariant.set(reservation.catalogVariantId, excessRemaining - trimQuantity)
+      excessByVariant.set(reservation.catalogVariantId, decimalToNumber(subtractDecimals(excessRemaining, trimQuantity)))
     } catch (error) {
       if (!isInvalidReservationStateError(error) && !isBalanceIntegrityViolationError(error)) throw error
     }

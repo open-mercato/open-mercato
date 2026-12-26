@@ -45,7 +45,7 @@ jest.mock('@open-mercato/ui/backend/inputs/DateTimePicker', () => ({
 jest.mock('@open-mercato/ui/primitives/dialog', () => ({
   Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
     open ? <div>{children}</div> : null,
-  DialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogContent: ({ children, onKeyDown }: React.HTMLAttributes<HTMLDivElement>) => <div onKeyDown={onKeyDown}>{children}</div>,
   DialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
   DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -120,6 +120,7 @@ async function startCounting(options: { fromBin?: string; expectError?: boolean 
 }
 
 async function reviewAndCommit() {
+  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
   await waitFor(() =>
     expect(
       (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
@@ -219,6 +220,7 @@ describe('CycleCountWizardDialog serial number (issue #11339)', () => {
     await screen.findByDisplayValue('SN-1')
     await reviewAndCommit()
     await screen.findByDisplayValue('SN-2')
+    expect((screen.getByRole('spinbutton') as HTMLInputElement).value).toBe('')
     expect(screen.getByText('Item 2 of 2')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Finish session (1)' }))
     expect(screen.getByText('1 item(s) still in scope — confirm to finish early.')).toBeTruthy()
@@ -275,6 +277,7 @@ describe('CycleCountWizardDialog serial number (issue #11339)', () => {
     fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
     fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
     await screen.findByPlaceholderText(SERIAL_REQUIRED_PLACEHOLDER)
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
 
     await waitFor(() =>
       expect(
@@ -286,6 +289,52 @@ describe('CycleCountWizardDialog serial number (issue #11339)', () => {
     await screen.findByText('Serial number is required for this variant.')
     expect(screen.queryByPlaceholderText(REASON_PLACEHOLDER)).toBeNull()
     expect(apiCall).not.toHaveBeenCalledWith('/api/wms/inventory/cycle-count', expect.anything())
+  })
+
+  it('requires an explicit count, including on keyboard submit, and posts an intentional zero', async () => {
+    jest.mocked(buildCycleCountScopeQueue).mockResolvedValue([{ ...queuedItem, serialNumber: null, expectedOnHand: 12 }])
+    jest.mocked(loadInventoryProfileForVariant).mockResolvedValue(null)
+    jest.mocked(fetchCycleCountOnHand).mockResolvedValue('12')
+    await startCounting({ fromBin: UUID_LOCATION })
+    const count = screen.getByRole('spinbutton') as HTMLInputElement
+    const review = screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement
+    await waitFor(() => expect(count.disabled).toBe(false))
+    expect(count.value).toBe('')
+    expect(review.disabled).toBe(true)
+    fireEvent.change(count, { target: { value: '12' } })
+    await waitFor(() => expect(review.disabled).toBe(false))
+    for (const value of ['', '-1', '0.00001']) {
+      fireEvent.change(count, { target: { value } })
+      expect(review.disabled).toBe(true)
+      if (value) expect(screen.getByText('Enter zero or a positive quantity with up to four decimal places.')).toBeTruthy()
+      fireEvent.keyDown(count, { key: 'Enter', ctrlKey: true })
+      fireEvent.keyDown(count, { key: 'Enter', metaKey: true })
+      fireEvent.submit(count.closest('form') as HTMLFormElement)
+      expect(screen.queryByPlaceholderText(REASON_PLACEHOLDER)).toBeNull()
+    }
+    expect(apiCall).not.toHaveBeenCalled()
+    fireEvent.change(count, { target: { value: '0' } })
+    fireEvent.keyDown(count, { key: 'Enter', ctrlKey: true })
+    fireEvent.click(await screen.findByRole('button', { name: 'Commit & count next' }))
+    expect(await postedPayload()).toMatchObject({ countedQuantity: 0, expectedOnHand: '12' })
+  })
+
+  it('preserves the entered scale when stepping a fractional count', async () => {
+    jest.mocked(buildCycleCountScopeQueue).mockResolvedValue([{ ...queuedItem, serialNumber: null }])
+    jest.mocked(loadInventoryProfileForVariant).mockResolvedValue(null)
+    jest.mocked(fetchCycleCountOnHand).mockResolvedValue('0.1')
+    await startCounting({ fromBin: UUID_LOCATION })
+    const count = screen.getByRole('spinbutton') as HTMLInputElement
+    await waitFor(() => expect(count.disabled).toBe(false))
+    fireEvent.change(count, { target: { value: '1.3' } })
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Decrease quantity' }))
+    expect(count.value).toBe('0.3')
+    fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+    const commit = await screen.findByRole('button', { name: 'Commit & count next' })
+    expect(screen.getByText('+0.2', { exact: true })).toBeTruthy()
+    fireEvent.click(commit)
+    expect(await postedPayload()).toMatchObject({ countedQuantity: 0.3 })
   })
 
   it('shows the serial field for a variant that only inherits serial tracking from its product-level profile', async () => {

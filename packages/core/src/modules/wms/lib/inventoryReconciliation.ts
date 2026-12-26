@@ -9,6 +9,8 @@ import {
   InventoryReservation,
 } from '../data/entities'
 
+export type { InventoryLot } from '../data/entities'
+
 type Scope = {
   tenantId: string
   organizationId: string
@@ -36,8 +38,8 @@ export type BalanceBucketKey = {
 }
 
 export type BalanceDriftRow = {
-  balanceId: string | null
-  issue?: 'missing_balance' | 'duplicate_balance'
+  balanceId: string
+  issue?: 'duplicate_balance'
   bucket: BalanceBucketKey
   storedOnHand: number
   expectedOnHand: number
@@ -46,6 +48,10 @@ export type BalanceDriftRow = {
   storedAllocated: number
   expectedAllocated: number
 }
+
+export type BalanceVerificationRow = BalanceDriftRow | (
+  Omit<BalanceDriftRow, 'balanceId' | 'issue'> & { balanceId: null; issue: 'missing_balance' }
+)
 
 function toNumber(value: unknown): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value
@@ -161,7 +167,7 @@ export async function verifyBalances(
   em: EntityManager,
   scope: Scope,
   filters?: ScanFilters,
-): Promise<BalanceDriftRow[]> {
+): Promise<BalanceVerificationRow[]> {
   const scan = (trx: EntityManager) => scanBalances(trx, scope, filters)
   if (em.isInTransaction()) return scan(em)
   return em.transactional(scan, { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true, clear: true })
@@ -172,7 +178,7 @@ async function scanBalances(
   scope: Scope,
   filters?: ScanFilters,
   lockedBalances?: InventoryBalance[],
-): Promise<BalanceDriftRow[]> {
+): Promise<BalanceVerificationRow[]> {
   const where = {
     ...scope,
     deletedAt: null,
@@ -207,7 +213,7 @@ async function scanBalances(
     balancesByKey.set(key, group)
   }
 
-  const drift: BalanceDriftRow[] = []
+  const drift: BalanceVerificationRow[] = []
   for (const [key, bucket] of buckets) {
     const group = balancesByKey.get(key) ?? []
     const expectedOnHand = onHandByBucket.get(key) ?? 0
@@ -224,8 +230,9 @@ async function scanBalances(
         Math.abs(storedAllocated - expectedAllocated) <= 0.000001) continue
 
       drift.push({
-        balanceId: balance?.id ?? null,
-        issue: duplicate ? 'duplicate_balance' : balance ? undefined : 'missing_balance',
+        ...(balance
+          ? { balanceId: balance.id, issue: duplicate ? 'duplicate_balance' as const : undefined }
+          : { balanceId: null, issue: 'missing_balance' as const }),
         bucket,
         storedOnHand,
         expectedOnHand,
@@ -242,7 +249,7 @@ async function scanBalances(
 export async function repairBalanceDrift(
   em: EntityManager,
   scope: Scope,
-  driftRows: BalanceDriftRow[],
+  driftRows: BalanceVerificationRow[],
 ): Promise<number> {
   if (!em.isInTransaction()) {
     return em.transactional((trx) => repairBalanceDrift(trx, scope, driftRows), { clear: true })
@@ -276,6 +283,7 @@ export async function repairBalanceDrift(
       const balance = byId.get(row.balanceId)
       if (!balance || row.expectedOnHand < 0 || row.expectedReserved < 0 || row.expectedAllocated < 0 ||
         row.expectedReserved + row.expectedAllocated > row.expectedOnHand + 0.000001) continue
+      if (row.bucket.serialNumber?.trim() && row.expectedOnHand > row.storedOnHand) continue
       balance.quantityOnHand = row.expectedOnHand.toFixed(4)
       balance.quantityReserved = row.expectedReserved.toFixed(4)
       balance.quantityAllocated = row.expectedAllocated.toFixed(4)

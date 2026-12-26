@@ -15,9 +15,11 @@ import {
 } from '../inventoryImportService'
 
 const findOneWithDecryption = jest.fn()
+const findWithDecryption = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...args),
+  findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
@@ -79,13 +81,10 @@ function mockWarehouseLocationVariant(currentOnHand = 0, options?: { locationAct
         ...(options?.locationActive !== undefined ? { isActive: options.locationActive } : {}),
       }
     }
-    if (entity === InventoryBalance) {
-      if (currentOnHand <= 0) return null
-      return { quantityOnHand: String(currentOnHand) }
-    }
     if (entity === InventoryLot) return null
     return null
   })
+  findWithDecryption.mockResolvedValue(currentOnHand > 0 ? [{ quantityOnHand: String(currentOnHand) }] : [])
   queryEngine.query.mockResolvedValue({
     items: [{ id: VARIANT_ID, sku: 'SKU-001' }],
   })
@@ -101,7 +100,21 @@ function mockTrackingProfile(profile: { trackLot: boolean; trackSerial: boolean 
 describe('validateInventoryImport', () => {
   beforeEach(() => {
     findOneWithDecryption.mockReset()
+    findWithDecryption.mockReset()
     queryEngine.query.mockReset()
+  })
+
+  it('flags ambiguous stock as a row error without suggesting an adjustment', async () => {
+    mockWarehouseLocationVariant()
+    findWithDecryption.mockResolvedValue([{ quantityOnHand: '2' }, { quantityOnHand: '3' }])
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode: 'reconcile',
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '5' }],
+    })
+    expect(result.rows[0]).toMatchObject({ status: 'error', errors: ['duplicate_balance'] })
+    expect(result.rows[0].resolved).toBeUndefined()
   })
 
   it('marks duplicate rows as errors by default', async () => {
@@ -313,7 +326,7 @@ describe('validateInventoryImport', () => {
     for (const call of lotLookups) {
       expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
     }
-    const balanceLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
+    const balanceLookups = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
     expect(balanceLookups.length).toBeGreaterThan(0)
     for (const call of balanceLookups) {
       expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))
@@ -620,6 +633,7 @@ describe('validateInventoryImport', () => {
 describe('applyInventoryImport', () => {
   beforeEach(() => {
     findOneWithDecryption.mockReset()
+    findWithDecryption.mockReset()
     queryEngine.query.mockReset()
   })
 

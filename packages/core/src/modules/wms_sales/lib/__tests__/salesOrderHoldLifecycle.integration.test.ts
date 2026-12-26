@@ -334,7 +334,7 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     return { tenantId, organizationId }
   }
 
-  function manualRetry(fixture: Fixture, salesOrderId: string) {
+  async function manualRetry(fixture: Fixture, salesOrderId: string) {
     const scope = scopeOf(fixture)
     const { container } = buildEventContext(scope)
     const command = commandRegistry.get('wms.sales-order.re-run-reservation')
@@ -539,6 +539,25 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     expect(state.quantityReserved).toBe(0)
   })
 
+  it('trims fractional excess across two holds in one delivery and is stable on replay', async () => {
+    const fixture = await seedFixture('1')
+    const scope = scopeOf(fixture)
+    const orderId = await seedOrder(fixture, 'confirmed', 0.3)
+    const first = await holdOrder(fixture, orderId, 0.1)
+    const second = await holdOrder(fixture, orderId, 0.5)
+    await activeOrm().em.fork().nativeUpdate(InventoryReservation, { id: first.reservationId }, { createdAt: new Date(0) })
+    const payload = { documentKind: 'order', documentId: orderId, ...scope }
+
+    for (let delivery = 0; delivery < 2; delivery += 1) {
+      await reconcileInventoryForUpdatedOrder(payload, buildEventContext(scope))
+      const state = await readOrderHolds(fixture, orderId)
+      expect(state.released.map((row) => row.id)).toEqual([first.reservationId])
+      expect(state.active.map((row) => row.id)).toEqual([second.reservationId])
+      expect(state.activeQuantity).toBe(0.3)
+      expect(state.quantityReserved).toBe(0.3)
+    }
+  })
+
   it('queues duplicate totals deliveries on the order hold lock and trims the excess only once', async () => {
     const fixture = await seedFixture('10')
     const orderId = await seedOrder(fixture, 'confirmed', 5)
@@ -568,9 +587,10 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     expect(state.quantityReserved).toBe(5)
   })
 
-  it('keeps a racing cancel waiting until the re-hold finishes, and ends with no active row and nothing reserved', async () => {
+  it.each(['revival', 'uppercase manual retry'])('serializes cancellation with %s and releases its committed hold', async (trigger) => {
     const fixture = await seedFixture('10')
-    const orderId = await seedOrder(fixture, 'canceled', 3)
+    const scope = scopeOf(fixture)
+    const orderId = await seedOrder(fixture, 'canceled', 3, `a${randomUUID().slice(1)}`)
     const original = await holdOrder(fixture, orderId, 3)
     await releaseInventoryForCancelledOrder(
       { orderId, tenantId: fixture.tenantId, organizationId: fixture.organizationId },
@@ -585,12 +605,9 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
       reserveCommitted.resolve()
       await barrier.promise
     }
-    const rehold = trackSettlement(
-      reholdInventoryForRevivedOrder(
-        { orderId, tenantId: fixture.tenantId, organizationId: fixture.organizationId },
-        buildEventContext({ tenantId: fixture.tenantId, organizationId: fixture.organizationId }),
-      ),
-    )
+    const rehold = trackSettlement(trigger === 'revival'
+      ? reholdInventoryForRevivedOrder({ orderId, ...scope }, buildEventContext(scope))
+      : manualRetry(fixture, orderId.toUpperCase()))
     let cancel: { promise: Promise<void>; settled: () => boolean } | null = null
     try {
       await reserveCommitted.promise
@@ -606,11 +623,11 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
       await waitUntilAdvisoryLockIsAwaited(cancel.settled)
       expect(cancel.settled()).toBe(false)
       expect(rehold.settled()).toBe(false)
+      expect((await readOrderHolds(fixture, orderId)).active[0]?.metadata).toMatchObject({ orderId })
     } finally {
       barrier.resolve()
+      await Promise.all([rehold.promise, cancel?.promise])
     }
-    await rehold.promise
-    await cancel?.promise
 
     const state = await readOrderHolds(fixture, orderId)
     expect(state.active).toHaveLength(0)

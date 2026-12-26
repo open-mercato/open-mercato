@@ -16,7 +16,6 @@ import {
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { E } from '#generated/entities.ids.generated'
 import {
-  InventoryBalance,
   InventoryLot,
   InventoryMovement,
   ProductInventoryProfile,
@@ -30,7 +29,7 @@ import type {
   InventoryImportMode,
   InventoryImportValidateInput,
 } from '../data/validators'
-import { ensureOrganizationScope, ensureTenantScope, requireWarehouse } from '../commands/shared'
+import { ensureOrganizationScope, ensureTenantScope, findBalanceBucket, requireWarehouse } from '../commands/shared'
 import { isValidSerialStockChange, resolveInventoryTrackingError } from './inventoryTrackingValidation'
 import type { InventoryImportRawRow } from './inventoryImportCsv'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from './inventoryImportIdentity'
@@ -307,34 +306,10 @@ async function resolveLot(
   return { id: lot.id, lotNumber: lot.lotNumber }
 }
 
-async function loadCurrentOnHand(
-  em: EntityManager,
-  scope: ImportScope,
-  input: {
-    warehouseId: string
-    locationId: string
-    catalogVariantId: string
-    lotId?: string
-    serialNumber?: string
-  },
-): Promise<number | null> {
-  const balance = await findOneWithDecryption(
-    em,
-    InventoryBalance,
-    {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      warehouse: input.warehouseId,
-      location: input.locationId,
-      catalogVariantId: input.catalogVariantId,
-      lot: input.lotId ?? null,
-      serialNumber: input.serialNumber ?? null,
-      deletedAt: null,
-    },
-    undefined,
-    scope,
-  )
-  return balance ? toNumber(balance.quantityOnHand) : null
+async function loadCurrentOnHand(em: EntityManager, scope: ImportScope, row: InventoryImportApplyRowInput) {
+  const balance = await findBalanceBucket(em, scope, row)
+  if (balance === 'duplicate_balance') throw new CrudHttpError(409, { error: balance, rowNumber: row.rowNumber })
+  return toNumber(balance?.quantityOnHand)
 }
 
 async function loadTrackingProfile(
@@ -411,13 +386,7 @@ async function verifyApplyRowDeltas(
       throw new CrudHttpError(400, { error: 'duplicate_row', rowNumber: row.rowNumber })
     }
     seen.add(key)
-    const currentOnHand = (await loadCurrentOnHand(em, scope, {
-      warehouseId: row.warehouseId,
-      locationId: row.locationId,
-      catalogVariantId: row.catalogVariantId,
-      lotId: row.lotId,
-      serialNumber: row.serialNumber,
-    })) ?? 0
+    const currentOnHand = await loadCurrentOnHand(em, scope, row)
     const serverDelta = decimalToNumber(subtractDecimals(row.quantity, currentOnHand))
     if (serverDelta !== row.delta) {
       throw new CrudHttpError(400, {
@@ -551,14 +520,19 @@ export async function validateInventoryImport(
     }
 
     const serialNumber = raw.serialNumber?.trim() || undefined
-    const existingOnHand = await loadCurrentOnHand(em, scope, {
+    const existingBalance = await findBalanceBucket(em, scope, {
       warehouseId: warehouse.id,
       locationId: location.id,
       catalogVariantId: variant.id,
       lotId: lot?.id,
       serialNumber,
     })
-    const currentOnHand = existingOnHand ?? 0
+    if (existingBalance === 'duplicate_balance') {
+      errors.push(existingBalance)
+      rows.push({ rowNumber, status: 'error', errors, warnings, input: raw })
+      continue
+    }
+    const currentOnHand = toNumber(existingBalance?.quantityOnHand)
     // Additive mode (default): quantity is the amount to receive into this bucket,
     // so the delta never depends on currentOnHand. Reconcile mode (opt-in) treats
     // quantity as the target on-hand balance instead, so it can also reduce stock.
@@ -622,7 +596,7 @@ export async function validateInventoryImport(
       }
     }
 
-    const wouldIncreaseUntrackedBucket = existingOnHand === null ? Math.abs(delta) >= 0.000001 : delta > 0.000001
+    const wouldIncreaseUntrackedBucket = existingBalance === null ? Math.abs(delta) >= 0.000001 : delta > 0.000001
     if (wouldIncreaseUntrackedBucket) {
       const trackingError = resolveInventoryTrackingError(
         await loadTrackingProfile(em, scope, variant, trackingProfileCache, productTrackingProfileCache),
@@ -750,7 +724,8 @@ function movementMatchesRow(
   const metadata = movement.metadata
   const importMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : null
   if (typeof importMetadata?.csvImportSubmittedRowFingerprint === 'string') {
-    return importMetadata.csvImportSubmittedRowFingerprint === fingerprint
+    const stored = importMetadata.csvImportSubmittedRowFingerprint
+    return stored === fingerprint || (!row.serialNumber && stored === fingerprintImportRow({ ...row, serialNumber: '' }, mode))
   }
   const matchesQuantity = mode === 'reconcile'
     ? importMetadata?.targetQuantity === row.quantity
@@ -763,7 +738,7 @@ function movementMatchesRow(
     resolveRelationId(movement.locationTo) === row.locationId.toLowerCase() &&
     movement.catalogVariantId === row.catalogVariantId.toLowerCase() &&
     resolveRelationId(movement.lot) === (row.lotId?.toLowerCase() ?? null) &&
-    (movement.serialNumber ?? null) === (row.serialNumber ?? null)
+    (movement.serialNumber?.trim() || null) === (row.serialNumber?.trim() || null)
   )
 }
 
@@ -894,7 +869,7 @@ export async function applyInventoryImport(
         if (Math.abs(row.delta) < 0.000001) {
           if (mode === 'reconcile') {
             await requireWarehouse(trx, ctx, row.warehouseId, scope)
-            const current = (await loadCurrentOnHand(trx, scope, row)) ?? 0
+            const current = await loadCurrentOnHand(trx, scope, row)
             if (current !== row.quantity) {
               throw new CrudHttpError(409, { error: 'import_delta_tampering', rowNumber: row.rowNumber })
             }

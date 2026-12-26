@@ -143,12 +143,14 @@ function mockLookups(calls: string[], balanceLookups: Array<BalanceRow | null>) 
     if (entity === WarehouseLocation) {
       return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
     }
-    if (entity === InventoryBalance) {
-      calls.push(`find-balance:${String(where.location)}`)
-      return queue.length > 0 ? queue.shift() ?? null : null
-    }
     if (entity === InventoryMovement) return null
     return null
+  })
+  findWithDecryption.mockImplementation(async (_em, entity, where) => {
+    if (entity !== InventoryBalance || !where.location) return []
+    calls.push(`find-balance:${String(where.location)}`)
+    const balance = queue.shift()
+    return balance ? [balance] : []
   })
 }
 
@@ -209,12 +211,12 @@ describe('wms inventory balance bucket creation', () => {
     ])
     expect(em.execute).not.toHaveBeenCalledWith(LOCK_SQL, expect.anything())
     expect(em.trx.execute).toHaveBeenCalledWith(LOCK_SQL, [bucketKey(LOCATION_ID)])
-    const balanceReads = findOneWithDecryption.mock.calls.filter(([, entity]) => entity === InventoryBalance)
+    const balanceReads = findWithDecryption.mock.calls.filter(([, entity, where]) => entity === InventoryBalance && where.location)
     expect(balanceReads).toEqual(Array(2).fill([
       em.trx,
       InventoryBalance,
       expect.objectContaining({ tenantId: TENANT, organizationId: ORG }),
-      { lockMode: LockMode.PESSIMISTIC_WRITE },
+      { limit: 2, lockMode: LockMode.PESSIMISTIC_WRITE },
       { tenantId: TENANT, organizationId: ORG },
     ]))
   })
@@ -356,13 +358,13 @@ describe('wms inventory balance bucket creation', () => {
       if (entity === WarehouseLocation) {
         return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
       }
-      if (entity === InventoryBalance) {
-        calls.push(`find-balance:${String(where.location)}:${String(where.serialNumber)}`)
-        if (where.location === LOCATION_ID && where.serialNumber === 'S1') return source
-        return null
-      }
       if (entity === InventoryMovement) return null
       return null
+    })
+    findWithDecryption.mockImplementation(async (_em, entity, where) => {
+      if (entity !== InventoryBalance || !where.location) return []
+      calls.push(`find-balance:${String(where.location)}:${String(where.serialNumber)}`)
+      return where.location === LOCATION_ID && where.serialNumber === 'S1' ? [source] : []
     })
 
     await commandRegistry.get('wms.inventory.move')!.execute!(
@@ -443,19 +445,18 @@ describe('wms inventory balance bucket creation', () => {
         if (entity === WarehouseLocation) {
           return { id: where.id, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
         }
-        if (entity === InventoryBalance) {
-          calls.push(`find-balance:${String(where.location)}`)
-          return (
-            rows.find(
-              (row) =>
-                (where.tenantId === undefined || where.tenantId === row.tenantId) &&
-                (where.organizationId === undefined || where.organizationId === row.organizationId) &&
-                where.location === row.location.id &&
-                where.catalogVariantId === row.catalogVariantId,
-            ) ?? null
-          )
-        }
         return null
+      })
+      findWithDecryption.mockImplementation(async (_em, entity, where) => {
+        if (entity !== InventoryBalance || !where.location) return []
+        calls.push(`find-balance:${String(where.location)}`)
+        return rows.filter(
+          (row) =>
+            (where.tenantId === undefined || where.tenantId === row.tenantId) &&
+            (where.organizationId === undefined || where.organizationId === row.organizationId) &&
+            where.location === row.location.id &&
+            where.catalogVariantId === row.catalogVariantId,
+        )
       })
     }
 
@@ -468,7 +469,7 @@ describe('wms inventory balance bucket creation', () => {
 
       const warehouseLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === Warehouse)
       const locationLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === WarehouseLocation)
-      const bucketLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
+      const bucketLookups = findWithDecryption.mock.calls.filter(([, entity, where]) => entity === InventoryBalance && where.location)
       expect(warehouseLookups).toHaveLength(1)
       expect(warehouseLookups[0][2]).toEqual(expect.objectContaining({ id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }))
       expect(locationLookups).toHaveLength(1)
@@ -476,7 +477,10 @@ describe('wms inventory balance bucket creation', () => {
       expect(bucketLookups).toHaveLength(2)
       for (const call of bucketLookups) {
         expect(call[2]).toEqual(
-          expect.objectContaining({ tenantId: TENANT, organizationId: ORG, warehouse: WAREHOUSE_ID, location: LOCATION_ID, lot: null, serialNumber: null }),
+          expect.objectContaining({
+            tenantId: TENANT, organizationId: ORG, warehouse: WAREHOUSE_ID, location: LOCATION_ID, lot: null,
+            $or: [{ serialNumber: null }, { serialNumber: { $re: '^[[:space:]]*$' } }],
+          }),
         )
       }
     })

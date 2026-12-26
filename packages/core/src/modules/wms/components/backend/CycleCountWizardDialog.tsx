@@ -28,16 +28,16 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
+import { addDecimals, decimalStringSchema, decimalToNumber, subtractDecimals } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
   buildInventoryMutationReferenceId,
-  computeCycleCountVariance,
   formatSignedQuantity,
   parseInventoryQuantity,
 } from '../../lib/inventoryMutationUi'
+import { inventoryQuantitySchema } from '../../data/validators'
 import {
   BalanceLookupError,
   ScopeEstimateError,
@@ -92,7 +92,7 @@ type CycleCountFormState = {
   catalogVariantId: string
   lotId: string
   serialNumber: string
-  countedQuantity: number
+  countedQuantity: string
   setupNotes: string
   countNotes: string
   reason: string
@@ -110,7 +110,7 @@ const EMPTY_FORM: CycleCountFormState = {
   catalogVariantId: '',
   lotId: '',
   serialNumber: '',
-  countedQuantity: 0,
+  countedQuantity: '',
   setupNotes: '',
   countNotes: '',
   reason: '',
@@ -328,7 +328,11 @@ export function CycleCountWizardDialog({
     [],
   )
 
-  const variance = computeCycleCountVariance(Number(systemOnHand), form.countedQuantity)
+  const countedQuantity = React.useMemo(() => {
+    const parsed = inventoryQuantitySchema.safeParse(form.countedQuantity)
+    return parsed.success ? parsed.data : null
+  }, [form.countedQuantity])
+  const variance = countedQuantity === null ? 0 : decimalToNumber(subtractDecimals(countedQuantity, systemOnHand))
 
   const setupSchema = React.useMemo(
     () =>
@@ -352,7 +356,6 @@ export function CycleCountWizardDialog({
         catalogVariantId: z.string().uuid(),
         lotId: z.string().uuid().optional().or(z.literal('')),
         serialNumber: z.string().trim().max(120).optional(),
-        countedQuantity: z.coerce.number().min(0),
         countNotes: z.string().trim().max(500).optional(),
       }),
     [],
@@ -424,7 +427,7 @@ export function CycleCountWizardDialog({
       catalogVariantId: nextItem?.catalogVariantId ?? '',
       lotId: nextItem?.lotId ?? '',
       serialNumber: nextItem?.serialNumber ?? '',
-      countedQuantity: 0,
+      countedQuantity: '',
       countNotes: '',
       reason: '',
     }))
@@ -955,6 +958,7 @@ export function CycleCountWizardDialog({
   }, [applyValidationErrors, countSchema, form, loadReviewedOnHand, profilePending, seedLotSuggestionsFromCandidates, t, trackSerial])
 
   const handlePost = React.useCallback(async () => {
+    if (countedQuantity === null) return
     const parsed = commitSchema.safeParse({ reason: form.reason })
     if (!parsed.success) {
       applyValidationErrors(parsed.error.issues)
@@ -1020,7 +1024,7 @@ export function CycleCountWizardDialog({
         warehouseId: form.warehouseId,
         locationId: form.locationId,
         catalogVariantId: form.catalogVariantId,
-        countedQuantity: form.countedQuantity,
+        countedQuantity,
         expectedOnHand: systemOnHand,
         autoAdjust,
         reason: parsed.data.reason || DEFAULT_CYCLE_COUNT_REASON_CODE,
@@ -1133,6 +1137,7 @@ export function CycleCountWizardDialog({
     autoAdjust,
     buildBalanceScopeKey,
     commitSchema,
+    countedQuantity,
     form,
     mutationContext,
     queryClient,
@@ -1158,7 +1163,8 @@ export function CycleCountWizardDialog({
   const primaryDisabled =
     submitting ||
     (step === 2 &&
-      (loadingBalance ||
+      (countedQuantity === null ||
+        loadingBalance ||
         profilePending ||
         (needsBalanceLookup && settledBalanceKey !== balanceLookupKey) ||
         scopeQueueLoading ||
@@ -1195,12 +1201,9 @@ export function CycleCountWizardDialog({
   )
 
   const adjustCounted = React.useCallback((delta: -1 | 1) => {
-    setForm((current) => ({
-      ...current,
-      countedQuantity: Math.max(0, current.countedQuantity + delta),
-    }))
-    setFieldErrors({})
-  }, [])
+    const next = decimalToNumber(addDecimals(countedQuantity ?? 0, delta))
+    patchForm({ countedQuantity: String(Math.max(0, next)) })
+  }, [countedQuantity, patchForm])
 
   const adjustExpectedSkus = React.useCallback((delta: -1 | 1) => {
     setExpectedSkusTouched(true)
@@ -1834,7 +1837,9 @@ export function CycleCountWizardDialog({
                     <FormField
                       label={t('wms.backend.inventory.cycleCount.form.counted', 'Counted')}
                       required
-                      error={fieldErrors.countedQuantity}
+                      error={form.countedQuantity && countedQuantity === null
+                        ? t('wms.backend.inventory.cycleCount.errors.quantityInvalid', 'Enter zero or a positive quantity with up to four decimal places.')
+                        : undefined}
                     >
                       <div className="flex w-32 items-center gap-2 rounded-md border bg-background p-2 shadow-xs">
                         <IconButton
@@ -1846,7 +1851,7 @@ export function CycleCountWizardDialog({
                             'Decrease quantity',
                           )}
                           onClick={() => adjustCounted(-1)}
-                          disabled={loadingBalance || submitting}
+                          disabled={loadingBalance || submitting || countedQuantity === null || countedQuantity === 0}
                         >
                           <Minus className="size-4" />
                         </IconButton>
@@ -1854,12 +1859,10 @@ export function CycleCountWizardDialog({
                           type="number"
                           inputMode="numeric"
                           min={0}
-                          value={String(form.countedQuantity)}
-                          onChange={(event) => {
-                            const parsed = Number(event.target.value)
-                            if (!Number.isFinite(parsed) || parsed < 0) return
-                            patchForm({ countedQuantity: parsed })
-                          }}
+                          step="0.0001"
+                          required
+                          value={form.countedQuantity}
+                          onChange={(event) => patchForm({ countedQuantity: event.target.value })}
                           className="h-8 w-auto min-w-0 flex-1 border-0 bg-transparent p-0 shadow-none"
                           inputClassName="text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                           disabled={loadingBalance || submitting}
@@ -1873,7 +1876,7 @@ export function CycleCountWizardDialog({
                             'Increase quantity',
                           )}
                           onClick={() => adjustCounted(1)}
-                          disabled={loadingBalance || submitting}
+                          disabled={loadingBalance || submitting || (Boolean(form.countedQuantity) && countedQuantity === null)}
                         >
                           <Plus className="size-4" />
                         </IconButton>
@@ -1904,11 +1907,11 @@ export function CycleCountWizardDialog({
                               'System {system} · Counted {counted}',
                               {
                                 system: systemOnHand,
-                                counted: form.countedQuantity,
+                                counted: countedQuantity ?? '—',
                               },
                             )}
                           </p>
-                          {variance === 0 ? (
+                          {countedQuantity === null ? null : variance === 0 ? (
                             <StatusBadge variant="success">
                               {t('wms.backend.inventory.cycleCount.review.progress.match', 'Match')}
                             </StatusBadge>

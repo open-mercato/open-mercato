@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
+import { addDecimals, decimalToNumber, subtractDecimals } from '@open-mercato/shared/lib/decimal'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -169,7 +170,9 @@ type ReceiveAsnLineDialogProps = {
 
 const formSchema = z
   .object({
-    receivedQty: z.number().positive('wms.backend.asns.receive.errors.quantityPositive'),
+    receivedQty: z.number()
+      .positive('wms.backend.asns.receive.errors.quantityPositive')
+      .lt(1e12, 'wms.backend.asns.receive.errors.submit'),
     qcStatus: z.enum(['passed', 'failed']),
     targetStagingLocationId: z.string().uuid().optional(),
     lotNumber: z.string().trim().max(120).optional(),
@@ -213,7 +216,7 @@ export function ReceiveAsnLineDialog({
     [retryLastMutation],
   )
 
-  const remaining = Math.max(0, (line?.expectedQty ?? 0) - (line?.receivedQty ?? 0))
+  const remaining = Math.max(0, decimalToNumber(subtractDecimals(line?.expectedQty ?? 0, line?.receivedQty ?? 0)))
   const [baselineReceivedQty, setBaselineReceivedQty] = React.useState(line?.receivedQty ?? 0)
   const [receivedQty, setReceivedQty] = React.useState(1)
   const [qcStatus, setQcStatus] = React.useState<'passed' | 'failed'>('passed')
@@ -321,7 +324,7 @@ export function ReceiveAsnLineDialog({
       const attempt = openAttempt?.signature === signature ? openAttempt : {
         signature,
         idempotencyKey: globalThis.crypto.randomUUID(),
-        targetReceivedQty: baselineReceivedQtyRef.current + parsed.data.receivedQty,
+        targetReceivedQty: decimalToNumber(addDecimals(baselineReceivedQtyRef.current, parsed.data.receivedQty)),
       }
       receiptAttemptRef.current = attempt
       const payload: Record<string, unknown> = {
@@ -418,7 +421,7 @@ export function ReceiveAsnLineDialog({
           queryClient.invalidateQueries({ queryKey: ['wms-asns-list'] }),
           queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] }),
         ])
-        const remainingQty = Number((parsed.data.receivedQty - appliedQty).toFixed(4))
+        const remainingQty = decimalToNumber(subtractDecimals(parsed.data.receivedQty, appliedQty).round(4))
         if (!mutationResult.attemptReplayed && remainingQty > 0) {
           setReceivedQty(remainingQty)
           flash(

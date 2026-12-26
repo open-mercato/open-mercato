@@ -97,18 +97,28 @@ export function isUniqueConstraintError(error: unknown): boolean {
   return name === 'UniqueConstraintViolationException'
 }
 
-export async function findExactBalanceForUpdate(
+type BalanceBucket = {
+  warehouseId: string
+  locationId: string
+  catalogVariantId: string
+  lotId?: string
+  serialNumber?: string
+}
+
+export function inventorySerialFilter(serialNumber?: string | null) {
+  const serial = serialNumber?.trim()
+  return serial
+    ? { serialNumber: serial }
+    : { $or: [{ serialNumber: null }, { serialNumber: { $re: '^[[:space:]]*$' } }] }
+}
+
+export async function findBalanceBucket(
   em: EntityManager,
   scope: Scope,
-  input: {
-    warehouseId: string
-    locationId: string
-    catalogVariantId: string
-    lotId?: string
-    serialNumber?: string
-  },
-): Promise<InventoryBalance | null> {
-  return findOneWithDecryption(
+  input: BalanceBucket,
+  forUpdate = false,
+): Promise<InventoryBalance | null | 'duplicate_balance'> {
+  const matches = await findWithDecryption<InventoryBalance>(
     em,
     InventoryBalance,
     {
@@ -118,12 +128,23 @@ export async function findExactBalanceForUpdate(
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
       lot: input.lotId ?? null,
-      serialNumber: input.serialNumber ?? null,
+      ...inventorySerialFilter(input.serialNumber),
       deletedAt: null,
     },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { limit: 2, ...(forUpdate && { lockMode: LockMode.PESSIMISTIC_WRITE }) },
     scope,
   )
+  return matches.length > 1 ? 'duplicate_balance' : matches[0] ?? null
+}
+
+export async function findExactBalanceForUpdate(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucket,
+): Promise<InventoryBalance | null> {
+  const balance = await findBalanceBucket(em, scope, input, true)
+  if (balance === 'duplicate_balance') throw new CrudHttpError(409, { error: balance })
+  return balance
 }
 
 /** Locks the warehouse row: every caller here mutates inventory balances in the same transaction, and archiving a warehouse (configuration.ts) takes this same PESSIMISTIC_WRITE lock before checking for live stock, so the two serialize instead of racing. */

@@ -89,6 +89,11 @@ type Bucket = ReturnType<typeof untrackedBucket> | null
 
 function mockLookups(profile: TrackingProfile, existingBucket: Bucket, bucketAfterLock: Bucket = existingBucket) {
   let balanceLookups = 0
+  findWithDecryption.mockImplementation(async (_em, entity, where) => {
+    if (entity !== InventoryBalance || !where.location) return []
+    const balance = balanceLookups++ === 0 ? existingBucket : bucketAfterLock
+    return balance ? [balance] : []
+  })
   findOneWithDecryption.mockImplementation(async (_em, entity) => {
     if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
     if (entity === WarehouseLocation) {
@@ -97,7 +102,6 @@ function mockLookups(profile: TrackingProfile, existingBucket: Bucket, bucketAft
     if (entity === ProductInventoryProfile && profile) {
       return { id: 'profile-1', tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID, ...profile }
     }
-    if (entity === InventoryBalance) return balanceLookups++ === 0 ? existingBucket : bucketAfterLock
     if (entity === InventoryLot) {
       return { id: LOT_ID, tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID, deletedAt: null }
     }
@@ -253,7 +257,6 @@ describe('wms inventory adjust / cycle-count lot and serial tracking', () => {
         }
         return null
       }
-      if (entity === InventoryBalance) return null
       return null
     })
 

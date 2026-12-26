@@ -318,6 +318,7 @@ describe('wms sales order enrichers', () => {
     const [order] = await salesOrderInventoryEnricher!.enrichMany!([{ id: 'order-1' }], context)
     expect(order._wms.reservationSummary.status).toBe(expected)
     expect(order._wms.stockSummary[0].unitMismatch === true).toBe(mismatch)
+    expect(order._wms.stockSummary[0]).not.toHaveProperty('excess')
     expect(profileRead).toHaveBeenCalledWith(expect.stringContaining('wms_product_inventory_profiles'), ['tenant-1', 'org-1', 'variant'])
   })
 

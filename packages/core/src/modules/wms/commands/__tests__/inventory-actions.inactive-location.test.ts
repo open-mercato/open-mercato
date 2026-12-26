@@ -95,6 +95,7 @@ function mockLookups(options: { existingMovement: boolean }) {
     quantityReserved: '0',
     quantityAllocated: '0',
   }
+  findWithDecryption.mockImplementation(async (_em, entity) => entity === InventoryBalance && balance ? [balance] : [])
   findOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: string }) => {
     if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }
     if (entity === WarehouseLocation) {
@@ -107,7 +108,6 @@ function mockLookups(options: { existingMovement: boolean }) {
         isActive: where.id !== INACTIVE_LOCATION_ID,
       }
     }
-    if (entity === InventoryBalance) return balance
     if (entity === InventoryMovement) {
       return options.existingMovement
         ? { id: MOVEMENT_ID, tenantId: TENANT, organizationId: ORG, lot: null, quantity: '1' }

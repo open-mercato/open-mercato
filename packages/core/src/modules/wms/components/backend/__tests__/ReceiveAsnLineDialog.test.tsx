@@ -5,6 +5,7 @@ import * as React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { asnReceiveLineSchema } from '../../../data/validators'
 import { ReceiveAsnLineDialog } from '../ReceiveAsnLineDialog'
 
 const mockApiCall = jest.fn()
@@ -212,6 +213,31 @@ describe('ReceiveAsnLineDialog', () => {
     await waitFor(() => expect(mockHasStagingLocations).toHaveBeenCalled())
     await Promise.resolve()
     expect(screen.queryByTestId('wms-staging-location-missing-hint')).toBeNull()
+  })
+
+  it('derives fractional remaining and target quantities accepted by the receipt schema', async () => {
+    mockApiCall.mockResolvedValueOnce(receiveOk(0.3, ['movement-1'], 0.2))
+    const asnId = '11111111-1111-4111-8111-111111111111'
+    render(
+      <ReceiveAsnLineDialog
+        open
+        onOpenChange={jest.fn()}
+        access={{
+          ...access,
+          organizationId: '44444444-4444-4444-8444-444444444444',
+          tenantId: '55555555-5555-4555-8555-555555555555',
+          userId: '66666666-6666-4666-8666-666666666666',
+        }}
+        asnId={asnId}
+        warehouseId="22222222-2222-4222-8222-222222222222"
+        line={{ ...line, lineId: '77777777-7777-4777-8777-777777777777', expectedQty: 0.3, receivedQty: 0.1 }}
+      />,
+    )
+    expect(screen.getByTestId('receive-asn-qty')).toHaveValue(0.2)
+    fireEvent.click(screen.getByTestId('receive-asn-submit'))
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
+    const body = JSON.parse(mockApiCall.mock.calls[0][1].body)
+    expect(asnReceiveLineSchema.parse({ ...body, asnId })).toMatchObject({ receivedQty: 0.2, targetReceivedQty: 0.3 })
   })
 
   it('disables receipt fields while the submit request is pending', async () => {

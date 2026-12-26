@@ -91,7 +91,7 @@ export function buildBucketKey(bucket: Omit<InventoryStrategyBucket, 'createdAt'
     bucket.locationId,
     bucket.catalogVariantId,
     bucket.lotId ?? '',
-    bucket.serialNumber ?? '',
+    bucket.serialNumber?.trim() ?? '',
   ].join('::')
 }
 

@@ -31,6 +31,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
+import { addDecimals, decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useInventoryMutationReference } from './useInventoryMutationReference'
 import {
@@ -414,7 +415,8 @@ export function ReceiveInventoryDialog({
 
   const adjustQuantity = React.useCallback((step: 1 | -1) => {
     setForm((current) => {
-      const next = current.quantity + step
+      if (current.quantity >= 1e12) return current
+      const next = decimalToNumber(addDecimals(current.quantity, step))
       return { ...current, quantity: next < 1 ? 1 : next }
     })
     setFieldErrors({})

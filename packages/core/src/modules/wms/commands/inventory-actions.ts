@@ -103,6 +103,7 @@ import {
   inventoryMovementCrudIndexer,
   inventoryReservationCrudEvents,
   inventoryReservationCrudIndexer,
+  inventorySerialFilter,
   isUniqueConstraintError,
   loadEffectiveProfileForVariant,
   lockCatalogVariantForStockWrite,
@@ -218,10 +219,10 @@ async function findExistingMovementByIdempotencyKey(
   const identity = movement ? {
     referenceType: movement.referenceType,
     referenceId: movement.referenceId,
-    serialNumber: movement.serialNumber?.trim() || null,
+    ...inventorySerialFilter(movement.serialNumber),
     idempotencyKey: { $ilike: idempotencyKey.replace(/[\\%_]/g, '\\$&') },
   } : { idempotencyKey }
-  return findOneWithDecryption(
+  return findOneWithDecryption<InventoryMovement>(
     em,
     InventoryMovement,
     {
@@ -255,7 +256,7 @@ async function findLegacyCycleCountMovementByReference(
     serialNumber?: string | null
   },
 ): Promise<InventoryMovement | null> {
-  return findOneWithDecryption(
+  return findOneWithDecryption<InventoryMovement>(
     em,
     InventoryMovement,
     {
@@ -268,7 +269,7 @@ async function findLegacyCycleCountMovementByReference(
       locationTo: input.locationId,
       catalogVariantId: input.catalogVariantId,
       lot: input.lotId ?? null,
-      serialNumber: input.serialNumber?.trim() || null,
+      ...inventorySerialFilter(input.serialNumber),
       idempotencyKey: { $like: 'movement|%' },
       deletedAt: null,
     },
@@ -294,18 +295,21 @@ async function buildMutationLog(input: MutationLogInput) {
   }
 }
 
-async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, locationId: string, scope?: Scope) {
-  const resolvedScope = scope ?? resolveScope(ctx)
+async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, warehouseId: string, locationId: string, scope: Scope) {
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
+    { id: locationId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
     undefined,
-    resolvedScope,
+    scope,
   )
   if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
   ensureTenantScope(ctx, location.tenantId)
   ensureOrganizationScope(ctx, location.organizationId)
+  const ownerId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
+  if (ownerId.toLowerCase() !== warehouseId.toLowerCase()) {
+    throw new CrudHttpError(422, { error: 'invalid_location' })
+  }
   return location
 }
 
@@ -880,11 +884,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       await ctx.beforeTransactionalWrite?.(trx, input)
       const scope = resolveScope(ctx, input)
       await lockStockWrite(trx, ctx, scope, input)
-      const location = await requireLocation(trx, ctx, input.locationId, scope)
-      const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
-      if (locationWarehouseId !== input.warehouseId) {
-        throw new CrudHttpError(422, { error: 'invalid_location' })
-      }
+      const location = await requireLocation(trx, ctx, input.warehouseId, input.locationId, scope)
       if (input.lotId) {
         await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }
@@ -1072,11 +1072,7 @@ export async function applyInventoryReceiveInTransaction(
 ): Promise<InventoryReceiveMutationResult> {
   const scope = resolveScope(ctx, input)
   const serialChecked = await lockStockWrite(trx, ctx, scope, input, batch)
-  const location = await requireLocation(trx, ctx, input.locationId, scope)
-  const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
-  if (locationWarehouseId !== input.warehouseId) {
-    throw new CrudHttpError(422, { error: 'invalid_location' })
-  }
+  const location = await requireLocation(trx, ctx, input.warehouseId, input.locationId, scope)
   const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
   const resolvedLotId = await resolveReceiveLotId(trx, ctx, scope, input)
   const { balance, created: balanceWasNew, catalogVariantPresent } = await upsertBalanceBucket(trx, scope, {
@@ -1268,15 +1264,8 @@ export async function applyInventoryMoveInTransaction(
   if (input.fromLocationId.toLowerCase() === input.toLocationId.toLowerCase()) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
-  const sourceLocation = await requireLocation(trx, ctx, input.fromLocationId, scope)
-  const targetLocation = await requireLocation(trx, ctx, input.toLocationId, scope)
-  const sourceWarehouseId =
-    typeof sourceLocation.warehouse === 'string' ? sourceLocation.warehouse : sourceLocation.warehouse.id
-  const targetWarehouseId =
-    typeof targetLocation.warehouse === 'string' ? targetLocation.warehouse : targetLocation.warehouse.id
-  if (sourceWarehouseId !== input.warehouseId || targetWarehouseId !== input.warehouseId) {
-    throw new CrudHttpError(422, { error: 'invalid_location' })
-  }
+  await requireLocation(trx, ctx, input.warehouseId, input.fromLocationId, scope)
+  const targetLocation = await requireLocation(trx, ctx, input.warehouseId, input.toLocationId, scope)
   if (input.lotId) {
     await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
   }
@@ -1488,11 +1477,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       await lockStockWrite(trx, ctx, scope, input)
-      const location = await requireLocation(trx, ctx, input.locationId, scope)
-      const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
-      if (locationWarehouseId !== input.warehouseId) {
-        throw new CrudHttpError(422, { error: 'invalid_location' })
-      }
+      const location = await requireLocation(trx, ctx, input.warehouseId, input.locationId, scope)
       if (input.lotId) {
         await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }

@@ -40,6 +40,10 @@ const FORBIDDEN_FEATURE_MESSAGE_FALLBACKS: Record<string, string> = {
  * dialogs never flash a raw token such as `putaway_quantity_exceeds_task` (#9742).
  */
 const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
+  duplicate_balance: {
+    key: 'wms.errors.codes.duplicateBalance',
+    fallback: 'Multiple balances match this stock. Ask a supervisor to check the balances before retrying.',
+  },
   duplicate_serial: {
     key: 'wms.errors.codes.duplicateSerial',
     fallback: 'One or more serial numbers are already in stock. Check the serials and try again.',
