@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveWidgetScope, type WidgetScopeContext } from '../utils'
+import { createWidgetFeatureReadChecker } from '../readFeature'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveCustomerInteractionFeatureFlags } from '../../../../lib/interactionFeatureFlags'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -71,6 +73,11 @@ export async function GET(req: Request) {
     const { container, em, tenantId, organizationIds, isUnrestrictedOrganizationScope, auth: requestAuth, limit } =
       await resolveContext(req, translate)
     const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth: requestAuth })
+    const canRead = createWidgetFeatureReadChecker(
+      container?.resolve<RbacService>('rbacService'),
+      requestAuth?.sub,
+      tenantId,
+    )
     const auth = {
       tenantId,
       orgId: organizationIds?.[0] ?? null,
@@ -128,9 +135,32 @@ export async function GET(req: Request) {
       interactionReadableRows,
       (row: CustomerTodoRow) => row.customer?.id ?? null,
     )
-    const items = readableRows.slice(0, limit).map((row: CustomerTodoRow) => {
+    const items: Array<{
+      id: CustomerTodoRow['id']
+      todoId: CustomerTodoRow['todoId']
+      todoSource: CustomerTodoRow['todoSource']
+      todoTitle: string | null
+      createdAt: CustomerTodoRow['createdAt']
+      organizationId: string | null
+      _integrations: CustomerTodoRow['_integrations'] | undefined
+      entity: {
+        id: string | null
+        displayName: string | null
+        kind: string | null
+        ownerUserId: null
+      }
+    }> = []
+    for (const row of readableRows.slice(0, limit)) {
       const entity = row.customer ?? null
-      return {
+      // The todo itself is widget data, but the linked customer's name must stay hidden
+      // when the caller cannot read that record's kind in its organization (#12658).
+      const entityReadable = entity?.id
+        ? await canRead(
+            entity.kind === 'company' ? 'customers.companies.view' : 'customers.people.view',
+            row.organizationId ?? null,
+          )
+        : false
+      items.push({
         id: row.id,
         todoId: row.todoId,
         todoSource: row.todoSource,
@@ -141,7 +171,7 @@ export async function GET(req: Request) {
         entity: entity?.id
           ? {
               id: entity.id,
-              displayName: entity.displayName ?? null,
+              displayName: entityReadable ? entity.displayName ?? null : null,
               kind: entity.kind ?? null,
               ownerUserId: null,
             }
@@ -151,8 +181,8 @@ export async function GET(req: Request) {
             kind: null,
             ownerUserId: null,
           },
-      }
-    })
+      })
+    }
 
     return NextResponse.json({ items })
   } catch (err) {

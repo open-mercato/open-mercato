@@ -3,7 +3,12 @@ import { GET } from '../route'
 // Minimal mocks for dependencies used by the route
 jest.mock('../../utils', () => ({
   resolveWidgetScope: jest.fn(async () => ({
-    container: {},
+    container: {
+      resolve: (name: string) => {
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        return null
+      },
+    },
     em: {
       find: jest.fn(async () => [
         {
@@ -20,6 +25,7 @@ jest.mock('../../utils', () => ({
     },
     tenantId: '33333333-3333-3333-3333-333333333333',
     organizationIds: ['22222222-2222-2222-2222-222222222222'],
+    auth: { sub: 'user-1', tenantId: '33333333-3333-3333-3333-333333333333', orgId: '22222222-2222-2222-2222-222222222222' },
   })),
 }))
 

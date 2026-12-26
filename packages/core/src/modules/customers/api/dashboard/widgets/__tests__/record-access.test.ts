@@ -9,6 +9,7 @@ jest.mock('../utils', () => ({
       resolve: (name: string) => {
         if (name === 'accessScopeQueryHook') return mockFixture?.queryHook ?? null
         if (name === 'accessScopeFieldHook') return mockFixture?.fieldHook ?? null
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         return null
       },
     },
