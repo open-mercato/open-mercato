@@ -24,6 +24,25 @@
 - `ledger_invoices` — Per-organization AR sales invoice GL posting settings (`ModuleConfig` storage with advisory lock & optimistic locking, account options API, settings page).
 - `ledger_dimensions` — Multi-dimensional analytical tags on journal entry lines (Phase 1 enables `CostCenter`).
 
+## Performance Seeding (`seed-perf`)
+
+Deterministic performance datasets (`perf-v1` tiers `XS`, `S`, `M`, `L`) are seeded via `@open-mercato/shared/lib/perfSeed`:
+
+```bash
+# Preview projected row counts without touching the database
+yarn mercato ledger seed-perf --tenant <tenantId> --org <orgId> --tier XS --dry-run
+
+# Standalone run (synthetic invoice/order references)
+yarn mercato ledger seed-perf --tenant <tenantId> --org <orgId> --tier XS --out-dir .mercato/perf-seed/ledger/XS
+
+# Link to existing scoped sales_invoices / sales_orders (fails closed if missing)
+yarn mercato ledger seed-perf --tenant <tenantId> --org <orgId> --tier XS --link-existing [--sales-catalog <path>]
+
+# Post-seed search & query index refresh
+yarn mercato search reindex --tenant <tenantId> --org <orgId> --force
+yarn mercato query_index reindex --tenant <tenantId> --force
+```
+
 ## Validation Commands
 
 ```bash
