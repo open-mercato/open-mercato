@@ -1,3 +1,4 @@
+import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -7,17 +8,11 @@ import { isElevenLabsEnterpriseEnabled } from './lib/enterprise'
 import { createElevenLabsConversationsPrivacyHandler } from './lib/privacy'
 import { ensureElevenLabsRunnerRegistered } from './lib/runtime-runner'
 
-/**
- * DI keys (contract for later phases):
- * - `elevenLabsHealthCheck` — integration health check (`check(credentials, scope)`).
- * - `elevenLabsClientFactory` — `(scope) => Promise<ElevenLabsClient>`; reads credentials on every call.
- * - `elevenLabsConversationsPrivacyHandler` — export/erase of `elevenlabs_conversations` (privacy.ts).
- * Nothing is registered while enterprise modules are disabled, so the module fails closed.
- * Registration also installs the `elevenlabs` runner in the AO runner registry (once per process).
- */
-export function register(container: AppContainer): void {
+function registerWithActivation(container: AppContainer, activate: (callback: () => void) => void): void {
   if (!isElevenLabsEnterpriseEnabled()) return
-  ensureElevenLabsRunnerRegistered()
+  activate(() => {
+    ensureElevenLabsRunnerRegistered()
+  })
   container.register({
     elevenLabsHealthCheck: asFunction(() => createElevenLabsHealthCheck()).singleton(),
     elevenLabsClientFactory: asFunction(
@@ -29,5 +24,21 @@ export function register(container: AppContainer): void {
     ).scoped().proxy(),
   })
 }
+
+/**
+ * DI keys (contract for later phases):
+ * - `elevenLabsHealthCheck` — integration health check (`check(credentials, scope)`).
+ * - `elevenLabsClientFactory` — `(scope) => Promise<ElevenLabsClient>`; reads credentials on every call.
+ * - `elevenLabsConversationsPrivacyHandler` — export/erase of `elevenlabs_conversations` (privacy.ts).
+ * Nothing is registered while enterprise modules are disabled, so the module fails closed.
+ * Registration also installs the `elevenlabs` runner in the AO runner registry (once per process).
+ */
+export function register(container: AppContainer): void {
+  registerWithActivation(container, (activate) => activate())
+}
+
+defineProcessDiRegistrar((container: AppContainer) => {
+  registerWithActivation(container, (activate) => registerProcessActivation(container, activate))
+}, { legacy: register })
 
 export default register

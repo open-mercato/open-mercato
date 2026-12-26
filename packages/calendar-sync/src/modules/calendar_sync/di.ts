@@ -1,4 +1,4 @@
-import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { createCalendarSyncPrivacyHandler } from './lib/actorPrivacy'
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -84,3 +84,5 @@ export function register(container: AppContainer): void {
     CalendarSyncSettings: asValue(CalendarSyncSettings),
   })
 }
+
+defineProcessDiRegistrar(register)
