@@ -62,6 +62,7 @@ function makeDevice(overrides: Record<string, unknown> = {}) {
     userId: 'user-1',
     organizationId: null,
     pushToken: 'tok-123456789',
+    pushProvider: 'push_stub',
     platform: 'ios',
     deletedAt: null,
     ...overrides,
@@ -258,6 +259,34 @@ describe('processPushDeliveryJob', () => {
 
     expect(delivery.status).toBe('failed')
     expect(delivery.lastError).toBe('no_adapter')
+  })
+
+  it.each(['apns', null])('skips an Expo job after the provider changed to %s', async (pushProvider) => {
+    const delivery = makeDelivery({ provider: 'expo' })
+    const device = makeDevice({ pushProvider, pushToken: 'replacement' })
+    const harness = makeHarness({ delivery, device, channel: { providerKey: 'expo' } })
+    await processPushDeliveryJob(harness.em as never, job, harness.resolve, harness.container)
+    expect(delivery).toMatchObject({ status: 'skipped', lastError: 'device_provider_changed' })
+    expect(harness.sendMessage).not.toHaveBeenCalled()
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('guards deactivation with the original provider when the provider changes in flight', async () => {
+    const delivery = makeDelivery({ provider: 'expo' })
+    const device = makeDevice({ pushProvider: 'expo' })
+    const harness = makeHarness({ delivery, device, channel: { providerKey: 'expo' } })
+    harness.sendMessage.mockImplementationOnce(async () => {
+      device.pushProvider = 'apns'
+      return { externalMessageId: '', status: 'failed', error: 'device_unregistered' }
+    })
+    await processPushDeliveryJob(harness.em as never, job, harness.resolve, harness.container)
+    expect(harness.commandBus.execute).toHaveBeenCalledWith(
+      'devices.user_devices.deactivate',
+      expect.objectContaining({
+        input: expect.objectContaining({ expectedPushToken: expect.objectContaining({ provider: 'expo' }) }),
+      }),
+    )
   })
 
   it('soft-deletes the device through the devices command on unregistered', async () => {

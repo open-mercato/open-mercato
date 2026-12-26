@@ -29,6 +29,7 @@
   "push_notifications.deliveries.status.sent": "Gesendet",
   "push_notifications.deliveries.status.skipped": "Übersprungen",
   "push_notifications.deliveries.title": "Push-Zustellungen",
+  "push_notifications.errors.enqueue_failed": "Die Push-Nachricht konnte für keines der passenden Geräte in die Warteschlange gestellt werden.",
   "push_notifications.errors.forbidden": "Zugriff verweigert",
   "push_notifications.errors.invalid_id": "Ungültige Zustellungs-ID",
   "push_notifications.errors.invalid_payload": "Ungültige Anfrage",
@@ -49,7 +50,9 @@
   "push_notifications.send.device": "Gerät",
   "push_notifications.send.deviceAll": "Alle Geräte",
   "push_notifications.send.deviceHint": "An dieses bestimmte Gerät oder an alle Geräte des Empfängers senden.",
+  "push_notifications.send.deviceLoadFailed": "Die Geräte dieses Empfängers konnten nicht geladen werden. Versuchen Sie es erneut.",
   "push_notifications.send.deviceNone": "Dieser Empfänger hat keine push-fähigen Geräte",
+  "push_notifications.send.deviceRetry": "Erneut versuchen",
   "push_notifications.send.deviceSelectUserFirst": "Zuerst einen Empfänger auswählen",
   "push_notifications.send.image": "Bild-URL",
   "push_notifications.send.message": "Nachricht",
@@ -76,5 +79,6 @@
   "push_notifications.types.admin_custom_silent.body": "Hintergrund-Update.",
   "push_notifications.types.admin_custom_silent.label": "Stille Admin-Nachricht",
   "push_notifications.types.admin_custom_silent.title": "Stille Nachricht",
-  "push_notifications.warnings.no_matching_devices_in_scope": "Kein push-fähiges Gerät dieses Empfängers passte zum ausgewählten Bereich, daher wurde nichts gesendet."
+  "push_notifications.warnings.no_matching_devices_in_scope": "Kein push-fähiges Gerät dieses Empfängers passte zum ausgewählten Bereich, daher wurde nichts gesendet.",
+  "push_notifications.warnings.partial_enqueue_failure": "Die Push-Nachricht wurde für {enqueued} von {matched} Geräten in die Warteschlange gestellt. Prüfen Sie vor einem erneuten Versuch das Zustellprotokoll."
 }

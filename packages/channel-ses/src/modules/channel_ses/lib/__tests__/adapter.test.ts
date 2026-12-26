@@ -165,6 +165,17 @@ describe('SesChannelAdapter', () => {
     expect(sendMailMock).not.toHaveBeenCalled()
   })
 
+  it.each([[503, true], [429, true], [400, false]] as const)('uses HTTP %i for retry classification', async (statusCode, transient) => {
+    sendMailMock.mockRejectedValueOnce(Object.assign(new Error('Backend busy'), { $metadata: { httpStatusCode: statusCode } }))
+    const result = await getSesChannelAdapter().sendMessage({
+      content: { text: 'Hello' },
+      credentials: { region: 'eu-west-2', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: ['user@example.com'], subject: 'Hello' },
+    })
+    expect(result).toMatchObject({ status: 'failed', transient })
+  })
+
   it('returns a failed result when the SES transport rejects', async () => {
     sendMailMock.mockRejectedValueOnce(new Error('temporary outage'))
     const adapter = getSesChannelAdapter()

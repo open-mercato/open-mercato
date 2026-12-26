@@ -55,8 +55,16 @@ export function buildNotificationEntity(
   })
 }
 
+type NotificationEventBus = {
+  emit: (
+    event: string,
+    payload: unknown,
+    options?: ReturnType<typeof organizationEventScope> & { persistent?: boolean },
+  ) => Promise<void>
+}
+
 export async function emitNotificationCreated(
-  eventBus: { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> },
+  eventBus: NotificationEventBus,
   notification: Notification,
   ctx: NotificationTenantContext,
   refreshed = false,
@@ -69,11 +77,11 @@ export async function emitNotificationCreated(
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     ...(refreshed ? { refreshed: true } : {}),
-  } satisfies NotificationCreatedPayload, organizationEventScope(notification))
+  } satisfies NotificationCreatedPayload, { ...organizationEventScope(notification), persistent: true })
 }
 
 export async function emitNotificationCreatedBatch(
-  eventBus: { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> },
+  eventBus: NotificationEventBus,
   notifications: Notification[],
   ctx: NotificationTenantContext
 ): Promise<void> {

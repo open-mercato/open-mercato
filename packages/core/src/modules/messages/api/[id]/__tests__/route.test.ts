@@ -820,6 +820,26 @@ describe('messages /api/messages/[id] PATCH', () => {
       expect(validateSenderChannel).toHaveBeenCalledWith(expect.anything(), expect.anything(), channelId)
     })
 
+    it('bypasses the stored mailbox and forwards an explicit platform sender selection', async () => {
+      const { commandBus, validateSenderChannel } = setup({ storedChannelId: channelId })
+
+      const response = await sendDraft({ senderChannelId: null })
+
+      expect(response.status).toBe(200)
+      expect(validateSenderChannel).not.toHaveBeenCalled()
+      expect(commandBus.execute.mock.calls[0][1].input).toMatchObject({ senderChannelId: null, isDraft: false })
+    })
+
+    it('discards the saved mailbox when sending to internal recipients', async () => {
+      const { commandBus, validateSenderChannel } = setup({ storedChannelId: channelId })
+      const response = await sendDraft({
+        visibility: 'internal', sendViaEmail: true, externalEmails: [], recipients: [{ userId, type: 'to' }],
+      })
+      expect(response.status).toBe(200)
+      expect(validateSenderChannel).not.toHaveBeenCalled()
+      expect(commandBus.execute).toHaveBeenCalledTimes(1)
+    })
+
     it('refuses a mailbox that cannot deliver as a field error on the sender control', async () => {
       const { commandBus } = setup({ validation: { ok: false, status: 422, error: 'Channel requires re-authentication' } })
 

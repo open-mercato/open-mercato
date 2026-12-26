@@ -97,6 +97,9 @@ export class Notification {
   @Property({ name: 'channels', type: 'json', nullable: true })
   channels?: string[] | null
 
+  @Property({ name: 'delivery_state', type: 'json', nullable: true })
+  deliveryState?: Record<string, string> | null
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 

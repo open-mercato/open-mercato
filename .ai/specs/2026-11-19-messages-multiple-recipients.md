@@ -248,7 +248,8 @@ Read at call time with positive-int validation and built-in fallback (pattern: `
 - **Schema:** additive table + columns; unique index replaced by two partial unique indexes (relaxation, no data rewrite). Generated via `yarn db:generate`, unrelated output removed, snapshot updated for `messages` and `communication_channels`.
 - **Backfill (upgrade action `messages.backfill-external-participants`, code not SQL — encryption and hashes are computed by the app):** for outbound messages, create participants from `message_channel_links.channel_metadata.to/cc/bcc` (status from link: `sent`/`delivered`/`read` → `sent`, `failed` → `failed`, else `NULL`) or, for system-path messages, from `external_email` (`external_email_sent_at` → `sent`, `external_email_failed_at` → `failed`). Batched (500/tx), idempotent via the unique index, resumable.
 - **Contracts (BACKWARD_COMPATIBILITY.md):** `SendEmailOptions`, `ResolvedEmailPayload`, `EmailTransport`, `sendEmail` return type, compose/send-as-user schemas, `messages.message.email_*` payloads, `GET /api/messages/[id]` response — all additive. `messages-email` legacy job type still processed. Documented in `UPGRADE_NOTES.md` (custom transports: opt into `supportsMultipleRecipients` and read `recipients`; may return `EmailSendResult`).
-- **Behavior change (intentional, documented):** SMTP/IMAP partial rejection now yields `sent` with failed participants instead of a failed message.
+- A failed `DeliverOutboundMessageResult` can include an optional ISO `retryAt` timestamp for legacy links without participants. The outbound worker keeps its existing attempt limit.
+- SMTP/IMAP partial rejection leaves a link pending while any temporarily refused recipients await retry. Accepted recipients remain sent.
 
 ## Implementation Plan
 
@@ -367,7 +368,7 @@ Decisions taken while implementing, with their reasons. They refine the design a
 | Retry-tick schedule is **module-owned** (`sourceType: 'module'`), not on the user-facing scheduler allowlist; registered in `seedDefaults`, `onOrganizationCreated` and an upgrade action | The scheduler dispatches module rows by queue ownership (`canDispatchScheduleQueueTarget`); allowlisting would let API users schedule the tick; `core` cannot depend on `@open-mercato/scheduler` |
 | Mailbox jobs from the retry tick go through the DI facade `communicationChannelsEnqueueOutboundDelivery` | `messages` must not import `communication_channels` (module decoupling test) |
 | `sendEmail()` reports per-address `transient`/`retryAt` through `EmailSendError` / `readEmailDeliveryErrorHints`; an error with no hint (custom transport) is treated as transient, bounded by the window | Lets the system path tell a 429 from a hard rejection without changing the transport contract; unknown errors must not fail recipients that could still succeed |
-| Partial rejections inside an accepted SMTP/IMAP send are always permanent (`failed`) | SMTP gives no per-address retry hint after `DATA`; resending to the accepted addresses would duplicate |
+| Retry only recipients refused with SMTP 4xx responses, even when the relay rejected every recipient | Each RCPT reply distinguishes temporary from permanent refusal. Per-address retries leave accepted recipients and 5xx failures alone. |
 | "Resend to failed" forces **send separately** when any failed address was BCC | A joint resend would expose the BCC addresses in the To header |
 | `messages.delivery_failed` notification is deduplicated per message (`groupKey`) and lists at most 10 addresses | Avoids notification floods on large sends; the full list is on the message |
 | Drafts store participants with `delivery_status = NULL`, flipped to `pending` on send | Prerequisite for scheduled send (a scheduled message is a draft) and keeps drafts out of retry/tick queries |
@@ -432,6 +433,9 @@ Decisions taken while implementing, with their reasons. They refine the design a
 
 ### 2026-11-21 — Attachments through a user mailbox
 - Mailbox sends carry attachments when the adapter can send files; every "send separately" copy gets them. Partially addresses upstream #6261 (attachments only). Details in `2026-11-19-messages-scheduled-send.md` → Changelog 2026-11-21 "Attachments through a user mailbox".
+
+### 2026-12-26 — Provider retries (#14418)
+- SMTP and IMAP preserve temporary recipient refusals for partial and total rejection. Legacy mailbox jobs honor provider retry deadlines. A concurrent failure before sending preserves any recorded unknown delivery outcome.
 
 ### Review — 2026-11-19
 - **Reviewer**: Agent (fresh context)

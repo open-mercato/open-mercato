@@ -76,12 +76,31 @@ describe('push_notifications custom-send route', () => {
     expect(response.status).toBe(200)
     const payload = await response.json()
     expect(payload.enqueued).toBe(0)
+    expect(payload).toMatchObject({ matched: 0, failed: 0 })
     expect(payload.warning).toBe(CUSTOM_SEND_NO_DEVICES_WARNING)
     expect(typeof payload.message).toBe('string')
     expect(payload.message.length).toBeGreaterThan(0)
   })
 
-  it('returns a bare enqueued count with no warning when devices were reached', async () => {
+  it('distinguishes a queue outage from no matching devices without changing the zero-enqueued status', async () => {
+    sendCustomPushMock.mockResolvedValue({ matched: 2, enqueued: 0, failed: 2 })
+    const response = await post({ recipientUserId, title: 'Hello' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      matched: 2, enqueued: 0, failed: 2, error: 'enqueue_failed', message: expect.any(String),
+    })
+  })
+
+  it('surfaces partial queue failures without encouraging a replay to all devices', async () => {
+    sendCustomPushMock.mockResolvedValue({ matched: 2, enqueued: 1, failed: 1 })
+    const response = await post({ recipientUserId, title: 'Hello' })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toEqual({
+      matched: 2, enqueued: 1, failed: 1, warning: 'partial_enqueue_failure', message: expect.any(String),
+    })
+  })
+
+  it('accepts a legacy service result with only an enqueued count', async () => {
     sendCustomPushMock.mockResolvedValue({ enqueued: 2 })
 
     const response = await post({ recipientUserId, title: 'Hello' })
@@ -89,6 +108,7 @@ describe('push_notifications custom-send route', () => {
     expect(response.status).toBe(201)
     const payload = await response.json()
     expect(payload.enqueued).toBe(2)
+    expect(payload).toMatchObject({ matched: 2, failed: 0 })
     expect(payload.warning).toBeUndefined()
     expect(payload.message).toBeUndefined()
   })

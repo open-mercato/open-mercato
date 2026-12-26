@@ -454,6 +454,32 @@ describe('messages scheduled send commands', () => {
       return { em, ctx, eventBus }
     }
 
+    it.each([
+      { body: ' ', externalEmail: 'original@example.com' },
+      { subject: ' ', externalEmail: 'original@example.com' },
+      { externalEmail: null },
+      { externalEmail: 'mismatched@example.com' },
+    ])('returns an invalid stored schedule to drafts before handoff %j', async (invalid) => {
+      const { em, ctx } = setup({ visibility: 'public', senderChannelId, ...invalid })
+      findWithDecryptionMock.mockResolvedValue([{ role: 'to', email: 'original@example.com' }])
+      claimDueScheduledMessagesMock.mockResolvedValue([{ id: messageId, scheduledAt: inMinutes(-1), attempts: 1 }])
+
+      const result = await command('messages.messages.release_scheduled').execute(scope, ctx)
+
+      expect(result).toEqual({ released: [], reverted: [], returnedToDraft: [messageId] })
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        Message,
+        { id: messageId, ...scope, status: 'releasing', scheduledReleaseAttempts: 1 },
+        { status: 'draft', isDraft: true, sentAt: null, scheduledAt: null },
+      )
+      expect(assertExternalEmailBudgetMock).not.toHaveBeenCalled()
+      expect(emitMessagesEventMock).not.toHaveBeenCalled()
+      expect(createBatchMock).toHaveBeenCalledWith(
+        expect.objectContaining({ bodyKey: 'messages.notifications.scheduledSendFailed.invalid' }),
+        scope,
+      )
+    })
+
     it('leaves the addressees of a message without email delivery without status', async () => {
       const { em, ctx } = setup({ externalEmail: 'lead@example.com', sendViaEmail: false })
       claimDueScheduledMessagesMock.mockResolvedValue([{ id: messageId, scheduledAt: new Date(), attempts: 1 }])

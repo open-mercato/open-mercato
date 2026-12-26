@@ -45,6 +45,7 @@ const NOTIFICATION_PUSH_OPTIONS_ALLOWED_PATHS = [
  *   unbounded producer-defined `Record<string, string>` interpolation maps
  *   without a fixed reviewed leaf schema (rendered `title` and `body` text
  *   columns and `title_key`/`body_key` are exported).
+ * - `notifications.delivery_state`: internal channel completion markers and temporary delivery leases.
  * - `notifications.data`: arbitrary app-defined `Record<string, string>` push
  *   and in-app payload map without a fixed reviewed leaf schema.
  * - `notifications.action_data.actions`: array of action objects containing

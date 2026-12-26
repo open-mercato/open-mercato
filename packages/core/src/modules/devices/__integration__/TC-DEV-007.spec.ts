@@ -147,6 +147,8 @@ test.describe('TC-DEV-007: device responses use the platform camelCase conventio
         (its) => its.some((d) => d.id === createdId),
       )
       const row = items.find((d) => d.id === createdId)!
+      expect(row.pushProvider).toBe('fcm')
+      expect(row.pushTokenUpdatedAt).toBeNull()
       for (const [alias, canonical] of DEPRECATED_ALIASES) {
         expect(row[alias], `list alias ${alias} should mirror ${canonical}`).toBe(row[canonical])
       }

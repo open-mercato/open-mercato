@@ -53,7 +53,7 @@ export const privacy: PrivacyModuleDeclaration = {
       reason: 'Incremental polling cursors per mailbox folder; operational sync state only.',
     },
     system_email_deliveries: {
-      reason: 'Short-lived transactional email delivery queue whose content is purged immediately upon sent/failed.',
+      reason: 'Short-lived transactional email queue. Delivery claims, retry times and content are cleared on success or final failure.',
     },
   },
 }

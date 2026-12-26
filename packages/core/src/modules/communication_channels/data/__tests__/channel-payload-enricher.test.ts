@@ -7,7 +7,6 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const { enrichers } = require('../enrichers') as typeof import('../enrichers')
 
 const PAYLOAD_ENRICHER_ID = 'communication_channels.message-channel'
@@ -161,7 +160,11 @@ describe('communication_channels message-channel-payload enricher', () => {
       deliveryStatus,
       channelContentType: 'text/plain',
       channelPayload: { text: 'Hi' },
-      channelMetadata: { to: ['a@example.com'], cc: ['c@example.com'], bcc: ['hidden@example.com'], subject: 'Quote' },
+      channelMetadata: {
+        to: ['a@example.com'], cc: ['c@example.com'], bcc: ['hidden@example.com'], subject: 'Quote',
+        rejected: ['hidden@example.com'],
+        lastErrorMetadata: { accepted: [], rejected: ['hidden@example.com'], rejectedTransient: ['hidden@example.com'] },
+      },
     })
 
     it('hides BCC from a recipient who is not the author', async () => {

@@ -45,6 +45,8 @@ The hub already solves retries for *conversation* messages: `workers/outbound-de
 
 Per-call override: `sendEmail({ ..., delivery: 'sync' })` forces synchronous delivery for flows that must surface provider failure to the user (e.g. a future "send test email" action). `delivery: 'queued'` forces queuing even when the instance default is `sync`. Unknown env values fall back to `sync` with a one-time warning.
 
+A joint send or a send with custom headers always runs synchronously. A queued row stores one recipient and has no header storage. This preserves headers such as List-Unsubscribe without placing them on the queue. The Messages worker already uses the synchronous result path through `sendEmailWithResult`.
+
 Sends **without `tenantId`** always use `sync`: the row cannot be encrypted with a tenant key, and the system-scoped key contract forbids adding a second system-scoped map before its Phase 3 lands. This is logged at debug level only (it is expected, not a misconfiguration).
 
 ### Flow (queued mode)
@@ -61,8 +63,10 @@ sendEmail(options)
                    queue.enqueue({ deliveryId, scope }, {})               (id only — no PII)
 
 worker system-email-delivery({ deliveryId, scope, attempt })
-  ├─ row = findOneWithDecryption(SystemEmailDelivery, { id, tenantId })
-  ├─ row missing or status ∈ {sent, failed} → return                      (idempotent)
+  ├─ row = findOneWithDecryption(SystemEmailDelivery, { id, tenantId, organizationId })
+  ├─ row missing or status ∈ {sent, failed} → return
+  ├─ reject stale attempts and delay early jobs until due
+  ├─ claim a pending attempt for five minutes, renew each minute during transport and guard settlement with the last claim
   ├─ deliverSystemEmail(container, toPayload(row), toBody(row))
   │    ├─ ok        → status='sent', sentAt=now, purge content fields
   │    └─ throws    → c = classifyOutboundError(err)
@@ -130,6 +134,8 @@ Concurrency 5 keeps the module's added pool usage well inside the queue connecti
 | `organization_id` | uuid, null | |
 | `status` | text | `pending` \| `sent` \| `failed` |
 | `attempts` | int, default 0 | completed attempts |
+| `claimed_until` | timestamptz, nullable | worker lease for the current attempt |
+| `next_attempt_at` | timestamptz, nullable | earliest retry time after a temporary failure |
 | `recipient` | text, null | **encrypted**; purged on terminal status |
 | `subject` | text, null | **encrypted**; purged |
 | `html_body` | text, null | **encrypted**; purged |
@@ -212,3 +218,4 @@ Backward compatibility: no contract surface is removed or changed; the default m
 - 2026-10-29 — Implemented: entity + migration (with encryption map backfill), queue, worker, per-call `delivery` option, env docs, test-seed hooks, unit and integration tests. Added `OM_SYSTEM_EMAIL_RETRY_BASE_MS`; integration coverage moved to the test-seed endpoint because the delivery mode is instance-wide.
 - 2026-10-29 — Review: resend-invite and quote send pin `delivery: 'sync'`; an enqueue failure now reaches `reportError`.
 - 2026-12-16 — Privacy review: terminal diagnostics are purged; added tenant-wide historical cleanup and operator retention guidance. Regression paths: `TC-CHANNEL-SYSEMAIL-001` asserts terminal `lastError: null`; `TC-CHANNEL-SYSEMAIL-002` covers real database cleanup across organizations and null-organization rows, tenant isolation, pending/content preservation and idempotence. Live execution awaits isolated QA provisioning.
+- 2026-12-26 — #14418 adds conditional worker claims, retry deadlines, SMTP recipient hints and synchronous transport for custom headers. Test concurrent claimants, long-running sends, early redelivery, transient rejection and final purge.

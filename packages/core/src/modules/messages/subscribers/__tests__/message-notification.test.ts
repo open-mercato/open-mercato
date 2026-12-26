@@ -118,6 +118,7 @@ describe('messages sent subscriber', () => {
     expect(createBatchMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'messages.new' }),
       expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }),
+      { skipExistingGroup: true },
     )
 
     expect(enqueueMock).toHaveBeenNthCalledWith(
@@ -132,6 +133,35 @@ describe('messages sent subscriber', () => {
       3,
       expect.objectContaining({ type: 'external_participants', messageId: expect.any(String) }),
     )
+  })
+
+  it('replays the mail enqueue without refreshing an existing or dismissed notification', async () => {
+    const { buildBatchNotificationFromType } = jest.requireActual('@open-mercato/core/modules/notifications/lib/notificationBuilder')
+    buildBatchNotificationFromTypeMock
+      .mockImplementationOnce(buildBatchNotificationFromType)
+      .mockImplementationOnce(buildBatchNotificationFromType)
+    enqueueMock.mockRejectedValueOnce(new Error('queue unavailable'))
+    const payload = {
+      messageId: 'message-1',
+      senderUserId: 'sender-1',
+      recipientUserIds: ['u1'],
+      sendViaEmail: true,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }
+
+    await expect(handle(payload, ctx)).rejects.toThrow('queue unavailable')
+    await handle(payload, ctx)
+
+    for (const attempt of [1, 2]) {
+      expect(createBatchMock).toHaveBeenNthCalledWith(
+        attempt,
+        expect.objectContaining({ recipientUserIds: ['u1'], groupKey: 'messages.new:message-1' }),
+        expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }),
+        { skipExistingGroup: true },
+      )
+    }
+    expect(enqueueMock).toHaveBeenCalledTimes(2)
   })
 
   it('skips the external job for a send_as_user sourced message but still notifies internal recipients', async () => {
