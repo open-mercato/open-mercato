@@ -291,7 +291,7 @@ describe('deliver notification subscriber', () => {
     )
   })
 
-  it('falls back to panelLink when a stored action href resolves to another origin', async () => {
+  it('omits an action whose stored href resolves to another origin', async () => {
     const notificationWithUnsafeHref: Notification = {
       ...notification,
       actionData: {
@@ -330,13 +330,7 @@ describe('deliver notification subscriber', () => {
 
     expect(NotificationEmail).toHaveBeenCalledWith(
       expect.objectContaining({
-        actions: [
-          {
-            id: 'view',
-            label: 'View Details',
-            href: `https://app.example.com/backend/notifications?notificationId=${notificationWithUnsafeHref.id}`,
-          },
-        ],
+        actions: [],
       })
     )
   })
