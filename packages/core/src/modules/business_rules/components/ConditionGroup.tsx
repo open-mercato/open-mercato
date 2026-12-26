@@ -1,19 +1,14 @@
 "use client"
 
 import * as React from 'react'
-import { Plus, X } from 'lucide-react'
+import { Layers, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@open-mercato/ui/primitives/select'
+import { IconButton } from '@open-mercato/ui/primitives/icon-button'
+import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { ConditionRow } from './ConditionRow'
 import type { GroupCondition, ConditionExpression, SimpleCondition } from './utils/conditionValidation'
 import type { LogicalOperator } from './../data/validators'
-import { isGroupCondition, getLogicalOperators } from './utils/conditionValidation'
+import { isGroupCondition } from './utils/conditionValidation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
 export type ConditionGroupProps = {
@@ -25,177 +20,135 @@ export type ConditionGroupProps = {
   entityType?: string
 }
 
-const DEPTH_COLORS = [
-  'border-blue-300 bg-blue-50 dark:border-blue-700 dark:bg-blue-950/50',
-  'border-green-300 bg-green-50 dark:border-green-700 dark:bg-green-950/50',
-  'border-purple-300 bg-purple-50 dark:border-purple-700 dark:bg-purple-950/50',
-  'border-orange-300 bg-orange-50 dark:border-orange-700 dark:bg-orange-950/50',
-  'border-pink-300 bg-pink-50 dark:border-pink-700 dark:bg-pink-950/50',
-]
+const EMPTY_CONDITION: SimpleCondition = { field: '', operator: '=', value: null }
+
+export type GroupJoinToggleProps = {
+  value: LogicalOperator
+  onChange: (operator: LogicalOperator) => void
+}
+
+export function GroupJoinToggle({ value, onChange }: GroupJoinToggleProps) {
+  const t = useT()
+  return (
+    <SegmentedControl
+      value={value}
+      onValueChange={(next) => onChange(next as LogicalOperator)}
+      size="sm"
+      aria-label={t('business_rules.components.conditionGroup.join.label')}
+    >
+      <SegmentedControlItem value="AND">{t('business_rules.components.conditionGroup.join.all')}</SegmentedControlItem>
+      <SegmentedControlItem value="OR">{t('business_rules.components.conditionGroup.join.any')}</SegmentedControlItem>
+      <SegmentedControlItem value="NOT">{t('business_rules.components.conditionGroup.join.notAll')}</SegmentedControlItem>
+    </SegmentedControl>
+  )
+}
+
+function Connector({ operator }: { operator: LogicalOperator }) {
+  const t = useT()
+  return (
+    <div className="flex items-center gap-2 py-0.5 pl-4" aria-hidden="true">
+      <span className="h-3 w-px bg-border" />
+      <span className="rounded-full bg-muted px-2 py-0.5 text-overline font-semibold uppercase tracking-wide text-muted-foreground">
+        {operator === 'OR'
+          ? t('business_rules.components.conditionSummary.word.or')
+          : t('business_rules.components.conditionSummary.word.and')}
+      </span>
+    </div>
+  )
+}
 
 export function ConditionGroup({ group, onChange, onDelete, depth, maxDepth = 5, entityType }: ConditionGroupProps) {
   const t = useT()
-  const logicalOperators = getLogicalOperators(t)
-  const colorClass = DEPTH_COLORS[depth % DEPTH_COLORS.length]
-
-  const handleOperatorChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    onChange({
-      ...group,
-      operator: e.target.value as LogicalOperator,
-    })
-  }
+  const nested = depth > 0
 
   const handleRuleChange = (index: number, updatedRule: ConditionExpression) => {
     const newRules = [...group.rules]
     newRules[index] = updatedRule
-    onChange({
-      ...group,
-      rules: newRules,
-    })
+    onChange({ ...group, rules: newRules })
   }
 
   const handleDeleteRule = (index: number) => {
-    const newRules = group.rules.filter((_, i) => i !== index)
-    if (newRules.length === 0) {
-      // If no rules left, delete the group itself
-      onDelete?.()
-    } else {
-      onChange({
-        ...group,
-        rules: newRules,
-      })
+    const newRules = group.rules.filter((_, ruleIndex) => ruleIndex !== index)
+    if (newRules.length === 0 && onDelete) {
+      onDelete()
+      return
     }
+    onChange({ ...group, rules: newRules })
   }
 
   const addSimpleCondition = () => {
-    const newCondition: SimpleCondition = {
-      field: '',
-      operator: '=',
-      value: null,
-    }
-    onChange({
-      ...group,
-      rules: [...group.rules, newCondition],
-    })
+    onChange({ ...group, rules: [...group.rules, { ...EMPTY_CONDITION }] })
   }
 
   const addConditionGroup = () => {
-    if (depth >= maxDepth) {
-      alert(t('business_rules.components.conditionGroup.maxDepthReached', { maxDepth }))
-      return
-    }
-
-    const newGroup: GroupCondition = {
-      operator: 'AND',
-      rules: [
-        {
-          field: '',
-          operator: '=',
-          value: null,
-        },
-      ],
-    }
     onChange({
       ...group,
-      rules: [...group.rules, newGroup],
+      rules: [...group.rules, { operator: 'OR', rules: [{ ...EMPTY_CONDITION }] }],
     })
   }
 
-  return (
-    <div
-      className={`p-3 rounded border-2 ${colorClass}`}
-      style={{ marginLeft: depth > 0 ? `${depth * 16}px` : '0' }}
-    >
-      {/* Group Header */}
-      <div className="flex items-center gap-2 mb-3">
-        <span className="text-xs font-medium text-muted-foreground">
-          {t('business_rules.components.conditionGroup.group', { depth: depth + 1 })}
-        </span>
-        <Select
-          value={group.operator}
-          onValueChange={(value) => handleOperatorChange({ target: { value } } as React.ChangeEvent<HTMLSelectElement>)}
-        >
-          <SelectTrigger size="sm" className="w-auto min-w-[6rem] font-semibold">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {logicalOperators.map((op) => (
-              <SelectItem key={op.value} value={op.value}>
-                {op.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <span className="text-xs text-muted-foreground">
-          ({t('business_rules.components.conditionGroup.ruleCount', { count: group.rules.length })})
-        </span>
-
-        {onDelete && (
-          <button
-            type="button"
-            onClick={onDelete}
-            className="ml-auto p-1 text-muted-foreground hover:text-status-error-text hover:bg-status-error-bg rounded transition-colors"
-            title={t('business_rules.components.conditionGroup.deleteGroup')}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
-      </div>
-
-      {/* Rules */}
-      <div className="space-y-2">
-        {group.rules.map((rule, index) => (
-          <div key={index}>
-            {isGroupCondition(rule) ? (
-              // Recursive: Nested Group
-              <ConditionGroup
-                group={rule}
-                onChange={(updatedGroup) => handleRuleChange(index, updatedGroup)}
-                onDelete={() => handleDeleteRule(index)}
-                depth={depth + 1}
-                maxDepth={maxDepth}
-                entityType={entityType}
-              />
-            ) : (
-              // Base Case: Simple Condition
-              <ConditionRow
-                condition={rule}
-                onChange={(updatedCondition) => handleRuleChange(index, updatedCondition)}
-                onDelete={() => handleDeleteRule(index)}
-                entityType={entityType}
-              />
-            )}
-          </div>
-        ))}
-      </div>
-
-      {/* Add Buttons */}
-      <div className="flex gap-2 mt-3">
-        <Button
-          type="button"
-          onClick={addSimpleCondition}
-          variant="outline"
-          size="sm"
-          className="text-xs"
-        >
-          <Plus className="w-3 h-3 mr-1" />
+  const ruleList = (
+    <div>
+      {group.rules.map((rule, index) => (
+        <React.Fragment key={index}>
+          {index > 0 ? <Connector operator={group.operator} /> : null}
+          {isGroupCondition(rule) ? (
+            <ConditionGroup
+              group={rule}
+              onChange={(updatedGroup) => handleRuleChange(index, updatedGroup)}
+              onDelete={() => handleDeleteRule(index)}
+              depth={depth + 1}
+              maxDepth={maxDepth}
+              entityType={entityType}
+            />
+          ) : (
+            <ConditionRow
+              condition={rule}
+              onChange={(updatedCondition) => handleRuleChange(index, updatedCondition)}
+              onDelete={() => handleDeleteRule(index)}
+              entityType={entityType}
+            />
+          )}
+        </React.Fragment>
+      ))}
+      <div className="flex flex-wrap gap-2 pt-2">
+        <Button type="button" onClick={addSimpleCondition} variant="outline" size="sm">
+          <Plus className="size-4" aria-hidden="true" />
           {t('business_rules.components.conditionGroup.addCondition')}
         </Button>
-
-        {depth < maxDepth && (
-          <Button
-            type="button"
-            onClick={addConditionGroup}
-            variant="outline"
-            size="sm"
-            className="text-xs"
-          >
-            <Plus className="w-3 h-3 mr-1" />
-            {t('business_rules.components.conditionGroup.addGroup', { depth: depth + 2 })}
+        {depth + 1 < maxDepth && (
+          <Button type="button" onClick={addConditionGroup} variant="ghost" size="sm">
+            <Layers className="size-4" aria-hidden="true" />
+            {t('business_rules.components.conditionGroup.addAlternatives')}
           </Button>
         )}
       </div>
+    </div>
+  )
+
+  if (!nested) return ruleList
+
+  return (
+    <div className="rounded-lg border border-dashed border-border bg-muted/30 p-3">
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+        <Layers className="size-4 text-muted-foreground" aria-hidden="true" />
+        <GroupJoinToggle value={group.operator} onChange={(operator) => onChange({ ...group, operator })} />
+        <span className="text-muted-foreground">{t('business_rules.components.conditionGroup.ofThese')}</span>
+        {onDelete && (
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="ml-auto"
+            onClick={onDelete}
+            title={t('business_rules.components.conditionGroup.deleteGroup')}
+            aria-label={t('business_rules.components.conditionGroup.deleteGroup')}
+          >
+            <Trash2 className="size-4" aria-hidden="true" />
+          </IconButton>
+        )}
+      </div>
+      {ruleList}
     </div>
   )
 }

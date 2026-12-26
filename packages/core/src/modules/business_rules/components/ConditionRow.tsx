@@ -1,8 +1,10 @@
 "use client"
 
 import * as React from 'react'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
+import { TagInput } from '@open-mercato/ui/primitives/tag-input'
 import {
   Select,
   SelectContent,
@@ -10,7 +12,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
-import { X } from 'lucide-react'
+import { Braces, Trash2 } from 'lucide-react'
+import type { ComparisonOperator } from '../data/validators'
 import type { SimpleCondition } from './utils/conditionValidation'
 import { getComparisonOperators, isValidFieldPath } from './utils/conditionValidation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -23,38 +26,49 @@ export type ConditionRowProps = {
   error?: string
 }
 
+const LIST_OPERATORS = new Set<string>(['IN', 'NOT_IN'])
+const VALUELESS_OPERATORS = new Set<string>(['IS_EMPTY', 'IS_NOT_EMPTY'])
+
+function parseValueInput(rawValue: string): unknown {
+  const trimmed = rawValue.trim()
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      return JSON.parse(rawValue)
+    } catch {
+      return rawValue
+    }
+  }
+  return rawValue
+}
+
+function formatValueInput(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value
+  return JSON.stringify(value)
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string')
+}
+
 export function ConditionRow({ condition, onChange, onDelete, error }: ConditionRowProps) {
   const t = useT()
   const operators = getComparisonOperators(t)
   const [useFieldComparison, setUseFieldComparison] = React.useState(!!condition.valueField)
 
-  const handleFieldChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    onChange({ ...condition, field: e.target.value })
-  }
+  const operatorNeedsValue = !VALUELESS_OPERATORS.has(condition.operator)
+  const listValue = LIST_OPERATORS.has(condition.operator)
+    && !useFieldComparison
+    && (condition.value === null || condition.value === undefined || condition.value === '' || isStringList(condition.value))
+  const fieldError = condition.field && !isValidFieldPath(condition.field)
 
-  const handleOperatorChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    onChange({ ...condition, operator: e.target.value as any })
-  }
-
-  const handleValueChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const rawValue = e.target.value
-
-    // Try to parse as JSON for arrays/objects
-    let parsedValue: any = rawValue
-    if (rawValue.trim().startsWith('[') || rawValue.trim().startsWith('{')) {
-      try {
-        parsedValue = JSON.parse(rawValue)
-      } catch {
-        // Keep as string if not valid JSON
-        parsedValue = rawValue
-      }
+  const handleOperatorChange = (operator: string) => {
+    const next: SimpleCondition = { ...condition, operator: operator as ComparisonOperator }
+    if (VALUELESS_OPERATORS.has(operator)) {
+      next.value = null
+      next.valueField = undefined
     }
-
-    onChange({ ...condition, value: parsedValue, valueField: undefined })
-  }
-
-  const handleValueFieldChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    onChange({ ...condition, valueField: e.target.value, value: null })
+    onChange(next)
   }
 
   const toggleFieldComparison = () => {
@@ -67,43 +81,37 @@ export function ConditionRow({ condition, onChange, onDelete, error }: Condition
     }
   }
 
-  // Operators that don't need a value
-  const operatorNeedsValue = !['IS_EMPTY', 'IS_NOT_EMPTY'].includes(condition.operator)
-
-  const fieldError = condition.field && !isValidFieldPath(condition.field)
-
   return (
-    <div className="flex items-start gap-2 p-3 bg-muted rounded border border-border">
-      <div className="flex-1 grid grid-cols-1 md:grid-cols-3 gap-2">
-        {/* Field Input */}
+    <div className="group/rule flex items-start gap-3 rounded-lg border border-border bg-card p-3 shadow-xs transition-shadow hover:shadow-sm">
+      <span className="mt-6 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+        <Braces className="size-4" aria-hidden="true" />
+      </span>
+      <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 md:grid-cols-3">
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">
+          <label className="mb-1 block text-xs font-medium text-foreground">
             {t('business_rules.components.conditionRow.field')}
           </label>
           <Input
             type="text"
             value={condition.field || ''}
-            onChange={handleFieldChange}
+            onChange={(event) => onChange({ ...condition, field: event.target.value })}
             placeholder={t('business_rules.components.conditionRow.field.placeholder')}
+            aria-label={t('business_rules.components.conditionRow.field')}
             aria-invalid={fieldError ? true : undefined}
           />
           {fieldError && (
-            <p className="text-xs text-status-error-text mt-0.5">
+            <p className="mt-0.5 text-xs text-status-error-text">
               {t('business_rules.components.conditionRow.field.invalidPath')}
             </p>
           )}
         </div>
 
-        {/* Operator Select */}
         <div>
-          <label className="block text-xs font-medium text-foreground mb-1">
+          <label className="mb-1 block text-xs font-medium text-foreground">
             {t('business_rules.components.conditionRow.operator')}
           </label>
-          <Select
-            value={condition.operator || '='}
-            onValueChange={(value) => handleOperatorChange({ target: { value } } as React.ChangeEvent<HTMLSelectElement>)}
-          >
-            <SelectTrigger size="sm">
+          <Select value={condition.operator || '='} onValueChange={handleOperatorChange}>
+            <SelectTrigger size="sm" aria-label={t('business_rules.components.conditionRow.operator')}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -116,74 +124,73 @@ export function ConditionRow({ condition, onChange, onDelete, error }: Condition
           </Select>
         </div>
 
-        {/* Value Input */}
         {operatorNeedsValue && (
           <div>
-            <div className="flex items-center justify-between mb-1">
+            <div className="mb-1 flex items-center justify-between gap-2">
               <label className="block text-xs font-medium text-foreground">
                 {useFieldComparison
                   ? t('business_rules.components.conditionRow.compareToField')
-                  : t('business_rules.components.conditionRow.value')
-                }
+                  : t('business_rules.components.conditionRow.value')}
               </label>
-              <button
+              <Button
                 type="button"
+                variant="link"
+                size="sm"
+                className="h-auto p-0 text-xs"
                 onClick={toggleFieldComparison}
-                className="text-xs text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300"
                 title={t('business_rules.components.conditionRow.toggleFieldComparison')}
               >
                 {useFieldComparison
                   ? t('business_rules.components.conditionRow.useValue')
-                  : t('business_rules.components.conditionRow.useField')
-                }
-              </button>
+                  : t('business_rules.components.conditionRow.useField')}
+              </Button>
             </div>
-            <Input
-              type="text"
-              value={
-                useFieldComparison
-                  ? (condition.valueField || '')
-                  : (condition.value === null || condition.value === undefined)
-                    ? ''
-                    : typeof condition.value === 'string'
-                      ? condition.value
-                      : JSON.stringify(condition.value)
-              }
-              onChange={useFieldComparison ? handleValueFieldChange : handleValueChange}
-              placeholder={useFieldComparison
-                ? t('business_rules.components.conditionRow.field.comparisonPlaceholder')
-                : t('business_rules.components.conditionRow.value.placeholder')
-              }
-            />
-            <p className="text-xs text-muted-foreground mt-0.5">
+            {useFieldComparison ? (
+              <Input
+                type="text"
+                value={condition.valueField || ''}
+                onChange={(event) => onChange({ ...condition, valueField: event.target.value, value: null })}
+                placeholder={t('business_rules.components.conditionRow.field.comparisonPlaceholder')}
+                aria-label={t('business_rules.components.conditionRow.compareToField')}
+              />
+            ) : listValue ? (
+              <TagInput
+                value={isStringList(condition.value) ? condition.value : []}
+                onChange={(values) => onChange({ ...condition, value: values, valueField: undefined })}
+                placeholder={t('business_rules.components.conditionRow.value.listPlaceholder')}
+              />
+            ) : (
+              <Input
+                type="text"
+                value={formatValueInput(condition.value)}
+                onChange={(event) => onChange({ ...condition, value: parseValueInput(event.target.value), valueField: undefined })}
+                placeholder={t('business_rules.components.conditionRow.value.placeholder')}
+                aria-label={t('business_rules.components.conditionRow.value')}
+              />
+            )}
+            <p className="mt-0.5 text-xs text-muted-foreground">
               {useFieldComparison
                 ? t('business_rules.components.conditionRow.field.comparisonHelp')
-                : t('business_rules.components.conditionRow.value.help')
-              }
+                : listValue
+                  ? t('business_rules.components.conditionRow.value.listHelp')
+                  : t('business_rules.components.conditionRow.value.help')}
             </p>
           </div>
         )}
+        {error && <p className="col-span-full text-xs text-status-error-text">{error}</p>}
       </div>
 
-      {/* Delete Button */}
       <IconButton
         type="button"
         onClick={onDelete}
         variant="ghost"
-        size="xs"
-        className="hover:bg-destructive/10 hover:text-destructive"
+        size="sm"
+        className="mt-6 opacity-60 group-hover/rule:opacity-100"
         title={t('business_rules.components.conditionRow.deleteCondition')}
         aria-label={t('business_rules.components.conditionRow.deleteCondition')}
       >
-        <X className="w-4 h-4" />
+        <Trash2 className="size-4" aria-hidden="true" />
       </IconButton>
-
-      {/* Error Display */}
-      {error && (
-        <div className="col-span-full mt-2">
-          <p className="text-xs text-status-error-text">{error}</p>
-        </div>
-      )}
     </div>
   )
 }
