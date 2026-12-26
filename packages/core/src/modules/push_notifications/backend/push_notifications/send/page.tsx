@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Plus, X } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { FormHeader } from '@open-mercato/ui/backend/forms/FormHeader'
 import { CrudForm, type CrudField, type CrudFieldOption, type CrudCustomFieldRenderProps } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -115,7 +116,7 @@ function DeviceField({ value, setValue, setFormValue, values, onState }: CrudCus
 
   // channelId is Android-only and irrelevant to silent pushes → hide it for a selected iOS device or
   // in silent mode. Only write when the derived value actually changes (avoids a render loop).
-  const selectedPlatform = React.useMemo(() => devices.find((d) => d.id === selected)?.platform, [devices, selected])
+  const selectedPlatform = devices.find((device) => device.id === selected)?.platform
   React.useEffect(() => {
     const show = mode !== 'silent' && selectedPlatform !== 'ios'
     if (values?.showChannelId !== show) setFormValue?.('showChannelId', show)
@@ -273,81 +274,95 @@ export default function PushCustomSendPage() {
   // ungrouped render path — grouped fields ignore it — and this form relies on mode/platform-driven
   // field visibility (silent hides title/body/options; iOS hides channelId).
 
+  const sendDisabled = !deviceState.userId || deviceState.loading || deviceState.error || deviceState.count === 0 || submitting
+  const sendButton = (
+    <Button type="submit" form={FORM_ID} disabled={sendDisabled}>
+      {t('push_notifications.send.submit')}
+    </Button>
+  )
+
   return (
     <Page>
       <PageBody>
-        <CrudForm<FormValues>
+        <FormHeader
           title={t('push_notifications.send.pageTitle')}
           titleHeadingLevel={1}
           backHref={DELIVERIES_HREF}
-          formId={FORM_ID}
-          hideFooterActions
-          fields={fields}
-          initialValues={{ userId: '', deviceId: '', mode: 'visible', title: '', body: '', data: [], sound: '', badge: '', image: '', priority: '', channelId: '', showChannelId: true }}
-          submitLabel={t('push_notifications.send.submit')}
-          onSubmit={async (values) => {
-            const recipientUserId = (values.userId ?? '').trim()
-            if (!recipientUserId) throw createCrudFormError(t('push_notifications.send.deviceSelectUserFirst'))
-            if (deviceState.userId !== recipientUserId || deviceState.loading) {
-              throw createCrudFormError(t('common.loading', 'Loading…'))
-            }
-            if (deviceState.error) throw createCrudFormError(t('push_notifications.send.deviceLoadFailed'))
-            if (deviceState.count === 0) throw createCrudFormError(t('push_notifications.send.deviceNone'))
-            setSubmitting(true)
-            try {
-            const silent = values.mode === 'silent'
-            const body = (values.body ?? '').trim()
-
-            const dataMap: Record<string, string> = {}
-            for (const pair of Array.isArray(values.data) ? values.data : []) {
-              const key = (pair?.key ?? '').trim()
-              if (key) dataMap[key] = `${pair?.value ?? ''}`
-            }
-            const hasData = Object.keys(dataMap).length > 0
-
-            // Options that only affect a visible banner are dropped for silent.
-            const pushOptions: Record<string, unknown> = {}
-            if (!silent) {
-              if (typeof values.sound === 'string' && values.sound.trim()) pushOptions.sound = values.sound.trim()
-              const badgeNum = typeof values.badge === 'number' ? values.badge : Number.parseInt(String(values.badge ?? ''), 10)
-              if (Number.isFinite(badgeNum) && badgeNum >= 0) pushOptions.badge = badgeNum
-              if (typeof values.image === 'string' && values.image.trim()) pushOptions.image = values.image.trim()
-              if (typeof values.channelId === 'string' && values.channelId.trim()) pushOptions.channelId = values.channelId.trim()
-            }
-            if (values.priority === 'high' || values.priority === 'normal') pushOptions.priority = values.priority
-            const hasOptions = Object.keys(pushOptions).length > 0
-
-            // Silent hides the title field; the API still needs one, so use a stable label for the log.
-            const title = silent ? (values.title ?? '').trim() || 'Silent push' : (values.title ?? '').trim()
-
-            const { result } = await apiCallOrThrow<CustomSendResponse>('/api/push_notifications/custom-send', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                recipientUserId,
-                deviceId: (values.deviceId ?? '').trim() || undefined,
-                title,
-                body: !silent && body.length > 0 ? body : undefined,
-                silent,
-                data: hasData ? dataMap : undefined,
-                pushOptions: hasOptions ? pushOptions : undefined,
-              }),
-            })
-            if (!result?.enqueued || result.error) {
-              flash(result?.message ?? t('push_notifications.errors.send_failed'), result?.warning ? 'warning' : 'error')
-              return
-            }
-            if (result.warning) {
-              flash(result.message ?? t('push_notifications.errors.send_failed'), 'warning')
-            } else {
-              flash(t('push_notifications.send.success'), 'success')
-            }
-            router.push(DELIVERIES_HREF)
-            } finally {
-              setSubmitting(false)
-            }
-          }}
+          actionsContent={sendButton}
         />
+        <div className="mt-4 rounded-lg border bg-card p-panel">
+          <CrudForm<FormValues>
+            embedded
+            trackDirtyWhenEmbedded
+            formId={FORM_ID}
+            hideFooterActions
+            fields={fields}
+            initialValues={{ userId: '', deviceId: '', mode: 'visible', title: '', body: '', data: [], sound: '', badge: '', image: '', priority: '', channelId: '', showChannelId: true }}
+            submitLabel={t('push_notifications.send.submit')}
+            onSubmit={async (values) => {
+              const recipientUserId = (values.userId ?? '').trim()
+              if (!recipientUserId) throw createCrudFormError(t('push_notifications.send.deviceSelectUserFirst'))
+              if (deviceState.userId !== recipientUserId || deviceState.loading) {
+                throw createCrudFormError(t('common.loading', 'Loading…'))
+              }
+              if (deviceState.error) throw createCrudFormError(t('push_notifications.send.deviceLoadFailed'))
+              if (deviceState.count === 0) throw createCrudFormError(t('push_notifications.send.deviceNone'))
+              setSubmitting(true)
+              try {
+                const silent = values.mode === 'silent'
+                const body = (values.body ?? '').trim()
+
+                const dataMap: Record<string, string> = {}
+                for (const pair of Array.isArray(values.data) ? values.data : []) {
+                  const key = (pair?.key ?? '').trim()
+                  if (key) dataMap[key] = `${pair?.value ?? ''}`
+                }
+                const hasData = Object.keys(dataMap).length > 0
+
+                // Options that only affect a visible banner are dropped for silent.
+                const pushOptions: Record<string, unknown> = {}
+                if (!silent) {
+                  if (typeof values.sound === 'string' && values.sound.trim()) pushOptions.sound = values.sound.trim()
+                  const badgeNum = typeof values.badge === 'number' ? values.badge : Number.parseInt(String(values.badge ?? ''), 10)
+                  if (Number.isFinite(badgeNum) && badgeNum >= 0) pushOptions.badge = badgeNum
+                  if (typeof values.image === 'string' && values.image.trim()) pushOptions.image = values.image.trim()
+                  if (typeof values.channelId === 'string' && values.channelId.trim()) pushOptions.channelId = values.channelId.trim()
+                }
+                if (values.priority === 'high' || values.priority === 'normal') pushOptions.priority = values.priority
+                const hasOptions = Object.keys(pushOptions).length > 0
+
+                // Silent hides the title field; the API still needs one, so use a stable label for the log.
+                const title = silent ? (values.title ?? '').trim() || 'Silent push' : (values.title ?? '').trim()
+
+                const { result } = await apiCallOrThrow<CustomSendResponse>('/api/push_notifications/custom-send', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    recipientUserId,
+                    deviceId: (values.deviceId ?? '').trim() || undefined,
+                    title,
+                    body: !silent && body.length > 0 ? body : undefined,
+                    silent,
+                    data: hasData ? dataMap : undefined,
+                    pushOptions: hasOptions ? pushOptions : undefined,
+                  }),
+                })
+                if (!result?.enqueued || result.error) {
+                  flash(result?.message ?? t('push_notifications.errors.send_failed'), result?.warning ? 'warning' : 'error')
+                  return
+                }
+                if (result.warning) {
+                  flash(result.message ?? t('push_notifications.errors.send_failed'), 'warning')
+                } else {
+                  flash(t('push_notifications.send.success'), 'success')
+                }
+                router.push(DELIVERIES_HREF)
+              } finally {
+                setSubmitting(false)
+              }
+            }}
+          />
+        </div>
         <div className="mt-4 flex items-center justify-between gap-3">
           <div className="text-xs">
             {!deviceState.userId ? (
@@ -360,13 +375,7 @@ export default function PushCustomSendPage() {
             <Button asChild variant="outline">
               <Link href={DELIVERIES_HREF}>{t('common.cancel', 'Cancel')}</Link>
             </Button>
-            <Button
-              type="submit"
-              form={FORM_ID}
-              disabled={!deviceState.userId || deviceState.count === 0 || deviceState.loading || submitting}
-            >
-              {t('push_notifications.send.submit')}
-            </Button>
+            {sendButton}
           </div>
         </div>
       </PageBody>

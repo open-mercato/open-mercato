@@ -19,6 +19,9 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
+jest.mock('@open-mercato/ui/backend/forms/FormHeader', () => ({
+  FormHeader: ({ actionsContent }: { actionsContent: React.ReactNode }) => <header>{actionsContent}</header>,
+}))
 jest.mock('@open-mercato/ui/primitives/select', () => ({
   Select: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   SelectTrigger: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -47,7 +50,6 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
     const Device = field?.component
     return (
       <form id={formId} onSubmit={(event) => { event.preventDefault(); void submit() }}>
-        <button type="button" onClick={() => { void submit() }}>Submit from header</button>
         <output aria-label="Submit result">{submissionError}</output>
         <select aria-label="Recipient" value={String(values.userId)} onChange={(event) => {
           const userId = event.target.value
@@ -92,6 +94,16 @@ function selectRecipient(userId = 'recipient-a') {
   fireEvent.change(screen.getByLabelText('Recipient'), { target: { value: userId } })
 }
 
+function expectSendControls(disabled: boolean) {
+  const buttons = screen.getAllByRole('button', { name: 'Send push' })
+  expect(buttons).toHaveLength(2)
+  for (const button of buttons) {
+    expect(button).toHaveAttribute('form', 'push-custom-send-form')
+    if (disabled) expect(button).toBeDisabled()
+    else expect(button).toBeEnabled()
+  }
+}
+
 beforeEach(() => {
   jest.resetAllMocks()
 })
@@ -109,9 +121,9 @@ it.each(['http', 'transport'])('shows a recoverable error for a %s failure and e
 
   expect(await screen.findByRole('alert')).toHaveTextContent(loadError)
   expect(screen.queryAllByText(emptyMessage)).toHaveLength(0)
-  expect(screen.getByRole('button', { name: 'Send push' })).toBeDisabled()
+  expectSendControls(true)
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(screen.getByRole('button', { name: 'Send push' })).toBeDisabled()
+  expectSendControls(true)
   expect(screen.queryAllByText(emptyMessage)).toHaveLength(0)
 
   await act(async () => { retry.resolve({ ok: true, result: { items: [registeredDevice] } } as ApiResult) })
@@ -119,7 +131,7 @@ it.each(['http', 'transport'])('shows a recoverable error for a %s failure and e
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
   expect(screen.getByText('All devices (1)')).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Send push' })).toBeEnabled()
+  expectSendControls(false)
   expect(mockApiCall).toHaveBeenCalledTimes(2)
   expect(mockApiCall.mock.calls.map(([url]) => url)).toEqual([
     '/api/devices/admin/devices?userId=recipient-a&pageSize=50',
@@ -142,7 +154,7 @@ it('keeps a successful empty device list distinct from a failed lookup', async (
   await waitFor(() => { expect(screen.getAllByText(emptyMessage)).toHaveLength(2) })
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Send push' })).toBeDisabled()
+  expectSendControls(true)
 })
 
 it.each(['success', 'failure'])('ignores a previous recipient’s retry %s after the recipient changes', async (outcome) => {
@@ -157,7 +169,7 @@ it.each(['success', 'failure'])('ignores a previous recipient’s retry %s after
   await screen.findByRole('alert')
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   selectRecipient('recipient-b')
-  await waitFor(() => { expect(screen.getByRole('button', { name: 'Send push' })).toBeEnabled() })
+  await waitFor(() => { expectSendControls(false) })
 
   await act(async () => {
     if (outcome === 'success') retry.resolve({ ok: true, result: { items: [registeredDevice] } } as ApiResult)
@@ -168,7 +180,7 @@ it.each(['success', 'failure'])('ignores a previous recipient’s retry %s after
   expect(screen.queryByText('Phone A · android · fcm')).not.toBeInTheDocument()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(screen.queryAllByText(emptyMessage)).toHaveLength(0)
-  expect(screen.getByRole('button', { name: 'Send push' })).toBeEnabled()
+  expectSendControls(false)
   expect(mockReportTelemetryError).not.toHaveBeenCalled()
 })
 
@@ -179,19 +191,19 @@ it('disables sending while loading a different recipient and after that lookup f
     .mockReturnValueOnce(recipientB.promise)
   render(<PushCustomSendPage />)
   selectRecipient()
-  await waitFor(() => { expect(screen.getByRole('button', { name: 'Send push' })).toBeEnabled() })
+  await waitFor(() => { expectSendControls(false) })
 
   selectRecipient('recipient-b')
-  expect(screen.getByRole('button', { name: 'Send push' })).toBeDisabled()
+  expectSendControls(true)
   await act(async () => { recipientB.resolve({ ok: false, status: 500, result: null } as ApiResult) })
 
   expect(screen.getByRole('alert')).toHaveTextContent(loadError)
   expect(screen.queryAllByText(emptyMessage)).toHaveLength(0)
-  expect(screen.getByRole('button', { name: 'Send push' })).toBeDisabled()
+  expectSendControls(true)
 })
 
 
-it.each(['header', 'keyboard'])('blocks %s submission during lookup failure/loading and admits it after successful retry', async (entry) => {
+it.each(['header', 'direct form'])('blocks %s submission during lookup failure/loading and admits it after successful retry', async (entry) => {
   const retry = pendingResult()
   mockApiCall
     .mockResolvedValueOnce({ ok: false, status: 500, result: null } as ApiResult)
@@ -201,20 +213,26 @@ it.each(['header', 'keyboard'])('blocks %s submission during lookup failure/load
   await act(async () => { selectRecipient() })
   await screen.findByRole('alert')
   const submit = () => {
-    if (entry === 'header') fireEvent.click(screen.getByRole('button', { name: 'Submit from header' }))
+    if (entry === 'header') fireEvent.click(screen.getAllByRole('button', { name: 'Send push' })[0])
     else fireEvent.submit(document.getElementById('push-custom-send-form')!)
   }
 
+  expectSendControls(true)
   submit()
-  await waitFor(() => { expect(screen.getByLabelText('Submit result')).toHaveTextContent(loadError) })
+  if (entry === 'header') expect(screen.getByLabelText('Submit result')).toBeEmptyDOMElement()
+  else await waitFor(() => { expect(screen.getByLabelText('Submit result')).toHaveTextContent(loadError) })
   expect(mockApiCallOrThrow).not.toHaveBeenCalled()
 
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expectSendControls(true)
   submit()
-  await waitFor(() => { expect(screen.getByLabelText('Submit result')).toHaveTextContent('Loading') })
+  if (entry === 'header') expect(screen.getByLabelText('Submit result')).toBeEmptyDOMElement()
+  else await waitFor(() => { expect(screen.getByLabelText('Submit result')).toHaveTextContent('Loading') })
   expect(mockApiCallOrThrow).not.toHaveBeenCalled()
 
   await act(async () => { retry.resolve({ ok: true, result: { items: [registeredDevice] } } as ApiResult) })
+  expectSendControls(false)
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   submit()
   await waitFor(() => { expect(mockApiCallOrThrow).toHaveBeenCalledTimes(1) })
   expect(mockApiCallOrThrow).toHaveBeenCalledWith('/api/push_notifications/custom-send', expect.objectContaining({
@@ -230,14 +248,14 @@ it('blocks submission while a different recipient loads and when its successful 
     .mockReturnValueOnce(recipientB.promise)
   render(<PushCustomSendPage />)
   selectRecipient()
-  await waitFor(() => { expect(screen.getByRole('button', { name: 'Send push' })).toBeEnabled() })
+  await waitFor(() => { expectSendControls(false) })
   selectRecipient('recipient-b')
-  fireEvent.click(screen.getByRole('button', { name: 'Submit from header' }))
+  fireEvent.submit(document.getElementById('push-custom-send-form')!)
   await waitFor(() => { expect(screen.getByLabelText('Submit result')).toHaveTextContent('Loading') })
   expect(mockApiCallOrThrow).not.toHaveBeenCalled()
 
   await act(async () => { recipientB.resolve({ ok: true, result: { items: [] } } as ApiResult) })
-  fireEvent.click(screen.getByRole('button', { name: 'Submit from header' }))
+  fireEvent.submit(document.getElementById('push-custom-send-form')!)
   await waitFor(() => { expect(screen.getByLabelText('Submit result')).toHaveTextContent(emptyMessage) })
   expect(mockApiCallOrThrow).not.toHaveBeenCalled()
 })
