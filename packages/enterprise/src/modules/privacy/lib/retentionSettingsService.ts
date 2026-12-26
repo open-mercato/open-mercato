@@ -19,7 +19,12 @@ import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translat
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import type { Module } from '@open-mercato/shared/modules/registry'
-import { getPrivacyDeclarations } from '@open-mercato/shared/modules/privacy'
+import {
+  getPrivacyDeclarations,
+  type PrivacyRetentionInstallationDefault,
+} from '@open-mercato/shared/modules/privacy'
+import { retentionTenantSettingsLockKey } from '@open-mercato/shared/lib/retention/prune'
+import { readRetentionDays, type RetentionEnv } from '@open-mercato/shared/lib/retention/windows'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { DataExitSubjectActor } from '../../../lib/data-exit-subject-contract'
 import { emitPrivacyEvent } from '../events'
@@ -61,6 +66,8 @@ export type RegisteredRetentionClass = {
   minDays: number
   /** Documentation-recommended starting period in days, or `null` when controller-defined. */
   recommendedDays: number | null
+  /** Declarative installation-wide default window descriptor, or `null` when none applies. */
+  installationDefault: PrivacyRetentionInstallationDefault | null
   labelKey: string | null
 }
 
@@ -74,6 +81,8 @@ export type PrivacyRetentionSettingItem = {
   moduleId: string
   minDays: number
   recommendedDays: number | null
+  /** Active installation-wide default window in days from `.env`, or `null` when unset/disabled. */
+  installationDefaultDays: number | null
   labelKey: string | null
 }
 
@@ -129,6 +138,7 @@ export type CreatePrivacyRetentionSettingsServiceDeps = {
   /** Unused; retained as optional for backward compatibility with existing callers. */
   em?: EntityManager
   getModules?: () => ReadonlyArray<RetentionModuleSource>
+  env?: RetentionEnv
 }
 
 /**
@@ -168,6 +178,7 @@ export function listRegisteredRetentionClasses(
         tables: [...dataClass.tables],
         minDays: dataClass.retentionMinDays ?? 1,
         recommendedDays: dataClass.retentionRecommendedDays ?? null,
+        installationDefault: dataClass.retentionInstallationDefault ?? null,
         labelKey: dataClass.labelKey ?? null,
       })
     }
@@ -199,17 +210,28 @@ export function assertRetentionTenantAccess(actor: DataExitSubjectActor, tenantI
   }
 }
 
-function parsePositiveRetentionDays(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw) && raw > 0) {
+function parseStoredRetentionDays(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw) && raw >= 0) {
     return raw
   }
   if (typeof raw === 'string' && raw.trim().length > 0) {
     const parsed = Number(raw.trim())
-    if (Number.isFinite(parsed) && Number.isInteger(parsed) && parsed > 0) {
+    if (Number.isFinite(parsed) && Number.isInteger(parsed) && parsed >= 0) {
       return parsed
     }
   }
   return null
+}
+
+function resolveInstallationDefaultDays(
+  descriptor: PrivacyRetentionInstallationDefault | null,
+  env?: RetentionEnv,
+): number | null {
+  if (!descriptor) return null
+  return readRetentionDays(descriptor.envVar, descriptor.defaultDays, {
+    ...(env ? { env } : {}),
+    logger,
+  })
 }
 
 function rowKey(moduleId: string, name: string): string {
@@ -273,6 +295,7 @@ async function loadTenantRetentionRecords(
 function buildSnapshotFromRecords(
   classes: readonly RegisteredRetentionClass[],
   records: readonly ModuleConfigRecord[],
+  env?: RetentionEnv,
 ): PrivacyRetentionSettingsSnapshot {
   const byKey = new Map<string, ModuleConfigRecord>()
   let maxUpdatedAtMs = 0
@@ -298,10 +321,11 @@ function buildSnapshotFromRecords(
     return {
       classId: cls.classId,
       settingKey: cls.settingKey,
-      days: parsePositiveRetentionDays(rawValue),
+      days: parseStoredRetentionDays(rawValue),
       moduleId: cls.moduleId,
       minDays: cls.minDays,
       recommendedDays: cls.recommendedDays,
+      installationDefaultDays: resolveInstallationDefaultDays(cls.installationDefault, env),
       labelKey: cls.labelKey,
     }
   })
@@ -330,7 +354,7 @@ async function translateValidationFallback(
 export function createPrivacyRetentionSettingsService(
   deps: CreatePrivacyRetentionSettingsServiceDeps,
 ): PrivacyRetentionSettingsService {
-  const { container } = deps
+  const { container, env } = deps
   const readModules = deps.getModules ?? getModules
 
   const listRegisteredClasses = (): RegisteredRetentionClass[] => listRegisteredRetentionClasses(readModules())
@@ -343,7 +367,7 @@ export function createPrivacyRetentionSettingsService(
     }
     const classes = listRegisteredClasses()
     const records = await loadTenantRetentionRecords(container, tenantId, classes)
-    return buildSnapshotFromRecords(classes, records)
+    return buildSnapshotFromRecords(classes, records, env)
   }
 
   const getSettings = async (
@@ -387,13 +411,24 @@ export function createPrivacyRetentionSettingsService(
         ]
         continue
       }
-      if (rawValue < cls.minDays) {
+      if (rawValue === 0) {
+        normalizedDays.set(settingKey, 0)
+        continue
+      }
+      if (rawValue < 0 || rawValue < cls.minDays) {
+        const hasInstallDefault = resolveInstallationDefaultDays(cls.installationDefault, env) !== null
         fieldErrors[settingKey] = [
-          await translateValidationFallback(
-            'privacy.retention.errors.minDaysWithFloor',
-            'Retention period must be at least {minDays} days or left unset.',
-            { minDays: cls.minDays },
-          ),
+          hasInstallDefault
+            ? await translateValidationFallback(
+                'privacy.retention.errors.minDaysWithInstallDefault',
+                'Retention period must be at least {minDays} days, 0 to keep records indefinitely, or left empty to inherit the installation default.',
+                { minDays: cls.minDays },
+              )
+            : await translateValidationFallback(
+                'privacy.retention.errors.minDaysWithFloor',
+                'Retention period must be at least {minDays} days or left unset.',
+                { minDays: cls.minDays },
+              ),
         ]
         continue
       }
@@ -445,7 +480,7 @@ export function createPrivacyRetentionSettingsService(
       tenantId: input.tenantId,
       keys: readKeys,
       mutations,
-      lockKey: `privacy_retention_settings:${input.tenantId.toLowerCase()}`,
+      lockKey: retentionTenantSettingsLockKey(input.tenantId),
       beforeWrite: async ({ maxUpdatedAt }) => {
         if (maxUpdatedAt !== null) {
           await enforceCommandOptimisticLockWithGuards(container, {
@@ -475,7 +510,7 @@ export function createPrivacyRetentionSettingsService(
       },
     })
 
-    const updatedSnapshot = buildSnapshotFromRecords(classes, result.records)
+    const updatedSnapshot = buildSnapshotFromRecords(classes, result.records, env)
 
     if (result.touchedKeys.length > 0) {
       try {

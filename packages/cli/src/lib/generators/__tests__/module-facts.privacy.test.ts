@@ -39,6 +39,7 @@ describe('module-facts privacy metadata extraction and rendering', () => {
             retentionMinDays: 30,
             retentionRecommendedDays: null,
             retentionSetting: 'records.days',
+            retentionInstallationDefault: { envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS', defaultDays: 365 },
             retentionPolicy: { mode: 'configurable' },
           }],
           operationalRetention: [{
@@ -65,6 +66,7 @@ describe('module-facts privacy metadata extraction and rendering', () => {
         labelKey: 'records.privacy.entries',
         retentionMinDays: 30,
         retentionRecommendedDays: null,
+        retentionInstallationDefault: { envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS', defaultDays: 365 },
         retentionPolicy: { mode: 'configurable' },
       })
       expect(json.privacy.operationalRetention).toEqual([{

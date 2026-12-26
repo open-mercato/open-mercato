@@ -194,7 +194,21 @@ describe('audit_logs data-exit GDPR return declaration', () => {
     expect(recovery?.retentionMinDays).toBeUndefined()
     expect(recovery?.retentionRecommendedDays).toBeUndefined()
     expect(recovery?.capabilities).toEqual(['post_erase'])
-    expect(validated.operationalRetention).toBeUndefined()
+    expect(validated.operationalRetention).toEqual([
+      expect.objectContaining({
+        key: 'audit_logs:retention-prune',
+        tables: ['action_logs'],
+        envVars: ['OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS'],
+      }),
+    ])
+    expect(
+      validated.operationalRetention?.some((entry) => entry.tables.includes('audit_log_recovery_operations')),
+    ).toBe(false)
+    const actionLogs = validated.dataClasses.find((entry) => entry.id === 'audit_logs.action_logs')
+    expect(actionLogs?.retentionInstallationDefault).toEqual({
+      envVar: 'OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS',
+      defaultDays: 365,
+    })
   })
 
   it('projects statutory action_logs evidence while omitting undo_token, unreviewed snapshots, changes_json, and arbitrary context', () => {

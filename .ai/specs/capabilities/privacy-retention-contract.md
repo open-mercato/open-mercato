@@ -55,18 +55,18 @@ Frozen by: `packages/core/src/modules/configs/upgrades/__tests__/registerRetenti
 
 Source: .ai/specs/GDPR/2026-12-17-privacy-retention-decentralization.md
 
-## Requirement: Per-class retention bounds and UI labels
-The system SHALL resolve each configurable retention class's `minDays`, `recommendedDays`, and display `labelKey` from the owning module's `PrivacyDataClass` declaration in `<module>/privacy.ts` (`retentionMinDays` defaulting to `1`, `retentionRecommendedDays` defaulting to `null`, `labelKey` falling back to humanized `classId`), with zero hardcoded module or class IDs in `retentionSettingsService.ts` or `PrivacyRetentionSettingsClient.tsx`.
+## Requirement: Per-class retention bounds, installation defaults, and UI labels
+The system SHALL resolve each configurable retention class's `minDays`, `recommendedDays`, `installationDefaultDays`, and display `labelKey` from the owning module's `PrivacyDataClass` declaration in `<module>/privacy.ts` (`retentionMinDays` defaulting to `1`, `retentionRecommendedDays` defaulting to `null`, `retentionInstallationDefault` resolving via `readRetentionDays(envVar, defaultDays)` or `null` when absent, `labelKey` falling back to humanized `classId`), with zero hardcoded module or class IDs in `retentionSettingsService.ts` or `PrivacyRetentionSettingsClient.tsx`. Per-tenant retention settings SHALL support three states: `null` (inherit installation default when active, otherwise keep indefinitely), `0` (explicit per-tenant opt-off: keep indefinitely in both OSS and Enterprise runners), and a positive integer in `[minDays..36500]` (custom per-tenant window).
 
 ### Scenario: Module declares custom minimum and recommended retention days
 - WHEN a module declares `retentionSetting`, `retentionMinDays: 183`, `retentionRecommendedDays: 365`, and `labelKey` on a `PrivacyDataClass` in its `privacy.ts`
-- THEN `GET /api/privacy/settings` returns `minDays: 183`, `recommendedDays: 365`, and `labelKey`, and `PUT /api/privacy/settings` rejects values below `183` with HTTP 422 without any code changes in `packages/enterprise/src/modules/privacy`
+- THEN `GET /api/privacy/settings` returns `minDays: 183`, `recommendedDays: 365`, `installationDefaultDays: null`, and `labelKey`, and `PUT /api/privacy/settings` rejects positive values below `183` (or negative values) with HTTP 422 while accepting `0` as explicit opt-off without any code changes in `packages/enterprise/src/modules/privacy`
 
-### Scenario: Action log class keeps 90-day minimum and 365-day recommendation via audit_logs/privacy.ts
-- WHEN `audit_logs/privacy.ts` declares `retentionMinDays: 90`, `retentionRecommendedDays: 365`, and `labelKey: 'audit_logs.privacy.classes.action_logs'` on `audit_logs.action_logs`
-- THEN `retentionSettingsService` enforces the 90-day minimum, the retention runner uses `minDays = 90`, and the settings UI displays the localized label and 365-day recommendation identically to prior behavior
+### Scenario: Action log class declares 365-day OSS installation default alongside 90-day Enterprise floor
+- WHEN `audit_logs/privacy.ts` declares `retentionMinDays: 90`, `retentionRecommendedDays: 365`, `retentionInstallationDefault: { envVar: 'OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS', defaultDays: 365 }`, and `labelKey: 'audit_logs.privacy.classes.action_logs'` on `audit_logs.action_logs`
+- THEN `GET /api/privacy/settings` returns `installationDefaultDays` matching the active env value (`365` by default, `null` when `=0`), `PUT /api/privacy/settings` accepts `null` (inherit), `0` (disable for tenant), or `>= 90`, the OSS `audit_logs:retention-prune` worker prunes inheriting tenants and `tenant_id IS NULL` rows while skipping tenants with `0` or `> 0`, and the Enterprise runner enforces the 90-day floor for positive tenant overrides while skipping `0` and `null`
 
-Frozen by: `packages/enterprise/src/modules/privacy/__tests__/retention-settings.test.ts` and `packages/enterprise/src/modules/privacy/__tests__/retention-settings-ui.test.tsx`
+Frozen by: `packages/enterprise/src/modules/privacy/__tests__/retention-settings.test.ts`, `packages/enterprise/src/modules/privacy/__tests__/retention-settings-ui.test.tsx`, `packages/enterprise/src/modules/privacy/__tests__/retention-runner.test.ts`, and `packages/core/src/modules/audit_logs/lib/__tests__/retention.test.ts`
 
 Source: .ai/specs/GDPR/2026-12-17-privacy-retention-decentralization.md
 

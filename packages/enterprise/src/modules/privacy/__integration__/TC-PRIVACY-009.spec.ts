@@ -31,6 +31,7 @@ import {
   OPTIMISTIC_LOCK_HEADER_NAME,
   OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { readRetentionDays } from '@open-mercato/shared/lib/retention/windows'
 import { runPrivacyOperationStatusCli, runPrivacyRetentionCli } from '../cli'
 import {
   PRIVACY_DATA_RETENTION_SCHEDULE_ID,
@@ -49,6 +50,7 @@ type RetentionClassItem = {
   classId: string
   settingKey: string
   days: number | null
+  installationDefaultDays?: number | null
   moduleId: string
   minDays: number
   recommendedDays: number | null
@@ -160,17 +162,19 @@ test('TC-PRIVACY-009: retention settings round-trip, unset, and action-log 90-da
     const initialBody = (await initialRes.json()) as RetentionSettingsBody
     expect(initialBody.updatedAt).toBeNull()
     const actionLogClass = initialBody.classes.find((c) => c.settingKey === ACTION_LOG_SETTING_KEY)
+    const expectedInstallationDefaultDays = readRetentionDays('OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS', 365)
     expect(actionLogClass).toMatchObject({
       classId: 'audit_logs.action_logs',
       settingKey: ACTION_LOG_SETTING_KEY,
       days: null,
+      installationDefaultDays: expectedInstallationDefaultDays,
       minDays: 90,
       recommendedDays: 365,
       labelKey: 'audit_logs.privacy.classes.action_logs',
     })
 
-    // Action-log 90-day floor rejects 89 and 0 without mutating stored settings
-    for (const invalidDays of [89, 0]) {
+    // Action-log 90-day floor rejects positive values below 90 and negative numbers without mutating stored settings
+    for (const invalidDays of [89, 1, -1]) {
       const floorRes = await apiRequest(request, 'PUT', '/api/privacy/settings', {
         token: admin.token,
         headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION },
@@ -226,7 +230,7 @@ test('TC-PRIVACY-009: retention settings round-trip, unset, and action-log 90-da
     expect(dbRows.rows[0].value_json).toBe(90)
     expect(dbRows.rows[0].organization_id).toBeNull()
 
-    // Update to 365, then unset to null
+    // Update to 365, set explicit per-tenant opt-off (0), then unset to null (inherit)
     const updateRes = await apiRequest(request, 'PUT', '/api/privacy/settings', {
       token: admin.token,
       headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: firstSaved.updatedAt! },
@@ -237,14 +241,35 @@ test('TC-PRIVACY-009: retention settings round-trip, unset, and action-log 90-da
     expect(updated.updatedAt).not.toBe(firstSaved.updatedAt)
     expect(updated.classes.find((c) => c.settingKey === ACTION_LOG_SETTING_KEY)?.days).toBe(365)
 
-    const unsetRes = await apiRequest(request, 'PUT', '/api/privacy/settings', {
+    const optOffRes = await apiRequest(request, 'PUT', '/api/privacy/settings', {
       token: admin.token,
       headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: updated.updatedAt! },
+      data: { days: { [ACTION_LOG_SETTING_KEY]: 0 } },
+    })
+    expect(optOffRes.status()).toBe(200)
+    const optOffBody = (await optOffRes.json()) as RetentionSettingsBody
+    expect(optOffBody.updatedAt).not.toBe(updated.updatedAt)
+    expect(optOffBody.classes.find((c) => c.settingKey === ACTION_LOG_SETTING_KEY)?.days).toBe(0)
+
+    const optOffDbRows = await withClient((client) =>
+      client.query<{ value_json: unknown }>(
+        `select value_json
+         from module_configs
+         where tenant_id = $1 and module_id = 'audit_logs' and name = 'retention.actionLogDays'`,
+        [tenant.tenantId],
+      ),
+    )
+    expect(optOffDbRows.rows).toHaveLength(1)
+    expect(optOffDbRows.rows[0].value_json).toBe(0)
+
+    const unsetRes = await apiRequest(request, 'PUT', '/api/privacy/settings', {
+      token: admin.token,
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: optOffBody.updatedAt! },
       data: { days: { [ACTION_LOG_SETTING_KEY]: null } },
     })
     expect(unsetRes.status()).toBe(200)
     const unsetBody = (await unsetRes.json()) as RetentionSettingsBody
-    expect(unsetBody.updatedAt).not.toBe(updated.updatedAt)
+    expect(unsetBody.updatedAt).not.toBe(optOffBody.updatedAt)
     expect(unsetBody.classes.find((c) => c.settingKey === ACTION_LOG_SETTING_KEY)?.days).toBeNull()
 
     const reloaded = (await (await apiRequest(request, 'GET', '/api/privacy/settings', { token: admin.token })).json()) as RetentionSettingsBody
@@ -561,8 +586,15 @@ test('TC-PRIVACY-009: /backend/privacy settings UI enforces 90-day floor, sends 
     await expect(page.getByRole('heading', { level: 1, name: /Data retention/i })).toBeVisible()
     const actionLogInput = page.getByLabel(/Action logs \(days\)/i)
     await expect(actionLogInput).toBeVisible()
+    const expectedInstallationDefaultDays = readRetentionDays('OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS', 365)
+    if (expectedInstallationDefaultDays !== null) {
+      await expect(actionLogInput).toHaveAttribute(
+        'placeholder',
+        new RegExp(`Inherited from installation default \\(${expectedInstallationDefaultDays} days\\)`, 'i'),
+      )
+    }
 
-    // 1. Entering < 90 shows inline validation error without mutating the server
+    // 1. Entering < 90 (1..89) shows inline validation error without mutating the server
     const saveButton = page.locator('#privacy-retention-settings').getByRole('button', { name: /Save retention settings/i })
     await actionLogInput.fill('89')
     await saveButton.click()
@@ -580,16 +612,31 @@ test('TC-PRIVACY-009: /backend/privacy settings UI enforces 90-day floor, sends 
     const firstSaved = (await firstPut.json()) as RetentionSettingsBody
     expect(firstSaved.updatedAt).toBeTruthy()
 
-    // 3. Reloading reflects persisted 365 days; clearing unsets with the real updatedAt header
+    // 3. Reloading reflects persisted 365 days; entering 0 persists explicit opt-off; clearing unsets to inherit
     await page.reload()
     await expect(page.getByLabel(/Action logs \(days\)/i)).toHaveValue('365')
+
+    await page.getByLabel(/Action logs \(days\)/i).fill('0')
+    const optOffPutPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/privacy/settings') && res.request().method() === 'PUT',
+    )
+    await page.locator('#privacy-retention-settings').getByRole('button', { name: /Save retention settings/i }).click()
+    const optOffPut = await optOffPutPromise
+    expect(optOffPut.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(firstSaved.updatedAt)
+    expect(optOffPut.status()).toBe(200)
+    const optOffSaved = (await optOffPut.json()) as RetentionSettingsBody
+    expect(optOffSaved.classes.find((c) => c.settingKey === ACTION_LOG_SETTING_KEY)?.days).toBe(0)
+
+    await page.reload()
+    await expect(page.getByLabel(/Action logs \(days\)/i)).toHaveValue('0')
+
     await page.getByLabel(/Action logs \(days\)/i).fill('')
     const unsetPutPromise = page.waitForResponse(
       (res) => res.url().includes('/api/privacy/settings') && res.request().method() === 'PUT',
     )
     await page.locator('#privacy-retention-settings').getByRole('button', { name: /Save retention settings/i }).click()
     const unsetPut = await unsetPutPromise
-    expect(unsetPut.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(firstSaved.updatedAt)
+    expect(unsetPut.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(optOffSaved.updatedAt)
     expect(unsetPut.status()).toBe(200)
     await page.reload()
     await expect(page.getByLabel(/Action logs \(days\)/i)).toHaveValue('')
