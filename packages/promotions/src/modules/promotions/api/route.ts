@@ -71,6 +71,12 @@ function buildPromotionListFilters(query: PromotionListQuery): Record<string, un
   return filters
 }
 
+function toListAuditTimestamp(value: unknown): string | null {
+  const iso = normalizePromotionTimestamp(value)
+  if (iso) return iso
+  return typeof value === 'string' && value.trim().length > 0 ? value : null
+}
+
 // §API Contracts "Optimistic locking": list/detail responses carry `updatedAt` so
 // `CrudForm` can auto-derive its conflict header from `initialValues.updatedAt`.
 export function serializePromotionListItem(item: Record<string, unknown>) {
@@ -92,8 +98,8 @@ export function serializePromotionListItem(item: Record<string, unknown>) {
     maxBudget: item.max_budget ?? null,
     budgetCurrency: item.budget_currency ?? null,
     ruleGroupId: item.rule_group_id ?? null,
-    createdAt: normalizePromotionTimestamp(item.created_at),
-    updatedAt: normalizePromotionTimestamp(item.updated_at),
+    createdAt: toListAuditTimestamp(item.created_at),
+    updatedAt: toListAuditTimestamp(item.updated_at),
   }
 }
 
@@ -165,7 +171,7 @@ const crud = makeCrudRoute<unknown, unknown, PromotionListQuery>({
       updatedAt: F.updated_at,
     },
     buildFilters: async (query) => buildPromotionListFilters(query),
-    transformItem: (item: any) => serializePromotionListItem(item),
+    transformItem: serializePromotionListItem,
   },
   // Command-driven writes (per `packages/core/AGENTS.md` → "### CRUD Routes" /
   // "Command Side Effects"): create/update/delete all delegate to the Step 1.3 commands

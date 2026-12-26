@@ -51,7 +51,7 @@ describe('GET /api/promotions list item serialization', () => {
     expect(serialized.updatedAt).toBe('2026-09-16T11:22:33.456Z')
   })
 
-  it('preserves null and rejects invalid timestamps cleanly', () => {
+  it('preserves null and rejects invalid window timestamps while keeping raw fallback for audit tokens', () => {
     const serialized = serializePromotionListItem({
       ...baseRow,
       starts_at: null,
@@ -63,6 +63,6 @@ describe('GET /api/promotions list item serialization', () => {
     expect(serialized.startsAt).toBeNull()
     expect(serialized.endsAt).toBeNull()
     expect(serialized.createdAt).toBeNull()
-    expect(serialized.updatedAt).toBeNull()
+    expect(serialized.updatedAt).toBe('2026-02-31 23:59:59.999+00')
   })
 })

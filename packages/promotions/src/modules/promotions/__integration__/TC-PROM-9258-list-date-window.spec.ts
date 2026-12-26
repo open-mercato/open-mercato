@@ -23,6 +23,8 @@ async function deletePromotionBestEffort(request: APIRequestContext, token: stri
   }
 }
 
+test.use({ timezoneId: 'Europe/Warsaw' });
+
 test.describe('TC-PROM-9258: promotions list date window display', () => {
   test('shows formatted start and end dates on promotion list cards in English and Polish', async ({
     page,
@@ -116,7 +118,9 @@ test.describe('TC-PROM-9258: promotions list date window display', () => {
 
       const enBothCard = cardFor(bothDatesName);
       await expect(enBothCard).toBeVisible();
-      await expect(enBothCard).toContainText(/Starts .*2026 · Ends .*2026/);
+      await expect(enBothCard).toContainText(
+        /Starts (?:Oct 1, 2026|10\/0?1\/2026|0?1\.10\.2026|2026-10-01) · Ends (?:Oct 31, 2026|10\/31\/2026|31\.10\.2026|2026-10-31)/,
+      );
       await expect(enBothCard).not.toContainText('No date restriction');
 
       const enNoDatesCard = cardFor(noDatesName);
@@ -140,7 +144,9 @@ test.describe('TC-PROM-9258: promotions list date window display', () => {
 
       const plBothCard = cardFor(bothDatesName);
       await expect(plBothCard).toBeVisible();
-      await expect(plBothCard).toContainText(/Zaczyna się .*2026 · Kończy się .*2026/);
+      await expect(plBothCard).toContainText(
+        /Zaczyna się (?:1 paź 2026|0?1\.10\.2026|2026-10-01) · Kończy się (?:31 paź 2026|31\.10\.2026|2026-10-31)/,
+      );
       await expect(plBothCard).not.toContainText('Brak ograniczenia dat');
 
       const plNoDatesCard = cardFor(noDatesName);

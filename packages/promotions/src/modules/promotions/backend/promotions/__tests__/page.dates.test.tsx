@@ -101,15 +101,15 @@ describe('Promotions list date window display', () => {
     }
 
     const endsOnly = await cardFor('Ends Only Postgres')
-    expect(endsOnly.getByText(/Ends .*2026/)).toBeInTheDocument()
+    expect(endsOnly.getByText(/Ends .*31.*2026/)).toBeInTheDocument()
     expect(endsOnly.queryByText('No date restriction')).not.toBeInTheDocument()
 
     const startsOnly = await cardFor('Starts Only Postgres')
-    expect(startsOnly.getByText(/Starts .*2026/)).toBeInTheDocument()
+    expect(startsOnly.getByText(/Starts .*1.*2026/)).toBeInTheDocument()
     expect(startsOnly.queryByText('No date restriction')).not.toBeInTheDocument()
 
     const bothIso = await cardFor('Both ISO')
-    expect(bothIso.getByText(/Starts .* · Ends .*/)).toBeInTheDocument()
+    expect(bothIso.getByText(/Starts .*1.*2026.* · Ends .*31.*2026/)).toBeInTheDocument()
     expect(bothIso.queryByText('No date restriction')).not.toBeInTheDocument()
 
     const bothOffset = await cardFor('Both Offset Postgres')

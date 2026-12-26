@@ -1,15 +1,7 @@
-import { isValidCalendarDate, normalizePromotionTimestamp } from '../lib/timestamps'
-
-const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+import { normalizePromotionTimestamp } from '../lib/timestamps'
 
 export function promotionCalendarDate(value: string | null): string | null {
-  if (!value) return null
-  const trimmed = value.trim()
-  if (!trimmed) return null
-  if (DATE_ONLY_PATTERN.test(trimmed)) {
-    return isValidCalendarDate(trimmed) ? trimmed : null
-  }
-  const iso = normalizePromotionTimestamp(trimmed)
+  const iso = normalizePromotionTimestamp(value)
   return iso ? iso.slice(0, 10) : null
 }
 
