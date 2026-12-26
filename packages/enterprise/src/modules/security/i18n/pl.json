@@ -323,8 +323,12 @@
   "security.login.mfaChallenge.totp.codeLabel": "Verification code",
   "security.login.mfaChallenge.totp.description": "Enter the code from your two-factor authentication app or browser extension below.",
   "security.login.mfaChallenge.totp.placeholder": "XXXXXX",
+<<<<<<< HEAD
   "security.login.mfaChallenge.totp.title": "Two-factor authentication",
   "security.menu.profile.securityMfa": "Bezpieczeństwo i MFA",
+=======
+  "security.login.mfaChallenge.totp.title": "Uwierzytelnianie dwuskładnikowe",
+>>>>>>> f15957c91b (fix(security): remove dead profile menu widgets and unused i18n key (#5746) (#13744))
   "security.notifications.enforcementDeadline.bodyImmediate": "Twoja organizacja wymaga teraz MFA. Skonfiguruj MFA natychmiast, aby zachować dostęp do konta.",
   "security.notifications.enforcementDeadline.bodyOverdue": "Twój termin rejestracji MFA minął {deadline}. Skonfiguruj MFA natychmiast, aby zachować dostęp do konta.",
   "security.notifications.enforcementDeadline.bodyWithDeadline": "Twoja organizacja wymaga teraz MFA. Skonfiguruj je w ciągu {days} dnia/dni przed {deadline}, aby zachować dostęp do konta.",

@@ -324,7 +324,6 @@
   "security.login.mfaChallenge.totp.description": "Enter the code from your two-factor authentication app or browser extension below.",
   "security.login.mfaChallenge.totp.placeholder": "XXXXXX",
   "security.login.mfaChallenge.totp.title": "Two-factor authentication",
-  "security.menu.profile.securityMfa": "Sicherheit & MFA",
   "security.notifications.enforcementDeadline.bodyImmediate": "Deine Organisation erfordert jetzt MFA. Richte MFA sofort ein, um den Kontozugriff zu erhalten.",
   "security.notifications.enforcementDeadline.bodyOverdue": "Deine MFA-Registrierungsfrist ist am {deadline} abgelaufen. Richte MFA sofort ein, um den Kontozugriff zu erhalten.",
   "security.notifications.enforcementDeadline.bodyWithDeadline": "Deine Organisation erfordert jetzt MFA. Richte es innerhalb von {days} Tag(en) vor {deadline} ein, um den Kontozugriff zu erhalten.",
