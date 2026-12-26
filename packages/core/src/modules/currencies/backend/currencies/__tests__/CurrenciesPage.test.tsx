@@ -12,6 +12,8 @@ const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 const mockRunMutation = jest.fn(({ operation }: { operation: () => unknown }) => operation())
 const mockRetryLastMutation = jest.fn()
 
+let mockRowIsActive = true
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
   usePathname: () => '/backend',
@@ -52,6 +54,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
           id: 'cur-1',
           code: 'EUR',
           isBase: false,
+          isActive: mockRowIsActive,
           organizationId: 'org-1',
           tenantId: 'ten-1',
           updatedAt: '2024-01-01',
@@ -166,6 +169,7 @@ describe('CurrenciesPage', () => {
     jest.clearAllMocks()
     recordedApiCalls = []
     scopedHeaderStack = {}
+    mockRowIsActive = true
     ;(apiCall as jest.Mock).mockImplementation((url: string, init?: Record<string, unknown>) => {
       recordedApiCalls.push({ url, init, scopedHeaders: { ...scopedHeaderStack } })
       return Promise.resolve(LIST_RESULT)
@@ -227,6 +231,17 @@ describe('CurrenciesPage', () => {
   // Regression for #3191: every non-CrudForm write must route through the
   // guarded mutation so global injections, scoped headers, and the unified
   // optimistic-lock conflict handling run consistently.
+  it('explains why an inactive currency cannot become the base and sends nothing', async () => {
+    mockRowIsActive = false
+    render(<CurrenciesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId('row-action-set-base'))
+
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('currencies.errors.baseCurrencyInactive', 'error'))
+    expect(apiCall).toHaveBeenCalledTimes(1)
+  })
+
   it('routes set-base through the guarded mutation', async () => {
     render(<CurrenciesPage />)
     await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
