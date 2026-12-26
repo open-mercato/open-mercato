@@ -14,16 +14,19 @@ import cliCommands, { runPrivacyOperationStatusCli, runPrivacyRetentionCli } fro
 import { PrivacyGovernanceOperation, PrivacyGovernancePlan } from '../data/entities'
 import * as accessMod from '../lib/access'
 import { PrivacyCliError } from '../lib/cliClient'
+import * as privacyConstants from '../lib/constants'
 import {
   PRIVACY_DATA_RETENTION_QUEUE,
   PRIVACY_DATA_RETENTION_SCHEDULE_ID,
   PRIVACY_DATA_RETENTION_WORKER_ID,
+  PRIVACY_DISPATCH_QUEUE,
   PRIVACY_DISPATCH_SCHEDULE_ID,
   PRIVACY_RETENTION_MANAGE_FEATURE,
   PRIVACY_RETENTION_QUEUE,
   PRIVACY_RETENTION_RUNNER_SERVICE_DI_KEY,
   PRIVACY_RETENTION_SCHEDULE_FEATURE,
   PRIVACY_RETENTION_SCHEDULE_ID,
+  PRIVACY_TENANT_PURGE_QUEUE,
 } from '../lib/constants'
 import { isPrivacyRequestError } from '../lib/errors'
 import {
@@ -41,8 +44,10 @@ import {
 } from '../lib/retentionRunnerService'
 import type { PrivacyRetentionSettingsService } from '../lib/retentionSettingsService'
 import { registerPrivacySchedules } from '../setup'
+import { metadata as dispatchWorkerMeta } from '../workers/dispatch-request-actions'
 import { metadata as retentionWorkerMeta } from '../workers/retention'
 import { metadata as retentionSweepWorkerMeta } from '../workers/retention-sweep'
+import { metadata as tenantPurgeWorkerMeta } from '../workers/tenant-purge'
 import enLocale from '../i18n/en.json'
 import deLocale from '../i18n/de.json'
 import esLocale from '../i18n/es.json'
@@ -255,7 +260,12 @@ function createFakeSettingsService(
 }
 
 describe('Enterprise retention Phase 2 — workers, schedule, ledger, runner, API & CLI parity', () => {
-  it('preserves privacy:retention-sweep and adds privacy:retention worker on queue privacy-retention', () => {
+  it('preserves worker ids while keeping all privacy BullMQ queue names free of colons', () => {
+    expect(dispatchWorkerMeta).toEqual({
+      queue: PRIVACY_DISPATCH_QUEUE,
+      id: 'privacy:dispatch-request-actions',
+      concurrency: 1,
+    })
     expect(retentionSweepWorkerMeta).toEqual({
       queue: PRIVACY_RETENTION_QUEUE,
       id: 'privacy:retention-sweep',
@@ -266,6 +276,26 @@ describe('Enterprise retention Phase 2 — workers, schedule, ledger, runner, AP
       id: PRIVACY_DATA_RETENTION_WORKER_ID,
       concurrency: 1,
     })
+    expect(tenantPurgeWorkerMeta).toEqual({
+      queue: PRIVACY_TENANT_PURGE_QUEUE,
+      id: 'privacy:tenant-purge',
+      concurrency: 1,
+    })
+    expect(PRIVACY_DISPATCH_QUEUE).toBe('privacy-dispatch-request-actions')
+    expect(PRIVACY_RETENTION_QUEUE).toBe('privacy-retention-sweep')
+
+    const exportedQueues = Object.entries(privacyConstants)
+      .filter(([name]) => name.endsWith('_QUEUE'))
+      .map(([name, value]) => ({ name, value }))
+    expect(exportedQueues.length).toBeGreaterThanOrEqual(4)
+    for (const { name, value } of exportedQueues) {
+      expect(typeof value).toBe('string')
+      expect({ name, hasColon: String(value).includes(':') }).toEqual({ name, hasColon: false })
+    }
+    for (const meta of [dispatchWorkerMeta, retentionSweepWorkerMeta, retentionWorkerMeta, tenantPurgeWorkerMeta]) {
+      expect(meta.queue).not.toContain(':')
+    }
+
     expect(cliCommands.map((cmd) => cmd.command)).toEqual([
       'requests',
       'retention',
@@ -294,11 +324,14 @@ describe('Enterprise retention Phase 2 — workers, schedule, ledger, runner, AP
     }
 
     expect(await registerPrivacySchedules(container)).toBe(true)
-    expect(registerCalls.map((r) => r.id)).toEqual([
-      PRIVACY_DISPATCH_SCHEDULE_ID,
-      PRIVACY_RETENTION_SCHEDULE_ID,
-      PRIVACY_DATA_RETENTION_SCHEDULE_ID,
+    expect(registerCalls.map((r) => ({ id: r.id, targetQueue: r.targetQueue }))).toEqual([
+      { id: PRIVACY_DISPATCH_SCHEDULE_ID, targetQueue: PRIVACY_DISPATCH_QUEUE },
+      { id: PRIVACY_RETENTION_SCHEDULE_ID, targetQueue: PRIVACY_RETENTION_QUEUE },
+      { id: PRIVACY_DATA_RETENTION_SCHEDULE_ID, targetQueue: PRIVACY_DATA_RETENTION_QUEUE },
     ])
+    for (const call of registerCalls) {
+      expect(String(call.targetQueue)).not.toContain(':')
+    }
     expect(registerCalls[2]).toMatchObject({
       id: PRIVACY_DATA_RETENTION_SCHEDULE_ID,
       scopeType: 'system',

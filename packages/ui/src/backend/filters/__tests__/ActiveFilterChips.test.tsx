@@ -10,6 +10,7 @@ import type { FilterFieldDef } from '@open-mercato/shared/lib/query/advanced-fil
 const fields: FilterFieldDef[] = [
   { key: 'status', label: 'Status', type: 'select', options: [{ value: 'active', label: 'Active', tone: 'success' }] },
   { key: 'owner', label: 'Owner', type: 'text' },
+  { key: 'created_at', label: 'Created', type: 'date' },
   { key: 'tags', label: 'Tags', type: 'tags', options: [{ value: 't1', label: 'Hot' }, { value: 't2', label: 'Cold' }] },
 ]
 
@@ -71,5 +72,21 @@ describe('ActiveFilterChips', () => {
     const t = tree({ id: 'a', type: 'rule', field: 'owner', operator: 'is', value: longLabel })
     render(<ActiveFilterChips tree={t} fields={fields} popoverOpen={false} onRemoveNode={() => {}} onOpen={() => {}} />)
     expect(screen.getByText(/A{1,24}…/)).toBeInTheDocument()
+  })
+
+  it('suppresses chips for reversed date between ranges and renders valid same-day and ascending ranges', () => {
+    const reversed = tree({ id: 'rev', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-10-13', '2026-10-11'] })
+    const { container, rerender } = render(
+      <ActiveFilterChips tree={reversed} fields={fields} popoverOpen={false} onRemoveNode={() => {}} onOpen={() => {}} />,
+    )
+    expect(container).toBeEmptyDOMElement()
+
+    const sameDay = tree({ id: 'same', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-10-13', '2026-10-13'] })
+    rerender(<ActiveFilterChips tree={sameDay} fields={fields} popoverOpen={false} onRemoveNode={() => {}} onOpen={() => {}} />)
+    expect(screen.getByText('Created: 2026-10-13 – 2026-10-13')).toBeInTheDocument()
+
+    const ascending = tree({ id: 'asc', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-10-11', '2026-10-13'] })
+    rerender(<ActiveFilterChips tree={ascending} fields={fields} popoverOpen={false} onRemoveNode={() => {}} onOpen={() => {}} />)
+    expect(screen.getByText('Created: 2026-10-11 – 2026-10-13')).toBeInTheDocument()
   })
 })

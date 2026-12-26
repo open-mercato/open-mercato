@@ -356,20 +356,6 @@
         "short": [],
         "empty": []
       },
-      "cart/cart": {
-        "count": 7,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected"
-        ],
-        "short": [],
-        "empty": []
-      },
       "channel-discord/channel_discord": {
         "count": 2,
         "identical": [
@@ -1768,25 +1754,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -5151,25 +5118,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -9457,25 +9405,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []

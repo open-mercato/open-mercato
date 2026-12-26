@@ -275,7 +275,7 @@ function resolveAuthorizedScope(
   return resolveScope(ctx, input)
 }
 
-/** Locks the warehouse row for the same reason as `requireWarehouse` in commands/shared.ts: a reservation changes balances, and archiving a warehouse (configuration.ts) takes this same PESSIMISTIC_WRITE lock before checking for live stock, so the two serialize instead of racing. */
+/** Takes a PESSIMISTIC_READ (`FOR SHARE`) lock on the warehouse row for the same reason as `requireWarehouse` in commands/shared.ts: concurrent stock writers share the lock, while archiving (`PESSIMISTIC_WRITE` / `FOR UPDATE` in configuration.ts) and deactivation (`UPDATE` / `FOR NO KEY UPDATE`) strictly conflict and serialize (`refresh: true` observes committed changes via EvalPlanQual). */
 async function requireScopedWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -286,7 +286,7 @@ async function requireScopedWarehouse(
     em,
     Warehouse,
     { id: warehouseId, ...scopePredicate(scope), deletedAt: null },
-    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    { lockMode: LockMode.PESSIMISTIC_READ, refresh: true },
     scope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
@@ -295,13 +295,13 @@ async function requireScopedWarehouse(
   return warehouse
 }
 
-/** Locks a warehouse row without requiring it to be live: a conversion keeps the global lock order even for a row whose warehouse was archived. */
+/** Takes a PESSIMISTIC_READ (`FOR SHARE`) lock on a warehouse row without requiring it to be live: a conversion keeps the global lock order even for a row whose warehouse was archived, without blocking concurrent stock writers. */
 async function lockWarehouseRow(em: EntityManager, scope: Scope, warehouseId: string): Promise<void> {
   await findOneWithDecryption(
     em,
     Warehouse,
     { id: warehouseId, ...scopePredicate(scope) },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { lockMode: LockMode.PESSIMISTIC_READ },
     scope,
   )
 }
@@ -536,12 +536,19 @@ async function listCandidateBalances(
     InventoryBalance,
     where,
     {
-      populate: ['lot', 'location'],
       lockMode: LockMode.PESSIMISTIC_WRITE,
       orderBy: { createdAt: 'asc', id: 'asc' },
     },
     scope,
   )
+  // Populate relations outside the locking query: MikroORM propagates `lockMode`
+  // onto populated relations (both JOINED `FOR UPDATE OF i0, l2` and SELECT_IN
+  // `SELECT ... FOR UPDATE`), which would lock `wms_warehouse_locations` after
+  // `wms_inventory_balances` and AB-BA deadlock with `putaway.complete` (locks
+  // target location first) or concurrent reserves on other SKUs sharing bins.
+  if (balances.length > 0 && typeof em.populate === 'function') {
+    await em.populate(balances, ['lot', 'location'])
+  }
   const reservable: InventoryBalance[] = []
   for (const balance of balances) {
     ensureTenantScope(ctx, balance.tenantId)
@@ -655,10 +662,11 @@ function requireSufficientAvailability(remaining: number) {
 }
 
 /**
- * Every wms writer locks the warehouse row before its balances (`requireScopedWarehouse`,
- * `requireWarehouse`, warehouse archiving). The gate reads its candidate warehouses without a
- * lock, then locks them ordered by id, so it never holds a balance while waiting for a warehouse.
- * Only active warehouses contribute stock to the gate.
+ * Every wms writer locks the warehouse row before its balances (`PESSIMISTIC_READ` / `FOR SHARE` in
+ * `requireScopedWarehouse` and `requireWarehouse`; `PESSIMISTIC_WRITE` / `FOR UPDATE` in warehouse
+ * archiving). The gate reads its candidate warehouses without a lock, then acquires `PESSIMISTIC_READ`
+ * locks ordered by id, so it never holds a balance while waiting for a warehouse and never blocks
+ * concurrent stock writes. Only active warehouses contribute stock to the gate.
  */
 async function lockCandidateWarehouses(
   em: EntityManager,
@@ -682,7 +690,7 @@ async function lockCandidateWarehouses(
     em,
     Warehouse,
     { id: { $in: candidateIds }, ...scopePredicate(scope), deletedAt: null },
-    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
+    { lockMode: LockMode.PESSIMISTIC_READ, orderBy: { id: 'asc' }, refresh: true },
     scope,
   )
   for (const warehouse of warehouses) {
@@ -715,12 +723,16 @@ async function lockCandidateBalances(
       deletedAt: null,
     },
     {
-      populate: ['lot', 'location'],
       lockMode: LockMode.PESSIMISTIC_WRITE,
       orderBy: { catalogVariantId: 'asc', createdAt: 'asc', id: 'asc' },
     },
     scope,
   )
+  // Populate outside the locking query so `wms_warehouse_locations` and
+  // `wms_inventory_lots` are not locked `FOR UPDATE` (see listCandidateBalances).
+  if (balances.length > 0 && typeof em.populate === 'function') {
+    await em.populate(balances, ['lot', 'location'])
+  }
   const reservable: InventoryBalance[] = []
   for (const balance of balances) {
     ensureTenantScope(ctx, balance.tenantId)

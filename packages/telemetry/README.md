@@ -334,6 +334,7 @@ clamped to at most the export interval so startup never fails.
 | `om.command.duration` | histogram | `s` | `command.id`, `command.mode=execute\|redo\|undo`, `outcome=ok\|error` |
 | `om.encryption.dek_cache` | counter | `{lookup}` | `cache=service\|derived`, `outcome=hit\|miss\|coalesced` |
 | `om.encryption.decrypt.duration` | histogram | `s` | none |
+| `om.ratelimit.overruns` | counter | `{overrun}` | `outcome=limited_429\|fail_closed_503\|fail_open_degraded`, `source=store\|admission\|api_key_verify\|http_fallback` |
 
 Access-log gauges join the process sampler only while a stage has accepted
 pending work and emit a final zero before unregistering. Capacity rejections
@@ -364,6 +365,16 @@ BullMQ (`async`) or Local strategies, alongside the existing `om.errors`
 `GCP Pub/Sub`, `Azure Storage`) rely on broker dead-letter queue (DLQ) metrics
 because `driver-runtime.ts` always returns `retry` and the broker owns
 dead-lettering.
+
+`om.ratelimit.overruns` increments once per rate-limit overrun or degradation
+decision (`limited_429`, `fail_closed_503`, `fail_open_degraded`) across
+counter-store limiters, regional admission guards, API-key verification
+throttling, and unattributed custom `429` responses. Its labels are restricted
+to the closed `{outcome, source}` enum (at most 12 series; never carrying
+routes, policies, tenant/organization IDs, or client identifiers), and both
+metric emission and in-process observer dispatch are isolated in separate
+`try/catch` blocks so sink failures never throw into rate-limit callers or
+re-enter `reportTelemetryError`.
 
 Pool acquisition wait is recorded per `pool.connect` call, including failed
 promise and callback acquisitions, and includes opening a new connection when

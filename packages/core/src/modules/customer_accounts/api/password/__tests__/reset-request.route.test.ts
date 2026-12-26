@@ -71,6 +71,9 @@ describe('customer /api/customer_accounts/password/reset-request — account-ind
     expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
       compoundIdentifier: 'buyer@example.com',
     }))
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.not.objectContaining({
+      accountConfig: expect.anything(),
+    }))
     expect(readBoundedRequestBytes).toHaveBeenCalledTimes(1)
     expect(mockEnqueue).toHaveBeenCalledTimes(1)
     expect(mockEnqueue).toHaveBeenCalledWith({ email: 'buyer@example.com', tenantId, locale: 'en' })

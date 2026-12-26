@@ -20,4 +20,17 @@ describe('resolveLoginClientMeta', () => {
       occurredAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
     })
   })
+
+  it('preserves the full IPv6 host address in login audit metadata', () => {
+    const container = createContainer()
+    container.register('rateLimiterService', asValue({ trustProxyDepth: 1 }))
+    const request = new Request('https://example.test/api/auth/login', {
+      headers: { 'x-forwarded-for': '2001:db8:1:2::cafe:babe', 'user-agent': 'TestBrowser' },
+    })
+    expect(resolveLoginClientMeta(request, container)).toEqual({
+      ip: '2001:db8:1:2::cafe:babe',
+      userAgent: 'TestBrowser',
+      occurredAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    })
+  })
 })
