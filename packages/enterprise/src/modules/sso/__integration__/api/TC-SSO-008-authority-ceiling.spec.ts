@@ -6,7 +6,6 @@ import {
   createUserFixture,
   deleteOrganizationIfExists,
   deleteRoleIfExists,
-  deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { apiRequest, getAuthToken, postForm, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
@@ -83,11 +82,11 @@ async function withAuthorityFixture(
           'select id from sso_configs where organization_id = $1 and tenant_id = $2',
           [cleanupOrganizationId, tenantId],
         )
-        const users = await client.query<{ id: string }>(
-          'select id from users where organization_id = $1 and tenant_id = $2',
-          [cleanupOrganizationId, tenantId],
-        )
         for (const config of configs.rows) if (!configIds.includes(config.id)) configIds.push(config.id)
+        const users = await client.query<{ id: string }>(
+          'select distinct user_id as id from sso_identities where sso_config_id = any($1::uuid[]) and organization_id = $2 and tenant_id = $3',
+          [configIds, cleanupOrganizationId, tenantId],
+        )
         for (const user of users.rows) if (!userIds.includes(user.id)) userIds.push(user.id)
         const tokens = await client.query<{ id: string }>(
           'select id from scim_tokens where sso_config_id = any($1::uuid[]) and organization_id = $2 and tenant_id = $3',
@@ -105,7 +104,15 @@ async function withAuthorityFixture(
       }).catch(() => undefined)
       await apiRequest(request, 'DELETE', `/api/sso/config/${configId}`, { token: adminToken }).catch(() => undefined)
     }
-    for (const userId of [...userIds].reverse()) await deleteUserIfExists(request, adminToken, userId)
+    if (organizationId) {
+      for (const userId of [...userIds].reverse()) {
+        const deleted = await apiRequest(request, 'DELETE', `/api/auth/users?id=${encodeURIComponent(userId)}`, {
+          token: adminToken,
+          headers: { Cookie: `om_selected_org=${organizationId}` },
+        })
+        expect([200, 404], `Deleting authority fixture user ${userId} should succeed or already be absent`).toContain(deleted.status())
+      }
+    }
     for (const roleId of [...roleIds].reverse()) await deleteRoleIfExists(request, adminToken, roleId)
     await deleteOrganizationIfExists(request, adminToken, organizationId)
     if (organizationId) {
