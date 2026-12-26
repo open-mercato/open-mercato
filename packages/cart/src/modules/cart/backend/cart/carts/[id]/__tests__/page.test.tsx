@@ -481,8 +481,16 @@ describe('CartAdminDetailPage', () => {
           source: 'app',
           loader: async () => ({
             metadata: { id: SECTION_WIDGET_ID, title: 'Cart detail section', features: ['cart.carts.view'] },
-            Widget: ({ context, data }: { context: CartDetailInjectionContext; data?: CartAdminDetailResponse }) => (
-              <output data-testid="cart-injected-section">
+            Widget: ({
+              context,
+              data,
+              disabled,
+            }: {
+              context: CartDetailInjectionContext
+              data?: CartAdminDetailResponse
+              disabled?: boolean
+            }) => (
+              <output data-testid="cart-injected-section" data-disabled={String(Boolean(disabled))}>
                 Section {context.resourceKind}:{context.resourceId} lines={data?.cart?.lines.length ?? 0}
               </output>
             ),
@@ -567,7 +575,7 @@ describe('CartAdminDetailPage', () => {
       expect(await screen.findByTestId('cart-injected-section')).toHaveTextContent(`Section cart.cart:${CART_ID} lines=0`)
     })
 
-    it('disables injected header actions while Re-price is in flight', async () => {
+    it('disables injected header actions and sections while Re-price is in flight', async () => {
       grantedFeatures = ['cart.carts.view', 'cart.carts.manage']
       mockDetail(makeDetail())
       let resolveReprice!: (value: unknown) => void
@@ -575,13 +583,21 @@ describe('CartAdminDetailPage', () => {
       await renderReady()
 
       const injectedAction = await screen.findByTestId('cart-injected-header-action')
+      const injectedSection = await screen.findByTestId('cart-injected-section')
       expect(injectedAction).toBeEnabled()
+      expect(injectedSection).toHaveAttribute('data-disabled', 'false')
 
       fireEvent.click(screen.getByRole('button', { name: 'Re-price' }))
-      await waitFor(() => expect(injectedAction).toBeDisabled())
+      await waitFor(() => {
+        expect(injectedAction).toBeDisabled()
+        expect(injectedSection).toHaveAttribute('data-disabled', 'true')
+      })
 
       resolveReprice({ ok: true, status: 200, result: {} })
-      await waitFor(() => expect(injectedAction).toBeEnabled())
+      await waitFor(() => {
+        expect(injectedAction).toBeEnabled()
+        expect(injectedSection).toHaveAttribute('data-disabled', 'false')
+      })
     })
 
     it.each([403, 404, 500])('keeps injection spots unmounted after a %i response', async (status) => {
