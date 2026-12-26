@@ -14,8 +14,8 @@ export const integrationMeta = { dependsOnModules: ['customers', 'currencies', '
  *
  * The KPI bar used to fall back to a hard-coded PLN when no deal carried a currency, so a
  * company with no deals showed "PLN 0" in every tenant. `GET /api/customers/companies/[id]`
- * now reports `kpis.dealCurrency` as: active deal currency → any deal currency → the company
- * organization's base currency → null, and the tile formats a plain number when it is null.
+ * reports separate subtotals by currency. Only an empty active pipeline can use the
+ * organization's base currency to display zero.
  * The base-currency fallback is resolved on every read (also on a CRUD-cache hit), so a base
  * currency change shows up immediately rather than after the detail cache TTL.
  *
@@ -28,6 +28,8 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:3000'
 
 type CompanyKpis = {
   activeDealsCount: number
+  activeDealsValue: number | null
+  activeDealsBreakdown: { totals: Array<{ currencyCode: string; amount: string }>; missingCurrencyCount: number }
   dealCurrency: string | null
   ltvValue: number | null
   ltvCurrency?: string | null
@@ -134,7 +136,7 @@ async function readKpiTile(
   }
   const tile = page.getByTestId('company-kpi-tile').filter({ hasText: input.title })
   await expect(tile).toBeVisible({ timeout: 20_000 })
-  const value = tile.locator('p > span').first()
+  const value = tile.locator('p > span, p:text-is("--")').first()
   await expect(value).toBeVisible()
   return ((await value.textContent()) ?? '').trim()
 }
@@ -354,7 +356,10 @@ test.describe('TC-CRM-8242: company Active deals KPI currency', () => {
       const tileInput = { organizationId, tenantId: fixtures.tenantId, companyId }
       const activeTile = await readKpiTile(page, { ...tileInput, title: /ACTIVE DEALS/i })
       expect(activeTile).toMatch(/€/)
-      expect(activeTile).toMatch(/1[,.\s\u00a0\u202f]?200/)
+      expect(activeTile).toMatch(/700/)
+      expect(kpis.activeDealsValue).toBeNull()
+      expect(kpis.activeDealsBreakdown.missingCurrencyCount).toBe(1)
+      await expect(page.getByTestId('company-kpi-tile').filter({ hasText: /ACTIVE DEALS/i })).toContainText('1 without a currency')
       const ltvTile = await readKpiTile(page, { ...tileInput, title: /CUSTOMER VALUE/i })
       expect(ltvTile, 'LTV tile is a GBP amount').toMatch(/£/)
       expect(ltvTile).toMatch(/4[,.\s\u00a0\u202f]?000/)
@@ -362,7 +367,7 @@ test.describe('TC-CRM-8242: company Active deals KPI currency', () => {
     })
   })
 
-  test('formats a plain number when neither the deal nor the organization has a currency', async ({ page, request }) => {
+  test('shows missing currency separately when no amount can be labelled', async ({ page, request }) => {
     test.slow()
     await withFixtures(request, async (fixtures) => {
       const organizationId = await createOrganization(request, fixtures, 'no-base')
@@ -380,7 +385,33 @@ test.describe('TC-CRM-8242: company Active deals KPI currency', () => {
 
       await login(page, 'superadmin')
       const tile = await readActiveDealsTile(page, organizationId, fixtures.tenantId, companyId)
-      expect(tile, 'plain number without any currency').toMatch(/^2[,.\s  ]?345$/)
+      expect(tile).toBe('--')
+      expect(kpis.activeDealsBreakdown).toEqual({ totals: [], missingCurrencyCount: 1 })
+    })
+  })
+
+  test('shows separate currencies in both active and won totals', async ({ request, page }) => {
+    test.slow()
+    await withFixtures(request, async (fixtures) => {
+      const organizationId = await createOrganization(request, fixtures, 'per-currency')
+      const companyId = await createCompany(request, fixtures, organizationId)
+      for (const status of ['open', 'win'] as const) {
+        for (const valueCurrency of status === 'open' ? ['USD', 'EUR'] : ['EUR', 'USD']) {
+          await createDeal(request, fixtures, { organizationId, companyId, valueAmount: 100, valueCurrency, status })
+        }
+      }
+      const totals = [{ currencyCode: 'EUR', amount: '100' }, { currencyCode: 'USD', amount: '100' }]
+      expect(await readKpis(request, fixtures, companyId, organizationId)).toMatchObject({
+        activeDealsValue: null, dealCurrency: null, activeDealsBreakdown: { totals, missingCurrencyCount: 0 },
+        ltvValue: null, ltvCurrency: null, ltvBreakdown: { totals, missingCurrencyCount: 0 },
+      })
+      await login(page, 'superadmin')
+      for (const title of [/ACTIVE DEALS/i, /CUSTOMER VALUE/i]) {
+        const value = await readKpiTile(page, { organizationId, tenantId: fixtures.tenantId, companyId, title })
+        expect(value).toContain('€100')
+        expect(value).toContain('$100')
+        expect(value).not.toContain('200')
+      }
     })
   })
 

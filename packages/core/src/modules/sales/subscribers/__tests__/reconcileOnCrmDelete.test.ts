@@ -67,6 +67,30 @@ describe('sales reconcile subscribers on CRM delete', () => {
     expect(quoteCall?.data).toEqual({ customerEntityId: null })
   })
 
+  test('clears only matching live references, including contacts on another customer’s document', async () => {
+    const { em, calls } = makeEm()
+    const scope = { tenantId: 'tenant', organizationId: 'org' }
+    const deletedAddressIds = ['billing', 'shipping']
+    const event = { ...scope, entityId: 'person', id: 'profile', deletedAddressIds }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      calls.length = 0
+      await reconcileOnCustomerDelete(event, makeCtx(em))
+      for (const document of [SalesOrder, SalesQuote]) {
+        expect(calls.filter(call => call.entity === document)).toEqual([
+          { entity: document, where: { ...scope, customerEntityId: 'person' }, data: { customerEntityId: null } },
+          { entity: document, where: { ...scope, customerContactId: 'profile' }, data: { customerContactId: null } },
+          { entity: document, where: { ...scope, billingAddressId: { $in: deletedAddressIds } }, data: { billingAddressId: null } },
+          { entity: document, where: { ...scope, shippingAddressId: { $in: deletedAddressIds } }, data: { shippingAddressId: null } },
+        ])
+      }
+    }
+  })
+
+  test('propagates person cleanup failures for retry by the persistent subscriber', async () => {
+    const em = { nativeUpdate: jest.fn().mockRejectedValue(new Error('db down')) }
+    await expect(reconcileOnCustomerDelete({ tenantId: 'tenant', id: 'person' }, makeCtx(em))).rejects.toThrow('db down')
+  })
+
   test('person delete falls back to payload.id when entityId is missing', async () => {
     const { em, calls } = makeEm()
     const legacyId = '00000000-0000-0000-0000-000000000003'

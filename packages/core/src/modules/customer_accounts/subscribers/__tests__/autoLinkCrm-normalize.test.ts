@@ -4,6 +4,11 @@ import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/
 
 const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
+const mockEmit = jest.fn()
+
+jest.mock('../../events', () => ({
+  emitCustomerAccountsEvent: (...args: unknown[]) => mockEmit(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
@@ -352,5 +357,84 @@ describe('autoLinkCrm — person-invited users get a company scope key (#4362)',
     await handle({ id: userId, tenantId, organizationId }, makeCtx(em))
 
     expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe.each(['created', 'verified'])('CRM person uniqueness when an account is %s', (trigger) => {
+  const scope = { tenantId, organizationId }
+  const email = 'buyer@example.test'
+  const user = {
+    ...scope, id: userId, email: '  BUYER@example.test ', emailHash: 'email-digest',
+    isActive: true, emailVerifiedAt: new Date(), personEntityId: null, customerEntityId: null,
+  }
+  const person = { ...scope, id: personEntityId, primaryEmail: email }
+  const em = { findOne: jest.fn(), nativeUpdate: jest.fn() }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockFindOneWithDecryption.mockResolvedValue(user)
+  })
+
+  async function deliver() {
+    const { default: handle } = trigger === 'created'
+      ? await import('../autoLinkCrm')
+      : await import('../autoLinkCrmOnVerification')
+    const payload = trigger === 'created' ? { ...scope, id: userId } : { ...scope, userId }
+    await handle(payload, { ...makeCtx(em), ...scope })
+  }
+
+  it('leaves no match unlinked, including stale index hits with a different decrypted email', async () => {
+    mockFindWithDecryption.mockResolvedValue([{ ...person, primaryEmail: 'someone@example.test' }])
+    await deliver()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('finds the only matching person after a full page of unindexed records', async () => {
+    const firstPage = Array.from({ length: 500 }, (_, index) => ({
+      ...scope, id: 'other-' + index, primaryEmail: 'other@example.test',
+    }))
+    mockFindWithDecryption.mockResolvedValueOnce(firstPage).mockResolvedValueOnce([person])
+    await deliver()
+    expect(mockFindWithDecryption).toHaveBeenNthCalledWith(2, expect.anything(), CustomerEntity, expect.objectContaining({
+      ...scope, kind: 'person', deletedAt: null, id: { $gt: 'other-499' },
+      $or: [{ primaryEmailHash: { $in: expect.any(Array) } }, { primaryEmailHash: null }],
+    }), expect.objectContaining({ limit: 500, orderBy: { id: 'asc' }, disableIdentityMap: true }), scope)
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      CustomerUser, expect.objectContaining({ ...scope, id: userId, personEntityId: null, customerEntityId: null }),
+      { personEntityId },
+    )
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('reports an ambiguous match spanning indexed and unindexed pages without assigning either company', async () => {
+    const firstPage = Array.from({ length: 499 }, (_, index) => ({
+      ...scope, id: 'other-' + index, primaryEmail: 'other@example.test',
+    }))
+    mockFindWithDecryption.mockResolvedValueOnce([{ ...person, primaryEmailHash: 'email-digest' }, ...firstPage])
+      .mockResolvedValueOnce([{ ...person, id: linkedPersonId, primaryEmailHash: null, primaryEmail: ' Buyer@example.test ' }])
+    await deliver()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(mockEmit).toHaveBeenCalledWith('customer_accounts.user.crm_link_ambiguous', {
+      ...scope, id: userId, userId, email, matchCount: 2,
+    }, scope)
+  })
+
+  it('does not claim uniqueness if another candidate is unreadable', async () => {
+    mockFindWithDecryption.mockResolvedValue([person, {
+      ...person, id: linkedPersonId, primaryEmail: 'AAAAAAAAAAAAAAAA:YWJj:AAAAAAAAAAAAAAAAAAAAAA==:v1',
+    }])
+    await deliver()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('honors an explicit person and company without matching by email', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce({ ...user, personEntityId, customerEntityId: companyEntityId })
+      .mockResolvedValueOnce({ id: companyEntityId, kind: 'company' })
+    await deliver()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 })

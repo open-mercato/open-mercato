@@ -500,6 +500,10 @@ export class CustomerCompanyRelationshipType {
 @Entity({ tableName: 'customer_deals' })
 @Index({ name: 'customer_deals_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
 @Index({
+  name: 'customer_deals_closed_at_idx',
+  expression: 'create index "customer_deals_closed_at_idx" on "customer_deals" ("tenant_id", "organization_id", "closed_at") where "deleted_at" is null and "closed_at" is not null',
+})
+@Index({
   name: 'customer_deals_closure_stats_idx',
   properties: ['organizationId', 'tenantId', 'closureOutcome', 'updatedAt'],
 })
@@ -554,6 +558,9 @@ export class CustomerDeal {
 
   @Property({ name: 'expected_close_at', type: Date, nullable: true })
   expectedCloseAt?: Date | null
+
+  @Property({ name: 'closed_at', type: Date, nullable: true })
+  closedAt?: Date | null
 
   @Property({ name: 'owner_user_id', type: 'uuid', nullable: true })
   ownerUserId?: string | null

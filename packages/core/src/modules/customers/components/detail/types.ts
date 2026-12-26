@@ -87,6 +87,7 @@ export type DealSummary = {
   valueCurrency?: string | null
   probability?: number | string | null
   expectedCloseAt?: string | null
+  closedAt?: string | null
   description?: string | null
   ownerUserId?: string | null
   source?: string | null

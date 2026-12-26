@@ -1262,7 +1262,7 @@ export function DealForm({
         const expectedCloseAt =
           parsed.data.expectedCloseAt && parsed.data.expectedCloseAt.length
             ? new Date(parsed.data.expectedCloseAt).toISOString()
-            : undefined
+            : mode === 'edit' && initialValues?.expectedCloseAt && 'expectedCloseAt' in values ? null : undefined
         const personIds = sanitizeIdList(parsed.data.personIds)
         const companyIds = sanitizeIdList(parsed.data.companyIds)
         const base: DealFormBaseValues = {
@@ -1285,7 +1285,7 @@ export function DealForm({
           expectedCloseAt,
           description: parsed.data.description && parsed.data.description.length
             ? parsed.data.description
-            : undefined,
+            : mode === 'edit' && initialValues?.description && 'description' in values ? null : undefined,
           // `base` is an explicit allow-list: a field omitted here never reaches the API.
           // An empty picker sends `null` rather than being omitted, because clearing an owner
           // is supported (spec D5) and the update command distinguishes the two — an explicit
@@ -1309,7 +1309,7 @@ export function DealForm({
         setPending(false)
       }
     },
-    [hasCalculatedValue, hasInitialDealType, isSubmitting, mode, onSubmit, pending, showAssociationsGroup, t],
+    [hasCalculatedValue, hasInitialDealType, initialValues, isSubmitting, mode, onSubmit, pending, showAssociationsGroup, t],
   )
 
   return (

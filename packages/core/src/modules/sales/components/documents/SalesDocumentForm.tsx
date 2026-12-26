@@ -78,7 +78,7 @@ import { useSalesChannelsEnabled } from '../useSalesChannelsEnabled'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { SalesOrderDraftLines, createSalesOrderLineDraft, type SalesOrderLineDraft } from './SalesOrderDraftLines'
 import { SalesDocumentNoteField } from './SalesDocumentNoteField'
-import { normalizeAddressDraft } from './normalizeAddressDraft'
+import { customerAddressInput, normalizeAddressDraft } from './normalizeAddressDraft'
 import { asAddressValues, selectAddressValuesForCopy } from './addressCustomValueClient'
 
 const logger = createLogger('sales')
@@ -798,9 +798,28 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
   const emailValue = typeof values.customerEmail === 'string' ? values.customerEmail : ''
   const emailFieldId = React.useId()
   const nameFieldId = React.useId()
-  // The e-mail the form filled in from the picked customer. Clearing that customer takes
-  // it away again, so the duplicate check does not offer the customer the user just removed.
-  const autoFilledEmailRef = React.useRef<string | null>(null)
+  const emailRevision = React.useRef(0)
+  const manualRecipient = React.useRef(false)
+  React.useEffect(() => () => { emailRevision.current += 1 }, [])
+
+  const selectCustomer = (next: string | null, option?: Pick<CustomerOption, 'primaryEmail' | 'kind'>) => {
+    if (next === values.customerEntityId) return
+    const revision = ++emailRevision.current
+    resetAddressFormState(setValue)
+    setValue('customerEntityId', next)
+    const email = option?.primaryEmail?.trim()
+    if (next || !manualRecipient.current) setValue('customerEmail', email || '')
+    manualRecipient.current = false
+    if (next && !email) {
+      void fetchCustomerEmail(next, option?.kind).then((email) => {
+        if (email && emailRevision.current === revision) setValue('customerEmail', email)
+      })
+    }
+    loadAddresses(next).then((addresses) => {
+      const primary = addresses.find((address) => address.isPrimary)
+      if (primary) setValue('shippingAddressId', primary.id)
+    }).catch((err) => { logger.error('sales.documents.autoSelectAddress', { err }) })
+  }
   const { duplicate, checking } = useEmailDuplicateCheck(emailValue, {
     disabled: !customersEnabled,
     debounceMs: 400,
@@ -811,44 +830,7 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
       {customersEnabled && <div className="space-y-3">
         <LookupSelect
           value={typeof values.customerEntityId === 'string' ? values.customerEntityId : null}
-          onChange={(next) => {
-            if (next !== values.customerEntityId) {
-              resetAddressFormState(setValue)
-            }
-            setValue('customerEntityId', next)
-            if (!next) {
-              if (autoFilledEmailRef.current && autoFilledEmailRef.current === values.customerEmail) {
-                setValue('customerEmail', '')
-              }
-              autoFilledEmailRef.current = null
-            }
-            loadAddresses(next).then((addrs) => {
-              const primary = addrs.find((addr) => addr.isPrimary)
-              if (primary) {
-                setValue('shippingAddressId', primary.id)
-              }
-            }).catch((err) => { logger.error('sales.documents.autoSelectAddress', { err }) })
-            if (next) {
-              const match = customers.find((entry) => entry.id === next)
-              const possibleEmail =
-                typeof match?.primaryEmail === 'string' && match.primaryEmail.length
-                  ? match.primaryEmail
-                  : null
-              if (possibleEmail) {
-                autoFilledEmailRef.current = possibleEmail
-                setValue('customerEmail', possibleEmail)
-              } else {
-                fetchCustomerEmail(next, match?.kind)
-                  .then((email) => {
-                    if (email) {
-                      autoFilledEmailRef.current = email
-                      setValue('customerEmail', email)
-                    }
-                  })
-                  .catch(() => {})
-              }
-            }
-          }}
+          onChange={(next) => selectCustomer(next, customers.find(entry => entry.id === next))}
           fetchItems={async (query) => {
             const options = await loadCustomers(query)
             return options.map<LookupSelectItem>((opt) => ({
@@ -881,18 +863,7 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
                   }
                   return [next, ...prev]
                 })
-                setValue('customerEntityId', id)
-                resetAddressFormState(setValue)
-                loadAddresses(id).then((addrs) => {
-                  const primary = addrs.find((addr) => addr.isPrimary)
-                  if (primary) {
-                    setValue('shippingAddressId', primary.id)
-                  }
-                }).catch((err) => { logger.error('sales.documents.autoSelectAddress', { err }) })
-                if (email && !values.customerEmail) {
-                  autoFilledEmailRef.current = email
-                  setValue('customerEmail', email)
-                }
+                selectCustomer(id, { kind, primaryEmail: !values.customerEntityId && emailValue ? emailValue : email })
               }}
             />
           }
@@ -920,7 +891,11 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
         <EmailInput
           id={emailFieldId}
           value={emailValue}
-          onChange={(event) => setValue('customerEmail', event.target.value)}
+          onChange={(event) => {
+            emailRevision.current += 1
+            manualRecipient.current = true
+            setValue('customerEmail', event.target.value)
+          }}
           placeholder={t('sales.documents.form.email.placeholder', 'Email used for the document')}
           spellCheck={false}
         />
@@ -933,6 +908,7 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
               <LinkButton
                 type="button"
                 onClick={() => {
+                  emailRevision.current += 1
                   setValue('customerEntityId', duplicate.id)
                   resetAddressFormState(setValue)
                   loadAddresses(duplicate.id)
@@ -1067,7 +1043,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         const item = call.result.items[0]
         const email =
           (typeof item?.primary_email === 'string' && item.primary_email) ||
-          (typeof (item as any)?.primaryEmail === 'string' && (item as any).primaryEmail) ||
+          (typeof item?.primaryEmail === 'string' && item.primaryEmail) ||
           null
         if (email) {
           setCustomers((prev) =>
@@ -1179,6 +1155,8 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
             postalCode: typeof item.postal_code === 'string' ? item.postal_code : null,
             country: typeof item.country === 'string' ? item.country : null,
             companyName: typeof item.company_name === 'string' ? item.company_name : null,
+            recipientName: typeof item.recipient_name === 'string' ? item.recipient_name : null,
+            phone: typeof item.phone === 'string' ? item.phone : null,
           }
           const name = typeof item.name === 'string' ? item.name.trim() : ''
           const summary = formatAddressString(value, addressFormat)
@@ -1804,37 +1782,17 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         let shippingId = payload.shippingAddressId as string | undefined
         let billingId = payload.billingAddressId as string | undefined
         if (customersEnabled && base.customerEntityId && shippingSnapshot && base.saveShippingAddress) {
-          const res = await createCrud<{ id?: string }>('customers/addresses', {
-            entityId: base.customerEntityId,
-            addressLine1: shippingSnapshot.addressLine1 ?? shippingSnapshot.name ?? 'Address',
-            name: shippingSnapshot.name ?? undefined,
-            addressLine2: shippingSnapshot.addressLine2 ?? undefined,
-            buildingNumber: shippingSnapshot.buildingNumber ?? undefined,
-            flatNumber: shippingSnapshot.flatNumber ?? undefined,
-            city: shippingSnapshot.city ?? undefined,
-            region: shippingSnapshot.region ?? undefined,
-            postalCode: shippingSnapshot.postalCode ?? undefined,
-            country: shippingSnapshot.country ?? undefined,
-            purpose: shippingSnapshot.purpose ?? undefined,
-            isPrimary: shippingSnapshot.isPrimary ?? undefined,
-          })
+          const res = await createCrud<{ id?: string }>(
+            'customers/addresses',
+            customerAddressInput(base.customerEntityId, shippingSnapshot, t('sales.documents.detail.addresses.itemLabel')),
+          )
           if (res?.result?.id) shippingId = res.result.id
         }
         if (customersEnabled && base.customerEntityId && billingSnapshot && base.saveBillingAddress) {
-          const res = await createCrud<{ id?: string }>('customers/addresses', {
-            entityId: base.customerEntityId,
-            addressLine1: billingSnapshot.addressLine1 ?? billingSnapshot.name ?? 'Address',
-            name: billingSnapshot.name ?? undefined,
-            addressLine2: billingSnapshot.addressLine2 ?? undefined,
-            buildingNumber: billingSnapshot.buildingNumber ?? undefined,
-            flatNumber: billingSnapshot.flatNumber ?? undefined,
-            city: billingSnapshot.city ?? undefined,
-            region: billingSnapshot.region ?? undefined,
-            postalCode: billingSnapshot.postalCode ?? undefined,
-            country: billingSnapshot.country ?? undefined,
-            purpose: billingSnapshot.purpose ?? undefined,
-            isPrimary: billingSnapshot.isPrimary ?? undefined,
-          })
+          const res = await createCrud<{ id?: string }>(
+            'customers/addresses',
+            customerAddressInput(base.customerEntityId, billingSnapshot, t('sales.documents.detail.addresses.itemLabel')),
+          )
           if (res?.result?.id) billingId = res.result.id
         }
         if (!base.useCustomShipping && shippingId) payload.shippingAddressId = shippingId

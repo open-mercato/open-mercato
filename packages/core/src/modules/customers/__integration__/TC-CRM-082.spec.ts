@@ -22,8 +22,8 @@ import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mer
  *   are available; partial conversions are disclosed via `convertedAll` / `missingRateCurrencies`.
  * - `activeDeals.value` / `pipelineValue.value` aggregate OPEN deals (status ∈ {open, in_progress}
  *   AND closure_outcome IS NULL — a recorded closure outcome closes a deal on its own).
- * - `wonThisQuarter` counts deals (status='win' OR closure_outcome='won') whose `updated_at` falls
- *   in the current quarter — a freshly-created `win` deal qualifies (updated_at = now).
+ * - `wonThisQuarter` counts deals (status='win' OR closure_outcome='won') whose `closed_at` falls
+ *   in the current quarter — a freshly-created `win` deal qualifies (closed_at = now).
  * - `needAttention` = open + overdue (expected_close_at < today) ∪ stuck deals, both sides using
  *   the same open-deal predicate.
  * - Requires auth: an unauthenticated GET returns 401.
@@ -188,7 +188,7 @@ test.describe('TC-CRM-082: Deals KPI summary endpoint', () => {
         expectedCloseAt: overdueIso,
       }));
 
-      // 1 WIN deal (updated_at = now → counts in wonThisQuarter + win rate). Not "open" → excluded
+      // 1 WIN deal (closed_at = now → counts in wonThisQuarter + win rate). Not "open" → excluded
       // from activeDeals/pipelineValue.
       dealIds.push(await createDealFixture(request, token, {
         title: `TC-CRM-082 Won ${stamp}`,

@@ -34,10 +34,10 @@ import {
   CustomerPersonProfile,
 } from '../data/entities'
 import {
-  captureInteractionRestoreDetails,
+  loadInteractionSnapshots,
   omitInteractionRestoreDetails,
   restoreInteractionRestoreDetails,
-  type InteractionRestoreDetails,
+  type InteractionSnapshot,
 } from './interactionRestoreDetails'
 import {
   labelAssignmentIndexEntries,
@@ -260,28 +260,6 @@ type CompanyTodoSnapshot = {
   createdByUserId: string | null
 }
 
-type CompanyInteractionSnapshot = {
-  id: string
-  interactionType: string
-  title: string | null
-  body: string | null
-  status: string
-  scheduledAt: Date | null
-  timezone?: string | null
-  occurredAt: Date | null
-  priority: number | null
-  authorUserId: string | null
-  ownerUserId: string | null
-  appearanceIcon: string | null
-  appearanceColor: string | null
-  source: string | null
-  dealId: string | null
-  createdAt: Date
-  updatedAt: Date
-  deletedAt: Date | null
-  custom?: Record<string, unknown>
-} & InteractionRestoreDetails
-
 type CompanyUpdateSnapshot = {
   entity: {
     id: string
@@ -291,6 +269,7 @@ type CompanyUpdateSnapshot = {
     description: string | null
     ownerUserId: string | null
     createdByUserId: string | null
+    createdAt?: Date
     primaryEmail: string | null
     primaryPhone: string | null
     status: string | null
@@ -321,17 +300,14 @@ type CompanyUpdateSnapshot = {
   tagIds: string[]
   relationshipTypes?: CompanyRelationshipTypeRow[]
   custom?: Record<string, unknown>
+}
+
+type CompanySnapshot = CompanyUpdateSnapshot & {
   deals: Array<{
     id: string
     dealId: string
     createdAt: Date
   }>
-  members: Array<{
-    profileId: string
-  }>
-}
-
-type CompanySnapshot = Omit<CompanyUpdateSnapshot, 'members'> & {
   members: Array<{
     profileId: string
     personEntityId: string
@@ -340,7 +316,7 @@ type CompanySnapshot = Omit<CompanyUpdateSnapshot, 'members'> & {
   comments: CompanyCommentSnapshot[]
   activities: CompanyActivitySnapshot[]
   todos: CompanyTodoSnapshot[]
-  interactions: CompanyInteractionSnapshot[]
+  interactions: InteractionSnapshot[]
 }
 
 type CompanyRelationshipTypeChange = ReturnType<typeof stageCompanyRelationshipTypeReplacement>
@@ -414,20 +390,6 @@ async function loadCompanySnapshot(
   const profile = populatedProfile ?? await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
   if (!profile) return null
   const tagIds = await loadEntityTagIds(em, entity)
-  const deals = await findWithDecryption(
-    em,
-    CustomerDealCompanyLink,
-    { company: entity, deal: scope },
-    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
-    scope,
-  )
-  const members = await findWithDecryption(
-    em,
-    CustomerPersonProfile,
-    { company: entity, ...scope },
-    { orderBy: { createdAt: 'asc' }, populate: ['entity'] },
-    scope,
-  )
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: COMPANY_ENTITY_ID,
     recordId: profile.id,
@@ -449,6 +411,7 @@ async function loadCompanySnapshot(
       description: entity.description ?? null,
       ownerUserId: entity.ownerUserId ?? null,
       createdByUserId: entity.createdByUserId ?? null,
+      ...(options.includeRestoreDetails && { createdAt: entity.createdAt }),
       primaryEmail: entity.primaryEmail ?? null,
       primaryPhone: entity.primaryPhone ?? null,
       status: entity.status ?? null,
@@ -478,21 +441,23 @@ async function loadCompanySnapshot(
     },
     tagIds,
     custom,
-    deals: deals
-      .filter((link) => link.deal)
-      .map((link) => ({
-        id: link.id,
-        dealId: link.deal.id,
-        createdAt: link.createdAt,
-      })),
-  } satisfies Omit<CompanyUpdateSnapshot, 'members'>
-  if (options.updateOnly) {
-    return {
-      ...snapshot,
-      members: members.filter((member) => member.entity).map((member) => ({ profileId: member.id })),
-    }
-  }
+  } satisfies CompanyUpdateSnapshot
+  if (options.updateOnly) return snapshot
 
+  const deals = await findWithDecryption(
+    em,
+    CustomerDealCompanyLink,
+    { company: entity, deal: scope },
+    { orderBy: { createdAt: 'asc' }, populate: ['deal'] },
+    scope,
+  )
+  const members = await findWithDecryption(
+    em,
+    CustomerPersonProfile,
+    { company: entity, ...scope },
+    { orderBy: { createdAt: 'asc' }, populate: ['entity'] },
+    scope,
+  )
   const addresses = await findWithDecryption(
     em,
     CustomerAddress,
@@ -518,15 +483,15 @@ async function loadCompanySnapshot(
     scope,
   )
   const todoLinks = await em.find(CustomerTodoLink, { entity, ...scope }, { orderBy: { createdAt: 'asc' } })
-  const interactions = await findWithDecryption(
-    em,
-    CustomerInteraction,
-    { entity, ...scope },
-    { orderBy: { createdAt: 'asc' } },
-    scope,
-  )
   return {
     ...snapshot,
+    deals: deals
+      .filter((link) => link.deal)
+      .map((link) => ({
+        id: link.id,
+        dealId: link.deal.id,
+        createdAt: link.createdAt,
+      })),
     members: members
       .filter((member) => member.entity)
       .map((member) => ({
@@ -592,35 +557,7 @@ async function loadCompanySnapshot(
       createdAt: todo.createdAt,
       createdByUserId: todo.createdByUserId ?? null,
     })),
-    interactions: await Promise.all(
-      interactions.map(async (interaction) => ({
-        id: interaction.id,
-        interactionType: interaction.interactionType,
-        title: interaction.title ?? null,
-        body: interaction.body ?? null,
-        status: interaction.status,
-        scheduledAt: interaction.scheduledAt ?? null,
-        timezone: interaction.timezone ?? null,
-        occurredAt: interaction.occurredAt ?? null,
-        priority: interaction.priority ?? null,
-        authorUserId: interaction.authorUserId ?? null,
-        ownerUserId: interaction.ownerUserId ?? null,
-        appearanceIcon: interaction.appearanceIcon ?? null,
-        appearanceColor: interaction.appearanceColor ?? null,
-        source: interaction.source ?? null,
-        dealId: interaction.dealId ?? null,
-        createdAt: interaction.createdAt,
-        updatedAt: interaction.updatedAt,
-        deletedAt: interaction.deletedAt ?? null,
-        ...(options.includeRestoreDetails ? captureInteractionRestoreDetails(interaction) : {}),
-        custom: await loadCustomFieldSnapshot(em, {
-          entityId: INTERACTION_ENTITY_ID,
-          recordId: interaction.id,
-          tenantId: entity.tenantId,
-          organizationId: entity.organizationId,
-        }),
-      })),
-    ),
+    interactions: await loadInteractionSnapshots(em, entity, options.includeRestoreDetails),
   }
 }
 
@@ -806,10 +743,15 @@ async function restoreCompanyRelationshipTypes(
   em: EntityManager,
   company: CustomerEntity,
   target: CompanyRelationshipTypeRow[],
+  expected?: CompanyRelationshipTypeRow[],
 ): Promise<void> {
   const current = await loadCompanyRelationshipTypeRows(em, {
     companyEntityId: company.id, tenantId: company.tenantId, organizationId: company.organizationId,
   })
+  if (expected && !snapshotsEqual(current, expected)) {
+    const { translate } = await resolveTranslations()
+    throw conflict(translate('customers.companies.errors.undoConflict'))
+  }
   const targetIds = new Set(target.map((row) => row.id))
   const retained = current.filter((row) => targetIds.has(row.id))
   if (retained.length !== current.length) {
@@ -817,6 +759,23 @@ async function restoreCompanyRelationshipTypes(
     await em.flush()
   }
   stageCompanyRelationshipTypeRestore(em, company, target, retained)
+}
+
+function changedCompanyValues<Snapshot extends object>(
+  before: Snapshot,
+  after: Snapshot | undefined,
+  fields: (keyof Snapshot)[],
+): Partial<Snapshot> {
+  const values: Partial<Snapshot> = {}
+  const comparable = (value: unknown) => value instanceof Date ? value.toJSON() : value
+  for (const field of fields) {
+    if (!after || comparable(before[field]) !== comparable(after[field])) values[field] = before[field]
+  }
+  return values
+}
+
+function sameTags(left: string[], right: string[]): boolean {
+  return snapshotsEqual([...left].sort(), [...right].sort())
 }
 
 function companyTransaction<Result>(
@@ -857,6 +816,7 @@ async function stageCompanyRestore(ctx: CommandRuntimeContext, em: EntityManager
   }
   const entity = current ? Object.assign(current, entityValues) : em.create(CustomerEntity, {
     ...scope, ...entityValues, id: saved.entity.id, kind: 'company', createdByUserId: saved.entity.createdByUserId ?? null,
+    ...(saved.entity.createdAt && { createdAt: saved.entity.createdAt }),
   })
   if (saved.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, saved.entity.relationshipHealth)
   if (!current) em.persist(entity)
@@ -1389,6 +1349,17 @@ const updateCompanyCommand = {
         entity, ...scope,
       }, { refresh: true }, scope) : null
       if (payload.taxChange !== undefined && (!entity || entity.deletedAt || !profile)) throw identifierConflict(translate)
+      const parentAfter = payload.after?.profile.parentCompanyId
+      const restoreParent = !profile || before.profile.parentCompanyId !== parentAfter
+      if (profile && restoreParent && parentAfter !== undefined && (profile.parentCompanyId ?? null) !== parentAfter) {
+        throw conflict(translate('customers.companies.errors.undoConflict'))
+      }
+      const expectedTags = payload.after?.tagIds
+      const restoreTags = before.tagIds !== undefined && (!entity || !expectedTags || !sameTags(before.tagIds, expectedTags))
+      if (entity && restoreTags && expectedTags && !sameTags(await loadEntityTagIds(em, entity), expectedTags)) {
+        throw conflict(translate('customers.companies.errors.undoConflict'))
+      }
+      const restoreHealth = !entity || before.entity.relationshipHealth !== payload.after?.entity.relationshipHealth
       if (!entity) {
         entity = em.create(CustomerEntity, {
           id: before.entity.id,
@@ -1415,27 +1386,16 @@ const updateCompanyCommand = {
         })
         em.persist(entity)
       } else {
-        entity.displayName = before.entity.displayName
-        entity.description = before.entity.description
-        entity.ownerUserId = before.entity.ownerUserId
-        entity.primaryEmail = before.entity.primaryEmail
-        entity.primaryPhone = before.entity.primaryPhone
-        entity.status = before.entity.status
-        entity.lifecycleStage = before.entity.lifecycleStage
-        entity.source = before.entity.source
-        entity.temperature = before.entity.temperature
-        entity.renewalQuarter = before.entity.renewalQuarter
-        entity.nextInteractionAt = before.entity.nextInteractionAt
-        entity.nextInteractionName = before.entity.nextInteractionName
-        entity.nextInteractionRefId = before.entity.nextInteractionRefId
-        entity.nextInteractionIcon = before.entity.nextInteractionIcon
-        entity.nextInteractionColor = before.entity.nextInteractionColor
-        entity.isActive = before.entity.isActive
+        Object.assign(entity, changedCompanyValues(before.entity, payload.after?.entity, [
+          'displayName', 'description', 'ownerUserId', 'primaryEmail', 'primaryPhone', 'status', 'lifecycleStage',
+          'source', 'temperature', 'renewalQuarter', 'nextInteractionAt', 'nextInteractionName',
+          'nextInteractionRefId', 'nextInteractionIcon', 'nextInteractionColor', 'isActive',
+        ]))
         // Undo may only restore profile/custom fields, which never dirty the entity;
         // advance the optimistic-lock version so a stale tab cannot overwrite it (#7033).
         entity.updatedAt = new Date(Math.max(Date.now(), entity.updatedAt.getTime() + 1))
       }
-      if (before.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, before.entity.relationshipHealth)
+      if (restoreHealth && before.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, before.entity.relationshipHealth)
 
       if (!profile) {
         profile = em.create(CustomerCompanyProfile, {
@@ -1454,16 +1414,12 @@ const updateCompanyCommand = {
         })
         em.persist(profile)
       } else {
-        profile.legalName = before.profile.legalName
-        profile.brandName = before.profile.brandName
-        profile.domain = before.profile.domain
-        profile.websiteUrl = before.profile.websiteUrl
-        profile.industry = before.profile.industry
-        profile.sizeBucket = before.profile.sizeBucket
-        profile.annualRevenue = before.profile.annualRevenue
+        Object.assign(profile, changedCompanyValues(before.profile, payload.after?.profile, [
+          'legalName', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue',
+        ]))
       }
 
-      await applyCompanyParent(em, profile, entity, before.profile.parentCompanyId, true, true)
+      if (restoreParent) await applyCompanyParent(em, profile, entity, before.profile.parentCompanyId, true, true)
       await em.flush()
       const priorTaxId = payload.after ? payload.after.profile.taxId : profile.taxId ?? null
       const restoreLegacyVat = payload.taxChange === undefined &&
@@ -1473,65 +1429,19 @@ const updateCompanyCommand = {
           em, identifierScope(entity), profile, before.profile.taxId, payload.taxChange ?? undefined, translate, ctx, payload.after?.profile.taxId,
         )
         : null
-      await syncEntityTags(em, entity, before.tagIds, { ignoreMissing: true })
+      if (restoreTags) await syncEntityTags(em, entity, before.tagIds, { ignoreMissing: true })
       await em.flush()
       if (payload.relationshipTypes?.changed === true) {
-        await restoreCompanyRelationshipTypes(em, entity, payload.relationshipTypes.before)
+        await restoreCompanyRelationshipTypes(em, entity, payload.relationshipTypes.before, payload.relationshipTypes.after)
         await em.flush()
       }
 
-      await em.nativeDelete(CustomerDealCompanyLink, { company: entity })
-      if (before.deals?.length) {
-        const dealIds = before.deals.map((link) => link.dealId)
-        const deals = await findWithDecryption(
-          em,
-          CustomerDeal,
-          {
-            id: { $in: dealIds },
-            organizationId: entity.organizationId,
-            tenantId: entity.tenantId,
-          },
-          undefined,
-          { tenantId: entity.tenantId, organizationId: entity.organizationId },
-        )
-        const dealMap = new Map(deals.map((deal) => [deal.id, deal]))
-        for (const link of before.deals) {
-          const deal = dealMap.get(link.dealId)
-          if (!deal) continue
-          const restoredLink = em.create(CustomerDealCompanyLink, {
-            id: link.id,
-            deal,
-            company: entity,
-            createdAt: link.createdAt,
-          })
-          em.persist(restoredLink)
+      const resetValues = buildCustomFieldResetMap(before.custom, payload.after?.custom)
+      if (payload.after) {
+        for (const key of Object.keys(resetValues)) {
+          if (snapshotsEqual(before.custom?.[key], payload.after.custom?.[key])) delete resetValues[key]
         }
-        await em.flush()
       }
-
-      if (before.members?.length) {
-        const memberIds = before.members.map((member) => member.profileId)
-        const profiles = await findWithDecryption(
-          em,
-          CustomerPersonProfile,
-          {
-            id: { $in: memberIds },
-            organizationId: entity.organizationId,
-            tenantId: entity.tenantId,
-          },
-          undefined,
-          { tenantId: entity.tenantId, organizationId: entity.organizationId },
-        )
-        const profileMap = new Map(profiles.map((profile) => [profile.id, profile]))
-        for (const member of before.members) {
-          const profile = profileMap.get(member.profileId)
-          if (!profile) continue
-          profile.company = entity
-        }
-        await em.flush()
-      }
-
-      const resetValues = buildCustomFieldResetMap(before.custom, payload?.after?.custom)
       if (Object.keys(resetValues).length) {
         await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues, em)
       }
@@ -1839,7 +1749,7 @@ const deleteCompanyCommand =
         await sealCustomerAddressCustomValues(ctx.container, before.entity, address.addressCustomValues),
       ] as const)))
       const beforeTodos = (before as { todos?: CompanyTodoSnapshot[] }).todos ?? []
-      const beforeInteractions = (before as { interactions?: CompanyInteractionSnapshot[] }).interactions ?? []
+      const beforeInteractions = (before as { interactions?: InteractionSnapshot[] }).interactions ?? []
 
       let dealMap = new Map<string, CustomerDeal>()
       let restoredLabelAssignments: LabelAssignmentRestoreSnapshot[] = []

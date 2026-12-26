@@ -6,7 +6,9 @@ import { Link2, Pencil, Plus, ExternalLink } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { LinkEntityDialog } from '../linking/LinkEntityDialog'
 import { useDealStatusVocabulary } from '../hooks/useDealStatusVocabulary'
@@ -643,6 +645,27 @@ export function DealsSection({
     [scope?.entityId, t, vocabulary],
   )
 
+  const changeLink = React.useCallback(
+    async (dealId: string, action: 'link' | 'unlink', version?: string | null) => {
+      if (!scope) return
+      const errorMessage = action === 'link'
+        ? t('customers.people.detail.deals.linkError', 'Failed to link deal.')
+        : t('customers.people.detail.deals.unlinkError', 'Failed to unlink deal.')
+      const updatedAt = version ?? (await readApiResultOrThrow<{ deal?: { updatedAt?: string } }>(
+        `/api/customers/deals/${encodeURIComponent(dealId)}`,
+      ))?.deal?.updatedAt
+      if (!updatedAt) throw new Error(errorMessage)
+      const payload = { id: dealId, linkChange: { kind: scope.kind, entityId: scope.entityId, action } }
+      await runWriteMutation(
+        () => withScopedApiRequestHeaders(buildOptimisticLockHeader(updatedAt), () =>
+          updateCrud('customers/deals', payload, { errorMessage }),
+        ),
+        { ...payload, dealId, scopeKind: scope.kind, scopeEntityId: scope.entityId, operation: action === 'link' ? 'linkDeal' : 'unlinkDeal' },
+      )
+    },
+    [runWriteMutation, scope, t],
+  )
+
   const handleLinkConfirm = React.useCallback(
     async ({
       addedIds,
@@ -655,74 +678,8 @@ export function DealsSection({
       if (!addedIds.length && !removedIds.length) return
       pushLoading()
       try {
-        for (const dealId of addedIds) {
-          const payload = await readApiResultOrThrow<Record<string, unknown>>(
-            `/api/customers/deals/${encodeURIComponent(dealId)}`,
-          )
-          const currentPersonIds = Array.isArray(payload.personIds)
-            ? (payload.personIds as string[]).filter((id) => typeof id === 'string')
-            : []
-          const currentCompanyIds = Array.isArray(payload.companyIds)
-            ? (payload.companyIds as string[]).filter((id) => typeof id === 'string')
-            : []
-          const nextPersonIds =
-            scope.kind === 'person' && !currentPersonIds.includes(scope.entityId)
-              ? [...currentPersonIds, scope.entityId]
-              : currentPersonIds
-          const nextCompanyIds =
-            scope.kind === 'company' && !currentCompanyIds.includes(scope.entityId)
-              ? [...currentCompanyIds, scope.entityId]
-              : currentCompanyIds
-          await runWriteMutation(
-            () =>
-              // optimistic-lock-exempt: deal association list (link)
-              updateCrud(
-                'customers/deals',
-                { id: dealId, personIds: nextPersonIds, companyIds: nextCompanyIds },
-                {
-                  errorMessage: t(
-                    'customers.people.detail.deals.linkError',
-                    'Failed to link deal.',
-                  ),
-                },
-              ),
-            { dealId, scopeKind: scope.kind, scopeEntityId: scope.entityId, operation: 'linkDeal' },
-          )
-        }
-        for (const dealId of removedIds) {
-          const payload = await readApiResultOrThrow<Record<string, unknown>>(
-            `/api/customers/deals/${encodeURIComponent(dealId)}`,
-          )
-          const currentPersonIds = Array.isArray(payload.personIds)
-            ? (payload.personIds as string[]).filter((id) => typeof id === 'string')
-            : []
-          const currentCompanyIds = Array.isArray(payload.companyIds)
-            ? (payload.companyIds as string[]).filter((id) => typeof id === 'string')
-            : []
-          const nextPersonIds =
-            scope.kind === 'person'
-              ? currentPersonIds.filter((id) => id !== scope.entityId)
-              : currentPersonIds
-          const nextCompanyIds =
-            scope.kind === 'company'
-              ? currentCompanyIds.filter((id) => id !== scope.entityId)
-              : currentCompanyIds
-          await runWriteMutation(
-            () =>
-              // optimistic-lock-exempt: deal association list (unlink)
-              updateCrud(
-                'customers/deals',
-                { id: dealId, personIds: nextPersonIds, companyIds: nextCompanyIds },
-                {
-                  errorMessage: t(
-                    'customers.people.detail.deals.unlinkError',
-                    'Failed to unlink deal.',
-                  ),
-                },
-              ),
-            { dealId, scopeKind: scope.kind, scopeEntityId: scope.entityId, operation: 'unlinkDeal' },
-          )
-        }
+        for (const dealId of addedIds) await changeLink(dealId, 'link')
+        for (const dealId of removedIds) await changeLink(dealId, 'unlink')
         await loadDeals({ append: false })
         await refreshParentData()
         if (addedIds.length + removedIds.length > 0) {
@@ -735,6 +692,10 @@ export function DealsSection({
           'success',
         )
       } catch (error) {
+        if (surfaceRecordConflict(error, t)) {
+          await loadDeals({ append: false })
+          return
+        }
         const message =
           error instanceof Error
             ? error.message
@@ -744,7 +705,7 @@ export function DealsSection({
         popLoading()
       }
     },
-    [canManage, loadDeals, onCountDelta, popLoading, pushLoading, refreshParentData, runWriteMutation, scope, t],
+    [canManage, changeLink, loadDeals, onCountDelta, popLoading, pushLoading, refreshParentData, scope, t],
   )
 
   const closeDialog = React.useCallback(() => {
@@ -850,15 +811,6 @@ export function DealsSection({
     async (deal: NormalizedDeal) => {
       if (!canManage || !scope) return
 
-      const nextPersonIds =
-        scope.kind === 'person'
-          ? deal.personIds.filter((id) => id !== scope.entityId)
-          : deal.personIds
-      const nextCompanyIds =
-        scope.kind === 'company'
-          ? deal.companyIds.filter((id) => id !== scope.entityId)
-          : deal.companyIds
-
       const confirmed = await confirm({
         title:
           scope.kind === 'person'
@@ -876,27 +828,16 @@ export function DealsSection({
       setPendingAction({ kind: 'remove', id: deal.id })
       pushLoading()
       try {
-        const payload: Record<string, unknown> = {
-          id: deal.id,
-          personIds: nextPersonIds,
-          companyIds: nextCompanyIds,
-        }
-        await runWriteMutation(
-          () =>
-            // optimistic-lock-exempt: deal association list (unlink)
-            updateCrud('customers/deals', payload, {
-              errorMessage: translate('customers.people.detail.deals.unlinkError', 'Failed to unlink deal.'),
-            }),
-          {
-            ...payload,
-            operation: 'unlinkDeal',
-          },
-        )
+        await changeLink(deal.id, 'unlink', deal.updatedAt)
         setDeals((prev) => prev.filter((item) => item.id !== deal.id))
         onCountDelta?.(-1)
         await refreshParentData()
         flash(translate('customers.people.detail.deals.unlinkSuccess', 'Deal unlinked.'), 'success')
       } catch (error) {
+        if (surfaceRecordConflict(error, t)) {
+          await loadDeals({ append: false })
+          return
+        }
         const message =
           error instanceof Error
             ? error.message
@@ -907,7 +848,7 @@ export function DealsSection({
         popLoading()
       }
     },
-    [canManage, confirm, onCountDelta, popLoading, pushLoading, refreshParentData, runWriteMutation, scope, translate],
+    [canManage, changeLink, confirm, loadDeals, onCountDelta, popLoading, pushLoading, refreshParentData, scope, t, translate],
   )
 
   const handleDialogSubmit = React.useCallback(

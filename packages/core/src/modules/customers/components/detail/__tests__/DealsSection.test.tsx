@@ -7,12 +7,17 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { DealsSection } from '../DealsSection'
 
 const readApiResultOrThrowMock = jest.fn()
+const headersMock = jest.fn()
 const updateCrudMock = jest.fn()
 const deleteCrudMock = jest.fn()
 const confirmMock = jest.fn()
 const flashMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  withScopedApiRequestHeaders: (headers: Record<string, string>, run: () => Promise<unknown>) => {
+    headersMock(headers)
+    return run()
+  },
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
 }))
 
@@ -312,6 +317,35 @@ describe('DealsSection', () => {
     expect(paragraph?.className).toContain('line-clamp-3')
   })
 
+  it('links one person using the deal version without replacing unseen associations', async () => {
+    readApiResultOrThrowMock.mockResolvedValueOnce({ items: [], totalPages: 1 })
+    readApiResultOrThrowMock.mockImplementation(async (path: string) =>
+      path === '/api/customers/deals/deal-2'
+        ? { deal: makeDeal({ id: 'deal-2', updatedAt: '2026-02-01T00:00:00Z' }) }
+        : { items: [makeDeal({ id: 'deal-2' })], total: 1, totalPages: 1 },
+    )
+    renderWithProviders(
+      <DealsSection
+        scope={{ kind: 'person', entityId: 'person-1' }}
+        addActionLabel="Add deal"
+        emptyLabel="—"
+        emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+      />,
+    )
+    await screen.findByText('No deals')
+    fireEvent.click(screen.getByRole('button', { name: 'Link existing deal' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Link deal' }))
+    fireEvent.click(await dialog.findByRole('button', { name: /Test Deal/ }))
+    fireEvent.click(dialog.getByRole('button', { name: /Link deal/ }))
+
+    await waitFor(() => expect(updateCrudMock).toHaveBeenCalledWith(
+      'customers/deals',
+      { id: 'deal-2', linkChange: { kind: 'person', entityId: 'person-1', action: 'link' } },
+      expect.any(Object),
+    ))
+    expect(headersMock).toHaveBeenCalledWith({ 'x-om-ext-optimistic-lock-expected-updated-at': '2026-02-01T00:00:00Z' })
+  })
+
   it('calls updateCrud to unlink deal from person (not deleteCrud)', async () => {
     readApiResultOrThrowMock.mockResolvedValueOnce({
       items: [makeDeal()],
@@ -346,11 +380,11 @@ describe('DealsSection', () => {
     await waitFor(() => {
       expect(updateCrudMock).toHaveBeenCalledWith(
         'customers/deals',
-        expect.objectContaining({
-          id: 'deal-1',
-          personIds: ['person-2'],
-        }),
+        { id: 'deal-1', linkChange: { kind: 'person', entityId: 'person-1', action: 'unlink' } },
         expect.any(Object),
+      )
+      expect(headersMock).toHaveBeenCalledWith(
+        { 'x-om-ext-optimistic-lock-expected-updated-at': '2026-01-01T00:00:00.000Z' },
       )
     })
 
@@ -388,11 +422,11 @@ describe('DealsSection', () => {
     await waitFor(() => {
       expect(updateCrudMock).toHaveBeenCalledWith(
         'customers/deals',
-        expect.objectContaining({
-          id: 'deal-1',
-          companyIds: [],
-        }),
+        { id: 'deal-1', linkChange: { kind: 'company', entityId: 'company-1', action: 'unlink' } },
         expect.any(Object),
+      )
+      expect(headersMock).toHaveBeenCalledWith(
+        { 'x-om-ext-optimistic-lock-expected-updated-at': '2026-01-01T00:00:00.000Z' },
       )
     })
 

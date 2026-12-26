@@ -30,10 +30,10 @@ import {
   CustomerPersonProfile,
 } from '../data/entities'
 import {
-  captureInteractionRestoreDetails,
+  loadInteractionSnapshots,
   omitInteractionRestoreDetails,
   restoreInteractionRestoreDetails,
-  type InteractionRestoreDetails,
+  type InteractionSnapshot,
 } from './interactionRestoreDetails'
 import {
   labelAssignmentIndexEntries,
@@ -154,28 +154,6 @@ type PersonTodoSnapshot = {
   createdByUserId: string | null
 }
 
-type PersonInteractionSnapshot = {
-  id: string
-  interactionType: string
-  title: string | null
-  body: string | null
-  status: string
-  scheduledAt: Date | null
-  timezone?: string | null
-  occurredAt: Date | null
-  priority: number | null
-  authorUserId: string | null
-  ownerUserId: string | null
-  appearanceIcon: string | null
-  appearanceColor: string | null
-  source: string | null
-  dealId: string | null
-  createdAt: Date
-  updatedAt: Date
-  deletedAt: Date | null
-  custom?: Record<string, unknown>
-} & InteractionRestoreDetails
-
 type PersonEmailConversationShareSnapshot = {
   id: string
   ownerUserId: string
@@ -194,6 +172,7 @@ type PersonUpdateSnapshot = {
     description: string | null
     ownerUserId: string | null
     createdByUserId: string | null
+    createdAt?: Date
     primaryEmail: string | null
     primaryPhone: string | null
     status: string | null
@@ -252,7 +231,7 @@ type PersonSnapshot = PersonUpdateSnapshot & {
   }>
   activities: PersonActivitySnapshot[]
   todos: PersonTodoSnapshot[]
-  interactions: PersonInteractionSnapshot[]
+  interactions: InteractionSnapshot[]
   emailConversationShares?: PersonEmailConversationShareSnapshot[]
 }
 
@@ -272,7 +251,7 @@ const personCrudIndexer: CrudIndexerConfig<CustomerEntity> = {
   entityType: E.customers.customer_person_profile,
 }
 
-const personCrudEvents: CrudEventsConfig<CustomerEntity> = {
+const personCrudEvents = {
   module: 'customers',
   entity: 'person',
   persistent: true,
@@ -283,6 +262,17 @@ const personCrudEvents: CrudEventsConfig<CustomerEntity> = {
     tenantId: ctx.identifiers.tenantId,
     ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
   }),
+} satisfies CrudEventsConfig<CustomerEntity>
+
+function personDeleteEvents(entity: CustomerEntity, entries: QueryIndexEventEntry[]): CrudEventsConfig<CustomerEntity> {
+  const deletedAddressIds = entries
+    .filter((entry) => entry.entityType === E.customers.customer_address
+      && entry.tenantId === entity.tenantId && entry.organizationId === entity.organizationId)
+    .map((entry) => entry.recordId)
+  return {
+    ...personCrudEvents,
+    buildPayload: (ctx) => ({ ...personCrudEvents.buildPayload(ctx), deletedAddressIds }),
+  }
 }
 
 function personEntityIndexEntry(entity: CustomerEntity): QueryIndexEventEntry {
@@ -409,7 +399,7 @@ function serializePersonSnapshot(
   deals: CustomerDealPersonLink[],
   activities: CustomerActivity[],
   todoLinks: CustomerTodoLink[],
-  interactions: PersonInteractionSnapshot[],
+  interactions: InteractionSnapshot[],
   includeRestoreDetails = false,
 ): PersonSnapshot {
   return {
@@ -568,6 +558,7 @@ async function loadPersonSnapshot(
   const companyEmploymentLinks = capturePersonEmploymentLinks(companyLinks)
   const snapshot = serializePersonUpdateSnapshot(entity, profile, tagIds, custom, companyEmploymentLinks)
   if (options.updateOnly) return snapshot
+  if (options.includeRestoreDetails) snapshot.entity.createdAt = entity.createdAt
 
   const addresses = await findWithDecryption(
     em,
@@ -601,42 +592,7 @@ async function loadPersonSnapshot(
     scope,
   )
   const todoLinks = await em.find(CustomerTodoLink, { entity, ...scope }, { orderBy: { createdAt: 'asc' } })
-  const interactions = await findWithDecryption(
-    em,
-    CustomerInteraction,
-    { entity, ...scope },
-    { orderBy: { createdAt: 'asc' } },
-    scope,
-  )
-  const interactionSnapshots = await Promise.all(
-    interactions.map(async (interaction) => ({
-      id: interaction.id,
-      interactionType: interaction.interactionType,
-      title: interaction.title ?? null,
-      body: interaction.body ?? null,
-      status: interaction.status,
-      scheduledAt: interaction.scheduledAt ?? null,
-      timezone: interaction.timezone ?? null,
-      occurredAt: interaction.occurredAt ?? null,
-      priority: interaction.priority ?? null,
-      authorUserId: interaction.authorUserId ?? null,
-      ownerUserId: interaction.ownerUserId ?? null,
-      appearanceIcon: interaction.appearanceIcon ?? null,
-      appearanceColor: interaction.appearanceColor ?? null,
-      source: interaction.source ?? null,
-      dealId: interaction.dealId ?? null,
-      createdAt: interaction.createdAt,
-      updatedAt: interaction.updatedAt,
-      deletedAt: interaction.deletedAt ?? null,
-      ...(options.includeRestoreDetails ? captureInteractionRestoreDetails(interaction) : {}),
-      custom: await loadCustomFieldSnapshot(em, {
-        entityId: INTERACTION_ENTITY_ID,
-        recordId: interaction.id,
-        tenantId: entity.tenantId,
-        organizationId: entity.organizationId,
-      }),
-    })),
-  )
+  const interactionSnapshots = await loadInteractionSnapshots(em, entity, options.includeRestoreDetails)
   const companies = summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks))
   return serializePersonSnapshot(snapshot, companies, addresses, comments, deals, activities, todoLinks, interactionSnapshots, options.includeRestoreDetails)
 }
@@ -1107,7 +1063,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
       syncOrigin: ctx.syncOrigin,
       actorUserId: ctx.auth?.sub ?? null,
       indexer: personCrudIndexer,
-      events: personCrudEvents,
+      events: personDeleteEvents(entity, indexDeletes),
     })
     await emitQueryIndexDeleteEvents(ctx, [personEntityIndexEntry(entity)])
     await emitEntityChildDeleteEffects(ctx, entity, indexDeletes)
@@ -1804,7 +1760,7 @@ const deletePersonCommand: CommandHandler<
         syncOrigin: ctx.syncOrigin,
         actorUserId: ctx.auth?.sub ?? null,
         indexer: personCrudIndexer,
-        events: personCrudEvents,
+        events: personDeleteEvents(record, indexDeletes),
       })
 
       await emitQueryIndexDeleteEvents(ctx, [personEntityIndexEntry(record)])
@@ -1892,7 +1848,7 @@ const deletePersonCommand: CommandHandler<
       let txResult: {
         entity: CustomerEntity
         profile: CustomerPersonProfile
-        beforeInteractions: PersonInteractionSnapshot[]
+        beforeInteractions: InteractionSnapshot[]
         beforeTodos: PersonTodoSnapshot[]
         restoredLabelAssignments: LabelAssignmentRestoreSnapshot[]
       }
@@ -1922,6 +1878,7 @@ const deletePersonCommand: CommandHandler<
           description: before.entity.description,
           ownerUserId: before.entity.ownerUserId,
           createdByUserId: before.entity.createdByUserId ?? null,
+          ...(before.entity.createdAt && { createdAt: before.entity.createdAt }),
           primaryEmail: before.entity.primaryEmail,
           primaryPhone: before.entity.primaryPhone,
           status: before.entity.status,
@@ -2039,7 +1996,7 @@ const deletePersonCommand: CommandHandler<
 
       const beforeActivities = (before as { activities?: PersonActivitySnapshot[] }).activities ?? []
       const beforeTodos = (before as { todos?: PersonTodoSnapshot[] }).todos ?? []
-      const beforeInteractions = (before as { interactions?: PersonInteractionSnapshot[] }).interactions ?? []
+      const beforeInteractions = (before as { interactions?: InteractionSnapshot[] }).interactions ?? []
 
       const relatedDealIds = new Set<string>()
       for (const link of before.deals) relatedDealIds.add(link.dealId)

@@ -20,6 +20,8 @@ import {
 import { addSiblingParticipants, isEffectivelyPristine, mergePersonLinks, recoverPendingWriteMarker } from '../interaction-status'
 import type { InteractionSnapshotRow } from '../interaction-status'
 import type { NormalizedCalendarEvent } from '../provider/types'
+import { FakeCalendarProviderAdapter } from '../provider/fake-adapter'
+import { runOutboundSync } from '../outbound-runner'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -347,6 +349,81 @@ describe('content-hash utilities', () => {
 })
 
 describe('applyNormalizedEvent — placement & shared meetings', () => {
+  it('updates primary guests before recording the version, then replays and pushes the reconciled list', async () => {
+    const { addConnection, store, deps, matchedEmails } = createInMemoryHarness()
+    const connection = addConnection(USER_A)
+    matchedEmails.set('client@customer.com', PERSON_1)
+    const apply = (rawEvent: NormalizedCalendarEvent) => applyNormalizedEvent(deps, { connection, rawEvent, runMode: 'incremental' })
+    const first = makeEvent()
+    const guest = { ...first.attendees[1], email: 'old@example.org', name: 'Old' }
+    const created = await apply({ ...first, attendees: [...first.attendees, guest] })
+    const link = store.links.find((candidate) => candidate.id === created.linkId)!
+    const interaction = store.interactions.get(created.interactionId!)!
+    const colleague = { userId: USER_B, email: 'staff@example.org', role: 'attendee', rsvpStatus: 'declined' }
+    const local = { email: 'local@example.org', name: 'Local', status: 'accepted' }
+    interaction.participants!.push(colleague, local)
+    const updated = makeEvent({
+      version: 'v2',
+      updatedAt: '2026-12-15T13:00:00.000Z',
+      attendees: [
+        first.attendees[0],
+        { ...first.attendees[1], status: 'tentative' },
+        { ...guest, email: 'new@example.org', name: 'New' },
+        { ...guest, email: 'NEW@example.org' },
+        { ...guest, email: 'staff@example.org' },
+        { ...guest, resource: true, email: 'room@example.org' },
+      ],
+    })
+    jest.mocked(deps.commands.execute).mockRejectedValueOnce(new Error('[internal] update failed'))
+    await expect(apply(updated)).rejects.toThrow('update failed')
+    expect(link.externalVersion).toBe('v1')
+    expect((await apply(updated)).action).toBe('updated_interaction')
+    expect(link.externalVersion).toBe('v2')
+    expect((await apply(updated)).action).toBe('echo_skipped')
+    const current = store.interactions.get(interaction.id)!
+    expect(current.participants).toEqual(expect.arrayContaining([
+      colleague, local,
+      expect.objectContaining({ email: 'client@customer.com', rsvpStatus: 'tentative' }),
+      expect.objectContaining({ email: 'new@example.org', name: 'New' }),
+    ]))
+    expect(current.participants).toHaveLength(5)
+
+    current.title = 'Renamed'
+    link.pushEnabled = true
+    const adapter = new FakeCalendarProviderAdapter()
+    adapter.seedEvent(updated)
+    const patch = jest.spyOn(adapter, 'patchEvent')
+    await runOutboundSync({ em: deps.em, applyDeps: deps, demotionDeps: deps, getAdapter: () => adapter },
+      { linkId: link.id, tenantId: TENANT_ID })
+    const outbound = patch.mock.calls[0][1].event
+    expect(outbound.title).toBe('Renamed')
+    expect(outbound.attendees.map((attendee) => attendee.email).sort()).toEqual([
+      'client@customer.com', 'local@example.org', 'new@example.org', 'rep@acme.com', 'staff@example.org',
+    ])
+  })
+
+  it.each([
+    ['UTC', '2026-12-14T00:00:00.000Z', '2026-12-17T00:00:00.000Z'],
+    ['Europe/Warsaw', '2027-03-26T23:00:00.000Z', '2027-03-29T22:00:00.000Z'],
+    ['Europe/Warsaw', '2027-10-29T22:00:00.000Z', '2027-11-01T23:00:00.000Z'],
+  ])('keeps the exclusive end of a three-day import in %s starting %s', async (timezone, start, end) => {
+    const { addConnection, store, deps, matchedEmails } = createInMemoryHarness()
+    const connection = addConnection(USER_A)
+    matchedEmails.set('client@customer.com', PERSON_1)
+    const event = makeEvent({ allDay: true, timezone, start, end })
+    const result = await applyNormalizedEvent(deps, { connection, rawEvent: event, runMode: 'incremental' })
+    const link = store.links.find((candidate) => candidate.id === result.linkId)!
+    link.pushEnabled = true
+    const row = store.interactions.get(result.interactionId!)!
+    row.title = 'Renamed'
+    const adapter = new FakeCalendarProviderAdapter()
+    adapter.seedEvent(event)
+    const patch = jest.spyOn(adapter, 'patchEvent')
+    await runOutboundSync({ em: deps.em, applyDeps: deps, demotionDeps: deps, getAdapter: () => adapter },
+      { linkId: link.id, tenantId: TENANT_ID })
+    expect(patch.mock.calls[0][1].event).toMatchObject({ title: 'Renamed', allDay: true, timezone, start, end })
+  })
+
   it('skips unsupported kinds, series masters, and before-lookback events', async () => {
     const h = createInMemoryHarness()
     const conn = h.addConnection(USER_A)

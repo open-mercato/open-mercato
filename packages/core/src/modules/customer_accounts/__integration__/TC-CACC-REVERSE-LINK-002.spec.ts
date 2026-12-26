@@ -8,6 +8,8 @@ import * as customerEntities from '@open-mercato/core/modules/customers/data/ent
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import handle from '../subscribers/autoLinkCrmReverse'
+import accountCreated from '../subscribers/autoLinkCrm'
+import emailVerified from '../subscribers/autoLinkCrmOnVerification'
 
 export const integrationMeta = { dependsOnModules: ['customer_accounts', 'customers'] }
 
@@ -47,7 +49,7 @@ async function createFixture(emailVerifiedAt: Date | null) {
     id: randomUUID(), ...scope, kind: 'company', displayName: 'Competing company',
   })
   const competingPerson = em.create(CustomerEntity, {
-    id: randomUUID(), ...scope, kind: 'person', displayName: 'Competing person', primaryEmail: email,
+    id: randomUUID(), ...scope, kind: 'person', displayName: 'Competing person', primaryEmail: `other-${email}`,
   })
   const profile = em.create(CustomerPersonProfile, { id: randomUUID(), ...scope, entity: person, company })
   const user = em.create(CustomerUser, {
@@ -136,6 +138,24 @@ test.describe('TC-CACC-REVERSE-LINK-002: persisted company recovery and competin
       expect(await readLinks(fixture.user)).toEqual(expected)
       await handle(payload, context(orm.em.fork()))
       expect(await readLinks(fixture.user)).toEqual(expected)
+    })
+  })
+
+  test('waits for a unique in-scope email across indexed and unindexed CRM records', async () => {
+    await withFixture(async ({ tenantId, organizationId, person, competingPerson, user, company }) => {
+      const em = orm.em.fork()
+      const scope = { tenantId, organizationId }
+      await em.nativeUpdate(CustomerEntity, { ...scope, id: person.id }, { primaryEmailHash: user.emailHash })
+      await em.nativeUpdate(CustomerEntity, { ...scope, id: competingPerson.id }, {
+        primaryEmail: ` ${user.email.toUpperCase()} `, primaryEmailHash: null,
+      })
+      for (const [handler, id] of [[accountCreated, user.id], [emailVerified, user.id], [handle, person.id]] as const) {
+        await handler({ ...scope, id }, context(orm.em.fork()))
+        expect(await readLinks(user)).toEqual({ personEntityId: null, customerEntityId: null })
+      }
+      await em.nativeUpdate(CustomerEntity, { ...scope, id: competingPerson.id }, { deletedAt: new Date() })
+      await emailVerified({ ...scope, userId: user.id }, context(orm.em.fork()))
+      expect(await readLinks(user)).toEqual({ personEntityId: person.id, customerEntityId: company.id })
     })
   })
 

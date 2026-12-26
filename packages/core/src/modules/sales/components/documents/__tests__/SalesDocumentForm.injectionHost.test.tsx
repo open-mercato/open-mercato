@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { extensionSpotChildId } from '@open-mercato/shared/modules/widgets/extension-points'
@@ -68,7 +68,14 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/inputs', () => ({
-  LookupSelect: ({ actionSlot }: any) => <div>{actionSlot}</div>,
+  LookupSelect: ({ actionSlot, onChange }: { actionSlot?: React.ReactNode; onChange: (id: string) => void }) => (
+    <div>
+      {actionSlot}
+      {actionSlot && ['first', 'second', 'empty'].map(id => (
+        <button key={id} onClick={() => onChange(id)}>{id}</button>
+      ))}
+    </div>
+  ),
 }))
 jest.mock('@open-mercato/ui/primitives/input', () => ({ Input: (props: any) => <input {...props} /> }))
 jest.mock('@open-mercato/ui/primitives/email-input', () => ({ EmailInput: (props: any) => <input {...props} /> }))
@@ -185,6 +192,39 @@ describe('SalesDocumentForm customer quick-create injection hosts', () => {
     jest.clearAllMocks()
     registerEnabledModuleIds(['customers', 'sales'])
     mockApiCall.mockResolvedValue({ ok: true, result: { items: [], number: 'ORD-001' } })
+  })
+
+  it('clears the previous recipient immediately and ignores a late customer lookup', async () => {
+    let finishLookup!: (value: unknown) => void
+    const first = new Promise(resolve => { finishLookup = resolve })
+    mockApiCall.mockImplementation(async (path: string) => {
+      if (path.includes('/people?id=first')) return first
+      const items = path.includes('/people?id=second') ? [{ primary_email: 'new@example.test' }] : []
+      return { ok: true, result: { items } }
+    })
+    await renderQuickCreateDialogs()
+    fireEvent.click(screen.getByText('first'))
+    fireEvent.click(screen.getByText('second'))
+    await waitFor(() => expect(mockSetValue).toHaveBeenCalledWith('customerEmail', 'new@example.test'))
+    await act(async () => finishLookup({ ok: true, result: { items: [{ primary_email: 'old@example.test' }] } }))
+    expect(mockSetValue).not.toHaveBeenCalledWith('customerEmail', 'old@example.test')
+    mockSetValue.mockClear()
+    fireEvent.click(screen.getByText('empty'))
+    expect(mockSetValue).toHaveBeenCalledWith('customerEmail', '')
+  })
+
+  it('keeps a recipient entered while the customer lookup is pending', async () => {
+    let finishLookup!: (value: unknown) => void
+    const pending = new Promise(resolve => { finishLookup = resolve })
+    mockApiCall.mockImplementation(async (path: string) => (
+      path.includes('/people?id=first') ? pending : { ok: true, result: { items: [] } }
+    ))
+    await renderQuickCreateDialogs()
+    fireEvent.click(screen.getByText('first'))
+    fireEvent.change(screen.getByPlaceholderText('Email used for the document'), { target: { value: 'manual@example.test' } })
+    await act(async () => finishLookup({ ok: true, result: { items: [{ primary_email: 'old@example.test' }] } }))
+    expect(mockSetValue).toHaveBeenCalledWith('customerEmail', 'manual@example.test')
+    expect(mockSetValue).not.toHaveBeenCalledWith('customerEmail', 'old@example.test')
   })
 
   it('binds the declared customers hosts rather than the entity-derived fallback', async () => {

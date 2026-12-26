@@ -15,6 +15,31 @@ jest.mock('@open-mercato/ui/primitives/dialog', () => ({
 }))
 
 describe('DealWonPopup', () => {
+  it('shows an unknown close date without substituting the legacy edit time', () => {
+    renderWithProviders(
+      <DealWonPopup
+        open
+        onClose={() => undefined}
+        dealTitle="Legacy deal"
+        stats={{
+          dealValue: 12000,
+          dealCurrency: 'USD',
+          closureOutcome: 'won',
+          closedAt: '2026-04-26T10:00:00.000Z',
+          actualClosedAt: null,
+          pipelineName: 'Enterprise',
+          dealsClosedThisPeriod: 2,
+          salesCycleDays: null,
+          dealRankInQuarter: null,
+          lossReason: null,
+        }}
+      />,
+    )
+    expect(screen.getByText('Won —')).toBeVisible()
+    expect(screen.queryByText(/2026/)).not.toBeInTheDocument()
+    expect(screen.getAllByText('—')).toHaveLength(2)
+  })
+
   it('keeps the dialog body scrollable for short viewports', () => {
     const { container } = renderWithProviders(
       <DealWonPopup

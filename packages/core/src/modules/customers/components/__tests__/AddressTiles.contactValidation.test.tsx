@@ -2,6 +2,8 @@
 import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { addressUpdateSchema } from '../../data/validators'
+import type { AddressEditorDraft } from '../AddressEditor'
 import { CustomerAddressTiles, type Translator } from '../AddressTiles'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -20,12 +22,12 @@ jest.mock('../detail/hooks/useCustomerDictionary', () => ({
 jest.mock('../AddressEditor', () => ({
   __esModule: true,
   default: ({ value, onChange, errors }: {
-    value: { addressLine1: string; recipientName?: string; phone?: string }
-    onChange: (value: { addressLine1: string; recipientName?: string; phone?: string }) => void
+    value: AddressEditorDraft
+    onChange: (value: AddressEditorDraft) => void
     errors: Record<string, string>
   }) => (
     <div>
-      {(['addressLine1', 'recipientName', 'phone'] as const).map((field) => (
+      {(['addressLine1', 'recipientName', 'phone', 'addressLine2', 'postalCode'] as const).map((field) => (
         <label key={field}>
           {field}
           <input aria-label={field} value={value[field] ?? ''} onChange={(event) => onChange({ ...value, [field]: event.target.value })} />
@@ -41,6 +43,29 @@ const translate: Translator = (key, fallback, params) => (
 )
 
 describe('CustomerAddressTiles contact validation', () => {
+  it('clears previously saved optional fields through the update schema', async () => {
+    const onUpdate = jest.fn()
+    const id = '550e8400-e29b-41d4-a716-4466554400a1'
+    renderWithProviders(
+      <CustomerAddressTiles
+        addresses={[{ id, addressLine1: '10 Main Street', addressLine2: 'Floor 4', postalCode: '12345' }]}
+        onCreate={jest.fn()}
+        onUpdate={onUpdate}
+        t={translate}
+        emptyLabel="Empty"
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'customers.people.detail.addresses.editAction' }))
+    for (const field of ['addressLine2', 'postalCode']) {
+      fireEvent.change(await screen.findByLabelText(field), { target: { value: '  ' } })
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'customers.people.detail.addresses.update' }))
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1))
+    const payload = addressUpdateSchema.parse({ id, ...onUpdate.mock.calls[0][1] })
+    expect(payload).toMatchObject({ addressLine1: '10 Main Street', addressLine2: null, postalCode: null })
+    expect(payload).not.toHaveProperty('flatNumber')
+  })
+
   it.each([['recipientName', 200], ['phone', 50]] as const)(
     'keeps an over-limit %s draft open until corrected',
     async (field, maximum) => {

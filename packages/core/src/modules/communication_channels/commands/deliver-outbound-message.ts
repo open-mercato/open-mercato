@@ -487,9 +487,11 @@ const deliverOutboundMessageCommand: CommandHandler<
     if (!adapter) {
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
       const error = 'email_delivery_disabled'
+      const deliveryFailureId = participants.length ? randomUUID() : undefined
       link.deliveryStatus = 'failed'
       link.channelMetadata = {
         ...previousMetadata,
+        deliveryFailureId,
         lastError: error,
         lastErrorAt: new Date().toISOString(),
         transient: false,
@@ -518,6 +520,8 @@ const deliverOutboundMessageCommand: CommandHandler<
           channelId: channel.id,
           channelType: channel.channelType,
           status: null,
+          retryScheduled: false,
+          deliveryFailureId,
           ...dscope,
         },
         { persistent: true },
@@ -820,7 +824,7 @@ const deliverOutboundMessageCommand: CommandHandler<
           organizationId: input.scope.organizationId ?? null,
           messageId: message.id,
           channel: channel.channelType,
-          recipients: normalizeOutboundRecipients({ to: effectiveTo, cc: ccList, bcc: bccList }),
+          recipients: normalizeOutboundRecipients(participantRouting ?? { to: effectiveTo, cc: ccList, bcc: bccList }),
           requiredPolicyIds: storedRequiredPolicyIds,
           policyContext: {
             version: 1,
@@ -841,6 +845,7 @@ const deliverOutboundMessageCommand: CommandHandler<
           const { lastErrorMetadata: _ignoredErrorMeta, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
           const deniedMetadata = {
             ...previousMetadata,
+            deliveryFailureId: participants.length ? randomUUID() : undefined,
             lastError: denialMessage,
             lastErrorAt: new Date().toISOString(),
             transient: false,
@@ -860,6 +865,12 @@ const deliverOutboundMessageCommand: CommandHandler<
           }
           link.deliveryStatus = 'failed'
           link.channelMetadata = deniedMetadata
+          if (participants.length) {
+            await settleExternalParticipants(em, participantScope, {
+              failed: participants.map(({ id }) => ({ id, error: denialMessage })),
+            }, { claimedUntil })
+            await recordExternalDeliverySummary(em, participantScope, { error: denialMessage })
+          }
 
           try {
             await integrationLog?.warn?.({
@@ -886,6 +897,8 @@ const deliverOutboundMessageCommand: CommandHandler<
               providerKey: channel.providerKey,
               channelType: channel.channelType,
               transient: false,
+              retryScheduled: false,
+              deliveryFailureId: deniedMetadata.deliveryFailureId,
               error: denialMessage,
               status: 409,
               tenantId: input.scope.tenantId,
@@ -992,12 +1005,16 @@ const deliverOutboundMessageCommand: CommandHandler<
           })
         : null
       const retries = settlement?.retry ?? []
+      const retryScheduled = settlement
+        ? retries.length > 0
+        : (requiresReauth && !input.forceCredentialRefresh) || (classification.transient && input.transientRetryDelayMs != null)
       const nextDeliveryStatus: 'pending' | 'failed' = retries.length > 0 ? 'pending' : 'failed'
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
       const externalMessageId = stringOrUndefined(failedSendResult?.externalMessageId)
       const messageId = stripBrackets(stringOrUndefined(failedSendResult?.metadata?.messageId) ?? externalMessageId)
       const nextFailureMetadata = {
         ...previousMetadata,
+        ...(settlement && !retryScheduled ? { deliveryFailureId: randomUUID() } : {}),
         ...(failedSendResult?.metadata ? { lastErrorMetadata: omitRawMessage(failedSendResult.metadata) } : {}),
         ...(externalMessageId ? { externalMessageId } : {}),
         ...(messageId ? { messageId } : {}),
@@ -1081,6 +1098,9 @@ const deliverOutboundMessageCommand: CommandHandler<
           providerKey: channel.providerKey,
           channelType: channel.channelType,
           transient: classification.transient,
+          retryScheduled,
+          deliveryFailureId: retryScheduled ? undefined : nextFailureMetadata.deliveryFailureId,
+          partial: Boolean(link.externalMessageId),
           error: classification.message,
           status: classification.status ?? null,
           tenantId: input.scope.tenantId,
@@ -1240,6 +1260,7 @@ function applyAcceptedDelivery(
     bumpChannelLifecycleGeneration(channel, { status: 'connected' })
   }
   const { providerConversationId, providerMessageId, participants } = receipt
+  const previousDelivery = link.externalMessageId ? link.channelMetadata : null
   link.deliveryStatus = receipt.status
   link.externalMessageId = externalRowId
   // The actual per-link to/cc stay on the link as a snapshot for the CRM
@@ -1247,7 +1268,8 @@ function applyAcceptedDelivery(
   const deliveredMetadata: Record<string, unknown> = {
     ...omitDeliveryClaim(link.channelMetadata ?? undefined),
     ...omitRawMessage(convertedMetadata),
-    ...(participants ? { to: participants.to, cc: participants.cc } : {}),
+    ...(participants ? { to: previousDelivery?.to ?? participants.to, cc: previousDelivery?.cc ?? participants.cc } : {}),
+    ...(participants?.failed.length ? { deliveryFailureId: externalRowId } : {}),
   }
   if (participants) delete deliveredMetadata.bcc
   link.channelMetadata = {
@@ -1553,6 +1575,8 @@ async function persistAcceptedDelivery(
         providerKey: channel.providerKey,
         channelType: channel.channelType,
         direction: 'outbound',
+        retryScheduled: receipt.status === 'pending',
+        deliveryFailureId: participants?.failed.length ? deliveredExternalRowId : link.channelMetadata?.deliveryFailureId,
         // #6095: same contract as the inbound path — the send time travels on
         // the event so consumers (the customers timeline) date their rows
         // from it instead of reading the ExternalMessage row across the

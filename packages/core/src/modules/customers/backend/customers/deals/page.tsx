@@ -148,7 +148,7 @@ type DealRow = {
   pipelineStage?: string | null
   pipelineStageId?: string | null
   pipelineId?: string | null
-  valueAmount?: number | null
+  valueAmount?: number | string | null
   valueCurrency?: string | null
   probability?: number | null
   expectedCloseAt?: string | null
@@ -197,9 +197,9 @@ function coerceStatusBadgeVariant(
 
 const groupedAmountFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 })
 
-function formatGroupedAmount(amount: number | null | undefined): string | null {
-  if (typeof amount !== 'number' || Number.isNaN(amount)) return null
-  return groupedAmountFormatter.format(amount)
+function formatGroupedAmount(amount: number | string | null | undefined): string | null {
+  if (amount == null || !Number.isFinite(Number(amount))) return null
+  return groupedAmountFormatter.format(Number(amount))
 }
 
 export default function CustomersDealsPage() {
@@ -1565,7 +1565,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
     typeof valueAmountRaw === 'number'
       ? valueAmountRaw
       : typeof valueAmountRaw === 'string' && valueAmountRaw.trim()
-        ? Number(valueAmountRaw)
+        ? valueAmountRaw.trim()
         : null
   const valueCurrency =
     typeof item.value_currency === 'string' && item.value_currency.trim().length

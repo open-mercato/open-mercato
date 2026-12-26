@@ -14,6 +14,7 @@ import {
 import { readCalendarSyncConfig } from './config'
 import {
   arraysEqualSorted,
+  attendeeLookupCandidates,
   computeEventContentHash,
   computeIdempotencyKey,
   computeSyntheticIcalUid,
@@ -218,6 +219,15 @@ function computeDurationMinutes(start: Date, end: Date): number {
   return Math.max(1, Math.round(diffMs / 60_000))
 }
 
+function attendeeParticipant(attendee: NormalizedCalendarAttendee) {
+  return {
+    email: attendee.email.trim().toLowerCase(),
+    name: attendee.name?.trim().slice(0, 200) || undefined,
+    role: attendee.organizer ? 'organizer' : 'attendee',
+    rsvpStatus: attendee.status,
+  }
+}
+
 function mapInteractionFieldsFromEvent(
   event: NormalizedCalendarEvent,
   connection: CalendarConnection,
@@ -235,10 +245,7 @@ function mapInteractionFieldsFromEvent(
   const participants: Array<Record<string, unknown>> = event.attendees
     .filter((a) => !a.resource)
     .map((a) => ({
-      email: a.email.trim().toLowerCase(),
-      name: a.name?.trim().slice(0, 200) || undefined,
-      role: a.organizer ? 'organizer' : 'attendee',
-      rsvpStatus: a.status,
+      ...attendeeParticipant(a),
       ...(a.self ? { userId } : {}),
     }))
 
@@ -293,7 +300,12 @@ function mergeUserParticipant(
   const selfAtt = event.attendees.find((a) => a.self)
   const rsvpStatus = selfAtt?.status ?? 'accepted'
   const role = isEventOrganizer(event) ? 'organizer' : 'attendee'
-  const idx = list.findIndex((p) => p.userId === userId)
+  const selfEmail = selfAtt?.email.trim().toLowerCase()
+  let idx = list.findIndex((participant) => participant.userId === userId)
+  if (idx === -1 && selfEmail) {
+    idx = list.findIndex((participant) => !participant.userId && typeof participant.email === 'string' &&
+      participant.email.trim().toLowerCase() === selfEmail)
+  }
   if (idx === -1) {
     list.push({
       userId,
@@ -305,11 +317,48 @@ function mergeUserParticipant(
     return { participants: list, changed: true }
   }
   const current = list[idx]
-  if (current.rsvpStatus === rsvpStatus && current.role === role) {
+  if (current.userId === userId && current.rsvpStatus === rsvpStatus && current.role === role) {
     return { participants: list, changed: false }
   }
-  list[idx] = { ...current, role, rsvpStatus }
+  list[idx] = { ...current, userId, role, rsvpStatus }
   return { participants: list, changed: true }
+}
+
+function reconcilePrimaryParticipants(
+  row: InteractionSnapshotRow,
+  userId: string,
+  event: NormalizedCalendarEvent,
+  previousHashes: readonly string[],
+) {
+  const { participants } = mergeUserParticipant(row.participants, userId, event)
+  const managed = new Set(previousHashes)
+  const incoming = new Map(getEligibleAttendees(event.attendees).map((guest) => [guest.email, guest]))
+  const userEmails = new Set<string>()
+  for (const participant of participants) {
+    if (participant.userId && typeof participant.email === 'string') {
+      userEmails.add(participant.email.trim().toLowerCase())
+    }
+  }
+  const result: Array<Record<string, unknown>> = []
+  for (const participant of participants) {
+    if (participant.userId || typeof participant.email !== 'string') {
+      result.push(participant)
+      continue
+    }
+    const email = participant.email.trim().toLowerCase()
+    if (userEmails.has(email)) continue
+    const guest = incoming.get(email)
+    if (guest) {
+      result.push({ ...participant, ...attendeeParticipant(guest) })
+      incoming.delete(email)
+    } else if (!attendeeLookupCandidates(email).some((hash) => managed.has(hash))) {
+      result.push(participant)
+    }
+  }
+  for (const [email, guest] of incoming) {
+    if (!userEmails.has(email)) result.push(attendeeParticipant(guest))
+  }
+  return result
 }
 
 function participantPatch(row: InteractionSnapshotRow, userId: string, event: NormalizedCalendarEvent) {
@@ -1958,7 +2007,7 @@ async function applyUpdateToExistingInteractionLink(
     interactionId,
     updatePatch: current => ({
       ...updatePatch,
-      participants: mergeUserParticipant(current.participants, connection.userId, event).participants,
+      participants: reconcilePrimaryParticipants(current, connection.userId, event, link.attendeeEmailHashes),
     }),
     maxRetries: 1,
     expectedRow: row,

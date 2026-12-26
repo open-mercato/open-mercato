@@ -32,6 +32,32 @@ async function pickCustomer(page: Page, displayName: string) {
 }
 
 test.describe('TC-SALES-6196: customer picker closes on pick', () => {
+  test('changing to a customer without an email clears the previous recipient', async ({ page, request }) => {
+    test.slow()
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    const email = `qa-6196-change-${stamp}@example.test`
+    const first = `QA First ${stamp}`
+    const second = `QA Second ${stamp}`
+    const records: string[] = []
+    try {
+      records.push(await createPersonFixture(request, token, { firstName: 'QA', lastName: `First ${stamp}`, displayName: first, primaryEmail: email }))
+      records.push(await createPersonFixture(request, token, { firstName: 'QA', lastName: `Second ${stamp}`, displayName: second }))
+      await login(page, 'admin')
+      await page.goto('/backend/sales/documents/create?kind=quote')
+      const sendTo = page.getByLabel('Send to')
+      const selected = page.getByTestId('lookup-select-selected')
+      await pickCustomer(page, first)
+      await expect(sendTo).toHaveValue(email)
+      await selected.getByRole('button', { name: 'Change' }).click()
+      await pickCustomer(page, second)
+      await expect(selected).toContainText(second)
+      await expect(sendTo).toHaveValue('')
+    } finally {
+      for (const id of records) await deleteEntityIfExists(request, token, '/api/customers/people', id)
+    }
+  })
+
   test('closes the list and shows the picked customer with Change and Clear', async ({ page, request }) => {
     test.slow()
     const stamp = Date.now()

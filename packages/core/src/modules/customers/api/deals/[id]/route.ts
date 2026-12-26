@@ -348,7 +348,7 @@ function buildDealDetailCacheKey(params: {
   relatedAccess: string
 }): string {
   return [
-    'customers:deal:detail:v3',
+    'customers:deal:detail:v4',
     `tenant=${params.tenantId ?? 'null'}`,
     `org=${params.organizationId ?? 'null'}`,
     `deal=${params.dealId}`,
@@ -805,6 +805,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       calculatedValue: await canReadDealAmount(recordAccess) ? dealValueEnvelope(deal).calculatedValue : null,
       probability: deal.probability ?? null,
       expectedCloseAt: deal.expectedCloseAt ? deal.expectedCloseAt.toISOString() : null,
+      closedAt: deal.closedAt?.toISOString() ?? null,
       ownerUserId: deal.ownerUserId ?? null,
       createdByUserId: deal.createdByUserId ?? null,
       createdByName,
@@ -904,6 +905,7 @@ const dealDetailResponseSchema = z.object({
     calculatedValue: z.object({ amount: z.string(), currencyCode: z.string() }).nullable(),
     probability: z.number().nullable().optional(),
     expectedCloseAt: z.string().nullable().optional(),
+    closedAt: z.string().datetime({ offset: true }).nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),
     createdByUserId: z
       .string()
