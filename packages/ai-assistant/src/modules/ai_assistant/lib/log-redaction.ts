@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from 'node:crypto'
+import { hkdfSync, randomBytes } from 'node:crypto'
 
 const SAFE_OMK_PREFIX_PATTERN = /^(omk_[0-9a-f]{8})\.[0-9a-f]{48}$/i
 
@@ -16,13 +16,9 @@ export function redactSecretForLog(value: unknown): string {
   return '<redacted>'
 }
 
-// Per-process random key so the API key secret is fingerprinted through a keyed
-// HMAC rather than a fast, unkeyed digest. The session id is only an in-process
-// grouping key for the session-memory cache (a process-local Map), so a key that
-// lives for the process lifetime keeps the same-secret-maps-to-same-id guarantee
-// within an MCP connection while ensuring the digest is not derivable from the
-// secret alone. Mirrors the secret fingerprinter in apiKeyAuthCache.ts.
-const sessionIdHmacKey = randomBytes(32)
+// Legacy cache IDs are local to the process that owns the session-memory map.
+const sessionIdSalt = randomBytes(32)
+const sessionIdInfo = 'open-mercato:ai-assistant:session-memory:v1'
 
 /**
  * Session-memory id for tool calls authenticated by an API key: all calls made with one key share
@@ -34,15 +30,14 @@ export function apiKeySessionId(apiKeyId: string): string {
 }
 
 /**
- * Derive a stable, non-reversible session-memory id from an API key secret.
- * The same secret always maps to the same id within a process (so tool calls on
- * one MCP connection share a memory cache), but no secret material is exposed:
- * the id is derived using a per-process HMAC key.
+ * Derive a process-local cache ID from a generated API key. The 8-byte ID
+ * preserves the legacy 16-hex-character format. Never use it to authenticate
+ * requests, store passwords or validate credentials.
  *
  * @deprecated earliest-removal=0.14.0 Use {@link apiKeySessionId}
  * with the API key's record id instead.
  */
 export function deriveApiKeySessionId(apiKeySecret: string): string {
-  const digest = createHmac('sha256', sessionIdHmacKey).update(apiKeySecret).digest('hex').slice(0, 16)
-  return `apikey_${digest}`
+  const id = hkdfSync('sha256', apiKeySecret, sessionIdSalt, sessionIdInfo, 8)
+  return `apikey_${Buffer.from(id).toString('hex')}`
 }

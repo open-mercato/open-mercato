@@ -50,6 +50,17 @@ describe('deriveApiKeySessionId', () => {
     expect(deriveApiKeySessionId(secret)).not.toBe(unkeyed)
   })
 
+  it('separates keys with one public prefix and isolates the next cache lifetime', () => {
+    const key = 'omk_cafe1234.' + '1'.repeat(48)
+    const other = 'omk_cafe1234.' + '2'.repeat(48)
+    const id = deriveApiKeySessionId(key)
+    expect(deriveApiKeySessionId(other)).not.toBe(id)
+    jest.isolateModules(() => {
+      const fresh = jest.requireActual<typeof import('../log-redaction')>('../log-redaction')
+      expect(fresh.deriveApiKeySessionId(key)).not.toBe(id)
+    })
+  })
+
   it('maps distinct secrets to distinct ids', () => {
     expect(deriveApiKeySessionId('secret-one')).not.toBe(deriveApiKeySessionId('secret-two'))
   })
