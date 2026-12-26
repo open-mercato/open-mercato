@@ -2054,7 +2054,10 @@ export async function executeCallApi(
   //        initiator's privileges.
   //     3. If no traceable principal exists, the activity refuses to run —
   //        there is no author or "system" fallback that bypasses RBAC.
-  const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
+  const { roleIds: resolvedRoleIds, actingUserId } = await resolveCallApiPrincipal(
+    roleResolutionEm,
+    context.workflowInstance,
+  )
 
   if (resolvedRoleIds.length === 0) {
     throw new CallApiRefusalError(
@@ -2072,6 +2075,7 @@ export async function executeCallApi(
       tenantId: context.workflowInstance.tenantId,
       organizationId: context.workflowInstance.organizationId,
       roles: resolvedRoleIds,
+      ...(actingUserId ? { actingUserId } : {}),
       expiresAt: null,
     },
     async (apiKeySecret) => {
@@ -2201,13 +2205,18 @@ async function loadInstanceDefinition(em: any, instance: CallApiInstanceLike) {
   )
 }
 
-export async function resolveCallApiRoleIds(
+export type CallApiPrincipal = {
+  roleIds: string[]
+  actingUserId: string | null
+}
+
+export async function resolveCallApiPrincipal(
   em: any,
-  instance: CallApiInstanceLike
-): Promise<string[]> {
+  instance: CallApiInstanceLike,
+): Promise<CallApiPrincipal> {
   assertTrustedEventTriggerIdentity(instance)
 
-  if (!instance.definitionId) return []
+  if (!instance.definitionId) return { roleIds: [], actingUserId: null }
 
   const scope = { tenantId: instance.tenantId, organizationId: instance.organizationId }
   const definition = await loadInstanceDefinition(em, instance)
@@ -2215,27 +2224,38 @@ export async function resolveCallApiRoleIds(
   // 0. A definition that declares its own execution grant ALWAYS acts as its
   //    own least-privilege principal, whoever started the run — otherwise a
   //    CALL_API activity would mint a key carrying the starting admin's roles
-  //    and route straight around the grant.
+  //    and route straight around the grant. Execution-grant principals carry
+  //    no personal UserAcl override, so actingUserId stays null.
   if (definitionDeclaresGrant(definition)) {
     const principalUserId = await resolveWorkflowDefinitionExecutionUserId(em, definition, null)
-    return principalUserId ? resolveActiveRoleIdsForUser(em, principalUserId, scope) : []
+    const roleIds = principalUserId ? await resolveActiveRoleIdsForUser(em, principalUserId, scope) : []
+    return { roleIds, actingUserId: null }
   }
 
   // 1. Prefer the triggering user (whoever manually started this instance).
   //    WorkflowInstance.metadata.initiatedBy is the canonical record of that
-  //    principal for user-started instances; use their current role set so
-  //    CALL_API never exceeds the initiator's permissions. Refuse if the
-  //    initiator has no active scoped roles — do not fall back to the
-  //    definition author, which would escalate the initiator's privileges.
+  //    principal for user-started instances; use their current role set and
+  //    bind actingUserId so CALL_API is also capped by their personal ACL.
+  //    Refuse if the initiator has no active scoped roles — do not fall back
+  //    to the definition author, which would escalate the initiator's privileges.
   const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
   if (initiatorUserId) {
-    return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
+    const roleIds = await resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
+    return { roleIds, actingUserId: roleIds.length > 0 ? initiatorUserId : null }
   }
 
   // 2. No recorded initiator: refuse. Falling back to the definition author
   //    would let error handlers and process triggers run with the author's
   //    roles. Soft-deleted definitions are already excluded by the grant path.
-  return []
+  return { roleIds: [], actingUserId: null }
+}
+
+export async function resolveCallApiRoleIds(
+  em: any,
+  instance: CallApiInstanceLike,
+): Promise<string[]> {
+  const { roleIds } = await resolveCallApiPrincipal(em, instance)
+  return roleIds
 }
 
 /**

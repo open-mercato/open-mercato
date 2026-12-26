@@ -184,7 +184,9 @@ describe('search postErase driver', () => {
     const searchService = new SearchService({ strategies: [] })
     const deleteRecord = jest.spyOn(searchService, 'delete').mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('Search deletion failed'))
-    const subscribe = createSearchDeleteSubscriber(new SearchIndexer(searchService, []))
+    const subscribe = createSearchDeleteSubscriber(new SearchIndexer(searchService, [
+      { entities: [{ entityId: 'attachments:attachment_document_section' }] },
+    ]))
     const payload = { entityId: 'attachments:attachment_document_section', recordId: PERSON_A, tenantId: TENANT_ID }
     const acknowledgedPayload = { ...payload, requireAcknowledgement: true }
 

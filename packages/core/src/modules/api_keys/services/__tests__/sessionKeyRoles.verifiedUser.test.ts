@@ -1,6 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ApiKey } from '../../data/entities'
-import { resolveVerifiedSessionKeyUserId } from '../sessionKeyRoles'
+import {
+  isSessionBoundApiKey,
+  resolveApiKeyRoleIds,
+  resolveVerifiedSessionKeyUserId,
+} from '../sessionKeyRoles'
 
 const mockFindOneWithDecryption = jest.fn()
 
@@ -53,6 +57,15 @@ describe('resolveVerifiedSessionKeyUserId', () => {
 
   it('returns null for a session-bound key that names no user', async () => {
     await expect(resolveVerifiedSessionKeyUserId(em, makeKey({ sessionTokenHash: 'hash' }))).resolves.toBeNull()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('does not classify an actingUserId-only key as session-bound', async () => {
+    const key = makeKey({ actingUserId: 'user-1', rolesJson: ['role-1', 'role-2'] })
+
+    expect(isSessionBoundApiKey(key)).toBe(false)
+    await expect(resolveVerifiedSessionKeyUserId(em, key)).resolves.toBeNull()
+    await expect(resolveApiKeyRoleIds(em, key, 'tenant-1')).resolves.toEqual(['role-1', 'role-2'])
     expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
   })
 })

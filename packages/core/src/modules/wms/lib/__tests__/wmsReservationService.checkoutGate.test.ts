@@ -191,7 +191,7 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     const lockCalls = findWithDecryption.mock.calls.filter(([, entity]) => entity === Warehouse || entity === InventoryBalance)
     expect(lockCalls[0][1]).toBe(Warehouse)
     expect(lockCalls[0][2]).toMatchObject({ id: { $in: [WAREHOUSE_A, WAREHOUSE_B] }, tenantId: TENANT, organizationId: ORG, deletedAt: null })
-    expect(lockCalls[0][3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true })
+    expect(lockCalls[0][3]).toEqual({ lockMode: LockMode.PESSIMISTIC_READ, orderBy: { id: 'asc' }, refresh: true })
     expect(lockCalls[1][1]).toBe(InventoryBalance)
     expect(lockCalls[1][2]).toMatchObject({
       tenantId: TENANT,
@@ -200,7 +200,7 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
       warehouse: { $in: [WAREHOUSE_A, WAREHOUSE_B] },
       deletedAt: null,
     })
-    expect(lockCalls[1][3]).toMatchObject({
+    expect(lockCalls[1][3]).toEqual({
       lockMode: LockMode.PESSIMISTIC_WRITE,
       orderBy: { catalogVariantId: 'asc', createdAt: 'asc', id: 'asc' },
     })

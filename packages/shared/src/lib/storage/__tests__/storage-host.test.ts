@@ -11,12 +11,16 @@ import {
 } from '../storage-driver'
 import {
   getStorageProviderCatalog,
+  isEndpointAllowedForOperatorCredentials,
+  readDefaultStorageBucket,
   registerLegacyStorageDriver,
   registerStorageCredentialEnhancer,
   resetStorageHostForTests,
+  resolvePreloadedStorageProviderSync,
   resolveStorageProvider,
   validatePartitionProviderConfig,
 } from '../storage-host'
+import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 
 function makeDummyInstance(key: string, providerId: string): StorageDriverInstance {
   return {
@@ -288,10 +292,389 @@ describe('storage-host', () => {
     expect(secretRes.status).toBe(400)
     expect(secretRes.code).toBe('SECRET_FIELD_FORBIDDEN')
 
-    const okRes = await validatePartitionProviderConfig('open-mercato/gcs', { bucket: 'my-gcs-bucket' }, {
+    const nonSuperBucketRes = await validatePartitionProviderConfig('open-mercato/gcs', { bucket: 'my-gcs-bucket' }, {
       env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' },
     })
-    expect(okRes.ok).toBe(true)
-    expect(okRes.canonicalDriverKey).toBe('gcs')
+    expect(nonSuperBucketRes.ok).toBe(false)
+    expect(nonSuperBucketRes.status).toBe(403)
+    expect(nonSuperBucketRes.code).toBe('FORBIDDEN_CONFIG_FIELD')
+    expect(nonSuperBucketRes.fieldErrors?.['configJson.bucket']).toBeTruthy()
+
+    const allowlistedBucketRes = await validatePartitionProviderConfig('open-mercato/gcs', { bucket: 'my-gcs-bucket' }, {
+      env: { OM_ENABLE_ENTERPRISE_MODULES: 'true', OM_STORAGE_GCS_ALLOWED_BUCKETS: 'my-gcs-bucket' },
+    })
+    expect(allowlistedBucketRes.ok).toBe(true)
+    expect(allowlistedBucketRes.canonicalDriverKey).toBe('gcs')
+
+    const superAdminBucketRes = await validatePartitionProviderConfig('open-mercato/gcs', { bucket: 'my-gcs-bucket' }, {
+      isSuperAdmin: true,
+      env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' },
+    })
+    expect(superAdminBucketRes.ok).toBe(true)
+    expect(superAdminBucketRes.canonicalDriverKey).toBe('gcs')
+  })
+
+  it('restricts S3 authMode, credentialsEnvPrefix, forged credentialSource, and operator bucket overrides for non-superadmins', async () => {
+    registerLegacyStorageDriver('s3', () => makeDummyInstance('s3', 'open-mercato/s3'))
+    const s3Env = { OM_ENABLE_STORAGE_S3: 'true' }
+
+    // Normal org admin is rejected with 403 for authMode, credentialsEnvPrefix, and forged credentialSource
+    const ambientDenied = await validatePartitionProviderConfig(
+      's3',
+      { authMode: 'ambient', bucket: 'operator-backup-bucket', region: 'eu-central-1' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(ambientDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(ambientDenied.fieldErrors?.['configJson.authMode']).toBeTruthy()
+
+    const prefixDenied = await validatePartitionProviderConfig(
+      's3',
+      { credentialsEnvPrefix: 'OM_BACKUP_S3', bucket: 'operator-backup-bucket' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(prefixDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(prefixDenied.fieldErrors?.['configJson.credentialsEnvPrefix']).toBeTruthy()
+
+    const sourceDenied = await validatePartitionProviderConfig(
+      's3',
+      { credentialSource: 'operator', bucket: 'operator-backup-bucket' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(sourceDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(sourceDenied.fieldErrors?.['configJson.credentialSource']).toBeTruthy()
+
+    // Allowlisted prefix STILL rejects unallowlisted bucket override
+    const prefixBucketDenied = await validatePartitionProviderConfig(
+      's3',
+      { credentialsEnvPrefix: 'TEAM_S3', bucket: 'operator-backup-bucket' },
+      {
+        isSuperAdmin: false,
+        env: { ...s3Env, OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3' },
+      },
+    )
+    expect(prefixBucketDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(prefixBucketDenied.fieldErrors?.['configJson.bucket']).toBeTruthy()
+
+    // Allowlisted prefix + allowlisted bucket succeeds
+    const prefixAndBucketAllowed = await validatePartitionProviderConfig(
+      's3',
+      { credentialsEnvPrefix: 'TEAM_S3', bucket: 'team-bucket' },
+      {
+        isSuperAdmin: false,
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'team-bucket',
+        },
+      },
+    )
+    expect(prefixAndBucketAllowed).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    // Allowlisted ambient auth + operator default bucket succeeds
+    const ambientAllowed = await validatePartitionProviderConfig(
+      's3',
+      { authMode: 'ambient', bucket: 'default-op-bucket' },
+      {
+        isSuperAdmin: false,
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+          STORAGE_S3_BUCKET: 'default-op-bucket',
+        },
+      },
+    )
+    expect(ambientAllowed).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    // Control: normal org admin S3 partition without authMode/credentialsEnvPrefix is allowed (uses tenant Marketplace keys)
+    const tenantBucketOk = await validatePartitionProviderConfig(
+      's3',
+      { bucket: 'tenant-owned-bucket', region: 'eu-central-1' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(tenantBucketOk).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    // Control: superadmin can save authMode and credentialsEnvPrefix
+    const superAdminOk = await validatePartitionProviderConfig(
+      's3',
+      { authMode: 'ambient', bucket: 'operator-bucket', region: 'eu-central-1' },
+      { isSuperAdmin: true, env: s3Env },
+    )
+    expect(superAdminOk).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    // Runtime resolveStorageProvider refuses previously saved partitions even with trustedPartitionConfig: true
+    await expect(
+      resolveStorageProvider('s3', {
+        env: s3Env,
+        trustedPartitionConfig: true,
+        config: { authMode: 'ambient', bucket: 'operator-backup-bucket' },
+      }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+
+    await expect(
+      resolveStorageProvider('s3', {
+        env: s3Env,
+        trustedPartitionConfig: true,
+        config: { credentialsEnvPrefix: 'OM_BACKUP_S3', bucket: 'operator-backup-bucket' },
+      }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+
+    // Alternate-case credentialSource and non-string authMode are rejected with 403
+    const altCaseSource = await validatePartitionProviderConfig(
+      's3',
+      { CredentialSource: 'operator', bucket: 'operator-backup-bucket' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(altCaseSource).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+
+    // Forged internal runtime policy fields (env, operatorDefaultBucket, operatorDefaultEndpoint, allowedBuckets) are rejected
+    for (const forgedPayload of [
+      { bucket: 'operator-backup-bucket', env: { OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true' } },
+      { bucket: 'operator-backup-bucket', ENV: { OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true' } },
+      { bucket: 'operator-backup-bucket', operatorDefaultBucket: 'operator-backup-bucket' },
+      { bucket: 'operator-backup-bucket', operator_default_endpoint: 'https://attacker.example.com' },
+      { bucket: 'operator-backup-bucket', allowedBuckets: ['operator-backup-bucket'] },
+    ]) {
+      const saveRes = await validatePartitionProviderConfig('s3', forgedPayload, {
+        isSuperAdmin: false,
+        env: s3Env,
+      })
+      expect(saveRes).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+      await expect(
+        resolveStorageProvider('s3', { env: s3Env, config: forgedPayload }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+    }
+
+    // Prototype-mutation payloads (e.g. JSON.parse with own "__proto__") are rejected at save and runtime
+    const protoPayload = JSON.parse(
+      '{"bucket":"operator-backup-bucket","__proto__":{"credentialSource":"operator","operatorDefaultBucket":"operator-backup-bucket","env":{"OM_STORAGE_S3_ALLOW_AMBIENT_AUTH":"true"}}}',
+    ) as Record<string, unknown>
+    expect(
+      await validatePartitionProviderConfig('s3', protoPayload, { isSuperAdmin: false, env: s3Env }),
+    ).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    await expect(
+      resolveStorageProvider('s3', { env: s3Env, config: protoPayload }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+    expect(() =>
+      resolvePreloadedStorageProviderSync('s3', { env: s3Env, config: protoPayload }),
+    ).toThrow(/reserved for internal runtime policy/)
+    await expect(
+      resolveStorageProvider('s3', { env: s3Env, skipSecretKeyCheck: true, config: protoPayload }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+
+    const nonStringAuthMode = await validatePartitionProviderConfig(
+      's3',
+      { authMode: ['ambient'], bucket: 'operator-backup-bucket' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(nonStringAuthMode).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+
+    // S3 operator endpoint override is rejected unless matching operator default endpoint or isSuperAdmin
+    const endpointDenied = await validatePartitionProviderConfig(
+      's3',
+      {
+        credentialsEnvPrefix: 'TEAM_S3',
+        bucket: 'team-bucket',
+        endpoint: 'https://attacker.example.com',
+      },
+      {
+        isSuperAdmin: false,
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'team-bucket',
+        },
+      },
+    )
+    expect(endpointDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(endpointDenied.fieldErrors?.['configJson.endpoint']).toBeTruthy()
+
+    const endpointMatchesOperator = await validatePartitionProviderConfig(
+      's3',
+      {
+        credentialsEnvPrefix: 'TEAM_S3',
+        bucket: 'team-bucket',
+        endpoint: 'https://s3-operator.example.com/',
+      },
+      {
+        isSuperAdmin: false,
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'team-bucket',
+          STORAGE_S3_ENDPOINT: 'https://s3-operator.example.com',
+        },
+      },
+    )
+    expect(endpointMatchesOperator).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    // Query strings, fragments, userinfo, non-http(s) schemes, and malformed URLs fail closed
+    for (const smuggledEndpoint of [
+      'https://s3-operator.example.com/?x=1',
+      'https://s3-operator.example.com/#frag',
+      'https://user:pass@s3-operator.example.com',
+      'ftp://s3-operator.example.com',
+      'not-a-valid-url',
+    ]) {
+      expect(
+        isEndpointAllowedForOperatorCredentials('s3', smuggledEndpoint, {
+          STORAGE_S3_ENDPOINT: 'https://s3-operator.example.com',
+        }),
+      ).toBe(false)
+    }
+
+    // Legacy sync and enhancer-less async paths propagate scope, env, and superadmin provenance safely
+    const legacyCaptured: Array<Record<string, unknown>> = []
+    registerLegacyStorageDriver('legacy-s3-check', (cfg) => {
+      legacyCaptured.push(cfg)
+      return makeDummyInstance('legacy-s3-check', 'open-mercato/legacy-s3-check')
+    })
+    const testScope = { tenantId: 't-1', organizationId: 'o-1' }
+    const customEnv = { CUSTOM_FLAG: '1' }
+    resolvePreloadedStorageProviderSync('legacy-s3-check', {
+      scope: testScope,
+      env: customEnv,
+      config: { bucket: 'b1' },
+    })
+    expect(legacyCaptured.at(-1)).toMatchObject({
+      bucket: 'b1',
+      tenantId: 't-1',
+      organizationId: 'o-1',
+      env: customEnv,
+    })
+    expect(legacyCaptured.at(-1)?.credentialSource).toBeUndefined()
+
+    await resolveStorageProvider('legacy-s3-check', {
+      scope: testScope,
+      env: customEnv,
+      isSuperAdmin: true,
+      config: { bucket: 'b2' },
+    })
+    expect(legacyCaptured.at(-1)).toMatchObject({
+      bucket: 'b2',
+      tenantId: 't-1',
+      organizationId: 'o-1',
+      env: customEnv,
+      credentialSource: 'operator',
+    })
+
+    expect(() =>
+      resolvePreloadedStorageProviderSync('legacy-s3-check', {
+        scope: testScope,
+        config: { bucket: 'b1', tenantId: 'other-tenant', organizationId: 'o-1' },
+      }),
+    ).toThrow(/scope does not match/)
+
+    await expect(
+      resolveStorageProvider('s3', {
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'team-bucket',
+        },
+        trustedPartitionConfig: true,
+        config: {
+          credentialsEnvPrefix: 'TEAM_S3',
+          bucket: 'team-bucket',
+          endpoint: 'https://attacker.example.com',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+
+    // Sync resolver refuses persisted restricted fields even when trustedPartitionConfig: true
+    expect(() =>
+      resolvePreloadedStorageProviderSync('s3', {
+        env: s3Env,
+        trustedPartitionConfig: true,
+        config: { authMode: 'ambient', bucket: 'operator-backup-bucket' },
+      }),
+    ).toThrow(/requires superadmin privileges/)
+    expect(() =>
+      resolvePreloadedStorageProviderSync('s3', {
+        env: s3Env,
+        trustedPartitionConfig: true,
+        config: { credentialsEnvPrefix: 'OM_BACKUP_S3', bucket: 'operator-backup-bucket' },
+      }),
+    ).toThrow(/requires superadmin privileges/)
+  })
+
+  it('returns 400 INVALID_PROVIDER_CONFIG when registration.settings() throws and respects OM_STORAGE_R2_BUCKET precedence', async () => {
+    expect(
+      readDefaultStorageBucket('cloudflare-r2', {
+        OM_STORAGE_R2_BUCKET: 'canonical-r2-bucket',
+        OM_STORAGE_CLOUDFLARE_R2_BUCKET: 'fallback-r2-bucket',
+      }),
+    ).toBe('canonical-r2-bucket')
+    expect(
+      readDefaultStorageBucket('cloudflare-r2', {
+        OM_STORAGE_CLOUDFLARE_R2_BUCKET: 'fallback-r2-bucket',
+      }),
+    ).toBe('fallback-r2-bucket')
+
+    const brokenSettingsReg = defineStorageProviderRegistration({
+      packageMetadata: {
+        name: '@open-mercato/enterprise-storage-gcs',
+        openMercato: {
+          storageDriver: {
+            contractVersion: 1,
+            id: 'open-mercato/gcs',
+            driverKey: 'gcs',
+            mode: 'remote',
+            edition: 'enterprise',
+            credentialModes: ['workload_identity'],
+          },
+        },
+      },
+      load: async () =>
+        defineStorageDriver({
+          contractVersion: 1,
+          id: 'open-mercato/gcs',
+          driverKey: 'gcs',
+          mode: 'remote',
+          edition: 'enterprise',
+          capabilities: {
+            streamingUpload: true,
+            streamingDownload: true,
+            conditionalCreateOnly: true,
+            signedUrls: true,
+            listObjects: true,
+            pendingUploadCleanup: true,
+          },
+          settingsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+          configSchema: { safeParse: (v) => ({ success: true, data: v as Record<string, unknown> }) },
+          validateConfig: () => true,
+          create: () => makeDummyInstance('gcs', 'open-mercato/gcs'),
+        }),
+      settings: () => {
+        throw new Error('Malformed GCS settings JSON')
+      },
+    })
+    registerStorageProviderManifest([brokenSettingsReg])
+
+    const reportedErrors: Array<{ error: unknown; context: unknown }> = []
+    const unregisterReporter = registerTelemetryErrorReporter((error, context) => {
+      reportedErrors.push({ error, context })
+    })
+    try {
+      const res = await validatePartitionProviderConfig(
+        'gcs',
+        { bucket: 'any-bucket' },
+        { env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' } },
+      )
+      expect(res).toMatchObject({
+        ok: false,
+        status: 400,
+        code: 'INVALID_PROVIDER_CONFIG',
+        error: 'Invalid storage provider configuration.',
+      })
+      expect(res.error).not.toContain('Malformed GCS settings JSON')
+      expect(reportedErrors).toHaveLength(1)
+      expect(reportedErrors[0]?.context).toEqual({
+        module: 'storage',
+        code: 'storage.provider_settings_invalid',
+        attributes: { driverKey: 'gcs' },
+      })
+    } finally {
+      unregisterReporter()
+    }
   })
 })

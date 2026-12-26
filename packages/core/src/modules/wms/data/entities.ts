@@ -217,6 +217,11 @@ export class ProductInventoryProfile extends WmsScopedEntity {
   expression:
     'create unique index "wms_inventory_lots_variant_lot_unique_idx" on "wms_inventory_lots" ("organization_id", "catalog_variant_id", "lot_number") where deleted_at is null',
 })
+@Index({
+  name: 'wms_inventory_lots_org_status_expires_idx',
+  expression:
+    'create index "wms_inventory_lots_org_status_expires_idx" on "wms_inventory_lots" ("organization_id", "status", "expires_at") where deleted_at is null and expires_at is not null',
+})
 export class InventoryLot extends WmsScopedEntity {
   [OptionalProps]?: WmsOptionalProps | 'batchNumber' | 'manufacturedAt' | 'bestBeforeAt' | 'expiresAt'
 
@@ -258,6 +263,11 @@ export class InventoryLot extends WmsScopedEntity {
   name: 'wms_inventory_balances_serial_unique_idx',
   expression:
     'create unique index "wms_inventory_balances_serial_unique_idx" on "wms_inventory_balances" ("organization_id", "warehouse_id", "location_id", "catalog_variant_id", "serial_number") where serial_number is not null and deleted_at is null',
+})
+@Index({
+  name: 'wms_inventory_balances_org_variant_idx',
+  expression:
+    'create index "wms_inventory_balances_org_variant_idx" on "wms_inventory_balances" ("organization_id", "catalog_variant_id") where deleted_at is null',
 })
 export class InventoryBalance extends WmsScopedEntity {
   [OptionalProps]?: WmsOptionalProps | 'lot' | 'serialNumber' | 'quantityAvailable'
@@ -305,6 +315,11 @@ export class InventoryBalance extends WmsScopedEntity {
   name: 'wms_inventory_reservations_idempotency_unique_idx',
   expression:
     'create unique index "wms_inventory_reservations_idempotency_unique_idx" on "wms_inventory_reservations" ("organization_id", "idempotency_key") where idempotency_key is not null and deleted_at is null and status = \'active\'',
+})
+@Index({
+  name: 'wms_inventory_reservations_org_status_created_idx',
+  expression:
+    'create index "wms_inventory_reservations_org_status_created_idx" on "wms_inventory_reservations" ("organization_id", "status", "created_at") where deleted_at is null',
 })
 export class InventoryReservation extends WmsScopedEntity {
   [OptionalProps]?: WmsOptionalProps | 'lot' | 'serialNumber' | 'expiresAt' | 'idempotencyKey'
@@ -385,6 +400,21 @@ export class SalesOrderWarehouseAssignment extends WmsScopedEntity {
   name: 'wms_inventory_movements_idempotency_unique_idx',
   expression:
     'create unique index "wms_inventory_movements_idempotency_unique_idx" on "wms_inventory_movements" ("organization_id", "idempotency_key") where idempotency_key is not null and deleted_at is null',
+})
+@Index({
+  name: 'wms_inventory_movements_org_performed_at_idx',
+  expression:
+    'create index "wms_inventory_movements_org_performed_at_idx" on "wms_inventory_movements" ("organization_id", "performed_at" desc) where deleted_at is null',
+})
+@Index({
+  name: 'wms_inventory_movements_org_location_from_performed_idx',
+  expression:
+    'create index "wms_inventory_movements_org_location_from_performed_idx" on "wms_inventory_movements" ("organization_id", "location_from_id", "performed_at" desc) where location_from_id is not null and deleted_at is null',
+})
+@Index({
+  name: 'wms_inventory_movements_org_location_to_performed_idx',
+  expression:
+    'create index "wms_inventory_movements_org_location_to_performed_idx" on "wms_inventory_movements" ("organization_id", "location_to_id", "performed_at" desc) where location_to_id is not null and deleted_at is null',
 })
 export class InventoryMovement extends WmsScopedEntity {
   [OptionalProps]?: WmsOptionalProps | 'locationFrom' | 'locationTo' | 'lot' | 'serialNumber' | 'reason' | 'reasonCode' | 'idempotencyKey'

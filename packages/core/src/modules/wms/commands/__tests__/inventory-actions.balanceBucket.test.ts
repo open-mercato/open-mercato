@@ -298,32 +298,114 @@ describe('wms inventory balance bucket creation', () => {
   it('rejects a move from a bucket that does not exist without creating it', async () => {
     const calls: string[] = []
     const em = createEm(calls)
-    mockLookups(calls, [null])
+    mockLookups(calls, [])
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryBalance) {
+        const locations = (where.location as { $in?: string[] } | undefined)?.$in ?? []
+        calls.push(`find-balances:${locations.join(',')}`)
+        return []
+      }
+      return []
+    })
 
     await expect(
       commandRegistry.get('wms.inventory.move')!.execute!(moveInput(1), createCtx(em) as never),
     ).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
 
-    expect(em.trx.execute).not.toHaveBeenCalled()
-    expect(calls).toEqual([`find-balance:${LOCATION_ID}`])
+    expect(em.trx.execute).not.toHaveBeenCalledWith(LOCK_SQL, expect.anything())
+    expect(em.trx.create).not.toHaveBeenCalledWith(InventoryBalance, expect.anything())
+    expect(calls).toEqual([`find-balances:${LOCATION_ID},${TARGET_LOCATION_ID}`])
+  })
+
+  it('locks source and existing target balances in canonical createdAt/id order and reuses the existing target bucket', async () => {
+    const calls: string[] = []
+    const em = createEm(calls)
+    const source = buildBalance('balance-source', LOCATION_ID, '10')
+    const target = buildBalance('balance-target', TARGET_LOCATION_ID, '3')
+    mockLookups(calls, [])
+    // Target precedes source in canonical order (older target, newer source)
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryBalance) {
+        const locations = (where.location as { $in?: string[] } | undefined)?.$in ?? []
+        calls.push(`find-balances:${locations.join(',')}`)
+        return [target, source]
+      }
+      return []
+    })
+
+    await commandRegistry.get('wms.inventory.move')!.execute!(moveInput(4), createCtx(em) as never)
+
+    const warehouseCall = findOneWithDecryption.mock.calls.find(([, entity]) => entity === Warehouse)
+    expect(warehouseCall?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_READ })
+
+    expect(em.trx.query).toHaveBeenCalledTimes(1)
+    expect(em.trx.query).toHaveBeenCalledWith(
+      expect.stringContaining('for key share'),
+      [VARIANT_ID, ORG, TENANT],
+    )
+    const balanceLockCalls = findWithDecryption.mock.calls.filter(([, entity]) => entity === InventoryBalance)
+    expect(balanceLockCalls).toHaveLength(1)
+    expect(balanceLockCalls[0]).toEqual([
+      em.trx,
+      InventoryBalance,
+      {
+        tenantId: TENANT,
+        organizationId: ORG,
+        warehouse: WAREHOUSE_ID,
+        location: { $in: [LOCATION_ID, TARGET_LOCATION_ID] },
+        catalogVariantId: VARIANT_ID,
+        lot: null,
+        serialNumber: null,
+        deletedAt: null,
+      },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { createdAt: 'asc', id: 'asc' } },
+      { tenantId: TENANT, organizationId: ORG },
+    ])
+    const variantLockOrder = em.trx.query.mock.invocationCallOrder[0]
+    const balanceLockOrder = findWithDecryption.mock.invocationCallOrder[0]
+    expect(variantLockOrder).toBeLessThan(balanceLockOrder)
+
+    expect(calls).toEqual([`find-balances:${LOCATION_ID},${TARGET_LOCATION_ID}`])
+    expect(em.trx.execute).not.toHaveBeenCalledWith(LOCK_SQL, expect.anything())
+    expect(em.trx.create).not.toHaveBeenCalledWith(InventoryBalance, expect.anything())
+    expect(source.quantityOnHand).toBe('6')
+    expect(target.quantityOnHand).toBe('7')
   })
 
   it('moves existing stock into an empty location after its catalog variant is removed', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     const source = buildBalance('balance-source', LOCATION_ID, '10')
-    mockLookups(calls, [source, null, null])
+    mockLookups(calls, [null, null])
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryBalance) {
+        const locations = (where.location as { $in?: string[] } | undefined)?.$in ?? []
+        calls.push(`find-balances:${locations.join(',')}`)
+        return [source]
+      }
+      return []
+    })
     em.trx.query.mockResolvedValue([])
 
     await commandRegistry.get('wms.inventory.move')!.execute!(moveInput(4), createCtx(em) as never)
 
     expect(calls).toEqual([
-      `find-balance:${LOCATION_ID}`,
+      `find-balances:${LOCATION_ID},${TARGET_LOCATION_ID}`,
       `find-balance:${TARGET_LOCATION_ID}`,
       `lock:${bucketKey(TARGET_LOCATION_ID)}`,
       `find-balance:${TARGET_LOCATION_ID}`,
       'create-balance',
     ])
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em.trx,
+      InventoryBalance,
+      expect.objectContaining({
+        warehouse: WAREHOUSE_ID,
+        location: { $in: [LOCATION_ID, TARGET_LOCATION_ID] },
+      }),
+      { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { createdAt: 'asc', id: 'asc' } },
+      { tenantId: TENANT, organizationId: ORG },
+    )
     expect(em.trx.query).toHaveBeenCalledTimes(1)
     expect(em.trx.query).toHaveBeenCalledWith(
       expect.stringContaining('for key share'),
@@ -358,11 +440,19 @@ describe('wms inventory balance bucket creation', () => {
       }
       if (entity === InventoryBalance) {
         calls.push(`find-balance:${String(where.location)}:${String(where.serialNumber)}`)
-        if (where.location === LOCATION_ID && where.serialNumber === 'S1') return source
         return null
       }
       if (entity === InventoryMovement) return null
       return null
+    })
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryBalance) {
+        const locations = (where.location as { $in?: string[] } | undefined)?.$in ?? []
+        calls.push(`find-balances:${locations.join(',')}:${String(where.serialNumber)}`)
+        if (locations.includes(LOCATION_ID) && where.serialNumber === 'S1') return [source]
+        return []
+      }
+      return []
     })
 
     await commandRegistry.get('wms.inventory.move')!.execute!(
@@ -370,8 +460,8 @@ describe('wms inventory balance bucket creation', () => {
       createCtx(em) as never,
     )
 
-    expect(calls[0]).toBe(`find-balance:${LOCATION_ID}:S1`)
-    expect(calls).not.toContain(`find-balance:${LOCATION_ID}:null`)
+    expect(calls[0]).toBe(`find-balances:${LOCATION_ID},${TARGET_LOCATION_ID}:S1`)
+    expect(calls).not.toContain(`find-balances:${LOCATION_ID},${TARGET_LOCATION_ID}:null`)
     const created = em.trx.create.mock.calls.find((call) => call[0] === InventoryBalance)
     expect(created?.[1]).toEqual(expect.objectContaining({ serialNumber: 'S1' }))
     expect(source.quantityOnHand).toBe('0')
@@ -422,7 +512,11 @@ describe('wms inventory balance bucket creation', () => {
     const calls: string[] = []
     const em = createEm(calls)
     const source = buildBalance('balance-source', LOCATION_ID, '10')
-    mockLookups(calls, [source, null, null])
+    mockLookups(calls, [null, null])
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === InventoryBalance) return [source]
+      return []
+    })
 
     await commandRegistry.get('wms.inventory.move')!.execute!(moveInput(4), createCtx(em) as never)
 

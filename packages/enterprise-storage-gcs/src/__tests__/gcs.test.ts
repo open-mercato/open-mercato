@@ -384,6 +384,8 @@ describe('@open-mercato/enterprise-storage-gcs', () => {
 
       const fieldKeys = validated.driver.configFields.map((f) => f.key)
       expect(fieldKeys).toEqual(['bucket', 'pathPrefix', 'credentialsEnvPrefix'])
+      const bucketField = validated.driver.configFields.find((f) => f.key === 'bucket')
+      expect(bucketField?.superAdminOrAllowlistedOnly).toBe(true)
       const credsPrefixField = validated.driver.configFields.find(
         (f) => f.key === 'credentialsEnvPrefix',
       )
@@ -622,6 +624,69 @@ describe('@open-mercato/enterprise-storage-gcs', () => {
         isSuperAdmin: true,
       })
       expect(superAuth).toEqual({ authMode: 'key_file', keyFilename: validKey })
+    })
+
+    it('restricts tenant-chosen bucket overrides when using operator credentials', async () => {
+      const enterpriseEnv = { [ENTERPRISE_MODULES_ENV]: 'true' }
+
+      // Non-superadmin or undefined isSuperAdmin cannot override bucket to another bucket
+      for (const superAdminFlag of [false, undefined] as const) {
+        expect(
+          () =>
+            new GcsStorageDriver({
+              settings: { bucket: 'prod-gcs' },
+              config: { bucket: 'operator-backup-bucket' },
+              env: enterpriseEnv,
+              ...(superAdminFlag !== undefined ? { isSuperAdmin: superAdminFlag } : {}),
+            }),
+        ).toThrow(expect.objectContaining({ code: 'permission_denied' }))
+      }
+
+      // Same bucket as operator default is allowed
+      const sameBucketDriver = new GcsStorageDriver({
+        settings: { bucket: 'prod-gcs' },
+        config: { bucket: 'prod-gcs' },
+        env: enterpriseEnv,
+        isSuperAdmin: false,
+      })
+      expect(sameBucketDriver.getBucket()).toBe('prod-gcs')
+
+      // Allowlisted bucket via OM_STORAGE_GCS_ALLOWED_BUCKETS is allowed
+      const allowlistedDriver = new GcsStorageDriver({
+        settings: { bucket: 'prod-gcs' },
+        config: { bucket: 'tenant-approved-bucket' },
+        env: { ...enterpriseEnv, OM_STORAGE_GCS_ALLOWED_BUCKETS: 'tenant-approved-bucket' },
+        isSuperAdmin: false,
+      })
+      expect(allowlistedDriver.getBucket()).toBe('tenant-approved-bucket')
+
+      // Superadmin can choose a custom bucket
+      const superDriver = new GcsStorageDriver({
+        settings: { bucket: 'prod-gcs' },
+        config: { bucket: 'superadmin-bucket' },
+        env: enterpriseEnv,
+        isSuperAdmin: true,
+      })
+      expect(superDriver.getBucket()).toBe('superadmin-bucket')
+
+      // Definition create() does not elevate trustedPartition to isSuperAdmin
+      const factorySpy = jest.fn()
+      const def = createGcsStorageDriverDefinition({ storageFactory: factorySpy })
+      await expect(
+        def.create(
+          {
+            settings: { bucket: 'prod-gcs' },
+            config: { bucket: 'operator-backup-bucket' },
+            rawConfig: { bucket: 'operator-backup-bucket' },
+          },
+          {
+            logger: SILENT_LOGGER,
+            env: enterpriseEnv,
+            trustedPartition: true,
+          } as Parameters<typeof def.create>[1],
+        ),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+      expect(factorySpy).not.toHaveBeenCalled()
 
       // Allowlisted prefix with missing {PREFIX}_KEY_FILE fails closed with invalid_config
       await expect(
