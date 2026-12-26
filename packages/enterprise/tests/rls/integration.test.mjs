@@ -9,11 +9,7 @@ const databaseUrl = process.env.OM_RLS_TEST_DATABASE_URL?.trim()
 
 async function verifyRegression(context, mode) {
   const catalogBoundary = mode === 'catalog'
-<<<<<<< HEAD
-  const expectedChecks = catalogBoundary ? 27 : 16
-=======
   const expectedChecks = catalogBoundary ? 29 : 16
->>>>>>> 0c535e44b2 (fix(db): repair read-replica routing for CRUD, search, and RLS recovery (#13663))
   let output
   try {
     const result = await execute(process.execPath, [

@@ -4,31 +4,24 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-<<<<<<< HEAD
-=======
 import { EntitySchema } from '@mikro-orm/core'
 import { sql } from 'kysely'
->>>>>>> 0c535e44b2 (fix(db): repair read-replica routing for CRUD, search, and RLS recovery (#13663))
 import { Client, Pool, type PoolClient } from 'pg'
 import type { BoundaryClient } from '../../src/lib/rls/runtime/pool'
 import { quoteBoundaryIdentifier } from '../../src/lib/rls/runtime/config'
 import { assertTenantTableInventory, parseTenantTableManifest, readTenantCatalog } from '../../src/lib/rls/runtime/manifest'
 import { verifyRuntimeDatabaseRole } from '../../src/lib/rls/runtime/roles'
 import { reconcileTenantTablePolicies, rollbackTenantTablePolicies, tenantPolicyName, verifyTenantTablePolicies } from '../../src/lib/rls/runtime/policies'
-import { createTenantBoundaryAdapter } from '../../src/lib/rls/runtime/registration'
+import { createTenantBoundaryAdapter, registerTenantBoundaryRuntime } from '../../src/lib/rls/runtime/registration'
 import { installDatabaseTransportBoundary } from '../../src/lib/rls/runtime/transport'
 import { createTenantMigrationHooks } from '../../src/lib/rls/runtime/migrations'
 import { Migration20261113160000 } from '../../src/modules/tenant_boundaries/migrations/Migration20261113160000'
 import { registerDatabaseModuleDeclarations } from '@open-mercato/shared/lib/db/declarations'
-<<<<<<< HEAD
-import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
-=======
 import { registerOrmEntityOwnership } from '@open-mercato/shared/lib/db/entityOwnership'
 import { getOrm, registerOrmEntities } from '@open-mercato/shared/lib/db/mikro'
 import { hasRoutedReadsInScope, withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { ReplicaAwarePostgreSqlDriver } from '@open-mercato/shared/lib/db/replica-driver'
 import { afterDatabaseMigrate, beforeDatabaseMigrate, registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
->>>>>>> 0c535e44b2 (fix(db): repair read-replica routing for CRUD, search, and RLS recovery (#13663))
 import { currentTenantBoundaryScope, runWithTenantBoundary } from '../../src/lib/rls/runtime/scope'
 import { createPerJobWorkerHandler } from '../../../cli/src/lib/worker-job-handler'
 import { createEventBus } from '../../../events/src/bus'
@@ -480,8 +473,6 @@ try {
     await assert.rejects(withClient(admin, (client) => rollbackTenantTablePolicies(client, manifest, role)), /canonical/)
     await reconcile()
   })
-<<<<<<< HEAD
-=======
 
   await check('an initially unreachable read replica drains, disposes, and re-registers its tenant-boundary pool before recovering', async () => {
     let allowReplicaConnections = false
@@ -736,7 +727,6 @@ try {
       process.env = previousEnvironment
     }
   })
->>>>>>> 0c535e44b2 (fix(db): repair read-replica routing for CRUD, search, and RLS recovery (#13663))
 } finally {
   await runtime.end()
   if (!maintenance.ended) await maintenance.end()
