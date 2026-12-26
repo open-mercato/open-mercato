@@ -79,7 +79,7 @@ Eliminate four duplicate-delivery race conditions in `@open-mercato/core` (`work
 
 ### Phase 4: G32 Env Unification, Validation & Default Concurrency
 
-- [ ] 4.1 Unify workflow-activities concurrency env var, add validation, raise default 1 -> 5, and sync docs/.env.example
+- [x] 4.1 Unify workflow-activities concurrency env var, add validation, raise default 1 -> 5, and sync docs/.env.example — ec8978fc871
 
 ### Phase 5: Validation, Review & PR Finalization
 
