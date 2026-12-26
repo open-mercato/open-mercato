@@ -1,6 +1,7 @@
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { conflict } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { withRequiredFeatures } from '@open-mercato/core/modules/wms/commands/featureGuard'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/core/modules/wms/commands/shared'
@@ -10,9 +11,12 @@ import {
   resolveAssignmentFeatureScope,
   type ReRunReservationInput,
 } from '@open-mercato/core/modules/wms/commands/sales-order-assignment'
-import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
+import { rerunOrderReservations } from '../lib/salesOrderInventoryAutomation'
+import type { ReservationStatus } from '../lib/orderStockDemand'
 
-const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boolean }> = {
+type RerunResult = { ok: boolean; status: ReservationStatus; unitMismatch: boolean }
+
+const reRunReservationHandler: CommandHandler<ReRunReservationInput, RerunResult> = {
   id: 'wms.sales-order.re-run-reservation',
   isUndoable: false,
   async execute(rawInput, ctx) {
@@ -25,23 +29,24 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
       container: ctx.container,
       resolve: <T>(name: string) => ctx.container.resolve<T>(name),
     }
-    const lifecyclePayload = {
-      orderId: input.salesOrderId,
+    const outcome = await rerunOrderReservations(eventCtx, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
-    }
-    if (await isSalesOrderCancelled(lifecyclePayload, eventCtx)) {
+    }, input.salesOrderId).catch(async (error: unknown) => {
+      if (!(error instanceof AdvisoryLockUnavailableError) || error.reason === 'commit_unknown') throw error
       const { translate } = await resolveTranslations()
-      throw conflict(
-        translate(
-          'wms.errors.salesOrder.reRunReservationCancelled',
-          'A cancelled order cannot hold a stock reservation.',
-        ),
-      )
+      throw new CrudHttpError(503, translate('wms_sales.errors.reservationBusy', 'Inventory is busy. Please retry the reservation.'), { cause: error })
+    })
+    if (outcome.outcome !== 'attempted') {
+      const { translate } = await resolveTranslations()
+      if (outcome.outcome === 'missing') throw notFound(translate('wms.errors.salesOrder.notFound', 'Sales order not found.'))
+      if (outcome.outcome === 'cancelled') {
+        throw conflict(translate('wms.errors.salesOrder.reRunReservationCancelled', 'A cancelled order cannot hold a stock reservation.'))
+      }
+      throw conflict(translate('wms_sales.errors.ineligibleOrder', 'This order is not eligible for a reservation retry.'))
     }
-    await reserveInventoryForConfirmedOrder(lifecyclePayload, eventCtx)
     await invalidateWmsInventoryEnricherCache(ctx.container, input.tenantId, 'all')
-    return { ok: true }
+    return { ok: true, status: outcome.status, unitMismatch: outcome.unitMismatch }
   },
   async buildLog({ input, ctx }) {
     const { translate } = await resolveTranslations()

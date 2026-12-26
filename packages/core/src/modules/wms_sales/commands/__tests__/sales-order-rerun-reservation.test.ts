@@ -2,6 +2,9 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { InventoryBalance, InventoryReservation } from '@open-mercato/core/modules/wms/data/entities'
+import { forkWithLockTransaction } from '../../lib/__tests__/support/orderHoldLockEm'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -12,12 +15,13 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
-const reserveInventoryForConfirmedOrderMock = jest.fn(async () => undefined)
-
-jest.mock('../../lib/salesOrderInventoryAutomation', () => ({
-  ...jest.requireActual<typeof import('../../lib/salesOrderInventoryAutomation')>('../../lib/salesOrderInventoryAutomation'),
-  reserveInventoryForConfirmedOrder: (...args: unknown[]) => reserveInventoryForConfirmedOrderMock(...args),
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(async () => []),
+  findOneWithDecryption: jest.fn(async () => null),
 }))
+
+const execute = jest.fn()
+const journal: string[] = []
 
 const input = {
   salesOrderId: '11111111-1111-4111-8111-111111111111',
@@ -33,6 +37,8 @@ const ctx = {
     resolve: jest.fn((name: string) => {
       if (name === 'rbacService') return { userHasAllFeatures: async () => true }
       if (name === 'queryEngine') return { query }
+      if (name === 'em') return { fork: () => forkWithLockTransaction(journal) }
+      if (name === 'commandBus') return { execute }
       if (name === 'cache') return { deleteByTags }
       return undefined
     }),
@@ -51,7 +57,9 @@ describe('wms.sales-order.re-run-reservation', () => {
   beforeEach(() => {
     query.mockReset()
     deleteByTags.mockClear()
-    reserveInventoryForConfirmedOrderMock.mockClear()
+    execute.mockReset()
+    jest.mocked(findWithDecryption).mockReset().mockResolvedValue([])
+    journal.length = 0
   })
 
   it.each([
@@ -59,7 +67,7 @@ describe('wms.sales-order.re-run-reservation', () => {
     { status: 'confirmed', fulfillment_status: 'cancelled' },
     { status: 'confirmed', fulfillment_status: 'canceled' },
   ])('refuses to reserve stock for a cancelled order (%j) with a 409', async (order) => {
-    query.mockResolvedValue({ items: [order] })
+    query.mockResolvedValue({ items: [{ id: input.salesOrderId, ...order }] })
     const handler = commandRegistry.get('wms.sales-order.re-run-reservation')
     const run = handler!.execute!(input, ctx as never)
     await expect(run).rejects.toBeInstanceOf(CrudHttpError)
@@ -67,18 +75,47 @@ describe('wms.sales-order.re-run-reservation', () => {
       status: 409,
       body: { error: 'A cancelled order cannot hold a stock reservation.' },
     })
-    expect(reserveInventoryForConfirmedOrderMock).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
     expect(deleteByTags).not.toHaveBeenCalled()
   })
 
-  it('re-runs the reservation for an order that is not cancelled and invalidates the enricher cache (#11526)', async () => {
-    query.mockResolvedValue({ items: [{ status: 'confirmed', fulfillment_status: 'partially_fulfilled' }] })
+  it.each([
+    { order: null, status: 404 },
+    { order: { status: 'fulfilled' }, status: 409 },
+    { order: { status: 'confirmed', fulfillment_status: 'fulfilled' }, status: 409 },
+    { order: { status: 'draft' }, status: 409 },
+    { order: { status: 'on_hold' }, status: 409 },
+  ])('refuses retries for missing, terminal or never-held orders (%j)', async ({ order, status }) => {
+    query.mockResolvedValue({ items: order ? [{ id: input.salesOrderId, ...order }] : [] })
     const handler = commandRegistry.get('wms.sales-order.re-run-reservation')
-    await expect(handler!.execute!(input, ctx as never)).resolves.toEqual({ ok: true })
-    expect(reserveInventoryForConfirmedOrderMock).toHaveBeenCalledWith(
-      { orderId: input.salesOrderId, tenantId: input.tenantId, organizationId: input.organizationId },
-      expect.objectContaining({ container: ctx.container, resolve: expect.any(Function) }),
+    await expect(handler!.execute!(input, ctx as never)).rejects.toMatchObject({ status })
+    expect(execute).not.toHaveBeenCalled()
+    expect(deleteByTags).not.toHaveBeenCalled()
+  })
+
+  it('re-reads eligibility under the lock, reports the resulting coverage and invalidates the cache', async () => {
+    query.mockImplementation(async (entity: string) => {
+      expect(journal).toEqual(['begin', `lock:wms_sales_order_hold_lifecycle:${input.salesOrderId}`])
+      return { items: entity === 'sales:sales_order'
+        ? [{ id: input.salesOrderId, status: 'confirmed', fulfillment_status: 'partially_fulfilled' }]
+        : [{ kind: 'product', product_variant_id: 'variant', quantity: '2' }] }
+    })
+    jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => {
+      if (entity === InventoryBalance) return [{
+        catalogVariantId: 'variant', warehouse: { id: 'warehouse' }, quantityOnHand: '2', quantityAllocated: '0', quantityReserved: '0',
+      }] as never
+      if (entity === InventoryReservation && execute.mock.calls.length) {
+        return [{ catalogVariantId: 'variant', quantity: '2', status: 'active' }] as never
+      }
+      return []
+    })
+    const handler = commandRegistry.get('wms.sales-order.re-run-reservation')
+    await expect(handler!.execute!(input, ctx as never)).resolves.toEqual({ ok: true, status: 'fully_reserved', unitMismatch: false })
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.reserve',
+      expect.objectContaining({ input: expect.objectContaining({ sourceId: input.salesOrderId, quantity: 2 }) }),
     )
+    expect(journal.at(-1)).toBe('commit')
     expect(deleteByTags).toHaveBeenCalled()
   })
 
@@ -109,6 +146,6 @@ describe('wms.sales-order.re-run-reservation', () => {
       organizationId: childOrgId,
     })
     expect(query).not.toHaveBeenCalled()
-    expect(reserveInventoryForConfirmedOrderMock).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
   })
 })

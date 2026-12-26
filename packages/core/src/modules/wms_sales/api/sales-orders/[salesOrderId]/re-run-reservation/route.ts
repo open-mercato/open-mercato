@@ -43,11 +43,15 @@ export async function POST(
       resourceKind: 'wms.sales_order_reservation',
       resourceId: input.salesOrderId,
     }),
-    mapSuccess: () => ({ ok: true }),
+    mapSuccess: (result: z.infer<typeof successSchema>) => ({ ok: true, status: result.status, unitMismatch: result.unitMismatch }),
   })
 }
 
-const successSchema = z.object({ ok: z.literal(true) })
+const successSchema = z.object({
+  ok: z.literal(true),
+  status: z.enum(['unreserved', 'partially_reserved', 'fully_reserved']).optional(),
+  unitMismatch: z.boolean().optional(),
+})
 const errorSchema = z.object({ error: z.string() })
 
 export const openApi: OpenApiRouteDoc = {
@@ -63,7 +67,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Order not found', schema: errorSchema },
-        { status: 409, description: 'The sales order is cancelled and cannot hold a reservation', schema: errorSchema },
+        { status: 409, description: 'The order is cancelled, fulfilled or otherwise ineligible for a reservation retry', schema: errorSchema },
+        { status: 503, description: 'The reservation lock was busy. Retry the request.', schema: errorSchema },
       ],
     },
   },

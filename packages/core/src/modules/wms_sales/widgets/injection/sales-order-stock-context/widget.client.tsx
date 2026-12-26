@@ -4,6 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { RefreshCw, ShieldOff } from 'lucide-react'
+import { Alert } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   StatusBadge,
@@ -37,6 +38,8 @@ type WarehouseAssignment = {
   warehouseName: string | null
 }
 
+type RerunResult = { status?: ReservationStatus; unitMismatch?: boolean }
+
 type SalesOrderWmsPayload = {
   assignedWarehouseId?: string | null
   assignedWarehouseName?: string | null
@@ -45,6 +48,8 @@ type SalesOrderWmsPayload = {
     catalogVariantId?: string
     available?: string
     reserved?: string
+    excess?: string
+    unitMismatch?: boolean
   }>
   reservationSummary?: {
     status?: ReservationStatus
@@ -88,9 +93,10 @@ function formatQuantity(value: unknown): string {
   return '0'
 }
 
-function isCancelledOrder(data: SalesOrderRecord | undefined): boolean {
-  const status = typeof data?.status === 'string' ? data.status.trim() : ''
-  return status === 'canceled' || status === 'cancelled'
+function isClosedOrder(data: SalesOrderRecord | undefined): boolean {
+  return [data?.status, data?.fulfillmentStatus, data?.fulfillment_status].some(
+    (status) => typeof status === 'string' && ['canceled', 'cancelled', 'fulfilled'].includes(status.trim().toLowerCase()),
+  )
 }
 
 function resolveOrderId(data: SalesOrderRecord | undefined): string | null {
@@ -347,11 +353,13 @@ export default function SalesOrderStockContextWidget(
   const handleRerunReservation = React.useCallback(async () => {
     if (!orderId || !organizationId || !tenantId) return
     setRerunning(true)
+    let busy = false
     try {
       const mutationPayload = { organizationId, tenantId }
+      let outcome: RerunResult | null = null
       await runMutation({
         operation: async () => {
-          const response = await apiCall<{ ok?: boolean }>(
+          const response = await apiCall<RerunResult>(
             `/api/wms/sales-orders/${orderId}/re-run-reservation`,
             {
               method: 'POST',
@@ -359,7 +367,9 @@ export default function SalesOrderStockContextWidget(
               body: JSON.stringify(mutationPayload),
             },
           )
+          busy = response.status === 503
           if (!response.ok) await raiseCrudError(response.response)
+          outcome = response.result ?? null
         },
         context: mutationContext,
         mutationPayload,
@@ -367,6 +377,17 @@ export default function SalesOrderStockContextWidget(
         onSuccess: () => {
           emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
           router.refresh()
+          if (outcome?.unitMismatch) {
+            flash(t('wms_sales.stock.unitMismatch', 'Check the conversion to the warehouse stock unit.'), 'warning')
+            return
+          }
+          if (outcome?.status) {
+            flash(
+              t(`wms.widgets.sales.stockContext.status.${outcome.status}`, outcome.status),
+              outcome.status === 'fully_reserved' ? 'success' : 'warning',
+            )
+            return
+          }
           flash(
             t(
               'wms.widgets.sales.stockContext.rerunSuccess',
@@ -378,10 +399,9 @@ export default function SalesOrderStockContextWidget(
       })
     } catch {
       flash(
-        t(
-          'wms.widgets.sales.stockContext.rerunError',
-          'Could not re-run reservation.',
-        ),
+        busy
+          ? t('wms_sales.errors.reservationBusy', 'Inventory is busy. Please retry the reservation.')
+          : t('wms.widgets.sales.stockContext.rerunError', 'Could not re-run reservation.'),
         'error',
       )
     } finally {
@@ -510,7 +530,17 @@ export default function SalesOrderStockContextWidget(
                       {': '}
                       {formatQuantity(item.reserved)}
                     </span>
+                    {item.excess ? (
+                      <span className="text-status-warning-text">
+                        {t('wms_sales.stock.excess', 'Excess held for this order')} {formatQuantity(item.excess)}
+                      </span>
+                    ) : null}
                   </div>
+                  {item.unitMismatch ? (
+                    <Alert className="mt-2" status="warning" size="xs">
+                      {t('wms_sales.stock.unitMismatch', 'Check the conversion to the warehouse stock unit.')}
+                    </Alert>
+                  ) : null}
                 </div>
               )
             })}
@@ -559,7 +589,7 @@ export default function SalesOrderStockContextWidget(
       ) : null}
 
       <div className="flex flex-wrap gap-2">
-        {reservationStatus !== 'fully_reserved' && canManageAssignment && !isCancelledOrder(data) ? (
+        {reservationStatus !== 'fully_reserved' && canManageAssignment && !isClosedOrder(data) ? (
           <Button
             type="button"
             variant="outline"

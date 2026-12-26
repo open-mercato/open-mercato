@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { emitWmsEvent } from '@open-mercato/core/modules/wms/events'
+import '../../commands/re-run-reservation'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { StartedTestContainer } from 'testcontainers'
 import * as wmsEntities from '@open-mercato/core/modules/wms/data/entities'
@@ -42,7 +45,7 @@ const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : 
 
 const DATABASE_NAME = 'wms_sales_order_hold_lifecycle_test'
 const DATABASE_USER = 'wms_sales_order_hold_lifecycle'
-const DATABASE_PASSWORD = 'wms_sales_order_hold_lifecycle'
+const DATABASE_PASSWORD = randomUUID()
 const LOCK_WAIT_TIMEOUT_MS = 15_000
 const LOCK_POLL_INTERVAL_MS = 20
 const ORDER_HOLD_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
@@ -61,6 +64,7 @@ type QueryOptions = {
   tenantId: string
   organizationId: string
   filters?: Record<string, { $eq?: string }>
+  fields: string[]
 }
 
 type Deferred = { promise: Promise<void>; resolve: () => void }
@@ -134,9 +138,10 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
         return { items }
       }
       if (entityId === 'sales:sales_order_line') {
+        expect(options.fields).toEqual(expect.arrayContaining(['quantity', 'quantity_unit', 'normalized_quantity', 'normalized_unit']))
         const orderId = options.filters?.order_id?.$eq
         const items = await em.execute(
-          'select id, kind, product_variant_id, quantity, line_number from sales_order_lines where order_id = ? and tenant_id = ? and organization_id = ? order by line_number',
+          'select id, kind, product_variant_id, quantity, quantity_unit, normalized_quantity, normalized_unit, line_number from sales_order_lines where order_id = ? and tenant_id = ? and organization_id = ? order by line_number',
           [orderId, options.tenantId, options.organizationId],
         )
         return { items }
@@ -279,14 +284,9 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     throw new Error('[internal] timed out waiting for a session blocked on the order hold lock')
   }
 
-  beforeAll(async () => {
-    const { GenericContainer, Wait } = await import('testcontainers')
-    postgres = await new GenericContainer('postgres:16-alpine')
-      .withEnvironment({ POSTGRES_DB: DATABASE_NAME, POSTGRES_USER: DATABASE_USER, POSTGRES_PASSWORD: DATABASE_PASSWORD })
-      .withExposedPorts(5432)
-      .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
-      .start()
-    orm = await MikroORM.init({
+  async function createOrm(poolMax: number, lockTimeout?: number): Promise<TestOrm> {
+    if (!postgres) throw new Error('[internal] PostgreSQL test container unavailable')
+    return await MikroORM.init({
       driver: PostgreSqlDriver,
       entities: entityClasses,
       host: postgres.getHost(),
@@ -294,7 +294,19 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
       dbName: DATABASE_NAME,
       user: DATABASE_USER,
       password: DATABASE_PASSWORD,
+      pool: { min: 0, max: poolMax },
+      driverOptions: { connectionTimeoutMillis: 1800, lock_timeout: lockTimeout },
     }) as TestOrm
+  }
+
+  beforeAll(async () => {
+    const { GenericContainer, Wait } = await import('testcontainers')
+    postgres = await new GenericContainer('postgres:16-alpine')
+      .withEnvironment({ POSTGRES_DB: DATABASE_NAME, POSTGRES_USER: DATABASE_USER, POSTGRES_PASSWORD: DATABASE_PASSWORD })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+      .start()
+    orm = await createOrm(20)
     await orm.schema.create()
     const em = orm.em.fork()
     await em.execute(
@@ -304,7 +316,7 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
       'create table sales_orders (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, order_number text, status text, fulfillment_status text)',
     )
     await em.execute(
-      'create table sales_order_lines (id uuid primary key, order_id uuid not null, tenant_id uuid not null, organization_id uuid not null, kind text not null, product_variant_id uuid, quantity numeric(16,4) not null, line_number int not null)',
+      'create table sales_order_lines (id uuid primary key, order_id uuid not null, tenant_id uuid not null, organization_id uuid not null, kind text not null, product_variant_id uuid, quantity numeric(16,4) not null, quantity_unit text, normalized_quantity numeric(16,6), normalized_unit text, line_number int not null)',
     )
   }, 120_000)
 
@@ -314,7 +326,188 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
   }, 30_000)
 
   afterEach(() => {
+    jest.mocked(emitWmsEvent).mockClear()
     afterReserveCommit = null
+  })
+
+  function scopeOf({ tenantId, organizationId }: Fixture) {
+    return { tenantId, organizationId }
+  }
+
+  function manualRetry(fixture: Fixture, salesOrderId: string) {
+    const scope = scopeOf(fixture)
+    const { container } = buildEventContext(scope)
+    const command = commandRegistry.get('wms.sales-order.re-run-reservation')
+    if (!command?.execute) throw new Error('[internal] Re-run command unavailable')
+    return command.execute({ ...scope, salesOrderId }, {
+      container, auth: null, tenantId: scope.tenantId, selectedOrganizationId: scope.organizationId,
+      organizationIds: [scope.organizationId], organizationScope: null,
+    })
+  }
+
+  it.each(['variant', 'product'])('reserves and trims in the %s profile unit across equivalent order edits', async (level) => {
+    const fixture = await seedFixture('30')
+    const scope = scopeOf(fixture)
+    const orderId = await seedOrder(fixture, 'confirmed', 2)
+    const em = activeOrm().em.fork()
+    const catalogProductId = randomUUID()
+    await em.execute('update catalog_product_variants set product_id = ? where id = ?', [catalogProductId, fixture.catalogVariantId])
+    em.create(wmsEntities.ProductInventoryProfile, {
+      ...scope, catalogProductId, defaultUom: level === 'product' ? 'pcs' : 'box', defaultStrategy: 'fifo',
+    })
+    if (level === 'variant') {
+      em.create(wmsEntities.ProductInventoryProfile, {
+        ...scope, catalogProductId, catalogVariantId: fixture.catalogVariantId, defaultUom: 'pc', defaultStrategy: 'fifo',
+      })
+    }
+    await em.flush()
+    const setUnits = (entered: number, unit: string, normalized: number | null) =>
+      em.execute("update sales_order_lines set quantity = ?, quantity_unit = ?, normalized_quantity = ?, normalized_unit = 'pc' where order_id = ?",
+        [entered, unit, normalized, orderId])
+    const trim = () => reconcileInventoryForUpdatedOrder(
+      { ...scope, documentKind: 'order', documentId: orderId }, buildEventContext(scope),
+    )
+    await setUnits(2, 'box', 24)
+    await reserveInventoryForConfirmedOrder({ ...scope, orderId }, buildEventContext(scope))
+    const initial = await readOrderHolds(fixture, orderId)
+    expect(initial.activeQuantity).toBe(24)
+    expect(initial.quantityReserved).toBe(24)
+    expect(initial.active).toHaveLength(1)
+
+    await setUnits(24, 'pc', 24)
+    await trim()
+    await expect(manualRetry(fixture, orderId)).resolves.toMatchObject({ status: 'fully_reserved', unitMismatch: false })
+    expect((await readOrderHolds(fixture, orderId)).active.map((row) => row.id)).toEqual([initial.active[0].id])
+
+    await setUnits(1, 'box', null)
+    await trim()
+    await expect(manualRetry(fixture, orderId)).resolves.toMatchObject({ status: 'unreserved', unitMismatch: true })
+    expect((await readOrderHolds(fixture, orderId)).activeQuantity).toBe(24)
+
+    await setUnits(1, 'box', 12)
+    await trim()
+    const trimmed = await readOrderHolds(fixture, orderId)
+    expect(trimmed.activeQuantity).toBe(12)
+    expect(trimmed.quantityReserved).toBe(12)
+    expect(trimmed.active.map((row) => row.id)).toEqual([initial.active[0].id])
+    await expect(manualRetry(fixture, orderId)).resolves.toMatchObject({ status: 'fully_reserved', unitMismatch: false })
+  })
+
+  it.each([
+    { primaryFree: 0, assigned: false, expired: false },
+    { primaryFree: 2, assigned: false, expired: true },
+    { primaryFree: 2, assigned: true, expired: false },
+  ])('plans usable primary and fallback stock for %j', async ({ primaryFree, assigned, expired }) => {
+    const fixture = await seedFixture('5')
+    const { catalogVariantId } = fixture
+    const scope = scopeOf(fixture)
+    const orderId = await seedOrder(fixture, 'confirmed', 5)
+    const em = activeOrm().em.fork()
+    const blocked = await em.findOneOrFail(InventoryBalance, { id: fixture.balanceId })
+    blocked.lot = em.create(wmsEntities.InventoryLot, {
+      ...scope, catalogVariantId, sku: 'Item', lotNumber: 'LOT-1',
+      status: expired ? 'available' : 'quarantine',
+      expiresAt: expired ? new Date('2000-01-01') : null,
+    })
+    if (primaryFree > 0) {
+      em.create(InventoryBalance, {
+        ...scope, catalogVariantId, warehouse: blocked.warehouse, location: blocked.location,
+        quantityOnHand: String(primaryFree), quantityReserved: '0', quantityAllocated: '0',
+      })
+    }
+    if (assigned) {
+      em.create(wmsEntities.SalesOrderWarehouseAssignment, { ...scope, warehouse: blocked.warehouse, salesOrderId: orderId })
+    }
+    const warehouse = em.create(Warehouse, { ...scope, name: 'Secondary', code: 'WH2', isPrimary: false })
+    const location = em.create(WarehouseLocation, { ...scope, warehouse, code: 'SECOND', type: 'bin' })
+    em.create(InventoryBalance, {
+      ...scope, warehouse, location, catalogVariantId, quantityOnHand: '5', quantityReserved: '0', quantityAllocated: '0',
+    })
+    await em.flush()
+    await reserveInventoryForConfirmedOrder({ ...scope, orderId }, buildEventContext(scope))
+    const { active, activeQuantity, quantityReserved } = await readOrderHolds(fixture, orderId)
+    expect(activeQuantity).toBe(assigned ? primaryFree : 5)
+    expect(quantityReserved).toBe(0)
+    const quantities = new Map(active.map((row) => [row.warehouse.id, Number(row.quantity)]))
+    expect(quantities.get(fixture.warehouseId) ?? 0).toBe(primaryFree)
+    expect(quantities.get(warehouse.id) ?? 0).toBe(assigned ? 0 : 5 - primaryFree)
+    const shortfalls = jest.mocked(emitWmsEvent).mock.calls.filter(([event]) => event === 'wms.inventory.reservation_shortfall')
+    expect(shortfalls).toHaveLength(assigned ? 1 : 0)
+    if (assigned) expect(shortfalls[0][1]).toMatchObject({ shortfalls: [{ reservedQuantity: 2, shortfallQuantity: 3 }] })
+  })
+
+  it('only a manual retry tops up a revived non-confirmed order and repeated clicks leave it covered once', async () => {
+    const fixture = await seedFixture('3')
+    const scope = scopeOf(fixture)
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    const ctx = buildEventContext(scope)
+    await reserveInventoryForConfirmedOrder({ ...scope, orderId }, ctx)
+    await setOrderStatus(orderId, 'cancelled')
+    await releaseInventoryForCancelledOrder({ ...scope, orderId }, ctx)
+    const em = activeOrm().em.fork()
+    await em.nativeUpdate(InventoryBalance, { id: fixture.balanceId }, { quantityOnHand: '1' })
+    await setOrderStatus(orderId, 'on_hold')
+    await reholdInventoryForRevivedOrder({ ...scope, orderId }, ctx)
+    await expect(manualRetry(fixture, orderId)).resolves.toMatchObject({ status: 'partially_reserved' })
+    await em.nativeUpdate(InventoryBalance, { id: fixture.balanceId }, { quantityOnHand: '3' })
+    await reserveInventoryForConfirmedOrder({ ...scope, orderId }, ctx)
+    expect((await readOrderHolds(fixture, orderId)).activeQuantity).toBe(1)
+    await expect(manualRetry(fixture, orderId)).resolves.toMatchObject({ status: 'fully_reserved' })
+    const completed = await readOrderHolds(fixture, orderId)
+    expect(completed.activeQuantity).toBe(3)
+    await expect(manualRetry(fixture, orderId)).resolves.toMatchObject({ status: 'fully_reserved' })
+    expect((await readOrderHolds(fixture, orderId)).quantityReserved).toBe(3)
+  })
+
+  it.each([2, 20])('finishes competing orders and duplicate deliveries with a %i connection pool', async (poolMax) => {
+    const original = activeOrm()
+    const constrained = await createOrm(poolMax)
+    orm = constrained
+    try {
+      const fixture = await seedFixture('6')
+      const scope = scopeOf(fixture)
+      const first = await seedOrder(fixture, 'confirmed', 3)
+      const second = await seedOrder(fixture, 'confirmed', 3)
+      const results = await Promise.allSettled([first, second, first, second].map((orderId) =>
+        reserveInventoryForConfirmedOrder({ ...scope, orderId }, buildEventContext(scope)),
+      ))
+      for (const result of results) {
+        if (result.status === 'rejected') throw result.reason
+      }
+      for (const id of [first, second]) {
+        const { active, activeQuantity, quantityReserved } = await readOrderHolds(fixture, id)
+        expect(active).toHaveLength(1)
+        expect(activeQuantity).toBe(3)
+        expect(quantityReserved).toBe(6)
+      }
+    } finally {
+      orm = original
+      await constrained.close(true)
+    }
+  })
+
+  it('returns a retryable result before any work on a lock timeout and releases the slot', async () => {
+    const original = activeOrm()
+    const fixture = await seedFixture('5')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    const holder = original.em.fork()
+    const constrained = await createOrm(2, 150)
+    orm = constrained
+    try {
+      await holder.begin()
+      try {
+        await holder.execute(ORDER_HOLD_LOCK_SQL, [`wms_sales_order_hold_lifecycle:${orderId}`])
+        await expect(manualRetry(fixture, orderId)).rejects.toMatchObject({ status: 503 })
+        expect((await readOrderHolds(fixture, orderId)).active).toHaveLength(0)
+      } finally {
+        await holder.commit()
+      }
+      await expect(manualRetry(fixture, orderId)).resolves.toMatchObject({ status: 'fully_reserved' })
+      expect((await readOrderHolds(fixture, orderId)).activeQuantity).toBe(3)
+    } finally {
+      orm = original
+      await constrained.close(true)
+    }
   })
 
   it('waits while another connection holds the order lock and finishes after it commits', async () => {

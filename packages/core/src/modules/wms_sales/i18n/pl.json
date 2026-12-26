@@ -1,3 +1,7 @@
 {
-  "wms_sales.optionalRequires.notifications": "Powiadomienia dla magazynu o brakach w rezerwacjach zamówień sprzedaży"
+  "wms_sales.errors.ineligibleOrder": "Dla tego zamówienia nie można ponowić rezerwacji.",
+  "wms_sales.errors.reservationBusy": "Trwa operacja na stanie magazynowym. Spróbuj ponowić rezerwację.",
+  "wms_sales.optionalRequires.notifications": "Powiadomienia dla magazynu o brakach w rezerwacjach zamówień sprzedaży",
+  "wms_sales.stock.excess": "Nadwyżka zarezerwowana dla tego zamówienia",
+  "wms_sales.stock.unitMismatch": "Sprawdź przeliczenie na jednostkę magazynową."
 }
