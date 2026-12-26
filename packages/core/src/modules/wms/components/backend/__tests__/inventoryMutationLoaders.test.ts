@@ -20,6 +20,9 @@ import {
   lookupLotIdByNumber,
   resolveAssigneeLabel,
   resolveCatalogVariantLabel,
+  resolveCatalogVariantLabels,
+  resolveLocationLabels,
+  resolveWarehouseLabels,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
@@ -827,5 +830,169 @@ describe('lookupLotIdByNumber', () => {
       status: 'failed',
       response,
     })
+  })
+})
+
+describe('batch label lookup helpers (issue #14317)', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('returns an empty map without calling the API for empty or blank inputs', async () => {
+    await expect(resolveCatalogVariantLabels([])).resolves.toEqual({})
+    await expect(resolveCatalogVariantLabels(['', '   '])).resolves.toEqual({})
+    await expect(resolveLocationLabels([])).resolves.toEqual({})
+    await expect(resolveWarehouseLabels(['  '])).resolves.toEqual({})
+    expect(mockApiCall).not.toHaveBeenCalled()
+  })
+
+  it('deduplicates, trims, and batches variant, location, and warehouse lookups into single ?ids= calls', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/wms/catalog-variant-labels')) {
+        return listResult([
+          { id: 'v-1', sku: 'SKU-1', name: 'Name 1' },
+          { id: 'v-2', sku: '  ', name: 'Name 2' },
+          { id: 'v-3', sku: null, name: null },
+        ])
+      }
+      if (url.startsWith('/api/wms/locations')) {
+        return listResult([
+          { id: 'l-1', code: 'DOCK-01' },
+          { id: 'l-2', code: null },
+        ])
+      }
+      if (url.startsWith('/api/wms/warehouses')) {
+        return listResult([
+          { id: 'w-1', name: 'Main Warehouse', code: 'WH-1' },
+          { id: 'w-2', name: null, code: 'WH-2' },
+          { id: 'w-3', name: null, code: null },
+        ])
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    await expect(resolveCatalogVariantLabels([' v-1 ', 'v-2', 'v-1', 'v-3'])).resolves.toEqual({
+      'v-1': 'SKU-1',
+      'v-2': 'Name 2',
+      'v-3': 'v-3',
+    })
+    await expect(resolveLocationLabels(['l-1', ' l-2 ', 'l-1'])).resolves.toEqual({
+      'l-1': 'DOCK-01',
+      'l-2': 'l-2',
+    })
+    await expect(resolveWarehouseLabels(['w-1', 'w-2', 'w-3', 'w-2'])).resolves.toEqual({
+      'w-1': 'Main Warehouse',
+      'w-2': 'WH-2',
+      'w-3': 'w-3',
+    })
+
+    expect(mockApiCall).toHaveBeenCalledTimes(3)
+    const [variantUrl, variantInit] = mockApiCall.mock.calls[0]
+    expect(new URLSearchParams(String(variantUrl).split('?')[1]).get('ids')).toBe('v-1,v-2,v-3')
+    expect(new URLSearchParams(String(variantUrl).split('?')[1]).get('pageSize')).toBe('3')
+    expect(variantInit).toEqual({ headers: { 'x-om-forbidden-redirect': '0' } })
+
+    const [locationUrl] = mockApiCall.mock.calls[1]
+    expect(new URLSearchParams(String(locationUrl).split('?')[1]).get('ids')).toBe('l-1,l-2')
+    expect(new URLSearchParams(String(locationUrl).split('?')[1]).get('pageSize')).toBe('2')
+
+    const [warehouseUrl] = mockApiCall.mock.calls[2]
+    expect(new URLSearchParams(String(warehouseUrl).split('?')[1]).get('ids')).toBe('w-1,w-2,w-3')
+    expect(new URLSearchParams(String(warehouseUrl).split('?')[1]).get('pageSize')).toBe('3')
+  })
+
+  it('chunks inputs larger than 100 unique IDs into requests of at most 100 IDs', async () => {
+    const ids = Array.from({ length: 205 }, (_, index) => `id-${index + 1}`)
+    mockApiCall.mockImplementation(async (url: string) => {
+      const params = new URLSearchParams(String(url).split('?')[1])
+      const chunk = (params.get('ids') ?? '').split(',').filter(Boolean)
+      if (url.startsWith('/api/wms/catalog-variant-labels')) {
+        return listResult(chunk.map((id) => ({ id, sku: `SKU-${id}` })))
+      }
+      if (url.startsWith('/api/wms/locations')) {
+        return listResult(chunk.map((id) => ({ id, code: `LOC-${id}` })))
+      }
+      return listResult(chunk.map((id) => ({ id, name: `WH-${id}` })))
+    })
+
+    const variantLabels = await resolveCatalogVariantLabels(ids)
+    expect(Object.keys(variantLabels)).toHaveLength(205)
+    expect(variantLabels['id-1']).toBe('SKU-id-1')
+    expect(variantLabels['id-205']).toBe('SKU-id-205')
+
+    const variantChunkSizes = mockApiCall.mock.calls.map(([url]) => {
+      const params = new URLSearchParams(String(url).split('?')[1])
+      return {
+        pageSize: Number(params.get('pageSize')),
+        idCount: (params.get('ids') ?? '').split(',').filter(Boolean).length,
+      }
+    })
+    expect(variantChunkSizes).toEqual([
+      { pageSize: 100, idCount: 100 },
+      { pageSize: 100, idCount: 100 },
+      { pageSize: 5, idCount: 5 },
+    ])
+
+    mockApiCall.mockClear()
+    const locationLabels = await resolveLocationLabels(ids)
+    expect(Object.keys(locationLabels)).toHaveLength(205)
+    expect(mockApiCall).toHaveBeenCalledTimes(3)
+    expect(
+      mockApiCall.mock.calls.map(([url]) => Number(new URLSearchParams(String(url).split('?')[1]).get('pageSize'))),
+    ).toEqual([100, 100, 5])
+
+    mockApiCall.mockClear()
+    const warehouseLabels = await resolveWarehouseLabels(ids)
+    expect(Object.keys(warehouseLabels)).toHaveLength(205)
+    expect(mockApiCall).toHaveBeenCalledTimes(3)
+    expect(
+      mockApiCall.mock.calls.map(([url]) => Number(new URLSearchParams(String(url).split('?')[1]).get('pageSize'))),
+    ).toEqual([100, 100, 5])
+  })
+
+  it('throws ForbiddenError on 403 and respects throwOnFailure on non-403/404 errors', async () => {
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      response: new Response(null, { status: 403 }),
+      result: { error: 'Forbidden', requiredFeatures: ['catalog.products.view'] },
+      cacheStatus: null,
+    })
+
+    await expect(resolveCatalogVariantLabels(['v-1', 'v-2'])).rejects.toMatchObject({
+      name: 'ForbiddenError',
+      requiredFeatures: ['catalog.products.view'],
+    })
+
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      response: new Response(null, { status: 500 }),
+      result: null,
+      cacheStatus: null,
+    })
+    await expect(resolveCatalogVariantLabels(['v-1'])).resolves.toEqual({})
+
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      response: new Response(null, { status: 500 }),
+      result: null,
+      cacheStatus: null,
+    })
+    await expect(resolveCatalogVariantLabels(['v-1'], { throwOnFailure: true })).rejects.toThrow(
+      'WMS label lookup failed with HTTP 500',
+    )
+
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      response: new Response(null, { status: 500 }),
+      result: null,
+      cacheStatus: null,
+    })
+    await expect(resolveLocationLabels(['l-1'], { throwOnFailure: true })).rejects.toThrow(
+      'WMS label lookup failed with HTTP 500',
+    )
   })
 })

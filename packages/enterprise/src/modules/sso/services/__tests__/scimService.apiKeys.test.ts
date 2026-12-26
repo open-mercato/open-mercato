@@ -191,7 +191,7 @@ describe('SCIM deactivation session API key cleanup', () => {
     expect(findWithDecryption).toHaveBeenCalledWith(
       em,
       ApiKey,
-      { sessionUserId: USER_ID, tenantId: TENANT_ID },
+      { $or: [{ sessionUserId: USER_ID }, { actingUserId: USER_ID }], tenantId: TENANT_ID },
       { orderBy: { createdAt: 'asc', id: 'asc' } },
       { tenantId: TENANT_ID, organizationId: null },
     )
@@ -202,8 +202,8 @@ describe('SCIM deactivation session API key cleanup', () => {
     expect(lockCallOrder).toBeLessThan(em.nativeDelete.mock.invocationCallOrder[apiKeyDeleteCallIndex])
     expect(em.nativeDelete).toHaveBeenCalledWith(ApiKey, {
       id: { $in: [KEY_ID_1, KEY_ID_2] },
-      sessionUserId: USER_ID,
       tenantId: TENANT_ID,
+      $or: [{ sessionUserId: USER_ID }, { actingUserId: USER_ID }],
     })
     expect(cache.get('secret-mcp-1')).toBeUndefined()
     expect(cache.get('secret-mcp-2')).toBeUndefined()
@@ -231,8 +231,8 @@ describe('SCIM deactivation session API key cleanup', () => {
     expect(result.status).toBe(201)
     expect(em.nativeDelete).toHaveBeenCalledWith(ApiKey, {
       id: { $in: [KEY_ID_1, KEY_ID_2] },
-      sessionUserId: USER_ID,
       tenantId: TENANT_ID,
+      $or: [{ sessionUserId: USER_ID }, { actingUserId: USER_ID }],
     })
     expect(cache.get('secret-mcp-1')).toBeUndefined()
   })

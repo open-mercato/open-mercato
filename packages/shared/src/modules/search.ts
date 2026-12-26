@@ -389,8 +389,21 @@ export type SearchFieldPolicy = {
   searchable?: string[]
   /** Omit these fields from plaintext fulltext and vector field selection for hash-based lookup. Token indexing applies its own policy. */
   hashOnly?: string[]
-  /** Omit these fields from fulltext and vector field selection. Use OM_SEARCH_FIELD_BLOCKLIST to exclude fields from search_tokens. */
+  /** Omit these fields from fulltext and vector field selection. Use `tokenExcluded` (or `OM_SEARCH_FIELD_BLOCKLIST`) to exclude fields from `search_tokens`. */
   excluded?: string[]
+  /**
+   * Exact field names (case-insensitive; snake_case and camelCase variants both match)
+   * unconditionally excluded from `search_tokens` (and `entity_indexes.doc.search_text`),
+   * for both plaintext and encrypted fields.
+   */
+  tokenExcluded?: string[]
+  /**
+   * Declarative allowlist of dot-separated JSON paths to extract for `search_tokens`
+   * from a structured JSON column (whether unencrypted JS object or decrypted encrypted
+   * JSON string), keyed by field name (case-insensitive; snake_case and camelCase matched).
+   * Raw JSON object keys are never tokenized; JSON objects without configured paths emit no tokens.
+   */
+  jsonTokenPaths?: Record<string, readonly string[]>
   /** Exact field names (case-insensitive) excluded from search_tokens when plaintext and routed via SQL ILIKE bypass */
   enumFields?: string[]
   /** Exact field names tokenized as whole words only (unless OM_SEARCH_LONG_TEXT_PARTIALS=true) */

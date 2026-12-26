@@ -4,7 +4,11 @@ import {
   resetSessionOwnerEligibilityCheckersForTests,
 } from '@open-mercato/shared/lib/auth/sessionOwnerEligibility'
 import { ApiKey } from '../../data/entities'
-import { isSessionBoundApiKey, resolveApiKeyRoleIds, resolveVerifiedSessionKeyUserId } from '../sessionKeyRoles'
+import {
+  isSessionBoundApiKey,
+  resolveApiKeyRoleIds,
+  resolveVerifiedSessionKeyUserId,
+} from '../sessionKeyRoles'
 
 const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
@@ -106,5 +110,14 @@ describe('resolveVerifiedSessionKeyUserId', () => {
     expect(isSessionBoundApiKey(legacyKey)).toBe(true)
     await expect(resolveVerifiedSessionKeyUserId(em, legacyKey)).resolves.toBeNull()
     await expect(resolveApiKeyRoleIds(em, legacyKey, 'tenant-1')).resolves.toEqual([])
+  })
+
+  it('does not classify an actingUserId-only key as session-bound', async () => {
+    const key = makeKey({ actingUserId: 'user-1', rolesJson: ['role-1', 'role-2'] })
+
+    expect(isSessionBoundApiKey(key)).toBe(false)
+    await expect(resolveVerifiedSessionKeyUserId(em, key)).resolves.toBeNull()
+    await expect(resolveApiKeyRoleIds(em, key, 'tenant-1')).resolves.toEqual(['role-1', 'role-2'])
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
   })
 })
