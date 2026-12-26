@@ -130,15 +130,21 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
       }
     }
 
+    const deletedSnapshot = {
+      id: targetUser.id,
+      email: targetUser.email,
+      tenantId: targetUser.tenantId,
+      organizationId: targetUser.organizationId,
+    }
     await customerUserService.softDelete(
-      targetUser.id,
+      deletedSnapshot.id,
       {
-        tenantId: targetUser.tenantId,
-        organizationId: targetUser.organizationId,
+        tenantId: deletedSnapshot.tenantId,
+        organizationId: deletedSnapshot.organizationId,
       },
       { ownerTx: tx },
     )
-    return { kind: 'deleted' as const, targetUser }
+    return { kind: 'deleted' as const, targetUser: deletedSnapshot }
   })
 
   if (deleteOutcome.kind === 'denied') {

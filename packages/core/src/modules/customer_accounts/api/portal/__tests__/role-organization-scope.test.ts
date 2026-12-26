@@ -104,7 +104,8 @@ describe('portal role assignment organization scope', () => {
     const response = await assignRole()
 
     expect(response.status).toBe(404)
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
     expect(mockInvalidateUserCache).not.toHaveBeenCalled()
   })
 })

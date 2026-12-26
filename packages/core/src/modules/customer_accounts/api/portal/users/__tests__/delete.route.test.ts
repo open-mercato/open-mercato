@@ -137,9 +137,21 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
   })
 
   it('allows a non-portal-admin manager to delete a regular user holding only assignable roles', async () => {
+    const targetRecord = {
+      id: targetUserId,
+      email: 'target@example.com',
+      tenantId,
+      organizationId,
+      customerEntityId,
+    }
+    mockFindOneWithDecryption.mockResolvedValueOnce(targetRecord)
     mockFindWithDecryption.mockResolvedValueOnce([
       { role: { id: buyerRoleId, slug: 'buyer', customerAssignable: true } },
     ])
+    mockSoftDelete.mockImplementationOnce(async () => {
+      // Simulate MikroORM shared identity-map anonymization mutating the managed entity in place
+      targetRecord.email = `erased+${targetUserId}@erased.invalid`
+    })
 
     const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
 

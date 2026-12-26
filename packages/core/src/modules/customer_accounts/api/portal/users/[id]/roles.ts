@@ -130,6 +130,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
     const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope, { bypassCache: true, em: tx })
     if (!callerAcl.isPortalAdmin) {
+      if (params.id === auth.sub) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_modify_own_roles', translate) },
+          { status: 403 },
+        )
+      }
       if (targetHasProtectedRole) {
         const { translate } = await resolveTranslations()
         return NextResponse.json(
