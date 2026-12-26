@@ -432,6 +432,25 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 10,
+<<<<<<< HEAD
+=======
+      fieldPolicy: {
+        literalSearchFields: ['order_number'],
+        excluded: [
+          'address_custom_values',
+          'addressCustomValues',
+          'payment_method_snapshot',
+          'paymentMethodSnapshot',
+          'shipping_method_snapshot',
+          'shippingMethodSnapshot',
+        ],
+        tokenExcluded: SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS,
+        jsonTokenPaths: {
+          customer_snapshot: SALES_DOCUMENT_CUSTOMER_SNAPSHOT_TOKEN_PATHS,
+        },
+        enumFields: ['status', 'fulfillment_status', 'payment_status', 'currency_code', 'totals_mode', 'amounts_mode'],
+      },
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -456,6 +475,25 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.quotes.view'],
       enabled: true,
       priority: 10,
+<<<<<<< HEAD
+=======
+      fieldPolicy: {
+        literalSearchFields: ['quote_number'],
+        excluded: [
+          'address_custom_values',
+          'addressCustomValues',
+          'payment_method_snapshot',
+          'paymentMethodSnapshot',
+          'shipping_method_snapshot',
+          'shippingMethodSnapshot',
+        ],
+        tokenExcluded: SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS,
+        jsonTokenPaths: {
+          customer_snapshot: SALES_DOCUMENT_CUSTOMER_SNAPSHOT_TOKEN_PATHS,
+        },
+        enumFields: ['status', 'currency_code', 'totals_mode', 'amounts_mode'],
+      },
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -537,6 +575,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -558,6 +600,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.quotes.view'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -808,6 +854,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -850,6 +900,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
