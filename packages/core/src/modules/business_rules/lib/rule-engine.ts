@@ -834,7 +834,7 @@ export async function findApplicableRules(
     if (cached.ruleIds.length === 0) {
       rules = []
     } else {
-      const cachedRules = await findWithDecryption(
+      const cachedRules = await findWithDecryption<BusinessRule>(
         pgEm,
         BusinessRule,
         {
@@ -853,7 +853,7 @@ export async function findApplicableRules(
         .filter((rule): rule is BusinessRule => Boolean(rule))
     }
   } else {
-    rules = await findWithDecryption(
+    rules = await findWithDecryption<BusinessRule>(
       pgEm,
       BusinessRule,
       baseWhere,
