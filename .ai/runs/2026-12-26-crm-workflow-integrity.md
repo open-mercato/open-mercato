@@ -19,15 +19,16 @@ Implement independent workflows together, with tests beside the code. Preserve o
 The highest risks are replacing unseen associations, restoring stale snapshots, misaddressing documents, changing the reporting period, and sending stale participants or duplicate messages. Validate scoped writes, stale edits, partial failures, mixed currencies, empty values, and provider replays.
 
 ## Progress
+PR: #14379
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Correct the affected workflows and add regression tests
 
-- [ ] 1.1 Preserve links, reversible customer changes and unique account matching (01, 02, 04, 05, 18)
-- [ ] 1.2 Keep deal closure, reporting, note restoration and exact duplication consistent (06–09, 19)
-- [ ] 1.3 Preserve calendar edits and reconcile guest changes and delivery retries (10–14)
-- [ ] 1.4 Protect quote recipients, address edits and handoffs, live references and term explanations (03, 15–17, 20)
+- [x] 1.1 Preserve links, reversible customer changes and unique account matching (01, 02, 04, 05, 18) — da0cd79936
+- [x] 1.2 Keep deal closure, reporting, note restoration and exact duplication consistent (06–09, 19) — da0cd79936
+- [x] 1.3 Preserve calendar edits and reconcile guest changes and delivery retries (10–14) — da0cd79936
+- [x] 1.4 Protect quote recipients, address edits and handoffs, live references and term explanations (03, 15–17, 20) — da0cd79936
 
 ### Phase 2: Verify the grouped change
 
