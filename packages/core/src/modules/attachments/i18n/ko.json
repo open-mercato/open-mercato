@@ -216,8 +216,6 @@
   "attachments.search.badge.section": "섹션",
   "attachments.search.fallback.title": "문서 섹션",
   "attachments.storage.nav.title": "저장소",
-<<<<<<< HEAD
-=======
   "attachments.storageProviders.auth.env": "환경 변수",
   "attachments.storageProviders.auth.integration": "통합 마켓플레이스",
   "attachments.storageProviders.auth.none": "자격 증명 불필요",
@@ -255,7 +253,6 @@
   "attachments.storageProviders.status.enterpriseRequired": "엔터프라이즈 필요",
   "attachments.storageProviders.status.misconfigured": "환경 변수 누락",
   "attachments.storageProviders.status.ready": "준비됨",
->>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
   "attachments.structure.actions.extract": "구조 추출",
   "attachments.structure.actions.loadMore": "더 불러오기",
   "attachments.structure.actions.reextract": "다시 추출",

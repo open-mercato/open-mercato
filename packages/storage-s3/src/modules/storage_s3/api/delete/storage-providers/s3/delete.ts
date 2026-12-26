@@ -4,13 +4,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-<<<<<<< HEAD
-=======
-import {
-  isReservedStoragePath,
-  resolveStorageProviderRequest,
-} from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
->>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
+import { isReservedStoragePath } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import { isS3KeyAddressableByScope } from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../lib/s3-driver'
@@ -48,9 +42,6 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ error: t('storage_s3.errors.invalidPayload', 'Invalid payload') }, { status: 400 })
   }
 
-<<<<<<< HEAD
-  if (!isS3KeyAddressableByScope(parsed.data.key, auth.orgId, auth.tenantId)) {
-=======
   if (isReservedStoragePath(parsed.data.key)) {
     return NextResponse.json(
       { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
@@ -58,8 +49,7 @@ export async function DELETE(req: Request) {
     )
   }
 
-  if (!isS3KeyAddressableByScope(parsed.data.key, scope.organizationId, scope.tenantId)) {
->>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
+  if (!isS3KeyAddressableByScope(parsed.data.key, auth.orgId, auth.tenantId)) {
     return NextResponse.json({ error: t('storage_s3.errors.keyAccessDenied', 'Access denied: key is not scoped to this tenant.') }, { status: 403 })
   }
 

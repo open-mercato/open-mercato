@@ -32,14 +32,8 @@ import type { VectorIndexJobPayload } from './queue/vector-indexing'
 import type { EncryptionMapEntry } from './lib/field-policy'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
-<<<<<<< HEAD
-import { createPresenterEnricher } from './lib/presenter-enricher'
-import { createEncryptionMapResolver } from './lib/encryption-map-resolver'
-=======
 import { createPresenterEnricher, type PresenterEnricherDatabase } from './lib/presenter-enricher'
 import { createEncryptionMapResolver, type EncryptionMapsDatabase } from './lib/encryption-map-resolver'
-import { resolveFulltextEncryptionPolicy } from './lib/fulltext-encryption'
->>>>>>> 0c535e44b2 (fix(db): repair read-replica routing for CRUD, search, and RLS recovery (#13663))
 import {
   createEncryptedCustomFieldKeysResolver,
   type CustomFieldDefinitionsDatabase,
@@ -286,29 +280,8 @@ function createSearchServices(
   }
 
   // Fulltext strategy (requires driver configuration, e.g., MEILISEARCH_HOST)
-<<<<<<< HEAD
   if (!options?.skipFulltext) {
     const excludeEncrypted = shouldExcludeEncryptedFields()
-=======
-  if (!options?.skipFulltext && options?.fulltextProvider) {
-    const { driver, definition } = options.fulltextProvider
-    let encryptionMapResolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
-    if (resolveFulltextEncryptionPolicy().value) {
-      try {
-        const em = assertKyselyEntityManager(container.resolve<EntityManager>('em'))
-        encryptionMapResolver = createLazyEncryptionMapResolver(em)
-      } catch (error) {
-        reportSearchError('SearchModule', error, 'search.encryption_map_resolver_unavailable')
-        encryptionMapResolver = createUnavailableEncryptionMapResolver()
-      }
-    }
-    strategies.push(new FullTextSearchStrategy(driver, {
-      fieldPolicyResolver: (entityId) => entityConfigMap.get(entityId)?.fieldPolicy,
-      encryptionMapResolver,
-    }, definition.capabilities, options.fulltextProvider.probe))
-  } else if (!options?.skipFulltext && options?.fulltextProvider === undefined) {
-    const excludeEncrypted = resolveFulltextEncryptionPolicy().value
->>>>>>> 0c535e44b2 (fix(db): repair read-replica routing for CRUD, search, and RLS recovery (#13663))
     const singletonCacheEnabled = (cacheFulltextDriver || !!generationFulltextDriverCache)
       && process.env.SEARCH_DISABLE_SINGLETON_CACHE !== '1'
     const g = generationFulltextDriverCache ?? getSearchModuleGlobals()

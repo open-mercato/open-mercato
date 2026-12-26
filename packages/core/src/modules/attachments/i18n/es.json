@@ -216,8 +216,6 @@
   "attachments.search.badge.section": "Sección",
   "attachments.search.fallback.title": "Sección del documento",
   "attachments.storage.nav.title": "Almacenamiento",
-<<<<<<< HEAD
-=======
   "attachments.storageProviders.auth.env": "Variables de entorno",
   "attachments.storageProviders.auth.integration": "Mercado de integraciones",
   "attachments.storageProviders.auth.none": "No se requieren credenciales",
@@ -255,7 +253,6 @@
   "attachments.storageProviders.status.enterpriseRequired": "Requiere Enterprise",
   "attachments.storageProviders.status.misconfigured": "Configuración faltante",
   "attachments.storageProviders.status.ready": "Listo",
->>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
   "attachments.structure.actions.extract": "Extraer estructura",
   "attachments.structure.actions.loadMore": "Cargar más",
   "attachments.structure.actions.reextract": "Volver a extraer",

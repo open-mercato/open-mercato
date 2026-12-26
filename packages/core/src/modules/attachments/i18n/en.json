@@ -216,8 +216,6 @@
   "attachments.search.badge.section": "Section",
   "attachments.search.fallback.title": "Document section",
   "attachments.storage.nav.title": "Storage",
-<<<<<<< HEAD
-=======
   "attachments.storageProviders.auth.env": "Environment variables",
   "attachments.storageProviders.auth.integration": "Integration Marketplace",
   "attachments.storageProviders.auth.none": "No credentials required",
@@ -255,7 +253,6 @@
   "attachments.storageProviders.status.enterpriseRequired": "Enterprise required",
   "attachments.storageProviders.status.misconfigured": "Missing env",
   "attachments.storageProviders.status.ready": "Ready",
->>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
   "attachments.structure.actions.extract": "Extract structure",
   "attachments.structure.actions.loadMore": "Load more",
   "attachments.structure.actions.reextract": "Re-extract",
