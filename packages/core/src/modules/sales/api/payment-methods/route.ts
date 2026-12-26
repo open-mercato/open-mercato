@@ -13,6 +13,10 @@ import {
   defaultDeleteRequestSchema,
 } from '../openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import {
+  readSanitizedProviderSettings,
+  sanitizeMethodMetadata,
+} from '../../lib/providers/sanitization'
 
 const rawBodySchema = z.object({}).passthrough()
 
@@ -102,19 +106,18 @@ const crud = makeCrudRoute({
     buildFilters: async (query) => buildFilters(query),
     decorateCustomFields: { entityIds: [E.sales.sales_payment_method] },
     transformItem: (item: any) => {
+      const providerKey = item.provider_key ?? null
+      const metadata = sanitizeMethodMetadata('payment', providerKey, item.metadata)
       const base = {
         id: item.id,
         name: item.name,
         code: item.code,
         description: item.description ?? null,
-        providerKey: item.provider_key ?? null,
+        providerKey,
         terms: item.terms ?? null,
         isActive: item.is_active ?? false,
-        metadata: item.metadata ?? null,
-        providerSettings:
-          item.metadata && typeof item.metadata === 'object'
-            ? (item.metadata as any).providerSettings ?? null
-            : null,
+        metadata,
+        providerSettings: readSanitizedProviderSettings('payment', providerKey, metadata),
         organizationId: item.organization_id ?? null,
         tenantId: item.tenant_id ?? null,
         createdAt: item.created_at,

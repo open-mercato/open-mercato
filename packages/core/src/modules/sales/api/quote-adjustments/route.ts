@@ -14,6 +14,7 @@ import { withExactAdjustmentInput } from '../../lib/exactAmountFields'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/sales_quote_adjustment'
 import { buildCustomFieldFiltersFromQuery, extractAllCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields'
+import { sanitizeProviderAdjustmentMetadata } from '../../lib/providers/sanitization'
 
 const rawBodySchema = z.object({}).passthrough()
 
@@ -101,6 +102,15 @@ const crud = makeCrudRoute({
     transformItem: (item: any) => {
       if (!item) return item
       const normalized = { ...item }
+      const calculatorKey =
+        typeof normalized.calculator_key === 'string'
+          ? normalized.calculator_key
+          : typeof normalized.calculatorKey === 'string'
+            ? normalized.calculatorKey
+            : null
+      if (calculatorKey && normalized.metadata && typeof normalized.metadata === 'object') {
+        normalized.metadata = sanitizeProviderAdjustmentMetadata(calculatorKey, normalized.metadata)
+      }
       const cfEntries = extractAllCustomFieldEntries(item)
       for (const key of Object.keys(normalized)) {
         if (key.startsWith('cf:')) delete normalized[key]
