@@ -17,8 +17,9 @@ Check how the two branches combine before handoff. No historical data rewrites o
 ## Progress
 
 - [x] Verify the grouped cases and coordinate the overlapping warehouse work.
-- [ ] Protect historical balances, settings and dimensions.
-- [ ] Reconcile payments and Checkout.
-- [x] Protect lot and reservation operations.
+- [x] Protect historical balances, settings and dimensions. `63249fa315`
+- [x] Reconcile payments and Checkout. `19afe44699`
+- [x] Protect lot and reservation operations. `1ee269458c`, `cd16d076ca`
 - [x] Align exchange rates and financial previews. `dc5278687b`
-- [ ] Validate the combined changes and record results in the PR.
+- [x] Check composition with #14380 at `e2d4c1031a`. Git merged cleanly and 181 checks passed against the combined WMS code.
+- [x] Run focused regressions including PostgreSQL, compatibility paths and workspace typechecking. Record independent triage, review, QA and CI outcomes on the PR as they complete.
