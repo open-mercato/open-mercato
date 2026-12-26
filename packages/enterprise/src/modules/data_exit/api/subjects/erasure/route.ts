@@ -6,6 +6,7 @@ import { localizeErasureFieldErrors } from '../../../lib/erasureFieldErrors'
 import {
   apiError,
   authorizeErasureScope,
+  handleErasureTargetAuthError,
   isApiKeyAuth,
   resolveApiKeyOwnerUserId,
   resolveDataExitRequest,
@@ -66,6 +67,9 @@ export async function POST(req: Request) {
         actorUserId: ctx.auth.sub,
         isApiKey: apiKeyCaller,
         ...(apiKeyOwnerUserId ? { apiKeyOwnerUserId } : {}),
+        actorTenantId: ctx.auth.tenantId ?? null,
+        actorOrganizationId: ctx.auth.orgId ?? null,
+        allowedOrganizationIds: ctx.access.allowedOrganizationIds,
         tenantId: authorized.scope.tenantId,
         organizationId: authorized.scope.organizationId,
         via: 'api',
@@ -83,6 +87,8 @@ export async function POST(req: Request) {
     await guarded.afterSuccess()
     return NextResponse.json(result, { status: 202 })
   } catch (error) {
+    const authErrorResponse = await handleErasureTargetAuthError(error)
+    if (authErrorResponse) return authErrorResponse
     if (error instanceof ErasureBlockedError) {
       return apiError('blocked', 422, {
         errorCode: 'data_exit.erasure.blocked',

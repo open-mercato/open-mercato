@@ -3,7 +3,13 @@ import { z } from 'zod'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitBatchErasurePreviewSchema } from '../../../../../data/validators'
-import { apiError, authorizeErasureScope, isApiKeyAuth, resolveDataExitRequest } from '../../../../../lib/apiContext'
+import {
+  apiError,
+  authorizeErasureScope,
+  handleErasureTargetAuthError,
+  isApiKeyAuth,
+  resolveDataExitRequest,
+} from '../../../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../../../lib/apiSchemas'
 import { createDataExitSubjectErasureService } from '../../../../../lib/subjectErasureService'
 import { DataExitError } from '../../../../../lib/tableJsonExporter'
@@ -36,6 +42,9 @@ export async function POST(req: Request) {
       {
         actorUserId: ctx.auth.sub,
         isApiKey: isApiKeyAuth(ctx.auth),
+        actorTenantId: ctx.auth.tenantId ?? null,
+        actorOrganizationId: ctx.auth.orgId ?? null,
+        allowedOrganizationIds: ctx.access.allowedOrganizationIds,
         tenantId: authorized.scope.tenantId,
         organizationId: authorized.scope.organizationId,
         via: 'api',
@@ -48,6 +57,8 @@ export async function POST(req: Request) {
     )
     return NextResponse.json(result)
   } catch (error) {
+    const authErrorResponse = await handleErasureTargetAuthError(error)
+    if (authErrorResponse) return authErrorResponse
     if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
       return apiError('unknown_subject_kind', 422)
     }

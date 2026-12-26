@@ -228,6 +228,10 @@ function mapDataExitErrorToPrivacyCode(code: DataExitSubjectError['code']): Priv
       return 'plan_blocked'
     case 'run_limit':
       return 'run_limit'
+    case 'run_not_found':
+      return 'not_found'
+    case 'approval_forbidden':
+      return 'approval_forbidden'
     case 'erasure_runner_unavailable':
       return 'erasure_runner_unavailable'
     default:
@@ -1713,6 +1717,7 @@ export function createPrivacyRequestService(deps: {
             error.code === 'plan_blocked' ||
             error.code === 'forbidden' ||
             error.code === 'scope_forbidden' ||
+            error.code === 'run_not_found' ||
             error.code === 'erasure_runner_unavailable'
           ) {
             return failPreAdmission('refused', mapDataExitErrorToPrivacyCode(error.code), error.message)

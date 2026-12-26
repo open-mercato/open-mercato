@@ -1,0 +1,274 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
+import {
+  assertActorCanAccessUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { PrivacySubject } from '@open-mercato/shared/modules/privacy'
+import { DataExitError } from './tableJsonExporter'
+
+const AUTH_USER_SUBJECT_KIND = 'auth:user'
+const AUTH_USER_SUBJECT_KEY_PREFIX = 'subject:auth:user:'
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+type TenantOrganizationRow = {
+  id: string
+  ancestorIds?: string[] | null
+}
+
+export type AuthUserErasureGuardOperator = {
+  actorUserId: string
+  isApiKey?: boolean
+  actorTenantId?: string | null
+  actorOrganizationId?: string | null
+  allowedOrganizationIds?: readonly string[] | null
+  tenantId: string
+  organizationId: string | null
+}
+
+export type AssertOperatorCanEraseAuthUserTargetsInput = {
+  container: AwilixContainer
+  em: EntityManager
+  operator: AuthUserErasureGuardOperator
+  subjects?: ReadonlyArray<Pick<PrivacySubject, 'kind' | 'id'>>
+  subjectKeys?: readonly string[]
+  requiredFeatures?: readonly string[]
+}
+
+function normalizeNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+function isApiKeyActor(operator: Pick<AuthUserErasureGuardOperator, 'actorUserId' | 'isApiKey'>): boolean {
+  return operator.isApiKey === true || operator.actorUserId.trim().toLowerCase().startsWith(API_KEY_SUBJECT_PREFIX)
+}
+
+export function extractAuthUserTargetIds(input: {
+  subjects?: ReadonlyArray<Pick<PrivacySubject, 'kind' | 'id'>>
+  subjectKeys?: readonly string[]
+}): string[] {
+  const ids = new Set<string>()
+  for (const subject of input.subjects ?? []) {
+    if (subject.kind !== AUTH_USER_SUBJECT_KIND) continue
+    const trimmed = typeof subject.id === 'string' ? subject.id.trim() : ''
+    if (UUID_RE.test(trimmed)) ids.add(trimmed)
+  }
+  for (const key of input.subjectKeys ?? []) {
+    if (typeof key !== 'string' || !key.startsWith(AUTH_USER_SUBJECT_KEY_PREFIX)) continue
+    const trimmed = key.slice(AUTH_USER_SUBJECT_KEY_PREFIX.length).trim()
+    if (UUID_RE.test(trimmed)) ids.add(trimmed)
+  }
+  return Array.from(ids)
+}
+
+function isUnrestrictedOrgList(organizations: readonly string[] | null | undefined): boolean {
+  return organizations === null || organizations === undefined || organizations.includes('__all__')
+}
+
+function intersectAllowedIds(
+  current: string[] | null,
+  next: readonly string[] | null,
+): string[] | null {
+  if (next === null) return current
+  const dedupedNext = Array.from(new Set(next))
+  if (current === null) return dedupedNext
+  const allowedSet = new Set(dedupedNext)
+  return current.filter((id) => allowedSet.has(id))
+}
+
+function expandWithDescendants(
+  ids: readonly string[],
+  tenantOrganizations: readonly TenantOrganizationRow[] | null,
+): string[] {
+  const expanded = new Set(ids)
+  if (!tenantOrganizations) return Array.from(expanded)
+  for (const org of tenantOrganizations) {
+    if (expanded.has(org.id) || (Array.isArray(org.ancestorIds) && org.ancestorIds.some((ancestor) => expanded.has(ancestor)))) {
+      expanded.add(org.id)
+    }
+  }
+  return Array.from(expanded)
+}
+
+async function loadTenantOrganizationsForGuard(
+  em: EntityManager,
+  tenantId: string | null,
+): Promise<TenantOrganizationRow[] | null> {
+  if (!tenantId) return null
+  const forked = typeof em?.fork === 'function' ? em.fork() : null
+  const queryEm = forked ?? em
+  const connection = typeof queryEm?.getConnection === 'function' ? queryEm.getConnection() : null
+  if (!connection || typeof connection.execute !== 'function') return null
+  const rows = (await connection.execute(
+    'select id, ancestor_ids as "ancestorIds" from organizations where tenant_id = ? and deleted_at is null',
+    [tenantId],
+  )) as Array<{ id: string; ancestorIds?: string[] | null }>
+  return rows.map((row) => ({
+    id: String(row.id),
+    ancestorIds: Array.isArray(row.ancestorIds) ? row.ancestorIds.map(String) : null,
+  }))
+}
+
+async function resolveAllowedOrganizationIds(input: {
+  em: EntityManager
+  rbacService: RbacService
+  actorUserId: string
+  actorTenantId: string | null
+  aclOrganizations: readonly string[] | null | undefined
+  operatorAllowedOrganizations: readonly string[] | null | undefined
+  requiredFeatures?: readonly string[]
+}): Promise<string[] | null> {
+  const hasAclRestriction = !isUnrestrictedOrgList(input.aclOrganizations)
+  const hasOperatorRestriction = !isUnrestrictedOrgList(input.operatorAllowedOrganizations)
+  const needsFeatureCheck =
+    Boolean(input.requiredFeatures?.length) &&
+    Boolean(input.actorTenantId) &&
+    typeof input.rbacService.resolveFeatureOrganizationAccess === 'function'
+
+  let tenantOrgs: TenantOrganizationRow[] | null = null
+  let tenantOrgsLoaded = false
+  const ensureTenantOrgs = async (): Promise<TenantOrganizationRow[] | null> => {
+    if (!tenantOrgsLoaded) {
+      tenantOrgsLoaded = true
+      tenantOrgs = await loadTenantOrganizationsForGuard(input.em, input.actorTenantId)
+    }
+    return tenantOrgs
+  }
+
+  let allowedIds: string[] | null = null
+
+  if (hasAclRestriction) {
+    const orgs = await ensureTenantOrgs()
+    allowedIds = intersectAllowedIds(allowedIds, expandWithDescendants(input.aclOrganizations!, orgs))
+  }
+
+  if (hasOperatorRestriction) {
+    const orgs = await ensureTenantOrgs()
+    allowedIds = intersectAllowedIds(allowedIds, expandWithDescendants(input.operatorAllowedOrganizations!, orgs))
+  }
+
+  if (needsFeatureCheck) {
+    const featureAccess = await input.rbacService.resolveFeatureOrganizationAccess(
+      input.actorUserId,
+      input.requiredFeatures!,
+      { tenantId: input.actorTenantId },
+    )
+    if (!featureAccess.unrestricted) {
+      const orgs = await ensureTenantOrgs()
+      if (orgs !== null && typeof featureAccess.filterOrganizationIds === 'function') {
+        allowedIds = intersectAllowedIds(allowedIds, featureAccess.filterOrganizationIds(orgs))
+      } else {
+        // Fail closed when feature access is organization-restricted and cannot be enumerated.
+        allowedIds = []
+      }
+    }
+  }
+
+  return allowedIds
+}
+
+function extractCrudHttpErrorMessage(body: unknown): string | undefined {
+  if (body && typeof body === 'object' && typeof (body as { error?: unknown }).error === 'string') {
+    const trimmed = (body as { error: string }).error.trim()
+    return trimmed.length > 0 ? trimmed : undefined
+  }
+  return undefined
+}
+
+/**
+ * Enforces the same super-admin protection and tenant/organization user target
+ * access checks used by `auth` user deletion (`assertActorCanModifySuperAdminUserTarget`
+ * and `assertActorCanAccessUserTarget`) for every `auth:user` subject entering
+ * Data Exit or Privacy subject erasure preview, submit, approve, or retry.
+ */
+export async function assertOperatorCanEraseAuthUserTargets(
+  input: AssertOperatorCanEraseAuthUserTargetsInput,
+): Promise<void> {
+  const targetUserIds = extractAuthUserTargetIds({
+    subjects: input.subjects,
+    subjectKeys: input.subjectKeys,
+  })
+  if (targetUserIds.length === 0) return
+
+  const actorUserId = normalizeNullableString(input.operator.actorUserId)
+  if (!actorUserId) {
+    throw new DataExitError('erasure_forbidden', 'Authenticated operator is required to erase user accounts.')
+  }
+
+  const rbacService = tryResolve<RbacService>(input.container, 'rbacService')
+  if (!rbacService || typeof rbacService.loadAcl !== 'function') {
+    throw new DataExitError('erasure_forbidden', 'RBAC service unavailable to verify user erasure target permissions.')
+  }
+
+  const forkedEm = typeof input.em?.fork === 'function' ? input.em.fork() : null
+  const guardEm = forkedEm ?? input.em
+  const actorTenantId = normalizeNullableString(input.operator.actorTenantId) ?? normalizeNullableString(input.operator.tenantId)
+  const actorOrganizationId =
+    input.operator.actorOrganizationId !== undefined
+      ? normalizeNullableString(input.operator.actorOrganizationId)
+      : normalizeNullableString(input.operator.organizationId)
+
+  const apiKey = isApiKeyActor(input.operator)
+  const loadBound = rbacService.loadAclWithEntityManager
+  const acl =
+    typeof loadBound === 'function'
+      ? await loadBound.call(rbacService, guardEm, actorUserId, {
+          tenantId: actorTenantId,
+          organizationId: actorOrganizationId,
+        })
+      : await rbacService.loadAcl(actorUserId, {
+          tenantId: actorTenantId,
+          organizationId: actorOrganizationId,
+        })
+
+  const actorIsSuperAdmin = !apiKey && acl?.isSuperAdmin === true
+
+  const allowedIds = actorIsSuperAdmin
+    ? null
+    : await resolveAllowedOrganizationIds({
+        em: guardEm,
+        rbacService,
+        actorUserId,
+        actorTenantId,
+        aclOrganizations: acl?.organizations,
+        operatorAllowedOrganizations: input.operator.allowedOrganizationIds,
+        requiredFeatures: input.requiredFeatures,
+      })
+
+  for (const targetUserId of targetUserIds) {
+    try {
+      await assertActorCanModifySuperAdminUserTarget({
+        em: guardEm,
+        rbacService,
+        actorUserId,
+        actorIsSuperAdmin,
+        tenantId: actorTenantId,
+        organizationId: actorOrganizationId,
+        targetUserId,
+      })
+      await assertActorCanAccessUserTarget({
+        em: guardEm,
+        rbacService,
+        actorUserId,
+        actorIsSuperAdmin,
+        tenantId: actorTenantId,
+        organizationId: actorOrganizationId,
+        organizationScope: { allowedIds },
+        targetUserId,
+      })
+    } catch (error) {
+      if (isCrudHttpError(error)) {
+        const message = extractCrudHttpErrorMessage(error.body)
+        if (error.status === 404) {
+          throw new DataExitError('not_found', message ?? 'User not found')
+        }
+        throw new DataExitError('erasure_forbidden', message ?? 'Not authorized to access this user.')
+      }
+      throw error
+    }
+  }
+}

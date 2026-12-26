@@ -31,9 +31,27 @@ function operator(actor: DataExitSubjectActor, scope: DataExitSubjectScope) {
   return {
     ...scope,
     actorUserId: actor.userId,
+    actorTenantId: actor.tenantId,
+    actorOrganizationId: actor.organizationId,
+    allowedOrganizationIds: actor.allowedOrganizationIds,
     isApiKey: Boolean(actor.isApiKey) || actor.userId.trim().toLowerCase().startsWith('api_key:'),
     via: 'api' as const,
   }
+}
+
+function mapErasureTargetAuthError(
+  error: unknown,
+  forbiddenCode: 'forbidden' | 'approval_forbidden' = 'forbidden',
+): never {
+  if (error instanceof DataExitError) {
+    if (error.code === 'erasure_forbidden') {
+      throw new DataExitSubjectError(forbiddenCode, error.message, 403)
+    }
+    if (error.code === 'not_found') {
+      throw new DataExitSubjectError('run_not_found', error.message, 404)
+    }
+  }
+  throw error
 }
 
 function scopedRun(run: DataExitRun | null, scope: DataExitSubjectScope) {
@@ -77,10 +95,15 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
 
   const preview: DataExitSubjectErasureDelegate['previewErasure'] = async (actor, input) => {
     requireFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action])
-    const result = await service.previewErasure(operator(actor, input.scope), {
-      mode: input.action,
-      target: { subjects: input.subjects },
-    })
+    let result: Awaited<ReturnType<typeof service.previewErasure>>
+    try {
+      result = await service.previewErasure(operator(actor, input.scope), {
+        mode: input.action,
+        target: { subjects: input.subjects },
+      })
+    } catch (error) {
+      mapErasureTargetAuthError(error, 'forbidden')
+    }
     return {
       planReference: result.planHash,
       planDigest: result.planDigest,
@@ -140,7 +163,12 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
         return { run: summarize(existing), created: false }
       }
       const target = { subjects: input.subjects }
-      const fresh = await service.previewErasure(caller, { mode: input.action, target })
+      let fresh: Awaited<ReturnType<typeof service.previewErasure>>
+      try {
+        fresh = await service.previewErasure(caller, { mode: input.action, target })
+      } catch (error) {
+        mapErasureTargetAuthError(error, 'forbidden')
+      }
       if (fresh.planDigest !== input.planDigest) throw new DataExitSubjectError('plan_mismatch')
       if (!fresh.canApply) throw new DataExitSubjectError('plan_blocked')
       try {
@@ -154,6 +182,12 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
         if (!run) throw new DataExitSubjectError('run_not_found')
         return { run: summarize(run), created: admitted.created === true }
       } catch (error) {
+        if (error instanceof DataExitError && error.code === 'erasure_forbidden') {
+          throw new DataExitSubjectError('forbidden', error.message, 403)
+        }
+        if (error instanceof DataExitError && error.code === 'not_found') {
+          throw new DataExitSubjectError('run_not_found', error.message, 404)
+        }
         if (error instanceof DataExitError && error.code === 'plan_stale') {
           throw new DataExitSubjectError('plan_mismatch')
         }
@@ -202,6 +236,12 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
         })
       } catch (error) {
         if (error instanceof DataExitError) {
+          if (error.code === 'erasure_forbidden') {
+            throw new DataExitSubjectError('approval_forbidden', error.message, 403)
+          }
+          if (error.code === 'not_found') {
+            throw new DataExitSubjectError('run_not_found', error.message, 404)
+          }
           if (
             error.code === 'self_approval_forbidden' ||
             error.code === 'approval_requester_unknown' ||
@@ -230,6 +270,12 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
       try {
         await service.retryErasure(caller, run)
       } catch (error) {
+        if (error instanceof DataExitError && error.code === 'erasure_forbidden') {
+          throw new DataExitSubjectError('forbidden', error.message, 403)
+        }
+        if (error instanceof DataExitError && error.code === 'not_found') {
+          throw new DataExitSubjectError('run_not_found', error.message, 404)
+        }
         if (error instanceof DataExitError && error.code === 'blocked') {
           throw new DataExitSubjectError('plan_blocked', error.message)
         }
