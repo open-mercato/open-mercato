@@ -53,6 +53,7 @@ import {
   type WorkflowAgentOutcomeContextEntry,
 } from './outcome-routing'
 import { scheduleWorkflowErrorHandler } from './error-handler'
+import { isRunClosedToUserTasks } from './instance-status'
 import { resolveRunOutcome } from './run-outcome'
 import { collectRunOutcomeEvidence } from './run-outcome-evidence'
 import { findWorkflowDefinition, findDefinitionForInstance } from './find-definition'
@@ -85,6 +86,9 @@ import type { WorkflowRuleContainer } from './named-rules'
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
 
 const logger = createLogger('workflows')
+
+/** Tracks EntityManagers currently inside an `executeWorkflow` transaction so nested `completeWorkflow` calls stay in-tx even on mock EMs lacking `isInTransaction()`. */
+const activeExecutionTransactionDepth = new WeakMap<EntityManager, number>()
 
 export type { WorkflowBusinessKeyReusePolicy }
 
@@ -1072,7 +1076,16 @@ export async function executeWorkflow(
   }
 
   try {
-    return await transactionalEm.transactional((trx) => runExecution(trx))
+    return await transactionalEm.transactional(async (trx) => {
+      const depth = activeExecutionTransactionDepth.get(trx) ?? 0
+      activeExecutionTransactionDepth.set(trx, depth + 1)
+      try {
+        return await runExecution(trx)
+      } finally {
+        if (depth === 0) activeExecutionTransactionDepth.delete(trx)
+        else activeExecutionTransactionDepth.set(trx, depth)
+      }
+    })
   } catch (error) {
     // The throw has rolled back the execution transaction, discarding the
     // in-transaction FAILED write (and every step/bookkeeping advance) — which
@@ -1680,16 +1693,16 @@ export async function completeWorkflow(
   status: 'COMPLETED' | 'FAILED' | 'CANCELLED',
   result?: any
 ): Promise<void> {
-  const instance = await getWorkflowInstance(em, instanceId)
-  if (!instance) {
-    throw new WorkflowExecutionError(
-      `Workflow instance not found: ${instanceId}`,
-      'INSTANCE_NOT_FOUND',
-      { instanceId }
-    )
-  }
-
   if (status === 'CANCELLED') {
+    const instance = await getWorkflowInstance(em, instanceId)
+    if (!instance) {
+      throw new WorkflowExecutionError(
+        `Workflow instance not found: ${instanceId}`,
+        'INSTANCE_NOT_FOUND',
+        { instanceId }
+      )
+    }
+
     const cancelledInstance = await em.transactional(async (transactionEm) => {
       const scope = { tenantId: instance.tenantId, organizationId: instance.organizationId }
       const current = await findOneWithDecryption(
@@ -1699,7 +1712,7 @@ export async function completeWorkflow(
         { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scope,
       )
-      if (!current || ['COMPLETED', 'FAILED', 'CANCELLED', 'COMPENSATED'].includes(current.status)) {
+      if (!current || isRunClosedToUserTasks(current.status)) {
         throw new WorkflowExecutionError(
           '[internal] Workflow is no longer cancellable',
           'INVALID_INSTANCE_STATUS',
@@ -1712,7 +1725,43 @@ export async function completeWorkflow(
     await emitInstanceLifecycleEvent(cancelledInstance, 'workflows.instance.cancelled')
     return
   }
-  await completeWorkflowInstance(em, container, instance, status, result)
+
+  const run = async (trx: EntityManager): Promise<void> => {
+    const current = await getWorkflowInstanceForExecution(trx, instanceId, { refresh: true })
+    if (!current) {
+      throw new WorkflowExecutionError(
+        `Workflow instance not found: ${instanceId}`,
+        'INSTANCE_NOT_FOUND',
+        { instanceId }
+      )
+    }
+    if (isRunClosedToUserTasks(current.status)) {
+      logger.info('completeWorkflow skipped — instance is already in a terminal or compensating status', {
+        instanceId,
+        currentStatus: current.status,
+        requestedStatus: status,
+      })
+      return
+    }
+    await completeWorkflowInstance(trx, container, current, status, result)
+  }
+
+  const transactionalEm = em as EntityManager & {
+    isInTransaction?: () => boolean
+    transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
+  }
+  if (
+    (activeExecutionTransactionDepth.get(em) ?? 0) > 0 ||
+    (typeof transactionalEm.isInTransaction === 'function' && transactionalEm.isInTransaction())
+  ) {
+    await run(em)
+    return
+  }
+  if (typeof transactionalEm.transactional === 'function') {
+    await transactionalEm.transactional(run)
+    return
+  }
+  await run(em)
 }
 
 async function completeWorkflowInstance(

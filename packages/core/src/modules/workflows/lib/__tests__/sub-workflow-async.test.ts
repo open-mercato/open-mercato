@@ -576,7 +576,7 @@ describe('completeWorkflow resumes the parent even when the failed child compens
 
   const failedChildWithParent: Partial<WorkflowInstance> = {
     ...childInstance,
-    status: 'FAILED',
+    status: 'RUNNING',
     definitionId: 'child-def',
     metadata: { labels: { parentInstanceId, parentStepId, parentStepInstanceId: stepInstanceId } } as any,
   }
@@ -670,5 +670,54 @@ describe('completeWorkflow resumes the parent even when the failed child compens
 
     await workflowExecutor.completeWorkflow(em, container, forgedChildInstanceId, 'FAILED', { error: 'forged-fail' })
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  test('completeWorkflow(FAILED) is an idempotent no-op for already-terminal or compensating instances', async () => {
+    for (const terminalStatus of ['FAILED', 'CANCELLED', 'COMPLETED', 'COMPENSATED', 'COMPENSATING'] as const) {
+      compensateWorkflowMock.mockClear()
+      enqueueMock.mockClear()
+      const alreadyDone: Partial<WorkflowInstance> = {
+        ...failedChildWithParent,
+        status: terminalStatus,
+      }
+      const em = makeEm({ instance: alreadyDone })
+      const container = {} as AwilixContainer
+
+      await workflowExecutor.completeWorkflow(em, container, childInstanceId, 'FAILED', { error: 'duplicate-boom' })
+
+      expect(compensateWorkflowMock).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(alreadyDone.status).toBe(terminalStatus)
+    }
+  })
+
+  test('resumeParentAfterSubWorkflow skips cleanly (no retry throw) when parent is already terminal on the same step', async () => {
+    const completeSpy = jest.spyOn(workflowExecutor, 'completeWorkflow').mockResolvedValue(undefined)
+    try {
+      for (const terminalStatus of ['FAILED', 'CANCELLED', 'COMPLETED', 'COMPENSATED', 'COMPENSATING'] as const) {
+        completeSpy.mockClear()
+        const em = {
+          findOne: jest.fn(async () => ({
+            id: parentInstanceId,
+            definitionId: parentDefinitionId,
+            currentStepId: parentStepId,
+            status: terminalStatus,
+            context: {},
+            tenantId,
+            organizationId,
+          })),
+          create: jest.fn(),
+          persist: jest.fn(function persist(this: any) { return this }),
+          flush: jest.fn().mockResolvedValue(undefined),
+        } as unknown as EntityManager
+
+        await expect(
+          resumeParentAfterSubWorkflow(em, {} as AwilixContainer, makeResumeJob({ childStatus: 'FAILED' })),
+        ).resolves.toBeUndefined()
+        expect(completeSpy).not.toHaveBeenCalled()
+      }
+    } finally {
+      completeSpy.mockRestore()
+    }
   })
 })
