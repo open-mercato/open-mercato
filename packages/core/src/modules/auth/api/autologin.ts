@@ -1,6 +1,8 @@
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { buildSessionCookieOptions, getStaffAuthCookieName } from '@open-mercato/shared/lib/auth/cookies'
@@ -16,6 +18,35 @@ export const metadata = { requireAuth: false }
 
 const accessTokenMaxAgeSeconds = 60 * 60 * 8
 const logger = createLogger('auth').child({ component: 'autologin' })
+
+type LoginMfaAdmissionPort = {
+  admit: (
+    identity: {
+      subject: string
+      tenantId: string | null
+      organizationId: string | null
+      email: string | null | undefined
+      roles: string[]
+    },
+    options?: { source?: string },
+  ) => Promise<{ status: string }>
+}
+
+async function requiresMfaChallenge(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  identity: Parameters<LoginMfaAdmissionPort['admit']>[0],
+): Promise<boolean> {
+  const mfaAdmission = tryResolve<LoginMfaAdmissionPort>(container, 'loginMfaAdmissionService')
+  if (!mfaAdmission) return false
+  try {
+    const admission = await mfaAdmission.admit(identity, { source: 'auth/autologin' })
+    return admission.status === 'challenge'
+  } catch (error) {
+    logger.warn('MFA admission failed during autologin; falling back to login', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.autologin_mfa_admission_failed' })
+    return true
+  }
+}
 
 // Demo-only convenience: when OM_AUTOLOGIN_* credentials are configured, sign the
 // visitor in with those credentials and redirect into the app. Gated entirely
@@ -60,6 +91,17 @@ export async function GET(req: Request) {
 
   const resolvedTenantId = credentials.tenantId ?? (user.tenantId ? String(user.tenantId) : null)
   const roles = await auth.getUserRoles(user, resolvedTenantId)
+  const mfaChallengeRequired = await requiresMfaChallenge(container, {
+    subject: String(user.id),
+    tenantId: resolvedTenantId,
+    organizationId: user.organizationId ? String(user.organizationId) : null,
+    email: user.email,
+    roles,
+  })
+  if (mfaChallengeRequired) {
+    logger.warn('OM_AUTOLOGIN account requires an MFA challenge; falling back to login')
+    return buildSafeRedirectResponse(req, '/login')
+  }
   await auth.updateLastLoginAt(user)
   const expiresAt = new Date(Date.now() + accessTokenMaxAgeSeconds * 1000)
   const createdSession = await auth.createSession(user, expiresAt, proof).catch((error: unknown) => {
