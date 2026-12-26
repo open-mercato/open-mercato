@@ -76,7 +76,9 @@ export async function DELETE(req: Request, ctx: { params?: Promise<{ id?: string
     return NextResponse.json({ ok: true, detached: result.detached, revoked: result.revoked })
   } catch (err) {
     if (err instanceof TillioRevocationFailedError) {
-      const code = err.environmentMissing ? 'environment_not_ready' : 'revocation_failed'
+      const code = err.environmentMissing
+        ? 'environment_not_ready'
+        : err.environmentChanged ? 'environment_drift' : 'revocation_failed'
       return NextResponse.json(
         {
           ok: false,

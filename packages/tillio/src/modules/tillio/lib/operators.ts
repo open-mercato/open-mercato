@@ -57,19 +57,25 @@ export class TillioOperatorLimitError extends Error {
  * place, because dropping it would leave a live token nobody holds a handle to any more.
  * `environmentMissing` separates the two outcomes for the caller: a provider failure is worth
  * retrying, a missing environment is not — it needs the credentials fixed, or a forced detach.
+ * `environmentChanged` marks a token minted by a different environment than the stored one: it
+ * is never sent to the current server, so only a forced detach and a manual revocation remain.
  */
 export class TillioRevocationFailedError extends Error {
   readonly environmentMissing: boolean
+  readonly environmentChanged: boolean
 
-  constructor(environmentMissing: boolean, message?: string) {
+  constructor(environmentMissing: boolean, message?: string, environmentChanged = false) {
     super(
       message
         ?? (environmentMissing
           ? 'The Tillio environment is no longer configured, so the operator token cannot be revoked.'
-          : 'Tillio did not confirm the operator token was revoked.'),
+          : environmentChanged
+            ? 'The Tillio environment changed after the operator was attached, so its token cannot be revoked here.'
+            : 'Tillio did not confirm the operator token was revoked.'),
     )
     this.name = 'TillioRevocationFailedError'
     this.environmentMissing = environmentMissing
+    this.environmentChanged = environmentChanged
   }
 }
 
@@ -257,6 +263,8 @@ export async function detachOperator(
   let revoked = false
   if (!environment) {
     if (!options.force) throw new TillioRevocationFailedError(true)
+  } else if (operator.envFingerprint !== computeEnvFingerprint(environment)) {
+    if (!options.force) throw new TillioRevocationFailedError(false, undefined, true)
   } else {
     try {
       const client = createTillioClient(environment)
