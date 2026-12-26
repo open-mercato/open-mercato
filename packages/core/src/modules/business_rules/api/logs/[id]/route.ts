@@ -8,6 +8,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { executionResultSchema } from '../../../data/validators'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { extractLogEventType } from '../../../lib/execution-log'
 
@@ -66,7 +68,6 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     id: parse.data.id,
   }
 
-  // Organization filter is optional for logs (can be null)
   if (auth.orgId) {
     baseFilters.organizationId = auth.orgId
   }
@@ -78,6 +79,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       { error: translate('business_rules.logs.errors.entryNotFound', 'Log entry not found') },
       { status: 404 },
     )
+  }
+
+  if (!auth.orgId) {
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: _req })
+    Object.assign(tenantScope.where, resolveOrganizationScopeFilter(scope, auth).where)
   }
 
   const log = await findOneWithDecryption(

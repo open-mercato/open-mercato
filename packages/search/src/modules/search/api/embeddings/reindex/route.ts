@@ -21,16 +21,19 @@ import {
   failReindexProgress,
 } from '../../../lib/reindex-progress'
 import { tryResolve } from '../../../lib/tryResolve'
+import { resolveReindexOrganizationScope } from '../../../lib/reindex-scope'
 import { embeddingsReindexOpenApi } from '../../openapi'
 
+const EMBEDDINGS_REINDEX_FEATURES = ['search.embeddings.manage']
+
 export const metadata = {
-  POST: { requireAuth: true, requireFeatures: ['search.embeddings.manage'] },
+  POST: { requireAuth: true, requireFeatures: EMBEDDINGS_REINDEX_FEATURES },
 }
 
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth?.tenantId || !auth.sub) {
     return NextResponse.json({ error: t('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
@@ -51,6 +54,16 @@ export async function POST(req: Request) {
       await disposable.dispose()
     }
   }
+
+  const em = container.resolve('em') as EntityManager
+  const reindexScope = await resolveReindexOrganizationScope(container, em, req, auth, auth.tenantId, EMBEDDINGS_REINDEX_FEATURES)
+  if (!reindexScope.ok || (reindexScope.organizationIds !== null && reindexScope.organizationId === null)) {
+    await disposeContainer()
+    return reindexScope.ok || reindexScope.status === 403
+      ? NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      : NextResponse.json({ error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') }, { status: 503 })
+  }
+  const organizationId = reindexScope.organizationId
 
   // Validate active vector store readiness and required capabilities BEFORE acquiring
   // any lock or queueing background work.
@@ -73,7 +86,6 @@ export async function POST(req: Request) {
     }
   }
 
-  const em = container.resolve('em') as EntityManager
   const progressService = tryResolve<ProgressService>(container, 'progressService')
   const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
 
@@ -146,7 +158,7 @@ export async function POST(req: Request) {
     type: 'vector',
     action: entityId ? `reindex:${entityId}` : 'reindex:all',
     tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId: organizationId,
   })
 
   if (!lockAcquired) {
@@ -168,7 +180,7 @@ export async function POST(req: Request) {
           : 'Vector reindex requested for all entities',
         entityType: entityId ?? null,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId: organizationId,
         details: { purgeFirst },
       },
     ).catch(() => undefined)
@@ -180,14 +192,14 @@ export async function POST(req: Request) {
       result = await searchIndexer.reindexEntityToVector({
         entityId: entityId as EntityId,
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId: organizationId,
         purgeFirst,
         useQueue: true,
       })
     } else {
       result = await searchIndexer.reindexAllToVector({
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId: organizationId,
         purgeFirst,
         useQueue: true,
       })
@@ -198,7 +210,7 @@ export async function POST(req: Request) {
       progressService,
       type: 'vector',
       tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId: organizationId,
       userId: auth.sub ?? null,
       totalCount: result.recordsIndexed,
       description: entityId
@@ -213,7 +225,7 @@ export async function POST(req: Request) {
           progressService,
           type: 'vector',
           tenantId: auth.tenantId,
-          organizationId: auth.orgId ?? null,
+          organizationId: organizationId,
           resultSummary: {
             entitiesProcessed: result.entitiesProcessed,
             recordsIndexed: result.recordsIndexed,
@@ -227,11 +239,11 @@ export async function POST(req: Request) {
           progressService,
           type: 'vector',
           tenantId: auth.tenantId,
-          organizationId: auth.orgId ?? null,
+          organizationId: organizationId,
           errorMessage: result.errors[0]?.error ?? 'Vector reindex failed before queueing work',
         })
       }
-      await clearReindexLock(db, auth.tenantId, 'vector', auth.orgId ?? null)
+      await clearReindexLock(db, auth.tenantId, 'vector', organizationId)
     }
 
     await recordIndexerLog(
@@ -244,7 +256,7 @@ export async function POST(req: Request) {
           : `Vector reindex completed for ${entityId ?? 'all entities'}`,
         entityType: entityId ?? null,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId: organizationId,
         details: {
           purgeFirst,
           recordsIndexed: result.recordsIndexed,
@@ -276,7 +288,7 @@ export async function POST(req: Request) {
       progressService,
       type: 'vector',
       tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId: organizationId,
       errorMessage: error instanceof Error ? error.message : 'Vector reindex failed',
     })
     return NextResponse.json(
