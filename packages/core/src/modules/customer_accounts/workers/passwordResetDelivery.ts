@@ -3,6 +3,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { sendCustomerPasswordResetEmail } from '@open-mercato/core/modules/customer_accounts/lib/authLinkEmails'
+import { consumeCustomerAuthLinkEmailBudget } from '@open-mercato/core/modules/customer_accounts/lib/authLinkEmailBudget'
 import { PASSWORD_RESET_DELIVERY_QUEUE, type AuthLinkDeliveryJobPayload } from '@open-mercato/core/modules/customer_accounts/lib/authLinkQueue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -30,6 +31,18 @@ export default async function handle(
 
   const user = await customerUserService.findByEmail(email, tenantId)
   if (!user) return
+
+  const budgetAllowed = await consumeCustomerAuthLinkEmailBudget(container, 'password-reset', {
+    email,
+    tenantId,
+  })
+  if (!budgetAllowed) {
+    logger.warn?.('Customer password reset email budget exhausted', {
+      code: 'customer_accounts.password_reset_email_budget_exhausted',
+      tenantId,
+    })
+    return
+  }
 
   const rawToken = await customerTokenService.createPasswordReset(user.id, tenantId)
 
