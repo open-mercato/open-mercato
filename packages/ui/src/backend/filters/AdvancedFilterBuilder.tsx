@@ -843,7 +843,12 @@ function MultiValuePicker({
           <ChevronDown className="size-3 text-muted-foreground" />
         </button>
       </PopoverTrigger>
-      <PopoverContent className="w-64 p-1" align="start" data-advanced-filter-portal="">
+      <PopoverContent
+        className="w-64 p-1"
+        align="start"
+        data-advanced-filter-portal=""
+        onEscapeKeyDown={(event) => event.stopPropagation()}
+      >
         <div className="max-h-64 overflow-y-auto" role="listbox" aria-multiselectable="true">
           {options.map((opt) => {
             const isOn = selected.includes(opt.value)

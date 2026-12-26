@@ -266,6 +266,50 @@ describe('AdvancedFilterPanel', () => {
     }
   })
 
+  it('closes only the multi-value picker on Escape, returns focus to its trigger, and closes the panel on the next Escape', async () => {
+    const onOpenChange = jest.fn()
+    const selectFields: FilterFieldDef[] = [
+      {
+        key: 'status',
+        label: 'Status',
+        type: 'select',
+        group: 'CRM',
+        options: [{ value: 'a', label: 'Active' }],
+      },
+    ]
+    const tree = { root: { id: 'r', type: 'group' as const, combinator: 'and' as const, children: [
+      { id: 'a', type: 'rule' as const, field: 'status', operator: 'is_any_of' as const, value: ['a'] } as any,
+    ] } }
+    render(
+      <AdvancedFilterPanel
+        fields={selectFields}
+        value={tree}
+        onChange={() => {}}
+        onApply={() => {}}
+        onClear={() => {}}
+        pendingErrors={[]}
+        userId="u1"
+        presets={[]}
+        open
+        onOpenChange={onOpenChange}
+        triggerRef={{ current: null }}
+      />,
+    )
+
+    const trigger = screen.getByTestId('multi-value-trigger')
+    fireEvent.click(trigger)
+    expect(screen.getByRole('option', { name: /Active/ })).toBeInTheDocument()
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('option', { name: /Active/ })).not.toBeInTheDocument())
+    expect(onOpenChange).not.toHaveBeenCalled()
+    await waitFor(() => expect(trigger).toHaveFocus())
+
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
   it('saves filters separately from perspectives', async () => {
     const tree = { root: { id: 'r', type: 'group' as const, combinator: 'and' as const, children: [
       { id: 'a', type: 'rule' as const, field: 'name', operator: 'contains' as const, value: 'Alice' } as any,
