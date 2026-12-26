@@ -116,7 +116,7 @@ function QueueCard({ title, href, emptyLabel, children }: {
   children: React.ReactNode[]
 }) {
   return (
-    <Card>
+    <Card className="min-w-0 [overflow-wrap:anywhere]">
       <CardHeader>
         <CardTitle>
           <Link href={href} className="hover:underline">{title}</Link>
@@ -202,6 +202,12 @@ function AnnualReportCard({ scopeVersion }: { scopeVersion: number }) {
         <CardTitle>{translate('eudr.annualReport.title')}</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
+        <div className="space-y-1 text-sm text-muted-foreground">
+          <p>{translate('eudr.annualReport.summary')}</p>
+          {report?.disclosure?.omittedBlocks.includes('countries') ? <p>{translate('eudr.annualReport.countriesOmitted')}</p> : null}
+          {report?.disclosure?.omittedBlocks.includes('risk') ? <p>{translate('eudr.annualReport.riskOmitted')}</p> : null}
+          {report?.disclosure?.legacyStatements ? <p>{translate('eudr.annualReport.legacy')}</p> : null}
+        </div>
         <FormField
           id="eudr-annual-report-year"
           label={translate('eudr.annualReport.yearLabel')}
@@ -400,7 +406,7 @@ export default function EudrOverviewPage() {
             </Link>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
             {queues.incompleteSubmissions ? (
               <QueueCard
                 title={translate('eudr.overview.queues.incompleteSubmissions.title')}
