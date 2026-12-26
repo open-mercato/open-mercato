@@ -39,6 +39,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+import { isUnattendedWorkflowInitiator } from './unattended-initiator'
 import { isSubWorkflowUuid } from './sub-workflow-labels'
 import { reportErrorSafely } from './report-error-safely'
 import {
@@ -522,7 +523,7 @@ export async function handleInvokeAgentJob(
     throw new Error('[internal] agent_orchestrator not installed (agentWorkflowBridge unavailable)')
   }
 
-  const triggerPrincipal = payload.userId?.startsWith('trigger:') === true
+  const triggerPrincipal = isUnattendedWorkflowInitiator(payload.userId)
   const deferrable = !triggerPrincipal && canRecordDeferredEnvelope(em)
   if (deferrable) {
     const recorded = await writeInvokingEnvelope(em, payload)

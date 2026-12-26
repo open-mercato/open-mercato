@@ -3,8 +3,15 @@ import { expect, test as base, type Locator, type Page, type Request } from '@pl
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  buildMinimalDefinitionPayload,
+  createWorkflowDefinitionFixture,
+  deleteWorkflowDefinitionIfExists,
+} from '@open-mercato/core/helpers/integration/workflowsFixtures'
 import en from '../i18n/en.json' with { type: 'json' }
 import pl from '../i18n/pl.json' with { type: 'json' }
+
+export const integrationMeta = { dependsOnModules: ['agent_orchestrator', 'workflows'] }
 
 const definitionsPath = '/api/agent_orchestrator/processes'
 const listPath = '/backend/processes/definitions'
@@ -13,9 +20,11 @@ const test = base.extend<{ definition: { name: string; token: string } }>({
   definition: async ({ request }, use) => {
     const token = await getAuthToken(request, 'admin')
     const name = `TC-PROCDEF-008 ${randomUUID()}`
+    const workflow = buildMinimalDefinitionPayload(Date.now(), `-procdef-008-${randomUUID()}`)
+    const workflowDefinitionId = await createWorkflowDefinitionFixture(request, token, workflow)
     const created = await apiRequest(request, 'POST', definitionsPath, {
       token,
-      data: { name, workflowMode: 'workflow', workflowId: 'tc-procdef-008', enabled: false, triggers: [{ kind: 'manual' }] },
+      data: { name, workflowMode: 'workflow', workflowId: workflow.workflowId, enabled: false, triggers: [{ kind: 'manual' }] },
     })
     expect(created.status()).toBe(201)
     const body = await readJsonSafe<{ id?: string }>(created)
@@ -26,6 +35,7 @@ const test = base.extend<{ definition: { name: string; token: string } }>({
     } finally {
       const deleted = await apiRequest(request, 'DELETE', `${definitionsPath}?id=${encodeURIComponent(id)}`, { token })
       expect(deleted.ok(), 'owned definition is deleted').toBe(true)
+      await deleteWorkflowDefinitionIfExists(request, token, workflowDefinitionId)
     }
   },
 })
