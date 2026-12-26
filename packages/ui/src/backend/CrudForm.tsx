@@ -1037,6 +1037,10 @@ function CrudFormImpl<
   const activeFieldChangeDispatchRef = React.useRef<{ eventId: number; formGeneration: number } | null>(null)
   const [fieldChangeDispatchVersion, setFieldChangeDispatchVersion] = React.useState(0)
   const [errors, setErrors] = React.useState<Record<string, string>>({})
+  // Mirrors the last committed `errors` so event handlers can read them synchronously.
+  // A `setErrors` updater may run only during the next render, so values collected
+  // inside it are not available to the code that follows the `setErrors` call.
+  const errorsRef = React.useRef(errors)
   const [pending, setPending] = React.useState(false)
   // Synchronous guard against re-entrant submit/delete invocations (e.g. rapid
   // double-clicks of "Save" while validation and network IO are still running).
@@ -1237,6 +1241,9 @@ function CrudFormImpl<
   React.useLayoutEffect(() => {
     valuesRef.current = values
   }, [values])
+  React.useLayoutEffect(() => {
+    errorsRef.current = errors
+  }, [errors])
   const fieldChangeFormSnapshot = React.useMemo(
     () => createDirtySnapshot((initialValues ?? {}) as Record<string, unknown>),
     [initialValues],
@@ -3086,22 +3093,26 @@ function CrudFormImpl<
         ? prev
         : ({ ...prev, [id]: nextValue } as CrudFormValues<TValues>))
     }
-    const clearedMessages: string[] = []
+    const isClearedBy = (fieldId: string) =>
+      fieldId === id ||
+      fieldId.startsWith(`${id}.`) ||
+      id.startsWith(`${fieldId}.`)
+    // Collect the cleared messages from the committed errors, not inside the
+    // `setErrors` updater: React defers that updater to the next render when this
+    // component already has a pending update (e.g. the `setValues` call above).
+    const currentErrors = errorsRef.current
+    const clearedMessages = Object.entries(currentErrors)
+      .filter(([fieldId]) => isClearedBy(fieldId))
+      .map(([, message]) => message)
+    if (clearedMessages.length) {
+      errorsRef.current = Object.fromEntries(
+        Object.entries(currentErrors).filter(([fieldId]) => !isClearedBy(fieldId)),
+      )
+    }
     setErrors((prev) => {
       if (!Object.keys(prev).length) return prev
-      let changed = false
-      const nextEntries = Object.entries(prev).filter(([fieldId, message]) => {
-        const shouldClear =
-          fieldId === id ||
-          fieldId.startsWith(`${id}.`) ||
-          id.startsWith(`${fieldId}.`)
-        if (shouldClear) {
-          changed = true
-          clearedMessages.push(message)
-        }
-        return !shouldClear
-      })
-      return changed ? Object.fromEntries(nextEntries) : prev
+      const nextEntries = Object.entries(prev).filter(([fieldId]) => !isClearedBy(fieldId))
+      return nextEntries.length !== Object.keys(prev).length ? Object.fromEntries(nextEntries) : prev
     })
     if (clearedMessages.length) {
       const highlightedMessage = t('ui.forms.errors.highlighted')
