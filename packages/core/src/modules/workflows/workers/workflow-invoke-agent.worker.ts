@@ -15,6 +15,7 @@ import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import type { WorkflowActivityJob } from '../lib/activity-queue-types'
 import { handleInvokeAgentJob } from '../lib/activity-worker-handler'
+import { resolveWorkflowInvokeAgentConcurrency } from '../lib/worker-concurrency'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('workflows').child({ worker: 'invoke-agent' })
@@ -26,13 +27,11 @@ const logger = createLogger('workflows').child({ worker: 'invoke-agent' })
 // another module breaks auto-discovery and silently drops the worker from
 // `modules.generated.ts`.
 const WORKFLOW_INVOKE_AGENT_QUEUE = 'workflow-invoke-agent'
-const DEFAULT_CONCURRENCY = 5
-const envConcurrency = process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY
 
 export const metadata: WorkerMeta = {
   queue: WORKFLOW_INVOKE_AGENT_QUEUE,
   id: 'workflows:workflow-invoke-agent',
-  concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,
+  concurrency: resolveWorkflowInvokeAgentConcurrency(),
 }
 
 type HandlerContext = { resolve: <T = unknown>(name: string) => T; container?: AwilixContainer }

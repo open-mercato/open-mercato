@@ -19,6 +19,7 @@ import { CallApiRefusalError } from '../lib/activity-executor'
 import { executeRegistryActivity, reportCallApiRefusal } from '../lib/activity-worker-handler'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { handleInvokeAgentJob, resumeParentAfterSubWorkflow } from '../lib/activity-worker-handler'
+import { resolveWorkflowActivitiesConcurrency } from '../lib/worker-concurrency'
 
 const logger = createLogger('workflows').child({ component: 'activity-worker' })
 
@@ -29,13 +30,11 @@ const logger = createLogger('workflows').child({ component: 'activity-worker' })
 // another module breaks auto-discovery and silently drops the worker from
 // `modules.generated.ts`.
 const WORKFLOW_ACTIVITIES_QUEUE = 'workflow-activities'
-const DEFAULT_CONCURRENCY = 1
-const envConcurrency = process.env.WORKERS_WORKFLOW_ACTIVITIES_CONCURRENCY
 
 export const metadata: WorkerMeta = {
   queue: WORKFLOW_ACTIVITIES_QUEUE,
   id: 'workflows:workflow-activities',
-  concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,
+  concurrency: resolveWorkflowActivitiesConcurrency(),
 }
 
 type HandlerContext = { resolve: <T = unknown>(name: string) => T; container?: AwilixContainer }

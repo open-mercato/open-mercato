@@ -29,6 +29,7 @@ import { resolveErrorHandlerInitiatedBy } from './unattended-initiator'
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
 import type { WorkflowActivityJob, WorkflowActivityJobErrorHandler } from './activity-queue-types'
 import { WORKFLOW_ACTIVITIES_QUEUE_NAME } from './activity-queue-types'
+import { resolveWorkflowActivitiesConcurrency } from './worker-concurrency'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('workflows').child({ component: 'error-handler' })
@@ -115,7 +116,7 @@ export async function scheduleWorkflowErrorHandler(
   try {
     const { createModuleQueue } = await import('@open-mercato/queue')
     const queue = createModuleQueue<WorkflowActivityJob>(WORKFLOW_ACTIVITIES_QUEUE_NAME, {
-      concurrency: parseInt(process.env.WORKFLOW_WORKER_CONCURRENCY || '5'),
+      concurrency: resolveWorkflowActivitiesConcurrency(),
     })
     await queue.enqueue(job)
   } catch (error) {

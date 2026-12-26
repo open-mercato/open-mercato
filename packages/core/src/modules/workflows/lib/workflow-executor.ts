@@ -53,6 +53,7 @@ import {
   type WorkflowAgentOutcomeContextEntry,
 } from './outcome-routing'
 import { scheduleWorkflowErrorHandler } from './error-handler'
+import { resolveWorkflowActivitiesConcurrency } from './worker-concurrency'
 import { isRunClosedToUserTasks } from './instance-status'
 import { resolveRunOutcome } from './run-outcome'
 import { collectRunOutcomeEvidence } from './run-outcome-evidence'
@@ -2020,7 +2021,7 @@ async function enqueueSubWorkflowParentResume(
     const { INVOKE_AGENT_ENQUEUE_DELAY_MS } = await import('./activity-executor')
 
     const queue = createModuleQueue<WorkflowActivityJob>(WORKFLOW_ACTIVITIES_QUEUE_NAME, {
-      concurrency: parseInt(process.env.WORKFLOW_WORKER_CONCURRENCY || '5'),
+      concurrency: resolveWorkflowActivitiesConcurrency(),
     })
 
     const job: WorkflowActivityJobResumeSubWorkflowParent = {
