@@ -51,14 +51,17 @@ describe('receipt age of remaining stock', () => {
     expect(await resolveReceivedAtForBalance(em, bins[0], scope, february)).toEqual(march)
   })
 
-  it('preserves multiple fractional layers across a transfer and partial depletion', async () => {
+  it.each([
+    movement(march, '0.1', 'destination', null),
+    movement(march, '-0.1', null, 'destination'),
+  ])('preserves fractional layers across transfers and depletion (%#)', async (depletion) => {
     const bins = [balance('destination', '0.2')]
     const history = [
       movement(january, '0.1', null, 'origin'),
       movement(february, '0.1', null, 'origin'),
       movement(march, '0.1', null, 'origin'),
       movement(january, '0.3', 'origin', 'destination'),
-      movement(march, '0.1', 'destination', null),
+      depletion,
     ].reverse()
     read.mockImplementation(async (_manager, entity) => entity === InventoryBalance ? bins : history)
     expect((await loadReceivedAtByBucket(em, bins, scope, 'fifo')).get(key('destination'))).toEqual(february)

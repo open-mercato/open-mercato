@@ -461,7 +461,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     expect(Number(active[0].quantityOnHand)).toBe(1)
   })
 
-  it('transfers the oldest layer only once after mixing two receipt dates', async () => {
+  it.each(['transfer', 'adjust'])('consumes the oldest layer only once after mixing receipt dates (%s)', async (operation) => {
     const row = await createImportRow(1, 1)
     const mixed = await createBin()
     const first = await createBin()
@@ -469,7 +469,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     const january = new Date('2026-01-01')
     const march = new Date('2026-03-01')
     await receive(row, randomUUID(), january)
-    await receive({ ...row, locationId: mixed }, randomUUID(), march)
+    await receive({ ...row, locationId: mixed, quantity: 2 }, randomUUID(), march)
     async function move(fromLocationId: string, toLocationId: string) {
       const input = inventoryMoveSchema.parse({
         ...scope, ...row, fromLocationId, toLocationId, performedBy: USER_ID, referenceId: randomUUID(), reason: 'Transfer',
@@ -479,7 +479,12 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
       return posted.receivedAt
     }
     await expect(move(LOCATION_ID, mixed)).resolves.toEqual(january)
-    await expect(move(mixed, first)).resolves.toEqual(january)
+    if (operation === 'transfer') {
+      await expect(move(mixed, first)).resolves.toEqual(january)
+    } else {
+      const result = await reconcile(randomUUID(), [{ ...row, locationId: mixed, quantity: 2, delta: -1 }])
+      expect(result.summary.applied).toBe(1)
+    }
     await expect(move(mixed, second)).resolves.toEqual(march)
   })
 

@@ -75,7 +75,7 @@ export async function loadReceivedAtByBucket(
   for (let offset = 0; needed.size > 0; offset += limit) {
     const movements = await findWithDecryption(em, InventoryMovement, {
       ...filter,
-      quantity: { $gt: '0' },
+      quantity: { $ne: '0' },
     }, { orderBy: { createdAt: 'desc', id: 'desc' }, limit, offset }, scope)
     for (const movement of movements) {
       const keyFor = (locationId: string) => buildBucketKey({
@@ -85,10 +85,13 @@ export async function loadReceivedAtByBucket(
         lotId: movement.lot ? relationId(movement.lot) : null,
         serialNumber: movement.serialNumber,
       })
-      const from = movement.locationFrom ? keyFor(relationId(movement.locationFrom)) : undefined
-      const to = movement.locationTo ? keyFor(relationId(movement.locationTo)) : undefined
-      if (from === to) continue
-      const quantity = toDecimal(movement.quantity)
+      const delta = toDecimal(movement.quantity)
+      const origin = delta.lt(0) ? movement.locationTo : movement.locationFrom
+      const destination = delta.lt(0) ? movement.locationFrom : movement.locationTo
+      const from = origin ? keyFor(relationId(origin)) : undefined
+      const to = destination ? keyFor(relationId(destination)) : undefined
+      if (from === to || delta.eq(0)) continue
+      const quantity = delta.abs()
       const target = to && needed.has(to) ? to : undefined
       if (target && from) {
         if (!loadedSources && !onHand.has(from)) {
