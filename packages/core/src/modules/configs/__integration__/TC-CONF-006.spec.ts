@@ -22,15 +22,25 @@ const ACTIONS_PATH = '/api/upgrade_actions/actions'
  * TC-CONF-006: List pending upgrade actions
  * Source: issue #2465
  *
- * GET /api/configs/upgrade-actions returns the current app version and a (possibly
- * empty) list of pending upgrade actions; each action carries the expected
- * descriptor fields. Access requires configs.manage.
+ * GET /api/upgrade_actions/actions returns the current app version and a (possibly
+ * empty) list of pending upgrade actions when the optional upgrade_actions module
+ * is enabled; each action carries the expected descriptor fields. Access requires
+ * configs.manage. The removed legacy /api/configs/upgrade-actions route returns 404.
  */
 test.describe('TC-CONF-006: Upgrade actions listing', () => {
   test('returns version and a well-formed actions array for an admin', async ({ request }) => {
+    const inventoryToken = await getAuthToken(request, 'superadmin')
+    const inventoryResponse = await apiRequest(request, 'GET', '/api/configs/modules', { token: inventoryToken })
+    expect(inventoryResponse.status()).toBe(200)
+    const inventory = await readJsonSafe<{ modules?: Array<{ id: string }> }>(inventoryResponse)
+    test.skip(
+      inventory?.modules?.some(({ id }) => id === 'upgrade_actions') !== true,
+      'Requires the optional upgrade_actions module',
+    )
+
     const token = await getAuthToken(request, 'admin')
 
-    const response = await apiRequest(request, 'GET', LEGACY_ACTIONS_PATH, { token })
+    const response = await apiRequest(request, 'GET', ACTIONS_PATH, { token })
     expect(response.status(), 'admin should be allowed to list upgrade actions').toBe(200)
 
     const body = (await response.json()) as {
@@ -51,7 +61,7 @@ test.describe('TC-CONF-006: Upgrade actions listing', () => {
     }
   })
 
-  test('keeps upgrade actions disabled when the optional module is absent', async ({ request }) => {
+  test('keeps upgrade actions absent when the optional module is absent', async ({ request }) => {
     const token = await getAuthToken(request, 'superadmin')
     const inventory = await apiRequest(request, 'GET', '/api/configs/modules', { token })
     expect(inventory.status(), 'the Configs module inventory still works').toBe(200)
@@ -66,11 +76,10 @@ test.describe('TC-CONF-006: Upgrade actions listing', () => {
     expect(canonicalApply.status()).toBe(404)
 
     const legacyList = await apiRequest(request, 'GET', LEGACY_ACTIONS_PATH, { token })
-    expect(legacyList.status()).toBe(200)
-    expect(await readJsonSafe(legacyList)).toMatchObject({ version: expect.any(String), actions: [] })
+    expect(legacyList.status()).toBe(404)
 
     const legacyApply = await apiRequest(request, 'POST', LEGACY_ACTIONS_PATH, { token, data })
-    expect(legacyApply.status()).toBe(403)
+    expect(legacyApply.status()).toBe(404)
 
     const appDir = resolveAppRoot()
     const cliBin = path.join(appDir, 'scripts', 'mercato-cli.mjs')
@@ -85,9 +94,18 @@ test.describe('TC-CONF-006: Upgrade actions listing', () => {
   })
 
   test('denies upgrade actions to a user without configs.manage', async ({ request }) => {
+    const inventoryToken = await getAuthToken(request, 'superadmin')
+    const inventoryResponse = await apiRequest(request, 'GET', '/api/configs/modules', { token: inventoryToken })
+    expect(inventoryResponse.status()).toBe(200)
+    const inventory = await readJsonSafe<{ modules?: Array<{ id: string }> }>(inventoryResponse)
+    test.skip(
+      inventory?.modules?.some(({ id }) => id === 'upgrade_actions') !== true,
+      'Requires the optional upgrade_actions module',
+    )
+
     const token = await getAuthToken(request, 'employee')
 
-    const response = await apiRequest(request, 'GET', LEGACY_ACTIONS_PATH, { token })
+    const response = await apiRequest(request, 'GET', ACTIONS_PATH, { token })
     expect(response.ok(), 'employee must not list upgrade actions').toBe(false)
     expect([400, 401, 403]).toContain(response.status())
   })
@@ -170,7 +188,7 @@ test.describe('TC-CONF-006: Upgrade actions listing', () => {
         })
       }
 
-      const run = () => apiRequestWithSelectedOrg(request, 'POST', LEGACY_ACTIONS_PATH, { ...scope, data: { actionId } })
+      const run = () => apiRequestWithSelectedOrg(request, 'POST', ACTIONS_PATH, { ...scope, data: { actionId } })
       const first = await run()
       expect(first.status()).toBe(200)
       expect(await readJsonSafe(first)).toMatchObject({ status: 'completed' })

@@ -26,6 +26,7 @@ import { loadShippedQuantityByLine } from '../lib/shipments/snapshots'
 import { enforceSalesDocumentWorkflowPolicy } from '../lib/documentWorkflowPolicy'
 import { computeAvailableReturnQuantity } from '../lib/returnQuantity'
 import { assertOrderRecurrenceUnlocked } from '../lib/recurringOrderGuard'
+import { sanitizeMethodSnapshot } from '../lib/providers/sanitization'
 import {
   returnCreateSchema,
   returnUpdateSchema,
@@ -197,9 +198,11 @@ function buildCalculationContext(order: SalesOrder) {
     currencyCode: order.currencyCode,
     metadata: {
       shippingMethod: order.shippingMethodSnapshot
-        ? cloneJson(order.shippingMethodSnapshot as Record<string, unknown>)
+        ? sanitizeMethodSnapshot('shipping', order.shippingMethodSnapshot)
         : null,
-      paymentMethod: order.paymentMethodSnapshot ? cloneJson(order.paymentMethodSnapshot as Record<string, unknown>) : null,
+      paymentMethod: order.paymentMethodSnapshot
+        ? sanitizeMethodSnapshot('payment', order.paymentMethodSnapshot)
+        : null,
     },
   }
 }

@@ -7,6 +7,7 @@ const otherOrgId = '88888888-8888-4888-8888-888888888888'
 const mockGetAuth = jest.fn()
 const mockGetModules = jest.fn()
 const mockFindOne = jest.fn()
+const mockResolveScopeForRequest = jest.fn()
 const mockGetJob = jest.fn()
 const mockGetJobLogs = jest.fn()
 const mockClose = jest.fn()
@@ -22,6 +23,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (token: string) => {
       if (token === 'em') return { findOne: mockFindOne }
+      if (token === 'organizationScopeService') return { resolveForRequest: mockResolveScopeForRequest }
       return {}
     },
   }),
@@ -162,6 +164,12 @@ describe('GET /api/scheduler/queue-jobs/[jobId] — per-schedule access (#9141)'
     process.env.QUEUE_STRATEGY = 'async'
     mockGetModules.mockReturnValue(SCHEDULER_REGISTRY)
     mockGetAuth.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', isSuperAdmin: false })
+    mockResolveScopeForRequest.mockImplementation(async ({ auth }: { auth: { tenantId?: string | null; orgId?: string | null } }) => ({
+      tenantId: auth?.tenantId ?? null,
+      selectedId: auth?.orgId ?? null,
+      filterIds: auth?.orgId ? [auth.orgId] : [],
+      allowedIds: auth?.orgId ? [auth.orgId] : [],
+    }))
     mockGetJob.mockResolvedValue(bullJob({ payload: { scheduleId } }))
     mockGetJobLogs.mockResolvedValue({ logs: ['worker log'] })
     mockClose.mockResolvedValue(undefined)
@@ -282,6 +290,63 @@ describe('GET /api/scheduler/queue-jobs/[jobId] — per-schedule access (#9141)'
     const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
 
     expect(response.status).toBe(200)
+    expect(mockClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows reading a non-home organization schedule job when included in resolved scope', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: otherOrgId,
+      filterIds: [otherOrgId],
+      allowedIds: ['org-1', otherOrgId],
+    })
+    mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: otherOrgId, scopeType: 'organization' })
+
+    const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
+
+    expect(response.status).toBe(200)
+    expect(mockClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows reading an org-bound schedule job under unrestricted All organizations scope', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+    mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: otherOrgId, scopeType: 'organization' })
+
+    const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
+
+    expect(response.status).toBe(200)
+    expect(mockClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns 404 when resolved organization scope is explicitly empty', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+    })
+    mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: 'org-1', scopeType: 'organization' })
+
+    const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
+
+    expect(response.status).toBe(404)
+    expect(mockGetJobLogs).not.toHaveBeenCalled()
+    expect(mockClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed with 500 and closes the queue when organizationScopeService rejects', async () => {
+    mockResolveScopeForRequest.mockRejectedValueOnce(new Error('scope service unavailable'))
+    mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: 'org-1', scopeType: 'organization' })
+
+    const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
+
+    expect(response.status).toBe(500)
+    expect(mockGetJobLogs).not.toHaveBeenCalled()
     expect(mockClose).toHaveBeenCalledTimes(1)
   })
 

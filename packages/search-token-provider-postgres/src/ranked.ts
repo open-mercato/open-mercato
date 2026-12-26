@@ -19,6 +19,11 @@ import type {
 
 const SQL_IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/i
 const COMPACT_PURGE_LOCK_BATCH_SIZE = 500
+/**
+ * Word slots 0..61 stay within strictly non-negative signed bigint bit positions (1::bigint << 0..61),
+ * enabling PostgreSQL HashAggregate via bit_or + bit_count instead of external Sort + GroupAggregate.
+ */
+const MAX_BITMASK_WORD_SLOTS = 62
 
 function assertSafeSqlIdentifier(value: string, label: string): string {
   if (!SQL_IDENTIFIER_RE.test(value)) {
@@ -40,11 +45,18 @@ function buildWordSlotExpr(
   return sql<number>`(case ${sql.join(whenClauses, sql` `)} end)`
 }
 
+function buildCompactMatchCountExpr(wordSlotCount: number): RawBuilder<string> {
+  if (wordSlotCount <= MAX_BITMASK_WORD_SLOTS) {
+    return sql<string>`coalesce(bit_count((bit_or(1::bigint << combined.word_slot))::bit(64)), 0)`
+  }
+  return sql<string>`count(distinct combined.word_slot)`
+}
+
 type TokenMatchRow = {
   entity_type: string
   entity_id: string
   organization_id: string | null
-  match_count: string | number
+  match_count: string | number | bigint
 }
 
 /**
@@ -348,6 +360,7 @@ export function createPostgresRankedService(
         : new Map<string, number>()
 
       const arms: RawBuilder<unknown>[] = []
+      let maxWordSlots = tokens.length
 
       const requestedTenantTypes = requestedEntityTypes?.filter(
         (entityType) => !blockedSet.has(entityType) && !globalTypes.has(entityType),
@@ -374,6 +387,7 @@ export function createPostgresRankedService(
           tenantReadKeys,
         )
         if (tenantAllHashes.length > 0) {
+          maxWordSlots = Math.max(maxWordSlots, tenantHashesByWord.length)
           const tenantWordSlot = buildWordSlotExpr(sql.ref('st.token_hash'), tenantHashesByWord)
 
           // Arm 1: Tenant direct tokens
@@ -452,6 +466,7 @@ export function createPostgresRankedService(
           instanceReadKeys,
         )
         if (instanceAllHashes.length > 0) {
+          maxWordSlots = Math.max(maxWordSlots, instanceHashesByWord.length)
           const instanceWordSlot = buildWordSlotExpr(sql.ref('st.token_hash'), instanceHashesByWord)
           const globalPredicates: RawBuilder<boolean>[] = [
             sql<boolean>`st.tenant_id is null`,
@@ -514,22 +529,18 @@ export function createPostgresRankedService(
         })
       }
 
+      const matchCountExpr = buildCompactMatchCountExpr(maxWordSlots)
       const offsetClause = offset !== undefined ? sql` offset ${offset}` : sql``
-      const result = await sql<{
-        entity_type: string
-        entity_id: string
-        organization_id: string | null
-        match_count: string | number
-      }>`
+      const result = await sql<TokenMatchRow>`
         select
           combined.entity_type as entity_type,
           combined.entity_id::text as entity_id,
           combined.organization_id as organization_id,
-          count(distinct combined.word_slot) as match_count
+          ${matchCountExpr} as match_count
         from (${unionSql}) as combined
         where ${sql.join(outerPredicates, sql` and `)}
         group by combined.entity_type, combined.entity_id, combined.organization_id, combined.tenant_id
-        order by count(distinct combined.word_slot) desc, combined.entity_type, combined.entity_id, combined.organization_id
+        order by ${matchCountExpr} desc, combined.entity_type, combined.entity_id, combined.organization_id
         limit ${limit}${offsetClause}
       `.execute(db)
 
@@ -540,7 +551,12 @@ export function createPostgresRankedService(
       entityType: row.entity_type,
       recordId: row.entity_id,
       organizationId: row.organization_id ?? null,
-      matchCount: typeof row.match_count === 'string' ? parseInt(row.match_count, 10) : row.match_count,
+      matchCount:
+        typeof row.match_count === 'string'
+          ? parseInt(row.match_count, 10)
+          : typeof row.match_count === 'bigint'
+            ? Number(row.match_count)
+            : row.match_count,
     }))
   }
 

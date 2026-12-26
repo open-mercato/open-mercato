@@ -7,17 +7,12 @@ import { OnboardingService } from '../service'
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
-jest.mock('@open-mercato/shared/lib/auth/passwordHasher', () => ({
-  getPasswordHasher: () => ({ hash: async () => 'password-hash' }),
-}))
 
 const input: OnboardingStartInput = {
   email: 'new@example.com',
   firstName: 'First',
   lastName: 'Last',
   organizationName: 'Organization',
-  password: 'Valid-Password-123!',
-  confirmPassword: 'Valid-Password-123!',
   termsAccepted: true,
   marketingConsent: true,
   locale: 'pl',

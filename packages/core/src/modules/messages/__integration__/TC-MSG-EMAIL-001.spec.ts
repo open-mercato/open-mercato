@@ -9,8 +9,11 @@ import {
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
+import { useRaisedExternalEmailBudget } from './scheduledSendFixtures'
 
 test.describe('TC-MSG-EMAIL-001: Message external email uses system channel', () => {
+  useRaisedExternalEmailBudget()
+
   test('public compose with external delivery dispatches through Communications Hub', async ({ request }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
