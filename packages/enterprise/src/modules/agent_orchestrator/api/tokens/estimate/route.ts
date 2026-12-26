@@ -56,7 +56,10 @@ export async function POST(req: Request, ctx: HandlerContext = {}) {
     rawBody = await readBoundedRequestBody(req, { maxBytes: MAX_REQUEST_BODY_BYTES })
   } catch (error) {
     if (error instanceof WebhookBodyTooLargeError) {
-      return NextResponse.json({ error: 'Text is too long to estimate' }, { status: 413 })
+      return NextResponse.json(
+        { error: 'Text is too long to estimate' },
+        { status: 413, headers: { connection: 'close' } },
+      )
     }
     throw error
   }

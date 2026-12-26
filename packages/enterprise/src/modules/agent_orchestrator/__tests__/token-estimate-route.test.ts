@@ -104,6 +104,7 @@ describe('POST /api/agent_orchestrator/tokens/estimate', () => {
     const paddedRawBody = `{"text":"ok"${' '.repeat(260 * 1024)}}`
     const overRawLimit = await POST(makeRequest(null, paddedRawBody), { auth: makeAuth() })
     expect(overRawLimit.status).toBe(413)
+    expect(overRawLimit.headers.get('connection')).toBe('close')
     expect(await overRawLimit.json()).toEqual({ error: 'Text is too long to estimate' })
   })
 
