@@ -45,7 +45,6 @@ function buildContext(
   progress: ProgressStub,
 ) {
   const progressService = {
-    startJob: async () => undefined,
     isCancellationRequested: async () => false,
     markCancelled: async () => undefined,
     updateProgress: async () => undefined,
@@ -58,10 +57,19 @@ function buildContext(
   }
   const registry = { get: () => ({ importHistory }) }
   const commandBus = { execute: async () => undefined }
-  const em: { fork: () => unknown; transactional: (work: (tx: unknown) => Promise<unknown>) => Promise<unknown> } = {
+  // The worker's channel claim: one stored job, no other import of the channel.
+  const ownJob: Record<string, unknown> = { id: PROGRESS_JOB_ID, status: 'pending', meta: null }
+  const em: Record<string, unknown> = {}
+  Object.assign(em, {
     fork: () => em,
-    transactional: async (work) => work(em),
-  }
+    transactional: async (work: (tx: unknown) => Promise<unknown>) => work(em),
+    execute: async () => [{ locked: true }],
+    findOne: async (_entity: unknown, filter: { id?: unknown }) => (filter.id === PROGRESS_JOB_ID ? { ...ownJob } : null),
+    nativeUpdate: async (_entity: unknown, _filter: unknown, data: Record<string, unknown>) => {
+      Object.assign(ownJob, data)
+      return 1
+    },
+  })
 
   return {
     resolve: (name: string) => {

@@ -3,9 +3,11 @@ import { PROGRESS_EVENTS } from '../lib/events'
 import {
   calculateEta,
   calculateProgressPercent,
+  PROGRESS_JOB_INTERNAL_META_PREFIX,
   PROGRESS_JOB_NON_RESTARTABLE_META_KEY,
   STALE_PENDING_TIMEOUT_SECONDS,
   STALE_SWEEP_ERROR_PREFIX,
+  toClientProgressMeta,
   type ProgressServiceContext,
 } from '../lib/progressService'
 import type { ProgressJob } from '../data/entities'
@@ -551,6 +553,45 @@ describe('progress service', () => {
     await service.updateProgress('job-1', { meta: { added: 'new' } }, baseCtx)
 
     expect(job.meta).toEqual({ existing: 'value', added: 'new' })
+  })
+
+  it('keeps internal meta on the stored job but never puts it in an emitted event', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const internalKey = `${PROGRESS_JOB_INTERNAL_META_PREFIX}importResume`
+    const cursor = { cursor: 'q=from:(alice@example.com OR bob@example.com)' }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+    const service = createProgressService(em as never, eventBus)
+
+    const created = await service.createJob(
+      { jobType: 'import', name: 'Import', meta: { channelId: 'channel-1', [internalKey]: cursor } },
+      baseCtx,
+    )
+    expect(created.meta).toEqual({ channelId: 'channel-1', [internalKey]: cursor })
+
+    const running = { id: 'job-1', jobType: 'import', status: 'running', processedCount: 0, totalCount: 10, progressPercent: 0, startedAt: null, meta: { channelId: 'channel-1' } } as unknown as ProgressJob
+    em.findOneOrFail.mockResolvedValue(running)
+    await service.updateProgress('job-1', { processedCount: 5, meta: { [internalKey]: cursor } }, baseCtx)
+    expect(running.meta).toEqual({ channelId: 'channel-1', [internalKey]: cursor })
+
+    em.findOne.mockResolvedValue({ ...running, meta: { channelId: 'channel-1', [internalKey]: cursor } })
+    await service.failJob('job-1', { errorMessage: 'Paused by the provider daily quota' }, baseCtx)
+
+    const emitted = eventBus.emit.mock.calls.map((call) => call[0])
+    expect(emitted).toEqual(expect.arrayContaining([PROGRESS_EVENTS.JOB_CREATED, PROGRESS_EVENTS.JOB_UPDATED, PROGRESS_EVENTS.JOB_FAILED]))
+    for (const [, payload] of eventBus.emit.mock.calls) {
+      expect(payload.meta).toEqual({ channelId: 'channel-1' })
+      expect(JSON.stringify(payload)).not.toContain('alice@example.com')
+    }
+  })
+
+  it('toClientProgressMeta — drops only internal keys', () => {
+    expect(toClientProgressMeta(null)).toBeNull()
+    expect(toClientProgressMeta(undefined)).toBeNull()
+    expect(toClientProgressMeta({ channelId: 'c', hiddenFromTopBar: true, [`${PROGRESS_JOB_INTERNAL_META_PREFIX}cursor`]: 'x' })).toEqual({
+      channelId: 'c',
+      hiddenFromTopBar: true,
+    })
   })
 
   it('updateProgress — returns early without writes when the job is already terminal', async () => {

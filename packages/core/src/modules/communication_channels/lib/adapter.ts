@@ -511,6 +511,20 @@ export interface ImportHistoryPage {
    * could not read them. The hub reports the import as incomplete.
    */
   sourceIssues?: InboundSourceIssue[]
+  /**
+   * Set when the provider throttled the import and the adapter stopped this
+   * page early instead of skipping messages. `nextCursor` resumes at the first
+   * message the page did not read. `rate_limit` clears within minutes, so the
+   * hub waits and continues; `daily_limit` does not, so the hub stops the job
+   * and keeps the cursor for a later run.
+   */
+  throttled?: ImportHistoryThrottle
+}
+
+export interface ImportHistoryThrottle {
+  kind: 'rate_limit' | 'daily_limit'
+  /** The provider's `Retry-After`, when it sent one. */
+  retryAfterMs?: number
 }
 
 // ── Contact resolution ───────────────────────────────────────

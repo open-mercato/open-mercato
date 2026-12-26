@@ -18,13 +18,24 @@ import {
   resolveImportHistoryPageBudget,
 } from '../lib/import-history-limits'
 import type { ChannelAdapterRegistry } from '../lib/registry'
-import type {
-  ChannelImportHistoryJobPayload,
+import type { ImportHistoryThrottle } from '../lib/adapter'
+import {
+  buildImportResumeKey,
+  CHANNEL_IMPORT_HISTORY_JOB_TYPE,
+  importResumeMeta,
+  readImportResumePoint,
+  type ChannelImportHistoryJobPayload,
 } from '../commands/queue-import-history'
-import type {
-  ProgressService,
-  ProgressServiceContext,
+import { ProgressJob, type ProgressJobStatus } from '../../progress/data/entities'
+import {
+  HEARTBEAT_INTERVAL_MS,
+  isNonRestartableProgressJob,
+  STALE_JOB_TIMEOUT_SECONDS,
+  STALE_SWEEP_ERROR_PREFIX,
+  type ProgressService,
+  type ProgressServiceContext,
 } from '../../progress/lib/progressService'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -45,7 +56,15 @@ const CHANNEL_REMOVED_REASON = 'the channel was removed or deactivated during th
 const INBOUND_SOURCES_CHANGED_REASON =
   'the channel inbound sources changed during the import; start it again to import from the new sources'
 
-type ImportStopReason = 'channel_removed' | 'sources_changed' | 'failed' | 'sources_unreadable' | 'sources_unreadable_unnamed'
+type ImportStopReason =
+  | 'channel_removed'
+  | 'sources_changed'
+  | 'failed'
+  | 'sources_unreadable'
+  | 'sources_unreadable_unnamed'
+  | 'rate_limited'
+  | 'daily_limit'
+  | 'already_running'
 
 const FENCE_STOP_MESSAGES: Record<ImportStopReason, { key: string; fallback: string }> = {
   channel_removed: {
@@ -71,6 +90,207 @@ const FENCE_STOP_MESSAGES: Record<ImportStopReason, { key: string; fallback: str
     fallback:
       'History import finished, but these sources could not be read and were skipped: {sources}. Messages imported: {count}. Start it again once the sources are available.',
   },
+  rate_limited: {
+    key: 'communication_channels.importHistory.stopped.rateLimited',
+    fallback:
+      'History import paused because the provider kept limiting requests. Messages imported: {count}. Start the import again with the same settings to continue where it stopped.',
+  },
+  daily_limit: {
+    key: 'communication_channels.importHistory.stopped.dailyLimit',
+    fallback:
+      'History import paused because the provider daily quota is used up. Messages imported: {count}. Start the import again with the same settings after the quota resets to continue where it stopped.',
+  },
+  already_running: {
+    key: 'communication_channels.importHistory.stopped.alreadyRunning',
+    fallback: 'Another history import of this channel is already running. Start this one again after it finishes.',
+  },
+}
+
+/**
+ * Throttled pages in a row without a single new message before the job stops
+ * and keeps its cursor for a later run. Each one is preceded by the adapter's
+ * own retries, so this is a sustained limit, not a blip.
+ */
+const IMPORT_HISTORY_MAX_THROTTLED_PAGES = 5
+const IMPORT_HISTORY_THROTTLE_WAIT_MS = 60_000
+const IMPORT_HISTORY_MAX_THROTTLE_WAIT_MS = 5 * 60_000
+
+const CHANNEL_IMPORT_CLAIM_LOCK_NAMESPACE = 'communication_channels_import_history'
+
+function channelImportClaimLockKey(channelId: string): string {
+  return `${CHANNEL_IMPORT_CLAIM_LOCK_NAMESPACE}:${channelId}`
+}
+
+type ChannelImportClaimTarget = {
+  progressJobId: string
+  channelId: string
+  scope: { tenantId: string; organizationId: string }
+}
+
+/**
+ * `claimed`: this run owns the channel's import (its job is `running` with a
+ * fresh heartbeat). `busy`: another import of the channel, or a live delivery
+ * of this same job, owns it. `ended`: the job is gone, finished, cancelled or
+ * failed for a reason other than the stale sweep, so there is nothing to run.
+ */
+type ChannelImportClaim =
+  | { outcome: 'claimed'; meta: Record<string, unknown> | null }
+  | { outcome: 'busy'; ownStatus: ProgressJobStatus; ownLive: boolean }
+  | { outcome: 'ended' }
+
+/**
+ * Claims, or keeps claiming, the channel's history import for one progress job.
+ *
+ * Runs in one short transaction holding the per-channel advisory transaction
+ * lock, so two claims of one channel never interleave: it checks that no other
+ * import job of the channel is `running` with a heartbeat younger than the
+ * stale timeout, then marks this job `running` with a fresh heartbeat. Between
+ * claims the heartbeat is the claim: a run whose heartbeat stops (a crashed
+ * worker) loses the channel after `STALE_JOB_TIMEOUT_SECONDS`.
+ *
+ * `start` (the run's first claim) also refuses this job's own fresh `running`
+ * row, which is a live delivery of the same job, and restarts a `pending`,
+ * `failed` or stale `running` job like `startJob` does. `keep` (every heartbeat
+ * after that) refreshes the heartbeat, and revives the job only when the stale
+ * sweep failed it: it is the worker's replacement for `touchJobHeartbeat`,
+ * which revives a swept job without checking whether another import has
+ * claimed the channel since.
+ */
+export async function claimChannelImport(
+  em: EntityManager,
+  target: ChannelImportClaimTarget,
+  mode: 'start' | 'keep',
+): Promise<ChannelImportClaim> {
+  const { progressJobId, channelId, scope } = target
+  return withAdvisoryXactLock<ChannelImportClaim>(em, channelImportClaimLockKey(channelId), async (tx) => {
+    const own = await tx.findOne(
+      ProgressJob,
+      { id: progressJobId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { disableIdentityMap: true },
+    )
+    if (!own) return { outcome: 'ended' }
+    const now = new Date()
+    const freshSince = new Date(now.getTime() - STALE_JOB_TIMEOUT_SECONDS * 1000)
+    const ownIsLive = own.status === 'running' && own.heartbeatAt != null && own.heartbeatAt >= freshSince
+    const sweptStale = own.status === 'failed' && (own.errorMessage ?? '').startsWith(STALE_SWEEP_ERROR_PREFIX)
+    const claimable =
+      mode === 'start'
+        ? own.status === 'pending' || own.status === 'running' || (own.status === 'failed' && !isNonRestartableProgressJob(own))
+        : own.status === 'running' || (sweptStale && !isNonRestartableProgressJob(own))
+    if (!claimable) return { outcome: 'ended' }
+    if (mode === 'start' && ownIsLive) return { outcome: 'busy', ownStatus: own.status, ownLive: true }
+
+    const other = await tx.findOne(
+      ProgressJob,
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        jobType: CHANNEL_IMPORT_HISTORY_JOB_TYPE,
+        parentJobId: null,
+        status: 'running',
+        heartbeatAt: { $gte: freshSince },
+        id: { $ne: progressJobId },
+        meta: { channelId },
+      },
+      { disableIdentityMap: true, fields: ['id'] },
+    )
+    if (other) return { outcome: 'busy', ownStatus: own.status, ownLive: ownIsLive }
+
+    const claimed = await tx.nativeUpdate(
+      ProgressJob,
+      { id: progressJobId, tenantId: scope.tenantId, organizationId: scope.organizationId, status: own.status },
+      own.status === 'running'
+        ? { heartbeatAt: now, updatedAt: now }
+        : {
+            status: 'running',
+            startedAt: own.startedAt ?? now,
+            heartbeatAt: now,
+            finishedAt: null,
+            errorMessage: null,
+            errorStack: null,
+            updatedAt: now,
+          },
+    )
+    if (claimed === 0) return { outcome: 'ended' }
+    return { outcome: 'claimed', meta: own.meta ?? null }
+  })
+}
+
+class ChannelImportClaimLostError extends Error {
+  constructor() {
+    super('[internal] another history import of this channel claimed it')
+    this.name = 'ChannelImportClaimLostError'
+  }
+}
+
+/**
+ * Keeps the channel claim, and with it the progress job's heartbeat, fresh so
+ * the stale sweep does not fail a live import: `beat` after each ingested
+ * message (at most every `HEARTBEAT_INTERVAL_MS`), `during` around a provider
+ * call that may wait out rate limits, `wait` for the hub's own pause between
+ * throttled pages, and `check` before each page's progress write (which would
+ * otherwise revive a swept job on its own). Every refresh goes through
+ * `claimChannelImport(..., 'keep')`; once another import owns the channel the
+ * run throws `ChannelImportClaimLostError` at the next of these points and
+ * stops without touching that import.
+ */
+function createImportHeartbeat(em: EntityManager, target: ChannelImportClaimTarget) {
+  let lastBeatAt = Date.now()
+  let lost = false
+  let inflight: Promise<void> | null = null
+  const refresh = (): Promise<void> => {
+    if (inflight) return inflight
+    lastBeatAt = Date.now()
+    inflight = (async () => {
+      try {
+        const claim = await claimChannelImport(em, target, 'keep')
+        if (claim.outcome !== 'claimed') lost = true
+      } catch (error) {
+        logger.warn('could not refresh the history import heartbeat', { progressJobId: target.progressJobId, err: error })
+      } finally {
+        inflight = null
+      }
+    })()
+    return inflight
+  }
+  const assertHeld = () => {
+    if (lost) throw new ChannelImportClaimLostError()
+  }
+  return {
+    isLost: () => lost,
+    check: async () => {
+      await refresh()
+      assertHeld()
+    },
+    beat: async () => {
+      if (Date.now() - lastBeatAt >= HEARTBEAT_INTERVAL_MS) await refresh()
+      assertHeld()
+    },
+    during: async <T>(work: () => Promise<T>): Promise<T> => {
+      const timer = setInterval(() => void refresh(), HEARTBEAT_INTERVAL_MS)
+      try {
+        return await work()
+      } finally {
+        clearInterval(timer)
+        if (inflight) await inflight
+      }
+    },
+    wait: async (ms: number, isCancelled: () => Promise<boolean>): Promise<'elapsed' | 'cancelled'> => {
+      const until = Date.now() + ms
+      while (Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(HEARTBEAT_INTERVAL_MS, until - Date.now())))
+        await refresh()
+        assertHeld()
+        if (await isCancelled()) return 'cancelled'
+      }
+      return 'elapsed'
+    },
+  }
+}
+
+function throttleWaitMs(throttle: ImportHistoryThrottle, consecutiveThrottledPages: number): number {
+  const requested = throttle.retryAfterMs ?? IMPORT_HISTORY_THROTTLE_WAIT_MS * consecutiveThrottledPages
+  return Math.max(0, Math.min(IMPORT_HISTORY_MAX_THROTTLE_WAIT_MS, requested))
 }
 
 async function fenceStopMessage(
@@ -111,8 +331,14 @@ const logger = createLogger('communication_channels').child({ component: 'channe
  * `maxMessages` cap is reached.
  *
  * Runs with `concurrency: 1` to avoid hammering the provider with multiple
- * historical sweeps in parallel; per-channel concurrency is additionally
- * enforced at enqueue time by `queueImportHistory`.
+ * historical sweeps in parallel. That limit is per worker process, so each run
+ * also claims the channel (`claimChannelImport`): a second run of the same
+ * channel does not start while another holds a fresh claim, and a run that
+ * finds another import holding the channel at its next heartbeat stops.
+ *
+ * After every page the job's `meta` stores where to continue
+ * (`importResumeMeta`), so a queue retry or the same import started again
+ * resumes there instead of re-reading the mailbox from the first page.
  */
 export const metadata: WorkerMeta = {
   queue: COMMUNICATION_CHANNELS_QUEUES.importHistory,
@@ -273,8 +499,35 @@ export default async function handle(
   }
   const adapterRegistry = ctx.resolve<ChannelAdapterRegistry>('channelAdapterRegistry')
 
+  const claimTarget: ChannelImportClaimTarget = { progressJobId, channelId, scope }
+  const claim = await claimChannelImport(em, claimTarget, 'start')
+  if (claim.outcome === 'ended') {
+    logger.info('history import job is no longer runnable; skipping this delivery', { channelId, progressJobId })
+    return
+  }
+  if (claim.outcome === 'busy') {
+    // Another import of this channel holds a fresh claim. When that is this
+    // same job (a queue redelivery of a live run), leave its progress alone;
+    // otherwise this job ends (a no-op when it already failed).
+    logger.warn('history import of this channel is already running; skipping this delivery', {
+      channelId,
+      progressJobId,
+      status: claim.ownStatus,
+    })
+    if (!claim.ownLive) {
+      await progressService.failJob(
+        progressJobId,
+        { errorMessage: await fenceStopMessage('already_running', 0, payload.locale) },
+        progressContext,
+      )
+    }
+    return
+  }
+  const heartbeat = createImportHeartbeat(em, claimTarget)
+
   try {
-    await progressService.startJob(progressJobId, progressContext)
+    // The claim wrote `running` directly; this write tells clients.
+    await progressService.updateProgress(progressJobId, {}, progressContext)
 
     const channel = await findOneWithDecryption(
       em,
@@ -361,8 +614,22 @@ export default async function handle(
     readStaleReason = () => readInboundSourcesStaleReason(em, channel, startingInboundSourcesVersion)
     const sourcesGuard = (transaction: EntityManager) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesVersion)
     failureGuard = sourcesGuard
-    let cursor: string | undefined
-    let processedCount = 0
+    const resumeKey = buildImportResumeKey({
+      sinceDays,
+      maxMessages,
+      contactEmails,
+      inboundSourcesVersion: startingInboundSourcesVersion,
+    })
+    const resumePoint = readImportResumePoint(claim.meta, resumeKey)
+    if (resumePoint) {
+      logger.info('resuming history import from its stored cursor', {
+        channelId: channel.id,
+        processedCount: resumePoint.processedCount,
+      })
+    }
+    let cursor: string | undefined = resumePoint?.cursor
+    let processedCount = resumePoint?.processedCount ?? 0
+    importedCount = resumePoint?.importedCount ?? 0
     let totalCount = maxMessages
     let firstPage = true
 
@@ -375,6 +642,8 @@ export default async function handle(
     let consecutiveEmptyPages = 0
     let truncationReason: string | null = null
     let fenceStop: ImportStopReason | null = null
+    let throttleStop: ImportStopReason | null = null
+    let consecutiveThrottledPages = 0
     const unreadableSources = new Set<string>()
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
       if (await progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId)) {
@@ -390,7 +659,8 @@ export default async function handle(
         break
       }
       const requestedCursor = cursor
-      const page = await adapter.importHistory!({
+      await heartbeat.check()
+      const page = await heartbeat.during(() => adapter.importHistory!({
         credentials,
         scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
         conversationId: channel.externalIdentifier ?? channel.id,
@@ -399,18 +669,22 @@ export default async function handle(
         maxMessages,
         cursor,
         ...(inboundSources ? { inboundSources } : {}),
-      })
+      }))
 
       for (const issue of page.sourceIssues ?? []) {
         if (typeof issue?.source === 'string' && issue.source.length > 0) unreadableSources.add(issue.source)
       }
 
-      if (page.hasMore && page.nextCursor !== undefined && page.nextCursor === requestedCursor) {
+      // A throttled page may legitimately hand back the cursor it was given
+      // (the very first list call was refused); it is bounded separately below.
+      if (!page.throttled && page.hasMore && page.nextCursor !== undefined && page.nextCursor === requestedCursor) {
         truncationReason = 'adapter repeated the same pagination cursor'
         break
       }
 
-      if (page.messages.length === 0 && page.hasMore) {
+      if (page.throttled) {
+        consecutiveThrottledPages = page.messages.length > 0 ? 1 : consecutiveThrottledPages + 1
+      } else if (page.messages.length === 0 && page.hasMore) {
         consecutiveEmptyPages += 1
         if (consecutiveEmptyPages >= IMPORT_HISTORY_MAX_EMPTY_PAGES) {
           truncationReason = `adapter returned no messages on ${consecutiveEmptyPages} consecutive pages`
@@ -424,7 +698,7 @@ export default async function handle(
         totalCount = Math.min(maxMessages, page.totalCandidates)
         await progressService.updateProgress(
           progressJobId,
-          { totalCount, processedCount: 0 },
+          { totalCount, processedCount },
           progressContext,
         )
         firstPage = false
@@ -463,6 +737,7 @@ export default async function handle(
               logger.warn('permanent ingest failure; skipping message', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
             }
             processedCount += 1
+            await heartbeat.beat()
           }
         })
         if (!fenced.current) {
@@ -471,15 +746,50 @@ export default async function handle(
         }
       }
 
+      const resumeCursor = page.hasMore && !fenceStop ? page.nextCursor : undefined
+      // The progress write below revives a job the stale sweep failed; make
+      // sure no other import claimed the channel in the meantime.
+      await heartbeat.check()
       await progressService.updateProgress(
         progressJobId,
-        { processedCount, totalCount },
+        {
+          processedCount,
+          totalCount,
+          meta: importResumeMeta(
+            resumeCursor ? { key: resumeKey, cursor: resumeCursor, processedCount, importedCount } : null,
+          ),
+        },
         progressContext,
       )
 
       if (truncationReason) break
       if (processedCount >= maxMessages) break
       if (!page.hasMore || !page.nextCursor) break
+      if (page.throttled) {
+        if (page.throttled.kind === 'daily_limit') {
+          throttleStop = 'daily_limit'
+          break
+        }
+        if (consecutiveThrottledPages > IMPORT_HISTORY_MAX_THROTTLED_PAGES) {
+          throttleStop = 'rate_limited'
+          break
+        }
+        const waitMs = throttleWaitMs(page.throttled, consecutiveThrottledPages)
+        logger.info('history import throttled by the provider; waiting before the next page', {
+          channelId: channel.id,
+          waitMs,
+          consecutiveThrottledPages,
+        })
+        const waited = await heartbeat.wait(waitMs, () =>
+          progressService.isCancellationRequested(progressJobId, scope.tenantId, scope.organizationId),
+        )
+        if (waited === 'cancelled') {
+          await progressService.markCancelled(progressJobId, progressContext)
+          return
+        }
+      } else {
+        consecutiveThrottledPages = 0
+      }
       cursor = page.nextCursor
       if (pageIndex === maxPages - 1) {
         truncationReason = `page budget of ${maxPages} exhausted while the adapter still reported more messages`
@@ -512,6 +822,22 @@ export default async function handle(
       return
     }
 
+    if (throttleStop) {
+      // The cursor stored with the last page lets the next run of the same
+      // import (a new request with the same settings) continue from here.
+      logger.warn('history import stopped by provider limits; cursor kept for a later run', {
+        channelId: channel.id,
+        reason: throttleStop,
+        processedCount,
+      })
+      await progressService.failJob(
+        progressJobId,
+        { errorMessage: await fenceStopMessage(throttleStop, importedCount, payload.locale) },
+        progressContext,
+      )
+      return
+    }
+
     if (unreadableSources.size > 0) {
       // Skipped sources leave the backlog incomplete, so the operator sees a
       // failed job naming them rather than a clean summary.
@@ -537,6 +863,22 @@ export default async function handle(
       progressContext,
     )
   } catch (err) {
+    if (err instanceof ChannelImportClaimLostError) {
+      // Another import owns the channel now. Stop without touching it, and
+      // without rethrowing: a queue retry would only find the channel busy.
+      // This job keeps its stored cursor.
+      logger.warn('history import lost its channel claim to another import; stopping', { channelId, progressJobId })
+      try {
+        await progressService.failJob(
+          progressJobId,
+          { errorMessage: await fenceStopMessage('already_running', importedCount, payload.locale) },
+          progressContext,
+        )
+      } catch (failErr) {
+        logger.error('failed to mark progress job as failed', { progressJobId, err: failErr })
+      }
+      return
+    }
     const message = err instanceof Error ? err.message : 'Import history job failed'
     const stack = err instanceof Error ? err.stack : undefined
     const errorName = err instanceof Error ? err.name : 'Error'

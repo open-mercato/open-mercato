@@ -18,6 +18,7 @@ import type {
   HistoryPage,
   ImportHistoryInput,
   ImportHistoryPage,
+  ImportHistoryThrottle,
   InboundMessage,
   MessageStatus,
   NormalizedInboundMessage,
@@ -49,6 +50,7 @@ import {
   getGmailApiClient,
   GmailApiError,
   GmailInboundSizeError,
+  GMAIL_IMPORT_REQUEST_OPTIONS,
   type GmailApiClient,
   type GmailHistoryRecord,
   type GmailGetMessageHeadersResponse,
@@ -802,6 +804,11 @@ class GmailChannelAdapter implements ChannelAdapter {
     const seen = new Set(cursor?.window?.seenIds)
     let refsRead = 0
     let listCalls = 0
+    // A rate limit or quota refusal that outlasted the client's retries. The
+    // page stops where it is: an unread listing keeps its page token, and a
+    // partly read listing keeps its consumed ids in `progress`, so the next
+    // page reads the refused message instead of skipping it.
+    let throttled: ImportHistoryThrottle | undefined
     const advanceLabel = () => {
       pageToken = undefined
       if (labels && labelIndex + 1 < labels.length) {
@@ -822,8 +829,10 @@ class GmailChannelAdapter implements ChannelAdapter {
           labelIds: labels ? [labels[labelIndex]] : ['INBOX'],
           pageToken,
           maxResults,
-        })
+        }, GMAIL_IMPORT_REQUEST_OPTIONS)
       } catch (error) {
+        throttled = toImportThrottle(error)
+        if (throttled) break
         if (!labels || !(await labelDeletedSince(api, auth, error, labels[labelIndex]))) throw error
         // The label list is frozen in the cursor, so the page token always
         // belongs to this label; a label deleted mid-import is skipped with it.
@@ -847,9 +856,11 @@ class GmailChannelAdapter implements ChannelAdapter {
       const previouslyConsumed = new Set(progress?.consumedIds)
       const consumed = refs.filter((ref) => previouslyConsumed.has(ref.id) || seen.has(ref.id))
       const pending = refs.filter((ref) => !previouslyConsumed.has(ref.id) && !seen.has(ref.id))
-      const count = await this.fetchAndNormalizeForImport(
+      const fetched = await this.fetchAndNormalizeForImport(
         api, auth, pending.slice(0, perPage - refsRead), accountIdentifier, concurrency, labels, batch,
       )
+      const count = fetched.count
+      throttled = fetched.throttled
       const processed = pending.slice(0, count)
       refsRead += count
       if (labels) {
@@ -890,9 +901,20 @@ class GmailChannelAdapter implements ChannelAdapter {
         } satisfies GmailImportCursor)
       : undefined
 
-    return { messages, nextCursor, hasMore, ...withIssues() }
+    return { messages, nextCursor, hasMore, ...withIssues(), ...(throttled ? { throttled } : {}) }
   }
 
+  /**
+   * Import-path fetch. Diverges from `fetchAndNormalize` deliberately: the
+   * forward path stops at the first hard failure to protect the polling cursor,
+   * whereas a backlog import has no cursor to protect and must not abandon a
+   * multi-year sweep over one unreadable message — so a per-message failure is
+   * skipped and logged. Only credential/permission failures (401/403), which
+   * would fail every remaining message too, abort the page. A rate limit or
+   * quota refusal that outlasts the client's retries stops the page instead:
+   * `count` ends before the refused message, so the caller keeps it (and every
+   * later one) unconsumed and the next page reads them rather than leaving a gap.
+   */
   private async fetchAndNormalizeForImport(
     api: GmailApiClient,
     auth: { accessToken: string },
@@ -901,20 +923,22 @@ class GmailChannelAdapter implements ChannelAdapter {
     concurrency: number,
     sources: string[] | null,
     batch: GmailInboundBatch,
-  ): Promise<number> {
+  ): Promise<{ count: number; throttled?: ImportHistoryThrottle }> {
     let count = 0
     // At most two capped RAW responses can be in flight, regardless of the
     // configured import concurrency. Commit results in listing order.
     const width = Math.min(concurrency, GMAIL_MAX_INBOUND_IMPORT_CONCURRENCY)
     while (count < refs.length && batch.bytes < GMAIL_INBOUND_PAGE_BYTES) {
-      const results = await Promise.allSettled(refs.slice(count, count + width).map(async (ref) => {
+      const results = await Promise.allSettled(refs.slice(count, count + width).map(async (ref): Promise<GmailImportFetchResult> => {
         try {
-          const raw = await api.getMessageRaw(auth, ref.id)
-          return await normalizeRawMessage(raw, ref, accountIdentifier, sources, false)
+          const raw = await api.getMessageRaw(auth, ref.id, GMAIL_IMPORT_REQUEST_OPTIONS)
+          return { payload: await normalizeRawMessage(raw, ref, accountIdentifier, sources, false) }
         } catch (error) {
           if (isFatalGmailImportError(error)) throw error
+          const throttled = toImportThrottle(error)
+          if (throttled) return { payload: null, throttled }
           reportSkippedMessage(ref, error, 'skipping unreadable message during history import')
-          return null
+          return { payload: null }
         }
       }))
       // A revoked grant aborts the entire slice, including any earlier results.
@@ -922,11 +946,14 @@ class GmailChannelAdapter implements ChannelAdapter {
         if (result.status === 'rejected') throw result.reason
       }
       for (const result of results) {
-        if (result.status === 'fulfilled' && !appendInbound(batch, result.value)) return count
+        if (result.status !== 'fulfilled') continue
+        // Results after a throttled one are dropped and read again next page.
+        if (result.value.throttled) return { count, throttled: result.value.throttled }
+        if (!appendInbound(batch, result.value.payload)) return { count }
         count += 1
       }
     }
-    return count
+    return { count }
   }
 
   async deleteMessage(input: DeleteChannelMessageInput): Promise<void> {
@@ -996,6 +1023,7 @@ class GmailChannelAdapter implements ChannelAdapter {
 }
 
 type GmailNormalizedPayload = { message: NormalizedInboundMessage; bytes: number }
+type GmailImportFetchResult = { payload: GmailNormalizedPayload | null; throttled?: ImportHistoryThrottle }
 
 async function normalizeRawMessage(
   raw: GmailGetMessageRawResponse,
@@ -1189,13 +1217,22 @@ function decodeGmailImportCursor(value: string | undefined): GmailImportCursor |
 }
 
 /**
- * A 401 (expired/revoked grant) or a 403 that survived the client's bounded
- * retry (permission denied, or exhausted per-user quota) will fail every
- * remaining message in the sweep, so it aborts the page instead of being
- * skipped message by message.
+ * A 401 (expired/revoked grant) or a permission 403 will fail every remaining
+ * message in the sweep, so it aborts the page instead of being skipped message
+ * by message. A 403 that carries a rate-limit or quota reason is not fatal: it
+ * stops the page through `toImportThrottle`.
  */
 function isFatalGmailImportError(error: unknown): boolean {
-  return error instanceof GmailApiError && (error.status === 401 || error.status === 403)
+  if (!(error instanceof GmailApiError) || error.quota) return false
+  return error.status === 401 || error.status === 403
+}
+
+/** A rate limit or quota refusal that outlasted the client's retries. */
+function toImportThrottle(error: unknown): ImportHistoryThrottle | undefined {
+  if (!(error instanceof GmailApiError)) return undefined
+  const kind = error.quota ?? (error.status === 429 ? 'rate_limit' : undefined)
+  if (!kind) return undefined
+  return error.retryAt ? { kind, retryAfterMs: Math.max(0, error.retryAt.getTime() - Date.now()) } : { kind }
 }
 
 function collectMessageRefs(

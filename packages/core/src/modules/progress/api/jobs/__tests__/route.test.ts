@@ -386,6 +386,70 @@ describe('progress jobs route', () => {
     })
   })
 
+  it('never returns internal job meta from the detail or active routes', async () => {
+    const internal = { __importResume: { cursor: 'q=from:(alice@example.com)' } }
+    const job = {
+      id: '22222222-2222-4222-8222-222222222222',
+      jobType: 'communication_channels.channel.import_history',
+      name: 'Import history',
+      status: 'running',
+      progressPercent: 10,
+      processedCount: 1,
+      totalCount: 10,
+      cancellable: true,
+      startedByUserId: 'user-1',
+      meta: { channelId: 'channel-1', ...internal },
+      createdAt: new Date('2026-10-04T00:00:00.000Z'),
+      updatedAt: new Date('2026-10-04T00:00:00.000Z'),
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }
+    mockGetJob.mockResolvedValue(job)
+    mockGetActiveJobs.mockResolvedValue([job])
+    mockGetRecentlyCompletedJobs.mockResolvedValue([{ ...job, id: 'recent', status: 'failed' }])
+    mockUserHasAllFeatures.mockResolvedValue(false)
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue([])
+
+    const detail = await detailGetHandler(
+      new Request('http://localhost/api/progress/jobs/22222222-2222-4222-8222-222222222222'),
+      { params: { id: '22222222-2222-4222-8222-222222222222' } },
+    )
+    const detailBody = await detail.json()
+    expect(detail.status).toBe(200)
+    expect(detailBody.meta).toEqual({ channelId: 'channel-1' })
+
+    const active = await activeHandler(new Request('http://localhost/api/progress/active', { headers: { cookie: 'om_selected_org=org-1' } }))
+    const activeBody = await active.json()
+    expect(active.status).toBe(200)
+    expect(activeBody.active).toHaveLength(1)
+    expect(activeBody.recentlyCompleted).toHaveLength(1)
+    for (const listed of [...activeBody.active, ...activeBody.recentlyCompleted]) {
+      expect(listed.meta).toEqual({ channelId: 'channel-1' })
+    }
+    expect(JSON.stringify([detailBody, activeBody])).not.toContain('alice@example.com')
+  })
+
+  it('drops internal meta keys a client sends when creating or updating a job', async () => {
+    mockCreateJob.mockResolvedValue({ id: 'job-1' })
+    const created = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: 'om_selected_org=org-1' },
+      body: JSON.stringify({ jobType: 'export', name: 'Export', meta: { source: 'ui', __importResume: { cursor: 'forged' } } }),
+    }))
+    expect(created.status).toBe(201)
+    expect(mockCreateJob.mock.calls[0][0].meta).toEqual({ source: 'ui' })
+
+    mockGetJob.mockResolvedValue({ id: '22222222-2222-4222-8222-222222222222', status: 'running', startedByUserId: 'user-1', organizationId: 'org-1', tenantId: 'tenant-1' })
+    mockUpdateProgress.mockResolvedValue({ progressPercent: 5 })
+    const updated = await detailPutHandler(new Request('http://localhost/api/progress/jobs/22222222-2222-4222-8222-222222222222', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ processedCount: 1, meta: { step: 'two', __importResume: { cursor: 'forged' } } }),
+    }), { params: { id: '22222222-2222-4222-8222-222222222222' } })
+    expect(updated.status).toBe(200)
+    expect(mockUpdateProgress.mock.calls[0][1]).toEqual(expect.objectContaining({ processedCount: 1, meta: { step: 'two' } }))
+  })
+
   it('returns a non-disclosing 404 for a job outside the resolved organization scope', async () => {
     mockResolveForRequest.mockResolvedValue({
       tenantId: 'tenant-1',

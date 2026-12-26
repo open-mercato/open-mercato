@@ -147,7 +147,19 @@ export interface GmailGetMessageHeadersResponse {
 export interface GmailRequestOptions {
   timeoutMs?: number
   maxRetries?: number
+  /**
+   * Longest single wait between attempts, including a `Retry-After` the server
+   * asks for. Defaults to 8 s, which keeps live sync responsive.
+   */
+  maxRetryWaitMs?: number
 }
+
+/**
+ * Retry budget for history import calls. An import runs in a background job
+ * that heartbeats while it waits, so it can honour a `Retry-After` of up to a
+ * minute and try a few more times before the adapter stops the page.
+ */
+export const GMAIL_IMPORT_REQUEST_OPTIONS: GmailRequestOptions = { maxRetries: 5, maxRetryWaitMs: 60_000 }
 
 export interface GmailSendRawInput {
   /** Base64URL-encoded RFC2822 message body. */
@@ -197,8 +209,12 @@ export interface GmailWatchResponse {
 
 export interface GmailApiClient {
   listHistory(auth: GmailApiAuth, input: GmailHistoryListInput): Promise<GmailHistoryListResponse>
-  listMessages(auth: GmailApiAuth, input: GmailMessagesListInput): Promise<GmailMessagesListResponse>
-  getMessageRaw(auth: GmailApiAuth, messageId: string): Promise<GmailGetMessageRawResponse>
+  listMessages(
+    auth: GmailApiAuth,
+    input: GmailMessagesListInput,
+    options?: GmailRequestOptions,
+  ): Promise<GmailMessagesListResponse>
+  getMessageRaw(auth: GmailApiAuth, messageId: string, options?: GmailRequestOptions): Promise<GmailGetMessageRawResponse>
   sendRawMessage(auth: GmailApiAuth, input: GmailSendRawInput): Promise<GmailSendResponse>
   /**
    * Read only the named headers of a message (`format=metadata`). Optional so
@@ -246,19 +262,33 @@ class FetchGmailApiClient implements GmailApiClient {
     return this.requestJson<GmailLabelsListResponse>(auth, url, 'GET', undefined, { maxResponseBytes: GMAIL_MAX_LIST_RESPONSE_BYTES })
   }
 
-  async listMessages(auth: GmailApiAuth, input: GmailMessagesListInput): Promise<GmailMessagesListResponse> {
+  async listMessages(
+    auth: GmailApiAuth,
+    input: GmailMessagesListInput,
+    options?: GmailRequestOptions,
+  ): Promise<GmailMessagesListResponse> {
     const url = new URL(`${GMAIL_API_BASE}/users/me/messages`)
     if (input.query) url.searchParams.set('q', input.query)
     for (const label of input.labelIds ?? []) url.searchParams.append('labelIds', label)
     if (input.pageToken) url.searchParams.set('pageToken', input.pageToken)
     if (input.maxResults) url.searchParams.set('maxResults', String(input.maxResults))
-    return this.requestJson<GmailMessagesListResponse>(auth, url, 'GET', undefined, { maxResponseBytes: GMAIL_MAX_LIST_RESPONSE_BYTES })
+    return this.requestJson<GmailMessagesListResponse>(auth, url, 'GET', undefined, {
+      ...options,
+      maxResponseBytes: GMAIL_MAX_LIST_RESPONSE_BYTES,
+    })
   }
 
-  async getMessageRaw(auth: GmailApiAuth, messageId: string): Promise<GmailGetMessageRawResponse> {
+  async getMessageRaw(
+    auth: GmailApiAuth,
+    messageId: string,
+    options?: GmailRequestOptions,
+  ): Promise<GmailGetMessageRawResponse> {
     const url = new URL(`${GMAIL_API_BASE}/users/me/messages/${encodeURIComponent(messageId)}`)
     url.searchParams.set('format', 'raw')
-    return this.requestJson<GmailGetMessageRawResponse>(auth, url, 'GET', undefined, { maxResponseBytes: GMAIL_MAX_RAW_RESPONSE_BYTES })
+    return this.requestJson<GmailGetMessageRawResponse>(auth, url, 'GET', undefined, {
+      ...options,
+      maxResponseBytes: GMAIL_MAX_RAW_RESPONSE_BYTES,
+    })
   }
 
   async getMessageHeaders(
@@ -335,6 +365,7 @@ class FetchGmailApiClient implements GmailApiClient {
     options?: GmailRequestInit,
   ): Promise<T> {
     const maxRetries = options?.maxRetries ?? GMAIL_MAX_RETRIES
+    const maxWaitMs = options?.maxRetryWaitMs ?? GMAIL_BACKOFF_CAP_MS
     const timeoutMs = options?.timeoutMs ?? resolveGmailRequestTimeoutMs()
     const headers: Record<string, string> = {
       Authorization: `Bearer ${auth.accessToken}`,
@@ -383,7 +414,7 @@ class FetchGmailApiClient implements GmailApiClient {
         )
         if (attempt === maxRetries) throw timeoutError
         lastError = timeoutError
-        await sleep(computeBackoff(attempt))
+        await sleep(computeBackoff(attempt, maxWaitMs))
         attempt += 1
         continue
       }
@@ -392,25 +423,24 @@ class FetchGmailApiClient implements GmailApiClient {
         return JSON.parse(text) as T
       }
       const detail = parseErrorMessage(text) ?? `${res.status} ${res.statusText}`
-      const transient =
-        res.status === 429 ||
-        (res.status >= 500 && res.status < 600) ||
-        // Gmail signals per-user/project quota exhaustion with HTTP 403 +
-        // `rateLimitExceeded`/`userRateLimitExceeded` (not only 429).
-        (res.status === 403 && isRateLimit403(text))
-      const retryAt = transient ? resolveRetryAt(res.headers.get('retry-after'), text) : undefined
+      const quota = classifyGmailQuota(res.status, text)
+      // A daily quota does not reset within any retry budget, so it is not
+      // transient; per-minute rate limits (429, or 403 with a rate/quota reason)
+      // and 5xx are.
+      const transient = quota === 'rate_limit' || (res.status >= 500 && res.status < 600)
+      const retryAt = transient || quota ? resolveRetryAt(res.headers.get('retry-after'), text) : undefined
       const apiError = new GmailApiError(
         `Gmail API ${method} ${url.pathname} failed: ${detail}`,
         res.status,
         detail,
-        { transient, retryAt },
+        { transient, retryAt, quota },
       )
       if (!transient || attempt === maxRetries) {
         throw apiError
       }
       lastError = apiError
       const retryDelta = retryAt ? retryAt.getTime() - Date.now() : 0
-      const waitMs = retryDelta > 0 ? Math.min(retryDelta, GMAIL_BACKOFF_CAP_MS) : computeBackoff(attempt)
+      const waitMs = retryDelta > 0 ? Math.min(retryDelta, maxWaitMs) : computeBackoff(attempt, maxWaitMs)
       await sleep(waitMs)
       attempt += 1
     }
@@ -425,6 +455,26 @@ class FetchGmailApiClient implements GmailApiClient {
  * rate-limit reason) stays non-retryable.
  */
 export { isRateLimit403 }
+
+/**
+ * `rate_limit`: a per-minute or concurrency limit that clears within minutes.
+ * `daily_limit`: a per-day quota; retrying before it resets only spends calls.
+ */
+export type GmailQuotaKind = 'rate_limit' | 'daily_limit'
+
+/**
+ * Classifies a 403/429 response by the reason Google puts in the body. A 403
+ * without a quota or rate-limit reason (for example `insufficientPermissions`)
+ * is a permission failure and returns `undefined`.
+ */
+export function classifyGmailQuota(status: number, body: string): GmailQuotaKind | undefined {
+  if (status !== 403 && status !== 429) return undefined
+  if (/dailyLimitExceeded|per day|PerDay/i.test(body)) return 'daily_limit'
+  if (status === 429 || isRateLimit403(body) || /quota ?exceeded|RESOURCE_EXHAUSTED|RATE_LIMIT_EXCEEDED/i.test(body)) {
+    return 'rate_limit'
+  }
+  return undefined
+}
 
 /**
  * Absolute retry time from `Retry-After` (seconds or HTTP date) or, when the
@@ -443,10 +493,10 @@ export function resolveRetryAt(header: string | null, body: string): Date | unde
   return Number.isFinite(parsed) ? new Date(parsed) : undefined
 }
 
-function computeBackoff(attempt: number): number {
+function computeBackoff(attempt: number, capMs: number = GMAIL_BACKOFF_CAP_MS): number {
   const raw = GMAIL_BACKOFF_BASE_MS * Math.pow(2, attempt)
   const jitter = Math.floor(Math.random() * 100)
-  return Math.min(raw + jitter, GMAIL_BACKOFF_CAP_MS)
+  return Math.min(raw + jitter, capMs)
 }
 
 function sleep(ms: number): Promise<void> {
@@ -458,13 +508,21 @@ export class GmailApiError extends Error {
   readonly detail: string
   readonly transient?: boolean
   readonly retryAt?: Date
-  constructor(message: string, status: number, detail: string, hints: { transient?: boolean; retryAt?: Date } = {}) {
+  /** Set when the response was a rate limit or quota refusal. */
+  readonly quota?: GmailQuotaKind
+  constructor(
+    message: string,
+    status: number,
+    detail: string,
+    hints: { transient?: boolean; retryAt?: Date; quota?: GmailQuotaKind } = {},
+  ) {
     super(message)
     this.name = 'GmailApiError'
     this.status = status
     this.detail = detail
     this.transient = hints.transient
     this.retryAt = hints.retryAt
+    if (hints.quota) this.quota = hints.quota
   }
 }
 

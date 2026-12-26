@@ -237,10 +237,9 @@ export const openApi = {
         { status: 400, description: 'Invalid channel id, organization scope, or unsupported provider' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found / not accessible' },
-        { status: 409, description: 'Channel is not connected (requires reauth / error)' },
         {
-          status: 429,
-          description: 'Another import is already running for this channel',
+          status: 409,
+          description: 'Channel is not connected (requires reauth / error), or another import is already running for it',
         },
         { status: 503, description: 'History import is unavailable because the progress module is disabled' },
       ],
