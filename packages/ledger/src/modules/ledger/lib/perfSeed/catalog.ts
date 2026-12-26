@@ -9,9 +9,9 @@ import {
 import type { JournalEntryType } from '../../data/entities'
 import {
   buildJournalEntryForIndex,
-  documentNumberForIndex,
   entryTypeForScenario,
   journalEntryIdForIndex,
+  resolveDocumentNumberForIndex,
   scenarioForIndex,
 } from './generator'
 import {
@@ -164,10 +164,11 @@ export function buildLedgerCatalog(ctx: LedgerGeneratorContext): LedgerPerfCatal
       hot.push(entryId)
     }
 
+    const resolvedDoc = resolveDocumentNumberForIndex(ctx, entryIndex, scenario)
     const needsDetail =
       uniqueTerms.length < UNIQUE_TERM_LIMIT
       || entryIndex < Math.min(ctx.journalEntryCount, 300)
-      || entryIndex % 5 === 0
+      || entryIndex % 5 === 2
     if (needsDetail) {
       const built = buildJournalEntryForIndex(ctx, entryIndex)
       const docNum = String(built.entry.document_number ?? '')
@@ -177,7 +178,7 @@ export function buildLedgerCatalog(ctx: LedgerGeneratorContext): LedgerPerfCatal
       }
       if (docNum) {
         documentNumbers.add(docNum)
-        if (uniqueTerms.length < UNIQUE_TERM_LIMIT) {
+        if (resolvedDoc.isGuaranteedUnique && uniqueTerms.length < UNIQUE_TERM_LIMIT) {
           uniqueTerms.push({ term: docNum, journalEntryId: entryId, expected: 1 })
         }
       }
@@ -186,24 +187,7 @@ export function buildLedgerCatalog(ctx: LedgerGeneratorContext): LedgerPerfCatal
         salesInvoiceIds.add(String(posting.sales_invoice_id))
       }
     } else {
-      const seq = ctx.refs.startingSequenceNumber + entryIndex
-      const docType =
-        scenario === 'opening_balance'
-          ? 'BO'
-          : scenario === 'period_closing'
-            ? 'BZ'
-            : scenario === 'reversal_of_supplier'
-              ? 'ST'
-              : scenario === 'supplier_expense_vat'
-                ? 'FZ'
-                : scenario === 'fx_bank_settlement'
-                  ? 'WB'
-                  : scenario === 'payroll_accrual'
-                    ? 'LP'
-                    : scenario === 'cost_reclassification'
-                      ? 'PK'
-                      : 'FV'
-      documentNumbers.add(documentNumberForIndex(ctx.scopeTag, docType, seq))
+      documentNumbers.add(resolvedDoc.documentNumber)
     }
   }
 

@@ -283,6 +283,23 @@ export function buildPlaceholderRefs(input: {
   }
 }
 
+export function buildPlannedAccountTypeIds(namespace: string): string[] {
+  return DEFAULT_CHART_OF_ACCOUNTS_PL.map((typeSeed) => seedRecordId(namespace, 'account-type', typeSeed.number))
+}
+
+export function buildPlannedAccountIds(namespace: string, extraAccountCount: number): string[] {
+  const ids: string[] = []
+  for (const typeSeed of DEFAULT_CHART_OF_ACCOUNTS_PL) {
+    for (const acc of typeSeed.accounts) {
+      ids.push(seedRecordId(namespace, 'account', acc.number))
+    }
+  }
+  for (const extra of buildExtraAccountSpecs(extraAccountCount)) {
+    ids.push(seedRecordId(namespace, 'account', extra.number))
+  }
+  return ids
+}
+
 export async function readNextSequenceStart(db: PerfSeedDb, scope: SeedScope): Promise<number> {
   const maxEntryResult = await sql<{ max_seq: string | number | null }>`
     select max(sequence_number) as max_seq

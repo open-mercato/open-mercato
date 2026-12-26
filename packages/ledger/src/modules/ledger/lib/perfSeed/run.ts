@@ -61,6 +61,8 @@ import {
 } from './profile'
 import {
   buildPlaceholderRefs,
+  buildPlannedAccountIds,
+  buildPlannedAccountTypeIds,
   buildPlannedFiscalPeriods,
   ensureLedgerPerfSetup,
   readNextSequenceStart,
@@ -81,6 +83,37 @@ import {
   type LedgerSeedState,
 } from './types'
 import { captureLedgerTableCounts, verifyLedgerSeed } from './verify'
+
+const COLLISION_CHUNK_SIZE = 500
+
+class InputsChecksumMismatchError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'InputsChecksumMismatchError'
+  }
+}
+
+async function countByColumnValuesChunked(
+  db: PerfSeedDb,
+  table: string,
+  column: string,
+  scope: SeedScope,
+  values: readonly string[],
+  schema: TableSchemaInfo,
+): Promise<number> {
+  if (!values.length || !schema.columns.has(table)) return 0
+  let total = 0
+  for (let offset = 0; offset < values.length; offset += COLLISION_CHUNK_SIZE) {
+    const chunk = values.slice(offset, offset + COLLISION_CHUNK_SIZE)
+    const count = await countByColumnValues(db, table, column, scope, chunk, {
+      schema,
+      includeDeleted: true,
+    })
+    total += count
+    if (total > 0) return total
+  }
+  return total
+}
 
 export { SEED_PERF_EXIT }
 
@@ -479,6 +512,8 @@ async function runDatabaseSeed(input: {
       const firstEntryId = journalEntryIdForIndex(namespace, 0)
       const firstReceiptId = idempotencyReceiptIdForIndex(namespace, 0)
       const plannedPeriods = buildPlannedFiscalPeriods(namespace, profile, anchor)
+      const plannedAccountTypeIds = buildPlannedAccountTypeIds(namespace)
+      const plannedAccountIds = buildPlannedAccountIds(namespace, extraAccountCount)
       const existingEntryCollisions = await countByColumnValues(
         db,
         'journal_entries',
@@ -505,19 +540,44 @@ async function runDatabaseSeed(input: {
             { schema, includeDeleted: true },
           )
         : 0
+      const existingAccountTypeCollisions = await countByColumnValuesChunked(
+        db,
+        'ledger_account_types',
+        'id',
+        scope,
+        plannedAccountTypeIds,
+        schema,
+      )
+      const existingAccountCollisions = await countByColumnValuesChunked(
+        db,
+        'ledger_accounts',
+        'id',
+        scope,
+        plannedAccountIds,
+        schema,
+      )
       let invoicePostingCollisions = 0
-      if (
-        linked.mode === 'linked'
-        && linked.invoices.length > 0
-        && schema.columns.has('sales_invoice_gl_postings')
-      ) {
-        invoicePostingCollisions = await countByColumnValues(
+      let invoiceLineRevenueCollisions = 0
+      if (linked.mode === 'linked' && linked.invoices.length > 0) {
+        const linkedInvoiceIds = linked.invoices.map((invoice) => invoice.id)
+        invoicePostingCollisions = await countByColumnValuesChunked(
           db,
           'sales_invoice_gl_postings',
           'sales_invoice_id',
           scope,
-          linked.invoices.slice(0, 50).map((invoice) => invoice.id),
-          { schema, includeDeleted: true },
+          linkedInvoiceIds,
+          schema,
+        )
+        const linkedLineIds = Array.from(
+          new Set(linked.invoices.flatMap((invoice) => invoice.lineIds)),
+        )
+        invoiceLineRevenueCollisions = await countByColumnValuesChunked(
+          db,
+          'sales_invoice_line_revenue_accounts',
+          'sales_invoice_line_id',
+          scope,
+          linkedLineIds,
+          schema,
         )
       }
       const collisionGuard = checkFreshCollisionGuard({
@@ -526,12 +586,20 @@ async function runDatabaseSeed(input: {
           existingEntryCollisions
           + existingReceiptCollisions
           + existingPeriodCollisions
-          + invoicePostingCollisions,
+          + existingAccountTypeCollisions
+          + existingAccountCollisions
+          + invoicePostingCollisions
+          + invoiceLineRevenueCollisions,
         conflictingKeys: [
           ...(existingEntryCollisions > 0 ? [`journal_entries:${firstEntryId}`] : []),
           ...(existingReceiptCollisions > 0 ? [`ledger_idempotency_receipts:${firstReceiptId}`] : []),
           ...(existingPeriodCollisions > 0 ? ['fiscal_periods:id'] : []),
+          ...(existingAccountTypeCollisions > 0 ? ['ledger_account_types:id'] : []),
+          ...(existingAccountCollisions > 0 ? ['ledger_accounts:id'] : []),
           ...(invoicePostingCollisions > 0 ? ['sales_invoice_gl_postings:sales_invoice_id'] : []),
+          ...(invoiceLineRevenueCollisions > 0
+            ? ['sales_invoice_line_revenue_accounts:sales_invoice_line_id']
+            : []),
         ],
       })
       if (!collisionGuard.ok) {
@@ -540,57 +608,67 @@ async function runDatabaseSeed(input: {
       }
     }
 
-    const setup = await em.transactional(async (setupEm) => {
-      const setupDb = setupEm.getKysely<PerfSeedDatabase>()
-      return ensureLedgerPerfSetup({
-        em: setupEm,
-        db: setupDb,
-        scope,
-        namespace,
-        profile,
-        anchor,
-        owners,
-        extraAccountCount,
-        costCenterCount,
-        journalEntryCount,
-        startingSequenceNumber,
-        linked,
-        schema,
-        now: now(),
+    let setup: Awaited<ReturnType<typeof ensureLedgerPerfSetup>>
+    let inputsChecksum: string
+    try {
+      const setupTx = await em.transactional(async (setupEm) => {
+        const setupDb = setupEm.getKysely<PerfSeedDatabase>()
+        const resolvedSetup = await ensureLedgerPerfSetup({
+          em: setupEm,
+          db: setupDb,
+          scope,
+          namespace,
+          profile,
+          anchor,
+          owners,
+          extraAccountCount,
+          costCenterCount,
+          journalEntryCount,
+          startingSequenceNumber,
+          linked,
+          schema,
+          now: now(),
+        })
+        const resolvedChecksum = computeInputsChecksum({
+          refs: {
+            baseCurrency: resolvedSetup.refs.baseCurrency,
+            foreignCurrency: resolvedSetup.refs.foreignCurrency,
+            periods: resolvedSetup.refs.periods,
+            groups: resolvedSetup.refs.groups,
+            accountTypes: resolvedSetup.refs.accountTypes,
+            accounts: resolvedSetup.refs.accounts,
+            owners: resolvedSetup.refs.owners,
+            costCenterIds: resolvedSetup.refs.costCenterIds,
+            startingSequenceNumber: resolvedSetup.refs.startingSequenceNumber,
+            idempotencyEpoch: resolvedSetup.refs.idempotencyEpoch,
+            optionalTables: resolvedSetup.refs.optionalTables,
+          },
+          encryptionEnabled,
+          extra: {
+            linkExisting: options.linkExisting,
+            salesCatalogPath: options.salesCatalog,
+            linkedPoolsFingerprint: linkedPoolsFingerprint(linked.pools),
+          },
+        })
+        const checksumGuard = checkInputsChecksumGuard({
+          decisionKind: decision.kind,
+          savedChecksum: decision.kind === 'resume' ? decision.state.inputsChecksum : undefined,
+          currentChecksum: resolvedChecksum,
+          detail: 'currencies, chart of accounts, fiscal periods, owners, linked sales pools, or encryption settings',
+        })
+        if (!checksumGuard.ok) {
+          throw new InputsChecksumMismatchError(checksumGuard.message)
+        }
+        return { setup: resolvedSetup, inputsChecksum: resolvedChecksum }
       })
-    })
-
-    const inputsChecksum = computeInputsChecksum({
-      refs: {
-        baseCurrency: setup.refs.baseCurrency,
-        foreignCurrency: setup.refs.foreignCurrency,
-        periods: setup.refs.periods,
-        groups: setup.refs.groups,
-        accountTypes: setup.refs.accountTypes,
-        accounts: setup.refs.accounts,
-        owners: setup.refs.owners,
-        costCenterIds: setup.refs.costCenterIds,
-        startingSequenceNumber: setup.refs.startingSequenceNumber,
-        idempotencyEpoch: setup.refs.idempotencyEpoch,
-        optionalTables: setup.refs.optionalTables,
-      },
-      encryptionEnabled,
-      extra: {
-        linkExisting: options.linkExisting,
-        salesCatalogPath: options.salesCatalog,
-        linkedPoolsFingerprint: linkedPoolsFingerprint(linked.pools),
-      },
-    })
-
-    const checksumGuard = checkInputsChecksumGuard({
-      decisionKind: decision.kind,
-      savedChecksum: decision.kind === 'resume' ? decision.state.inputsChecksum : undefined,
-      currentChecksum: inputsChecksum,
-      detail: 'currencies, chart of accounts, fiscal periods, owners, linked sales pools, or encryption settings',
-    })
-    if (!checksumGuard.ok) {
-      deps.writeError(`[ledger:seed-perf] ${checksumGuard.message}`)
-      return SEED_PERF_EXIT.usage
+      setup = setupTx.setup
+      inputsChecksum = setupTx.inputsChecksum
+    } catch (error) {
+      if (error instanceof InputsChecksumMismatchError) {
+        deps.writeError(`[ledger:seed-perf] ${error.message}`)
+        return SEED_PERF_EXIT.usage
+      }
+      throw error
     }
 
     ctx = {

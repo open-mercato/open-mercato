@@ -14,6 +14,7 @@ import {
   isZeroSum,
   resolveFiscalYear,
 } from '../../trialBalanceRules'
+import { buildLedgerCatalog } from '../catalog'
 import {
   assertBalancedEntryLines,
   buildIdempotencyReceiptBatch,
@@ -442,5 +443,53 @@ describe('ledger perfSeed generator', () => {
         baseCurrency,
       ),
     ).toThrow(/strictly one positive side/i)
+  })
+
+  it('guarantees non-empty recent entries at --tier XS --scale 0.1 across seeds', () => {
+    for (const seed of [1, 7, 42, 99, 1234]) {
+      const ctx = makeContext({ tier: 'XS', scale: 0.1, seed })
+      const catalog = buildLedgerCatalog(ctx)
+      expect(catalog.journalEntries.recent.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('emits accurate documentNumbers beyond index 300 and avoids duplicate linked order numbers in searchTerms.unique', () => {
+    const inv1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+    const ord1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'
+    const ctx = makeContext({
+      tier: 'S',
+      scale: 0.2,
+      seed: 42,
+      linkedInvoices: [
+        {
+          id: inv1,
+          invoiceNumber: 'INV-REAL-001',
+          orderId: ord1,
+          currencyCode: 'PLN',
+          subtotalNetAmount: '1000.00',
+          taxTotalAmount: '230.00',
+          grandTotalGrossAmount: '1230.00',
+          issueDate: '2026-06-15',
+          contractorId: null,
+          lineIds: [],
+        },
+      ],
+      linkedOrders: [
+        { id: ord1, orderNumber: 'ORD-REUSED-001', customerEntityId: null },
+      ],
+    })
+    expect(ctx.journalEntryCount).toBeGreaterThan(300)
+
+    const catalog = buildLedgerCatalog(ctx)
+    // No fabricated FV-<scopeTag>-... numbers exist in linked mode
+    expect(catalog.journalEntries.documentNumbers.some((doc) => doc.startsWith(`FV-${ctx.scopeTag}-`))).toBe(false)
+    expect(catalog.journalEntries.documentNumbers).toContain('INV-REAL-001')
+    expect(catalog.journalEntries.documentNumbers).toContain('ORD-REUSED-001')
+
+    // Reused linked order numbers must NOT be listed in searchTerms.unique with expected: 1
+    expect(catalog.searchTerms.unique.length).toBeGreaterThan(0)
+    expect(catalog.searchTerms.unique.some((item) => item.term === 'ORD-REUSED-001')).toBe(false)
+    const uniqueTermsSet = new Set(catalog.searchTerms.unique.map((item) => item.term))
+    expect(uniqueTermsSet.size).toBe(catalog.searchTerms.unique.length)
   })
 })

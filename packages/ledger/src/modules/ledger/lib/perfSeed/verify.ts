@@ -47,14 +47,27 @@ export type VerifyResult = {
 
 export const VERIFY_SAMPLE_SIZE = 50
 
-export function sampleIndices(totalCount: number, size: number = VERIFY_SAMPLE_SIZE): number[] {
+export function sampleIndices(
+  totalCount: number,
+  size: number = VERIFY_SAMPLE_SIZE,
+  cycle: number = 10,
+): number[] {
   if (totalCount <= 0 || size <= 0) return []
-  const indices = new Set<number>()
   const total = Math.min(size, totalCount)
-  for (let position = 0; position < total; position += 1) {
-    indices.add(Math.floor((position * totalCount) / total))
+  if (total === totalCount) {
+    return Array.from({ length: totalCount }, (_, index) => index)
   }
-  return Array.from(indices)
+  const mod = Math.max(1, Math.trunc(cycle))
+  const indices = new Set<number>()
+  for (let position = 0; position < total; position += 1) {
+    const bucketStart = Math.floor((position * totalCount) / total)
+    const bucketEnd = Math.max(bucketStart + 1, Math.floor(((position + 1) * totalCount) / total))
+    const desiredResidue = position % mod
+    const delta = (desiredResidue - (bucketStart % mod) + mod) % mod
+    const candidate = bucketStart + delta < bucketEnd ? bucketStart + delta : bucketStart
+    indices.add(candidate)
+  }
+  return Array.from(indices).sort((a, b) => a - b)
 }
 
 const SETUP_KEYS = new Set<ManifestCountKey>([
@@ -302,7 +315,7 @@ export async function verifyLedgerSeed(input: {
     }
   }
 
-  const entryIndices = sampleIndices(ctx.journalEntryCount)
+  const entryIndices = sampleIndices(ctx.journalEntryCount, VERIFY_SAMPLE_SIZE, 10)
   const expectedEntries: SqlRow[] = []
   const expectedLines: SqlRow[] = []
   for (const index of entryIndices) {
@@ -311,7 +324,7 @@ export async function verifyLedgerSeed(input: {
     expectedLines.push(...built.lines)
   }
 
-  const receiptIndices = sampleIndices(ctx.idempotencyReceiptCount, 20)
+  const receiptIndices = sampleIndices(ctx.idempotencyReceiptCount, 20, 4)
   const expectedReceipts: SqlRow[] = receiptIndices.flatMap(
     (index) => buildIdempotencyReceiptBatch(ctx, index, index + 1).rows,
   )

@@ -333,15 +333,28 @@ describe('ledger perfSeed run orchestration', () => {
       expect(manifest.counts.journalEntries).toBe(10)
       expect(catalog.journalEntries.sequenceRange).toEqual({ first: 1, last: 10 })
 
-      // Resume with changed inputs (encryption toggled) -> refused with SEED_PERF_EXIT.usage
+      // Resume with changed inputs (encryption toggled) -> refused with SEED_PERF_EXIT.usage and rolls back setup tx
       process.env.TENANT_DATA_ENCRYPTION = 'yes'
-      // Provide fake service so we hit checksum check rather than missing service
+      let setupTxRolledBack = false
+      const baseEm = (container as unknown as { resolve: (k: string) => { fork: () => unknown; getKysely: () => unknown; transactional: <T>(fn: (tem: unknown) => Promise<T>) => Promise<T> } }).resolve('em')
+      const trackedEm = {
+        ...baseEm,
+        fork: () => trackedEm,
+        transactional: async <T,>(fn: (tem: unknown) => Promise<T>) => {
+          try {
+            return await fn(trackedEm)
+          } catch (error) {
+            setupTxRolledBack = true
+            throw error
+          }
+        },
+      }
       const encContainer = {
         hasRegistration: (key: string) => key === 'tenantEncryptionService',
         resolve: (key: string) =>
           key === 'tenantEncryptionService'
             ? { getEncryptedFieldNames: async () => [], encryptEntityPayload: async (_e: string, p: unknown) => p }
-            : (container as unknown as { resolve: (k: string) => unknown }).resolve(key),
+            : trackedEm,
         dispose: async () => {},
       } as unknown as AppContainer
 
@@ -352,7 +365,65 @@ describe('ledger perfSeed run orchestration', () => {
         writeError: (line) => err3.push(line),
       })
       expect(driftExit).toBe(SEED_PERF_EXIT.usage)
+      expect(setupTxRolledBack).toBe(true)
       expect(err3.some((line) => line.includes('Checkpoint inputs changed'))).toBe(true)
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('fresh collision guard checks ledger_account_types, ledger_accounts, all linked invoices beyond 50, and line revenue accounts', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'ledger-perf-fresh-collision-'))
+    try {
+      const { container } = makeFakeContainer()
+      const linkedInvoices = Array.from({ length: 65 }, (_, i) => ({
+        id: `aaaaaaaa-aaaa-4aaa-8aaa-${String(i + 1).padStart(12, '0')}`,
+        invoiceNumber: `INV-${i + 1}`,
+        orderId: null,
+        currencyCode: 'PLN',
+        subtotalNetAmount: '100.00',
+        taxTotalAmount: '23.00',
+        grandTotalGrossAmount: '123.00',
+        issueDate: '2026-06-15',
+        contractorId: null,
+        lineIds: [`bbbbbbbb-bbbb-4bbb-8bbb-${String(i + 1).padStart(12, '0')}`],
+      }))
+      mockLoadLinkedRefs.mockResolvedValue({
+        mode: 'linked',
+        invoices: linkedInvoices,
+        orders: [{ id: 'cccccccc-cccc-4ccc-8ccc-000000000001', orderNumber: 'ORD-1', customerEntityId: null }],
+        pools: [],
+      })
+
+      const checked = new Map<string, number>()
+      mockCountByColumnValues.mockImplementation(async (_db: unknown, table: string, _col: string, _scope: unknown, values: string[]) => {
+        checked.set(table, (checked.get(table) ?? 0) + values.length)
+        return table === 'sales_invoice_line_revenue_accounts' ? 1 : 0
+      })
+
+      const errLines: string[] = []
+      const exitCode = await runPerfSeed(
+        [
+          '--tenant', TENANT_ID,
+          '--org', ORG_ID,
+          '--tier', 'XS',
+          '--scale', '0.1',
+          '--anchor', ANCHOR_ISO,
+          '--link-existing',
+          '--out', tmpDir,
+        ],
+        {
+          createContainer: async () => container,
+          writeLine: () => {},
+          writeError: (line) => errLines.push(line),
+        },
+      )
+      expect(exitCode).toBe(SEED_PERF_EXIT.usage)
+      expect(checked.get('ledger_account_types')).toBeGreaterThan(0)
+      expect(checked.get('ledger_accounts')).toBeGreaterThan(0)
+      expect(checked.get('sales_invoice_gl_postings')).toBe(65)
+      expect(checked.get('sales_invoice_line_revenue_accounts')).toBe(65)
+      expect(errLines.some((line) => line.includes('sales_invoice_line_revenue_accounts:sales_invoice_line_id'))).toBe(true)
     } finally {
       await rm(tmpDir, { recursive: true, force: true })
     }

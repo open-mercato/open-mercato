@@ -401,4 +401,20 @@ describe('ledger perfSeed encryption, catalog, manifest, and verification', () =
     expect(badResult.failures.some((f) => f.includes('unbalanced journal entries'))).toBe(true)
     expect(badResult.failures.some((f) => f.includes('stored plaintext'))).toBe(true)
   })
+
+  it('sampleIndices stratifies across scenario and receipt cycles on Tiers S/M/L without modulo aliasing', () => {
+    for (const totalEntries of [2_500, 25_000, 150_000]) {
+      const sampled = sampleIndices(totalEntries, 50, 10)
+      expect(sampled).toHaveLength(50)
+      const residues = new Set(sampled.map((idx) => idx % 10))
+      expect(residues).toEqual(new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]))
+    }
+
+    for (const totalReceipts of [200, 1_000, 4_000]) {
+      const sampled = sampleIndices(totalReceipts, 20, 4)
+      expect(sampled).toHaveLength(20)
+      const residues = new Set(sampled.map((idx) => idx % 4))
+      expect(residues).toEqual(new Set([0, 1, 2, 3]))
+    }
+  })
 })

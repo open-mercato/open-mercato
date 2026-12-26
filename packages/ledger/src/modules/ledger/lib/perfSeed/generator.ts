@@ -258,7 +258,7 @@ function resolveOperationDate(
   if (maxMs <= minMs) return firstStart
 
   const totalDays = Math.max(1, Math.floor((maxMs - minMs) / DAY_MS))
-  const isRecent = entryIndex % 5 === 0
+  const isRecent = entryIndex % 5 === 2
   if (isRecent) {
     const recentSpan = Math.min(ctx.profile.recentWindowDays, totalDays)
     const offset = rng.int(0, recentSpan)
@@ -303,11 +303,61 @@ function pickActor(ctx: LedgerGeneratorContext, entryIndex: number): string {
   return seedRecordId(ctx.namespace, 'actor', entryIndex % 4)
 }
 
-function invoiceSlotOrdinal(entryIndex: number): number {
+export function isSalesInvoiceScenario(scenario: JournalEntryScenario): boolean {
+  return (
+    scenario === 'sales_invoice_vat'
+    || scenario === 'sales_invoice_zero_vat'
+    || scenario === 'sales_invoice_multiline'
+  )
+}
+
+export function invoiceSlotOrdinal(entryIndex: number): number {
   const cycle = Math.floor(entryIndex / JOURNAL_ENTRY_CYCLE_LENGTH)
   const slot = entryIndex % JOURNAL_ENTRY_CYCLE_LENGTH
   const slotOffset = slot === 1 ? 0 : slot === 4 ? 1 : 2
   return cycle * 3 + slotOffset
+}
+
+export function resolveDocumentNumberForIndex(
+  ctx: LedgerGeneratorContext,
+  entryIndex: number,
+  scenario: JournalEntryScenario = scenarioForIndex(entryIndex),
+): { documentNumber: string; isGuaranteedUnique: boolean } {
+  const sequenceNumber = ctx.refs.startingSequenceNumber + entryIndex
+  if (isSalesInvoiceScenario(scenario) && ctx.refs.linked.mode === 'linked') {
+    const invSlot = invoiceSlotOrdinal(entryIndex)
+    if (invSlot < ctx.refs.linked.invoices.length) {
+      return {
+        documentNumber: ctx.refs.linked.invoices[invSlot].invoiceNumber,
+        isGuaranteedUnique: false,
+      }
+    }
+    const linkedOrder = ctx.refs.linked.orders[invSlot % ctx.refs.linked.orders.length]
+    return {
+      documentNumber: linkedOrder.orderNumber,
+      isGuaranteedUnique: false,
+    }
+  }
+  const docType =
+    scenario === 'opening_balance'
+      ? 'BO'
+      : scenario === 'period_closing'
+        ? 'BZ'
+        : scenario === 'reversal_of_supplier'
+          ? 'ST'
+          : scenario === 'supplier_expense_vat'
+            ? 'FZ'
+            : scenario === 'fx_bank_settlement'
+              ? 'WB'
+              : scenario === 'payroll_accrual'
+                ? 'LP'
+                : scenario === 'cost_reclassification'
+                  ? 'PK'
+                  : 'FV'
+  return {
+    documentNumber: documentNumberForIndex(ctx.scopeTag, docType, sequenceNumber),
+    isGuaranteedUnique: true,
+  }
 }
 
 function parsePositiveMoneyOrNull(raw: string, currency: Currency): Money | null {
