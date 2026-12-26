@@ -108,6 +108,7 @@ type MyWorkProject = {
   myMinutes: number
   totalMinutes: number
   hourlyRate?: number | null
+  hourlyRateExact?: string | null
   currencyCode?: string | null
   budget: {
     kind: 'hours' | 'amount'
@@ -764,9 +765,9 @@ export default function TimeTrackingMyWorkPage() {
                           <p className="text-xs text-muted-foreground">
                             {[
                               project.customerName,
-                              project.hourlyRate != null && project.currencyCode
+                              (project.hourlyRateExact ?? project.hourlyRate) != null && project.currencyCode
                                 ? t('staff.time_tracking.myWork.projects.rate', '{rate}/h', {
-                                    rate: formatCurrency(project.hourlyRate, project.currencyCode) ?? '',
+                                    rate: formatCurrency(project.hourlyRateExact ?? project.hourlyRate, project.currencyCode) ?? '',
                                   })
                                 : null,
                             ]

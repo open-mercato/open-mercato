@@ -106,6 +106,7 @@
   "checkout.common.enabled": "Enabled",
   "checkout.common.flash.deleted": "Deleted",
   "checkout.common.flash.saved": "Saved",
+  "checkout.common.flash.savedWithRounding": "Gespeichert. Beträge wurden auf die Währungsgenauigkeit gerundet: {changes}",
   "checkout.common.status.active": "Active",
   "checkout.common.status.draft": "Draft",
   "checkout.common.status.inactive": "Inactive",

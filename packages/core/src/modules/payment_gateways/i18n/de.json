@@ -2,6 +2,7 @@
   "payment_gateways.captureMethod.automatic": "Automatisch",
   "payment_gateways.captureMethod.manual": "Manuell",
   "payment_gateways.column.gatewayStatus": "Gateway-Status",
+  "payment_gateways.errors.amountInvalid": "Der Betrag muss eine gültige Dezimalzahl im unterstützten Bereich sein",
   "payment_gateways.errors.amountMustBePositive": "Der Betrag muss größer als null sein",
   "payment_gateways.errors.amountPrecisionExceeded": "Der Betrag {amount} hat mehr Nachkommastellen, als {currencyCode} unterstützt ({decimalPlaces})",
   "payment_gateways.errors.cancelCaptureConflict": "Eine Zahlung mit eingezogenen Beträgen oder einer ausstehenden Einzugsreservierung kann nicht storniert werden.",

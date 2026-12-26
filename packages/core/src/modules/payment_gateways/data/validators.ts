@@ -6,8 +6,20 @@ import { decimalToNumber, decimalStringSchema, decimalToString, isDecimalInput, 
  * `number` (float copy); routes keep the exact digits through `withExactAmounts`.
  */
 const positiveAmountSchema = z
-  .union([z.number(), z.string()])
-  .refine((value) => isDecimalInput(value) && toDecimal(value).gt(0) && decimalToNumber(value) > 0, { message: 'payment_gateways.errors.amountMustBePositive' })
+  .union([z.number(), z.string()], { error: 'payment_gateways.errors.amountInvalid' })
+  .superRefine((value, ctx) => {
+    if (!isDecimalInput(value)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountInvalid' })
+      return
+    }
+    if (!toDecimal(value).gt(0)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountMustBePositive' })
+      return
+    }
+    if (!(decimalToNumber(value) > 0)) {
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountInvalid' })
+    }
+  })
   .transform((value) => decimalToNumber(value))
 
 const unifiedPaymentStatusSchema = z.enum([
