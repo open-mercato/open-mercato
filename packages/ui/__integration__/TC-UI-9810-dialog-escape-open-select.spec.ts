@@ -68,6 +68,16 @@ test.describe('TC-UI-9810: Escape inside an open select closes only the select a
       // Second Escape closes the dialog.
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()
+
+      // Selecting an option and immediately pressing Escape closes the dialog without getting stuck on exit animation.
+      await addAdjustmentButton.click()
+      await expect(dialog).toBeVisible()
+      await expect(kindTrigger).toBeVisible()
+      await kindTrigger.click()
+      await expect(listbox).toBeVisible()
+      await page.getByRole('option', { name: 'Discount' }).click()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
     } finally {
       await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
     }

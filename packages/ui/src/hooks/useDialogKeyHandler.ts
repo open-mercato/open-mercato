@@ -13,6 +13,9 @@ const OPEN_POPUP_TRIGGER_SELECTOR =
 
 const NESTED_POPUP_LAYER_SELECTOR = '[data-radix-popper-content-wrapper]'
 
+const CLOSING_POPUP_LAYER_SELECTOR =
+  '[data-radix-popper-content-wrapper] [data-state="closed"], [role="listbox"][data-state="closed"], [role="menu"][data-state="closed"]'
+
 const SELECT_TRIGGER_SELECTOR = '[data-slot="select-trigger"]'
 
 function isFromPortaledDescendant(event: React.KeyboardEvent): boolean {
@@ -29,8 +32,13 @@ function isTargetInsideSelectTrigger(event: React.KeyboardEvent): boolean {
   return event.target instanceof Element && Boolean(event.target.closest(SELECT_TRIGGER_SELECTOR))
 }
 
+function hasClosingPopupLayer(currentTarget: EventTarget | null): boolean {
+  if (typeof Element === 'undefined' || !(currentTarget instanceof Element)) return false
+  return Boolean(currentTarget.ownerDocument?.querySelector(CLOSING_POPUP_LAYER_SELECTOR))
+}
+
 function shouldIgnoreEscape(event: React.KeyboardEvent): boolean {
-  if (event.defaultPrevented || event.nativeEvent?.defaultPrevented || event.nativeEvent?.isComposing) {
+  if (event.nativeEvent?.isComposing) {
     return true
   }
   if (isFromPortaledDescendant(event)) {
@@ -48,6 +56,9 @@ function shouldIgnoreEscape(event: React.KeyboardEvent): boolean {
     if (currentTarget instanceof Element && currentTarget.querySelector(OPEN_POPUP_TRIGGER_SELECTOR)) {
       return true
     }
+  }
+  if (event.defaultPrevented || event.nativeEvent?.defaultPrevented) {
+    return !hasClosingPopupLayer(event.currentTarget)
   }
   return false
 }

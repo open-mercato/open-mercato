@@ -118,6 +118,40 @@ describe('useDialogKeyHandler', () => {
     expect(event.preventDefault).not.toHaveBeenCalled()
   })
 
+  it('still cancels on Escape when defaultPrevented came from a closing Radix popper still finishing its exit animation', () => {
+    const onCancel = jest.fn()
+    const dialog = document.createElement('div')
+    const trigger = document.createElement('button')
+    trigger.setAttribute('role', 'combobox')
+    trigger.setAttribute('aria-expanded', 'false')
+    trigger.setAttribute('data-state', 'closed')
+    dialog.appendChild(trigger)
+    document.body.appendChild(dialog)
+
+    const closingWrapper = document.createElement('div')
+    closingWrapper.setAttribute('data-radix-popper-content-wrapper', '')
+    const closingContent = document.createElement('div')
+    closingContent.setAttribute('data-state', 'closed')
+    closingWrapper.appendChild(closingContent)
+    document.body.appendChild(closingWrapper)
+
+    try {
+      const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+      const event = makeEvent('Escape', {
+        defaultPrevented: true,
+        nativeDefaultPrevented: true,
+        currentTarget: dialog,
+        target: trigger,
+      })
+      result.current(event)
+      expect(onCancel).toHaveBeenCalledTimes(1)
+      expect(event.preventDefault).toHaveBeenCalledTimes(1)
+    } finally {
+      dialog.remove()
+      closingWrapper.remove()
+    }
+  })
+
   it('ignores Escape and Cmd+Enter during IME composition', () => {
     const onCancel = jest.fn()
     const onConfirm = jest.fn()
