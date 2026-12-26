@@ -49,7 +49,14 @@ beforeEach(() => {
     resolve: (name: string) => {
       if (name === 'embeddingProviderProbe') return { checkAvailability: mockProbe }
       if (name === 'vectorDrivers') return []
+<<<<<<< HEAD
       if (name === 'moduleConfigService') return { setValue: jest.fn() }
+=======
+      if (name === 'moduleConfigService') return { setValue: mockSaveSettings }
+      if (name === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+      }
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
       throw new Error(`[internal] unexpected service ${name}`)
     },
     dispose: jest.fn(),

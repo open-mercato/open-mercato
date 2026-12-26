@@ -632,6 +632,7 @@
   "auth.email.resetPassword.preview": "비밀번호를 재설정하세요",
   "auth.email.resetPassword.subject": "비밀번호 재설정",
   "auth.email.resetPassword.title": "비밀번호 재설정",
+  "auth.errors.tenantWideWriteRequiresAllOrganizations": "이 테넌트 전체 설정을 변경하려면 모든 조직에 대한 접근 권한이 필요합니다.",
   "auth.login.brandName": "Open Mercato",
   "auth.login.demoAccounts.fill": "{email} 입력",
   "auth.login.demoAccounts.password": "비밀번호: {password}",

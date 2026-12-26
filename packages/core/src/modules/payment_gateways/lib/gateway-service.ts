@@ -35,11 +35,20 @@ import { restoreMoney } from '@open-mercato/shared/lib/money'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import {
   alignCapturedAmountWithStatus,
+  alignRefundedAmountWithStatus,
   assertCaptureWithinRemainingExact,
   assertNothingCapturedBeforeCancel,
+<<<<<<< HEAD
+=======
+  assertRefundWithinRemainingExact,
+  hasCapturedOrReservedFunds,
+>>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
   releaseCaptureAmountExact,
+  releaseRefundAmountExact,
   reserveCaptureAmountExact,
+  reserveRefundAmountExact,
   settleCapturedAmountExact,
+  settleRefundedAmountExact,
 } from './capture-ledger'
 import {
   completePaymentOperation,
@@ -475,6 +484,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       // An automatic-capture session comes back already captured, so the ledger has to start
       // at the full amount — otherwise a later manual capture would look like the first one.
       capturedAmount: session.status === 'captured' ? (resolveExactDecimal(input.amountExact, input.amount) ?? '0') : '0',
+      refundedAmount: '0',
       currencyCode: input.currencyCode,
       gatewayMetadata: {
         ...(session.providerData ?? {}),
@@ -795,23 +805,59 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       scope: { organizationId: string; tenantId: string },
       operationId?: string,
     ): Promise<RefundResult> {
+      let reservedAmount: string | null = null
+      let providerAmountExact = amount === undefined ? undefined : (resolveExactDecimal(amount, null) ?? undefined)
       return executeManualOperation({
         action: 'refund',
         transactionId,
         operationId,
         payload: { amount: toOperationIdentityAmount(amount), reason: reason ?? null },
         scope,
+        assertInitialAllowed: (transaction) => { assertRefundWithinRemainingExact(transaction, amount) },
+        beforeInvoke: async ({ transaction, operation }) => {
+          const alreadyRefunded = toDecimal(resolveExactDecimal(transaction.refundedAmount, null) ?? 0)
+          reservedAmount = await reserveRefundAmountExact(em, { transaction, operation, amount, scope })
+          // "Refund the rest" has to name the remaining amount once part of the capture is
+          // already refunded, otherwise the provider would refund the full captured amount again.
+          if (amount === undefined && alreadyRefunded.gt(0)) {
+            providerAmountExact = reservedAmount
+          }
+        },
+        releaseOnFailure: async ({ transaction, operation, providerInvoked }) => {
+          if (reservedAmount === null) return
+          if (providerInvoked) {
+            await writeTransactionLog(
+              transaction.providerKey,
+              { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
+              transaction.id,
+              'warn',
+              'Refund reservation stays outstanding because the provider call already returned',
+              { operationId: operation.operationId, reservedAmount },
+            )
+            return
+          }
+          const released = await releaseRefundAmountExact(em, { transactionId, operation, reservedAmount, scope })
+          if (released) return
+          await writeTransactionLog(
+            transaction.providerKey,
+            { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
+            transaction.id,
+            'warn',
+            'Refund reservation stays outstanding after a failed refund',
+            { operationId: operation.operationId, reservedAmount },
+          )
+        },
         invoke: async ({ adapter, credentials, transaction, idempotencyKey }) => {
-          const requestedAmountExact = amount === undefined ? undefined : (resolveExactDecimal(amount, null) ?? undefined)
+          const requestedAmountExact = providerAmountExact
           const result = await adapter.refund({
             sessionId: readProviderSessionId(transaction),
-            amount: amount === undefined ? undefined : Number(amount),
+            amount: requestedAmountExact === undefined ? undefined : decimalToNumber(requestedAmountExact),
             amountExact: requestedAmountExact,
             reason,
             credentials,
             idempotencyKey,
           })
-          const refundedAmountExact = resolveExactDecimal(result.refundedAmountExact ?? requestedAmountExact, result.refundedAmount)
+          const refundedAmountExact = resolveExactDecimal(result.refundedAmountExact ?? requestedAmountExact ?? reservedAmount, result.refundedAmount)
           return refundedAmountExact === null ? result : { ...result, refundedAmountExact }
         },
         applyResult: (transaction, result) => {
@@ -819,6 +865,13 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           transaction.gatewayMetadata = {
             ...readGatewayMetadata(transaction.gatewayMetadata),
             refundResult: result.providerData,
+          }
+          if (reservedAmount !== null) {
+            settleRefundedAmountExact(
+              transaction,
+              reservedAmount,
+              resolveExactDecimal(result.refundedAmountExact, result.refundedAmount) ?? undefined,
+            )
           }
         },
         afterCommit: (transaction, result) => writeTransactionLog(
@@ -915,6 +968,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         }
         locked.unifiedStatus = status.status
         alignCapturedAmountWithStatus(locked, status.status)
+        alignRefundedAmountWithStatus(locked, status.status)
         locked.gatewayStatus = status.status
         locked.gatewayMetadata = { ...readGatewayMetadata(locked.gatewayMetadata), statusResult: status.providerData ?? null }
         locked.lastPolledAt = polledAt
@@ -982,9 +1036,13 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recordsProviderCapture
         const applies = canTransition && update.unifiedStatus !== currentStatus
         if (applies) {
-          if (implied) alignCapturedAmountWithStatus(locked, implied)
+          if (implied) {
+            alignCapturedAmountWithStatus(locked, implied)
+            alignRefundedAmountWithStatus(locked, implied)
+          }
           locked.unifiedStatus = update.unifiedStatus
           alignCapturedAmountWithStatus(locked, update.unifiedStatus)
+          alignRefundedAmountWithStatus(locked, update.unifiedStatus)
         }
         if (applies || !recoverableFailure) {
           if (update.providerStatus) locked.gatewayStatus = update.providerStatus

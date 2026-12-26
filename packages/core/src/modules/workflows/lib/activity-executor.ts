@@ -38,6 +38,7 @@ import {
   resolveWorkflowDefinitionExecutionUserId,
   WorkflowExecutionPrincipalMissingError,
 } from './definition-grant'
+import { isUnattendedWorkflowInitiator, normalizeWorkflowUserId } from './unattended-initiator'
 import {
   callWebhookConfigSchema,
   invokeAgentConfigSchema,
@@ -1723,19 +1724,19 @@ export async function executeInvokeAgent(
   // Resolve the traceable principal this agent run executes as, from the
   // workflow instance (NOT the unreliable execution `context.userId`, which is
   // empty for event/sub-workflow paths). Same security model as CALL_API: the
-  // run must never exceed the permissions of the human who triggered (or
-  // authored) the workflow, and there is no anonymous "system" fallback —
+  // run must never exceed the permissions of the human who triggered the
+  // workflow, and there is no anonymous "system" fallback —
   // passing an empty user id downstream both poisons the DB transaction
   // (invalid uuid `""`) and would mint a session token attributed to no one.
   const principalEm = container.resolve<PostgreSqlEntityManager>('em')
   const effectiveUserId = await resolveWorkflowPrincipalUserId(principalEm, context.workflowInstance)
   if (!effectiveUserId) {
-    if (context.workflowInstance.metadata?.initiatedBy?.startsWith('trigger:')) {
+    if (isUnattendedWorkflowInitiator(context.workflowInstance.metadata?.initiatedBy)) {
       throw await createInvokeAgentTriggerGrantError()
     }
     throw new InvokeAgentPrincipalMissingError(
       `[INVOKE_AGENT] Refusing to execute for workflow instance ${context.workflowInstance.id}: ` +
-      `no traceable user (instance initiatedBy or definition author) could be resolved. ` +
+      `no traceable user (instance initiatedBy) could be resolved. ` +
       `Agent runs must execute under the identity of the user who triggered them.`
     )
   }
@@ -1922,7 +1923,7 @@ export async function executeCallApi(
   // 5. Resolve the roles that the one-time API key will inherit.
   //
   // SECURITY: The key must never exceed the permissions of the human who
-  //   triggered (or authored) this workflow. Previously this code looked up
+  //   triggered this workflow. Previously this code looked up
   //   a role named "admin"/"superadmin" for the tenant and assigned it to
   //   the key — which allowed any non-admin workflow author with
   //   `workflows.definitions.edit` + `workflows.instances.create` to issue
@@ -1930,15 +1931,26 @@ export async function executeCallApi(
   //   SECURITY.md changelog entry for this fix.
   //
   //   The resolution strategy is:
+<<<<<<< HEAD
   //     1. Use the workflow instance's `metadata.initiatedBy` user (whoever
+=======
+  //     1. Honor the workflow definition's explicit grant. Unattended
+  //        instances with a trigger/error-handler/process marker require this grant.
+  //     2. Use the workflow instance's `metadata.initiatedBy` user (whoever
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
   //        manually started the instance), when available. Only this user's
   //        current active roles are used — we never fall back to the author
   //        when the initiator is known, because that would escalate the
   //        initiator's privileges.
+<<<<<<< HEAD
   //     2. Fall back to the workflow definition's `createdBy` (author) only
   //        when the instance was started by an event trigger with no user.
   //     3. If no traceable principal exists, the activity refuses to run —
   //        there is no "system" fallback that bypasses RBAC.
+=======
+  //     3. If no traceable principal exists, the activity refuses to run —
+  //        there is no author or "system" fallback that bypasses RBAC.
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
   const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
 
   if (resolvedRoleIds.length === 0) {
@@ -2037,6 +2049,7 @@ async function resolveActiveRoleIdsForUser(
   userId: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<string[]> {
+  if (userId.startsWith('api_key:')) return []
   const { findOneWithDecryption, findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   const { User, UserRole, Role } = await import('../../auth/data/entities')
 
@@ -2111,17 +2124,28 @@ export async function resolveCallApiRoleIds(
   //    CALL_API never exceeds the initiator's permissions. Refuse if the
   //    initiator has no active scoped roles — do not fall back to the
   //    definition author, which would escalate the initiator's privileges.
+<<<<<<< HEAD
   const initiatorUserId = instance.metadata?.initiatedBy ?? null
+=======
+  const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
   if (initiatorUserId) {
     return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
   }
 
+<<<<<<< HEAD
   // 2. Event-triggered instance with no human initiator: fall back to the
   //    definition author. Soft-deleted definitions must not mint keys.
   const authorUserId = definition?.deletedAt ? null : definition?.createdBy
   if (!authorUserId) return []
 
   return resolveActiveRoleIdsForUser(em, authorUserId, scope)
+=======
+  // 2. No recorded initiator: refuse. Falling back to the definition author
+  //    would let error handlers and process triggers run with the author's
+  //    roles. Soft-deleted definitions are already excluded by the grant path.
+  return []
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
 }
 
 /**
@@ -2131,8 +2155,8 @@ export async function resolveCallApiRoleIds(
  * runs carry the same audited identity as CALL_API:
  *   1. The instance's `metadata.initiatedBy` (whoever started it; inherited by
  *      sub-workflows from the parent instance).
- *   2. The definition's `createdBy` (author) for instances with no initiator.
- *      Event-trigger markers and soft-deleted definitions resolve to no principal.
+ *   2. Unattended markers (`trigger:`, `error-handler:`, `process:`) and a
+ *      missing initiator resolve to no principal.
  *
  * Both are outranked by the definition's own `grantedFeatures` execution
  * principal when it declares one (see `lib/definition-grant.ts`).
@@ -2155,12 +2179,10 @@ export async function resolveWorkflowPrincipalUserId(
     return resolveWorkflowDefinitionExecutionUserId(em, definition, null)
   }
 
-  const initiatorUserId = instance.metadata?.initiatedBy ?? null
-  if (initiatorUserId?.startsWith('trigger:')) return null
+  const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
   if (initiatorUserId) return initiatorUserId
 
-  if (definition?.deletedAt) return null
-  return definition?.createdBy ?? null
+  return null
 }
 
 const CALL_API_MAX_REDIRECTS = 3
@@ -2352,7 +2374,7 @@ function resolveInterpolationBaseValue(
         const initiator = typeof workflowInstance.metadata?.initiatedBy === 'string'
           ? workflowInstance.metadata.initiatedBy.trim()
           : ''
-        return { status: 'resolved', value: initiator.startsWith('trigger:') || initiator.startsWith('api_key:') ? '' : initiator }
+        return { status: 'resolved', value: isUnattendedWorkflowInitiator(initiator) || initiator.startsWith('api_key:') ? '' : initiator }
       }
       case 'instanceId':
         return { status: 'resolved', value: workflowInstance.id }

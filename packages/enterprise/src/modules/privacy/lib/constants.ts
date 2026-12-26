@@ -1,8 +1,19 @@
 export const PRIVACY_MODULE_ID = 'privacy'
 export const PRIVACY_RESOURCE_KIND = 'privacy.request'
 
+<<<<<<< HEAD
 export const PRIVACY_DISPATCH_QUEUE = 'privacy:dispatch-request-actions'
 export const PRIVACY_RETENTION_QUEUE = 'privacy:retention-sweep'
+=======
+export const PRIVACY_DISPATCH_QUEUE = 'privacy-dispatch-request-actions'
+export const PRIVACY_RETENTION_QUEUE = 'privacy-retention-sweep'
+export const PRIVACY_DATA_RETENTION_QUEUE = 'privacy-retention'
+export const PRIVACY_DATA_RETENTION_WORKER_ID = 'privacy:retention'
+export const PRIVACY_DATA_RETENTION_CRON = '17 3 * * *'
+export const PRIVACY_TENANT_PURGE_QUEUE = 'privacy-tenant-purge'
+export const PRIVACY_TENANT_PURGE_WORKER_ID = 'privacy:tenant-purge'
+export const PRIVACY_TENANT_PURGE_BATCH_LIMIT = 1000
+>>>>>>> f8f31035a2 (fix(privacy): replace colons in privacy BullMQ queue names (#14213) (#14219))
 
 export const PRIVACY_DISPATCH_SCHEDULE_ID = '9c42e81b-3f1d-5a72-8c0a-7e3b9d1a2001'
 export const PRIVACY_RETENTION_SCHEDULE_ID = '9c42e81b-3f1d-5a72-8c0a-7e3b9d1a2002'

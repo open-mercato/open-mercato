@@ -11,7 +11,6 @@ import type { SsoAuthService } from './ssoAuthService'
 import { encryptStateCookie, decryptStateCookie, createFlowState } from '../lib/state-cookie'
 import { emitSsoEvent } from '../events'
 import { isSsoRolesRevokedError } from '../lib/errors'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { issueStaffSessionToken, type StaffSessionIdentity } from '../../../lib/staffSessionToken'
@@ -49,7 +48,6 @@ export class SsoService {
     private em: EntityManager,
     private ssoProviderRegistry: SsoProviderRegistry,
     private accountLinkingService: AccountLinkingService,
-    private tenantEncryptionService: TenantDataEncryptionService,
     private authService: AuthService & Pick<SsoAuthService, 'createSession'>,
     private rbacService: RbacService,
   ) {}
@@ -91,7 +89,7 @@ export class SsoService {
     const provider = this.ssoProviderRegistry.resolve(config.protocol)
     if (!provider) throw new Error(`[internal] No provider registered for protocol: ${config.protocol}`)
 
-    const clientSecret = await this.decryptClientSecret(config)
+    const clientSecret = this.readClientSecret(config)
 
     const { state } = createFlowState({
       configId,
@@ -159,7 +157,7 @@ export class SsoService {
     const provider = this.ssoProviderRegistry.resolve(config.protocol)
     if (!provider) throw new Error(`[internal] No provider for protocol: ${config.protocol}`)
 
-    const clientSecret = await this.decryptClientSecret(config)
+    const clientSecret = this.readClientSecret(config)
 
     const configUpdatedAt = config.updatedAt instanceof Date ? config.updatedAt.getTime() : Number.NaN
     const idpPayload = await provider.handleCallback(config, {
@@ -271,15 +269,7 @@ export class SsoService {
     }
   }
 
-  private async decryptClientSecret(config: SsoConfig): Promise<string | undefined> {
-    if (!config.clientSecretEnc) return undefined
-
-    const decrypted = await this.tenantEncryptionService.decryptEntityPayload(
-      config.id,
-      { clientSecretEnc: config.clientSecretEnc },
-      config.tenantId,
-      config.organizationId,
-    )
-    return (decrypted.clientSecretEnc as string) ?? undefined
+  private readClientSecret(config: SsoConfig): string | undefined {
+    return config.clientSecretEnc ?? undefined
   }
 }

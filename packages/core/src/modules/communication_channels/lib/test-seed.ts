@@ -597,6 +597,7 @@ export function ensureTestSeedAdapterRegistered(): void {
     providerKey: TEST_SEED_PROVIDER_KEY,
     isConfigured: isTestChannelSeedingEnabled,
     resolveCredentials: ({ fromAddress }) => ({ testSeed: true, fromAddress }),
+    usesOperatorCredentials: (credentials) => credentials.testSeed === true,
   })
   if (!hasChannelAdapter(TEST_SEED_PROVIDER_KEY)) {
     registerChannelAdapter(getTestSeedChannelAdapter())
