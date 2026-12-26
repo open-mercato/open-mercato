@@ -1,11 +1,20 @@
 import { randomBytes, createHash } from 'node:crypto'
+<<<<<<< HEAD
 import { hash } from 'bcryptjs'
+=======
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
 import { EntityManager, LockMode } from '@mikro-orm/postgresql'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { OnboardingRequest } from '../data/entities'
 import type { OnboardingStartInput } from '../data/validators'
+
+export type ConfirmedOnboardingDetails = {
+  firstName: string
+  lastName: string
+  organizationName: string
+}
 
 type CreateRequestOptions = {
   expiresInHours?: number
@@ -22,7 +31,10 @@ export class OnboardingService {
     const expiresInHours = options.expiresInHours ?? 24
     const token = randomBytes(32).toString('hex')
     const tokenHash = hashToken(token)
+<<<<<<< HEAD
     const passwordHash = await hash(input.password, 10)
+=======
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
     const emailHash = hashForLookup(input.email)
 
     return this.em.transactional(async (em) => {
@@ -51,6 +63,7 @@ export class OnboardingService {
           existing.tokenHash = tokenHash
           existing.expiresAt = expiresAt
           existing.lastEmailSentAt = now
+          existing.passwordHash = null
           return { request: existing, token }
         }
       }
@@ -65,7 +78,17 @@ export class OnboardingService {
         locale: input.locale ?? existing?.locale ?? 'en',
         termsAccepted: true,
         marketingConsent: input.marketingConsent ?? false,
+<<<<<<< HEAD
         passwordHash,
+=======
+        marketingLabelHash: input.marketingConsent && options.renderedMarketingLabel
+          ? createHash('sha256').update(options.renderedMarketingLabel).digest('hex')
+          : null,
+        termsDocumentId: options.termsSnapshot?.termsDocumentId ?? null,
+        termsDocumentVersion: options.termsSnapshot?.termsDocumentVersion ?? null,
+        termsDocumentContentHash: options.termsSnapshot?.termsDocumentContentHash ?? null,
+        passwordHash: null,
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
         expiresAt,
         processingStartedAt: null,
         lastEmailSentAt: now,
@@ -127,15 +150,37 @@ export class OnboardingService {
     )
   }
 
-  async startProcessing(request: OnboardingRequest, startedAt: Date): Promise<boolean> {
+  async startProcessing(
+    request: OnboardingRequest,
+    startedAt: Date,
+    confirmedDetails?: ConfirmedOnboardingDetails,
+    persistedDetails?: ConfirmedOnboardingDetails,
+  ): Promise<boolean> {
+    const detailsToPersist = persistedDetails ?? confirmedDetails
     const claimedRows = await this.em.nativeUpdate(
       OnboardingRequest,
       { id: request.id, status: 'pending', tokenHash: request.tokenHash, expiresAt: { $gt: startedAt } },
-      { status: 'processing', processingStartedAt: startedAt, updatedAt: new Date() },
+      {
+        status: 'processing',
+        processingStartedAt: startedAt,
+        ...(detailsToPersist ? {
+          firstName: detailsToPersist.firstName,
+          lastName: detailsToPersist.lastName,
+          organizationName: detailsToPersist.organizationName,
+          passwordHash: null,
+        } : {}),
+        updatedAt: new Date(),
+      },
     )
     if (claimedRows === 0) return false
     request.status = 'processing'
     request.processingStartedAt = startedAt
+    if (confirmedDetails) {
+      request.firstName = confirmedDetails.firstName
+      request.lastName = confirmedDetails.lastName
+      request.organizationName = confirmedDetails.organizationName
+      request.passwordHash = null
+    }
     return true
   }
 
