@@ -220,6 +220,14 @@ test.describe('TC-MSG-012: Messages SSE (DOM Event Bridge)', () => {
       expect(Array.isArray(ids)).toBe(true)
       expect(ids).toContain(employeeUserId)
       expect(ids).not.toContain(superadminUserId)
+
+      // Allow any notification batch SSE event emitted by the subscriber to arrive,
+      // then verify no captured SSE event (messages.message.sent or notifications.notification.batch_created) leaks BCC.
+      await page.waitForTimeout(500)
+      const allCapturedEvents = await getCapturedOmEvents(page)
+      for (const captured of allCapturedEvents) {
+        expect(JSON.stringify(captured.payload ?? null)).not.toContain(superadminUserId)
+      }
     } finally {
       await deleteMessageIfExists(request, adminToken, messageId)
     }

@@ -161,24 +161,32 @@ async function loadParticipantMessageIds(
   return new Map(participantRows.map((row) => [row.id, row.sender_user_id === userId]))
 }
 
-/** BCC addressees are visible to the author only; older links and inbound headers can still carry them in metadata. */
-export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
-  if (!metadata) return null
+function redactBccValue(value: unknown, insideHeaders = false): unknown {
+  if (Array.isArray(value)) {
+    const filtered = insideHeaders
+      ? value.filter((item) => {
+          if (Array.isArray(item) && typeof item[0] === 'string' && item[0].toLowerCase() === 'bcc') return false
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const name = (item as Record<string, unknown>).name
+            if (typeof name === 'string' && name.toLowerCase() === 'bcc') return false
+          }
+          return true
+        })
+      : value
+    return filtered.map((item) => redactBccValue(item, false))
+  }
+  if (!value || typeof value !== 'object') return value
   return Object.fromEntries(
-    Object.entries(metadata)
+    Object.entries(value as Record<string, unknown>)
       .filter(([key]) => key.toLowerCase() !== 'bcc')
-      .map(([key, value]) => {
-        if (key.toLowerCase() === 'headers' && value && typeof value === 'object' && !Array.isArray(value)) {
-          return [
-            key,
-            Object.fromEntries(
-              Object.entries(value as Record<string, unknown>).filter(([headerKey]) => headerKey.toLowerCase() !== 'bcc'),
-            ),
-          ]
-        }
-        return [key, value]
-      }),
+      .map(([key, entryValue]) => [key, redactBccValue(entryValue, key.toLowerCase() === 'headers')]),
   )
+}
+
+/** BCC addressees are visible to the author only; older links and inbound headers/payloads can still carry them. */
+export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return metadata
+  return redactBccValue(metadata) as Record<string, unknown>
 }
 
 function isInboxContainer(container: unknown): container is Parameters<typeof resolveChannelInboxPredicate>[0] {

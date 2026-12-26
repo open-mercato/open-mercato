@@ -3,7 +3,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createQueue } from '@open-mercato/queue'
-import { buildBatchNotificationFromType } from '../../notifications/lib/notificationBuilder'
+import {
+  buildBatchNotificationFromType,
+  buildNotificationFromType,
+} from '../../notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import {
   MESSAGES_EMAIL_QUEUE_NAME,
@@ -185,11 +188,16 @@ async function canCreateNotifications(ctx: ResolverContext): Promise<boolean> {
   }
 }
 
-async function resolveNotificationRecipientUserIds(
+async function resolveNotificationRecipients(
   payload: MessageSentPayload,
   ctx: ResolverContext,
-): Promise<string[]> {
-  const recipientIds = new Set(payload.recipientUserIds)
+): Promise<{ visibleRecipientUserIds: string[]; bccRecipientUserIds: string[] }> {
+  const visibleIds = new Set(
+    payload.recipientUserIds.filter(
+      (recipientUserId) => typeof recipientUserId === 'string' && recipientUserId.length > 0 && recipientUserId !== SYSTEM_SENDER_USER_ID,
+    ),
+  )
+  const bccIds = new Set<string>()
   try {
     // Forked so subscriber reads never share the caller's Unit of Work.
     const em = ctx.resolve<EntityManager>('em')?.fork()
@@ -200,8 +208,13 @@ async function resolveNotificationRecipientUserIds(
         deletedAt: null,
       })
       for (const row of bccRecipients) {
-        if (typeof row.recipientUserId === 'string' && row.recipientUserId.length > 0) {
-          recipientIds.add(row.recipientUserId)
+        if (
+          typeof row.recipientUserId === 'string'
+          && row.recipientUserId.length > 0
+          && row.recipientUserId !== SYSTEM_SENDER_USER_ID
+          && !visibleIds.has(row.recipientUserId)
+        ) {
+          bccIds.add(row.recipientUserId)
         }
       }
     }
@@ -213,29 +226,48 @@ async function resolveNotificationRecipientUserIds(
     })
     // Fall back to payload.recipientUserIds when the recipient lookup is unavailable.
   }
-  recipientIds.delete(SYSTEM_SENDER_USER_ID)
-  return Array.from(recipientIds)
+  return {
+    visibleRecipientUserIds: Array.from(visibleIds),
+    bccRecipientUserIds: Array.from(bccIds),
+  }
 }
 
 export default async function handle(payload: MessageSentPayload, ctx: ResolverContext): Promise<void> {
-  const uniqueRecipientUserIds = await resolveNotificationRecipientUserIds(payload, ctx)
+  const { visibleRecipientUserIds, bccRecipientUserIds } = await resolveNotificationRecipients(payload, ctx)
+  const allRecipientUserIds = [...visibleRecipientUserIds, ...bccRecipientUserIds]
 
   const typeDef = notificationTypes.find((type) => type.type === 'messages.new')
-  if (typeDef && uniqueRecipientUserIds.length > 0 && (await canCreateNotifications(ctx))) {
+  if (typeDef && allRecipientUserIds.length > 0 && (await canCreateNotifications(ctx))) {
     const variables = await resolveNotificationVariables(payload, ctx)
     const notificationService = resolveNotificationService(ctx)
-    const notificationInput = buildBatchNotificationFromType(typeDef, {
-      recipientUserIds: uniqueRecipientUserIds,
-      titleVariables: variables,
-      bodyVariables: variables,
-      sourceEntityType: 'message',
-      sourceEntityId: payload.messageId,
-      linkHref: `/backend/messages/${payload.messageId}`,
-    })
-    await notificationService.createBatch(notificationInput, {
+    const notificationScope = {
       tenantId: payload.tenantId,
       organizationId: payload.organizationId ?? null,
-    })
+    }
+    if (visibleRecipientUserIds.length > 0) {
+      const notificationInput = buildBatchNotificationFromType(typeDef, {
+        recipientUserIds: visibleRecipientUserIds,
+        titleVariables: variables,
+        bodyVariables: variables,
+        sourceEntityType: 'message',
+        sourceEntityId: payload.messageId,
+        linkHref: `/backend/messages/${payload.messageId}`,
+      })
+      await notificationService.createBatch(notificationInput, notificationScope)
+    }
+    // Notify each BCC recipient individually so `notifications.notification.batch_created`
+    // never broadcasts BCC user IDs or counts to `to`/`cc` or other BCC browsers over SSE.
+    for (const bccRecipientUserId of bccRecipientUserIds) {
+      const bccInput = buildNotificationFromType(typeDef, {
+        recipientUserId: bccRecipientUserId,
+        titleVariables: variables,
+        bodyVariables: variables,
+        sourceEntityType: 'message',
+        sourceEntityId: payload.messageId,
+        linkHref: `/backend/messages/${payload.messageId}`,
+      })
+      await notificationService.create(bccInput, notificationScope)
+    }
   }
 
   if (!payload.sendViaEmail) {
@@ -246,7 +278,7 @@ export default async function handle(payload: MessageSentPayload, ctx: ResolverC
 
   const emailQueue = createQueue<SendMessageEmailJob>(MESSAGES_EMAIL_QUEUE_NAME, strategy)
 
-  for (const recipientUserId of uniqueRecipientUserIds) {
+  for (const recipientUserId of allRecipientUserIds) {
     await emailQueue.enqueue({
       type: 'recipient',
       messageId: payload.messageId,

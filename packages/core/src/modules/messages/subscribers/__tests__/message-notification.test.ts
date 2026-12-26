@@ -2,9 +2,14 @@ import handle from '../message-notification'
 
 const enqueueMock = jest.fn(async () => 'job-1')
 const createQueueMock = jest.fn(() => ({ enqueue: enqueueMock }))
+const createMock = jest.fn(async () => ({}))
 const createBatchMock = jest.fn(async () => [])
-const resolveNotificationServiceMock = jest.fn(() => ({ createBatch: createBatchMock }))
+const resolveNotificationServiceMock = jest.fn(() => ({ create: createMock, createBatch: createBatchMock }))
 const buildBatchNotificationFromTypeMock = jest.fn(() => ({ type: 'messages.new' }))
+const buildNotificationFromTypeMock = jest.fn((_typeDef: unknown, options: { recipientUserId: string }) => ({
+  type: 'messages.new',
+  recipientUserId: options.recipientUserId,
+}))
 const findOneWithDecryptionMock = jest.fn()
 const resolveMessageChannelThreadAccessMock = jest.fn()
 
@@ -16,6 +21,7 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', ()
 }))
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationBuilder', () => ({
   buildBatchNotificationFromType: (...args: unknown[]) => buildBatchNotificationFromTypeMock(...args),
+  buildNotificationFromType: (...args: unknown[]) => buildNotificationFromTypeMock(...args),
 }))
 jest.mock('@open-mercato/core/modules/messages/notifications', () => ({
   notificationTypes: [{ type: 'messages.new', module: 'messages', titleKey: 'messages.notifications.new.title' }],
@@ -435,9 +441,10 @@ describe('messages sent subscriber', () => {
     expect(createQueueMock).toHaveBeenCalledWith('messages-email', 'local')
   })
 
-  it('still notifies and enqueues email for BCC recipients omitted from the broadcast payload (#13961)', async () => {
+  it('notifies each BCC recipient individually so batch_created SSE never leaks BCC IDs (#13961)', async () => {
     const emFind = jest.fn(async () => [
-      { messageId: 'message-1', recipientUserId: 'u-bcc', recipientType: 'bcc', deletedAt: null },
+      { messageId: 'message-1', recipientUserId: 'u-bcc-1', recipientType: 'bcc', deletedAt: null },
+      { messageId: 'message-1', recipientUserId: 'u-bcc-2', recipientType: 'bcc', deletedAt: null },
     ])
     const ctxWithEmFind = {
       resolve: jest.fn(() => ({ fork: () => ({ find: emFind }) })),
@@ -457,15 +464,58 @@ describe('messages sent subscriber', () => {
       recipientType: 'bcc',
       deletedAt: null,
     })
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledTimes(1)
     expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'messages.new' }),
-      expect.objectContaining({ recipientUserIds: ['u-to', 'u-bcc'] }),
+      expect.objectContaining({ recipientUserIds: ['u-to'] }),
     )
+    expect(createBatchMock).toHaveBeenCalledTimes(1)
+    expect(buildNotificationFromTypeMock).toHaveBeenCalledTimes(2)
+    expect(buildNotificationFromTypeMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ type: 'messages.new' }),
+      expect.objectContaining({ recipientUserId: 'u-bcc-1' }),
+    )
+    expect(buildNotificationFromTypeMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ type: 'messages.new' }),
+      expect.objectContaining({ recipientUserId: 'u-bcc-2' }),
+    )
+    expect(createMock).toHaveBeenCalledTimes(2)
     expect(enqueueMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'recipient', recipientUserId: 'u-to' }),
     )
     expect(enqueueMock).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'recipient', recipientUserId: 'u-bcc' }),
+      expect.objectContaining({ type: 'recipient', recipientUserId: 'u-bcc-1' }),
     )
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'recipient', recipientUserId: 'u-bcc-2' }),
+    )
+  })
+
+  it('notifies BCC-only messages individually without calling createBatch (#13961)', async () => {
+    const emFind = jest.fn(async () => [
+      { messageId: 'message-1', recipientUserId: 'u-bcc-only', recipientType: 'bcc', deletedAt: null },
+    ])
+    const ctxWithEmFind = {
+      resolve: jest.fn(() => ({ fork: () => ({ find: emFind }) })),
+    }
+
+    await handle({
+      messageId: 'message-1',
+      senderUserId: 'sender-1',
+      recipientUserIds: [],
+      sendViaEmail: false,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }, ctxWithEmFind)
+
+    expect(createBatchMock).not.toHaveBeenCalled()
+    expect(buildNotificationFromTypeMock).toHaveBeenCalledTimes(1)
+    expect(buildNotificationFromTypeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'messages.new' }),
+      expect.objectContaining({ recipientUserId: 'u-bcc-only' }),
+    )
+    expect(createMock).toHaveBeenCalledTimes(1)
   })
 })

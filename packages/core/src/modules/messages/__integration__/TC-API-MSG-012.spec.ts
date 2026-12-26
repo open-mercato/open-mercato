@@ -147,7 +147,24 @@ test.describe('TC-API-MSG-012: CC and BCC Recipients', () => {
       const bccInboxBody = (await bccInboxResponse.json()) as {
         items?: Array<{ id?: unknown; recipientCount?: number }>;
       };
-      expect(bccInboxBody.items?.find((item) => item.id === messageId)).toBeTruthy();
+      const bccInboxItem = bccInboxBody.items?.find((item) => item.id === messageId);
+      expect(bccInboxItem).toBeTruthy();
+      expect(bccInboxItem?.recipientCount).toBe(2);
+
+      // 1b. Sender (admin) still sees full recipientCount including BCC in sent folder
+      const senderSentResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/messages?folder=sent&search=${encodeURIComponent(subject)}&pageSize=20`,
+        { token: adminToken },
+      );
+      expect(senderSentResponse.ok()).toBeTruthy();
+      const senderSentBody = (await senderSentResponse.json()) as {
+        items?: Array<{ id?: unknown; recipientCount?: number }>;
+      };
+      const senderSentItem = senderSentBody.items?.find((item) => item.id === messageId);
+      expect(senderSentItem).toBeTruthy();
+      expect(senderSentItem?.recipientCount).toBe(2);
 
       // 2. 'to' recipient (employee) does not learn of BCC via recipientCount
       const toInboxResponse = await apiRequest(
