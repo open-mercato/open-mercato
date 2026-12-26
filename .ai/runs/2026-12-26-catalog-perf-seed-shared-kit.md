@@ -54,8 +54,8 @@ Migrate `packages/core/src/modules/catalog/lib/perfSeed/` onto the shared `@open
 
 ### Phase 2: Tests & documentation
 
-- [ ] 2.1 Update and expand unit tests in `packages/core/src/modules/catalog/lib/perfSeed/__tests__/`
-- [ ] 2.2 Update `packages/core/src/modules/catalog/AGENTS.md`
+- [x] 2.1 Update and expand unit tests in `packages/core/src/modules/catalog/lib/perfSeed/__tests__/` — 5078819a6f1
+- [x] 2.2 Update `packages/core/src/modules/catalog/AGENTS.md` — 5078819a6f1
 
 ### Phase 3: Verification & smoke check
 
