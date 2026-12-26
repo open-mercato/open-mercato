@@ -1,0 +1,20 @@
+Test Suites: 2 passed, 2 total
+Tests:       90 passed, 90 total
+Time:        11.85 s, estimated 19 s
+Ran all test suites matching cli-rotate-encryption.test.ts.
+Test Suites: 2 passed, 2 total
+Tests:       33 passed, 33 total
+Time:        4.805 s, estimated 7 s
+Ran all test suites matching payload-encryption.test.ts|driver-runtime.test.ts|local.coalescing.test.ts.
+Test Suites: 1 passed, 1 total
+Tests:       13 passed, 13 total
+Time:        1.336 s, estimated 2 s
+Ran all test suites matching persistent-record-sealing.test.ts.
+Test Suites: 1 passed, 1 total
+Tests:       5 passed, 5 total
+Time:        1.395 s
+Ran all test suites.
+Test Suites: 2 passed, 2 total
+Tests:       65 passed, 65 total
+Time:        49.874 s
+Ran all test suites matching rotation-verification/__tests__/coordinator.*test.ts.

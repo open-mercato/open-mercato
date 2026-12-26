@@ -13,15 +13,15 @@ Implement in the phase order below, validating each boundary with disposable fix
 ## Progress
 
 ### Phase 1: Host
-- [ ] 1.1 Inventory routes and define additive contract
-- [ ] 1.2 Integrate producer and consumer paths
+- [x] 1.1 Inventory routes and define additive contract — 6cbb5bad70
+- [x] 1.2 Integrate producer and consumer paths — 6cbb5bad70
 
 ### Phase 2: Enterprise
-- [ ] 2.1 Seal and authenticate scoped payloads
-- [ ] 2.2 Register default policy and package
+- [x] 2.1 Seal and authenticate scoped payloads — 4a389dd7e7
+- [x] 2.2 Register default policy and package — 4a389dd7e7
 - [ ] 2.3 Qualify transports and legacy behavior
 
 ### Phase 3: Operations
-- [ ] 3.1 Gate rotation and verify scope isolation
+- [x] 3.1 Gate rotation and verify scope isolation — 3cf0203c58
 - [ ] 3.2 Document operation and evidence
 - [ ] 3.3 Complete validation and review

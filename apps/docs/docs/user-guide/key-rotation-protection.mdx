@@ -586,3 +586,17 @@ Use a disposable isolated copy with synthetic data and separate test keys before
 Performance depends on database size, row shape, disk, provider latency and workload. Bounded streaming is designed to avoid a whole-dataset memory load; it does not establish that the release's full fresh benchmark matrix has passed. Do not substitute timings from a contended host, a sampled scan or a dry run for acceptance evidence.
 
 Retain only small redacted aggregate reports and terminal-output screenshots in PR comments. Backup archives, dumps, database volumes, private workspaces, encrypted expectation chunks, raw logs and key files belong in operator-controlled storage. Clean up disposable rehearsal resources after review; retain production previous keys and recovery artifacts according to the independently tested recovery policy.
+
+## Tenant queue preflight
+
+With Enterprise enabled, the protected coordinator and a drained maintenance hold are mandatory. The Core-only acknowledgment cannot bypass this check. Use a single authoritative Local queue root shared by every participating process. Set `QUEUE_STRATEGY=local` and `QUEUE_BASE_DIR` to its canonical absolute path. Verify the root independently. A missing mount, legacy replica, alternate spool or historical external route invalidates this procedure. Keep maintenance active until verification and replica readiness.
+
+Run `mercato entities rotate-encryption-key --tenant <uuid> --dry-run` with the normal recovery configuration. Preview counts are advisory. A mutating run checks the maintenance hold, takes the Local admission fence, rejects active tickets, leases, quarantine files or unreadable records and authenticates ownership. Remote or mixed deployments return `QUEUE_COVERAGE_UNKNOWN`. Drain and reconcile replayable stores with provider-specific tools before retrying a qualified preflight. Never change strategy just to pass preflight.
+
+A nonempty inventory returns `QUEUE_NOT_EMPTY`. Prefer draining work. Continuing permanently discards pending business actions before the database backup and rotation. Restoration cannot recover those jobs.
+
+- At a terminal, review the scope and counts. Only typing `DISCARD` approves the current inventory. Return declines.
+- For unattended operation use `--discard-queue-stdin` only with a trusted operator controller. Read the current JSON warning on stderr. Verify the run, scope, routes, counts and expiry against the approved change. Write one line containing `DISCARD`, a space and that exact challenge on stdin within 60 seconds. Never automatically echo every challenge. The challenge expires with this run. Generic confirmation flags cannot authorize deletion.
+- Capture stderr in the restricted maintenance audit log. Verify `QUEUE_VERIFIED_EMPTY` before rotation and `QUEUE_ROTATION_COMPLETE` after verification. A partial purge or uncertain result requires reconciliation under maintenance. Keep both keys. Inspect the confirmed deleted count and independently reconcile unknown remaining work. Never remove admission tickets until the owning processes are proven stopped.
+
+Preserve prior keys for backups, rollback and replay retention independently of the live inventory. A successful empty check cannot certify destruction of historical copies.

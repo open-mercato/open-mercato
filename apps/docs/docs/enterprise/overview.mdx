@@ -39,3 +39,7 @@ Separate commercial Enterprise packages in Open Mercato always use the **`packag
 Enterprise features are commercial capabilities supplied by `@open-mercato/enterprise` and companion `@open-mercato/enterprise-*` packages (including Enterprise document OCR providers, Enterprise queue drivers, Enterprise backup storage drivers, Enterprise distributed rate-limit and admission providers, and managed cloud cache providers) under the Enterprise License Agreement; they require commercial rights and `OM_ENABLE_ENTERPRISE_MODULES=true` (plus any module-specific flag). Backup commands and protected key rotation require the `backups` module and `OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED=true`. This operator attestation does not grant rights or replace a commercial license.
 
 Start with [Record locks](./record-locks) to configure concurrent editing safeguards, [Security](./security/) for password hardening, MFA, and sudo, or explore the [Single Sign-On (SSO)](./sso/) module for centralized identity management with OIDC and SCIM 2.0.
+
+## Tenant queue protection
+
+The Enterprise Security Bundle includes the restricted [queue encryption package](https://github.com/open-mercato/open-mercato/tree/main/packages/enterprise-queue-encryption). Qualification is pending. With Enterprise and tenant encryption enabled, protected writes are the default. Use compatible readers throughout migration. Review the [offline rotation requirements](../user-guide/key-rotation-protection.mdx) before changing any keys.
