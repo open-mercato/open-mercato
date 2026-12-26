@@ -109,9 +109,12 @@ function isSameOriginRequest(input: RequestInfo | URL): boolean {
   else if (input instanceof URL) urlString = input.toString()
   else if (typeof Request !== 'undefined' && input instanceof Request) urlString = input.url
   else return false
-  if (!/^[a-z][a-z0-9+.-]*:/i.test(urlString)) return true
+  const origin = window.location.origin
+  const hasOrigin = Boolean(origin && origin !== 'null')
+  const base = window.location.href || (hasOrigin ? origin : '')
   try {
-    return new URL(urlString).host === host
+    const resolved = base ? new URL(urlString, base) : new URL(urlString)
+    return hasOrigin ? resolved.origin === origin : resolved.host === host
   } catch {
     return false
   }
