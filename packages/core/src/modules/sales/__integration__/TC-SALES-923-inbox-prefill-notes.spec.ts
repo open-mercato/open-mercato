@@ -95,6 +95,8 @@ test.describe('TC-SALES-923: Sales create form inbox prefill Document note', () 
       await expect(page.getByTestId('mdx-editor-container')).toHaveCount(0)
       await expect(page.getByRole('button', { name: 'Formatted editor', exact: true })).toBeVisible()
 
+      await expect(page.locator('[data-crud-field-id="documentNumber"]').getByRole('textbox')).toHaveValue(/\S/, { timeout: 20_000 })
+
       let postedComments: unknown = null
       const createPromise = page.waitForResponse(async (res) => {
         if (res.request().method() !== 'POST' || new URL(res.url()).pathname !== '/api/sales/quotes') {
@@ -160,6 +162,7 @@ test.describe('TC-SALES-923: Sales create form inbox prefill Document note', () 
       // Staff can edit the original text in source mode and save.
       const editedValue = `${unsupportedPrefill} — reviewed`
       await noteTextarea.fill(editedValue)
+      await expect(page.locator('[data-crud-field-id="documentNumber"]').getByRole('textbox')).toHaveValue(/\S/, { timeout: 20_000 })
 
       const createPromise = page.waitForResponse(
         (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/sales/quotes',

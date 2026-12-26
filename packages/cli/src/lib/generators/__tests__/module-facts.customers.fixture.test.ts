@@ -18,9 +18,10 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
 
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
-    // +2: CRM email thread summary added `CustomerEmailThreadSummary` (the stored
-    // AI summary) and `CustomerEmailThreadSummaryEpoch` (the per-tenant erasure epoch).
-    expect(facts.entities).toHaveLength(32)
+    expect(facts.entities).toHaveLength(33)
+    expect(facts.entities.map((entity) => entity.class)).toEqual(expect.arrayContaining([
+      'CustomerCompanyRelationshipType', 'CustomerContactPoint', 'CustomerDealLineItem', 'CustomerDealLineCreateReceipt',
+    ]))
     expect(facts.entities).toContainEqual(expect.objectContaining({
       id: 'customers:customer_email_thread_summary',
       class: 'CustomerEmailThreadSummary',
@@ -55,11 +56,14 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   })
 
   it('locks customers events, acl, search, and notification surfaces', () => {
-    expect(facts.events).toHaveLength(57)
+    expect(facts.events).toHaveLength(60)
     expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
       'customers.company_identifier.created',
       'customers.company_identifier.updated',
       'customers.company_identifier.deleted',
+      'customers.contact_point.created',
+      'customers.contact_point.updated',
+      'customers.contact_point.deleted',
       'customers.deal_line_item.created',
       'customers.deal_line_item.updated',
       'customers.deal_line_item.deleted',

@@ -22,6 +22,7 @@ jest.mock('../lib/coverage', () => ({
 }))
 
 import handleWarmup from '../subscribers/coverage_warmup'
+import { registerQueryIndexExcludedEntityTypes } from '../lib/excluded-entity-types'
 
 const WARMUP_ENV_KEYS = [
   'QUERY_INDEX_WARMUP_ENABLED',
@@ -184,8 +185,11 @@ describe('query_index coverage warmup burst spreading', () => {
     expect(primeOrder).toBeLessThan(firstEmitOrder)
   })
 
-  it('skips entities listed in OM_QUERY_INDEX_ENTITY_BLOCKLIST from snapshot reads, column priming, and refresh emits', async () => {
+  it('skips registered and blocklisted entities in snapshot reads, column priming, and refresh emits', async () => {
     const entityIds = mockFlattenSystemEntityIds()
+    const registered = 'excluded_fixture:warmup_row'
+    registerQueryIndexExcludedEntityTypes(registered)
+    mockFlattenSystemEntityIds.mockReturnValue([...entityIds, registered])
     const [excludedA, excludedB, ...remaining] = entityIds
     process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = ` ${excludedA}, ${excludedB} `
     const { ctx, emit } = createContext()
@@ -197,6 +201,7 @@ describe('query_index coverage warmup burst spreading', () => {
       expect.objectContaining({ entityTypes: remaining }),
     )
     const checks = mockPrimeColumnCache.mock.calls[0][1] as Array<{ table: string; column: string }>
+    expect(checks.some((check) => check.table === `${registered}_table`)).toBe(false)
     expect(checks.some((check) => check.table === `${excludedA}_table`)).toBe(false)
     expect(checks.some((check) => check.table === `${excludedB}_table`)).toBe(false)
     const delays = delaysByEntity(emit)

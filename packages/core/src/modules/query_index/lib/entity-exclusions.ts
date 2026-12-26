@@ -1,5 +1,6 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
+import { isQueryIndexExcludedEntityType } from './excluded-entity-types'
 
 const logger = createLogger('query_index').child({ component: 'entity-exclusions' })
 let cached: { setting: string; entityTypes: Set<string> } | undefined
@@ -20,6 +21,7 @@ export function getExcludedQueryIndexEntities(): string[] {
 }
 
 export function isQueryIndexEntityExcluded(entityType: string): boolean {
+  if (isQueryIndexExcludedEntityType(entityType)) return true
   return resolveExcludedQueryIndexEntitySet()?.has(entityType) ?? false
 }
 

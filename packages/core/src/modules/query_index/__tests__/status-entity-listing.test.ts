@@ -31,6 +31,7 @@ jest.mock('../lib/coverage', () => ({
 }))
 
 import { GET } from '../api/status'
+import { registerQueryIndexExcludedEntityTypes } from '../lib/excluded-entity-types'
 
 const CF_ENTITY = 'example:todo'
 const SEARCH_ENTITY = 'sales:sales_order_line'
@@ -302,7 +303,10 @@ describe('query_index status route — entity listing and coverage semantics', (
     expect(selects).toEqual([])
   })
 
-  it('omits blocklisted entities from status items and never emits x-om-partial-index for them', async () => {
+  it('omits registered and blocklisted entities from status reads and partial-index headers', async () => {
+    const registered = 'excluded_fixture:status_row'
+    registerQueryIndexExcludedEntityTypes(registered)
+    mockFlattenSystemEntityIds.mockReturnValue([...ALL_ENTITIES, registered])
     process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `${COVERED_ENTITY}, ${CF_ENTITY}`
     mockReadCoverageSnapshots.mockImplementation(async (_db: unknown, batch: { entityTypes: string[] }) => {
       const map = new Map()
@@ -322,7 +326,7 @@ describe('query_index status route — entity listing and coverage semantics', (
     expect(mockReadCoverageSnapshots).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        entityTypes: expect.not.arrayContaining([COVERED_ENTITY, CF_ENTITY]),
+        entityTypes: [SEARCH_ENTITY, UNTOUCHED_ENTITY],
       }),
     )
     const items = await readItems(res)

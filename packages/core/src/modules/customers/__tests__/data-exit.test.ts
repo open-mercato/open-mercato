@@ -156,6 +156,31 @@ describe('customers data-exit GDPR return declaration', () => {
     }
   })
 
+  it('returns contact values and delivery provenance without internal normalization fields or tenant IDs', async () => {
+    const encryption = createEncryptionService()
+    const entityId = 'customers:customer_contact_point'
+    const contact = {
+      organization_id: ORG_ID,
+      entity_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
+      kind: 'email',
+      value: 'Alicja@example.com',
+      is_primary: false,
+      delivery_source: 'mail provider',
+      deleted_at: '2026-12-01T10:00:00.000Z',
+    }
+    const encrypted = await encryption.encryptEntityPayload(entityId, {
+      ...contact,
+      tenant_id: TENANT_ID,
+      normalized_value: 'alicja@example.com',
+      normalization_state: 'valid',
+    }, TENANT_ID, ORG_ID)
+    expect(isEncryptedPayloadShape(encrypted.value)).toBe(true)
+    expect(isEncryptedPayloadShape(encrypted.delivery_source)).toBe(true)
+    const decrypted = await encryption.decryptEntityPayload(entityId, encrypted, TENANT_ID, ORG_ID)
+    const policy = customersDataExit.gdprReturn!.entities![entityId]
+    expect(projectGdprReturnRecord(decrypted, policy).projected).toEqual(contact)
+  })
+
   it('stores the helper digest only when keyed and clears it on a null encrypted write', async () => {
     const encryption = createEncryptionService()
     const entity = { relationshipHealth: null, relationshipHealthHash: null }

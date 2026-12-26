@@ -19,6 +19,7 @@ import {
   reindexSearchTokensForRecord,
 } from '../lib/indexer'
 import { applyCoverageAdjustments, createCoverageAdjustments } from '../lib/coverage'
+import { isQueryIndexExcludedEntityType } from '../lib/excluded-entity-types'
 import {
   loadQueryIndexRowScope,
   resolveQueryIndexRecordScope,
@@ -64,6 +65,7 @@ async function lockLiveTranslationOwner(
 }
 
 export default async function handle(payload: any, ctx: SubscriberContext) {
+  if (isQueryIndexExcludedEntityType(String(payload?.entityType || ''))) return
   // Run index maintenance on a FORKED EntityManager (fresh identity map + UnitOfWork)
   // so it can never disturb the originating CRUD write's `em`. The data engine awaits
   // this emit for read-your-writes consistency, which means the subscriber runs

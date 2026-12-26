@@ -165,6 +165,7 @@
       "auth.audit.resources.user.fields.roles": "Roles",
       "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
       "customers.audit.resources.person.fields.twitter_url": "Twitter",
+      "customers.contactPoints.defaultTypes.general": "General",
       "customers.deals.lineItems.fields.sku": "SKU",
       "dashboard.v2.accent.label": "Color",
       "dashboard.v2.catalog.module.eudr": "EUDR",

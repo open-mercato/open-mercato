@@ -640,6 +640,74 @@ test.each([null, organizationId])('directory organization row and field decision
   expect(fieldSubjects).toEqual([resourceId])
 })
 
+describe('contact point lock readers', () => {
+  const pointTarget = { ...target, resourceKind: 'customers.contact_point' }
+  const parentId = '30000000-0000-4000-8000-000000000001'
+
+  function contactFixture(features: string[], kind: string | null) {
+    const context = fixture(features)
+    context.findMetadata.mockImplementation((name: string) => ({ class: name }))
+    jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => {
+      if (entity === User) return { id: userId, organizationId } as never
+      if (entity === 'CustomerContactPoint') return { id: resourceId, entity: { id: parentId } } as never
+      return (kind ? { id: parentId, kind } : null) as never
+    })
+    return context
+  }
+
+  test.each([
+    ['person', 'customers.people.view', true],
+    ['company', 'customers.companies.view', true],
+    ['person', 'customers.companies.view', false],
+    ['company', 'customers.people.view', false],
+    ['company', 'customers.*', true],
+    ['unknown', 'customers.*', false],
+    [null, 'customers.*', false],
+  ] as const)('checks a live scoped %s parent with %s', async (kind, feature, expected) => {
+    const { em, readEm, rbac } = contactFixture(['record_locks.view', feature], kind)
+    await expect(canReadRecordLockTarget(em, rbac, pointTarget)).resolves.toBe(expected)
+    const scope = { tenantId, organizationId }
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      readEm, 'CustomerContactPoint', { ...scope, id: resourceId, deletedAt: null }, { fields: ['id', 'entity'] }, scope,
+    )
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      readEm, 'CustomerEntity', { ...scope, id: parentId, deletedAt: null }, { fields: ['id', 'kind'] }, scope,
+    )
+  })
+
+  test.each(['customers:customer_entity', 'customers:customer_contact_point'])('honors row denial on %s', async (entityId) => {
+    const { em, rbac } = contactFixture(['*'], 'person')
+    const decide = jest.fn().mockResolvedValue({ kind: 'deny', reason: 'revoked' })
+    const access = () => createRecordAccess({ queryHook: { governs: (id) => id === entityId, decide } })
+    await expect(canReadRecordLockTarget(em, rbac, pointTarget, access)).resolves.toBe(false)
+    expect(decide).toHaveBeenCalledWith(entityId, expect.objectContaining({ requiredFeatures: ['customers.people.view'] }))
+  })
+
+  test('shares the parent lookup while checking each notification recipient’s own grants', async () => {
+    const { em, rbac } = contactFixture([], 'company')
+    const otherId = '40000000-0000-4000-8000-000000000002'
+    const ids = [userId, otherId]
+    const acl = { organizations: [organizationId], isSuperAdmin: false }
+    const snapshots = new Map([
+      [userId, { ...acl, features: ['record_locks.view', 'customers.people.view'] }],
+      [otherId, { ...acl, features: ['record_locks.view', 'customers.companies.view'] }],
+    ])
+    const batchRbac = { ...rbac, loadAclsForUsersWithEntityManager: jest.fn().mockResolvedValue(snapshots) }
+    jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => (
+      entity === User ? ids.map((id) => ({ id, organizationId })) : [{ id: organizationId }]
+    ) as never)
+    expect(await filterRecordLockTargetReaders(em, batchRbac, pointTarget, ids)).toEqual([otherId])
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(2)
+  })
+
+  test('keeps contact values out of notification previews', async () => {
+    const { em } = contactFixture(['*'], 'person')
+    const changes = { changedFields: 'value', changedRowsJson: '[{"field":"value","current":"private"}]' }
+    const result = await projectRecordLockNotificationChanges(em, pointTarget, [userId], changes)
+    expect(result.get(userId)).toEqual({ changedFields: '-', changedRowsJson: '' })
+  })
+})
+
 test.each(['staff.timesheets.time_entry', 'staff.timesheets.time.entry'])(
   'authorizes %s for manage_all and restricts view/manage_own to own staffMemberId',
   async (resourceKind) => {

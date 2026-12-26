@@ -162,8 +162,27 @@ describe('sendAsUser — existing message', () => {
     }))
   })
 
+  it('keeps caller-supplied policy metadata out of existing-message links', async () => {
+    prime()
+    const { container, created } = makeContainer()
+
+    await sendAsUser(container, actor, {
+      ...input,
+      channelMetadata: {
+        crmPersonId: 'person-1',
+        outboundRequiredPolicyIds: ['customers.crm_outreach'],
+        outboundPolicyContext: { version: 1, channel: 'email', personId: 'person-1' },
+      },
+    })
+
+    const metadata = links(created)[0].channelMetadata
+    expect(metadata).not.toHaveProperty('outboundRequiredPolicyIds')
+    expect(metadata).not.toHaveProperty('outboundPolicyContext')
+  })
+
   it.each([
     ['no metadata', undefined],
+    ['empty metadata', {}],
     ['its own metadata', { origin: 'caller', outboundRequiredPolicyIds: [], outboundPolicyContext: { personId: 'person-2' } }],
   ])('keeps the stored outbound policy when the caller passes %s', async (_label, channelMetadata) => {
     const outboundPolicyContext = { version: 1, channel: 'email', personId: 'person-1' }

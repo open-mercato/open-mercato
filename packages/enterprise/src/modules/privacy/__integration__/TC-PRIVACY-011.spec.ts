@@ -106,6 +106,7 @@ async function createIsolatedTenantFixture(
       await client.query('delete from integration_logs where tenant_id = $1', [tenantId])
       await client.query('delete from integration_credentials where tenant_id = $1', [tenantId])
       await client.query('delete from search_tokens where tenant_id = $1', [tenantId])
+      await client.query('delete from customer_contact_points where tenant_id = $1', [tenantId])
       await client.query('delete from customer_people where tenant_id = $1', [tenantId])
       await client.query('delete from customer_entities where tenant_id = $1', [tenantId])
       await client.query('delete from action_logs where tenant_id = $1', [tenantId])
