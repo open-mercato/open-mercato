@@ -48,7 +48,7 @@ import {
   redactNextInteraction,
   resolveListItemFeatureOrganizations,
   withNextInteractionFieldsDenied,
-} from '../../lib/listFeatureAccess'
+} from '../../lib/interactionRecency'
 import {
   filterActivePersonCompanyLinks,
   withActiveCustomerPersonCompanyLinkFilter,
