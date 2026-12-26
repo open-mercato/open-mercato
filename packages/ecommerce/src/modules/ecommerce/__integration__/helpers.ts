@@ -489,7 +489,7 @@ export async function createSecondTenantActor(
     tenantId,
   });
   const roleId = await createRoleFixture(request, superadminToken, { name: `QA ECOM Role B ${stamp}`, tenantId });
-  await setRoleAclFeatures(request, superadminToken, { roleId, features, organizations: [organizationId] });
+  await setRoleAclFeatures(request, superadminToken, { roleId, features, organizations: null });
   const email = `qa-ecom-${stamp}@test.invalid`;
   const password = 'QaValid1!Pass';
   const userId = await createUserFixture(request, superadminToken, {

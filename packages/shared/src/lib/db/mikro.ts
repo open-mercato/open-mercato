@@ -7,6 +7,7 @@ import { getSslConfig } from './ssl'
 import { buildPgSessionOptions, resolveDbSessionTimeZone } from './session'
 import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, registerDatabasePoolExecutor, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
 import { transactionCommitSubscriber } from './afterCommit'
+import { enricherPresenceSubscriber } from '../crud/enricher-presence-subscriber'
 import { countPoolStatementsPerRequest } from './requestCost'
 import { createLogger } from '../logger'
 import { getTelemetryRuntime } from '../telemetry/runtime'
@@ -493,7 +494,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
         }
       : {}),
     entities,
-    subscribers: [transactionCommitSubscriber],
+    subscribers: [transactionCommitSubscriber, enricherPresenceSubscriber],
     debug: false,
     // v7 no longer defaults to ReflectMetadataProvider. Entities in this repo use
     // `@mikro-orm/decorators/legacy`, which relies on TypeScript `emitDecoratorMetadata`

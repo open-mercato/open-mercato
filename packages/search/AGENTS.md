@@ -6,7 +6,7 @@ When working on search functionality, use this guide. It covers indexing, queryi
 
 1. **MUST** resolve `SearchIndexer` from DI; direct `SearchIndexer` or `VectorIndexService` constructors pass `encryptedCustomFieldKeysResolver` and fail closed without it.
 2. **MUST** create a `search.ts` file for every module with searchable entities.
-3. **MUST** use `fieldPolicy.excluded` for sensitive fields in fulltext and vector field selection. To exclude a field from `search_tokens`, use `OM_SEARCH_FIELD_BLOCKLIST` and reindex the affected entity.
+3. **MUST** use `fieldPolicy.excluded` for sensitive fields in fulltext and vector field selection. To exclude a field from `search_tokens` (both plaintext and encrypted), declare `fieldPolicy.tokenExcluded` (or `OM_SEARCH_FIELD_BLOCKLIST` at runtime) and reindex; use `fieldPolicy.jsonTokenPaths` to allowlist sub-paths on JSON columns (raw JSON object keys are never tokenized).
 4. **MUST** define `formatResult` for every entity that uses the tokens strategy -- without it, users see raw UUIDs instead of names.
 5. **MUST** include `checksumSource` in every `buildSource` return value so the indexer can detect changes and skip redundant re-embedding.
 6. **MUST** use the `entityId` format `module:entity_name` and ensure it matches the entity registry exactly.
@@ -43,7 +43,7 @@ Choose strategies based on what users need:
 | **Vector** | When users need semantic/meaning-based search ("find customers interested in automation") | Embedding provider (`OPENAI_API_KEY` or Ollama) |
 | **Tokens** | When you need baseline keyword search that always works, even without external services (compact keyed `HMAC-SHA256 → int8` `search_tokens` with declarative `tokenParentSource` 3-arm `UNION ALL`) | PostgreSQL (always available) |
 
-Declare `fieldPolicy` (`enumFields`, `longTextFields`, `literalSearchFields`, `nonSearchableMetadataFields`) and `tokenParentSource` in `search.ts` so `query_index` and `TokenSearchStrategy` keep `search_tokens` compact without hardcoding domain modules. `TokenSearchStrategy` receives `encryptionService` and `kmsService` from DI (`packages/search/src/di.ts`) for per-tenant and global HKDF token hashing.
+Declare `fieldPolicy` (`enumFields`, `longTextFields`, `literalSearchFields`, `nonSearchableMetadataFields`, `tokenExcluded`, `jsonTokenPaths`) and `tokenParentSource` in `search.ts` so `query_index` and `TokenSearchStrategy` keep `search_tokens` compact without hardcoding domain modules. `TokenSearchStrategy` receives `encryptionService` and `kmsService` from DI (`packages/search/src/di.ts`) for per-tenant and global HKDF token hashing.
 
 Strategies automatically become unavailable if their backend is not configured (e.g., no `MEILISEARCH_HOST` means fulltext is unavailable).
 

@@ -66,6 +66,47 @@ export interface EnricherQueryEngineConfig {
 }
 
 /**
+ * Declarative empty-scope presence guard for a response enricher.
+ *
+ * When configured, the enricher runner checks cached per-(tenantId, organizationId)
+ * row existence across `tables` (OR semantics) before calling `enrichOne`/`enrichMany`.
+ * When all declared tables are empty for the scope, the enricher is short-circuited
+ * and `emptyValue` (if provided) is shallow-merged onto each record.
+ *
+ * Cached presence flags are automatically invalidated post-commit by the global
+ * MikroORM presence subscriber whenever a watched table receives an insert, delete,
+ * or lifecycle/scope update (`deleted_at`, `organization_id`, `tenant_id`).
+ */
+export interface EnricherPresenceGuard {
+  /**
+   * Physical SQL table names that back this enricher (must contain
+   * `organization_id`, `tenant_id`, and `deleted_at` columns and match
+   * `/^[a-z][a-z0-9_]{0,62}$/`).
+   */
+  tables: readonly string[]
+
+  /**
+   * Optional empty-scope payload (or factory returning one) merged into each record
+   * when all `tables` are empty for the scope (distinct from error/timeout `fallback`).
+   * Static objects are cloned per record (`structuredClone`) to prevent nested-object
+   * aliasing across items or requests. Omit to return records unmodified on empty scope.
+   */
+  emptyValue?: Record<string, unknown> | (() => Record<string, unknown>)
+
+  /**
+   * Optional predicate evaluated before the presence probe (e.g. a per-tenant
+   * integration toggle). Returning `false` skips the enricher completely and
+   * leaves records unmodified (does NOT apply `emptyValue`).
+   */
+  when?: (context: EnricherContext) => boolean | Promise<boolean>
+
+  /**
+   * Cache TTL safety net in milliseconds. Default: 30_000 (30 s).
+   */
+  ttlMs?: number
+}
+
+/**
  * Response enricher definition.
  *
  * @template TRecord - The shape of the record being enriched
@@ -159,6 +200,12 @@ export interface ResponseEnricher<TRecord = any, TEnriched = any> {
    * Omit to keep API-only behavior (backward compatible default).
    */
   queryEngine?: EnricherQueryEngineConfig
+
+  /**
+   * Optional empty-scope presence guard evaluated centrally by the enricher runner.
+   * Omit to preserve existing unconditional execution.
+   */
+  presenceGuard?: EnricherPresenceGuard
 
   /** Enrich a single record. Used for detail endpoints. */
   enrichOne(record: TRecord, context: EnricherContext): Promise<TRecord & TEnriched>

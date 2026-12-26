@@ -338,3 +338,29 @@ describe('filterVisibleSalesDocumentAddresses', () => {
     },
   )
 })
+
+describe('sales provider data search exclusions', () => {
+  const policyFor = (entityId: string) =>
+    searchConfig.entities.find((entity) => entity.entityId === entityId)?.fieldPolicy
+
+  it.each(['sales:sales_order', 'sales:sales_quote'])(
+    'keeps method snapshots of %s out of every search index',
+    (entityId) => {
+      const policy = policyFor(entityId)
+      const snapshots = ['payment_method_snapshot', 'shipping_method_snapshot']
+      expect(policy?.excluded).toEqual(expect.arrayContaining(snapshots))
+      expect(policy?.tokenExcluded).toEqual(expect.arrayContaining([...snapshots, 'metadata']))
+    },
+  )
+
+  it.each([
+    'sales:sales_order_adjustment',
+    'sales:sales_quote_adjustment',
+    'sales:sales_shipping_method',
+    'sales:sales_payment_method',
+  ])('keeps metadata of %s out of every search index', (entityId) => {
+    const policy = policyFor(entityId)
+    expect(policy?.excluded).toContain('metadata')
+    expect(policy?.tokenExcluded).toContain('metadata')
+  })
+})

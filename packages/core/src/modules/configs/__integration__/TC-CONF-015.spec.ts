@@ -56,7 +56,7 @@ test.describe('TC-CONF-015: Tenant date settings isolation', () => {
         await setRoleAclFeatures(request, superadminToken, {
           roleId: fixture.roleId,
           features: ['configs.date_locale.view', 'configs.date_locale.manage'],
-          organizations: [fixture.organizationId],
+          organizations: null,
         })
         const email = `qa-conf-010-${suffix}@example.com`
         const password = customerTestPassword()
