@@ -205,10 +205,36 @@ jest.mock('@open-mercato/shared/lib/modules/registry', () => ({
   getModules: () => seedModules,
 }))
 
-import { GET } from '../modules/onboarding/api/get/onboarding/verify'
+jest.mock('@open-mercato/shared/lib/auth/passwordHasher', () => ({
+  getPasswordHasher: () => ({
+    hash: jest.fn(async (password: string) => `hashed:${password}`),
+  }),
+}))
 
-function verifyRequest() {
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  loadDictionary: jest.fn(async () => ({})),
+}))
+
+import { GET } from '../modules/onboarding/api/get/onboarding/verify'
+import { POST } from '../modules/onboarding/api/verify/route'
+
+function verifyRedirectRequest() {
   return new Request(`https://app.example.com/api/onboarding/onboarding/verify?token=${TOKEN}`)
+}
+
+function verifyConfirmRequest() {
+  return new Request('https://app.example.com/api/onboarding/verify', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      token: TOKEN,
+      firstName: 'Owner',
+      lastName: 'Example',
+      organizationName: 'Example Org',
+      password: 'OwnerPassword1!',
+      confirmPassword: 'OwnerPassword1!',
+    }),
+  })
 }
 
 describe('onboarding verify provisioning lease', () => {
@@ -236,7 +262,7 @@ describe('onboarding verify provisioning lease', () => {
       lastName: 'Example',
       organizationName: 'Example Org',
       marketingConsent: false,
-      passwordHash: 'hashed',
+      passwordHash: null,
       status: 'pending',
       processingStartedAt: null,
       expiresAt: new Date(Date.now() + 60 * 60 * 1000),
@@ -257,10 +283,10 @@ describe('onboarding verify provisioning lease', () => {
   })
 
   it('does not let a duplicate verify complete the request while the original seedDefaults loop is running', async () => {
-    const original = GET(verifyRequest())
+    const original = POST(verifyConfirmRequest())
     await seedDefaultsEntered
 
-    const duplicate = await GET(verifyRequest())
+    const duplicate = await GET(verifyRedirectRequest())
 
     expect(duplicate.status).toBe(307)
     expect(duplicate.headers.get('location')).toBe(
@@ -272,9 +298,12 @@ describe('onboarding verify provisioning lease', () => {
     releaseSeedDefaults()
     const response = await original
 
-    expect(response.headers.get('location')).toBe(
-      `https://app.example.com/onboarding/preparing?tenant=${TENANT_ID}`,
-    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      ok: true,
+      tenantId: TENANT_ID,
+      redirectUrl: `/onboarding/preparing?tenant=${TENANT_ID}`,
+    })
     expect(events).toEqual([
       'seedDefaults:start',
       'seedDefaults:end',
@@ -287,26 +316,32 @@ describe('onboarding verify provisioning lease', () => {
   it('detaches the claimed request from the request EM before provisioning can flush it', async () => {
     seedModules = []
 
-    const response = await GET(verifyRequest())
+    const response = await POST(verifyConfirmRequest())
 
-    expect(response.headers.get('location')).toBe(
-      `https://app.example.com/onboarding/preparing?tenant=${TENANT_ID}`,
-    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      ok: true,
+      tenantId: TENANT_ID,
+      redirectUrl: `/onboarding/preparing?tenant=${TENANT_ID}`,
+    })
     expect(detachedRequestIdsAtSetup).toEqual(['req-1'])
     expect(row.status).toBe('completed')
   })
 
   it('does not let a verify that lost the processing claim complete the live request', async () => {
     const pendingSnapshot = { ...row }
-    const original = GET(verifyRequest())
+    const original = POST(verifyConfirmRequest())
     await seedDefaultsEntered
     staleTokenLookup = pendingSnapshot
 
-    const duplicate = await GET(verifyRequest())
+    const duplicate = await POST(verifyConfirmRequest())
 
-    expect(duplicate.headers.get('location')).toBe(
-      `https://app.example.com/onboarding/preparing?tenant=${TENANT_ID}`,
-    )
+    expect(duplicate.status).toBe(200)
+    expect(await duplicate.json()).toEqual({
+      ok: true,
+      tenantId: TENANT_ID,
+      redirectUrl: `/onboarding/preparing?tenant=${TENANT_ID}`,
+    })
     expect(row.status).toBe('processing')
     expect(events).toEqual(['seedDefaults:start'])
 
@@ -332,10 +367,10 @@ describe('onboarding verify provisioning lease', () => {
         }),
       },
     }))
-    const original = GET(verifyRequest())
+    const original = POST(verifyConfirmRequest())
 
     await jest.advanceTimersByTimeAsync(PROVISIONING_LEASE_STALE_MS + seedDefaultsStepMs)
-    const duplicate = await GET(verifyRequest())
+    const duplicate = await GET(verifyRedirectRequest())
 
     expect(duplicate.headers.get('location')).toBe(
       `https://app.example.com/onboarding/preparing?tenant=${TENANT_ID}`,
@@ -365,7 +400,7 @@ describe('onboarding verify provisioning lease', () => {
         },
       },
     }]
-    const original = GET(verifyRequest())
+    const original = POST(verifyConfirmRequest())
     await seedDefaultsEntered
     Object.assign(row, { status: 'pending', processingStartedAt: null })
 
@@ -373,15 +408,16 @@ describe('onboarding verify provisioning lease', () => {
     releaseSeedDefaults()
     const response = await original
 
-    expect(response.headers.get('location')).toBe('https://app.example.com/onboarding?status=error')
+    expect(response.status).toBe(500)
+    expect(await response.json()).toMatchObject({ ok: false, code: 'error' })
     expect(events).toEqual(['seedDefaults:start', 'seedDefaults:end'])
     expect(row.status).toBe('pending')
     expect(row.completedAt).toBeNull()
-    expect(row.passwordHash).toBe('hashed')
+    expect(row.passwordHash).toBeNull()
   })
 
   it('does not let a verify that lost its lease complete or reset a newer run of the same request', async () => {
-    const original = GET(verifyRequest())
+    const original = POST(verifyConfirmRequest())
     await seedDefaultsEntered
     const newerLease = new Date(Date.now() + 1000)
     const newerIds = {
@@ -395,13 +431,14 @@ describe('onboarding verify provisioning lease', () => {
     releaseSeedDefaults()
     const response = await original
 
-    expect(response.headers.get('location')).toBe('https://app.example.com/onboarding?status=error')
+    expect(response.status).toBe(500)
+    expect(await response.json()).toMatchObject({ ok: false, code: 'error' })
     expect(events).toEqual(['seedDefaults:start', 'seedDefaults:end'])
     expect(row).toMatchObject({ status: 'processing', processingStartedAt: newerLease, completedAt: null, ...newerIds })
   })
 
   it('does not complete the request when the lease was lost between the last renewal and completion', async () => {
-    const original = GET(verifyRequest())
+    const original = POST(verifyConfirmRequest())
     await seedDefaultsEntered
     const newerLease = new Date(Date.now() + 1000)
     Object.assign(row, { processingStartedAt: newerLease })
@@ -409,7 +446,8 @@ describe('onboarding verify provisioning lease', () => {
     releaseSeedDefaults()
     const response = await original
 
-    expect(response.headers.get('location')).toBe('https://app.example.com/onboarding?status=error')
+    expect(response.status).toBe(500)
+    expect(await response.json()).toMatchObject({ ok: false, code: 'error' })
     expect(events).toEqual(['seedDefaults:start', 'seedDefaults:end', 'markCompleted:rejected'])
     expect(row).toMatchObject({ status: 'processing', processingStartedAt: newerLease, completedAt: null })
   })
@@ -426,7 +464,7 @@ describe('onboarding verify provisioning lease', () => {
       userId: USER_ID,
     })
 
-    const response = await GET(verifyRequest())
+    const response = await GET(verifyRedirectRequest())
 
     expect(response.headers.get('location')).toBe(
       `https://app.example.com/onboarding/preparing?tenant=${TENANT_ID}`,
