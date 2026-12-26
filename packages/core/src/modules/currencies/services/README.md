@@ -18,8 +18,10 @@ Daily reads use the requested UTC calendar date. For NBP Table C and Raiffeisen
 Bank Polska, a quote belongs to its publication day in Europe/Warsaw. Stored
 timestamps keep the original instant. If a day has multiple publications for
 one source and rate type, both lookup paths return the last one. Manual rates
-and NBP averages still match exact UTC midnight. A fallback reports the matched
-day as UTC midnight in `actualDate`.
+and NBP averages still match exact UTC midnight. When multiple quotes match,
+exact UTC sources come first in source order, followed by NBP Table C and
+Raiffeisen. Each source sorts its quotes by type. A fallback reports the
+matched day as UTC midnight in `actualDate`.
 
 A refresh preserves deleted publications, including their undo version. The
 provider result reports `reason: deleted` when it skipped deleted quotes and

@@ -39,7 +39,7 @@ describe('ExchangeRateService.getStoredRatesForOrganizations', () => {
     jest.clearAllMocks()
   })
 
-  it('keeps the last quote per source and type, without including the next Warsaw day or intraday manual rows', async () => {
+  it.each([true, false])('orders daily quotes consistently and excludes other publication days (reversed %s)', async (reverse) => {
     const pair = { fromCurrencyCode: 'EUR', toCurrencyCode: 'USD' }
     const scope = { tenantId, organizationId: orgA }
     const quote = (source: string, time: string) => createTestExchangeRate({
@@ -47,15 +47,17 @@ describe('ExchangeRateService.getStoredRatesForOrganizations', () => {
     })
     const latest = quote('Raiffeisen Bank Polska', '13:45')
     const manual = quote('manual', '00:00')
-    const { service } = buildService([
-      latest, manual, quote('manual', '12:00'), quote('Raiffeisen Bank Polska', '06:00'), quote('NBP', '22:00'),
-    ])
+    const bank = quote('NBP', '11:00')
+    const rows = [
+      latest, bank, manual, quote('manual', '12:00'), quote('Raiffeisen Bank Polska', '06:00'), quote('NBP', '22:00'),
+    ]
+    const { service } = buildService(reverse ? rows.reverse() : rows)
     const date = day('2024-03-31')
     const direct = await service.getRate({ ...pair, scope, date, options: { maxDaysBack: 0, autoFetch: false } })
     const batch = await service.getStoredRatesForOrganizations({
       tenantId, date, maxDaysBack: 0, requests: [{ organizationId: orgA, pairs: [pair] }],
     })
-    expect(direct.rates).toEqual([latest, manual])
+    expect(direct.rates).toEqual([manual, bank, latest])
     expect(batch.get(orgA)?.get('EUR/USD')).toEqual(direct)
   })
 

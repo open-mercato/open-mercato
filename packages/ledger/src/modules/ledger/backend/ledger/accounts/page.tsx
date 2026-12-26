@@ -78,7 +78,8 @@ export default function LedgerAccountsPage() {
   const [noAccounts, setNoAccounts] = React.useState<boolean | null>(null)
   const [noAccountTypes, setNoAccountTypes] = React.useState<boolean | null>(null)
   const chartIsEmpty = noAccounts === true && noAccountTypes === true
-  const importSlot = workspaceStorageKey('ledger.accounts.import_default_chart', useCurrentUserId(), useOrganizationScopeDetail())
+  const scope = useOrganizationScopeDetail()
+  const importSlot = workspaceStorageKey('ledger.accounts.import_default_chart', useCurrentUserId(), scope)
   const pendingImport = Boolean(readPendingKey(importSlot))
   const [search, setSearch] = React.useState('')
   const [filters] = React.useState<FilterValues>({})
@@ -245,6 +246,11 @@ export default function LedgerAccountsPage() {
             { method: 'POST', headers },
           )
           if (!call.ok || !call.result?.ok) {
+            const failure = call.result as { error?: string; outcome?: { status?: number; reference?: string } } | null
+            if (call.status === 409 && failure?.error === 'idempotency_key_expired' &&
+                failure.outcome?.status === 200 && scope.organizationId && failure.outcome.reference === scope.organizationId) {
+              return null
+            }
             throw Object.assign(new Error('[internal] ledger.accounts.importDefaultChartOfAccounts failed'), {
               status: call.status,
               ...((call.result as Record<string, unknown> | null) ?? {}),
@@ -261,10 +267,12 @@ export default function LedgerAccountsPage() {
       })
 
       flash(
-        t('ledger.accounts.flash.imported', 'Imported {{typeCount}} account types and {{accountCount}} accounts', {
-          typeCount: result.createdAccountTypeCount,
-          accountCount: result.createdAccountCount,
-        }),
+        result === null
+          ? t('ledger.accounts.flash.importConfirmed', 'The previous chart import succeeded.')
+          : t('ledger.accounts.flash.imported', 'Imported {{typeCount}} account types and {{accountCount}} accounts', {
+              typeCount: result.createdAccountTypeCount,
+              accountCount: result.createdAccountCount,
+            }),
         'success',
       )
       setReloadToken((token) => token + 1)
@@ -284,7 +292,7 @@ export default function LedgerAccountsPage() {
       }
       flash(t('ledger.accounts.flash.importError', 'Could not import the default chart of accounts'), 'error')
     }
-  }, [t, confirmDialog, mutationContextId, retryLastMutation, runMutation, importSlot])
+  }, [t, confirmDialog, mutationContextId, retryLastMutation, runMutation, importSlot, scope.organizationId])
 
   const columns = React.useMemo<ColumnDef<LedgerAccountRow>[]>(
     () => [

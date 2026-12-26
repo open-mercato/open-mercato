@@ -40,6 +40,7 @@
   "ledger.accounts.flash.created": "계정이 생성되었습니다",
   "ledger.accounts.flash.deleteError": "이 계정을 삭제할 수 없습니다",
   "ledger.accounts.flash.deleted": "계정이 삭제되었습니다",
+  "ledger.accounts.flash.importConfirmed": "이전 계정과목표 가져오기에 성공했습니다.",
   "ledger.accounts.flash.importError": "기본 계정과목표를 가져올 수 없습니다",
   "ledger.accounts.flash.imported": "계정 유형 {{typeCount}}개와 계정 {{accountCount}}개를 가져왔습니다",
   "ledger.accounts.flash.updated": "계정이 수정되었습니다",

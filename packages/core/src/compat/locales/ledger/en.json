@@ -40,6 +40,7 @@
   "ledger.accounts.flash.created": "Account created",
   "ledger.accounts.flash.deleteError": "Could not delete this account",
   "ledger.accounts.flash.deleted": "Account deleted",
+  "ledger.accounts.flash.importConfirmed": "The previous chart import succeeded.",
   "ledger.accounts.flash.importError": "Could not import the default chart of accounts",
   "ledger.accounts.flash.imported": "Imported {{typeCount}} account types and {{accountCount}} accounts",
   "ledger.accounts.flash.updated": "Account updated",

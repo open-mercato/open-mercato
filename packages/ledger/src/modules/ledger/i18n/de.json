@@ -40,6 +40,7 @@
   "ledger.accounts.flash.created": "Konto erstellt",
   "ledger.accounts.flash.deleteError": "Dieses Konto konnte nicht gelöscht werden",
   "ledger.accounts.flash.deleted": "Konto gelöscht",
+  "ledger.accounts.flash.importConfirmed": "Der vorherige Import des Kontenplans war erfolgreich.",
   "ledger.accounts.flash.importError": "Der Standardkontenplan konnte nicht importiert werden",
   "ledger.accounts.flash.imported": "{{typeCount}} Kontoarten und {{accountCount}} Konten importiert",
   "ledger.accounts.flash.updated": "Konto aktualisiert",

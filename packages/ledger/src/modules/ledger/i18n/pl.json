@@ -40,6 +40,7 @@
   "ledger.accounts.flash.created": "Utworzono konto",
   "ledger.accounts.flash.deleteError": "Nie udało się usunąć tego konta",
   "ledger.accounts.flash.deleted": "Usunięto konto",
+  "ledger.accounts.flash.importConfirmed": "Poprzedni import planu kont zakończył się pomyślnie.",
   "ledger.accounts.flash.importError": "Nie udało się zaimportować domyślnego planu kont",
   "ledger.accounts.flash.imported": "Zaimportowano {{typeCount}} typów kont i {{accountCount}} kont",
   "ledger.accounts.flash.updated": "Zaktualizowano konto",

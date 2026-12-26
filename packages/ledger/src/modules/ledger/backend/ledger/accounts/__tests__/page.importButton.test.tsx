@@ -104,7 +104,7 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/account-types?pageSize=1')
   })
 
-  it('offers a replay with the same key after a lost import response even when the chart is no longer empty', async () => {
+  it.each(['replayed', 'expired'])('retries a lost import after throttling and reconciles the %s receipt', async (outcome) => {
     const keys: string[] = []
     apiCallMock.mockImplementation(async (url: string, options?: { headers: Record<string, string> }) => {
       if (url === '/api/ledger/idempotency') {
@@ -113,6 +113,10 @@ describe('ledger accounts page: import default chart of accounts action', () => 
       if (url === '/api/ledger/accounts/import-default-chart-of-accounts') {
         keys.push(options!.headers['Idempotency-Key'])
         if (keys.length === 1) throw new Error('lost response')
+        if (keys.length === 2) return { ok: false, status: 429, result: { error: 'Too many requests' } }
+        if (outcome === 'expired') {
+          return { ok: false, status: 409, result: { error: 'idempotency_key_expired', outcome: { status: 200, reference: 'org' } } }
+        }
         return { ok: true, result: { ok: true, createdAccountTypeCount: 1, createdAccountCount: 1 } }
       }
       return totalsResponse(keys.length ? 1 : 0)
@@ -122,13 +126,18 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     await waitFor(() => expect(keys).toHaveLength(1))
     first.unmount()
 
+    const second = renderWithProviders(<LedgerAccountsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry chart import' }))
+    await waitFor(() => expect(keys).toHaveLength(2))
+    second.unmount()
+
     renderWithProviders(<LedgerAccountsPage />)
     await waitForAccountsLoaded()
     const retry = await screen.findByRole('button', { name: 'Retry chart import' })
     fireEvent.click(retry)
     await waitFor(() => expect(retry).not.toBeInTheDocument())
     expect(keys[0]).toMatch(/^7\.2026-03-01\.[a-f0-9]{32}$/)
-    expect(keys).toEqual([keys[0], keys[0]])
+    expect(keys).toEqual([keys[0], keys[0], keys[0]])
     expect(apiCallMock.mock.calls.filter(([url]) => url === '/api/ledger/idempotency')).toHaveLength(1)
   })
 

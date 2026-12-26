@@ -47,7 +47,8 @@ export async function submitAccountIntent<Result>(
     return result
   } catch (error) {
     const { status, error: code } = (error ?? {}) as { status?: number; error?: string }
-    if (status && status >= 400 && status < 500 && !(typeof code === 'string' && code.startsWith('idempotency_'))) clear()
+    const refused = status === 400 || status === 409 || status === 422
+    if (refused && typeof code === 'string' && code !== 'organization_required' && !code.startsWith('idempotency_')) clear()
     throw error
   }
 }

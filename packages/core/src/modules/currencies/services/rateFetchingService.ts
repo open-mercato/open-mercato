@@ -105,7 +105,8 @@ export class RateFetchingService {
 
       try {
         const { stored, deleted } = await this.storeRates(this.validateBatch(outcome.rates), scope)
-        const reason = deleted ? 'deleted' : outcome.missingPairs ? 'no_pairs' : undefined
+        const noPairs = outcome.missingPairs || (outcome.rates.length > 0 && stored === 0)
+        const reason = deleted ? 'deleted' : noPairs ? 'no_pairs' : undefined
         result.byProvider[outcome.providerSource] = { count: stored, ...(reason ? { reason } : {}) }
         result.totalFetched += stored
       } catch (err) {

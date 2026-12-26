@@ -38,5 +38,8 @@ export function latestPublications(rates: ExchangeRate[]): ExchangeRate[] {
     const current = latest.get(key)
     if (!current || rate.date > current.date) latest.set(key, rate)
   }
-  return Array.from(latest.values())
+  return Array.from(latest.values()).sort((left, right) => {
+    const sourceOrder = warsawSources.indexOf(left.source) - warsawSources.indexOf(right.source)
+    return sourceOrder || left.source.localeCompare(right.source, 'en') || (left.type ?? '').localeCompare(right.type ?? '', 'en')
+  })
 }

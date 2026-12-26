@@ -58,12 +58,17 @@ it('reuses the pending key after a lost response and reload, but starts a fresh 
   mockScope.organizationId = 'org'
   mockScope.tenantId = 'tenant'
   mockParameters.mockResolvedValue({ ok: true, result: { keyRequired: true, issueDate: '2026-03-01', epoch: '7' } })
-  jest.mocked(createCrud).mockRejectedValueOnce(new Error('lost response'))
+  jest.mocked(createCrud)
+    .mockRejectedValueOnce(new Error('lost response'))
+    .mockRejectedValueOnce({ status: 401, error: 'Unauthorized' })
   const submit = () => mockForm.onSubmit?.({ number: ' 456 ', accountTypeId: 'type', description: 'Private description' })
   const first = render(<CreateAccountPage />)
   await expect(submit()).rejects.toThrow('lost response')
   expect(JSON.stringify(localStorage)).not.toContain('Private description')
   first.unmount()
+  const second = render(<CreateAccountPage />)
+  await expect(submit()).rejects.toMatchObject({ status: 401 })
+  second.unmount()
 
   render(<CreateAccountPage />)
   await submit()
@@ -73,7 +78,8 @@ it('reuses the pending key after a lost response and reload, but starts a fresh 
     (options?.headers as Record<string, string>)['Idempotency-Key'])
   expect(keys[0]).toMatch(/^7\.2026-03-01\.[a-f0-9]{32}$/)
   expect(keys[1]).toBe(keys[0])
-  expect(keys[2]).not.toBe(keys[0])
+  expect(keys[2]).toBe(keys[0])
+  expect(keys[3]).not.toBe(keys[0])
 })
 
 it('retains the key on a missing response body and reconciles the original account ID after expiry', async () => {
