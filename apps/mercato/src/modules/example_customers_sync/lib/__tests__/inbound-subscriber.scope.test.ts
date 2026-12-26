@@ -62,6 +62,7 @@ describe('example customers sync inbound subscriber scope', () => {
       todoId: 'todo-1',
       tenantId: 'trusted-tenant',
       organizationId: 'trusted-organization',
+      actorUserId: null,
     })
   })
 
@@ -78,5 +79,25 @@ describe('example customers sync inbound subscriber scope', () => {
     )
 
     expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('forwards the acting user so the worker can check interaction permissions', async () => {
+    const handler = createInboundSubscriber('example.todo.deleted')
+
+    await handler(
+      {
+        id: 'todo-1',
+        tenantId: 'trusted-tenant',
+        organizationId: 'trusted-organization',
+        actorUserId: 'employee-1',
+      },
+      {
+        resolve: jest.fn(),
+        tenantId: 'trusted-tenant',
+        organizationId: 'trusted-organization',
+      },
+    )
+
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ todoId: 'todo-1', actorUserId: 'employee-1' }))
   })
 })
