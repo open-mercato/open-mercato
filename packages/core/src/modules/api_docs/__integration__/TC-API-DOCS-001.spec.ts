@@ -28,8 +28,8 @@ const test = base.extend<{ docs: DocsFixture }>({
     try {
       await withClient(async (client) => {
         await client.query('insert into tenants (id, name, is_active, created_at, updated_at) values ($1, $2, true, now(), now())', [tenantId, `docs-${tenantId}`])
-        await client.query('insert into roles (id, name, tenant_id, created_at, updated_at) values ($1, $2, $3, now(), now())', [adminRoleId, 'admin', tenantId])
-        await client.query('insert into roles (id, name, tenant_id, created_at, updated_at) values ($1, $2, $3, now(), now())', [randomUUID(), 'employee', tenantId])
+        await client.query('insert into roles (id, name, tenant_id, seeded_key, created_at, updated_at) values ($1, $2, $3, $4, now(), now())', [adminRoleId, 'admin', tenantId, 'admin'])
+        await client.query('insert into roles (id, name, tenant_id, seeded_key, created_at, updated_at) values ($1, $2, $3, $4, now(), now())', [randomUUID(), 'employee', tenantId, 'employee'])
       })
       const organizationId = await createOrganizationFixture(request, bootstrapToken, { name: `docs-home-${tenantId}`, tenantId })
       const otherOrganizationId = await createOrganizationFixture(request, bootstrapToken, { name: `docs-other-${tenantId}`, tenantId })

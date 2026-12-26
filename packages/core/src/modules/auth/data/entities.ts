@@ -73,6 +73,11 @@ export class User {
 
 @Entity({ tableName: 'roles' })
 @Unique({ properties: ['tenantId', 'name'] })
+@Index({
+  name: 'roles_tenant_seeded_key_unique',
+  expression:
+    'create unique index "roles_tenant_seeded_key_unique" on "roles" ("tenant_id", "seeded_key") where "seeded_key" is not null and "deleted_at" is null',
+})
 export class Role {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -85,6 +90,15 @@ export class Role {
 
   @Property({ name: 'min_active_holders', type: 'integer', default: 0 })
   minActiveHolders: number = 0
+
+  /**
+   * Server-only key binding this role's ID to a bootstrap/module seeded role slot
+   * (for example `superadmin`, `admin`, `employee`, `operator`, `supervisor`).
+   * Set only by `ensureRoles` and migrations; never writable via role CRUD commands.
+   * Automatic default-feature syncs target roles exclusively by `seededKey`, never by `name`.
+   */
+  @Property({ name: 'seeded_key', type: 'text', nullable: true })
+  seededKey?: string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
