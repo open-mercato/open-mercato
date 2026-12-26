@@ -1,9 +1,49 @@
-import { promises as fs } from 'node:fs'
-import path from 'node:path'
 import { z } from 'zod'
+import {
+  advanceSeedState,
+  CATALOG_FILE_NAME,
+  checkFreshCollisionGuard,
+  checkInputsChecksumGuard,
+  checkNonEmptyGuard,
+  computeInputsChecksum,
+  createInitialSeedState,
+  createSeedStateSchema,
+  decideResume as decideSharedResume,
+  describeIdentityMismatch as describeSharedIdentityMismatch,
+  MANIFEST_FILE_NAME,
+  markInsertFinished,
+  pendingBatchRanges,
+  readSeedState as readSharedSeedState,
+  resolveResumeAnchor,
+  seedIdentityBaseSchema,
+  STATE_FILE_NAME,
+  writeCatalog,
+  writeJsonAtomic,
+  writeManifest,
+  writeSeedState,
+  type ResumeDecision as SharedResumeDecision,
+  type SeedStateFile,
+} from '@open-mercato/shared/lib/perfSeed'
 import { MANIFEST_COUNT_KEYS, emptyManifestCounts, type ManifestCounts } from './types'
 
-export const STATE_FILE_NAME = 'seed-state.json'
+export {
+  CATALOG_FILE_NAME,
+  MANIFEST_FILE_NAME,
+  STATE_FILE_NAME,
+  checkFreshCollisionGuard,
+  checkInputsChecksumGuard,
+  checkNonEmptyGuard,
+  computeInputsChecksum,
+  markInsertFinished,
+  pendingBatchRanges,
+  resolveResumeAnchor,
+  writeCatalog,
+  writeJsonAtomic,
+  writeManifest,
+  writeSeedState,
+}
+
+export const CUSTOMERS_SUITE = 'customers' as const
 
 const countsSchema = z.object(
   Object.fromEntries(MANIFEST_COUNT_KEYS.map((key) => [key, z.number().int().nonnegative()])) as Record<
@@ -12,116 +52,85 @@ const countsSchema = z.object(
   >,
 )
 
-export const seedIdentitySchema = z.object({
-  profile: z.string(),
-  tier: z.string(),
-  seed: z.number().int(),
-  anchor: z.string(),
-  scale: z.number(),
-  tenantId: z.string(),
-  organizationId: z.string(),
+export const seedIdentitySchema = seedIdentityBaseSchema.extend({
+  suite: z.literal(CUSTOMERS_SUITE),
   entityCount: z.number().int().positive(),
 })
 
 export type SeedIdentity = z.infer<typeof seedIdentitySchema>
 
-export const seedStateSchema = z.object({
-  version: z.literal(1),
-  identity: seedIdentitySchema,
+export const seedProgressSchema = z.object({
   nextEntityIndex: z.number().int().nonnegative(),
-  counts: countsSchema,
-  baseline: countsSchema,
-  inputsChecksum: z.string().regex(/^[0-9a-f]{64}$/).optional(),
-  startedAt: z.string(),
-  updatedAt: z.string(),
-  insertFinishedAt: z.string().nullable(),
 })
 
-export type SeedState = z.infer<typeof seedStateSchema>
+export type SeedProgress = z.infer<typeof seedProgressSchema>
 
-export type ResumeDecision =
-  | { kind: 'fresh'; notice: string | null }
-  | { kind: 'resume'; state: SeedState }
-  | { kind: 'error'; message: string }
+export const seedStateSchema = createSeedStateSchema({
+  identity: seedIdentitySchema,
+  progress: seedProgressSchema,
+  counts: countsSchema,
+})
 
-const IDENTITY_KEYS: Array<keyof SeedIdentity> = ['profile', 'tier', 'seed', 'anchor', 'scale', 'tenantId', 'organizationId', 'entityCount']
+export type SeedState = SeedStateFile<SeedIdentity, SeedProgress, ManifestCounts>
+
+export type ResumeDecision = SharedResumeDecision<SeedState>
+
+const IDENTITY_KEYS: ReadonlyArray<keyof SeedIdentity> = [
+  'suite',
+  'profile',
+  'tier',
+  'seed',
+  'anchor',
+  'scale',
+  'tenantId',
+  'organizationId',
+  'entityCount',
+]
 
 export function describeIdentityMismatch(saved: SeedIdentity, requested: SeedIdentity): string[] {
-  return IDENTITY_KEYS.filter((key) => saved[key] !== requested[key]).map(
-    (key) => `${key}: checkpoint=${String(saved[key])} requested=${String(requested[key])}`,
-  )
+  return describeSharedIdentityMismatch(saved, requested, IDENTITY_KEYS)
 }
 
-export function decideResume(existing: SeedState | null, requested: SeedIdentity, resume: boolean): ResumeDecision {
-  if (!existing) {
-    return {
-      kind: 'fresh',
-      notice: resume ? 'No checkpoint found in the output directory; starting a fresh run.' : null,
-    }
-  }
-  if (!resume) {
-    return {
-      kind: 'error',
-      message: 'A checkpoint already exists in the output directory. Pass --resume to continue it, or use a different --out-dir.',
-    }
-  }
-  const mismatches = describeIdentityMismatch(existing.identity, requested)
-  if (mismatches.length) {
-    return { kind: 'error', message: `Checkpoint does not match the requested run (${mismatches.join('; ')}).` }
-  }
-  if (existing.nextEntityIndex > requested.entityCount) {
-    return { kind: 'error', message: 'Checkpoint progress exceeds the size of the dataset.' }
-  }
-  return { kind: 'resume', state: existing }
+export function decideResume(
+  existing: SeedState | null,
+  requested: SeedIdentity,
+  resume: boolean,
+): ResumeDecision {
+  return decideSharedResume(existing, requested, resume, {
+    identityKeys: IDENTITY_KEYS,
+    progressLimits: { nextEntityIndex: requested.entityCount },
+  })
 }
 
-export function createInitialState(identity: SeedIdentity, baseline: ManifestCounts, now: Date): SeedState {
-  const timestamp = now.toISOString()
-  return {
-    version: 1,
+export function createInitialState(
+  identity: SeedIdentity,
+  baseline: ManifestCounts,
+  inputsChecksum: string,
+  now: Date,
+): SeedState {
+  return createInitialSeedState({
     identity,
-    nextEntityIndex: 0,
-    counts: emptyManifestCounts(),
+    initialProgress: { nextEntityIndex: 0 },
+    initialCounts: emptyManifestCounts(),
     baseline,
-    startedAt: timestamp,
-    updatedAt: timestamp,
-    insertFinishedAt: null,
-  }
+    inputsChecksum,
+    now,
+  })
 }
 
-export function advanceState(state: SeedState, nextEntityIndex: number, batchCounts: Partial<ManifestCounts>, now: Date): SeedState {
-  const counts: ManifestCounts = { ...state.counts }
-  for (const key of MANIFEST_COUNT_KEYS) counts[key] += batchCounts[key] ?? 0
-  return { ...state, nextEntityIndex, counts, updatedAt: now.toISOString() }
-}
-
-export function* pendingBatchRanges(nextEntityIndex: number, entityCount: number, batchSize: number) {
-  for (let start = Math.max(0, nextEntityIndex); start < entityCount; start += batchSize) {
-    yield { start, end: Math.min(entityCount, start + batchSize) }
-  }
+export function advanceState(
+  state: SeedState,
+  nextEntityIndex: number,
+  batchCounts: Partial<ManifestCounts>,
+  now: Date,
+): SeedState {
+  return advanceSeedState(state, {
+    progress: { nextEntityIndex },
+    countDelta: batchCounts,
+    now,
+  })
 }
 
 export async function readSeedState(outDir: string): Promise<SeedState | null> {
-  const filePath = path.join(outDir, STATE_FILE_NAME)
-  let raw: string
-  try {
-    raw = await fs.readFile(filePath, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
-    throw error
-  }
-  const parsed = seedStateSchema.safeParse(JSON.parse(raw))
-  if (!parsed.success) throw new Error(`[internal] Invalid seed checkpoint at ${filePath}: ${parsed.error.message}`)
-  return parsed.data
-}
-
-export async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
-  await fs.mkdir(path.dirname(filePath), { recursive: true })
-  const temporary = `${filePath}.${process.pid}.tmp`
-  await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-  await fs.rename(temporary, filePath)
-}
-
-export async function writeSeedState(outDir: string, state: SeedState): Promise<void> {
-  await writeJsonAtomic(path.join(outDir, STATE_FILE_NAME), state)
+  return readSharedSeedState(outDir, seedStateSchema)
 }
