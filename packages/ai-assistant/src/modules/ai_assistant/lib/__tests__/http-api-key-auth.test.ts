@@ -128,8 +128,17 @@ it('rejects a session-bound API key with 401 when its owner fails verification (
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   try {
     const { port } = server.address() as AddressInfo
-    const response = await fetch(`http://127.0.0.1:${port}`)
-    expect(response.status).toBe(401)
+    const englishResponse = await fetch(`http://127.0.0.1:${port}`)
+    expect(englishResponse.status).toBe(401)
+    expect(await englishResponse.json()).toEqual({ error: 'Invalid or expired API key' })
+
+    const polishResponse = await fetch(`http://127.0.0.1:${port}`, {
+      headers: { 'accept-language': 'pl-PL, en;q=0.5' },
+    })
+    expect(polishResponse.status).toBe(401)
+    expect(await polishResponse.json()).toEqual({
+      error: polishMessages['ai_assistant.errors.invalidOrExpiredApiKey'],
+    })
     expect(onReject).toHaveBeenCalledWith('invalid_or_expired')
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))

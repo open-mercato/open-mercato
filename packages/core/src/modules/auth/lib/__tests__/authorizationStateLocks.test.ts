@@ -512,19 +512,17 @@ describe('authorization state lock ordering', () => {
   })
 
   it('does not flag an already-locked owned API key as a late referencing key when sealing replay footprints', async () => {
-    let referenceRead = 0
     const em = withTransactionMethods({
       find: jest.fn(async (entity: unknown, where: LockWhere & { sessionUserId?: { $in?: string[] } }, options?: LockQueryOptions) => {
         if (options?.lockMode) {
           const ids = typeof where.id === 'object' ? where.id.$in ?? [] : []
           return ids.map((id) => ({ id }))
         }
-        if (entity === ApiKey && where?.sessionUserId?.$in?.includes('user-a')) {
+        if (entity === ApiKey && Array.isArray(where?.$or)) {
           return [{ id: 'owned-key-1' }]
         }
         if (isReferenceScan(entity, where, options)) {
-          referenceRead += 1
-          return referenceRead === 1 ? [] : [{ id: 'owned-key-1', rolesJson: ['role-a'] }]
+          return [{ id: 'owned-key-1', rolesJson: ['role-a'] }]
         }
         return []
       }),

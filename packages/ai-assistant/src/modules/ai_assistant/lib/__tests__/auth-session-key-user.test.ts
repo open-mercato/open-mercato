@@ -1,9 +1,14 @@
 import type { AwilixContainer } from 'awilix'
+import polishMessages from '../../i18n/pl.json'
 
 const findApiKeyBySecret = jest.fn()
 const isSessionBoundApiKey = jest.fn()
 const resolveVerifiedSessionKeyUserId = jest.fn()
 const loadAcl = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  loadDictionary: async (locale: string) => (locale === 'pl' ? polishMessages : {}),
+}))
 
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
   findApiKeyBySecret: (...args: unknown[]) => findApiKeyBySecret(...args),
@@ -43,6 +48,19 @@ describe('authenticateMcpRequest key principal', () => {
     expect(result).toEqual({ success: false, error: 'Invalid or expired API key' })
     expect(loadAcl).not.toHaveBeenCalled()
     expect(em.persist).not.toHaveBeenCalled()
+
+    const previousLocale = process.env.OM_FORCE_LOCALE
+    process.env.OM_FORCE_LOCALE = 'pl'
+    try {
+      const polishResult = await authenticateMcpRequest('omk_key.secret', container)
+      expect(polishResult).toEqual({
+        success: false,
+        error: polishMessages['ai_assistant.errors.invalidOrExpiredApiKey'],
+      })
+    } finally {
+      if (previousLocale === undefined) delete process.env.OM_FORCE_LOCALE
+      else process.env.OM_FORCE_LOCALE = previousLocale
+    }
   })
 
   it('returns no backing user for a regular key', async () => {
