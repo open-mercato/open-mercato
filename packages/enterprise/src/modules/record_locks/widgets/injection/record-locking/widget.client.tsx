@@ -847,6 +847,10 @@ export default function RecordLockingWidget({
             resourceId,
             acquired: false,
             lock: null,
+            conflict: null,
+            pendingConflictId: null,
+            pendingResolution: 'normal',
+            pendingResolutionArmed: false,
             currentUserId: payload.currentUserId ?? null,
             heartbeatSeconds: payload.heartbeatSeconds ?? 15,
             latestActionLogId,
@@ -1741,6 +1745,15 @@ export async function validateBeforeSave(
     return { ok: false, status: call.status, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
   }
   if (call.status === 404 && call.result?.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+    setRecordLockFormState(formId, {
+      acquired: false,
+      lock: null,
+      conflict: null,
+      pendingConflictId: null,
+      pendingResolution: 'normal',
+      pendingResolutionArmed: false,
+      allowForceUnlock: false,
+    })
     return { ok: false, status: 404, code: RECORD_LOCK_RECORD_NOT_FOUND_CODE, lock: null }
   }
   const payload = call.result ?? { ok: false }

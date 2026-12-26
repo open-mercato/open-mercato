@@ -53,6 +53,7 @@ function clearSavedRecordLockState(formId: string) {
     recordDeleted: false,
     acquired: false,
     lock: null,
+    allowForceUnlock: false,
     latestActionLogId: null,
     conflict: null,
     pendingConflictId: null,
@@ -115,6 +116,7 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         }
       }
       if (!validation.ok && validation.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+        if (context.formId) clearSavedRecordLockState(context.formId)
         return { ok: true }
       }
       if (!context.formId) {

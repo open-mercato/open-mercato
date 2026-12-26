@@ -640,6 +640,213 @@ test.each([null, organizationId])('directory organization row and field decision
   expect(fieldSubjects).toEqual([resourceId])
 })
 
+test.each([
+  ['currencies.exchange_rate', 'ExchangeRate', 'currencies.rates.view'],
+  ['dictionaries.dictionary_entry', 'DictionaryEntry', 'dictionaries.view'],
+  ['resources.resource.type', 'ResourcesResourceType', 'resources.view'],
+] as const)('maps published host/alias %s to %s with %s', async (resourceKind, entityName, feature) => {
+  const { em, rbac, findMetadata } = fixture(['record_locks.view', feature])
+  findMetadata.mockImplementation((name: string) => name === entityName ? { class: name, properties: { deletedAt: {} } } : undefined)
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? { id: userId, organizationId } : { id: resourceId }
+  ) as never)
+
+  expect(await canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).toBe(true)
+})
+
+test('directory.tenant requires superadmin and queries Tenant without tenantId', async () => {
+  const { em, rbac, findMetadata } = fixture(['record_locks.view', 'directory.tenants.view'])
+  findMetadata.mockImplementation((name: string) => name === 'Tenant' ? { class: 'Tenant', properties: { deletedAt: {} } } : undefined)
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? { id: userId, organizationId } : { id: resourceId }
+  ) as never)
+
+  expect(await canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'directory.tenant' })).toBe(false)
+
+  rbac.loadAclWithEntityManager.mockResolvedValue({
+    features: ['*'],
+    organizations: null,
+    isSuperAdmin: true,
+  })
+  expect(await canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'directory.tenant' })).toBe(true)
+  const tenantCall = jest.mocked(findOneWithDecryption).mock.calls.find(([, entity]) => entity === 'Tenant')
+  expect(tenantCall?.[2]).toEqual({ id: resourceId, deletedAt: null })
+})
+
+test('projects dotted entity and profile keys for customers.company and enforces related-entity field hooks', async () => {
+  const { em, findMetadata } = fixture(['*'])
+  findMetadata.mockImplementation((name: string) => (
+    name === 'CustomerEntity' || name === 'CustomerCompanyProfile'
+      ? { class: name, properties: name === 'CustomerEntity' ? { deletedAt: {} } : {} }
+      : undefined
+  ))
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === 'CustomerCompanyProfile'
+      ? { id: '50000000-0000-4000-8000-000000000001', entity: resourceId, domain: 'acme.example' }
+      : { id: resourceId, kind: 'company', description: 'Updated company description' }
+  ) as never)
+  const otherUserId = '40000000-0000-4000-8000-000000000002'
+  const access = () => createRecordAccess({
+    fieldHook: {
+      validateQuery: async () => {},
+      projectRows: async (entityId, subject, rows) => {
+        if (subject.kind !== 'principal' || subject.userId !== userId) return rows
+        return rows.map((row) => {
+          const next = { ...row }
+          if (entityId === 'customers:customer_entity' && 'description' in next) next.description = '••••'
+          if (entityId === 'customers:customer_company_profile') delete next.domain
+          return next
+        })
+      },
+    },
+  })
+  const changes = {
+    changedFields: 'Description, Domain',
+    changedRowsJson: JSON.stringify([
+      { field: 'Description', fieldKey: 'entity.description', current: 'Old', incoming: 'Updated company description' },
+      { field: 'Domain', fieldKey: 'profile.domain', current: 'old.example', incoming: 'acme.example' },
+    ]),
+  }
+
+  const result = await projectRecordLockNotificationChanges(
+    em,
+    { ...target, resourceKind: 'customers.company' },
+    [userId, otherUserId],
+    changes,
+    access,
+  )
+
+  expect(result.get(otherUserId)).toEqual({
+    changedFields: 'Description, Domain',
+    changedRowsJson: JSON.stringify([
+      { field: 'Description', current: 'Updated company description', incoming: '-' },
+      { field: 'Domain', current: 'acme.example', incoming: '-' },
+    ]),
+  })
+  expect(result.get(userId)).toEqual({
+    changedFields: 'Description',
+    changedRowsJson: JSON.stringify([
+      { field: 'Description', current: '••••', incoming: '-' },
+    ]),
+  })
+  const profileCall = jest.mocked(findOneWithDecryption).mock.calls.find(([, entity]) => entity === 'CustomerCompanyProfile')
+  expect(profileCall?.[2]).toEqual({ entity: resourceId, tenantId, organizationId })
+})
+
+test('projects dotted profile keys even when fieldHook governs only the profile entity', async () => {
+  const { em, findMetadata } = fixture(['*'])
+  findMetadata.mockImplementation((name: string) => (
+    name === 'CustomerEntity' || name === 'CustomerCompanyProfile'
+      ? { class: name, properties: name === 'CustomerEntity' ? { deletedAt: {} } : {} }
+      : undefined
+  ))
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === 'CustomerCompanyProfile'
+      ? { id: '50000000-0000-4000-8000-000000000001', entity: resourceId, domain: 'secret.example' }
+      : { id: resourceId, kind: 'company', description: 'Public description' }
+  ) as never)
+  const projectRows = jest.fn(async (entityId: string, _subject: unknown, rows: Array<Record<string, unknown>>) => {
+    if (entityId !== 'customers:customer_company_profile') return rows
+    return rows.map((row) => {
+      const next = { ...row }
+      delete next.domain
+      return next
+    })
+  })
+  const access = () => createRecordAccess({
+    fieldHook: {
+      governs: (entityId) => entityId === 'customers:customer_company_profile',
+      validateQuery: async () => {},
+      projectRows,
+    },
+  })
+  const changes = {
+    changedFields: 'Description, Domain',
+    changedRowsJson: JSON.stringify([
+      { field: 'Description', fieldKey: 'entity.description', current: '', incoming: '' },
+      { field: 'Domain', fieldKey: 'profile.domain', current: '', incoming: '' },
+    ]),
+  }
+
+  const result = await projectRecordLockNotificationChanges(
+    em,
+    { ...target, resourceKind: 'customers.company' },
+    [userId],
+    changes,
+    access,
+  )
+
+  expect(result.get(userId)).toEqual({
+    changedFields: 'Description',
+    changedRowsJson: JSON.stringify([
+      { field: 'Description', current: 'Public description', incoming: '-' },
+    ]),
+  })
+  expect(projectRows).toHaveBeenCalledTimes(1)
+  expect(projectRows).toHaveBeenCalledWith('customers:customer_company_profile', expect.anything(), expect.anything())
+})
+
+test('projects dotted deal keys and drops unmapped, deep, or forbidden dotted paths', async () => {
+  const { em, findMetadata } = fixture(['*'])
+  findMetadata.mockImplementation((name: string) => name === 'CustomerDeal' ? { class: name, properties: { deletedAt: {} } } : undefined)
+  jest.mocked(findOneWithDecryption).mockResolvedValue({
+    id: resourceId,
+    title: 'Enterprise Renewal',
+    valueAmount: '500.00',
+    secretNote: 'classified',
+  } as never)
+  const otherUserId = '40000000-0000-4000-8000-000000000002'
+  const access = () => createRecordAccess({
+    fieldHook: {
+      governs: (entityId) => entityId === 'customers:customer_deal',
+      validateQuery: async () => {},
+      projectRows: async (_entityId, subject, rows) => {
+        if (subject.kind !== 'principal' || subject.userId !== userId) return rows
+        return rows.map((row) => {
+          const next = { ...row, valueAmount: '••••' }
+          delete (next as Record<string, unknown>).secretNote
+          return next
+        })
+      },
+    },
+  })
+  const changes = {
+    changedFields: 'Title, Value Amount, Secret Note, Foreign, Deep, Proto',
+    changedRowsJson: JSON.stringify([
+      { field: 'Title', fieldKey: 'deal.title', current: '', incoming: '' },
+      { field: 'Value Amount', fieldKey: 'deal.valueAmount', current: '', incoming: '' },
+      { field: 'Secret Note', fieldKey: 'deal.secretNote', current: '', incoming: '' },
+      { field: 'Foreign', fieldKey: 'profile.title', current: '', incoming: '' },
+      { field: 'Deep', fieldKey: 'deal.nested.title', current: '', incoming: '' },
+      { field: 'Proto', fieldKey: 'deal.__proto__', current: '', incoming: '' },
+    ]),
+  }
+
+  const result = await projectRecordLockNotificationChanges(
+    em,
+    { ...target, resourceKind: 'customers.deal' },
+    [userId, otherUserId],
+    changes,
+    access,
+  )
+
+  expect(result.get(otherUserId)).toEqual({
+    changedFields: 'Title, Value Amount, Secret Note',
+    changedRowsJson: JSON.stringify([
+      { field: 'Title', current: 'Enterprise Renewal', incoming: '-' },
+      { field: 'Value Amount', current: '500.00', incoming: '-' },
+      { field: 'Secret Note', current: 'classified', incoming: '-' },
+    ]),
+  })
+  expect(result.get(userId)).toEqual({
+    changedFields: 'Title, Value Amount',
+    changedRowsJson: JSON.stringify([
+      { field: 'Title', current: 'Enterprise Renewal', incoming: '-' },
+      { field: 'Value Amount', current: '••••', incoming: '-' },
+    ]),
+  })
+})
+
 test.each(['staff.timesheets.time_entry', 'staff.timesheets.time.entry'])(
   'authorizes %s for manage_all and restricts view/manage_own to own staffMemberId',
   async (resourceKind) => {
@@ -716,3 +923,89 @@ test.each(['staff.timesheets.time_entry', 'staff.timesheets.time.entry'])(
     await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(false)
   },
 )
+
+test('retains Date and object fields under an active field hook without serializing nested object internals', async () => {
+  const { em, findMetadata } = fixture(['*'])
+  const expectedCloseAt = new Date('2026-12-31T15:30:00.000Z')
+  findMetadata.mockImplementation((name: string) => (
+    name === 'CustomerDeal'
+      ? { class: name, properties: { deletedAt: {}, hiddenMeta: { hidden: true } } }
+      : undefined
+  ))
+  jest.mocked(findOneWithDecryption).mockResolvedValue({
+    id: resourceId,
+    title: 'Enterprise Renewal',
+    expectedCloseAt,
+    metadata: { internalSecret: 'do-not-serialize' },
+    hiddenMeta: { hiddenSecret: 'nope' },
+  } as never)
+  const otherUserId = '40000000-0000-4000-8000-000000000002'
+  const access = () => createRecordAccess({
+    fieldHook: {
+      governs: (entityId) => entityId === 'customers:customer_deal',
+      validateQuery: async () => {},
+      projectRows: async (_entityId, subject, rows) => {
+        if (subject.kind !== 'principal' || subject.userId !== userId) return rows
+        return rows.map((row) => {
+          const next = { ...row }
+          delete (next as Record<string, unknown>).metadata
+          return next
+        })
+      },
+    },
+  })
+
+  const changes = {
+    changedFields: 'Title, Expected Close At, Metadata, Hidden Meta',
+    changedRowsJson: JSON.stringify([
+      { field: 'Title', fieldKey: 'deal.title', current: '', incoming: '' },
+      { field: 'Expected Close At', fieldKey: 'deal.expectedCloseAt', current: '', incoming: '' },
+      { field: 'Metadata', fieldKey: 'deal.metadata', current: '', incoming: '' },
+      { field: 'Hidden Meta', fieldKey: 'deal.hiddenMeta', current: '', incoming: '' },
+    ]),
+  }
+
+  const result = await projectRecordLockNotificationChanges(
+    em,
+    { ...target, resourceKind: 'customers.deal' },
+    [userId, otherUserId],
+    changes,
+    access,
+  )
+
+  expect(result.get(otherUserId)).toEqual({
+    changedFields: 'Title, Expected Close At, Metadata',
+    changedRowsJson: JSON.stringify([
+      { field: 'Title', current: 'Enterprise Renewal', incoming: '-' },
+      { field: 'Expected Close At', current: '2026-12-31T15:30:00.000Z', incoming: '-' },
+      { field: 'Metadata', current: '-', incoming: '-' },
+    ]),
+  })
+  expect(result.get(otherUserId)!.changedRowsJson).not.toContain('do-not-serialize')
+  expect(result.get(userId)).toEqual({
+    changedFields: 'Title, Expected Close At',
+    changedRowsJson: JSON.stringify([
+      { field: 'Title', current: 'Enterprise Renewal', incoming: '-' },
+      { field: 'Expected Close At', current: '2026-12-31T15:30:00.000Z', incoming: '-' },
+    ]),
+  })
+
+  const dateOnlyResult = await projectRecordLockNotificationChanges(
+    em,
+    { ...target, resourceKind: 'customers.deal' },
+    [userId],
+    {
+      changedFields: 'Expected Close At',
+      changedRowsJson: JSON.stringify([
+        { field: 'Expected Close At', fieldKey: 'deal.expectedCloseAt', current: '', incoming: '' },
+      ]),
+    },
+    access,
+  )
+  expect(dateOnlyResult.get(userId)).toEqual({
+    changedFields: 'Expected Close At',
+    changedRowsJson: JSON.stringify([
+      { field: 'Expected Close At', current: '2026-12-31T15:30:00.000Z', incoming: '-' },
+    ]),
+  })
+})

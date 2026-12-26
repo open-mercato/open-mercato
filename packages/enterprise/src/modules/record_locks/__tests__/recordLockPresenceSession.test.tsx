@@ -627,4 +627,84 @@ describe('record-lock graceful degradation on 404 record_not_found', () => {
       await expect(recordLockWidget.eventHandlers!.onAfterSave!({}, unmappedContext)).resolves.toBeUndefined()
     })
   })
+
+  test('clears stale lock and conflict fields on acquire and validate 404 record_not_found', async () => {
+    const staleConflict = {
+      id: '90000000-0000-4000-8000-000000000001',
+      resourceKind: unmappedContext.resourceKind,
+      resourceId: unmappedContext.resourceId,
+      baseActionLogId: null,
+      incomingActionLogId: null,
+      allowIncomingOverride: true,
+      canOverrideIncoming: true,
+      resolutionOptions: ['accept_mine' as const],
+      changes: [],
+    }
+    mockedApiCall.mockResolvedValue(buildApiResult({ error: 'Record not found', code: 'record_not_found', lock: null }, 404))
+
+    setRecordLockFormState(unmappedContext.formId, {
+      formId: unmappedContext.formId,
+      resourceKind: unmappedContext.resourceKind,
+      resourceId: unmappedContext.resourceId,
+      acquired: false,
+      lock: null,
+      allowForceUnlock: true,
+      conflict: staleConflict,
+      pendingConflictId: staleConflict.id,
+      pendingResolution: 'accept_mine',
+      pendingResolutionArmed: true,
+    })
+
+    const mounted = render(<RecordLockingWidget context={unmappedContext} data={{}} />)
+    await waitFor(() => expect(getRecordLockFormState(unmappedContext.formId)?.conflict).toBeNull())
+    expect(getRecordLockFormState(unmappedContext.formId)).toMatchObject({
+      acquired: false,
+      lock: null,
+      conflict: null,
+      pendingConflictId: null,
+      pendingResolution: 'normal',
+      pendingResolutionArmed: false,
+      allowForceUnlock: false,
+    })
+    mounted.unmount()
+
+    setRecordLockFormState(unmappedContext.formId, {
+      formId: unmappedContext.formId,
+      resourceKind: unmappedContext.resourceKind,
+      resourceId: unmappedContext.resourceId,
+      acquired: true,
+      lock: {
+        id: 'lock-1',
+        resourceKind: unmappedContext.resourceKind,
+        resourceId: unmappedContext.resourceId,
+        token: 'token-1',
+        strategy: 'optimistic',
+        status: 'active',
+        lockedByIp: null,
+        baseActionLogId: null,
+        lockedAt: '2026-12-18T10:00:00.000Z',
+        lastHeartbeatAt: '2026-12-18T10:00:00.000Z',
+        expiresAt: '2026-12-18T10:05:00.000Z',
+        participants: [],
+        activeParticipantCount: 1,
+      },
+      allowForceUnlock: true,
+      conflict: staleConflict,
+      pendingConflictId: staleConflict.id,
+      pendingResolution: 'accept_mine',
+      pendingResolutionArmed: true,
+    })
+
+    const beforeSave = await recordLockWidget.eventHandlers!.onBeforeSave!({}, unmappedContext)
+    expect(beforeSave).toEqual({ ok: true })
+    expect(getRecordLockFormState(unmappedContext.formId)).toMatchObject({
+      acquired: false,
+      lock: null,
+      conflict: null,
+      pendingConflictId: null,
+      pendingResolution: 'normal',
+      pendingResolutionArmed: false,
+      allowForceUnlock: false,
+    })
+  })
 })

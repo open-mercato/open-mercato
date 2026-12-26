@@ -184,6 +184,7 @@ export type RecordLockForceReleaseResult = {
   ok: true
   released: boolean
   lock: RecordLockView | null
+  code?: 'record_not_found'
 }
 
 export type RecordLockValidationSuccess = {
@@ -1044,6 +1045,10 @@ export class RecordLockService {
   }
 
   async forceRelease(input: RecordLockForceReleaseInput): Promise<RecordLockForceReleaseResult> {
+    if (!await this.canReadTarget(input)) {
+      return { ok: true, released: false, lock: null, code: 'record_not_found' }
+    }
+
     const settings = await this.getSettings(input.tenantId)
     const resourceEnabled = isRecordLockingEnabledForResource(settings, input.resourceKind)
     const canForceRelease = await this.canUserForceRelease(input, settings)
