@@ -147,7 +147,7 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(sqlLower.split('union all')).toHaveLength(3)
     expect(sqlLower).toContain('inner join "customer_people" as p')
     expect(sqlLower).toContain('st.tenant_id is null')
-    expect(sqlLower).toContain('count(distinct combined.word_slot)')
+    expect(sqlLower).toContain('coalesce(bit_count((bit_or(1::bigint << combined.word_slot))::bit(64)), 0)')
   })
 
   it('uses word_slot CASE expression across dual-domain keys during steady-state and dual-key rotation so score never exceeds 1.0', async () => {
@@ -185,7 +185,9 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(results[0]?.score).toBeLessThanOrEqual(1)
     expect(results[0]?.partialMatch).toBe(true)
 
-    const mainQuery = executed.find((q) => q.sql.toLowerCase().includes('count(distinct combined.word_slot)'))
+    const mainQuery = executed.find((q) =>
+      q.sql.toLowerCase().includes('coalesce(bit_count((bit_or(1::bigint << combined.word_slot))::bit(64)), 0)'),
+    )
     expect(mainQuery).toBeDefined()
     expect(mainQuery!.sql.toLowerCase()).toContain('case when')
 
@@ -242,7 +244,9 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(results[0]?.score).toBe(1)
     expect(results[0]?.partialMatch).toBeUndefined()
 
-    const mainQuery = executed.find((q) => q.sql.toLowerCase().includes('count(distinct combined.word_slot)'))
+    const mainQuery = executed.find((q) =>
+      q.sql.toLowerCase().includes('coalesce(bit_count((bit_or(1::bigint << combined.word_slot))::bit(64)), 0)'),
+    )
     expect(mainQuery).toBeDefined()
     expect(mainQuery!.sql.toLowerCase()).toContain('case when')
     const alphaHashes = [hashSearchToken('alpha', plainKey).hash, hashSearchToken('alpha', encKey).hash]
@@ -261,6 +265,7 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(singleQuery).toBeDefined()
     expect(singleQuery!.sql.toLowerCase()).toContain('0::integer as word_slot')
     expect(singleQuery!.sql.toLowerCase()).not.toContain('count(distinct')
+    expect(singleQuery!.sql.toLowerCase()).not.toContain('bit_or(')
     expect(singleQuery!.parameters).toContainEqual(alphaHashes)
     expect(singleResults).toHaveLength(1)
     expect(singleResults[0]?.score).toBe(1)
