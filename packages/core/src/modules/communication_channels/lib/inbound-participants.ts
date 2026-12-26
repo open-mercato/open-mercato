@@ -29,7 +29,9 @@ function readPayloadAddresses(value: unknown): PayloadAddress[] {
 }
 
 export function sameInboundRecipients(stored: Record<string, unknown>, incoming: Record<string, unknown>): boolean {
-  const keys = (value: unknown) => readPayloadAddresses(value).map(({ address }) => address.trim().toLowerCase()).sort()
+  const keys = (value: unknown) => readPayloadAddresses(value)
+    .map(({ address }) => address.trim().toLowerCase())
+    .sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
   return ['to', 'cc', 'bcc'].every((role) => {
     const previous = keys(stored[role])
     const current = keys(incoming[role])
