@@ -269,6 +269,7 @@ describe('wms validator rules', () => {
       receivedQty: 4,
       performedBy: '99999999-9999-4999-8999-999999999999',
       targetStagingLocationId: '66666666-6666-4666-8666-666666666666',
+      rejectionReason: 'Damaged carton',
     }
     for (const qcStatus of ['passed', 'failed'] as const) {
       const missingTarget = asnReceiveLineSchema.safeParse({ ...base, qcStatus })
@@ -312,6 +313,36 @@ describe('wms validator rules', () => {
         rejectionReason: 'Damaged carton',
       }),
     ).toMatchObject({ qcStatus: 'failed', targetReceivedQty: 4 })
+  })
+
+  it('requires a rejection reason for QC-fail on ASN receive and scan receive', () => {
+    const base = {
+      ...scoped,
+      asnId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      lineId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      receivedQty: 4,
+      targetReceivedQty: 4,
+      performedBy: '99999999-9999-4999-8999-999999999999',
+    }
+    const schemas = [
+      { schema: asnReceiveLineSchema, payload: base },
+      { schema: scanReceiveSchema, payload: { ...base, locationCode: 'STG-A' } },
+    ]
+    for (const { schema, payload } of schemas) {
+      for (const rejectionReason of [undefined, '', '   ']) {
+        const result = schema.safeParse({ ...payload, qcStatus: 'failed', rejectionReason })
+        expect(result.success).toBe(false)
+        expect(result.error?.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ path: ['rejectionReason'], message: 'rejection_reason_required' }),
+          ]),
+        )
+      }
+      expect(schema.safeParse({ ...payload, qcStatus: 'passed' }).success).toBe(true)
+      expect(
+        schema.safeParse({ ...payload, qcStatus: 'failed', rejectionReason: 'Damaged carton' }).success,
+      ).toBe(true)
+    }
   })
 
   it('allows null targetLocationId on putaway create (MVP)', () => {
