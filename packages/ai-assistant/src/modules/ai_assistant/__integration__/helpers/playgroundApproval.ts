@@ -37,4 +37,11 @@ export async function openPlaygroundApproval(
   await composer.fill('Show me the proposed change.')
   await composer.press('Enter')
   await expect(turns).toHaveCount(previousTurns + 1)
+
+  // On narrow screens the OSS notice can cover the card's action buttons.
+  const notice = page.getByTestId('enterprise-gdpr-notice')
+  if (await notice.isVisible()) {
+    await notice.getByRole('button', { name: /^(Dismiss|Zamknij)$/ }).click()
+    await expect(notice).toBeHidden()
+  }
 }
