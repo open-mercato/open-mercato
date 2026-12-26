@@ -642,6 +642,10 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
     path: 'packages/enterprise/src/modules/maintenance/__tests__/store.test.ts',
     reason: 'Package-local unit test — `apps` is a synthetic temp-dir path and `process.cwd()` only asserts the argument passed to a mocked `createRequire`; it reads nothing outside packages/enterprise.',
   },
+  {
+    path: 'packages/shared/src/lib/crud/__tests__/enricher-presence-cross-process.integration.test.ts',
+    reason: 'Package-local integration test — reads only its own `packages/shared/dist` build output and a per-test `mkdtemp` fixture directory; it does not audit or read other packages.',
+  },
 ]
 
 const CROSS_PACKAGE_ANCHOR = /findRepoRoot|process\.cwd\(\)/

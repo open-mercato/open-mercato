@@ -236,6 +236,18 @@ const salesOrderInventoryEnricher: ResponseEnricher<SalesOrderRecord, SalesOrder
   priority: 40,
   timeout: 2000,
   fallback: EMPTY_ENRICHMENT,
+  presenceGuard: {
+    tables: [
+      'wms_inventory_reservations',
+      'wms_inventory_balances',
+      'wms_warehouses',
+      'wms_sales_order_warehouse_assignments',
+      'wms_asns',
+    ],
+    emptyValue: EMPTY_ENRICHMENT,
+    when: isSalesOrderInventoryEnabled,
+    ttlMs: WMS_ENRICHER_CACHE_TTL_MS,
+  },
   // Reads reservations, balances, the primary warehouse and the explicit
   // assignment, so it depends on both the inventory and the warehouse tags.
   cache: {

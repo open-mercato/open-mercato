@@ -206,7 +206,39 @@ describe('mutation-policy route (Step 5.4)', () => {
       expect(response.status).toBe(200)
       const json = await response.json()
       expect(json.codeDeclared).toBe('confirm-required')
+      expect(json.effectivePolicy).toBe('read-only')
+      expect(json.overrideIgnored).toBe(false)
       expect(json.override.mutationPolicy).toBe('read-only')
+    })
+
+    it('reports effectivePolicy and overrideIgnored when a stored override would escalate', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          mutationPolicy: 'confirm-required',
+        }),
+      ])
+      repoGetMock.mockResolvedValueOnce({
+        id: 'row-stale',
+        agentId: 'catalog.assistant',
+        mutationPolicy: 'destructive-confirm-required',
+        notes: 'legacy stored override',
+        createdByUserId: 'user-1',
+        createdAt: new Date('2026-04-17T00:00:00Z'),
+        updatedAt: new Date('2026-04-18T00:00:00Z'),
+      })
+
+      const response = await GET(
+        buildRequest(null, 'GET') as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(200)
+      const json = await response.json()
+      expect(json.codeDeclared).toBe('confirm-required')
+      expect(json.effectivePolicy).toBe('confirm-required')
+      expect(json.overrideIgnored).toBe(true)
+      expect(json.override.mutationPolicy).toBe('destructive-confirm-required')
     })
   })
 
@@ -286,7 +318,27 @@ describe('mutation-policy route (Step 5.4)', () => {
       expect(repoSetMock).not.toHaveBeenCalled()
     })
 
-    it('rejects escalation (destructive-confirm-required agent → confirm-required override)', async () => {
+    it('rejects escalation (confirm-required agent → destructive-confirm-required override)', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          mutationPolicy: 'confirm-required',
+        }),
+      ])
+      const response = await POST(
+        buildRequest({ mutationPolicy: 'destructive-confirm-required' }) as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(400)
+      const json = await response.json()
+      expect(json.code).toBe('escalation_not_allowed')
+      expect(json.codeDeclared).toBe('confirm-required')
+      expect(json.requested).toBe('destructive-confirm-required')
+      expect(repoSetMock).not.toHaveBeenCalled()
+    })
+
+    it('accepts tightening (destructive-confirm-required agent → confirm-required override) with 200', async () => {
       seedAgentRegistryForTests([
         makeAgent({
           id: 'catalog.assistant',
@@ -298,9 +350,12 @@ describe('mutation-policy route (Step 5.4)', () => {
         buildRequest({ mutationPolicy: 'confirm-required' }) as any,
         buildParams('catalog.assistant'),
       )
-      expect(response.status).toBe(400)
+      expect(response.status).toBe(200)
       const json = await response.json()
-      expect(json.code).toBe('escalation_not_allowed')
+      expect(json.ok).toBe(true)
+      expect(json.override.mutationPolicy).toBe('confirm-required')
+      expect(json.codeDeclared).toBe('destructive-confirm-required')
+      expect(repoSetMock).toHaveBeenCalledTimes(1)
     })
 
     it('accepts a downgrade (confirm-required → read-only) with 200', async () => {

@@ -11,7 +11,7 @@ import {
   getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
-import { createRoleFixture, deleteRoleIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/authFixtures'
+import { deleteRoleIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/authFixtures'
 import { matchFeature } from '@open-mercato/shared/lib/auth/featureMatch'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -289,6 +289,7 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
     const stamp = Date.now()
     const tenantIds: string[] = []
     const employeeRoleIds: string[] = []
+    const seededRoleIdsToDelete: string[] = []
 
     const readRoleFeatures = async (roleId: string, tenantId: string): Promise<string[]> => {
       const response = await apiRequest(
@@ -322,7 +323,21 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
         expect(tenantResponse.status(), 'POST /api/directory/tenants should return 201').toBe(201)
         const tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'tenant id')
         tenantIds.push(tenantId)
-        employeeRoleIds.push(await createRoleFixture(request, superadminToken, { name: 'employee', tenantId }))
+        const seedResult = runMercatoCapture(['auth', 'seed-roles', '--tenant', tenantId])
+        expect(seedResult.status, `seed-roles failed for ${tenantId}:\n${seedResult.output}`).toBe(0)
+        const seededRolesResponse = await apiRequest(
+          request,
+          'GET',
+          `/api/auth/roles?pageSize=100&tenantId=${encodeURIComponent(tenantId)}`,
+          { token: superadminToken },
+        )
+        expect(seededRolesResponse.status()).toBe(200)
+        const seededRoles = (await readJsonSafe<{ items?: Array<{ id?: string; name?: string; tenantId?: string | null }> }>(seededRolesResponse))?.items ?? []
+        for (const role of seededRoles) {
+          if (role.id && role.tenantId === tenantId) seededRoleIdsToDelete.push(role.id)
+        }
+        const employeeRole = seededRoles.find((role) => role.name === 'employee' && role.tenantId === tenantId)
+        employeeRoleIds.push(expectId(employeeRole?.id, `seeded employee role id for ${tenantId}`))
       }
       const [tenantA, tenantB] = tenantIds
       const [roleA, roleB] = employeeRoleIds
@@ -350,7 +365,7 @@ test.describe('TC-AUTH-033: auth sync-role-acls CLI', () => {
       expect(await readRoleFeatures(roleA, tenantA)).toContain(employeeDefault)
       expect(await readRoleFeatures(roleB, tenantB), 'a --tenant retry must not touch another tenant').toEqual([])
     } finally {
-      for (const roleId of employeeRoleIds) {
+      for (const roleId of seededRoleIdsToDelete) {
         await deleteRoleIfExists(request, superadminToken, roleId)
       }
       for (const tenantId of tenantIds) {

@@ -214,7 +214,8 @@ export const enabledModules: ModuleEntry[] = [
   // OM_ENABLE_ENTERPRISE_MODULES + OM_ENABLE_ENTERPRISE_MODULES_AGENTS.
   { id: 'translations', from: '@open-mercato/core' },
   { id: 'scheduler', from: '@open-mercato/scheduler' },
-  { id: 'inbox_ops', from: '@open-mercato/core' },
+  // To enable Inbox Ops, run yarn add @open-mercato/inbox-ops, then uncomment the registration.
+  // { id: 'inbox_ops', from: '@open-mercato/inbox-ops' },
   { id: 'payment_gateways', from: '@open-mercato/core' },
   { id: 'checkout', from: '@open-mercato/checkout' },
   { id: 'documents', from: '@open-mercato/documents' },

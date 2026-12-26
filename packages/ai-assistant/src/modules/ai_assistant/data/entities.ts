@@ -590,9 +590,9 @@ export class AiTokenUsageDaily {
  * equals the MOST RESTRICTIVE of `{ code-declared, override }`. Escalation is
  * a code-level change and is rejected at the route layer.
  *
- * Hierarchy (most restrictive → least): `read-only` < `destructive-confirm-required`
- * < `confirm-required`. The route never allows an override to widen the
- * code-declared policy.
+ * Hierarchy (most restrictive → least): `read-only` < `confirm-required`
+ * < `destructive-confirm-required`. The route never allows an override to
+ * widen the code-declared policy.
  */
 /**
  * Tenant-scoped allowlist clipping which providers and models the runtime is

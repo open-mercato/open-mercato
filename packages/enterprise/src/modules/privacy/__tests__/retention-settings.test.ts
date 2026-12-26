@@ -250,12 +250,14 @@ describe('privacy retention settings service & helpers', () => {
     jest.clearAllMocks()
   })
 
-  it('preserves existing privacy:retention-sweep worker queue metadata', () => {
+  it('preserves existing privacy:retention-sweep worker id on hyphenated queue metadata', () => {
     expect(retentionSweepWorkerMeta).toEqual({
       queue: PRIVACY_RETENTION_QUEUE,
       id: 'privacy:retention-sweep',
       concurrency: 1,
     })
+    expect(PRIVACY_RETENTION_QUEUE).toBe('privacy-retention-sweep')
+    expect(PRIVACY_RETENTION_QUEUE).not.toContain(':')
   })
 
   it('keeps all 5 locale files in sync for privacy.retention.* keys', () => {
