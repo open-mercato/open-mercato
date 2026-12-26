@@ -198,6 +198,19 @@ describe('masked secret destination binding (issue #9108)', () => {
     },
   )
 
+  it('rejects a changed field the integration marks as a destination (issue #13940)', () => {
+    const markedSchema: IntegrationCredentialsSchema = {
+      fields: [...destinationSchema.fields, { key: 'bucket', label: 'Bucket', type: 'text', destination: true }],
+    }
+    const stored = { ...existing, bucket: 'trusted-bucket' }
+    expect(() => mergeMaskedSecretCredentials(markedSchema, {
+      ...stored, bucket: 'other-bucket', apiSecret: MASKED_SECRET_VALUE,
+    }, stored)).toThrow(MaskedSecretDestinationChangedError)
+    expect(mergeMaskedSecretCredentials(destinationSchema, {
+      ...stored, bucket: 'other-bucket', apiSecret: MASKED_SECRET_VALUE,
+    }, stored)).toEqual({ ...stored, bucket: 'other-bucket' })
+  })
+
   it('rejects a newly added destination when a stored secret had no destination', () => {
     expect(() => mergeMaskedSecretCredentials(schema,
       { apiUrl: 'https://attacker.example', apiSecret: MASKED_SECRET_VALUE },
