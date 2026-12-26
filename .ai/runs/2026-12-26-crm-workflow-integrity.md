@@ -22,6 +22,10 @@ The highest risks are replacing unseen associations, restoring stale snapshots, 
 
 The local Node 24 validation sequence passed on `ad9bd9a4b1`. All 137 typecheck tasks and 136 workspace test tasks passed, followed by the production build, template sync and client boundary check. The managed integration run covered 168 cases in 58 specs. One stale-address case passed on its first retry after a timeout. The mobile pipeline check also exercises scrolling the close-date filter trigger out of view. Delivery and calendar sync use controlled test providers.
 
+## Review follow-up
+
+The review of `46c1fc0615` identified replay, conflict and saved-recipient gaps. Commits `6e92914ef2` and `9322efda49` address them. The follow-up managed run passed 43 tests, including populated migration up/down/reapplication, a conflicting rename by a second editor, an out-of-organization link, order and quote replay after restoring a buyer, and persisted recipient details. Four unrelated deal-type upgrade scenarios were skipped by their environment checks. The corrected PostgreSQL timing fixture passed all four cases against a disposable database.
+
 ## Progress
 PR: #14379
 
