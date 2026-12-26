@@ -17,6 +17,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
       },
     ],
     loadAuthorizedPreview: async (entityId, ctx) => {
+      if (typeof window !== 'undefined') return { title: 'Inbox Email', subtitle: entityId }
       const { loadInboxEmailPreview } = await import('./lib/messageObjectPreviews')
       return loadInboxEmailPreview(entityId, ctx, ctx.container.resolve('em'))
     },

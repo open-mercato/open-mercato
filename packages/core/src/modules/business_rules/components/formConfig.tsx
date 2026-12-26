@@ -2,7 +2,6 @@
 
 import * as React from 'react'
 import { z } from 'zod'
-import defaultMessages from '../i18n/en.json'
 import type { CrudField, CrudFormGroup, CrudCustomFieldRenderProps } from '@open-mercato/ui/backend/CrudForm'
 import {
   refineEffectiveDateRange,
@@ -41,35 +40,35 @@ export type BusinessRuleFormValues = {
  * Localized Form Validation Schema Factory
  * Produces a client-side Zod schema with translated validation messages.
  */
-export function createBusinessRuleFormSchema(t: (key: string) => string) {
+export function createBusinessRuleFormSchema(t: (key: string, fallback?: string) => string) {
   return z
     .object({
       ruleId: z
         .string()
-        .min(1, t('business_rules.rules.form.validation.ruleIdRequired'))
-        .max(50, t('business_rules.rules.form.validation.ruleIdMaxLength')),
+        .min(1, t('business_rules.rules.form.validation.ruleIdRequired', 'Enter a rule ID.'))
+        .max(50, t('business_rules.rules.form.validation.ruleIdMaxLength', 'Rule ID must be at most 50 characters long.')),
       ruleName: z
         .string()
-        .min(1, t('business_rules.rules.form.validation.ruleNameRequired'))
-        .max(200, t('business_rules.rules.form.validation.ruleNameMaxLength')),
+        .min(1, t('business_rules.rules.form.validation.ruleNameRequired', 'Enter a rule name.'))
+        .max(200, t('business_rules.rules.form.validation.ruleNameMaxLength', 'Rule name must be at most 200 characters long.')),
       description: z
         .string()
-        .max(5000, t('business_rules.rules.form.validation.descriptionMaxLength'))
+        .max(5000, t('business_rules.rules.form.validation.descriptionMaxLength', 'Description must be at most 5000 characters long.'))
         .optional()
         .nullable(),
       ruleType: ruleTypeSchema,
       ruleCategory: z
         .string()
-        .max(50, t('business_rules.rules.form.validation.ruleCategoryMaxLength'))
+        .max(50, t('business_rules.rules.form.validation.ruleCategoryMaxLength', 'Category must be at most 50 characters long.'))
         .optional()
         .nullable(),
       entityType: z
         .string()
-        .min(1, t('business_rules.rules.form.validation.entityTypeRequired'))
-        .max(50, t('business_rules.rules.form.validation.entityTypeMaxLength')),
+        .min(1, t('business_rules.rules.form.validation.entityTypeRequired', 'Select an entity type.'))
+        .max(50, t('business_rules.rules.form.validation.entityTypeMaxLength', 'Entity type must be at most 50 characters long.')),
       eventType: z
         .string()
-        .max(50, t('business_rules.rules.form.validation.eventTypeMaxLength'))
+        .max(50, t('business_rules.rules.form.validation.eventTypeMaxLength', 'Event type must be at most 50 characters long.'))
         .optional()
         .nullable(),
       conditionExpression: z.any(), // Validated by custom validator
@@ -85,7 +84,7 @@ export function createBusinessRuleFormSchema(t: (key: string) => string) {
       refineEffectiveDateRange(
         data,
         ctx,
-        t('business_rules.rules.form.errors.effectiveToBeforeFrom'),
+        t('business_rules.rules.form.errors.effectiveToBeforeFrom', 'Effective To must be later than Effective From'),
       ),
     )
 }
@@ -95,14 +94,14 @@ export function createBusinessRuleFormSchema(t: (key: string) => string) {
  * Prefer `createBusinessRuleFormSchema(t)` in React components.
  */
 export const businessRuleFormSchema = createBusinessRuleFormSchema(
-  (key) => defaultMessages[key as keyof typeof defaultMessages] ?? key,
+  (key, fallback) => fallback ?? key,
 )
 
 export const createRuleSetFormSchema = (t: (key: string) => string) =>
   z.object({
     setId: z.string().min(1, t('business_rules.sets.form.validation.setIdRequired')).max(50),
     setName: z.string().min(1, t('business_rules.sets.form.validation.setNameRequired')).max(200),
-    description: z.string().max(5000, t('business_rules.rules.form.validation.descriptionMaxLength')).optional().nullable(),
+    description: z.string().max(5000, t('business_rules.rules.form.validation.descriptionMaxLength', 'Description must be at most 5000 characters long.')).optional().nullable(),
     enabled: z.boolean().optional(),
   })
 

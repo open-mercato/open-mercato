@@ -4,7 +4,7 @@ export const WEBHOOK_SECRET_ROTATION_GRACE_ENV_VAR = 'OM_WEBHOOKS_SECRET_ROTATIO
 export const DEFAULT_WEBHOOK_SECRET_ROTATION_GRACE_MS = 24 * 60 * 60 * 1000 // 24 hours
 
 export type ResolveSecretRotationGraceOptions = {
-  env?: NodeJS.ProcessEnv
+  env?: Readonly<Record<string, string | undefined>>
 }
 
 export function resolveWebhookSecretRotationGraceMs(
