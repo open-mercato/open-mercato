@@ -121,7 +121,16 @@ function makeEm(row: Record<string, unknown> | null) {
 function makeCtx(
   auth: Record<string, unknown> | null,
   em: Record<string, unknown>,
-  options: { grantedQueueFeatures?: boolean; selectedOrganizationId?: string | null } = {},
+  options: {
+    grantedQueueFeatures?: boolean
+    selectedOrganizationId?: string | null
+    organizationScope?: {
+      tenantId: string | null
+      selectedId: string | null
+      filterIds: string[] | null
+      allowedIds: string[] | null
+    } | null
+  } = {},
 ): CommandRuntimeContext {
   const rbacService = {
     userHasAllFeatures: jest.fn().mockResolvedValue(options.grantedQueueFeatures ?? false),
@@ -129,6 +138,7 @@ function makeCtx(
   const dataEngine = { emitOrmEntityEvent: jest.fn(), markOrmEntityChange: jest.fn() }
   return {
     auth,
+    organizationScope: options.organizationScope,
     selectedOrganizationId: options.selectedOrganizationId ?? (auth?.orgId as string | null) ?? null,
     container: {
       resolve: jest.fn((name: string) => {
@@ -242,7 +252,10 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
       const ctx = makeCtx(
         { sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A },
         em,
-        { grantedQueueFeatures: false },
+        {
+          grantedQueueFeatures: false,
+          organizationScope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null },
+        },
       )
       const logEntry = makeLogEntry(kind, queueOverrides)
 
@@ -271,7 +284,10 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
       const ctx = makeCtx(
         { sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A },
         em,
-        { grantedQueueFeatures: true },
+        {
+          grantedQueueFeatures: true,
+          organizationScope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null },
+        },
       )
       const logEntry = makeLogEntry(kind, queueOverrides)
 
@@ -301,7 +317,11 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
       targetPayload: { mode: 'forged' },
     }
     const em = makeEm(makeSnapshot(badQueueOverrides))
-    const ctx = makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, em)
+    const ctx = makeCtx(
+      { sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A },
+      em,
+      { organizationScope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null } },
+    )
 
     await expect(
       commands.create.authorizeReplay!({
@@ -391,7 +411,11 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
     const tenantJob = makeSnapshot({ scopeType: 'tenant', tenantId: TENANT_A, organizationId: null })
     const baseEm = makeEm(null)
     const txEm = makeEm(tenantJob)
-    const ctx = makeCtx({ sub: 'admin-a', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, baseEm)
+    const ctx = makeCtx(
+      { sub: 'admin-a', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A },
+      baseEm,
+      { organizationScope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: null } },
+    )
     ctx.transactionalEm = txEm as unknown as NonNullable<CommandRuntimeContext['transactionalEm']>
 
     await expect(
@@ -404,5 +428,30 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
     ).resolves.toBeUndefined()
     expect(txEm.findOne).toHaveBeenCalled()
     expect(baseEm.fork).not.toHaveBeenCalled()
+  })
+
+  it.each(operations)('rejects an org-limited admin with 403 on %s of a tenant-wide schedule (#13945)', async (operation) => {
+    const commands = loadCommands()
+    const tenantOverrides = { scopeType: 'tenant', tenantId: TENANT_A, organizationId: null }
+    const em = makeEm(makeSnapshot(tenantOverrides))
+    const ctx = makeCtx(
+      { sub: 'admin-limited', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A },
+      em,
+      { organizationScope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A] } },
+    )
+
+    for (const kind of commandKinds) {
+      const logEntry = makeLogEntry(kind, tenantOverrides)
+      await expect(
+        commands[kind].authorizeReplay!({
+          operation,
+          input: (logEntry.commandPayload as { __redoInput: unknown }).__redoInput,
+          ctx,
+          logEntry,
+        } as CommandReplayAuthorizationArgs<unknown>),
+      ).rejects.toMatchObject({ status: 403 })
+    }
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.remove).not.toHaveBeenCalled()
   })
 })

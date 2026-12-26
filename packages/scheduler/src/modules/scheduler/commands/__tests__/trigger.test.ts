@@ -334,6 +334,143 @@ describe('scheduler.jobs.trigger', () => {
     expect(enqueue).not.toHaveBeenCalled()
   })
 
+  it('returns forbidden when an org-limited admin tries to manually trigger a tenant-wide schedule (#13945)', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'tenant', tenantId: 'tenant-a', organizationId: null }))
+    const ctx = makeCtx(
+      { ...tenantActor, orgId: 'org-a' },
+      em,
+      { userHasAllFeatures },
+      {
+        organizationScope: {
+          tenantId: 'tenant-a',
+          selectedId: 'org-a',
+          filterIds: ['org-a'],
+          allowedIds: ['org-a'],
+        },
+        selectedOrganizationId: 'org-a',
+      },
+    )
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+
+    expect(result.outcome).toBe('forbidden')
+    expect(result.scheduleName).toBeNull()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('returns forbidden for a restricted admin even when filterIds is null (forged All organizations)', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'tenant', tenantId: 'tenant-a', organizationId: null }))
+    const ctx = makeCtx(
+      { ...tenantActor, orgId: null },
+      em,
+      { userHasAllFeatures },
+      {
+        organizationScope: {
+          tenantId: 'tenant-a',
+          selectedId: null,
+          filterIds: null,
+          allowedIds: ['org-a'],
+        },
+        selectedOrganizationId: null,
+      },
+    )
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+
+    expect(result.outcome).toBe('forbidden')
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('allows an all-organizations admin to manually trigger a tenant-wide schedule from either home org or All organizations', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'tenant', tenantId: 'tenant-a', organizationId: null }))
+    const scopes = [
+      { tenantId: 'tenant-a', selectedId: 'org-a', filterIds: ['org-a'], allowedIds: null },
+      { tenantId: 'tenant-a', selectedId: null, filterIds: null, allowedIds: null },
+    ]
+
+    for (const organizationScope of scopes) {
+      const ctx = makeCtx(
+        { ...tenantActor, orgId: organizationScope.selectedId },
+        em,
+        { userHasAllFeatures },
+        { organizationScope, selectedOrganizationId: organizationScope.selectedId },
+      )
+      const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+      expect(result.outcome).toBe('enqueued')
+    }
+  })
+
+  it('refuses a tenant-wide trigger when rbacService.resolveFeatureOrganizationAccess reports restricted feature scope', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'tenant', tenantId: 'tenant-a', organizationId: null }))
+    const resolveFeatureOrganizationAccess = jest.fn().mockResolvedValue({ unrestricted: false })
+    const ctx = makeCtx(
+      { ...tenantActor, orgId: 'org-a' },
+      em,
+      { userHasAllFeatures, resolveFeatureOrganizationAccess },
+      {
+        organizationScope: {
+          tenantId: 'tenant-a',
+          selectedId: 'org-a',
+          filterIds: ['org-a'],
+          allowedIds: null,
+        },
+        selectedOrganizationId: 'org-a',
+      },
+    )
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+
+    expect(result.outcome).toBe('forbidden')
+    expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith(ACTOR_ID, ['scheduler.jobs.trigger'], {
+      tenantId: 'tenant-a',
+    })
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('reports failed instead of throwing when resolveFeatureOrganizationAccess errors during tenant-wide trigger', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'tenant', tenantId: 'tenant-a', organizationId: null }))
+    const resolveFeatureOrganizationAccess = jest.fn().mockRejectedValue(new Error('rbac outage'))
+    const ctx = makeCtx(
+      { ...tenantActor, orgId: 'org-a' },
+      em,
+      { userHasAllFeatures, resolveFeatureOrganizationAccess },
+      {
+        organizationScope: {
+          tenantId: 'tenant-a',
+          selectedId: 'org-a',
+          filterIds: ['org-a'],
+          allowedIds: null,
+        },
+        selectedOrganizationId: 'org-a',
+      },
+    )
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+
+    expect(result).toMatchObject({ outcome: 'failed', queueJobId: null, error: 'rbac outage' })
+    expect(mockReportError).toHaveBeenCalledWith(
+      new Error('Tenant-wide trigger organization scope check failed'),
+      { module: 'scheduler', code: 'scheduler.tenant_wide_trigger_scope_check_failed' },
+    )
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('returns forbidden for a direct caller without organizationScope when actor is bound to an organization', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'tenant', tenantId: 'tenant-a', organizationId: null }))
+    const ctx = makeCtx({ ...tenantActor, orgId: 'org-a' }, em)
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+
+    expect(result.outcome).toBe('forbidden')
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('refuses a command schedule the triggering user is not authorized to run, instead of enqueueing it', async () => {
     // The worker gates the run with this same assertion and can only throw when it
     // refuses, which BullMQ retries forever while the caller has already been told
