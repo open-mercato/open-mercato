@@ -56,8 +56,8 @@ Migrate `packages/core/src/modules/customers/lib/perfSeed/` onto the shared `@op
 
 ### Phase 2: Generator, setup, catalog, verify, and orchestration
 
-- [ ] 2.1 Migrate `generator.ts`, `setup.ts`, and `catalog.ts` onto shared PRNG, date, and manifest helpers
-- [ ] 2.2 Migrate `verify.ts` and `run.ts` onto shared guards, schema inspection, and encryption resolution
+- [x] 2.1 Migrate `generator.ts`, `setup.ts`, and `catalog.ts` onto shared PRNG, date, and manifest helpers — 7cba5aa325f
+- [x] 2.2 Migrate `verify.ts` and `run.ts` onto shared guards, schema inspection, and encryption resolution — e381b467508
 
 ### Phase 3: Tests, docs, and validation
 
