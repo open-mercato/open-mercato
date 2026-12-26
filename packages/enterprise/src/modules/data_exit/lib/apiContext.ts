@@ -97,6 +97,22 @@ export async function apiError(code: string, status: number, extra: Record<strin
   return NextResponse.json({ error: message, code, ...extra }, { status })
 }
 
+export async function handleErasureTargetAuthError(error: unknown): Promise<NextResponse | null> {
+  if (error instanceof DataExitError && error.code === 'erasure_forbidden') {
+    if (error.message && error.message !== 'erasure_forbidden') {
+      return NextResponse.json({ error: error.message, code: 'erasure_forbidden' }, { status: 403 })
+    }
+    return apiError('erasure_forbidden', 403)
+  }
+  if (error instanceof DataExitError && error.code === 'not_found') {
+    if (error.message && error.message !== 'not_found') {
+      return NextResponse.json({ error: error.message, code: 'not_found' }, { status: 404 })
+    }
+    return apiError('not_found', 404)
+  }
+  return null
+}
+
 export async function resolveDataExitRequest(
   req: Request,
 ): Promise<{ ok: true; ctx: DataExitRequestContext } | { ok: false; response: NextResponse }> {
