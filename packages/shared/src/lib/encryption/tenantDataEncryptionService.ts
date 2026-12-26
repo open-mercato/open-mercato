@@ -118,9 +118,13 @@ async function queryEncryptionMapsWithKysely(
     : params.entityIds !== undefined
       ? sql`and entity_id in (${sql.join(params.entityIds.map((id) => sql`${id}`))})`
       : sql``
-  const scopeClause = params.organizationId == null
-    ? sql`(tenant_id is not distinct from ${params.tenantId} or (tenant_id is null and organization_id is null))`
-    : sql`((tenant_id is not distinct from ${params.tenantId} and (organization_id = ${params.organizationId} or organization_id is null)) or (tenant_id is null and organization_id is null))`
+  const scopeClause = params.tenantId == null
+    ? params.organizationId == null
+      ? sql`tenant_id is null`
+      : sql`(tenant_id is null and (organization_id = ${params.organizationId} or organization_id is null))`
+    : params.organizationId == null
+      ? sql`(tenant_id = ${params.tenantId} or (tenant_id is null and organization_id is null))`
+      : sql`((tenant_id = ${params.tenantId} and (organization_id = ${params.organizationId} or organization_id is null)) or (tenant_id is null and organization_id is null))`
   const limitClause = params.limit !== undefined ? sql`limit ${params.limit}` : sql``
   const result = await sql<Record<string, unknown>>`
     select entity_id, tenant_id, organization_id, fields_json
@@ -162,10 +166,10 @@ function sameScopeId(value: string | null, expected: string | null): boolean {
 
 /**
  * Most live map rows one scope read may return. A tenant-wide scope covers every organization of
- * the tenant, so a tenant with very many organizations exceeds it; its policies are then read one
- * entity at a time, as before.
+ * the tenant, so a cap of 10,000 keeps multi-org tenants (e.g. 25–100+ organizations) on a single
+ * indexed scope read while pathological tenants still degrade gracefully to per-entity/batched reads.
  */
-const SCOPE_ROWS_LIMIT = 1_000
+export const SCOPE_ROWS_LIMIT = 10_000
 
 type MapScope = Pick<MapCacheKey, 'tenantId' | 'organizationId'>
 
@@ -173,16 +177,28 @@ function scopeCacheKey(scope: MapScope): string {
   return ['encmap-scope', scope.tenantId ?? 'null', scope.organizationId ?? 'null'].join(':')
 }
 
-function readMapScopeFilter(scope: MapScope): { clause: string; parameters: Array<string | null> } {
+function readMapScopeFilter(scope: MapScope): { clause: string; parameters: string[] } {
+  if (scope.tenantId == null) {
+    if (scope.organizationId == null) {
+      return {
+        clause: 'tenant_id is null',
+        parameters: [],
+      }
+    }
+    return {
+      clause: '(tenant_id is null and (organization_id = ? or organization_id is null))',
+      parameters: [scope.organizationId],
+    }
+  }
   if (scope.organizationId == null) {
     return {
-      clause: '(tenant_id is not distinct from ? or (tenant_id is null and organization_id is null))',
-      parameters: [scope.tenantId ?? null],
+      clause: '(tenant_id = ? or (tenant_id is null and organization_id is null))',
+      parameters: [scope.tenantId],
     }
   }
   return {
-    clause: '((tenant_id is not distinct from ? and (organization_id = ? or organization_id is null)) or (tenant_id is null and organization_id is null))',
-    parameters: [scope.tenantId ?? null, scope.organizationId],
+    clause: '((tenant_id = ? and (organization_id = ? or organization_id is null)) or (tenant_id is null and organization_id is null))',
+    parameters: [scope.tenantId, scope.organizationId],
   }
 }
 
@@ -1408,22 +1424,17 @@ export class TenantDataEncryptionService {
     if (!conn) {
       throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
     }
-    const includeAllOrganizations = key.organizationId == null
-    const scopeClause = includeAllOrganizations
-      ? 'tenant_id is not distinct from ?'
-      : '(tenant_id is not distinct from ? and (organization_id = ? or organization_id is null))'
+    const filter = readMapScopeFilter({ tenantId: key.tenantId, organizationId: key.organizationId })
     const sqlQuery = `
       select entity_id, tenant_id, organization_id, fields_json
       from encryption_maps
       where entity_id = ?
         and is_active = true
         and deleted_at is null
-        and (${scopeClause} or (tenant_id is null and organization_id is null))
+        and ${filter.clause}
       order by organization_id asc, created_at asc, id asc
     `
-    const params = includeAllOrganizations
-      ? [key.entityId, key.tenantId]
-      : [key.entityId, key.tenantId, key.organizationId]
+    const params = [key.entityId, ...filter.parameters]
     const rows = await conn.execute(sqlQuery, params)
     const records = Array.isArray(rows)
       ? rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
@@ -1638,21 +1649,19 @@ export class TenantDataEncryptionService {
             organizationId: organizationId ?? null,
           })
         }
-        const includeAllOrganizations = organizationId == null
-        const scopeClause = includeAllOrganizations
-          ? 'tenant_id is not distinct from ?'
-          : '(tenant_id is not distinct from ? and (organization_id = ? or organization_id is null))'
+        const filter = readMapScopeFilter({
+          tenantId: tenantId ?? null,
+          organizationId: organizationId ?? null,
+        })
         const placeholders = candidates.map(() => '?').join(', ')
-        const parameters = includeAllOrganizations
-          ? [...candidates, tenantId ?? null]
-          : [...candidates, tenantId ?? null, organizationId]
+        const parameters = [...candidates, ...filter.parameters]
         const rows = await connection!.execute(`
           select entity_id, tenant_id, organization_id, fields_json
           from encryption_maps
           where entity_id in (${placeholders})
             and is_active = true
             and deleted_at is null
-            and (${scopeClause} or (tenant_id is null and organization_id is null))
+            and ${filter.clause}
           order by organization_id asc, created_at asc, id asc
         `, parameters)
         return Array.isArray(rows)
