@@ -20,17 +20,26 @@ export type MeilisearchDriverOptions = {
   indexPrefix?: string
   defaultLimit?: number
   timeoutMs?: number
+  taskTimeoutMs?: number
   encryptionMapResolver?: (entityId: EntityId) => Promise<EncryptionMapEntry[]>
   fieldPolicyResolver?: (entityId: EntityId) => SearchFieldPolicy | undefined
 }
 
 const DEFAULT_MEILISEARCH_REQUEST_TIMEOUT_MS = 30_000
+const DEFAULT_MEILISEARCH_TASK_TIMEOUT_MS = 300_000
 
 function resolveMeilisearchTimeoutMs(explicit?: number): number {
   if (typeof explicit === 'number') return resolveTimeoutMs(explicit, DEFAULT_MEILISEARCH_REQUEST_TIMEOUT_MS)
   const raw = process.env.MEILISEARCH_REQUEST_TIMEOUT_MS
   const parsed = raw ? Number.parseInt(raw, 10) : undefined
   return resolveTimeoutMs(parsed, DEFAULT_MEILISEARCH_REQUEST_TIMEOUT_MS)
+}
+
+function resolveMeilisearchTaskTimeoutMs(explicit?: number): number {
+  if (typeof explicit === 'number') return resolveTimeoutMs(explicit, DEFAULT_MEILISEARCH_TASK_TIMEOUT_MS)
+  const raw = process.env.MEILISEARCH_TASK_TIMEOUT_MS?.trim()
+  const parsed = raw ? Number(raw) : undefined
+  return resolveTimeoutMs(parsed, DEFAULT_MEILISEARCH_TASK_TIMEOUT_MS)
 }
 
 export function createMeilisearchDriver(
@@ -41,6 +50,7 @@ export function createMeilisearchDriver(
   const indexPrefix = options?.indexPrefix ?? process.env.MEILISEARCH_INDEX_PREFIX ?? 'om'
   const defaultLimit = options?.defaultLimit ?? 20
   const requestTimeoutMs = resolveMeilisearchTimeoutMs(options?.timeoutMs)
+  const taskTimeoutMs = resolveMeilisearchTaskTimeoutMs(options?.taskTimeoutMs)
   const encryptionMapResolver = options?.encryptionMapResolver
   const fieldPolicyResolver = options?.fieldPolicyResolver
 
@@ -85,7 +95,7 @@ export function createMeilisearchDriver(
     if (!enqueued || typeof enqueued.taskUid !== 'number' || !Number.isFinite(enqueued.taskUid)) {
       throw new Error(`[internal] Meilisearch ${operation} did not return a taskUid`)
     }
-    const task = await meiliClient.tasks.waitForTask(enqueued.taskUid, { timeout: requestTimeoutMs })
+    const task = await meiliClient.tasks.waitForTask(enqueued.taskUid, { timeout: taskTimeoutMs })
     if (task.status === 'succeeded') return
     if (task.error?.code === 'index_not_found') {
       if (indexName) initializedIndexes.delete(indexName)
@@ -328,7 +338,7 @@ export function createMeilisearchDriver(
         throw error
       })
       if (!enqueued) return
-      const task = await meiliClient.tasks.waitForTask(enqueued.taskUid, { timeout: requestTimeoutMs })
+      const task = await meiliClient.tasks.waitForTask(enqueued.taskUid, { timeout: taskTimeoutMs })
       if (task.status !== 'succeeded' && task.error?.code !== 'index_not_found') {
         throw new Error(`[internal] Meilisearch deletion task ${task.uid} ended with status ${task.status}`)
       }

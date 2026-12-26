@@ -185,7 +185,18 @@ test('rejects capability-to-method mismatch and invalid MEILISEARCH_REQUEST_TIME
     await expect(
       resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_REQUEST_TIMEOUT_MS: badTimeout }),
     ).rejects.toMatchObject({ code: 'invalid_settings' })
+    await expect(
+      resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_TASK_TIMEOUT_MS: badTimeout }),
+    ).rejects.toMatchObject({ code: 'invalid_settings' })
   }
+
+  const validTaskTimeout = await resolveFulltextProvider([], {
+    MEILISEARCH_HOST: 'http://localhost:7700',
+    MEILISEARCH_REQUEST_TIMEOUT_MS: '15000',
+    MEILISEARCH_TASK_TIMEOUT_MS: '600000',
+  })
+  expect(validTaskTimeout?.definition.id).toBe('open-mercato/meilisearch')
+  expect(validTaskTimeout?.definition.fields).toContain('MEILISEARCH_TASK_TIMEOUT_MS')
 })
 
 test('isFulltextProviderError identifies branded and cross-realm errors', () => {
@@ -319,7 +330,18 @@ test('rejects capability-to-method mismatch and invalid MEILISEARCH_REQUEST_TIME
     await expect(
       resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_REQUEST_TIMEOUT_MS: badTimeout }),
     ).rejects.toMatchObject({ code: 'invalid_settings' })
+    await expect(
+      resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_TASK_TIMEOUT_MS: badTimeout }),
+    ).rejects.toMatchObject({ code: 'invalid_settings' })
   }
+
+  const validTaskTimeout = await resolveFulltextProvider([], {
+    MEILISEARCH_HOST: 'http://localhost:7700',
+    MEILISEARCH_REQUEST_TIMEOUT_MS: '15000',
+    MEILISEARCH_TASK_TIMEOUT_MS: '600000',
+  })
+  expect(validTaskTimeout?.definition.id).toBe('open-mercato/meilisearch')
+  expect(validTaskTimeout?.definition.fields).toContain('MEILISEARCH_TASK_TIMEOUT_MS')
 })
 
 test('isFulltextProviderError identifies branded and cross-realm errors', () => {

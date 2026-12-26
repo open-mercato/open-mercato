@@ -34,7 +34,7 @@ describe('Meilisearch driver clearIndex completion acknowledgement', () => {
       createMeilisearchDriver({
         host: 'http://meilisearch.test',
         indexPrefix: 'om',
-        timeoutMs: 12_345,
+        taskTimeoutMs: 12_345,
       }),
     )
 
@@ -81,7 +81,7 @@ describe('Meilisearch driver clearIndex completion acknowledgement', () => {
         }) as unknown as Meilisearch,
     )
 
-    const driver = createMeilisearchDriver({ host: 'http://meilisearch.test', timeoutMs: 5_000 })
+    const driver = createMeilisearchDriver({ host: 'http://meilisearch.test', taskTimeoutMs: 5_000 })
 
     await expect(driver.clearIndex!(TENANT_TARGET)).rejects.toThrow('timeout of 5000ms has exceeded on task 201')
     await expect(driver.clearIndex!(TENANT_TARGET)).rejects.toThrow(
@@ -150,7 +150,7 @@ describe('Meilisearch driver clearIndex completion acknowledgement', () => {
 
     expect(deleteAllDocuments).toHaveBeenCalledTimes(3)
     expect(waitForTask).toHaveBeenCalledTimes(1)
-    expect(waitForTask).toHaveBeenCalledWith(301, { timeout: 30_000 })
+    expect(waitForTask).toHaveBeenCalledWith(301, { timeout: 300_000 })
   })
 
   it('rejects empty or blank tenantId without calling Meilisearch', async () => {
@@ -193,7 +193,7 @@ describe('Meilisearch driver clearIndex completion acknowledgement', () => {
         }) as unknown as Meilisearch,
     )
 
-    const driver = createMeilisearchDriver({ host: 'http://meilisearch.test', timeoutMs: 8_000 })
+    const driver = createMeilisearchDriver({ host: 'http://meilisearch.test', taskTimeoutMs: 8_000 })
 
     await expect(driver.purge!('customers:customer_entity', TENANT_TARGET, 'org-1')).rejects.toThrow(
       '[internal] Meilisearch deleteByFilter task 401 ended with status failed (invalid_search_filter)',
