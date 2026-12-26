@@ -14,6 +14,7 @@ import { createRowEncryptor, loadCustomFieldDefIndex, type RowEncryptor } from '
 import {
   ENCRYPTION_ENTITY_BY_TABLE,
   buildBatch,
+  legacySeedRecordId,
   resolveEntityCount,
   seedRecordId,
   type GeneratedBatch,
@@ -323,8 +324,12 @@ async function runDatabaseSeed(input: {
       return SEED_PERF_EXIT.usage
     }
     if (decision.kind === 'fresh' && baseline.customer_entities > 0) {
-      const firstEntityId = seedRecordId({ profile, seed: options.seed, scope }, 'entity', 0)
-      const existingRows = await selectRowsByIds(db, 'customer_entities', scope, [firstEntityId])
+      const seedKey = { profile, seed: options.seed, scope }
+      const firstEntityIds = [
+        seedRecordId(seedKey, 'entity', 0),
+        legacySeedRecordId(seedKey, 'entity', 0),
+      ]
+      const existingRows = await selectRowsByIds(db, 'customer_entities', scope, firstEntityIds)
       const collisionGuard = checkFreshCollisionGuard({
         decisionKind: decision.kind,
         existingRowCount: existingRows.length,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { E as CoreEntities } from '#generated/entities.ids.generated'
 import { moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { restoreMoney } from '@open-mercato/shared/lib/money'
@@ -83,6 +84,26 @@ function idNamespace(ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>):
 
 export function seedRecordId(ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>, ...parts: Array<string | number>): string {
   return sharedSeedRecordId(idNamespace(ctx), ...parts)
+}
+
+/**
+ * Legacy pre-migration SHA-1 record ID helper retained solely for cross-upgrade
+ * collision detection against datasets seeded before PR #14393.
+ */
+export function legacySeedRecordId(
+  ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>,
+  ...parts: Array<string | number>
+): string {
+  const namespace = `${ctx.profile.id}|${ctx.seed}|${ctx.scope.tenantId}|${ctx.scope.organizationId}`
+  const digest = createHash('sha1').update(namespace).update('|').update(parts.join('|')).digest('hex')
+  const variant = ((parseInt(digest.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0')
+  return [
+    digest.slice(0, 8),
+    digest.slice(8, 12),
+    `5${digest.slice(13, 16)}`,
+    `${variant}${digest.slice(18, 20)}`,
+    digest.slice(20, 32),
+  ].join('-')
 }
 
 function rngFor(ctx: GeneratorContext, ...parts: Array<string | number>): Rng {

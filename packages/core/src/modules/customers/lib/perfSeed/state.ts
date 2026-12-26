@@ -1,3 +1,5 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
 import { z } from 'zod'
 import {
   advanceSeedState,
@@ -13,7 +15,6 @@ import {
   MANIFEST_FILE_NAME,
   markInsertFinished,
   pendingBatchRanges,
-  readSeedState as readSharedSeedState,
   resolveResumeAnchor,
   seedIdentityBaseSchema,
   STATE_FILE_NAME,
@@ -131,6 +132,40 @@ export function advanceState(
   })
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function isLegacyCustomersSeedState(value: unknown): boolean {
+  if (!isRecord(value) || value.version !== 1) return false
+  if (!isRecord(value.identity) || typeof value.identity.suite === 'string') return false
+  return typeof value.nextEntityIndex === 'number' && value.progress === undefined
+}
+
 export async function readSeedState(outDir: string): Promise<SeedState | null> {
-  return readSharedSeedState(outDir, seedStateSchema)
+  const filePath = path.join(outDir, STATE_FILE_NAME)
+  let raw: string
+  try {
+    raw = await fs.readFile(filePath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw error
+  }
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(raw)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`[internal] perfSeed: invalid seed checkpoint at ${filePath}: ${detail}`)
+  }
+  if (isLegacyCustomersSeedState(parsedJson)) {
+    throw new Error(
+      `Pre-migration seed checkpoint at ${filePath} uses the legacy customers perfSeed format (before the shared perfSeed kit migration) and cannot be resumed because deterministic IDs changed. Remove the old output directory and re-seed in a fresh test scope.`,
+    )
+  }
+  const parsed = seedStateSchema.safeParse(parsedJson)
+  if (!parsed.success) {
+    throw new Error(`[internal] perfSeed: invalid seed checkpoint at ${filePath}: ${parsed.error.message}`)
+  }
+  return parsed.data
 }

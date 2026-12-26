@@ -1,5 +1,13 @@
 import { hashPersonPhoneDigits } from '../../personPhoneLookup'
-import { buildBatch, buildEntityBundle, isCompanyIndex, planEntity, resolveEntityCount } from '../generator'
+import {
+  buildBatch,
+  buildEntityBundle,
+  isCompanyIndex,
+  legacySeedRecordId,
+  planEntity,
+  resolveEntityCount,
+  seedRecordId,
+} from '../generator'
 import { PERF_V1, PERF_V2 } from '../profile'
 import type { SqlRow } from '../types'
 import { buildTestContext, TEST_ANCHOR } from './fixtures'
@@ -33,6 +41,15 @@ describe('perf seed generator determinism', () => {
     const loner = buildEntityBundle(ctx, 17)
     expect(loner.plan).toMatchObject({ kind: 'person', bucket: 'light', interactionCount: 1, companyIndex: null, displayName: 'Kaliel Unibabababaro' })
     expect(loner.rows.customer_entities[0].primary_email).toBe('kaliel.unibabababaro.h@perf-mail.example')
+  })
+
+  it('retains the legacy SHA-1 entity-0 pin for cross-upgrade collision detection', () => {
+    const ctx = buildTestContext()
+    const legacyId = legacySeedRecordId(ctx, 'entity', 0)
+    const currentId = seedRecordId(ctx, 'entity', 0)
+    expect(legacyId).toBe('547afff3-f7f6-5807-b520-2ab1c37a61cf')
+    expect(currentId).toBe('52caf59d-83f7-5eda-b5a2-397fe39eb2d8')
+    expect(legacyId).not.toBe(currentId)
   })
 
   it('produces identical output for identical inputs and different output for another seed', () => {

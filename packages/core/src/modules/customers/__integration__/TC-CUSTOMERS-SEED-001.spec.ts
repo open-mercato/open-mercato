@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { config as loadEnv } from 'dotenv';
@@ -228,6 +228,76 @@ test('seed-perf validates tenant ownership and resumes an encrypted dataset with
 
     expect(runMercato([...validArgs, '--resume'])).toContain('resuming at entity 10/10');
     expect(await readRows()).toEqual(seeded);
+
+    // Pre-migration legacy checkpoint (flat nextEntityIndex, no identity.suite) is rejected clearly
+    const legacyOutDir = path.join(directory, 'legacy-out');
+    await mkdir(legacyOutDir, { recursive: true });
+    await writeFile(
+      path.join(legacyOutDir, 'seed-state.json'),
+      JSON.stringify({
+        version: 1,
+        identity: {
+          profile: 'perf-v1',
+          tier: 'XS',
+          seed: 42,
+          anchor: '2026-11-26',
+          scale: 0.005,
+          tenantId,
+          organizationId,
+          entityCount: 10,
+        },
+        nextEntityIndex: 4,
+        counts: { customer_entities: 4 },
+        baseline: { customer_entities: 0 },
+        startedAt: '2026-11-26T10:00:00Z',
+        updatedAt: '2026-11-26T10:01:00Z',
+        insertFinishedAt: null,
+      }),
+    );
+    const rejectedLegacy = runRejected([
+      'customers', 'seed-perf', '--tier', 'XS', '--scale', '0.005', '--batch', '4',
+      '--anchor', '2026-11-26', '--owners-file', ownersFile, '--out-dir', legacyOutDir,
+      '--tenant', tenantId, '--org', organizationId, '--resume',
+    ]);
+    expect(rejectedLegacy.status).toBe(2);
+    expect(rejectedLegacy.stderr).toContain('Pre-migration seed checkpoint');
+    expect(await readRows()).toEqual(seeded);
+
+    // Fresh --allow-non-empty run collides against a pre-migration SHA-1 entity-0 row
+    const legacySeed = 99;
+    const legacyDigest = createHash('sha1')
+      .update(`perf-v1|${legacySeed}|${tenantId}|${organizationId}|entity|0`)
+      .digest('hex');
+    const legacyVariant = ((parseInt(legacyDigest.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0');
+    const legacyEntity0Id = [
+      legacyDigest.slice(0, 8),
+      legacyDigest.slice(8, 12),
+      `5${legacyDigest.slice(13, 16)}`,
+      `${legacyVariant}${legacyDigest.slice(18, 20)}`,
+      legacyDigest.slice(20, 32),
+    ].join('-');
+    try {
+      await withClient(async (client) => {
+        await client.query(
+          `insert into customer_entities (id, organization_id, tenant_id, kind, display_name, is_active, created_at, updated_at)
+           values ($1, $2, $3, 'company', 'Legacy Seeded Co', true, now(), now())`,
+          [legacyEntity0Id, organizationId, tenantId],
+        );
+      });
+      const collisionOutDir = path.join(directory, 'collision-out');
+      const rejectedCollision = runRejected([
+        'customers', 'seed-perf', '--tier', 'XS', '--scale', '0.005', '--batch', '4',
+        '--seed', String(legacySeed), '--anchor', '2026-11-26', '--owners-file', ownersFile,
+        '--out-dir', collisionOutDir, '--tenant', tenantId, '--org', organizationId, '--allow-non-empty',
+      ]);
+      expect(rejectedCollision.status).toBe(2);
+      expect(rejectedCollision.stderr).toContain('This profile and seed already have rows in the selected scope');
+      expect(await readRows()).toHaveLength(seeded.length + 1);
+    } finally {
+      await withClient(async (client) => {
+        await client.query('delete from customer_entities where id = $1 and tenant_id = $2', [legacyEntity0Id, tenantId]);
+      });
+    }
   } finally {
     try {
       if (organizationId) {

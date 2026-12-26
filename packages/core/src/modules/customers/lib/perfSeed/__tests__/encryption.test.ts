@@ -273,4 +273,41 @@ describe('perf seed encryption wiring', () => {
     )
     expect(index.get('customers:customer_deal')?.get('estimated_seats')).toEqual({ kind: 'integer', encrypted: false })
   })
+
+  it('re-resolves encrypted fields between batches when policy transitions from empty to active', async () => {
+    const prev = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    try {
+      const getEncryptedFieldNames = jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(['display_name'])
+      const encryptEntityPayload = jest.fn(async (_entityId: string, payload: SqlRow) => ({
+        ...payload,
+        display_name: `enc:${String(payload.display_name)}`,
+      }))
+      const service = {
+        isEnabled: () => true,
+        getEncryptedFieldNames,
+        encryptEntityPayload,
+      } as unknown as TenantDataEncryptionService
+
+      const encryptor = buildEncryptor(service, new Map())
+      const ctx = buildTestContext()
+      const firstRow = buildEntityBundle(ctx, 0).rows.customer_entities[0]
+      const secondRow = buildEntityBundle(ctx, 1).rows.customer_entities[0]
+
+      const batch1 = await encryptor.encryptRows('customers:customer_entity', 'customer_entities', [firstRow])
+      expect(batch1[0]).toBe(firstRow)
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+
+      const batch2 = await encryptor.encryptRows('customers:customer_entity', 'customer_entities', [secondRow])
+      expect(getEncryptedFieldNames).toHaveBeenCalledTimes(2)
+      expect(encryptEntityPayload).toHaveBeenCalledTimes(1)
+      expect(batch2[0].display_name).toBe(`enc:${String(secondRow.display_name)}`)
+    } finally {
+      if (prev === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prev
+    }
+  })
 })

@@ -6,10 +6,12 @@ import { runPerfSeed, SEED_PERF_EXIT } from '../run'
 import * as verifyModule from '../verify'
 import {
   CUSTOMERS_SUITE,
+  STATE_FILE_NAME,
   advanceState,
   computeInputsChecksum,
   createInitialState,
   decideResume,
+  isLegacyCustomersSeedState,
   pendingBatchRanges,
   readSeedState,
   writeSeedState,
@@ -90,6 +92,37 @@ describe('perf seed checkpoint and resume', () => {
 
   it('returns null when no checkpoint exists', async () => {
     expect(await readSeedState(outDir)).toBeNull()
+  })
+
+  it('rejects pre-migration legacy checkpoints with an explicit upgrade message', async () => {
+    const legacyCheckpoint = {
+      version: 1,
+      identity: {
+        profile: 'perf-v1',
+        tier: 'XS',
+        seed: 42,
+        anchor: '2026-11-26',
+        scale: 1,
+        tenantId: TEST_TENANT_ID,
+        organizationId: TEST_ORG_ID,
+        entityCount: 2000,
+      },
+      nextEntityIndex: 750,
+      counts: emptyManifestCounts(),
+      baseline: emptyManifestCounts(),
+      startedAt: '2026-11-26T10:00:00Z',
+      updatedAt: '2026-11-26T10:01:00Z',
+      insertFinishedAt: null,
+    }
+    expect(isLegacyCustomersSeedState(legacyCheckpoint)).toBe(true)
+    expect(
+      isLegacyCustomersSeedState(
+        createInitialState(identity, emptyManifestCounts(), TEST_INPUTS_CHECKSUM, new Date('2026-11-26T10:00:00Z')),
+      ),
+    ).toBe(false)
+
+    await writeFile(path.join(outDir, STATE_FILE_NAME), JSON.stringify(legacyCheckpoint, null, 2))
+    await expect(readSeedState(outDir)).rejects.toThrow(/Pre-migration seed checkpoint.*legacy customers perfSeed format/)
   })
 })
 

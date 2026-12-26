@@ -19,7 +19,7 @@ Example data is too small for CRM performance tests. Teams need repeatable volum
 
 ## Contracts and compatibility
 
-The CLI command is additive. It writes existing CRM tables and provides no new HTTP or UI surface. The output directory holds `seed-state.json` (shared `SeedStateFile` layout with `identity.suite: 'customers'` and `progress.nextEntityIndex`), `manifest.json` (`PerfManifestBase` with `suite: 'customers'` and `scale`), and `catalog.json` (with `suite: 'customers'` and `scale`). Checkpoints produced before the shared-kit migration or input verification must be recreated in a fresh test scope.
+The CLI command is additive. It writes existing CRM tables and provides no new HTTP or UI surface. The output directory holds `seed-state.json` (shared `SeedStateFile` layout with `identity.suite: 'customers'` and `progress.nextEntityIndex`), `manifest.json` (`PerfManifestBase` with `suite: 'customers'` and `scale`), and `catalog.json` (with `suite: 'customers'` and `scale`). Pre-migration checkpoints (flat `nextEntityIndex` without `identity.suite`) are explicitly rejected with an upgrade message so interrupted pre-migration datasets are recreated in a fresh test scope; the fresh `--allow-non-empty` collision guard checks both current UUIDv5 and legacy SHA-1 entity-0 IDs to prevent silent duplicate seeding across the upgrade.
 
 ## Risks and verification
 
