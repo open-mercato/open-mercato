@@ -38,11 +38,8 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getNotificationType } from './notification-type-registry'
 import { getNotificationTypeOverrides, type NotificationTypeOverrides } from './typeOverrides'
 import { getNotificationDeliveryStrategies } from './deliveryStrategies'
-import { resolveEffectiveChannels } from './shouldDeliver'
-import {
-  createNotificationPreferenceService,
-  type NotificationPreferenceService,
-} from './notificationPreferenceService'
+import { resolveEffectiveChannels, type ChannelPreferenceReader } from './shouldDeliver'
+import { createNotificationPreferenceService } from './notificationPreferenceService'
 import { inAppVisibleFilter, inAppVisibleSql, isInAppVisible } from './notificationVisibility'
 
 const logger = createLogger('notifications').child({ component: 'service' })
@@ -396,7 +393,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     content: NotificationContentInput,
     recipientUserId: string,
     scopeCtx: NotificationServiceContext,
-    preferences: NotificationPreferenceService = createNotificationPreferenceService({ em: rootEm.fork() }),
+    preferences: ChannelPreferenceReader = createNotificationPreferenceService({ em: rootEm.fork() }),
     typeOverrides?: NotificationTypeOverrides | null,
   ): Promise<string[] | null> => {
     const registeredChannels = getNotificationDeliveryStrategies().map((strategy) => strategy.id)
@@ -422,25 +419,46 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
   /**
    * Broadcast counterpart of {@link resolveChannelsFor}: resolves the channel set for every recipient
-   * up front, BEFORE the write transaction opens, reusing a single forked EM / preference service
-   * across the whole set. This keeps the preference reads out of the write transaction (matching
-   * `create`, which resolves before its transaction) and avoids one EM fork per recipient on large
-   * role/feature broadcasts.
+   * up front, BEFORE the write transaction opens, preloading per-user channel preferences in a single
+   * batched query (chunked for very large recipient lists) instead of `N × K` sequential lookups.
    */
   const resolveChannelsForRecipients = async (
     content: NotificationContentInput,
     recipientUserIds: string[],
     scopeCtx: NotificationServiceContext,
   ): Promise<Array<{ recipientUserId: string; channels: string[] | null }>> => {
-    const preferences = createNotificationPreferenceService({ em: rootEm.fork() })
+    if (recipientUserIds.length === 0) return []
+    const registeredChannels = getNotificationDeliveryStrategies().map((strategy) => strategy.id)
+    if (registeredChannels.length === 0) {
+      return recipientUserIds.map((recipientUserId) => ({ recipientUserId, channels: null }))
+    }
     // Stored overrides are per-type (not per-recipient) — read once for the whole broadcast.
     const typeOverrides =
       (await getNotificationTypeOverrides(rootEm.fork(), scopeCtx.tenantId, [content.type])).get(content.type) ?? null
+    const effectiveNonOptOut = (typeOverrides?.nonOptOut ?? getNotificationType(content.type)?.nonOptOut) === true
+    const prefRows = effectiveNonOptOut
+      ? []
+      : await createNotificationPreferenceService({ em: rootEm.fork() })
+          .listForUsersAndType(scopeCtx.tenantId, recipientUserIds, content.type)
+    const enabledByUser = new Map<string, Map<string, boolean>>()
+    for (const row of prefRows) {
+      let byChannel = enabledByUser.get(row.userId)
+      if (!byChannel) {
+        byChannel = new Map<string, boolean>()
+        enabledByUser.set(row.userId, byChannel)
+      }
+      byChannel.set(row.channel, row.enabled)
+    }
+    const batchedPreferences: ChannelPreferenceReader = {
+      async isChannelEnabled(scope, _typeId, channel) {
+        return enabledByUser.get(scope.userId)?.get(channel) ?? true
+      },
+    }
     const resolved: Array<{ recipientUserId: string; channels: string[] | null }> = []
     for (const recipientUserId of recipientUserIds) {
       resolved.push({
         recipientUserId,
-        channels: await resolveChannelsFor(content, recipientUserId, scopeCtx, preferences, typeOverrides),
+        channels: await resolveChannelsFor(content, recipientUserId, scopeCtx, batchedPreferences, typeOverrides),
       })
     }
     return resolved
