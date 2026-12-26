@@ -68,6 +68,7 @@ export default async function handle(payload: WebhookDeliveryExhaustedPayload, c
 
     let webhook: WebhookEntity | null = null
     if (organizationId) {
+      // Read the current webhook for this notification without reusing the publisher's cached entity.
       const em = ctx.resolve<EntityManager>('em').fork()
       webhook = await findOneWithDecryption(
         em,

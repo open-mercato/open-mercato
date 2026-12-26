@@ -67,6 +67,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
 
   const { translate } = await resolveTranslations()
   const params = await context.params
+  // Keep the test delivery's flushes separate from the request's pending changes.
   const em = scope.em.fork()
   const webhook = await findScopedWebhook(em, scope, params.id)
 
@@ -127,6 +128,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     timeoutMs: MAX_TEST_DELIVERY_TIMEOUT_MS,
   })
 
+  // The worker updated the delivery outside the identity map that still holds the queued row.
   const completed = await findScopedDelivery(em.fork(), scope, delivery.id)
   if (!completed) return json({ error: translate('webhooks.errors.deliveryNotFound', 'Delivery not found') }, { status: 404 })
 

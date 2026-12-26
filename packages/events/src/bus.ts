@@ -748,6 +748,7 @@ function createEventBusWithState(
       try {
         const em = sourceResolve<{ fork?: (forkOpts?: { clear?: boolean; useContext?: boolean }) => unknown }>('em')
         if (em && typeof em.fork === 'function') {
+          // Concurrent subscribers need independent identity maps even inside a request context.
           return em.fork({ clear: true, useContext: false })
         }
       } catch {

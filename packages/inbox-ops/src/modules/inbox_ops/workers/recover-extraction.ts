@@ -80,6 +80,7 @@ export default async function handle(
   for (const { id, tenantId, organizationId } of stale) {
     try {
       const scope = { tenantId, organizationId }
+      // Isolate each recovery attempt so a failed transaction cannot affect the next action.
       await em.fork().transactional(async (tx) => {
         const action = await findOneWithDecryption(tx, InboxProposalAction, { id, ...scope, ...expired },
           { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)

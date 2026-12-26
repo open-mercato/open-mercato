@@ -80,6 +80,7 @@ export async function POST(req: Request) {
       translatedAt: new Date().toISOString(),
     }
 
+    // Merge under lock against the latest translations after the provider round trip.
     const saved = await ctx.em.fork().transactional(async (tx) => {
       const current = await findOneWithDecryption(tx, InboxProposal, {
         id: proposal.id, ...ctx.scope, isActive: true, deletedAt: null,

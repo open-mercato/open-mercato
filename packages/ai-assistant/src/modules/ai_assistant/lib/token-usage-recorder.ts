@@ -51,6 +51,7 @@ export async function recordTokenUsage(
 
   try {
     const em = container.resolve<EntityManager>('em')
+    // Usage recording can outlive the turn and must not flush the caller's pending changes.
     const forkedEm = em.fork()
 
     const inputTokens = input.usage.inputTokens ?? 0

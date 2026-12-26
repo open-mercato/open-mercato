@@ -358,8 +358,6 @@ async function resolveHostWithAbortAndTimeout(
   }
 
   const lookupPromise = Promise.resolve().then(() => resolver(hostname))
-  // Prevent unhandledRejection if abort/timeout settles first and lookup later rejects.
-  lookupPromise.catch(() => {})
 
   let timer: ReturnType<typeof setTimeout> | undefined
   let onAbort: (() => void) | undefined
@@ -378,6 +376,9 @@ async function resolveHostWithAbortAndTimeout(
         reject(error)
       }
 
+      // Observe late lookup failures even if cancellation or the timer settles this request first.
+      lookupPromise.then(settleResolve, settleReject)
+
       if (signal) {
         onAbort = () => settleReject(createAbortError(signal.reason))
         if (signal.aborted) {
@@ -392,8 +393,6 @@ async function resolveHostWithAbortAndTimeout(
           settleReject(new Error(`DNS lookup timed out after ${timeoutMs}ms`))
         }, timeoutMs)
       }
-
-      lookupPromise.then(settleResolve, settleReject)
     })
   } finally {
     if (timer !== undefined) clearTimeout(timer)

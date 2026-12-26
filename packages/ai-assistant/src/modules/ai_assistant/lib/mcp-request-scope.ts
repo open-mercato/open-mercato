@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, type AwilixContainer } from 'awilix'
 import { reportAiAssistantError } from './report-ai-assistant-error'
 
+// Both container paths isolate each MCP request's identity map and event handlers from concurrent requests.
 export function createMcpRequestScope(root: AwilixContainer) {
   if (typeof root.createScope !== 'function') {
     let em: EntityManager | undefined
