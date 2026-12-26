@@ -40,7 +40,15 @@ export default async function OnboardingVerifyPage({ searchParams }: Props) {
   }
 
   const pageState = await runOnboardingIdentity(async () => {
-    const container = await createRequestContainer()
+    let container: Awaited<ReturnType<typeof createRequestContainer>>
+    try {
+      container = await createRequestContainer()
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('[Bootstrap]')) {
+        return { kind: 'redirect-api' as const }
+      }
+      throw error
+    }
     try {
       const em = container.resolve('em') as EntityManager
       const service = new OnboardingService(em)
