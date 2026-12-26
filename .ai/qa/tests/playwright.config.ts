@@ -2,7 +2,8 @@ import { defineConfig } from '@playwright/test';
 import path from 'node:path';
 import { require as tsxRequire } from 'tsx/cjs/api';
 import {
-  discoverIntegrationSpecFiles,
+  discoverMonorepoIntegrationSpecFiles,
+  MONOREPO_INTEGRATION_IGNORED_DIRECTORIES,
   filterIntegrationSpecsForModules,
   filterIntegrationSpecsForPaths,
   parseIntegrationModuleList,
@@ -23,34 +24,10 @@ const isGitHubActions = process.env.GITHUB_ACTIONS === 'true';
 const projectRoot = path.resolve(__dirname, '..', '..', '..');
 const qaTestResultsRoot = path.join(projectRoot, '.ai', 'qa', 'test-results');
 const normalizePath = (value: string) => value.split(path.sep).join('/');
-const STATIC_TEST_IGNORES = [
-  `${normalizePath(path.join(projectRoot, 'apps', 'mercato', '.mercato'))}/**`,
-  `${normalizePath(path.join(projectRoot, '.claude'))}/**`,
-  `${normalizePath(path.join(projectRoot, '.codex'))}/**`,
-  // Exclude stale worktrees used by auto-create-pr / auto-continue-pr /
-  // auto-review-pr. Their source trees live under `.ai/tmp/` with their
-  // own `__integration__/` folders; the Playwright discovery would
-  // otherwise pick those up and run them against the current dev server,
-  // which produces thousands of false failures.
-  `${normalizePath(path.join(projectRoot, '.ai', 'tmp'))}/**`,
-  // Same hazard, different tool: `.ai/cezar/worktrees/<id>/` holds full source
-  // trees with their own `__integration__/` folders and their own
-  // `node_modules`. A discovered spec path is a testDir-relative glob, so it
-  // matches the copy inside a worktree too — which both duplicates every spec
-  // and loads a SECOND @playwright/test from that tree, aborting the run.
-  `${normalizePath(path.join(projectRoot, '.ai', 'cezar'))}/**`,
-  // The create-app template ships specs that mirror apps/mercato/example.
-  // They are designed to run against a freshly scaffolded standalone app
-  // via `yarn test:create-app:integration`. Running them here against the
-  // monorepo's apps/mercato dev server duplicates the apps/mercato suite
-  // and produces cascading timeouts because the dev server is already
-  // serving the apps/mercato copies.
-  `${normalizePath(path.join(projectRoot, 'packages', 'create-app', 'template'))}/**`,
-];
-// `.ai/qa/tests` is retained for the shared Playwright config only.
-// Executable specs must live in module-local `__integration__` folders.
-const disabledLegacyIntegrationRoot = path.join(projectRoot, '.ai', 'qa', 'tests', '__legacy_disabled__');
-const discoveredSpecs = discoverIntegrationSpecFiles(projectRoot, disabledLegacyIntegrationRoot);
+// Playwright globs also match copies of specs inside excluded worktrees.
+const staticTestIgnores = MONOREPO_INTEGRATION_IGNORED_DIRECTORIES
+  .map((directory) => `${normalizePath(path.join(projectRoot, directory))}/**`);
+const discoveredSpecs = discoverMonorepoIntegrationSpecFiles(projectRoot);
 
 // Affected-only: when OM_INTEGRATION_SPECS is set, restrict to those exact spec paths.
 // Otherwise, when OM_INTEGRATION_MODULES is set, restrict to those modules.
@@ -134,9 +111,7 @@ export default defineConfig({
   // before `scandir` descends into them.
   respectGitIgnore: true,
   testMatch: filteredSpecPaths.length > 0 ? filteredSpecPaths : NO_TESTS_MATCH,
-  testIgnore: [
-    ...STATIC_TEST_IGNORES,
-  ],
+  testIgnore: staticTestIgnores,
   timeout: DEFAULT_TEST_TIMEOUT_MS,
   projects: [
     {

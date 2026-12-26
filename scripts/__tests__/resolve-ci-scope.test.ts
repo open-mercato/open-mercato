@@ -140,6 +140,8 @@ test('fullSuitePatterns keep FULL_SUITE_PATTERN from the pre-resolver prepare jo
   assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), [
     '^scripts/ci/test-configs-omitted\\.sh$',
     '^\\.github/actions/',
+    '^\\.ai/qa/tests/playwright\\.config\\.ts$',
+    '^scripts/ci/(plan-integration-shards\\.mts|integration-shard-weights\\.json)$',
   ])
 })
 
@@ -149,6 +151,14 @@ test('composite Yarn setup changes exercise integration and both package-scoped 
   const jobs = jobScope({ changedFiles })
   for (const name of ['core-timezone', 'documents-multi-instance']) {
     assert.equal(jobs[name].run, true, name)
+  }
+})
+
+test('shard selection and weight changes require the full integration suite', () => {
+  for (const file of ['.ai/qa/tests/playwright.config.ts', 'scripts/ci/plan-integration-shards.mts', 'scripts/ci/integration-shard-weights.json']) {
+    const result = resolve({ changedFiles: [file] })
+    assert.equal(result.level, 'full', file)
+    assert.equal(result.skipIntegration, false, file)
   }
 })
 
@@ -1561,7 +1571,9 @@ export function resolveCiScope() {
 })
 
 test('shard-plan emits a single shard ["1/1"] when SCOPE_SPECS is non-empty', () => {
-  assert.equal(shardPlanStep.env.SCOPE_SPECS, '${{ steps.integration-scope.outputs.specs }}')
+  const inputs = workflow.jobs.prepare.steps.find((step) => step.name === 'Read integration scope for shard planning')
+  assert.equal(inputs?.env?.SCOPE_SPECS, '${{ steps.integration-scope.outputs.specs }}')
+  assert.match(inputs?.run ?? '', /echo "SCOPE_SPECS=\$SCOPE_SPECS"[\s\S]*>> "\$GITHUB_ENV"/)
   const spec = 'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'
   const step = runShardPlanStep({ modules: 'configs', specs: spec })
   assert.equal(step.status, 0, step.stderr)
