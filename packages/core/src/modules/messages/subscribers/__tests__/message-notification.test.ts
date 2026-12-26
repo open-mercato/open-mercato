@@ -434,4 +434,38 @@ describe('messages sent subscriber', () => {
 
     expect(createQueueMock).toHaveBeenCalledWith('messages-email', 'local')
   })
+
+  it('still notifies and enqueues email for BCC recipients omitted from the broadcast payload (#13961)', async () => {
+    const emFind = jest.fn(async () => [
+      { messageId: 'message-1', recipientUserId: 'u-bcc', recipientType: 'bcc', deletedAt: null },
+    ])
+    const ctxWithEmFind = {
+      resolve: jest.fn(() => ({ fork: () => ({ find: emFind }) })),
+    }
+
+    await handle({
+      messageId: 'message-1',
+      senderUserId: 'sender-1',
+      recipientUserIds: ['u-to'],
+      sendViaEmail: true,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }, ctxWithEmFind)
+
+    expect(emFind).toHaveBeenCalledWith(expect.anything(), {
+      messageId: 'message-1',
+      recipientType: 'bcc',
+      deletedAt: null,
+    })
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'messages.new' }),
+      expect.objectContaining({ recipientUserIds: ['u-to', 'u-bcc'] }),
+    )
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'recipient', recipientUserId: 'u-to' }),
+    )
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'recipient', recipientUserId: 'u-bcc' }),
+    )
+  })
 })

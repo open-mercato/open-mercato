@@ -94,6 +94,7 @@ type MessageSentEventPayload = {
   messageId: string
   senderUserId: string
   recipientUserIds: string[]
+  recipientUserId?: string
   sendViaEmail: boolean
   /**
    * The message arrived from an external channel (#6093). Its `senderUserId`
@@ -107,6 +108,37 @@ type MessageSentEventPayload = {
   replyTo?: string
   tenantId: string
   organizationId?: string | null
+}
+
+type RecipientAudienceEntry =
+  | { userId: string; type?: string | null }
+  | { recipientUserId: string; recipientType?: string | null }
+
+/**
+ * Omit BCC recipients from `clientBroadcast` payloads so browsers of `to`/`cc`
+ * recipients never receive BCC user IDs over SSE. When every recipient is BCC,
+ * scope the SSE audience strictly to the sender so an empty `recipientUserIds`
+ * list does not fall back to an organization-wide broadcast.
+ */
+function resolveBroadcastRecipientAudience(
+  recipients: readonly RecipientAudienceEntry[],
+  senderUserId: string,
+): { recipientUserIds: string[]; recipientUserId?: string } {
+  const visibleIds: string[] = []
+  let hasBccRecipients = false
+  for (const recipient of recipients) {
+    const userId = 'userId' in recipient ? recipient.userId : recipient.recipientUserId
+    const type = 'userId' in recipient ? recipient.type : recipient.recipientType
+    if (type === 'bcc') {
+      hasBccRecipients = true
+      continue
+    }
+    visibleIds.push(userId)
+  }
+  if (visibleIds.length === 0 && hasBccRecipients) {
+    return { recipientUserIds: [], recipientUserId: senderUserId }
+  }
+  return { recipientUserIds: visibleIds }
 }
 
 type ContainerWithResolve = {
@@ -124,12 +156,13 @@ async function emitMessageSentEvent(_container: ContainerWithResolve, payload: M
 async function emitDraftSentEvent(
   container: ContainerWithResolve,
   message: Message,
-  recipientUserIds: string[],
+  recipients: readonly RecipientAudienceEntry[],
 ) {
+  const sentAudience = resolveBroadcastRecipientAudience(recipients, message.senderUserId)
   await emitMessageSentEvent(container, {
     messageId: message.id,
     senderUserId: message.senderUserId,
-    recipientUserIds,
+    ...sentAudience,
     sendViaEmail: draftSendsViaEmail(message),
     externalEmail: message.externalEmail ?? null,
     tenantId: message.tenantId,
@@ -698,10 +731,11 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
         organizationId: input.organizationId,
       })
     } else if (!input.isDraft) {
+      const sentAudience = resolveBroadcastRecipientAudience(input.recipients, input.userId)
       await emitMessageSentEvent(ctx.container, {
         messageId,
         senderUserId: input.userId,
-        recipientUserIds: input.recipients.map((recipient) => recipient.userId),
+        ...sentAudience,
         sendViaEmail: input.sendViaEmail,
         inboundFromChannel: input.inboundFromChannel === true,
         externalEmail: responseExternalEmail,
@@ -763,7 +797,9 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
       await emitMessageGloballyDeletedEvent(ctx.container, {
         messageId: after.message.id,
         actorUserId: after.message.senderUserId,
-        recipientUserIds: after.recipients.map((recipient) => recipient.recipientUserId),
+        recipientUserIds: after.recipients
+          .filter((recipient) => recipient.recipientType !== 'bcc')
+          .map((recipient) => recipient.recipientUserId),
         tenantId: after.message.tenantId,
         organizationId: after.message.organizationId,
       })
@@ -1144,10 +1180,8 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     })
 
     if (isSending) {
-      const recipientUserIds = input.recipients
-        ? input.recipients.map((recipient) => recipient.userId)
-        : (preloadedRecipients ?? []).map((recipient) => recipient.recipientUserId)
-      await emitDraftSentEvent(ctx.container, message, recipientUserIds)
+      const recipients = input.recipients ?? preloadedRecipients ?? []
+      await emitDraftSentEvent(ctx.container, message, recipients)
     } else if (input.scheduledAt instanceof Date) {
       await emitMessageScheduledEvent({
         messageId: message.id,
@@ -1293,6 +1327,7 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       if (input.replyAll) {
         if (!originalSenderIsTechnical && isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
         for (const recipient of originalRecipients) {
+          if (recipient.recipientType === 'bcc') continue
           if (isReplyRecipient(recipient.recipientUserId)) recipientIds.add(recipient.recipientUserId)
         }
       } else if (!isOriginalAuthor && !originalSenderIsTechnical) {
@@ -1479,7 +1514,9 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
     await emitMessageGloballyDeletedEvent(ctx.container, {
       messageId: after.message.id,
       actorUserId: after.message.senderUserId,
-      recipientUserIds: after.recipients.map((recipient) => recipient.recipientUserId),
+      recipientUserIds: after.recipients
+        .filter((recipient) => recipient.recipientType !== 'bcc')
+        .map((recipient) => recipient.recipientUserId),
       tenantId: after.message.tenantId,
       organizationId: after.message.organizationId,
     })
@@ -1633,10 +1670,11 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
       responseExternalEmail = newMessage.externalEmail ?? null
     })
 
+    const sentAudience = resolveBroadcastRecipientAudience(input.recipients, input.userId)
     await emitMessageSentEvent(ctx.container, {
       messageId: newMessageId,
       senderUserId: input.userId,
-      recipientUserIds: input.recipients.map((item) => item.userId),
+      ...sentAudience,
       sendViaEmail: input.sendViaEmail,
       externalEmail: responseExternalEmail,
       forwardedFrom: original.id,
@@ -1689,7 +1727,9 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
     await emitMessageGloballyDeletedEvent(ctx.container, {
       messageId: after.message.id,
       actorUserId: after.message.senderUserId,
-      recipientUserIds: after.recipients.map((recipient) => recipient.recipientUserId),
+      recipientUserIds: after.recipients
+        .filter((recipient) => recipient.recipientType !== 'bcc')
+        .map((recipient) => recipient.recipientUserId),
       tenantId: after.message.tenantId,
       organizationId: after.message.organizationId,
     })
@@ -1770,6 +1810,7 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
       message.deletedAt = new Date()
       await em.flush()
       const recipientUserIds = recipientRows
+        .filter((row) => row.recipientType !== 'bcc')
         .map((row) => row.recipientUserId)
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
       await emitMessageGloballyDeletedEvent(ctx.container, {
@@ -2102,7 +2143,7 @@ async function announceReleasedMessage(
       scope.tenantId,
       `command:${RELEASE_SCHEDULED_COMMAND_ID}:execute`,
     )
-    await emitDraftSentEvent(container, message, recipients.map((recipient) => recipient.recipientUserId))
+    await emitDraftSentEvent(container, message, recipients)
   } catch (error) {
     releaseLogger.warn('Released scheduled message could not be announced', { messageId, err: error })
     reportReleaseError(error, 'messages.scheduled_release_announce_failed', claimed)

@@ -288,12 +288,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     actionTaken: message.actionTaken,
     actionTakenAt: message.actionTakenAt,
     actionTakenByUserId: message.actionTakenByUserId,
-    recipients: allRecipients.map((item) => ({
-      userId: item.recipientUserId,
-      type: item.recipientType,
-      status: autoMarkRead && item.recipientUserId === scope.userId ? 'read' : item.status,
-      readAt: autoMarkRead && item.recipientUserId === scope.userId ? readAt : item.readAt,
-    })),
+    // Blind copies stay visible only to the sender and to that BCC recipient themselves.
+    recipients: allRecipients
+      .filter((item) => item.recipientType !== 'bcc' || readAccess.isSender || item.recipientUserId === scope.userId)
+      .map((item) => ({
+        userId: item.recipientUserId,
+        type: item.recipientType,
+        status: autoMarkRead && item.recipientUserId === scope.userId ? 'read' : item.status,
+        readAt: autoMarkRead && item.recipientUserId === scope.userId ? readAt : item.readAt,
+      })),
     objects: objects.map((item, index) => ({
       id: item.id,
       entityModule: item.entityModule,

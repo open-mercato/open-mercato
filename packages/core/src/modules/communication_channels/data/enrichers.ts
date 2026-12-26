@@ -161,10 +161,24 @@ async function loadParticipantMessageIds(
   return new Map(participantRows.map((row) => [row.id, row.sender_user_id === userId]))
 }
 
-/** BCC addressees are visible to the author only; older links still carry them in metadata. */
+/** BCC addressees are visible to the author only; older links and inbound headers can still carry them in metadata. */
 export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!metadata) return null
-  return Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'bcc'))
+  return Object.fromEntries(
+    Object.entries(metadata)
+      .filter(([key]) => key.toLowerCase() !== 'bcc')
+      .map(([key, value]) => {
+        if (key.toLowerCase() === 'headers' && value && typeof value === 'object' && !Array.isArray(value)) {
+          return [
+            key,
+            Object.fromEntries(
+              Object.entries(value as Record<string, unknown>).filter(([headerKey]) => headerKey.toLowerCase() !== 'bcc'),
+            ),
+          ]
+        }
+        return [key, value]
+      }),
+  )
 }
 
 function isInboxContainer(container: unknown): container is Parameters<typeof resolveChannelInboxPredicate>[0] {
@@ -460,11 +474,12 @@ const messageChannelEnricher: ResponseEnricher<
         capabilities: (channel?.capabilities as Record<string, unknown> | null) ?? null,
       }
 
+      const isAuthor = participantMessageIdSet.get(r.id) === true && link.direction !== 'inbound'
       const payloadEnrichment: ChannelPayloadEnrichment = {
         channelContentType: link.channelContentType ?? null,
         channelPayload: link.channelPayload ?? null,
         interactiveState: link.interactiveState ?? null,
-        channelMetadata: participantMessageIdSet.get(r.id)
+        channelMetadata: isAuthor
           ? link.channelMetadata ?? null
           : redactBcc(link.channelMetadata ?? null),
         sanitizedHtml: sanitizeEmailPayloadHtml(link.channelContentType, link.channelPayload),

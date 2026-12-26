@@ -10,7 +10,7 @@ import {
   type SendMessageEmailJob,
 } from '../workers/send-email.worker'
 import { User } from '../../auth/data/entities'
-import { Message } from '../data/entities'
+import { Message, MessageRecipient } from '../data/entities'
 import { notificationTypes } from '../notifications'
 import { SYSTEM_SENDER_USER_ID } from '../lib/constants'
 import { isNotificationsModuleAvailable } from '../lib/optionalModules'
@@ -185,9 +185,39 @@ async function canCreateNotifications(ctx: ResolverContext): Promise<boolean> {
   }
 }
 
+async function resolveNotificationRecipientUserIds(
+  payload: MessageSentPayload,
+  ctx: ResolverContext,
+): Promise<string[]> {
+  const recipientIds = new Set(payload.recipientUserIds)
+  try {
+    const em = ctx.resolve<EntityManager>('em')?.fork()
+    if (em && typeof em.find === 'function') {
+      const bccRecipients = await em.find(MessageRecipient, {
+        messageId: payload.messageId,
+        recipientType: 'bcc',
+        deletedAt: null,
+      })
+      for (const row of bccRecipients) {
+        if (typeof row.recipientUserId === 'string' && row.recipientUserId.length > 0) {
+          recipientIds.add(row.recipientUserId)
+        }
+      }
+    }
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'messages',
+      code: 'messages.bcc_recipient_lookup_failed',
+      attributes: { messageId: payload.messageId },
+    })
+    // Fall back to payload.recipientUserIds when the recipient lookup is unavailable.
+  }
+  recipientIds.delete(SYSTEM_SENDER_USER_ID)
+  return Array.from(recipientIds)
+}
+
 export default async function handle(payload: MessageSentPayload, ctx: ResolverContext): Promise<void> {
-  const uniqueRecipientUserIds = Array.from(new Set(payload.recipientUserIds))
-    .filter((recipientUserId) => recipientUserId !== SYSTEM_SENDER_USER_ID)
+  const uniqueRecipientUserIds = await resolveNotificationRecipientUserIds(payload, ctx)
 
   const typeDef = notificationTypes.find((type) => type.type === 'messages.new')
   if (typeDef && uniqueRecipientUserIds.length > 0 && (await canCreateNotifications(ctx))) {

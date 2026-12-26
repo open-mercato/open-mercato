@@ -553,12 +553,29 @@ export async function GET(req: Request) {
     return acc
   }, {})
 
+  const senderCandidateMessages = typedRows
+    .filter((row) => !row.is_draft && row.sender_user_id === scope.userId)
+    .map((row) => messagesById.get(row.id))
+    .filter((message): message is Message => Boolean(message))
+  const technicalSenderMessageIds = senderCandidateMessages.length > 0
+    ? await resolveTechnicalSenderMessageIds(ctx.container, em, scope, senderCandidateMessages)
+    : new Set<string>()
+
+  const authorMessageIds = typedRows
+    .filter((row) => row.sender_user_id === scope.userId && !technicalSenderMessageIds.has(row.id))
+    .map((row) => row.id)
+
   const recipientCounts: RecipientCountRow[] = messageIds.length > 0
     ? await getDb(em)
         .selectFrom('message_recipients')
         .select(['message_id', sql<string>`count(*)`.as('count')])
         .where('message_id', 'in', messageIds)
         .where('deleted_at', 'is', null)
+        .where((eb) => eb.or([
+          eb('recipient_type', '<>', 'bcc'),
+          eb('recipient_user_id', '=', scope.userId),
+          ...(authorMessageIds.length > 0 ? [eb('message_id', 'in', authorMessageIds)] : []),
+        ]))
         .groupBy('message_id')
         .execute()
     : []
@@ -589,14 +606,6 @@ export async function GET(req: Request) {
     const name = typeof user.name === 'string' && user.name.trim().length ? user.name.trim() : null
     senderMetaById.set(user.id, { name, email: user.email ?? null })
   })
-
-  const statusCandidateMessages = typedRows
-    .filter((row) => row.recipient_status == null && !row.is_draft && row.sender_user_id === scope.userId)
-    .map((row) => messagesById.get(row.id))
-    .filter((message): message is Message => Boolean(message))
-  const technicalSenderMessageIds = statusCandidateMessages.length > 0
-    ? await resolveTechnicalSenderMessageIds(ctx.container, em, scope, statusCandidateMessages)
-    : new Set<string>()
 
   const payload: MessageListPayload = {
     items: typedRows

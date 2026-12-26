@@ -171,4 +171,57 @@ test.describe('TC-MSG-012: Messages SSE (DOM Event Bridge)', () => {
       await deleteMessageIfExists(request, adminToken, messageId)
     }
   })
+
+  test('omits BCC recipient IDs from messages.message.sent SSE broadcast (#13961)', async ({ page, request }) => {
+    let messageId: string | null = null
+    let adminToken: string | null = null
+
+    try {
+      await login(page, 'employee')
+      await waitForEventBridgeSubscription(page)
+
+      adminToken = await getAuthToken(request, 'admin')
+      const employeeToken = await getAuthToken(request, 'employee')
+      const superadminToken = await getAuthToken(request, 'superadmin')
+      const employeeUserId = decodeJwtSubject(employeeToken)
+      const superadminUserId = decodeJwtSubject(superadminToken)
+
+      await waitForMessagesBridgeReady(page, request, adminToken, employeeUserId)
+
+      const subject = `Integration Messages SSE BCC ${Date.now()}`
+      const createRes = await apiRequest(request, 'POST', '/api/messages', {
+        token: adminToken,
+        data: {
+          recipients: [
+            { userId: employeeUserId, type: 'to' },
+            { userId: superadminUserId, type: 'bcc' },
+          ],
+          subject,
+          body: 'SSE BCC redaction body',
+          sendViaEmail: false,
+        },
+      })
+      expect(createRes.status()).toBe(201)
+      const created = (await createRes.json()) as { id?: unknown }
+      expect(typeof created.id).toBe('string')
+      messageId = created.id as string
+
+      await expect
+        .poll(async () => hasMessagesSentEvent(page, employeeUserId, messageId as string), { timeout: 8_000 })
+        .toBe(true)
+
+      const events = await getCapturedOmEvents(page)
+      const sentEvent = events.find((event) => (
+        event.id === 'messages.message.sent'
+        && (event.payload as { messageId?: unknown } | null)?.messageId === messageId
+      ))
+      expect(sentEvent).toBeTruthy()
+      const ids = (sentEvent?.payload as { recipientUserIds?: unknown } | null)?.recipientUserIds
+      expect(Array.isArray(ids)).toBe(true)
+      expect(ids).toContain(employeeUserId)
+      expect(ids).not.toContain(superadminUserId)
+    } finally {
+      await deleteMessageIfExists(request, adminToken, messageId)
+    }
+  })
 })
