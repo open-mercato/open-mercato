@@ -9,6 +9,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomerRole, CustomerUser, CustomerUserRole } from '../data/entities'
 import { adminCreateUserSchema, adminRecordSchema, adminUserUpdateCommandSchema } from '../data/validators'
 import { emitCustomerAccountsEvent } from '../events'
+import { lockPortalCustomerReferences, lockStoredPortalUserReferences } from '../lib/customer-reference-lock'
 import { isCustomerEntityRegistered, isOwnedCompanyEntity, isOwnedPersonEntity } from '../lib/customerEntityOwnership'
 import { dispatchUserDeletionCleanup, erasedEmailForCustomerUser } from '../lib/deletionCleanup'
 import type { CustomerRbacService } from '../services/customerRbacService'
@@ -73,6 +74,7 @@ const createUser: CommandHandler<unknown, AdminMutationResult> = {
     }
 
     const user = await em.transactional(async (tx) => {
+      await lockPortalCustomerReferences(tx, scope, [data.customerEntityId])
       const roles = await lockRoles(tx, scope, data.roleIds)
       const user = await service.createUser(data.email, data.password, data.displayName, scope)
       user.emailVerifiedAt = new Date()
@@ -97,6 +99,7 @@ const updateUser: CommandHandler<unknown, AdminMutationResult> = {
     const { id, customerEntityId, personEntityId, roleIds, displayName, isActive, lockedUntil } = adminUserUpdateCommandSchema.parse(input)
     const { scope, actorId, em, translate } = await requireAdminScope(ctx, 'customer_accounts.manage', id)
     const { email, updatedAt } = await em.transactional(async (tx) => {
+      await lockStoredPortalUserReferences(tx, scope, id, [personEntityId, customerEntityId])
       const user = await loadUser(tx, ctx, id, scope, true)
       const currentVersion = user.updatedAt ?? user.createdAt ?? null
       if (customerEntityId && !await isOwnedCompanyEntity(tx, customerEntityId, scope)

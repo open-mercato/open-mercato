@@ -1,3 +1,8 @@
+jest.mock('../../lib/customerReferenceGuard', () => ({
+  ...jest.requireActual('../../lib/customerReferenceGuard'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import '@open-mercato/core/modules/messages/commands/messages'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { Message, MessageObject, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
@@ -53,6 +58,7 @@ describe('messages.messages.forward command', () => {
     const emitEventMock = jest.fn(async () => {})
 
     const trx = {
+      find: jest.fn(async () => []),
       create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
         if (entity === Message) return { id: forwardedMessageId, ...data }
         return { ...data }
@@ -157,6 +163,7 @@ describe('messages.messages.forward command', () => {
     const emitEventMock = jest.fn(async () => {})
 
     const trx = {
+      find: jest.fn(async () => []),
       create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
         if (entity === Message) return { id: forwardedMessageId, ...data }
         return { ...data }
@@ -268,6 +275,7 @@ describe('messages.messages.forward command', () => {
     ])
 
     const trx = {
+      find: jest.fn(async () => []),
       create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
         if (entity === Message) return { id: forwardedMessageId, ...data }
         return { ...data }

@@ -362,7 +362,7 @@ const createPrimaryEmailField = (t: Translator): CrudField => ({
   id: 'primaryEmail',
   label: t('customers.people.form.primaryEmail'),
   type: 'custom',
-  component: function PrimaryEmailField({ value, setValue, error, autoFocus, disabled, recordId, labelId }: CrudCustomFieldRenderProps) {
+  component: function PrimaryEmailField({ id, value, setValue, error, autoFocus, disabled, recordId, labelId }: CrudCustomFieldRenderProps) {
     const [inputValue, setInputValue] = React.useState(() => (typeof value === 'string' ? value : ''))
     const trimmedInput = inputValue.trim()
     const isValidEmail = React.useMemo(
@@ -383,7 +383,9 @@ const createPrimaryEmailField = (t: Translator): CrudField => ({
     return (
       <div className="space-y-2">
         <EmailInput
+          id={id}
           aria-labelledby={labelId}
+          aria-invalid={error ? true : undefined}
           value={inputValue}
           onChange={(event) => {
             const nextValue = event.target.value
@@ -1100,6 +1102,7 @@ function PersonDisplayNameInput({
         value={current}
         onChange={(event) => setValue(event.target.value)}
         placeholder={t('customers.people.form.displayName.placeholder')}
+        aria-required="true"
         aria-invalid={error ? true : undefined}
         disabled={disabled}
       />

@@ -99,6 +99,8 @@
   "documents.comments.title": "댓글",
   "documents.content.notFound": "문서 내용을 찾을 수 없습니다.",
   "documents.content.tooLarge": "문서가 너무 커서 안전하게 처리할 수 없습니다.",
+  "documents.customerMerge.participantLabel": "문서 링크",
+  "documents.dealMerge.participantLabel": "문서",
   "documents.doctor.disabled": "공동 작업이 비활성화되어 있습니다.",
   "documents.doctor.ephemeral": "개발 환경에서는 관리 프로세스가 제공하는 임시 서명 키를 사용합니다.",
   "documents.doctor.invalid": "공동 작업 설정을 확인하세요.",

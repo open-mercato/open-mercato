@@ -1,3 +1,4 @@
+import { assertDealReferencesHeld, lockCustomerReferences, lockDealCustomerReferences } from '../lib/customerReferenceLocks'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -78,6 +79,7 @@ import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
 import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { decimalToString, parseDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
+import { mergeDealsCommand } from './deal-merge'
 import type { MoneySnapshot } from '@open-mercato/shared/lib/money'
 import { DEAL_RESOURCE_KIND } from '../lib/dealLineAccess'
 import { dealLineChanged } from '../lib/dealLineErrors'
@@ -331,6 +333,7 @@ async function deleteDealStageTransitions(em: EntityManager, deal: CustomerDeal)
 function removeDeal(em: EntityManager, deal: CustomerDeal, beforeRemove: () => Promise<void>): Promise<void> {
   const scope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
   return withAtomicFlush(em, [async () => {
+    await lockDealCustomerReferences(em, deal, deal.id)
     const locked = await findOneWithDecryption(em, CustomerDeal, { id: deal.id, ...scope }, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
     }, scope)
@@ -563,6 +566,7 @@ async function lockDealForLinkUpdate(em: EntityManager, deal: CustomerDeal): Pro
     scope,
   )
   if (!lockedDeal) throw notFound()
+  await assertDealReferencesHeld(em, scope, deal.id)
 }
 
 async function syncDealPeople(
@@ -719,6 +723,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     const de = ctx.container.resolve<DataEngine>('dataEngine')
     await withAtomicFlush(em, [
       async () => {
+        await lockCustomerReferences(em, parsed, [...(parsed.personIds ?? []), ...(parsed.companyIds ?? [])])
         stageSnapshot = parsed.pipelineStageId
           ? await loadPipelineStageSnapshot(em, parsed.pipelineStageId, parsed.tenantId, parsed.organizationId)
           : null
@@ -895,6 +900,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     }
     const restoredDeal = deal
     await withAtomicFlush(em, [
+      () => lockDealCustomerReferences(em, restoredDeal, restoredDeal.id, [...after.people, ...after.companies]),
       async () => {
         if (!isNewDeal) await lockDealForLinkUpdate(em, restoredDeal)
         await syncDealPeople(em, restoredDeal, after.people, after.primaryPersonEntityId)
@@ -1008,6 +1014,7 @@ const updateDealCommand = {
       }),
       phases: [
         async () => {
+          await lockDealCustomerReferences(em, record, record.id, [...(parsed.personIds ?? []), ...(parsed.companyIds ?? []), parsed.primaryPersonEntityId])
           let reopenPipelineId: string | null = null
           requestedClosureOutcome = resolveRequestedClosureOutcome(parsed, vocabulary)
           if (reopen || changesValue || parsed.status !== undefined || parsed.closureOutcome !== undefined) {
@@ -1360,6 +1367,7 @@ const updateDealCommand = {
 
     await withAtomicFlush(em, [
       async () => {
+        await lockDealCustomerReferences(em, deal, deal.id, [...before.people, ...before.companies])
         if (isNewDeal) return
         const current = await findOneWithDecryption(em, CustomerDeal, {
           id: before.deal.id,
@@ -1543,6 +1551,7 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       let deal!: CustomerDeal
       let restoresLines = false
       await withAtomicFlush(em, [
+        () => lockDealCustomerReferences(em, { tenantId, organizationId }, id, [...before.people, ...before.companies]),
         async () => {
           const existing = await findOneWithDecryption(em, CustomerDeal, { id, tenantId, organizationId })
           if (existing) {
@@ -1623,3 +1632,4 @@ registerCommand(createDealCommand)
 registerCommand(updateDealCommand)
 registerCommand(reopenDealCommand)
 registerCommand(deleteDealCommand)
+registerCommand(mergeDealsCommand)

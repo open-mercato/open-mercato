@@ -29,6 +29,12 @@ jest.mock('../../../commands/shared', () => ({
   emitQueryIndexUpsertEvents: jest.fn(),
 }))
 
+jest.mock('../../../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../../../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+}))
+
 jest.mock('../../../lib/interactionProjection', () => ({
   recomputeNextInteraction: jest.fn(async () => ({ nextInteractionId: null })),
 }))
@@ -77,6 +83,9 @@ function setupPersistence() {
   const em = {
     flush: jest.fn(async () => { stored = { ...managed } }),
     find: jest.fn(async () => []),
+    execute: jest.fn(async (sql: string) => sql.includes('from customer_interactions') && sql.includes('for update')
+      ? [{ updated_at: managed.updatedAt }]
+      : []),
   }
   const dataEngine = { setCustomFields: jest.fn(async () => {}) }
   const validateMutation = jest.fn(async (_input: CrudMutationGuardValidateInput): Promise<CrudMutationGuardValidationResult> => ({

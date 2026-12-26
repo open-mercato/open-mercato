@@ -2,7 +2,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CrudEventAction } from '@open-mercato/shared/lib/crud/types'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { CustomerCompanyIdentifier, type CustomerCompanyProfile } from '../data/entities'
 import { identifierConflict, legacyTaxIdentifier, sameIdentifier } from '../lib/companyIdentifierValues'
@@ -140,4 +140,49 @@ export async function restoreCompanyTaxId(
   profile.taxId = taxId
   await em.flush()
   return taxWrite(after, row)
+}
+
+export async function mergeCompanyIdentifiers(
+  em: EntityManager,
+  survivor: IdentifierScope,
+  sourceId: string,
+  taxId: string | null,
+  ctx: CommandRuntimeContext,
+): Promise<Array<{ row: CustomerCompanyIdentifier; action: CrudEventAction }>> {
+  const { tenantId, organizationId, companyEntityId } = survivor
+  const scope = { tenantId, organizationId }
+  const rows = await findWithDecryption(em, CustomerCompanyIdentifier, {
+    ...scope, companyEntityId: { $in: [companyEntityId, sourceId] },
+  }, { ...locked, orderBy: { id: 'asc' } }, scope)
+  if (!rows.length && !taxId) return []
+  const before = new Map(rows.map((row) => [row.id, identifierSnapshot(row)]))
+  const moving = rows.filter((row) => row.companyEntityId !== companyEntityId)
+  await requireIdentifierWriteAccess(ctx, em, survivor)
+  if (moving.length) await requireIdentifierWriteAccess(ctx, em, { ...scope, companyEntityId: sourceId })
+
+  const kept = rows.filter((row) => row.companyEntityId === companyEntityId && !row.deletedAt)
+  for (const row of moving) {
+    if (row.deletedAt) continue
+    if (kept.some((other) => sameIdentifier(other, row))) row.deletedAt = new Date()
+    else kept.push(row)
+  }
+  const matching = kept.filter((row) => taxId !== null && row.category === 'tax' && row.value === taxId)
+  const primary = matching.find((row) => row.isPrimary) ?? matching[0]
+  for (const row of kept) if (row !== primary) row.isPrimary = false
+  // The partial unique indexes are checked per row, so free the primary and duplicate slots before moving rows.
+  await em.flush()
+
+  for (const row of moving) row.companyEntityId = companyEntityId
+  if (primary) primary.isPrimary = true
+  const created = !primary && taxId ? stageInitialIdentifiers(em, survivor, [legacyTaxIdentifier(taxId, organizationId)]) : []
+  const changed = rows.filter((row) => {
+    const prior = before.get(row.id)!
+    return !prior.deletedAt && (row.companyEntityId !== prior.companyEntityId || row.isPrimary !== prior.isPrimary)
+  })
+  for (const row of changed) row.updatedAt = new Date(Math.max(Date.now(), before.get(row.id)!.updatedAt.getTime() + 1))
+  await em.flush()
+  return [
+    ...changed.map((row) => ({ row, action: row.deletedAt ? 'deleted' as const : 'updated' as const })),
+    ...created.map((row) => ({ row, action: 'created' as const })),
+  ]
 }

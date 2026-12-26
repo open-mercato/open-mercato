@@ -1,3 +1,7 @@
+jest.mock('../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
 import handle from '../autoLinkCrmReverse'
@@ -71,7 +75,7 @@ function setup() {
     Object.assign(row, updates)
     return 1
   })
-  const em = { findOne, nativeUpdate, getMetadata: () => ({ find: (entity: unknown) => ({ class: entity }) }) }
+  const em: Record<string, unknown> = { findOne, nativeUpdate, transactional: async (callback: (transactionEm: unknown) => Promise<unknown>) => callback(em), getMetadata: () => ({ find: (entity: unknown) => ({ class: entity }) }) }
   mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => findOne(entity, where))
   const ctx = { resolve: <T = unknown>() => em as unknown as T }
   const payload = { id: person.id, tenantId, organizationId }

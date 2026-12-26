@@ -99,6 +99,8 @@
   "documents.comments.title": "Comments",
   "documents.content.notFound": "Document content not found.",
   "documents.content.tooLarge": "The document is too large to process safely.",
+  "documents.customerMerge.participantLabel": "Document links",
+  "documents.dealMerge.participantLabel": "Documents",
   "documents.doctor.disabled": "Collaboration is disabled.",
   "documents.doctor.ephemeral": "Development uses a temporary signing key supplied by the supervisor.",
   "documents.doctor.invalid": "Check the collaboration configuration.",

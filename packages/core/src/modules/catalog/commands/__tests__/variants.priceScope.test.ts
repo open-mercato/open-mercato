@@ -1,3 +1,9 @@
+jest.mock('../../lib/customer-price-lock', () => ({
+  lockCatalogPriceCustomers: jest.fn().mockResolvedValue(undefined),
+  lockCatalogPriceWrite: jest.fn().mockResolvedValue(undefined),
+  writeCatalogPrices: async (_em: unknown, mutate: () => Promise<unknown>) => mutate(),
+}))
+
 export {}
 
 // Regression coverage for issue #2119: loadVariantPriceSnapshots must scope the

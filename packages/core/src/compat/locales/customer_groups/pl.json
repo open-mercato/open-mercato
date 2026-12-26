@@ -25,6 +25,8 @@
   "customer_groups.audit.memberships.delete": "Usuń członka z grupy klientów",
   "customer_groups.audit.memberships.update": "Zaktualizuj członkostwo w grupie klientów",
   "customer_groups.audit.terms.upsert": "Zapisz warunki grupy klientów",
+  "customer_groups.customerMerge.creditAccount": "Rekord, który miałby zostać wycofany, ma konto kredytowe i nie można go wycofać. Zachowaj ten rekord.",
+  "customer_groups.customerMerge.participantLabel": "Przynależność do grup klientów",
   "customer_groups.errors.adoptAllOrganizationsRequired": "Przejmowanie osieroconych grup klientów wymaga dostępu do wszystkich organizacji.",
   "customer_groups.errors.adoptConflict": "Inna zmiana wpłynęła na grupy klientów podczas przejmowania. Odśwież i spróbuj ponownie.",
   "customer_groups.errors.approvalAccessForbidden": "Nie masz uprawnień do tej operacji na akceptacjach zakupów.",

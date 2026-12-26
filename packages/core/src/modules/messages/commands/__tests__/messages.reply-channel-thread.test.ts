@@ -1,3 +1,8 @@
+jest.mock('../../lib/customerReferenceGuard', () => ({
+  ...jest.requireActual('../../lib/customerReferenceGuard'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import '@open-mercato/core/modules/messages/commands/messages'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
@@ -71,6 +76,7 @@ describe('messages.messages.reply on a channel-linked thread (#5535)', () => {
     options: { registered?: boolean; grantedFeatures?: string[] } = {},
   ) {
     const trx = {
+      find: jest.fn(async () => []),
       create: jest.fn((entity: unknown, data: Record<string, unknown>) => (
         entity === Message ? { id: replyMessageId, ...data } : { ...data }
       )),

@@ -1,3 +1,8 @@
+jest.mock('../customerReferenceGuard', () => ({
+  ...jest.requireActual('../customerReferenceGuard'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import { describe, test, expect, jest, beforeEach } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
 import type { Node, Edge } from '@xyflow/react'

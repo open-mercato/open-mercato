@@ -1,4 +1,9 @@
 /** @jest-environment node */
+jest.mock('../../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+  lockStoredPortalUserReferences: jest.fn(async () => undefined),
+}))
+
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import '@open-mercato/core/modules/customer_accounts/commands'
 import {

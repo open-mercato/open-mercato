@@ -1,4 +1,5 @@
 import { asValue } from 'awilix'
+import { registerCartCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -19,3 +20,5 @@ export function register(container: AppContainer): void {
 export default { register }
 
 defineProcessDiRegistrar(register)
+
+registerCartCustomerMergeParticipant()

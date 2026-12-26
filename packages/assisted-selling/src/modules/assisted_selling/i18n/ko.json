@@ -1,6 +1,7 @@
 {
   "assisted_selling.audit.settings.save": "지원 판매 설정 저장",
   "assisted_selling.audit.thread.assign": "대화 담당자 지정",
+  "assisted_selling.customerMerge.participantLabel": "판매 대화",
   "assisted_selling.errors.assisted_selling_unavailable": "이 스토어에서는 지원 판매를 사용할 수 없습니다.",
   "assisted_selling.errors.cart_not_active": "이 장바구니는 더 이상 활성 상태가 아닙니다.",
   "assisted_selling.errors.cart_not_found": "장바구니를 찾을 수 없습니다.",

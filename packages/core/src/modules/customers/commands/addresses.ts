@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { lockCustomerReferences, lockCustomerReferenceRecord } from '../lib/customerReferenceLocks'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
@@ -252,11 +253,22 @@ function postalAddressFields(snapshot: AddressSnapshot) {
   }
 }
 
+async function lockAddressCustomerReferences(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  addressId: string,
+  additionalIds: Array<string | null | undefined> = [],
+): Promise<void> {
+  const known = await findScopedCustomerCommandTarget(em, CustomerAddress, { id: addressId }, { refresh: true }, ctx)
+  if (known) await lockCustomerReferenceRecord(em, 'customer_addresses', known, additionalIds)
+}
+
 async function restoreAddressRecord(em: EntityManager, ctx: CommandRuntimeContext, snapshot: AddressSnapshot): Promise<CustomerAddress> {
   const { id, tenantId, organizationId, entityId, addressCustomValues } = snapshot
   const scope = { tenantId, organizationId }
   ensureTenantScope(ctx, tenantId)
   ensureOrganizationScope(ctx, organizationId)
+  await lockCustomerReferences(em, scope, [entityId])
   const existing = await findOneWithDecryption(em, CustomerAddress, { id, ...scope }, { lockMode: LockMode.PESSIMISTIC_WRITE }, scope)
   if (existing && addressCustomValues !== undefined) return throwStaleAddressReplay()
   const entity = await requireCustomerEntity(em, entityId, scope, undefined, 'Customer not found')
@@ -315,7 +327,10 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
     })
     let result!: AddressCommandResult
     await withAtomicFlush(em, [
-      () => { em.persist(address) },
+      async () => {
+        await lockCustomerReferences(em, address, [resolveAddressEntityId(address)])
+        em.persist(address)
+      },
       async () => { result = await captureCreatedAddress(em, address, ctx) },
     ], { transaction: true })
 
@@ -368,6 +383,7 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
     let primaryScope: { entityId: string; tenantId: string; organizationId: string } | undefined
     await withAtomicFlush(em, [
       async () => {
+        await lockAddressCustomerReferences(em, ctx, addressId)
         const current = await findScopedCustomerCommandTarget(em, CustomerAddress, { id: addressId }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, ctx)
         if (!current) return
         if (!isDeepStrictEqual(readAddressCustomValues(current.customValues), readAddressCustomValues(payload?.after?.addressCustomValues))) {
@@ -431,6 +447,7 @@ const updateAddressCommand = {
     let customValuesChange: AddressCustomValuesChange | undefined
     await withAtomicFlush(em, [
       async () => {
+        await lockAddressCustomerReferences(em, ctx, parsed.id, [parsed.entityId])
         const record = await findScopedCustomerCommandTarget(em, CustomerAddress, { id: parsed.id }, { lockMode: LockMode.PESSIMISTIC_WRITE }, ctx)
         if (!record) throw notFound('Address not found')
         ensureTenantScope(ctx, record.tenantId)
@@ -602,6 +619,7 @@ const updateAddressCommand = {
     let primaryHeldForEntityId: string | null = null
     await withAtomicFlush(em, [
       async () => {
+        await lockCustomerReferences(em, scope, [before.entityId])
         const existing = await findOneWithDecryption(em, CustomerAddress, { id: before.id, ...scope }, { lockMode: LockMode.PESSIMISTIC_WRITE }, scope)
         primaryHeldForEntityId = existing?.isPrimary === true ? resolveAddressEntityId(existing) : null
         let customValues: CustomerAddress['customValues']
@@ -670,6 +688,7 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       let address!: CustomerAddress
       await withAtomicFlush(em, [async () => {
+        await lockAddressCustomerReferences(em, ctx, id)
         const record = await findScopedCustomerCommandTarget(em, CustomerAddress, { id }, { lockMode: LockMode.PESSIMISTIC_WRITE }, ctx)
         if (!record) throw notFound('Address not found')
         ensureTenantScope(ctx, record.tenantId)

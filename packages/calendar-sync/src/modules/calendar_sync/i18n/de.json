@@ -43,6 +43,7 @@
   "calendar_sync.connections.syncNow": "Jetzt synchronisieren",
   "calendar_sync.connections.syncQueued": "Kalendersynchronisierung eingereiht",
   "calendar_sync.connections.viewIntegrationLogs": "Protokolle anzeigen",
+  "calendar_sync.customerMerge.participantLabel": "Kalenderverknüpfungen",
   "calendar_sync.editor.connectionLabel": "Kalenderverbindung",
   "calendar_sync.editor.createConference": "Link zur Videokonferenz erstellen",
   "calendar_sync.editor.creatingConference": "Link zur Videokonferenz wird erstellt…",

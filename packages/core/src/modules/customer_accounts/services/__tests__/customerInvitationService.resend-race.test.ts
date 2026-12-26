@@ -1,4 +1,8 @@
 /** @jest-environment node */
+jest.mock('../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerUserInvitation } from '../../data/entities'
 import { CustomerInvitationService } from '../customerInvitationService'
@@ -47,6 +51,7 @@ function fixture(options: { pauseLookup?: boolean; pauseFlush?: boolean } = {}) 
   const resumeFlush = signal()
   const lockReleased = signal()
   let locked = false
+  let lookupPaused = false
   let managed: CustomerUserInvitation | null = null
   let inserted: CustomerUserInvitation | null = null
 
@@ -65,7 +70,10 @@ function fixture(options: { pauseLookup?: boolean; pauseFlush?: boolean } = {}) 
     const snapshot = rows.find((row) => matches(row, where))
     if (where.token) return snapshot ?? null
     lookupStarted.resolve()
-    if (options.pauseLookup) await resumeLookup.promise
+    if (options.pauseLookup && !lookupPaused) {
+      lookupPaused = true
+      await resumeLookup.promise
+    }
     if (findOptions?.lockMode) {
       managed = rows.find((row) => matches(row, where)) ?? null
       locked = managed !== null

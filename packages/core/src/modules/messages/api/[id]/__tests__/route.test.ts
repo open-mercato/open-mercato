@@ -1,3 +1,8 @@
+jest.mock('../../../lib/customerReferenceGuard', () => ({
+  ...jest.requireActual('../../../lib/customerReferenceGuard'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+}))
+
 import { GET, PATCH, DELETE } from '@open-mercato/core/modules/messages/api/[id]/route'
 import { Message, MessageExternalParticipant, MessageObject, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -701,6 +706,7 @@ describe('messages /api/messages/[id] PATCH', () => {
     const em = {
       fork: jest.fn().mockReturnThis(),
       findOne: jest.fn().mockResolvedValue(draftMessage),
+      find: jest.fn(async () => []),
     }
     const commandBus = {
       execute: jest.fn().mockResolvedValue({ result: { ok: true, id: messageId }, logEntry: null }),
@@ -909,6 +915,7 @@ describe('messages /api/messages/[id] PATCH send on a channel thread (#6432)', (
     const em = {
       fork: jest.fn().mockReturnThis(),
       findOne: jest.fn().mockResolvedValue(draftMessage),
+      find: jest.fn(async () => []),
       begin: jest.fn(async () => undefined),
       flush: jest.fn(async () => undefined),
       commit: jest.fn(async () => undefined),
@@ -1361,6 +1368,7 @@ describe('messages /api/messages/[id] optimistic locking', () => {
     const em = {
       fork: jest.fn().mockReturnThis(),
       findOne: jest.fn().mockResolvedValue(draftMessage),
+      find: jest.fn(async () => []),
     }
     const commandBus = {
       execute: jest.fn().mockResolvedValue({ result: { ok: true, id: messageId }, logEntry: null }),

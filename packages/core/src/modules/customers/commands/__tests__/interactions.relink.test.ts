@@ -1,3 +1,10 @@
+jest.mock('../../lib/customerReferenceLocks', () => ({
+  ...jest.requireActual('../../lib/customerReferenceLocks'),
+  lockCustomerReferences: jest.fn(async () => undefined),
+  lockCustomerReferenceRecord: jest.fn(async () => undefined),
+  lockPersonCompanyReferences: jest.fn(async () => undefined),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -164,6 +171,7 @@ function createHarness(interaction: CustomerInteraction | null, entities: Custom
     create: jest.fn((ctor: unknown, payload: Record<string, unknown>) => ({ __entity: ctor, ...payload })),
     persist,
     flush: jest.fn(async () => {}),
+    execute: jest.fn(async () => [{ updated_at: interaction.updatedAt }]),
     transactional: jest.fn(async (fn: (inner: unknown) => Promise<unknown>) => fn(em)),
     begin: jest.fn(async () => {}),
     commit: jest.fn(async () => {}),

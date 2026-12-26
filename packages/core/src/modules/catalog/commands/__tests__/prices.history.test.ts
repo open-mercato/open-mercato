@@ -1,3 +1,9 @@
+jest.mock('../../lib/customer-price-lock', () => ({
+  lockCatalogPriceCustomers: jest.fn().mockResolvedValue(undefined),
+  lockCatalogPriceWrite: jest.fn().mockResolvedValue(undefined),
+  writeCatalogPrices: async (_em: unknown, mutate: () => Promise<unknown>) => mutate(),
+}))
+
 export {}
 
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -169,6 +175,7 @@ function buildHarness(options: { existingPrice?: Row | null; historyFlushError?:
     }),
   }
   const commandEm: Record<string, jest.Mock> = {
+    isInTransaction: jest.fn(() => true),
     fork: jest.fn(() => historyEm),
     transactional: jest.fn(async (run: (tx: Record<string, jest.Mock>) => Promise<unknown>) => run(commandEm)),
     findOne: jest.fn(async () => options.existingPrice ?? null),

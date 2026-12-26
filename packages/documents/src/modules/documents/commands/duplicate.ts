@@ -1,3 +1,4 @@
+import { lockExistingDocumentCustomerReferences } from '../lib/customerReferenceGuard'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { randomUUID } from 'node:crypto'
@@ -307,6 +308,8 @@ async function compensateHiddenCopy(
   // dirty identity-map state the aborted transaction left behind.
   const em = sourceEm.fork()
   await withAtomicFlush(em, [async () => {
+    const validateCustomerReferences = await lockExistingDocumentCustomerReferences(em, input.newDocumentId, scope)
+    await validateCustomerReferences()
     const attachmentCleanups = await releaseAllDocumentAttachments(ctx, em, scope, input.newDocumentId)
     cleanups.push(...attachmentCleanups)
     const links = await findWithDecryption(
@@ -368,7 +371,7 @@ const duplicateDocumentCommand: CommandHandler<DuplicateDocumentCommandInput, Du
     let sourceAttachments: DocumentAttachment[] = []
     let sourceTitleForLog = ''
     await withAtomicFlush(em, [async () => {
-      await lockDocumentAggregateRoot(em, input.sourceDocumentId, scope)
+      await lockDocumentAggregateRoot(em, input.sourceDocumentId, scope, { customerTargets: input.verifiedLinks })
       const sourceFeatures = await assertDocumentCommandCapability(
         ctx,
         em,

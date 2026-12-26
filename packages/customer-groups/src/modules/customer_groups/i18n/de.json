@@ -25,6 +25,8 @@
   "customer_groups.audit.memberships.delete": "Mitglied aus der Kundengruppe entfernen",
   "customer_groups.audit.memberships.update": "Kundengruppenmitgliedschaft aktualisieren",
   "customer_groups.audit.terms.upsert": "Konditionen der Kundengruppe speichern",
+  "customer_groups.customerMerge.creditAccount": "Der Datensatz, der stillgelegt werden soll, hat ein Kreditkonto und kann nicht stillgelegt werden. Behalten Sie stattdessen diesen Datensatz.",
+  "customer_groups.customerMerge.participantLabel": "Kundengruppenmitgliedschaften",
   "customer_groups.errors.adoptAllOrganizationsRequired": "Das Übernehmen verwaister Kundengruppen erfordert Zugriff auf alle Organisationen.",
   "customer_groups.errors.adoptConflict": "Eine andere Änderung hat die Kundengruppen während der Übernahme verändert. Laden Sie neu und versuchen Sie es erneut.",
   "customer_groups.errors.approvalAccessForbidden": "Sie haben keine Berechtigung für diese Aktion bei Kaufgenehmigungen.",

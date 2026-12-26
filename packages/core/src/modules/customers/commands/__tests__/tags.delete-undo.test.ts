@@ -1,3 +1,5 @@
+jest.mock('@open-mercato/shared/lib/entities/reference-lock', () => ({ lockEntityReferences: jest.fn() }))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))

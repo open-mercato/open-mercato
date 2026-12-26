@@ -7,6 +7,8 @@
   "integrations.credentials.errors.sealedWhileDisabled": "Zapisane dane uwierzytelniające zaszyfrowano, a szyfrowanie jest teraz wyłączone. Poproś operatora systemu o jego włączenie. Ponowne wprowadzenie zapisze dane bez szyfrowania.",
   "integrations.credentials.errors.unavailable": "Nie można teraz odczytać ani zapisać danych uwierzytelniających integracji. Spróbuj ponownie później.",
   "integrations.credentials.errors.undecryptable": "Zapisanych danych uwierzytelniających nie można już otworzyć żadnym dostępnym kluczem szyfrowania. Wprowadź ponownie wszystkie dane tajne i zapisz cały zestaw.",
+  "integrations.customerMerge.bothMapped": "Oba rekordy są powiązane z tą samą integracją ({integration}). Rozwiąż te powiązania przed scaleniem.",
+  "integrations.customerMerge.participantLabel": "Powiązania z integracjami",
   "integrations.detail.analytics.errorRate": "Wskaźnik błędów (30 dni): {rate}",
   "integrations.detail.analytics.lastActivity": "Ostatnia aktywność",
   "integrations.detail.analytics.never": "Brak aktywności w ciągu 30 dni",

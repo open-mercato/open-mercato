@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { lockLiveEntityReference, scopedLiveRecordCheck } from '@open-mercato/shared/lib/entities/reference-lock'
 import { ensureEncryptionMapFields, invalidateEncryptionMapScopes } from '@open-mercato/shared/lib/encryption/maps'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -126,6 +127,12 @@ const createEmailThreadSummaryCommand: CommandHandler<
 
     try {
       const id = await em.transactional(async (transactionalEm) => {
+        const live = await lockLiveEntityReference(
+          transactionalEm,
+          { ...scope, entityId: 'customers:customer_entity', recordId: parsed.entityId },
+          scopedLiveRecordCheck('customer_entities'),
+        )
+        if (!live) return null
         const currentEpoch = await lockSummaryEpoch(transactionalEm, parsed.tenantId)
         if (currentEpoch !== parsed.expectedEpoch) return null
         const created = transactionalEm.create(CustomerEmailThreadSummary, {

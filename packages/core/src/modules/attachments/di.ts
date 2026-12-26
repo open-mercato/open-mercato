@@ -1,3 +1,4 @@
+import { registerAttachmentCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercato/shared/lib/query/relationOptionAccess'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -31,12 +32,16 @@ import {
   createAttachmentDocumentStructureService,
 } from './lib/documentStructure/service'
 import { enqueueDocumentStructureExtraction } from './lib/documentStructure/queue'
+import { registerAttachmentDealMergeParticipant } from './lib/deal-merge-participant'
 import type { DocumentSectionSearchEventBus } from './lib/documentStructure/sectionSearchSync'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import {
   createDocumentSectionReferenceResolver,
   DOCUMENT_SECTION_REFERENCE_RESOLVER_ID,
 } from './lib/documentStructure/referenceResolver'
+
+registerAttachmentDealMergeParticipant()
+registerAttachmentCustomerMergeParticipant()
 
 const attachmentRelationAccess: RelationOptionAccess = async ({ auth, container, tenantId, organizationId }) => {
   const em = container.resolve<EntityManager>('em')

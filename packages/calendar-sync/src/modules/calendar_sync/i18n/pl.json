@@ -43,6 +43,7 @@
   "calendar_sync.connections.syncNow": "Synchronizuj teraz",
   "calendar_sync.connections.syncQueued": "Synchronizacja kalendarza zakolejkowana",
   "calendar_sync.connections.viewIntegrationLogs": "Zobacz logi",
+  "calendar_sync.customerMerge.participantLabel": "Powiązania z wydarzeniami kalendarza",
   "calendar_sync.editor.connectionLabel": "Połączenie kalendarza",
   "calendar_sync.editor.createConference": "Utwórz link do spotkania wideo",
   "calendar_sync.editor.creatingConference": "Tworzenie linku do spotkania wideo…",

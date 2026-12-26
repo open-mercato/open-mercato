@@ -1,6 +1,7 @@
 {
   "assisted_selling.audit.settings.save": "Zapisanie ustawień sprzedaży wspomaganej",
   "assisted_selling.audit.thread.assign": "Przypisz rozmowę",
+  "assisted_selling.customerMerge.participantLabel": "Rozmowy sprzedażowe",
   "assisted_selling.errors.assisted_selling_unavailable": "Sprzedaż wspomagana nie jest dostępna w tym sklepie.",
   "assisted_selling.errors.cart_not_active": "Ten koszyk nie jest już aktywny.",
   "assisted_selling.errors.cart_not_found": "Nie znaleziono koszyka.",

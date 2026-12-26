@@ -7,6 +7,8 @@
   "integrations.credentials.errors.sealedWhileDisabled": "저장된 자격 증명은 암호화되어 있지만 현재 암호화가 꺼져 있습니다. 시스템 운영자에게 다시 켜 달라고 요청하세요. 다시 입력하면 암호화되지 않은 상태로 저장됩니다.",
   "integrations.credentials.errors.unavailable": "지금은 통합 자격 증명을 읽거나 저장할 수 없습니다. 나중에 다시 시도하세요.",
   "integrations.credentials.errors.undecryptable": "저장된 자격 증명을 사용 가능한 암호화 키로 더 이상 열 수 없습니다. 모든 비밀 정보를 다시 입력하고 전체를 저장하세요.",
+  "integrations.customerMerge.bothMapped": "두 레코드가 동일한 통합({integration})에 매핑되어 있습니다. 병합 전에 매핑을 해결하세요.",
+  "integrations.customerMerge.participantLabel": "외부 통합 매핑",
   "integrations.detail.analytics.errorRate": "오류율 (30일): {rate}",
   "integrations.detail.analytics.lastActivity": "마지막 활동",
   "integrations.detail.analytics.never": "지난 30일간 활동 없음",

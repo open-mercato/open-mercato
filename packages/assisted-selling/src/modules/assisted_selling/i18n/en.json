@@ -1,6 +1,7 @@
 {
   "assisted_selling.audit.settings.save": "Save assisted selling settings",
   "assisted_selling.audit.thread.assign": "Assign conversation",
+  "assisted_selling.customerMerge.participantLabel": "Selling conversations",
   "assisted_selling.errors.assisted_selling_unavailable": "Assisted selling is not available for this store.",
   "assisted_selling.errors.cart_not_active": "This basket is no longer active.",
   "assisted_selling.errors.cart_not_found": "Basket not found.",

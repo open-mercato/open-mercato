@@ -1,3 +1,4 @@
+import { registerSalesCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { salesAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
@@ -257,3 +258,5 @@ export function register(container: AppContainer) {
 }
 
 defineProcessDiRegistrar(register)
+
+registerSalesCustomerMergeParticipant()

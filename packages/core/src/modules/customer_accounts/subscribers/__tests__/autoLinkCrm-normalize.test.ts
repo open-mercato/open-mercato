@@ -37,7 +37,7 @@ type EmMock = {
 }
 
 function makeCtx(em: EmMock) {
-  const entityManager = { ...em, getMetadata: () => ({ find: (entity: unknown) => ({ class: entity }) }) }
+  const entityManager = { ...em, execute: jest.fn().mockResolvedValue([{ present: 1 }]), transactional: async (callback: (tx: unknown) => unknown): Promise<unknown> => callback(entityManager), getMetadata: () => ({ find: (entity: unknown) => ({ class: entity }) }) }
   return {
     resolve: (<T = unknown>(name: string) => {
       if (name === 'em') return entityManager as unknown as T

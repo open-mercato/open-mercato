@@ -87,6 +87,7 @@ function createFakeEm(
       return 0
     }),
     findOne: jest.fn(async () => options.membership ?? null),
+    refresh: jest.fn(async (entity: unknown) => entity),
     flush: jest.fn(async () => {
       if (options.flushError) throw options.flushError
     }),
@@ -207,6 +208,30 @@ describe('customer group membership CRUD route', () => {
     ])
   })
 
+  it('takes the shared customer locks of both customers before the group and membership row locks', async () => {
+    const otherCustomer = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const em = createFakeEm({
+      membership: makeMembership(), visibleCustomerIds: [CUSTOMER_ID, otherCustomer], customerOrganizationId: OTHER_GROUP_ID,
+    })
+    await updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, customerId: otherCustomer }, createCtx(em))
+    const statements = em.execute.mock.calls.map(([sql, params]) => ({ sql, params: JSON.stringify(params) }))
+    const customerLocks = statements.flatMap(({ sql }, index) => (sql.includes('pg_advisory_xact_lock') ? [index] : []))
+    const lockedKeys = customerLocks.map((index) => statements[index].params).join()
+    expect(lockedKeys).toContain(CUSTOMER_ID)
+    expect(lockedKeys).toContain(otherCustomer)
+    const firstRowLock = statements.findIndex(({ sql }) => sql.includes('from customer_groups') || sql.includes('from customer_group_memberships'))
+    expect(firstRowLock).toBeGreaterThan(Math.max(...customerLocks))
+  })
+
+  it('refuses the write when a merge moved the membership to another customer before the lock', async () => {
+    const membership = makeMembership()
+    const em = createFakeEm({ membership })
+    em.refresh.mockImplementation(async (entity) => Object.assign(entity as object, { customerId: OTHER_GROUP_ID }))
+    await expect(updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, notes: 'Updated' }, createCtx(em)))
+      .rejects.toMatchObject({ status: 409, body: { code: 'customer_reference_changed' } })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('records null for an API-key caller', () => {
     expect(actorUserIdFromContext({ ...createCtx(null), auth: { ...createCtx(null).auth!, sub: 'api_key:example', isApiKey: true } })).toBeNull()
   })
@@ -224,7 +249,7 @@ describe('customer group membership CRUD route', () => {
       await expect(
         createCustomerGroupMembership.execute({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, scopedCtx(em, [ORG_A])),
       ).rejects.toMatchObject({ status: 400, body: { error: 'The selected customer does not exist.' } })
-      const [sql, params] = customerQueryCalls(em)[0]
+      const [sql, params] = customerQueryCalls(em).at(-1)!
       expect(sql).toContain('from customer_entities where id = ? and tenant_id = ? and deleted_at is null')
       expect(sql).toContain('organization_id in (?)')
       expect(params).toEqual([CUSTOMER_ID, TENANT_ID, ORG_A])

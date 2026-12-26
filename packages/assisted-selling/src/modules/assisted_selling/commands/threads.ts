@@ -6,6 +6,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { lockEntityReferences } from '@open-mercato/shared/lib/entities/reference-lock'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
@@ -183,6 +184,17 @@ const openThreadCommand: CommandHandler<AssistedSellingThreadOpenInput, Assisted
       await withAtomicFlush(
         em,
         [
+          async () => {
+            const { customerId } = thread
+            if (!customerId) return
+            await lockEntityReferences(em, [{ ...scope, entityId: 'customers:customer_entity', recordId: customerId }])
+            const current = await cartService.getForOrganizations!({
+              tenantId: input.tenantId, organizationIds: ctx.organizationIds ?? null, cartId: input.cartId,
+            })
+            if ((current?.customerId ?? null) !== customerId) {
+              throw new CrudHttpError(409, { error: 'assisted_selling.errors.conflict', code: 'conflict' })
+            }
+          },
           () => {
             em.persist(thread)
             em.persist(participant)

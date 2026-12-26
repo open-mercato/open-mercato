@@ -231,6 +231,7 @@ function translateFiltersForOrm(
 }
 
 export type CrudHooks<TCreate, TUpdate, TList> = {
+  beforePersist?: (mutation: { operation: 'create' | 'update' | 'delete'; id?: string; input?: TCreate | TUpdate; em: EntityManager }, ctx: CrudCtx) => Promise<void> | void
   beforeList?: (q: TList, ctx: CrudCtx) => Promise<void> | void
   afterList?: (res: any, ctx: CrudCtx & { query: TList; exportFormat?: CrudExportFormat }) => Promise<void> | void
   aroundCreate?: (request: Request, ctx: CrudCtx, next: () => Promise<Response>) => Promise<Response>
@@ -3717,7 +3718,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
       const em = (ctx.container.resolve('em') as EntityManager)
       const writeTenantId = ctx.auth.tenantId!
-      const entity = await em.transactional(async () => {
+      const entity = await em.transactional(async (transactionEm) => {
+        await opts.hooks?.beforePersist?.({ operation: 'create', input, em: transactionEm }, ctx)
         const created = await de.createOrmEntity({ entity: ormCfg.entity, data: entityData })
 
         // Custom fields
@@ -4099,7 +4101,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     )
     const em = (ctx.container.resolve('em') as EntityManager)
     const writeTenantId = ctx.auth.tenantId!
-    const entity = await em.transactional(async () => {
+    const entity = await em.transactional(async (transactionEm) => {
+      await opts.hooks?.beforePersist?.({ operation: 'update', id, input, em: transactionEm }, ctx)
       const updated = await de.updateOrmEntity({
         entity: ormCfg.entity,
         where,
@@ -4431,12 +4434,18 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           softDeleteField: ormCfg.softDeleteField,
         }
       )
-      const entity = await de.deleteOrmEntity({
+      const deleteRecord = () => de.deleteOrmEntity({
         entity: ormCfg.entity,
         where,
         soft: opts.del?.softDelete !== false,
         softDeleteField: ormCfg.softDeleteField ?? undefined,
       })
+      const entity = opts.hooks?.beforePersist
+        ? await (ctx.container.resolve('em') as EntityManager).transactional(async (transactionEm) => {
+          await opts.hooks?.beforePersist?.({ operation: 'delete', id, em: transactionEm }, ctx)
+          return deleteRecord()
+        })
+        : await deleteRecord()
       if (!entity) return json({ error: 'Not found' }, { status: 404 })
       await opts.hooks?.afterDelete?.(id!, ctx)
 
@@ -4514,7 +4523,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
     rememberCrudRouteSectionSource(route, {
       metadata, orm: ormCfg, actions, resourceKind,
-      hasWriteHooks: Boolean(opts.hooks?.aroundCreate || opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
+      hasWriteHooks: Boolean(opts.hooks?.beforePersist || opts.hooks?.aroundCreate || opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
         || opts.hooks?.afterUpdate || opts.hooks?.beforeDelete || opts.hooks?.afterDelete),
       hasCustomIdentifiers: Boolean(opts.resolveIdentifiers),
       requestContext: withCtx,

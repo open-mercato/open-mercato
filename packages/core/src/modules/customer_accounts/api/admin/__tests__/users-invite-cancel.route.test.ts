@@ -1,4 +1,8 @@
 /** @jest-environment node */
+jest.mock('../../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+}))
+
 
 const tenantId = '22222222-2222-4222-8222-222222222222'
 const organizationId = '33333333-3333-4333-8333-333333333333'
@@ -137,7 +141,12 @@ describe('admin invitation cancellation', () => {
       row.cancelledAt = update.cancelledAt
       return 1
     })
-    mockRealInvitationService = new CustomerInvitationService({ nativeUpdate } as unknown as EntityManager)
+    const invitationEm: Record<string, unknown> = {
+      nativeUpdate,
+      findOne: jest.fn(async () => ({ id: invitationId, tenantId, organizationId, customerEntityId: null, personEntityId: null })),
+      transactional: async (callback: (transactionEm: unknown) => Promise<unknown>) => callback(invitationEm),
+    }
+    mockRealInvitationService = new CustomerInvitationService(invitationEm as unknown as EntityManager)
     mockResolveScope.mockResolvedValue({ tenantId, selectedId, allowedIds: [organizationId, selectedId], filterIds: [selectedId] })
     const { runRouteMutationGuards } = jest.requireActual<typeof import('@open-mercato/shared/lib/crud/route-mutation-guard')>('@open-mercato/shared/lib/crud/route-mutation-guard')
     mockGuards.mockImplementationOnce(runRouteMutationGuards)
