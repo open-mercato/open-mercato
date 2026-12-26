@@ -5,7 +5,13 @@ import { isSessionOwnerEligibleByCheckers } from '@open-mercato/shared/lib/auth/
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 export function isSessionBoundApiKey(key: ApiKey): boolean {
-  return Boolean(key.sessionTokenHash || key.sessionUserId || key.sessionSecretEncrypted || key.opencodeSessionId)
+  return Boolean(
+    key.sessionTokenHash
+    || key.sessionToken
+    || key.sessionUserId
+    || key.sessionSecretEncrypted
+    || key.opencodeSessionId,
+  )
 }
 
 /**

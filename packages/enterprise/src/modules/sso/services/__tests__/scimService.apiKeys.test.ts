@@ -185,6 +185,13 @@ describe('SCIM deactivation session API key cleanup', () => {
     }
 
     expect(em.nativeDelete).toHaveBeenCalledWith(Session, { user: USER_ID })
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em,
+      ApiKey,
+      { sessionUserId: USER_ID, tenantId: TENANT_ID },
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      { tenantId: TENANT_ID, organizationId: null },
+    )
     expect(em.nativeDelete).toHaveBeenCalledWith(ApiKey, {
       id: { $in: [KEY_ID_1, KEY_ID_2] },
       sessionUserId: USER_ID,
@@ -241,7 +248,11 @@ describe('SSO session owner eligibility checker', () => {
     jest.clearAllMocks()
     resetSessionOwnerEligibilityCheckersForTests()
     previousModules = tryGetModules()
-    registerModules([{ id: 'auth' }, { id: 'api_keys' }, { id: 'sso' }])
+    registerModules([
+      { id: 'auth', info: {} },
+      { id: 'api_keys', info: {} },
+      { id: 'sso', info: {} },
+    ])
   })
 
   afterEach(() => {
@@ -250,44 +261,64 @@ describe('SSO session owner eligibility checker', () => {
     previousModules = null
   })
 
-  it('rejects a user with an active SSO deactivation using refresh: true', async () => {
-    jest.mocked(findOneWithDecryption)
-      .mockResolvedValueOnce({ id: 'deact-1' } as SsoUserDeactivation)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
+  it('rejects a user with an active SSO deactivation across any organization scope using refresh: true', async () => {
+    jest.mocked(findWithDecryption).mockResolvedValue([
+      { id: 'deact-1', userId: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID, ssoConfigId: CONFIG_ID, reactivatedAt: null } as SsoUserDeactivation,
+    ])
 
-    await expect(isSsoSessionOwnerEligible(em, scope)).resolves.toBe(false)
-    expect(findOneWithDecryption).toHaveBeenNthCalledWith(
-      1,
+    for (const orgScope of [ORG_ID, null, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']) {
+      await expect(isSsoSessionOwnerEligible(em, { ...scope, organizationId: orgScope })).resolves.toBe(false)
+    }
+    expect(findWithDecryption).toHaveBeenCalledWith(
       em,
       SsoUserDeactivation,
-      { userId: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID, reactivatedAt: null },
+      { userId: USER_ID, reactivatedAt: null, $or: [{ tenantId: TENANT_ID }, { tenantId: null }] },
       { refresh: true },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
-  it('rejects a user with a legacy tenantless SSO deactivation backed by org + config', async () => {
+  it('rejects a user with a legacy tenantless SSO deactivation backed by org + config even when key organizationId is null or different', async () => {
+    jest.mocked(findWithDecryption).mockResolvedValue([
+      { id: 'legacy-deact', userId: USER_ID, tenantId: null, organizationId: ORG_ID, ssoConfigId: CONFIG_ID, reactivatedAt: null } as SsoUserDeactivation,
+    ])
     jest.mocked(findOneWithDecryption)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 'legacy-deact', ssoConfigId: CONFIG_ID } as SsoUserDeactivation)
       .mockResolvedValueOnce({ id: ORG_ID } as Organization)
       .mockResolvedValueOnce({ id: CONFIG_ID } as SsoConfig)
 
-    await expect(isSsoSessionOwnerEligible(em, scope)).resolves.toBe(false)
+    await expect(isSsoSessionOwnerEligible(em, { ...scope, organizationId: null })).resolves.toBe(false)
+    expect(findOneWithDecryption).toHaveBeenNthCalledWith(
+      1,
+      em,
+      Organization,
+      { id: ORG_ID, tenant: TENANT_ID },
+      { fields: ['id'], refresh: true },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(findOneWithDecryption).toHaveBeenNthCalledWith(
+      2,
+      em,
+      SsoConfig,
+      { id: CONFIG_ID, organizationId: ORG_ID, tenantId: null },
+      { fields: ['id'], refresh: true },
+      { tenantId: null, organizationId: ORG_ID },
+    )
   })
 
-  it('allows an active user with no active SSO deactivation', async () => {
-    jest.mocked(findOneWithDecryption).mockResolvedValue(null)
+  it('allows an active user in a single indexed lookup without touching Organization or SsoConfig', async () => {
+    jest.mocked(findWithDecryption).mockResolvedValue([])
 
     await expect(isSsoSessionOwnerEligible(em, scope)).resolves.toBe(true)
+    expect(findWithDecryption).toHaveBeenCalledTimes(1)
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it('skips SSO lookups when the sso module is disabled in the module registry', async () => {
     registerModules([{ id: 'auth', info: {} }, { id: 'api_keys', info: {} }])
 
     await expect(isSsoSessionOwnerEligible(em, scope)).resolves.toBe(true)
+    expect(findWithDecryption).not.toHaveBeenCalled()
     expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
@@ -295,25 +326,21 @@ describe('SSO session owner eligibility checker', () => {
     const duplicateBundleEm = {
       getMetadata: () => ({ find: () => undefined }),
     } as unknown as EntityManager
-    jest.mocked(findOneWithDecryption)
-      .mockResolvedValueOnce({ id: 'deact-1' } as SsoUserDeactivation)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
+    jest.mocked(findWithDecryption).mockResolvedValue([
+      { id: 'deact-1', userId: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID, ssoConfigId: CONFIG_ID, reactivatedAt: null } as SsoUserDeactivation,
+    ])
 
     await expect(isSsoSessionOwnerEligible(duplicateBundleEm, scope)).resolves.toBe(false)
-    expect(findOneWithDecryption).toHaveBeenCalledTimes(4)
+    expect(findWithDecryption).toHaveBeenCalledTimes(1)
   })
 
   it('registers the sso checker through sso DI registration and hooks into the shared eligibility check', async () => {
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     container.register({ em: asValue(em), rbacService: asValue({}) })
     registerSsoDi(container)
-    jest.mocked(findOneWithDecryption)
-      .mockResolvedValueOnce({ id: 'deact-1' } as SsoUserDeactivation)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
+    jest.mocked(findWithDecryption).mockResolvedValue([
+      { id: 'deact-1', userId: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID, ssoConfigId: CONFIG_ID, reactivatedAt: null } as SsoUserDeactivation,
+    ])
 
     await expect(isSessionOwnerEligibleByCheckers(em, scope)).resolves.toBe(false)
 

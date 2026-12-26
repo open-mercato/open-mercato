@@ -138,6 +138,24 @@ export async function findApiKeyIdsReferencingRoles(
   return uniqueSortedIds(apiKeys.map((apiKey) => String(apiKey.id)))
 }
 
+async function findApiKeyIdsOwnedByUsers(
+  em: EntityManager,
+  userIds: readonly string[],
+): Promise<string[]> {
+  const ids = uniqueSortedIds(userIds)
+  if (!ids.length) return []
+  if (!isApiKeysModuleEnabled()) return []
+  const apiKeys = await em.find(
+    ApiKey,
+    {
+      sessionUserId: { $in: ids },
+      deletedAt: null,
+    } as FilterQuery<ApiKey>,
+    { orderBy: { id: 'ASC' } },
+  )
+  return uniqueSortedIds(apiKeys.map((apiKey) => String(apiKey.id)))
+}
+
 export async function lockApiKeysReferencingRoles(
   em: EntityManager,
   roleIds: readonly string[],
@@ -234,9 +252,11 @@ export async function lockAuthorizationState(
     }),
   ])
   const referencingApiKeyIds = await findApiKeyIdsReferencingRoles(em, roleIdsBeforeLocks)
+  const ownedApiKeyIds = await findApiKeyIdsOwnedByUsers(em, userIds)
   const lockedApiKeys = await lockAuthorizationApiKeyRows(em, [
     ...apiKeyIds,
     ...referencingApiKeyIds,
+    ...ownedApiKeyIds,
   ])
 
   for (const apiKey of lockedApiKeys) {

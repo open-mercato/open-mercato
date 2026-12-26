@@ -1156,9 +1156,11 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
             tenantId: 'tenant-1',
             organizationId: 'org-1',
           })
-          // Cold lookup after deactivation must also be denied
+          // Cold lookup after deactivation must also be denied without updating lastUsedAt
+          emNativeUpdate.mockClear()
           cacheSpy.mockReturnValue(cacheModule.createApiKeyAuthCache())
           await expect(getAuthFromRequest(buildRequest(`sso-secret-${kind}-cold`))).resolves.toBeNull()
+          expect(emNativeUpdate).not.toHaveBeenCalled()
         } finally {
           cacheSpy.mockRestore()
         }

@@ -5,7 +5,7 @@ import {
 } from '@open-mercato/shared/lib/auth/sessionOwnerEligibility'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { SsoUserDeactivation } from '../data/entities'
-import { isSsoUserDeactivated } from './deactivation'
+import { isSsoUserDeactivatedForSessionOwner } from './deactivation'
 
 export const SSO_SESSION_OWNER_ELIGIBILITY_CHECKER_ID = 'sso'
 
@@ -24,7 +24,7 @@ export async function isSsoSessionOwnerEligible(
   if (!isSsoModuleAvailable(em)) {
     return true
   }
-  return !(await isSsoUserDeactivated(em, scope, { refresh: true }))
+  return !(await isSsoUserDeactivatedForSessionOwner(em, scope))
 }
 
 export function registerSsoSessionOwnerEligibilityChecker(): () => void {

@@ -317,19 +317,6 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
       })
     }
 
-    if (cache.shouldWriteLastUsed(record.id)) {
-      try {
-        await em.nativeUpdate(ApiKey, {
-          id: record.id,
-          tenantId: record.tenantId ?? null,
-          organizationId: record.organizationId ?? null,
-          deletedAt: null,
-        }, { lastUsedAt: new Date() })
-      } catch {
-        // best-effort update; ignore write failures
-      }
-    }
-
     // Ephemeral session keys are always user-bound. Regular keys retain their
     // legacy creator identity, while tenant-scoped regular keys ignore only the
     // creator's concrete organization when validating the wider key scope.
@@ -389,6 +376,19 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
           cache.setMiss(secret)
           return null
         }
+      }
+    }
+
+    if (cache.shouldWriteLastUsed(record.id)) {
+      try {
+        await em.nativeUpdate(ApiKey, {
+          id: record.id,
+          tenantId: record.tenantId ?? null,
+          organizationId: record.organizationId ?? null,
+          deletedAt: null,
+        }, { lastUsedAt: new Date() })
+      } catch {
+        // best-effort update; ignore write failures
       }
     }
 

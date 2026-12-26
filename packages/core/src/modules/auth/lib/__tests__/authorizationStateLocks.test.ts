@@ -475,4 +475,33 @@ describe('authorization state lock ordering', () => {
 
     expect(em.find).not.toHaveBeenCalledWith(ApiKey, expect.anything(), expect.anything())
   })
+
+  it('locks session-bound API keys owned by target users in id order before locking users', async () => {
+    const lockOrder: string[] = []
+    const em = withTransactionMethods({
+      find: jest.fn(async (entity: unknown, where: LockWhere & { sessionUserId?: { $in?: string[] } }, options?: LockQueryOptions) => {
+        if (options?.lockMode === LockMode.PESSIMISTIC_WRITE) {
+          lockOrder.push(`${entityLabel(entity)}:${lockedIds(where)}`)
+          const ids = typeof where.id === 'object' ? where.id.$in ?? [] : []
+          return ids.map((id) => ({ id }))
+        }
+        if (entity === ApiKey && where?.sessionUserId?.$in?.includes('user-a')) {
+          return [{ id: 'key-z' }, { id: 'key-a' }]
+        }
+        return []
+      }),
+      findOne: jest.fn(async (_entity: unknown, where: { id?: string }) => ({ id: where.id })),
+    })
+
+    await inTransaction(em, () => lockReplayAuthorizationState(
+      em as never,
+      { auth: { sub: 'user-a', tenantId: null, orgId: null } },
+      {},
+    ))
+
+    expect(lockOrder.slice(0, 2)).toEqual([
+      'key:key-a,key-z',
+      'user:user-a',
+    ])
+  })
 })

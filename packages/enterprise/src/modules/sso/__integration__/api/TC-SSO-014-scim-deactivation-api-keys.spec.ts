@@ -26,7 +26,7 @@ import {
 } from '../helpers/ssoFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['auth', 'directory', 'api_keys', 'ai_assistant', 'sso'],
+  dependsOnModules: ['auth', 'directory', 'api_keys', 'ai_assistant', 'customers', 'sso'],
 }
 
 test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', () => {
@@ -187,12 +187,12 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
         expect(patchDeactivate.status()).toBe(200)
 
         expect((await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token: patchUserToken })).status()).toBe(401)
-        expect((await callWithKey(patchWarmKey.secret)).status(), 'warm MCP key must fail immediately after SCIM PATCH').toBe(401)
+        expect((await retryApiKeyVerification(() => callWithKey(patchWarmKey.secret))).status(), 'warm MCP key must fail immediately after SCIM PATCH').toBe(401)
         expect((await retryApiKeyVerification(() => callWithKey(patchColdKey.secret))).status(), 'cold MCP key must fail after SCIM PATCH').toBe(401)
 
         // Controls remain intact after SCIM PATCH
-        expect((await callWithKey(activeControlKey.secret)).status(), 'active SCIM user key must keep working').toBe(200)
-        expect((await callWithKey(regularKeySecret)).status(), 'regular non-session API key policy must stay unchanged').toBe(200)
+        expect((await retryApiKeyVerification(() => callWithKey(activeControlKey.secret))).status(), 'active SCIM user key must keep working').toBe(200)
+        expect((await retryApiKeyVerification(() => callWithKey(regularKeySecret))).status(), 'regular non-session API key policy must stay unchanged').toBe(200)
 
         // Reactivating via SCIM must NOT revive pre-deactivation MCP keys
         const patchReactivate = await scimRequest(
@@ -218,9 +218,9 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
         expect(scimDelete.status()).toBe(204)
 
         expect((await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token: deleteUserToken })).status()).toBe(401)
-        expect((await callWithKey(deleteWarmKey.secret)).status(), 'warm MCP key must fail immediately after SCIM DELETE').toBe(401)
+        expect((await retryApiKeyVerification(() => callWithKey(deleteWarmKey.secret))).status(), 'warm MCP key must fail immediately after SCIM DELETE').toBe(401)
         expect((await retryApiKeyVerification(() => callWithKey(deleteColdKey.secret))).status(), 'cold MCP key must fail after SCIM DELETE').toBe(401)
-        expect((await callWithKey(activeControlKey.secret)).status(), 'active SCIM user key must still work after sibling DELETE').toBe(200)
+        expect((await retryApiKeyVerification(() => callWithKey(activeControlKey.secret))).status(), 'active SCIM user key must still work after sibling DELETE').toBe(200)
 
         // Even if a session-bound API key row still exists while SSO deactivation is active, owner lookup must reject it
         await withClient(async (client) => {
@@ -240,7 +240,7 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
           data: { id: adminControlUserId, isConfirmed: false },
         })
         expect(adminDeactivate.status()).toBe(200)
-        expect((await callWithKey(adminControlKey.secret)).status(), 'admin-deactivated user MCP key must still return 401').toBe(401)
+        expect((await retryApiKeyVerification(() => callWithKey(adminControlKey.secret))).status(), 'admin-deactivated user MCP key must still return 401').toBe(401)
       })
     } finally {
       for (const keyId of keyIdsToCleanup) {

@@ -71,13 +71,21 @@ export async function authenticateMcpRequest(
     const { findApiKeyBySecret } = await import(
       '@open-mercato/core/modules/api_keys/services/apiKeyService'
     )
-    const { resolveVerifiedSessionKeyUserId } = await import(
+    const { isSessionBoundApiKey, resolveVerifiedSessionKeyUserId } = await import(
       '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
     )
 
     const apiKey = await findApiKeyBySecret(em, trimmedSecret)
 
     if (!apiKey) {
+      return { success: false, error: 'Invalid or expired API key' }
+    }
+
+    const sessionBound = typeof isSessionBoundApiKey === 'function'
+      ? isSessionBoundApiKey(apiKey)
+      : Boolean(apiKey.sessionTokenHash || apiKey.sessionToken || apiKey.sessionUserId || apiKey.sessionSecretEncrypted || apiKey.opencodeSessionId)
+    const apiKeyUserId = await resolveVerifiedSessionKeyUserId(em, apiKey)
+    if (sessionBound && !apiKeyUserId) {
       return { success: false, error: 'Invalid or expired API key' }
     }
 
@@ -98,8 +106,6 @@ export async function authenticateMcpRequest(
       tenantId: apiKey.tenantId ?? null,
       organizationId: apiKey.organizationId ?? null,
     })
-
-    const apiKeyUserId = await resolveVerifiedSessionKeyUserId(em, apiKey)
 
     try {
       apiKey.lastUsedAt = new Date()

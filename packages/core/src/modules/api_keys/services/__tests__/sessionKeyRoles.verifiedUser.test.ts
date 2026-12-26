@@ -4,7 +4,7 @@ import {
   resetSessionOwnerEligibilityCheckersForTests,
 } from '@open-mercato/shared/lib/auth/sessionOwnerEligibility'
 import { ApiKey } from '../../data/entities'
-import { resolveApiKeyRoleIds, resolveVerifiedSessionKeyUserId } from '../sessionKeyRoles'
+import { isSessionBoundApiKey, resolveApiKeyRoleIds, resolveVerifiedSessionKeyUserId } from '../sessionKeyRoles'
 
 const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
@@ -99,5 +99,12 @@ describe('resolveVerifiedSessionKeyUserId', () => {
     await expect(resolveApiKeyRoleIds(em, regularKey, 'tenant-1')).resolves.toEqual(['role-1'])
 
     await expect(resolveApiKeyRoleIds(em, sessionKey, 'tenant-1', { skipOwnerEligibilityCheck: true })).resolves.toEqual(['role-1'])
+  })
+
+  it('treats legacy sessionToken rows as session-bound and fails closed without sessionUserId', async () => {
+    const legacyKey = makeKey({ sessionToken: 'sess_legacy', sessionUserId: null, rolesJson: ['role-1'] })
+    expect(isSessionBoundApiKey(legacyKey)).toBe(true)
+    await expect(resolveVerifiedSessionKeyUserId(em, legacyKey)).resolves.toBeNull()
+    await expect(resolveApiKeyRoleIds(em, legacyKey, 'tenant-1')).resolves.toEqual([])
   })
 })

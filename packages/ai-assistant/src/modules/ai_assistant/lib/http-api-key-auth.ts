@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
+import { isSessionBoundApiKey, resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { API_KEY_VERIFICATION_THROTTLE_HEADER, ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { defaultLocale } from '@open-mercato/shared/lib/i18n/config'
@@ -38,6 +39,15 @@ export async function authenticateHttpApiKey(
       response.writeHead(401, { 'Content-Type': 'application/json' })
       response.end(JSON.stringify({ error: 'Invalid or expired API key' }))
       rejectReason = 'tenant_inactive'
+    } else if (
+      (typeof isSessionBoundApiKey === 'function'
+        ? isSessionBoundApiKey(record)
+        : Boolean(record.sessionTokenHash || record.sessionToken || record.sessionUserId || record.sessionSecretEncrypted || record.opencodeSessionId))
+      && !(await resolveVerifiedSessionKeyUserId(em, record))
+    ) {
+      response.writeHead(401, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ error: 'Invalid or expired API key' }))
+      rejectReason = 'invalid_or_expired'
     } else {
       return record
     }

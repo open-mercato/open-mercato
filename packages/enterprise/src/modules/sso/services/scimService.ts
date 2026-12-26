@@ -518,7 +518,7 @@ export class ScimService {
       const { deleteSessionApiKeysForUser } = await import('@open-mercato/core/modules/api_keys/lib/privacy')
       const erased = await deleteSessionApiKeysForUser(
         txEm,
-        { tenantId: apiKeyTenantId, organizationId: scope.organizationId },
+        { tenantId: apiKeyTenantId },
         userId,
       )
       const deletedKeyIds = (erased.deletedRefs ?? []).map((ref) => ref.recordId)
