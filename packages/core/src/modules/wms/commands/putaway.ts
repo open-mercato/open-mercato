@@ -1115,7 +1115,8 @@ const completePutawayTaskCommand: CommandHandler<
 
       const warehouse = await lockInventoryWarehouse(trx, ctx, warehouseId, scope)
       const lockOptions = { lock: true, requiredFeatures: PUTAWAY_EXECUTION_FEATURES }
-      const [firstId, secondId] = [task.sourceLocationId, input.targetLocationId].sort()
+      const [firstId, secondId] = [task.sourceLocationId, input.targetLocationId]
+        .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
       const first = await requireActiveLocation(trx, ctx, firstId, warehouseId, scope, lockOptions)
       const second = await requireActiveLocation(trx, ctx, secondId, warehouseId, scope, lockOptions)
       const targetLocation = firstId === input.targetLocationId ? first : second

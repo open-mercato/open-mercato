@@ -332,7 +332,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     expect(ambiguous.map((item) => item.issue)).toEqual(['duplicate_balance', 'duplicate_balance'])
     await expect(repairBalanceDrift(em, scope, ambiguous)).resolves.toBe(0)
     const balances = await entityManager().find(InventoryBalance, { ...scope, ...filter })
-    expect(balances.map((item) => Number(item.quantityOnHand)).sort()).toEqual([2, 3])
+    expect(balances.map((item) => Number(item.quantityOnHand)).sort((left, right) => left - right)).toEqual([2, 3])
   })
 
   it('replays a receipt across UUID spellings, including pre-normalization keys', async () => {
@@ -391,7 +391,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
       quantity: 2,
     })
     const bins = result.allocatedBuckets.map((bucket) => bucket.locationId)
-    expect(bins.sort()).toEqual(strategy === 'fifo' ? [second] : [LOCATION_ID, third].sort())
+    expect(new Set(bins)).toEqual(new Set(strategy === 'fifo' ? [second] : [LOCATION_ID, third]))
   })
 
   it('excludes quarantined stock from both the dashboard and low stock filter', async () => {

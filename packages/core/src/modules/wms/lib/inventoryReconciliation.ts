@@ -257,7 +257,7 @@ export async function repairBalanceDrift(
   }
 
   let repaired = 0
-  for (const key of [...groups.keys()].sort()) {
+  for (const key of [...groups.keys()].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))) {
     const [warehouseId, catalogVariantId] = key.split(':')
     const locked = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
     const warehouse = await findOneWithDecryption(em, Warehouse, { ...scope, id: warehouseId, deletedAt: null }, locked, scope)

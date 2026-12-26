@@ -49,7 +49,9 @@ export async function lockInventorySerials(
 ): Promise<void> {
   if (serialNumbers.length === 0) return
   const prefix = ['wms:active-serial', scope.organizationId, scope.tenantId, catalogVariantId].join(':').toLowerCase()
-  const lockKeys = [...serialNumbers].sort().map((serialNumber) => `${prefix}:${serialNumber}`)
+  const lockKeys = [...serialNumbers]
+    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+    .map((serialNumber) => `${prefix}:${serialNumber}`)
   const lockRows = lockKeys.map(() => '(?)').join(', ')
   await em.execute(
     `select pg_advisory_xact_lock(hashtextextended(lock_key, 0))
@@ -66,7 +68,7 @@ export async function assertNoActiveSerialBalance(
   serialNumbers: string[],
 ): Promise<void> {
   if (serialNumbers.length === 0) return
-  const serials = buildSqlInClause('serial_number', [...serialNumbers].sort())
+  const serials = buildSqlInClause('serial_number', [...serialNumbers].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)))
   const rows = await em.execute<Array<{ id: string }>>(
     `select id
      from wms_inventory_balances

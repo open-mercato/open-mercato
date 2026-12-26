@@ -51,7 +51,8 @@ export function useDetailWarehouses(queryPrefix: string, warehouseId?: string) {
 
 export function useDetailLots(queryPrefix: string, balances?: Balance[]) {
   const ids = React.useMemo(
-    () => Array.from(new Set(balances?.flatMap((row) => row.lot_id ? [row.lot_id] : []))).sort(),
+    () => Array.from(new Set(balances?.flatMap((row) => row.lot_id ? [row.lot_id] : [])))
+      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
     [balances],
   )
   return useQuery({
