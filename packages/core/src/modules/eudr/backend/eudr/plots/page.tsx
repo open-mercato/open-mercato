@@ -9,6 +9,7 @@ import type { SortingState } from '@tanstack/react-table'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Plus, Upload } from 'lucide-react'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { buildCountryOptions, resolveCountryName } from '@open-mercato/shared/lib/location/countries'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -79,11 +80,11 @@ function formatDateTime(value: string | null | undefined, emptyLabel: string, lo
   return formatDisplayDateTime(value, locale || undefined) ?? emptyLabel
 }
 
-function formatArea(value: number | string | null | undefined, emptyLabel: string): string {
+function formatArea(value: number | string | null | undefined, emptyLabel: string, locale: string): string {
   if (value === null || value === undefined || value === '') return emptyLabel
   const numeric = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(numeric)) return String(value)
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 }).format(numeric)
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }).format(numeric)
 }
 
 function normalizeCompanyOption(raw: unknown): { value: string; label: string } | null {
@@ -231,18 +232,26 @@ export default function EudrPlotsPage() {
     transformLabel: (code, label) => `${label} (${code})`,
   }).map((option) => ({ value: option.code, label: option.label })), [locale])
 
-  const loadSupplierOptions = React.useCallback(async () => {
+  const supplierLookup = React.useMemo(() => ({
+    scopeVersion,
+    labels: new Map<string, string>(),
+  }), [scopeVersion])
+  const loadSupplierOptions = React.useCallback(async (query?: string) => {
+    const params = new URLSearchParams({ pageSize: '100', sortField: 'name', sortDir: 'asc' })
+    if (query?.trim()) params.set('search', query.trim())
     const call = await apiCall<CompanyOptionResponse>(
-      '/api/customers/companies?pageSize=100&sortField=name&sortDir=asc',
+      `/api/customers/companies?${params}`,
       undefined,
       { fallback: { items: [] } },
     )
     const items = Array.isArray(call.result?.items) ? call.result.items : []
-    if (!call.ok) return []
-    return items
+    if (!call.ok || supplierLookup.scopeVersion !== getCurrentOrganizationScopeVersion()) return []
+    const options = items
       .map((item) => normalizeCompanyOption(item))
       .filter((option): option is { value: string; label: string } => option !== null)
-  }, [])
+    for (const option of options) supplierLookup.labels.set(option.value, option.label)
+    return options
+  }, [supplierLookup])
 
   const columns = React.useMemo<ColumnDef<PlotRow>[]>(() => [
     {
@@ -256,11 +265,11 @@ export default function EudrPlotsPage() {
       accessorKey: 'name',
       header: translate('eudr.plots.list.columns.name'),
       cell: ({ row }) => (
-        <Link href={`/backend/eudr/plots/${row.original.id}`} className="font-medium hover:underline">
+        <Link href={`/backend/eudr/plots/${row.original.id}`} className="line-clamp-2 w-36 max-w-full whitespace-normal font-medium hover:underline md:block md:w-60 md:truncate" title={row.original.name ?? undefined}>
           {row.original.name ?? translate('eudr.common.recordUnavailable')}
         </Link>
       ),
-      meta: { maxWidth: '260px', truncate: true },
+      meta: { truncate: false },
     },
     {
       accessorKey: 'originCountry',
@@ -287,7 +296,7 @@ export default function EudrPlotsPage() {
     {
       accessorKey: 'areaHa',
       header: translate('eudr.plots.list.columns.areaHa'),
-      cell: ({ row }) => formatArea(row.original.areaHa, translate('eudr.common.empty')),
+      cell: ({ row }) => <span className="block text-right tabular-nums">{formatArea(row.original.areaHa, translate('eudr.common.empty'), locale)}</span>,
     },
     {
       accessorKey: 'validationWarnings',
@@ -318,6 +327,7 @@ export default function EudrPlotsPage() {
       label: translate('eudr.plots.list.filters.supplier'),
       type: 'combobox',
       loadOptions: loadSupplierOptions,
+      formatValue: (value) => supplierLookup.labels.get(value) ?? translate('eudr.common.recordUnavailable'),
       placeholder: translate('eudr.plots.list.filters.supplierPlaceholder'),
     },
     {
@@ -345,14 +355,16 @@ export default function EudrPlotsPage() {
         return `${resolveCountryName(code, { locale })} (${code})`
       },
     },
-  ], [countryOptions, loadSupplierOptions, locale, translate])
+  ], [countryOptions, loadSupplierOptions, locale, supplierLookup, translate])
 
   return (
     <Page>
       <PageBody>
         <DataTable<PlotRow>
-        title={translate('eudr.plots.list.title')}
-        titleHeadingLevel={1}
+          key={scopeVersion}
+          title={translate('eudr.plots.list.title')}
+          titleHeadingLevel={1}
+          stickyFirstColumn
           columns={columns}
           data={rows}
           searchValue={search}

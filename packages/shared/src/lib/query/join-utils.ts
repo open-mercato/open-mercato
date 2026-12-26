@@ -2,12 +2,13 @@ import type { Kysely } from 'kysely'
 import { sql, type RawBuilder } from 'kysely'
 import type { QueryOptions, QueryJoinEdge } from './types'
 import type { FilterOp } from './types'
+import { validateAccentSearchPredicate } from './accent-search'
 
 type AnyBuilder = any
 
 export type NormalizedFilter = { field: string; op: FilterOp; value?: unknown; orGroup?: string; qualified?: string | null }
 
-const VALID_OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'like', 'ilike', 'not_ilike', 'exists', 'overlap', 'noverlap'] as const
+const VALID_OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'like', 'ilike', 'not_ilike', 'exists', 'overlap', 'noverlap', 'accent_search'] as const
 
 const normalizeField = (key: string) => (key.startsWith('cf_') ? `cf:${key.slice(3)}` : key)
 
@@ -60,6 +61,11 @@ function compileToDnf(filter: unknown): LeafClause[][] {
 
   for (const [rawKey, rawVal] of Object.entries(obj)) {
     if (rawKey === '$not') throw new TypeError('[internal] QueryEngine: top-level filter negation is unsupported')
+    if (rawKey === '$accentSearch') {
+      const validated = validateAccentSearchPredicate(rawVal)
+      partialDnfs.push([[{ field: '$accentSearch', op: 'accent_search', value: validated }]])
+      continue
+    }
     if (rawKey === '$and' && Array.isArray(rawVal)) {
       partialDnfs.push(cartesianAnd((rawVal as unknown[]).map(compileToDnf)))
       continue
@@ -94,6 +100,9 @@ function compileToDnf(filter: unknown): LeafClause[][] {
           throw new TypeError('[internal] QueryEngine: text negation requires a string pattern')
         }
         const op = validateFilterOp(opKey.startsWith('$') ? opKey.slice(1) : opKey)
+        if (op === 'accent_search') {
+          throw new TypeError('[internal] QueryEngine: use top-level $accentSearch instead of a field-scoped accent_search operator')
+        }
         clauses.push({ field, op, value: opVal })
       }
       if (clauses.length > 0) partialDnfs.push([clauses])
@@ -174,6 +183,14 @@ export function normalizeFilters(filters?: QueryOptions['filters']): NormalizedF
     return filters.map((filter) => {
       if (filter.op === 'not_ilike' && typeof filter.value !== 'string') {
         throw new TypeError('[internal] QueryEngine: text negation requires a string pattern')
+      }
+      if (filter.op === 'accent_search') {
+        return {
+          ...filter,
+          field: '$accentSearch',
+          op: 'accent_search',
+          value: validateAccentSearchPredicate(filter.value),
+        }
       }
       return { ...filter, field: normalizeField(String(filter.field)), op: validateFilterOp(filter.op) }
     })
@@ -283,6 +300,10 @@ export function partitionFilters(
   const joinFilters = new Map<string, JoinFilter[]>()
   const groupedJoinFilters = new Map<string, Map<string, JoinFilter[]>>()
   for (const filter of filters) {
+    if (filter.op === 'accent_search') {
+      baseFilters.push({ ...filter })
+      continue
+    }
     const field = String(filter.field)
     if (field.startsWith('cf:')) continue
     const parts = field.split('.')

@@ -9,9 +9,17 @@
 
 import { buildOrgScopeTenantCacheTag } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { runWithCacheTenant } from '@open-mercato/cache'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+
+const logger = createLogger('directory').child({ component: 'invalidate-org-scope-cache' })
 
 type CacheService = {
   deleteByTags(tags: string[]): Promise<number>
+}
+
+type TenantCacheInvalidator = {
+  invalidateTenantCache?(tenantId: string): Promise<void>
 }
 
 export const metadata = {
@@ -31,14 +39,30 @@ export default async function handle(
   try {
     cache = ctx.resolve<CacheService>('cache')
   } catch {
-    return
+    cache = null
   }
-  if (!cache) return
+  if (cache) {
+    try {
+      await runWithCacheTenant(tenantId, () =>
+        cache.deleteByTags([buildOrgScopeTenantCacheTag(tenantId)]),
+      )
+    } catch (err) {
+      logger.warn('Failed to invalidate organization scope cache for tenant', { tenantId, err })
+      reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_cache.invalidation_failed' })
+    }
+  }
+  let rbac: TenantCacheInvalidator | null = null
   try {
-    await runWithCacheTenant(tenantId, () =>
-      cache.deleteByTags([buildOrgScopeTenantCacheTag(tenantId)]),
-    )
+    rbac = ctx.resolve<TenantCacheInvalidator>('rbacService')
   } catch {
-    // best-effort; TTL is the backstop.
+    rbac = null
+  }
+  if (typeof rbac?.invalidateTenantCache === 'function') {
+    try {
+      await rbac.invalidateTenantCache(tenantId)
+    } catch (err) {
+      logger.warn('Failed to invalidate tenant RBAC cache after organization event', { tenantId, err })
+      reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_cache.rbac_invalidation_failed' })
+    }
   }
 }

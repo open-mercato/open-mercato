@@ -191,10 +191,12 @@ The runtime uses `POLICY_RESTRICTIVENESS` in `lib/agent-policy.ts`:
 | Policy | Rank | Meaning |
 |--------|------|---------|
 | `read-only` | 0 | Most restrictive — blocks every mutation tool. |
-| `destructive-confirm-required` | 1 | Confirm required for destructive writes. |
-| `confirm-required` | 2 | Confirm required for all writes. |
+| `confirm-required` | 1 | Confirm required for all writes. |
+| `destructive-confirm-required` | 2 | Confirm required for destructive and unmarked writes; writes explicitly marked `isDestructive: false` (or via a predicate returning `false`) execute directly in chat. |
 
-Effective policy = most restrictive of `{ code-declared, override }`. A corrupt override value (schema drift) is logged and silently falls back to the code-declared policy.
+Effective policy = most restrictive of `{ code-declared, override }`. Any stored override that is more permissive than the code-declared policy (for example, a previously saved `destructive-confirm-required` override on a `confirm-required` agent) is clamped to the code-declared policy at runtime, reported by `GET /api/ai_assistant/ai/agents/:agentId/mutation-policy` via `effectivePolicy` and `overrideIgnored: true`, and flagged in the Agent Settings UI so operators can clear it. A corrupt override value (schema drift) is logged and falls back to the code-declared policy.
+
+Under `destructive-confirm-required`, mutating tools (`isMutation: true`) that omit `isDestructive` fail safe and require confirmation. Only tools that explicitly opt in with `isDestructive: false` (or a predicate returning `false` for the specific call arguments) run directly in chat.
 
 ### Escalation guard in the UI
 
@@ -263,7 +265,7 @@ Removing this feature from a role hides the page and returns 403 on the API. The
 2. Pick an agent from the top dropdown.
 3. Edit a prompt section (for example, add a company-specific "respond in formal tone" rule under `responseStyle`).
 4. Save — the UI toasts the new version number.
-5. Optionally tighten the mutation policy (for example, flip `catalog.merchandising_assistant` from `confirm-required` to `destructive-confirm-required`).
+5. Optionally tighten the mutation policy (for example, flip `catalog.merchandising_assistant` from `confirm-required` to `read-only`, or flip a `destructive-confirm-required` agent to `confirm-required`).
 
 New chats pick up all changes on the next agent dispatch — no server restart, no cache flush.
 
