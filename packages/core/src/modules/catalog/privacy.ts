@@ -19,7 +19,7 @@ export const privacy: PrivacyModuleDeclaration = {
   }],
   exemptTables: {
     catalog_price_history_entries: {
-      reason: 'Product and variant pricing history ledger for catalog offers and channels; no direct subject personal data.',
+      reason: 'Product and variant pricing history for single and batch writes. Ledger rows contain no direct subject personal data.',
     },
     catalog_price_kinds: {
       reason: 'Catalog price-kind definitions and display configuration; no personal data.',
@@ -46,7 +46,7 @@ export const privacy: PrivacyModuleDeclaration = {
       reason: 'Product unit-of-measure conversion factors; no personal data.',
     },
     catalog_product_variant_prices: {
-      reason: 'Catalog variant pricing rules and tiers (opaque optional customer/user scope ID references only); no direct subject personal data.',
+      reason: 'Catalog price rules and tiers written by single and batch routes. Customer and user scope values are opaque IDs.',
     },
     catalog_product_variant_relations: {
       reason: 'Product variant composition and relation definitions; no personal data.',

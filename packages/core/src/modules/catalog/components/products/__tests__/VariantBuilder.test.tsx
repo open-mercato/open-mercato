@@ -336,7 +336,7 @@ describe('VariantPricesSection', () => {
       />,
     )
     const priceInputs = screen.getAllByPlaceholderText('0.00')
-    fireEvent.change(priceInputs[0], { target: { value: amount } })
+    fireEvent.input(priceInputs[0], { target: { value: amount } })
     expect(setValue).toHaveBeenCalledWith(
       'prices',
       expect.objectContaining({

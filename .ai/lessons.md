@@ -108,7 +108,7 @@ This catalog indexes 221 focused lessons. Route the task first, then read only r
 ### module-data
 
 - [Custom fields named like native columns read only their prefixed index key](lessons/custom-fields-named-like-native-columns-read-prefixed-index-keys.md) — area:module-data,architecture; module:query_index,customers; topic:query-index,custom-fields,legacy-fallback,native-column-promotion
-- [Cart contention tests must prove transaction liveness](lessons/cart-contention-tests-must-prove-transaction-liveness.md) — area:module-data,integration,testing; module:cart,sales,shared,wms; topic:transactions,concurrency,pool-liveness,database-pool,workers,testing
+- [Cart contention tests must prove transaction liveness](lessons/cart-contention-tests-must-prove-transaction-liveness.md) — area:module-data,integration,testing; module:cart,sales,shared,wms,catalog; topic:transactions,concurrency,pool-liveness,database-pool,workers,testing
 
 - [Personal API-key data must fail closed when policy is unavailable](lessons/personal-data-api-keys-must-fail-closed-on-missing-policy.md) — area:module-data,debugging; module:auth,dashboards; topic:access-control,api-keys,failure-states
 - [Materialize locking prune batches before deleting](lessons/materialize-locking-prune-batches.md) — area:module-data,debugging,testing; module:payment_gateways; topic:concurrency,postgresql,retention,data-integrity
