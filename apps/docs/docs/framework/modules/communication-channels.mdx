@@ -32,7 +32,7 @@ For the end-user perspective see the [Communication Channels user guide](../../u
 
 - **Hub**: `packages/core/src/modules/communication_channels/`
 - **Providers**: `packages/channel-{imap,gmail,ms365}/` (email), `packages/channel-discord/` (chat) and `packages/channel-{fcm,apns,expo}/` (push)
-- **Module entry**: enable with `{ id: 'communication_channels', from: '@open-mercato/core' }` plus one entry per provider you want active in `apps/mercato/src/modules.ts`. Enable `{ id: 'progress', from: '@open-mercato/core' }` to import channel history.
+- **Module entry**: enable with `{ id: 'communication_channels', from: '@open-mercato/core' }` plus one entry per provider you want active in `apps/mercato/src/modules.ts`. The hub requires `{ id: 'messages', from: '@open-mercato/core' }`; `yarn generate` fails without it. Enable `{ id: 'progress', from: '@open-mercato/core' }` to import channel history.
 - **Specs**: [`.ai/specs/implemented/SPEC-045d-communication-notification-hubs.md`](#) (hub contract) and [`.ai/specs/2026-05-21-email-integration-foundation.md`](#) (email providers + per-user surfaces).
 
 ## Architecture
