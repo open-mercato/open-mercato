@@ -40,6 +40,9 @@ export const privacy: PrivacyModuleDeclaration = {
     checkout_link_templates: {
       reason: 'Merchant pay-link template configuration; no buyer personal data.',
     },
+    checkout_link_cart_templates: {
+      reason: 'Merchant cart-template lines for simple checkout links; no buyer personal data.',
+    },
     checkout_session_events: {
       reason: 'Checkout session audit trail redacted at write time: ids, codes and statuses only (§4.2, §13); no buyer personal data.',
     },

@@ -9,11 +9,17 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
+const mockFindOneWithDecryption = jest.fn()
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
+}))
+
 import { snapshotMoney, type MoneySnapshot } from '@open-mercato/shared/lib/money'
 import type { CheckoutSessionAddress } from '../../data/validators'
 import {
   CHECKOUT_FLAT_RATE_LABEL_KEY,
   computeDeliveryOptions,
+  resolveDeliveryOptionLabel,
   type DeliveryQuoteSession,
   type QuotedDeliveryOption,
 } from '../deliveryRateQuote'
@@ -55,6 +61,7 @@ function makeContainer(options: ContainerOptions = {}) {
     new Map(integrationIds.map((integrationId) => [integrationId, enabled.has(integrationId)])),
   )
   const registrations: Record<string, unknown> = {
+    em: {},
     shippingCarrierService: 'shippingCarrierService' in options ? options.shippingCarrierService : { calculateRates },
     wmsWarehouseLookupService:
       'wmsWarehouseLookupService' in options ? options.wmsWarehouseLookupService : { getPrimaryWarehouseAddress },
@@ -476,6 +483,119 @@ describe('computeDeliveryOptions (§5.3)', () => {
 
       await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: malformed }))
         .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+    })
+  })
+
+  describe('link flat rate', () => {
+    const LINK_ID = 'link-1'
+    const linkSession = (overrides: Partial<DeliveryQuoteSession> = {}) => makeSession({ storeId: null, linkId: LINK_ID, ...overrides })
+
+    function linkRow(overrides: Record<string, unknown> = {}) {
+      return {
+        id: LINK_ID,
+        flatRateShipping: snapshot('19.99', 'PLN'),
+        flatRateShippingLabel: null,
+        flatRateShippingTaxRate: '8',
+        ...overrides,
+      }
+    }
+
+    it('offers the link flat rate with the link tax rate when no carrier answers, reading the link once in its scope', async () => {
+      mockFindOneWithDecryption.mockResolvedValue(linkRow())
+      const { container } = makeContainer({ enabledIntegrations: [] })
+
+      const options = await computeDeliveryOptions(container, { session: linkSession(), storeContext: null })
+
+      expect(view(options)).toEqual<OptionView[]>([
+        {
+          deliveryMethodCode: 'flat_rate',
+          providerKey: null,
+          serviceCode: null,
+          label: CHECKOUT_FLAT_RATE_LABEL_KEY,
+          labelKey: CHECKOUT_FLAT_RATE_LABEL_KEY,
+          cost: snapshot('19.99', 'PLN'),
+          estimatedDays: null,
+          source: 'flat_rate',
+          taxRate: '8',
+        },
+      ])
+      expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+      expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+        {},
+        expect.anything(),
+        { id: LINK_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+        undefined,
+        { tenantId: TENANT_ID, organizationId: ORG_ID },
+      )
+    })
+
+    it('gives every carrier option the link tax rate', async () => {
+      mockFindOneWithDecryption.mockResolvedValue(linkRow())
+      const { container } = makeContainer({
+        carrierRates: { inpost: [rate()], mock_carrier: [rate({ serviceCode: 'standard', amount: 9 })] },
+      })
+
+      const options = await computeDeliveryOptions(container, { session: linkSession(), storeContext: null })
+
+      expect(options.map((option) => [option.deliveryMethodCode, option.taxRate])).toEqual([
+        ['inpost:locker', '8'],
+        ['mock_carrier:standard', '8'],
+      ])
+    })
+
+    it('uses the link label for the flat rate and keeps the label key', async () => {
+      mockFindOneWithDecryption.mockResolvedValue(linkRow({ flatRateShippingLabel: '  Kurier DPD  ' }))
+      const { container } = makeContainer({ enabledIntegrations: [] })
+
+      const [option] = await computeDeliveryOptions(container, { session: linkSession(), storeContext: null })
+
+      expect(option).toMatchObject({ label: 'Kurier DPD', labelKey: CHECKOUT_FLAT_RATE_LABEL_KEY })
+      expect(resolveDeliveryOptionLabel(option, (key) => `t(${key})`)).toBe('Kurier DPD')
+    })
+
+    it.each([
+      ['in another currency than the session', snapshot('4.99', 'EUR')],
+      ['negative', snapshot('-1.00', 'PLN')],
+      ['more precise than the session currency', snapshot('9.999', 'PLN', 3)],
+      ['missing', null],
+    ])('drops a link flat rate that is %s', async (_label, flatRateShipping) => {
+      mockFindOneWithDecryption.mockResolvedValue(linkRow({ flatRateShipping }))
+      const { container } = makeContainer({ enabledIntegrations: [] })
+
+      await expect(computeDeliveryOptions(container, { session: linkSession(), storeContext: null }))
+        .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+    })
+
+    it('never reads the store settings for a link session', async () => {
+      mockFindOneWithDecryption.mockResolvedValue(linkRow({ flatRateShipping: null, flatRateShippingTaxRate: null }))
+      const { container } = makeContainer({ enabledIntegrations: [] })
+      const session = linkSession({ storeId: STORE_ID })
+
+      await expect(computeDeliveryOptions(container, { session, storeContext: plnFlatRate }))
+        .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+
+      const carriers = makeContainer({ carrierRates: { inpost: [rate()] } })
+      const options = await computeDeliveryOptions(carriers.container, { session, storeContext: plnFlatRate })
+      expect(options).toEqual([expect.objectContaining({ deliveryMethodCode: 'inpost:locker', taxRate: null })])
+    })
+
+    it('answers 422 when the link is missing or deleted and no carrier answers', async () => {
+      mockFindOneWithDecryption.mockResolvedValue(null)
+      const { container } = makeContainer({ enabledIntegrations: [] })
+
+      await expect(computeDeliveryOptions(container, { session: linkSession(), storeContext: plnFlatRate }))
+        .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+    })
+  })
+
+  describe('resolveDeliveryOptionLabel', () => {
+    const translate = (key: string) => `t(${key})`
+
+    it('translates the flat-rate key and keeps carrier and merchant labels as they are', () => {
+      expect(resolveDeliveryOptionLabel({ label: CHECKOUT_FLAT_RATE_LABEL_KEY, labelKey: CHECKOUT_FLAT_RATE_LABEL_KEY }, translate))
+        .toBe(`t(${CHECKOUT_FLAT_RATE_LABEL_KEY})`)
+      expect(resolveDeliveryOptionLabel({ label: 'Paczkomat', labelKey: null }, translate)).toBe('Paczkomat')
+      expect(resolveDeliveryOptionLabel({ label: 'Kurier DPD', labelKey: CHECKOUT_FLAT_RATE_LABEL_KEY }, translate)).toBe('Kurier DPD')
     })
   })
 })

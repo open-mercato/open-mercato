@@ -11,7 +11,7 @@ import { enforceCommandOptimisticLockWithGuards, enforceRecordGoneIsConflict } f
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CheckoutLink, CheckoutLinkTemplate } from '../data/entities'
-import { createTemplateSchema, updateTemplateSchema } from '../data/validators'
+import { createTemplateSchema, withSimpleCheckoutPricingDefault, updateTemplateSchema } from '../data/validators'
 import { CHECKOUT_ENTITY_IDS } from '../lib/constants'
 import {
   ensureGatewayProviderConfigured,
@@ -23,6 +23,7 @@ import {
   deriveConfiguredCurrencies,
   hashCheckoutPassword,
   parseCheckoutInput,
+  resolveFlatRateShipping,
   serializeTemplateOrLink,
   toTemplateOrLinkMutationInput,
   validateDescriptorCurrencies,
@@ -109,7 +110,7 @@ async function syncLinkedLinksWithTemplateSnapshot(params: {
 const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.template.create',
   async execute(rawInput, ctx) {
-    const { parsed, customFields } = parseCheckoutInput(rawInput, createTemplateSchema.parse)
+    const { parsed, customFields } = parseCheckoutInput(withSimpleCheckoutPricingDefault(rawInput), createTemplateSchema.parse)
     const scope = resolveCommandScope(ctx)
     validateDescriptorCurrencies(parsed.gatewayProviderKey, deriveConfiguredCurrencies(parsed))
     const descriptorService = ctx.container.resolve('paymentGatewayDescriptorService') as PaymentGatewayDescriptorService
@@ -117,12 +118,14 @@ const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: strin
     ensurePayerFieldsCollected(parsed)
     const em = ctx.container.resolve('em') as EntityManager
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+    const flatRateShipping = await resolveFlatRateShipping(ctx.container, scope, parsed.flatRateShipping)
     const { values: roundedInput, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, parsed)
     const template = em.create(CheckoutLinkTemplate, {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
       ...roundedInput,
       ...toStoredCheckoutAmounts(roundedInput),
+      flatRateShipping: flatRateShipping ?? null,
       passwordHash: await hashCheckoutPassword(parsed.password),
     } as any)
     em.persist(template)
@@ -276,6 +279,9 @@ const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true;
       })
       throw new CrudHttpError(404, { error: 'Template not found' })
     }
+    if (parsed.flatRateShipping && parsed.gatewayProviderKey === undefined) {
+      validateDescriptorCurrencies(template.gatewayProviderKey ?? null, [parsed.flatRateShipping.currencyCode])
+    }
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
       resourceKind: 'checkout.template',
       resourceId: template.id,
@@ -297,6 +303,7 @@ const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true;
     const passwordHash = parsed.password !== undefined
       ? await hashCheckoutPassword(parsed.password)
       : template.passwordHash
+    const flatRateShipping = await resolveFlatRateShipping(ctx.container, scope, parsed.flatRateShipping)
     const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(
       ctx.container,
       scope,
@@ -306,6 +313,7 @@ const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true;
       ...parsed,
       ...toStoredCheckoutAmounts(roundedValues),
       priceListItems: roundedValues.priceListItems,
+      ...(flatRateShipping !== undefined ? { flatRateShipping } : {}),
       passwordHash,
     })
     await em.flush()

@@ -1,6 +1,7 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Embedded, Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 
 @Entity({ tableName: 'checkout_link_templates' })
 @Index({ properties: ['organizationId', 'tenantId', 'deletedAt'] })
@@ -49,6 +50,10 @@ export class CheckoutLinkTemplate {
     | 'maxCompletions'
     | 'status'
     | 'checkoutType'
+    | 'salesChannelId'
+    | 'flatRateShipping'
+    | 'flatRateShippingLabel'
+    | 'flatRateShippingTaxRate'
     | 'createdAt'
     | 'updatedAt'
     | 'deletedAt'
@@ -197,6 +202,18 @@ export class CheckoutLinkTemplate {
   @Property({ name: 'checkout_type', type: 'text', default: 'pay_link' })
   checkoutType: 'pay_link' | 'simple_checkout' = 'pay_link'
 
+  @Property({ name: 'sales_channel_id', type: 'uuid', nullable: true })
+  salesChannelId?: string | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'flat_rate_shipping_', nullable: true })
+  flatRateShipping?: MoneyColumns | null
+
+  @Property({ name: 'flat_rate_shipping_label', type: 'text', nullable: true })
+  flatRateShippingLabel?: string | null
+
+  @Property({ name: 'flat_rate_shipping_tax_rate', type: ExactDecimalType, columnType: 'numeric', nullable: true })
+  flatRateShippingTaxRate?: string | null
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
@@ -225,6 +242,80 @@ export class CheckoutLink extends CheckoutLinkTemplate {
 
   @Property({ name: 'is_locked', type: 'boolean', default: false })
   isLocked: boolean = false
+}
+
+@Entity({ tableName: 'checkout_link_cart_templates' })
+@Index({ properties: ['organizationId', 'tenantId', 'deletedAt'] })
+@Index({ properties: ['linkId', 'sortOrder'] })
+export class CheckoutLinkCartTemplate {
+  [OptionalProps]?:
+    | 'productId'
+    | 'variantId'
+    | 'description'
+    | 'sku'
+    | 'quantity'
+    | 'unitPriceOverride'
+    | 'imageUrl'
+    | 'isQuantityEditable'
+    | 'sortOrder'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'link_id', type: 'uuid' })
+  linkId!: string
+
+  @Property({ name: 'product_id', type: 'uuid', nullable: true })
+  productId?: string | null
+
+  @Property({ name: 'variant_id', type: 'uuid', nullable: true })
+  variantId?: string | null
+
+  @Property({ type: 'text' })
+  name!: string
+
+  @Property({ type: 'text', nullable: true })
+  description?: string | null
+
+  @Property({ type: 'text', nullable: true })
+  sku?: string | null
+
+  @Property({ type: 'integer', default: 1 })
+  quantity: number = 1
+
+  /** A gross unit price in the line's `currencyCode`; null resolves the buyer's catalog price (§4.3). */
+  @Embedded(() => MoneyColumns, { prefix: 'unit_price_override_', nullable: true })
+  unitPriceOverride?: MoneyColumns | null
+
+  @Property({ name: 'currency_code', type: 'text' })
+  currencyCode!: string
+
+  @Property({ name: 'image_url', type: 'text', nullable: true })
+  imageUrl?: string | null
+
+  @Property({ name: 'is_quantity_editable', type: 'boolean', default: false })
+  isQuantityEditable: boolean = false
+
+  @Property({ name: 'sort_order', type: 'integer', default: 0 })
+  sortOrder: number = 0
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
 }
 
 @Entity({ tableName: 'checkout_link_slug_owners' })
@@ -584,4 +675,4 @@ export class CheckoutSessionEvent {
   createdAt: Date = new Date()
 }
 
-export default [CheckoutLinkTemplate, CheckoutLink, CheckoutTransaction, CheckoutSession, CheckoutSessionEvent]
+export default [CheckoutLinkTemplate, CheckoutLink, CheckoutLinkCartTemplate, CheckoutTransaction, CheckoutSession, CheckoutSessionEvent]

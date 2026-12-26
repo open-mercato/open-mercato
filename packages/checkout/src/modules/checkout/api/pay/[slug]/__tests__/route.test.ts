@@ -189,6 +189,25 @@ describe('GET /api/checkout/pay/[slug] public response', () => {
     expect(await response.json()).toEqual({ error: expected })
   })
 
+  it.each([
+    { label: 'a public request', query: '' },
+    { label: 'an authorized preview', query: '?preview=true' },
+  ])('answers the not-found 404 for a simple checkout link on $label', async ({ query }) => {
+    link.checkoutType = 'simple_checkout'
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({
+      locale: 'en',
+      dict: {},
+      t: createTranslator({}),
+      translate: createFallbackTranslator({}),
+    })
+
+    const response = await readPayPage(query)
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Payment link not found' })
+    expect(loadCustomFieldValues).not.toHaveBeenCalled()
+  })
+
   it('returns only the public allowlist for an unauthenticated payer', async () => {
     const response = await readPayPage()
 

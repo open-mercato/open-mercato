@@ -359,7 +359,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
     const commandBus = container.resolve('commandBus') as CommandBus
     const paymentGatewayService = container.resolve('paymentGatewayService') as PaymentGatewayService
     const link = await loadLink()
-    if (!link) {
+    if (!link || link.checkoutType === 'simple_checkout') {
       return NextResponse.json({ error: 'Payment link not found' }, { status: 404 })
     }
     if (!isCheckoutLinkPublic(link.status)) {

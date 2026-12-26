@@ -16,7 +16,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { CheckoutLink, CheckoutLinkTemplate, CheckoutTransaction } from '../data/entities'
-import { createLinkSchema, updateLinkSchema } from '../data/validators'
+import { createLinkSchema, withSimpleCheckoutPricingDefault, updateLinkSchema } from '../data/validators'
 import { CHECKOUT_ENTITY_IDS } from '../lib/constants'
 import {
   ensureGatewayProviderConfigured,
@@ -31,6 +31,7 @@ import {
   isCheckoutLinkPublic,
   parseCheckoutInput,
   pickExplicitParsedOverrides,
+  resolveFlatRateShipping,
   resolveLoadedCheckoutCustomFields,
   serializeTemplateOrLink,
   toTemplateOrLinkMutationInput,
@@ -76,7 +77,7 @@ async function resolveRestoredLinkSlug(
 const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; slug: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.link.create',
   async execute(rawInput, ctx) {
-    const { parsed, customFields } = parseCheckoutInput(rawInput, createLinkSchema.parse)
+    const { parsed, customFields } = parseCheckoutInput(withSimpleCheckoutPricingDefault(rawInput), createLinkSchema.parse)
     const scope = resolveCommandScope(ctx)
     const em = ctx.container.resolve('em') as EntityManager
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
@@ -118,6 +119,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       sourceValues.slug ?? null,
       sourceValues.title ?? sourceValues.name,
     )
+    const flatRateShipping = await resolveFlatRateShipping(ctx.container, scope, sourceValues.flatRateShipping)
     const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, sourceValues)
     const link = em.create(CheckoutLink, {
       ...roundedValues,
@@ -127,6 +129,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       activeReservationCount: 0,
       isLocked: false,
       ...toStoredCheckoutAmounts(roundedValues),
+      flatRateShipping: flatRateShipping ?? null,
       slug,
       passwordHash: await hashCheckoutPassword(sourceValues.password),
     } as any)
@@ -319,11 +322,13 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       : link.slug
     const passwordHash = parsed.password !== undefined ? await hashCheckoutPassword(parsed.password) : link.passwordHash
     const previousStatus = link.status
+    const flatRateShipping = await resolveFlatRateShipping(ctx.container, scope, parsed.flatRateShipping)
     const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, nextValues)
     Object.assign(link, {
       ...parsed,
       ...toStoredCheckoutAmounts(roundedValues),
       priceListItems: roundedValues.priceListItems,
+      ...(flatRateShipping !== undefined ? { flatRateShipping } : {}),
       slug,
       passwordHash,
     })

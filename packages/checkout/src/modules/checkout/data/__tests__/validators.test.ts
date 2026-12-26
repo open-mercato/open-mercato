@@ -7,12 +7,15 @@ import {
   checkoutSessionPaymentSelectSchema,
   checkoutSessionStepSchema,
   checkoutSessionUpdateSchema,
+  checkoutLinkCartTemplateLineSchema,
+  checkoutLinkCartTemplateLinesSchema,
   createLinkSchema,
   createTemplateSchema,
   priceListItemSchema,
   publicSubmitSchema,
   updateLinkSchema,
   updateTemplateSchema,
+  withSimpleCheckoutPricingDefault,
 } from '../validators'
 
 const TEMPLATE_ID = '020b29c5-db01-4ee3-8080-1d9b185c5e29'
@@ -254,10 +257,17 @@ describe('checkout session schemas', () => {
     country: 'pl',
   }
 
-  it('accepts only the cart source on create and rejects unknown keys', () => {
+  it('accepts the cart and link sources on create and rejects unknown keys on both', () => {
     expect(checkoutSessionCreateSchema.parse({ source: 'cart' })).toEqual({ source: 'cart' })
-    expect(checkoutSessionCreateSchema.safeParse({ source: 'link', slug: 'promo' }).success).toBe(false)
+    expect(checkoutSessionCreateSchema.parse({ source: 'link', slug: ' promo ' })).toEqual({ source: 'link', slug: 'promo' })
     expect(checkoutSessionCreateSchema.safeParse({ source: 'cart', cartId: 'cart-1' }).success).toBe(false)
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'cart', slug: 'promo' }).success).toBe(false)
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'link', slug: 'promo', lines: [] }).success).toBe(false)
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'link' }).success).toBe(false)
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'link', slug: '  ' }).success).toBe(false)
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'link', slug: 'x'.repeat(201) }).success).toBe(false)
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'link', slug: 'x'.repeat(200) }).success).toBe(true)
+    expect(checkoutSessionCreateSchema.safeParse({ source: 'store' }).success).toBe(false)
   })
 
   it('accepts an empty cancel body only', () => {
@@ -341,5 +351,198 @@ describe('checkout session request limits', () => {
     expect(checkoutSessionPaymentSelectSchema.parse({ paymentMethodCode: 'stripe' })).toEqual({ paymentMethodCode: 'stripe' })
     expect(checkoutSessionPaymentSelectSchema.safeParse({ paymentMethodCode: 'x'.repeat(101) }).success).toBe(false)
     expect(checkoutSessionPaymentSelectSchema.safeParse({ paymentMethodCode: 'stripe', purchaseOrderNumber: 'PO-1' }).success).toBe(false)
+  })
+})
+
+describe('checkout link settings', () => {
+  const SALES_CHANNEL_ID = '5c0b9a3e-6f0f-4a4f-9d1e-2d6f4b7c1a10'
+  const payLinkBase = {
+    name: 'QA link',
+    pricingMode: 'fixed',
+    fixedPriceAmount: 49.99,
+    fixedPriceCurrencyCode: 'USD',
+    gatewayProviderKey: 'mock',
+  }
+
+  test('createLinkSchema parses the link settings for cart-backed links', () => {
+    const result = createLinkSchema.parse({
+      ...payLinkBase,
+      salesChannelId: SALES_CHANNEL_ID,
+      flatRateShipping: { amount: '9.90', currencyCode: 'usd' },
+      flatRateShippingLabel: ' Courier ',
+      flatRateShippingTaxRate: '23.00',
+    })
+
+    expect(result.salesChannelId).toBe(SALES_CHANNEL_ID)
+    expect(result.flatRateShipping).toEqual({ amount: '9.9', currencyCode: 'USD' })
+    expect(result.flatRateShippingLabel).toBe('Courier')
+    expect(result.flatRateShippingTaxRate).toBe('23')
+  })
+
+  test('createLinkSchema normalizes blank and null link settings', () => {
+    const result = createLinkSchema.parse({
+      ...payLinkBase,
+      salesChannelId: null,
+      flatRateShipping: null,
+      flatRateShippingLabel: '  ',
+      flatRateShippingTaxRate: '',
+    })
+
+    expect(result.salesChannelId).toBeNull()
+    expect(result.flatRateShipping).toBeNull()
+    expect(result.flatRateShippingLabel).toBeNull()
+    expect(result.flatRateShippingTaxRate).toBeNull()
+  })
+
+  test.each([
+    ['salesChannelId', 'not-a-uuid'],
+    ['flatRateShipping', { amount: '-1', currencyCode: 'USD' }],
+    ['flatRateShipping', { amount: 9.9, currencyCode: 'USD' }],
+    ['flatRateShipping', { amount: '9.90', currencyCode: 'US' }],
+    ['flatRateShippingTaxRate', '-1'],
+    ['flatRateShippingTaxRate', 'abc'],
+  ])('createLinkSchema rejects %s = %p', (key, value) => {
+    expect(createLinkSchema.safeParse({ ...payLinkBase, [key]: value }).success).toBe(false)
+  })
+
+  test('template create and update schemas carry the link settings', () => {
+    const created = createTemplateSchema.parse({
+      ...payLinkBase,
+      salesChannelId: SALES_CHANNEL_ID,
+      flatRateShipping: { amount: '5', currencyCode: 'EUR' },
+      flatRateShippingTaxRate: 8,
+    })
+    expect(created.salesChannelId).toBe(SALES_CHANNEL_ID)
+    expect(created.flatRateShipping).toEqual({ amount: '5', currencyCode: 'EUR' })
+    expect(created.flatRateShippingTaxRate).toBe('8')
+
+    const updated = updateTemplateSchema.parse({ id: TEMPLATE_ID, flatRateShipping: null, flatRateShippingLabel: 'Pickup' })
+    expect(updated.flatRateShipping).toBeNull()
+    expect(updated.flatRateShippingLabel).toBe('Pickup')
+    expect(Object.prototype.hasOwnProperty.call(updated, 'salesChannelId')).toBe(false)
+
+    const linkUpdate = updateLinkSchema.parse({ id: TEMPLATE_ID, salesChannelId: SALES_CHANNEL_ID })
+    expect(linkUpdate.salesChannelId).toBe(SALES_CHANNEL_ID)
+    expect(Object.prototype.hasOwnProperty.call(linkUpdate, 'flatRateShipping')).toBe(false)
+  })
+
+  test('a simple checkout link skips pricing consistency and defaults pricingMode to fixed', () => {
+    const link = createLinkSchema.parse(
+      withSimpleCheckoutPricingDefault({ name: 'Cart link', checkoutType: 'simple_checkout', gatewayProviderKey: 'mock' }),
+    )
+    expect(link.pricingMode).toBe('fixed')
+    expect(link.fixedPriceAmount).toBeUndefined()
+
+    const template = createTemplateSchema.parse({
+      name: 'Cart template',
+      checkoutType: 'simple_checkout',
+      pricingMode: 'custom_amount',
+      gatewayProviderKey: 'mock',
+    })
+    expect(template.pricingMode).toBe('custom_amount')
+
+    expect(updateLinkSchema.safeParse({ id: TEMPLATE_ID, checkoutType: 'simple_checkout', pricingMode: 'price_list' }).success).toBe(true)
+    expect(createLinkSchema.safeParse(withSimpleCheckoutPricingDefault({ name: 'Cart link', checkoutType: 'simple_checkout' })).success).toBe(false)
+    expect(withSimpleCheckoutPricingDefault({ checkoutType: 'pay_link' })).toEqual({ checkoutType: 'pay_link' })
+  })
+
+  test('a pay link keeps pricing consistency', () => {
+    expect(createLinkSchema.safeParse({ name: 'Pay link', gatewayProviderKey: 'mock' }).success).toBe(false)
+    expect(createLinkSchema.safeParse({ name: 'Pay link', pricingMode: 'fixed', gatewayProviderKey: 'mock' }).success).toBe(false)
+    expect(createTemplateSchema.safeParse({ name: 'Pay template', checkoutType: 'pay_link', pricingMode: 'fixed', gatewayProviderKey: 'mock' }).success).toBe(false)
+    expect(updateLinkSchema.safeParse({ id: TEMPLATE_ID, pricingMode: 'price_list' }).success).toBe(false)
+  })
+})
+
+describe('checkout link cart template lines', () => {
+  const PRODUCT_ID = '6f1d2c3b-4a5e-4f60-8b7a-9c8d7e6f5a41'
+  const VARIANT_ID = '7a2e3d4c-5b6f-4071-9c8b-0d9e8f7a6b52'
+  const line = {
+    productId: PRODUCT_ID,
+    name: ' Starter kit ',
+    quantity: 2,
+    currencyCode: 'pln',
+  }
+
+  test('parses a line with an optional gross override in the line currency', () => {
+    const parsed = checkoutLinkCartTemplateLineSchema.parse({
+      ...line,
+      variantId: VARIANT_ID,
+      sku: ' KIT-1 ',
+      unitPriceOverride: { amount: '19.99', currencyCode: 'PLN' },
+      isQuantityEditable: true,
+      sortOrder: 3,
+    })
+    expect(parsed).toEqual({
+      productId: PRODUCT_ID,
+      variantId: VARIANT_ID,
+      name: 'Starter kit',
+      sku: 'KIT-1',
+      quantity: 2,
+      unitPriceOverride: { amount: '19.99', currencyCode: 'PLN' },
+      currencyCode: 'PLN',
+      isQuantityEditable: true,
+      sortOrder: 3,
+    })
+    expect(checkoutLinkCartTemplateLineSchema.parse({ ...line, unitPriceOverride: null }).unitPriceOverride).toBeNull()
+  })
+
+  test('requires a catalog product on every line', () => {
+    const { productId: _productId, ...withoutProduct } = line
+    expect(checkoutLinkCartTemplateLineSchema.safeParse(withoutProduct).success).toBe(false)
+    expect(checkoutLinkCartTemplateLineSchema.safeParse({ ...line, productId: null }).success).toBe(false)
+    expect(checkoutLinkCartTemplateLineSchema.safeParse({ ...line, productId: 'sku-1' }).success).toBe(false)
+  })
+
+  test.each([0, -1, 1.5, 10001, null])('rejects quantity %p', (quantity) => {
+    const result = checkoutLinkCartTemplateLineSchema.safeParse({ ...line, quantity })
+    expect(result.success).toBe(false)
+    if (!result.success) expect(result.error.issues[0]?.message).toBe('checkout.validation.cartTemplateLines.quantityRange')
+  })
+
+  test('accepts the quantity bounds', () => {
+    expect(checkoutLinkCartTemplateLineSchema.safeParse({ ...line, quantity: 1 }).success).toBe(true)
+    expect(checkoutLinkCartTemplateLineSchema.safeParse({ ...line, quantity: 10000 }).success).toBe(true)
+  })
+
+  test('rejects a negative sort order, a blank name and a negative override', () => {
+    expect(checkoutLinkCartTemplateLineSchema.safeParse({ ...line, sortOrder: -1 }).success).toBe(false)
+    expect(checkoutLinkCartTemplateLineSchema.safeParse({ ...line, name: '  ' }).success).toBe(false)
+    expect(checkoutLinkCartTemplateLineSchema.safeParse({
+      ...line,
+      unitPriceOverride: { amount: '-1', currencyCode: 'PLN' },
+    }).success).toBe(false)
+  })
+
+  test('rejects an override in another currency than the line', () => {
+    const result = checkoutLinkCartTemplateLineSchema.safeParse({
+      ...line,
+      unitPriceOverride: { amount: '10', currencyCode: 'EUR' },
+    })
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues).toEqual([
+        expect.objectContaining({ path: ['unitPriceOverride'], message: 'checkout.validation.cartTemplateLines.overrideCurrency' }),
+      ])
+    }
+  })
+
+  test('accepts an empty list and refuses more than one currency per link', () => {
+    expect(checkoutLinkCartTemplateLinesSchema.parse([])).toEqual([])
+    expect(checkoutLinkCartTemplateLinesSchema.safeParse([line, { ...line, currencyCode: 'PLN' }]).success).toBe(true)
+    const result = checkoutLinkCartTemplateLinesSchema.safeParse([line, { ...line, currencyCode: 'EUR' }])
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues).toEqual([
+        expect.objectContaining({ path: [1, 'currencyCode'], message: 'checkout.validation.cartTemplateLines.singleCurrency' }),
+      ])
+    }
+  })
+
+  test('caps the list at 100 lines', () => {
+    expect(checkoutLinkCartTemplateLinesSchema.safeParse(Array.from({ length: 100 }, () => line)).success).toBe(true)
+    const result = checkoutLinkCartTemplateLinesSchema.safeParse(Array.from({ length: 101 }, () => line))
+    expect(result.success).toBe(false)
+    if (!result.success) expect(result.error.issues[0]?.message).toBe('checkout.validation.cartTemplateLines.tooMany')
   })
 })

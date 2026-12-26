@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { fieldsetCodeRegex } from '@open-mercato/shared/modules/entities/validators'
-import { compareDecimals, withDecimalCaps, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { compareDecimals, decimalToString, isDecimalInput, isNegativeDecimal, withDecimalCaps, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { moneyInputSchema as sharedMoneyInputSchema } from '@open-mercato/shared/lib/money/serialization'
 import { DEFAULT_CHECKOUT_CUSTOMER_FIELDS } from '../lib/defaults'
 import { CHECKOUT_LINK_STATUSES } from '../lib/constants'
 import { CHECKOUT_SESSION_STEPS } from '../lib/sessionSteps'
@@ -54,6 +55,22 @@ const positiveMoneySchema = moneyInputSchema(
 const linkStatusSchema = z.enum(CHECKOUT_LINK_STATUSES)
 const themeModeSchema = z.enum(['light', 'dark', 'auto'])
 const checkoutTypeSchema = z.enum(['pay_link', 'simple_checkout'])
+
+const nonNegativeMoneyInputSchema = sharedMoneyInputSchema.refine((value) => !isNegativeDecimal(value.amount), {
+  message: 'checkout.validation.common.nonNegativeNumber',
+  path: ['amount'],
+})
+
+const nonNegativeDecimalStringSchema = z.preprocess(
+  normalizeBlankString,
+  z
+    .union([z.string(), z.number()])
+    .refine((value) => isDecimalInput(value), { message: 'checkout.validation.common.invalidNumber' })
+    .transform((value) => decimalToString(value))
+    .refine((value) => !isNegativeDecimal(value), { message: 'checkout.validation.common.nonNegativeNumber' })
+    .optional()
+    .nullable(),
+)
 
 export const customerFieldOptionSchema = z.object({
   value: requiredTrimmedString('checkout.validation.common.required'),
@@ -144,6 +161,10 @@ const checkoutContentSchema = z.object({
   maxCompletions: z.coerce.number().int('checkout.validation.common.integer').positive('checkout.validation.common.positiveInteger').optional().nullable(),
   status: linkStatusSchema.default('draft'),
   checkoutType: checkoutTypeSchema.default('pay_link'),
+  salesChannelId: z.string().uuid('checkout.validation.common.invalidUuid').optional().nullable(),
+  flatRateShipping: nonNegativeMoneyInputSchema.optional().nullable(),
+  flatRateShippingLabel: optionalTrimmedString,
+  flatRateShippingTaxRate: nonNegativeDecimalStringSchema,
 })
 
 const checkoutContentUpdateSchema = checkoutContentSchema.partial().extend({
@@ -215,8 +236,15 @@ export function assertExactCustomAmountRange(value: ExactCustomAmountRangeInput)
   }])
 }
 
-export const createTemplateSchema = checkoutContentSchema.superRefine((value, ctx) => {
-  validatePricingConsistency(value, ctx)
+export function withSimpleCheckoutPricingDefault(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const source = value as Record<string, unknown>
+  if (source.checkoutType !== 'simple_checkout' || source.pricingMode != null) return value
+  return { ...source, pricingMode: 'fixed' }
+}
+
+function refineCreatedContent(value: z.infer<typeof checkoutContentSchema>, ctx: z.RefinementCtx) {
+  if (value.checkoutType !== 'simple_checkout') validatePricingConsistency(value, ctx)
   if (!value.gatewayProviderKey) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
@@ -224,10 +252,12 @@ export const createTemplateSchema = checkoutContentSchema.superRefine((value, ct
       path: ['gatewayProviderKey'],
     })
   }
-})
+}
+
+export const createTemplateSchema = checkoutContentSchema.superRefine(refineCreatedContent)
 
 function applyPartialPricingConsistency(value: Record<string, unknown>, ctx: z.RefinementCtx) {
-  if (!value.pricingMode) return
+  if (!value.pricingMode || value.checkoutType === 'simple_checkout') return
   validatePricingConsistency({
     ...checkoutContentSchema.parse({
       ...value,
@@ -255,6 +285,71 @@ export const updateTemplateSchema = checkoutContentUpdateSchema.extend({
 export const createLinkSchema = createTemplateSchema.safeExtend({
   templateId: z.string().uuid('checkout.validation.common.invalidUuid').optional().nullable(),
   slug: optionalTrimmedString,
+})
+
+export const CHECKOUT_LINK_CART_TEMPLATE_LINES_MAX = 100
+export const CHECKOUT_LINK_CART_TEMPLATE_QUANTITY_MAX = 10000
+
+const cartTemplateQuantityMessage = { message: 'checkout.validation.cartTemplateLines.quantityRange' }
+
+export const checkoutLinkCartTemplateLineSchema = z.object({
+  id: z.string().uuid('checkout.validation.common.invalidUuid').optional(),
+  productId: z.string('checkout.validation.common.required').uuid('checkout.validation.common.invalidUuid'),
+  variantId: z.string().uuid('checkout.validation.common.invalidUuid').optional().nullable(),
+  name: requiredTrimmedString('checkout.validation.common.required'),
+  description: z.string().optional().nullable(),
+  sku: optionalTrimmedString,
+  quantity: z.coerce
+    .number()
+    .int(cartTemplateQuantityMessage)
+    .min(1, cartTemplateQuantityMessage)
+    .max(CHECKOUT_LINK_CART_TEMPLATE_QUANTITY_MAX, cartTemplateQuantityMessage),
+  unitPriceOverride: nonNegativeMoneyInputSchema.optional().nullable(),
+  currencyCode: currencyCodeSchema,
+  imageUrl: optionalUrlSchema,
+  isQuantityEditable: z.boolean().optional(),
+  sortOrder: z.coerce.number().int('checkout.validation.common.integer').min(0, {
+    message: 'checkout.validation.common.nonNegativeInteger',
+  }).optional(),
+}).superRefine((line, ctx) => {
+  if (line.unitPriceOverride && line.unitPriceOverride.currencyCode !== line.currencyCode) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'checkout.validation.cartTemplateLines.overrideCurrency',
+      path: ['unitPriceOverride'],
+    })
+  }
+})
+
+export const checkoutLinkCartTemplateLinesSchema = z
+  .array(checkoutLinkCartTemplateLineSchema)
+  .max(CHECKOUT_LINK_CART_TEMPLATE_LINES_MAX, { message: 'checkout.validation.cartTemplateLines.tooMany' })
+  .superRefine((lines, ctx) => {
+    const firstCurrency = lines[0]?.currencyCode
+    lines.forEach((line, index) => {
+      if (line.currencyCode !== firstCurrency) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'checkout.validation.cartTemplateLines.singleCurrency',
+          path: [index, 'currencyCode'],
+        })
+      }
+    })
+  })
+
+export const cartTemplateLineCreateSchema = checkoutLinkCartTemplateLineSchema.safeExtend({
+  linkId: z.string().uuid('checkout.validation.common.invalidUuid'),
+})
+
+export const cartTemplateLineUpdateSchema = checkoutLinkCartTemplateLineSchema.safeExtend({
+  id: z.string().uuid('checkout.validation.common.invalidUuid'),
+})
+
+export const cartTemplateLinesReorderSchema = z.object({
+  linkId: z.string().uuid('checkout.validation.common.invalidUuid'),
+  orderedIds: z
+    .array(z.string().uuid('checkout.validation.common.invalidUuid'))
+    .max(CHECKOUT_LINK_CART_TEMPLATE_LINES_MAX, { message: 'checkout.validation.cartTemplateLines.tooMany' }),
 })
 
 export const updateLinkSchema = checkoutContentUpdateSchema.safeExtend({
@@ -370,9 +465,17 @@ const sessionPhoneSchema = z.preprocess(
   z.string().max(SESSION_PHONE_MAX, tooLongMessage).nullable().optional(),
 )
 
-export const checkoutSessionCreateSchema = z.object({
-  source: z.literal('cart'),
-}).strict()
+const SESSION_LINK_SLUG_MAX = 200
+
+export const checkoutSessionCreateSchema = z.discriminatedUnion('source', [
+  z.object({
+    source: z.literal('cart'),
+  }).strict(),
+  z.object({
+    source: z.literal('link'),
+    slug: requiredTrimmedString('checkout.validation.common.required').max(SESSION_LINK_SLUG_MAX, tooLongMessage),
+  }).strict(),
+])
 
 export const checkoutSessionUpdateSchema = z.object({
   email: sessionEmailSchema,
@@ -438,6 +541,10 @@ export type CreateTemplateInput = z.infer<typeof createTemplateSchema>
 export type UpdateTemplateInput = z.infer<typeof updateTemplateSchema>
 export type CreateLinkInput = z.infer<typeof createLinkSchema>
 export type UpdateLinkInput = z.infer<typeof updateLinkSchema>
+export type CheckoutLinkCartTemplateLineInput = z.infer<typeof checkoutLinkCartTemplateLineSchema>
+export type CartTemplateLineCreateInput = z.infer<typeof cartTemplateLineCreateSchema>
+export type CartTemplateLineUpdateInput = z.infer<typeof cartTemplateLineUpdateSchema>
+export type CartTemplateLinesReorderInput = z.infer<typeof cartTemplateLinesReorderSchema>
 export type CreateTransactionInput = z.infer<typeof transactionCreateSchema>
 export type UpdateTransactionStatusInput = z.infer<typeof transactionUpdateStatusSchema>
 export type PublicSubmitInput = z.infer<typeof publicSubmitSchema>

@@ -12,6 +12,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContain
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findAndCountWithDecryption: jest.fn(),
   findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(async () => []),
 }))
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
