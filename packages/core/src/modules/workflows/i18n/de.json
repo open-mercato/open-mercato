@@ -442,6 +442,7 @@
   "workflows.commandSettings.notConfiguredHint": "Diese Einstellungen wurden für Ihre Organisation noch nie gespeichert, daher gelten die obigen Standardwerte.",
   "workflows.commandSettings.pageDescription": "Legen Sie fest, welche Geschäftsbefehle Ihre Workflows über eine Entität-aktualisieren-Aktivität ausführen dürfen. Befehle werden von den Modulen deklariert, denen sie gehören; ein Häkchen erlaubt Workflows die Ausführung, und der Benutzer, unter dem ein Workflow läuft, muss weiterhin die angegebene Berechtigung besitzen.",
   "workflows.commandSettings.pageTitle": "Automatisierungsbefehle",
+  "workflows.commandSettings.readOnly": "Sie können Automatisierungsbefehle ansehen. Zum Ändern benötigen Sie die Berechtigung zum Verwalten von Workflows in allen Organisationen.",
   "workflows.commandSettings.requires": "Erfordert:",
   "workflows.commandSettings.retry": "Erneut versuchen",
   "workflows.commandSettings.save": "Speichern",

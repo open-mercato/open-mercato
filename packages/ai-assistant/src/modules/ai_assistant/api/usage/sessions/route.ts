@@ -107,7 +107,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       return jsonError(403, `Caller lacks required feature "${REQUIRED_FEATURE}".`, 'forbidden')
     }
 
-    if (!auth.tenantId) {
+    if (!auth.tenantId || auth.filterIds?.length === 0) {
       return NextResponse.json({ sessions: [], total: 0, limit, offset })
     }
 
@@ -122,8 +122,10 @@ export async function GET(req: NextRequest): Promise<Response> {
     }
 
     if (auth.filterIds) {
-      agentFilter += ' and organization_id = any(?::uuid[])'
-      params.push(auth.filterIds)
+      // MikroORM expands array values as a list, not a PostgreSQL array literal.
+      const placeholders = auth.filterIds.map(() => '?').join(', ')
+      agentFilter += ` and organization_id in (${placeholders})`
+      params.push(...auth.filterIds)
     }
 
     const countParams = [...params]

@@ -442,6 +442,7 @@
   "workflows.commandSettings.notConfiguredHint": "These settings have never been saved for your organisation, so the defaults above are in effect.",
   "workflows.commandSettings.pageDescription": "Choose which business commands your workflows may execute from an Update entity activity. Commands are declared by the modules that own them; ticking one lets workflows run it, and the person a workflow runs as must still hold the listed permission.",
   "workflows.commandSettings.pageTitle": "자동화 명령",
+  "workflows.commandSettings.readOnly": "자동화 명령을 조회할 수 있습니다. 변경하려면 모든 조직에서 워크플로 관리 권한이 필요합니다.",
   "workflows.commandSettings.requires": "Requires:",
   "workflows.commandSettings.retry": "Retry",
   "workflows.commandSettings.save": "Save",

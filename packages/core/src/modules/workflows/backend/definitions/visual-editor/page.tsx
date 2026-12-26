@@ -72,7 +72,7 @@ import { useActivityTypeOptions } from '../../../components/fields/useActivityTy
 import { resolveActivityIcon } from '../../../components/WorkflowRouteChips'
 import { performDeleteEdgeFlow, performDeleteNodeFlow } from '../../../lib/visual-editor-delete-flow'
 import { resolveCrudFormDialogsEnabled } from '../../../lib/crud-form-dialogs-flag'
-import { decideDraftRestore, isServerDraftEligible, stableSerializeDefinition } from '../../../lib/draft-restore'
+import { decideDraftRestore, isServerDraftEligible, resolveDraftMetadata, stableSerializeDefinition } from '../../../lib/draft-restore'
 import { buildDefinitionPayload, buildMetadataPayload } from '../../../lib/definition-payload'
 import { resolveDefinitionInterpolationMode, type WorkflowInterpolationMode } from '../../../lib/interpolation-pipeline'
 import { findRouteKindDescriptorForHandle } from '../../../lib/route-kinds'
@@ -259,6 +259,12 @@ type DefinitionUpdateBody = {
   enabled: boolean
   effectiveFrom: string | null
   effectiveTo: string | null
+}
+
+type DefinitionSaveResponse = {
+  data?: { id?: string; updatedAt?: string }
+  code?: string
+  error?: string
 }
 
 /**
@@ -699,8 +705,10 @@ function ScopedVisualEditor() {
           const decision = draft
             ? decideDraftRestore({
                 draftDefinition: draft.definition,
+                draftMetadata: draft.metadata,
                 draftBaseUpdatedAt: draft.baseUpdatedAt,
                 loadedDefinition: comparableDefinition,
+                loadedMetadata: loadedDraftMetadata,
                 definitionUpdatedAt: loadedUpdatedAt,
               })
             : { offerRestore: false as const }
@@ -768,7 +776,9 @@ function ScopedVisualEditor() {
           {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
+            // Null identifies older graph-only drafts. An empty object records
+            // the intentional removal of the final editable metadata field.
+            body: JSON.stringify({ ...payload, metadata: payload.metadata ?? {} }),
           },
         )
         if (result.ok) {
@@ -806,8 +816,9 @@ function ScopedVisualEditor() {
     try {
       const draftDefinition = pendingDraft.draft.definition as unknown as Parameters<typeof definitionToGraph>[0]
       const graph = definitionToGraph(draftDefinition)
+      const restoredMetadata = resolveDraftMetadata(pendingDraft.draft.metadata, loadedMetadata)
       setActivities(draftDefinition.activities ?? [])
-      setNodes([...graph.nodes, ...annotationsToNodes(readEditorAnnotations(pendingDraft.draft.metadata ?? null))])
+      setNodes([...graph.nodes, ...annotationsToNodes(readEditorAnnotations(restoredMetadata))])
       setEdges(graph.edges)
       const draftTriggers = pendingDraft.draft.definition.triggers
       setTriggers(Array.isArray(draftTriggers) ? (draftTriggers as WorkflowDefinitionTrigger[]) : [])
@@ -818,16 +829,13 @@ function ScopedVisualEditor() {
       setInterpolation(resolveDefinitionInterpolationMode(pendingDraft.draft.definition))
       const draftErrorHandler = (pendingDraft.draft.definition as { errorHandler?: WorkflowErrorHandlerConfig }).errorHandler
       setErrorHandler(draftErrorHandler ?? undefined)
-      const restoredMetadata = pendingDraft.draft.metadata ?? null
       setLoadedMetadata(restoredMetadata)
-      if (restoredMetadata) {
-        setCategory(typeof restoredMetadata.category === 'string' ? restoredMetadata.category : '')
-        setTags(Array.isArray(restoredMetadata.tags) ? restoredMetadata.tags.filter((tag): tag is string => typeof tag === 'string') : [])
-        setIcon(typeof restoredMetadata.icon === 'string' ? restoredMetadata.icon : '')
-      }
+      setCategory(typeof restoredMetadata?.category === 'string' ? restoredMetadata.category : '')
+      setTags(Array.isArray(restoredMetadata?.tags) ? restoredMetadata.tags.filter((tag): tag is string => typeof tag === 'string') : [])
+      setIcon(typeof restoredMetadata?.icon === 'string' ? restoredMetadata.icon : '')
       lastPersistedDraftRef.current = stableSerializeDefinition({
         definition: pendingDraft.draft.definition,
-        metadata: pendingDraft.draft.metadata ?? null,
+        metadata: restoredMetadata,
       })
       resetHistory()
       flash(t('workflows.visualEditor.draft.restored', 'Draft restored'), 'success')
@@ -838,7 +846,7 @@ function ScopedVisualEditor() {
       setPendingDraft(null)
       setDraftAutosaveReady(true)
     }
-  }, [pendingDraft, resetHistory, t])
+  }, [pendingDraft, loadedMetadata, resetHistory, t])
 
   const handleDiscardDraft = useCallback(async () => {
     setPendingDraft(null)
@@ -2129,15 +2137,17 @@ function ScopedVisualEditor() {
         }
         result = await withScopedApiRequestHeaders(
           buildOptimisticLockHeader(updatedAt),
-          () => apiCall<{ data: any; error?: string }>(`/api/workflows/definitions/${definitionId}`, {
+          () => apiCall<DefinitionSaveResponse>(`/api/workflows/definitions/${definitionId}`, {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            // Let Studio translate the structured author refusal before the
+            // shared fetch layer turns it into a generic ForbiddenError.
+            headers: { 'Content-Type': 'application/json', 'x-om-forbidden-redirect': '0' },
             body: JSON.stringify(updateBody),
           }),
         )
       } else {
         // Create new definition
-        result = await apiCall<{ data: any; error?: string }>('/api/workflows/definitions', {
+        result = await apiCall<DefinitionSaveResponse>('/api/workflows/definitions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2155,6 +2165,10 @@ function ScopedVisualEditor() {
       }
 
       if (!result.ok) {
+        if (result.status === 403 && result.result?.code === 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED') {
+          flash(t('workflows.errors.executionAuthorRequired', 'Only the original author can change this workflow’s execution without an authorized grant.'), 'error')
+          return
+        }
         const activeInstanceCount = readStructuralEditConflictCount(result.status, result.result)
         if (activeInstanceCount !== null && updateBody) {
           setStructuralConflict({ activeInstanceCount, payload: updateBody })

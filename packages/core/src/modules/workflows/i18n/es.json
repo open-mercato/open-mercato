@@ -442,6 +442,7 @@
   "workflows.commandSettings.notConfiguredHint": "Esta configuración nunca se ha guardado para tu organización, por lo que se aplican los valores predeterminados anteriores.",
   "workflows.commandSettings.pageDescription": "Elige qué comandos de negocio pueden ejecutar tus flujos desde una actividad de Actualizar entidad. Los comandos los declaran los módulos que los poseen; marcar uno permite que los flujos lo ejecuten, y el usuario con el que se ejecuta el flujo debe seguir teniendo el permiso indicado.",
   "workflows.commandSettings.pageTitle": "Comandos de automatización",
+  "workflows.commandSettings.readOnly": "Puedes consultar los comandos de automatización. Para cambiarlos necesitas permiso para gestionar los flujos de trabajo en todas las organizaciones.",
   "workflows.commandSettings.requires": "Requiere:",
   "workflows.commandSettings.retry": "Reintentar",
   "workflows.commandSettings.save": "Guardar",

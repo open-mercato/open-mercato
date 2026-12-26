@@ -14,15 +14,21 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 type RuleListRecord = { id: string; updatedAt: string }
 type RuleMutation = { action: 'delete' } | { action: 'setEnabled'; enabled: boolean }
 
-export function useRuleListMutation(kind: 'rules' | 'sets', scopeVersion: number) {
+export function useRuleListMutation(kind: 'rules' | 'sets', scopeVersion: number, canManage: boolean) {
   const t = useT()
   const queryClient = useQueryClient()
   const isSet = kind === 'sets'
+  // Delete confirmations and guarded retries can outlive the permission that opened them.
+  const managementAllowed = React.useRef(canManage)
+  React.useLayoutEffect(() => {
+    managementAllowed.current = canManage
+    return () => { managementAllowed.current = false }
+  }, [canManage])
   const { runMutation, retryLastMutation } = useGuardedMutation({
     contextId: isSet ? 'business_rules.ruleSet' : 'business_rules.rule',
   })
   return React.useCallback(async (record: RuleListRecord, change: RuleMutation) => {
-    const isCurrent = () => scopeVersion === getCurrentOrganizationScopeVersion()
+    const isCurrent = () => managementAllowed.current && scopeVersion === getCurrentOrganizationScopeVersion()
     if (!isCurrent()) return
     const { id, updatedAt } = record
     const isDelete = change.action === 'delete'

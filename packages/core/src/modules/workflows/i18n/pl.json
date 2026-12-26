@@ -442,6 +442,7 @@
   "workflows.commandSettings.notConfiguredHint": "Te ustawienia nigdy nie były zapisane dla Twojej organizacji, więc obowiązują powyższe wartości domyślne.",
   "workflows.commandSettings.pageDescription": "Wybierz, które polecenia biznesowe mogą wykonywać Twoje przepływy w czynności Aktualizuj encję. Polecenia deklarują moduły, które są ich właścicielami; zaznaczenie pozwala przepływom je uruchamiać, a użytkownik, w którego imieniu działa przepływ, musi nadal posiadać wskazane uprawnienie.",
   "workflows.commandSettings.pageTitle": "Polecenia automatyzacji",
+  "workflows.commandSettings.readOnly": "Możesz przeglądać polecenia automatyzacji. Ich zmiana wymaga uprawnień do zarządzania przepływami pracy we wszystkich organizacjach.",
   "workflows.commandSettings.requires": "Wymaga:",
   "workflows.commandSettings.retry": "Ponów",
   "workflows.commandSettings.save": "Zapisz",

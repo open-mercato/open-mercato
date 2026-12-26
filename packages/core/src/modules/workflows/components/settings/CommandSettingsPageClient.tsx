@@ -1,6 +1,8 @@
 'use client'
 
 import * as React from 'react'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -22,6 +24,7 @@ type CommandSettingsItem = {
 }
 
 type CommandSettingsResponse = {
+  canManage?: boolean
   updatedAt?: string
   configured?: boolean
   items?: CommandSettingsItem[]
@@ -59,6 +62,9 @@ function groupByModule(items: CommandSettingsItem[]): Array<[string, CommandSett
  */
 export function CommandSettingsPageClient() {
   const t = useT()
+  const { isReady, payload } = useBackendChrome()
+  const [tenantAccess, setTenantAccess] = React.useState(false)
+  const canManage = isReady && tenantAccess && hasFeature(payload?.grantedFeatures, 'workflows.manage')
   const [items, setItems] = React.useState<CommandSettingsItem[] | null>(null)
   const [updatedAt, setUpdatedAt] = React.useState<string>()
   const [configured, setConfigured] = React.useState(true)
@@ -66,6 +72,10 @@ export function CommandSettingsPageClient() {
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
+  const saveInFlight = React.useRef(false)
+  // The initial save can pin inherited defaults even if no checkbox changed.
+  const canSave = canManage && !saving && Boolean(items?.length)
+    && (!configured || items?.some((item) => item.enabled !== enabled.has(item.commandId)))
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -80,6 +90,7 @@ export function CommandSettingsPageClient() {
     const loaded = Array.isArray(body?.items) ? body.items : []
     setItems(loaded)
     setUpdatedAt(body?.updatedAt)
+    setTenantAccess(body?.canManage === true)
     setConfigured(body?.configured !== false)
     setEnabled(new Set(loaded.filter((item) => item.enabled).map((item) => item.commandId)))
   }, [])
@@ -119,6 +130,8 @@ export function CommandSettingsPageClient() {
   }, [])
 
   const handleSave = React.useCallback(async () => {
+    if (!canSave || saveInFlight.current) return
+    saveInFlight.current = true
     setSaving(true)
     try {
       const enabledCommandIds = [...enabled]
@@ -145,9 +158,10 @@ export function CommandSettingsPageClient() {
       const message = err instanceof Error ? err.message : t('workflows.commandSettings.saveError')
       flash(message, 'error')
     } finally {
+      saveInFlight.current = false
       setSaving(false)
     }
-  }, [applyResponse, enabled, load, retryLastMutation, runMutation, t, updatedAt])
+  }, [applyResponse, canSave, enabled, load, retryLastMutation, runMutation, t, updatedAt])
 
   if (loading) {
     return (
@@ -178,7 +192,7 @@ export function CommandSettingsPageClient() {
       <div>
         <h1 className="text-2xl font-semibold">{t('workflows.commandSettings.pageTitle')}</h1>
         <p className="text-muted-foreground text-sm">
-          {t('workflows.commandSettings.pageDescription')}
+          {t(isReady && !canManage ? 'workflows.commandSettings.readOnly' : 'workflows.commandSettings.pageDescription')}
         </p>
       </div>
 
@@ -197,6 +211,7 @@ export function CommandSettingsPageClient() {
               <CheckboxField
                 key={item.commandId}
                 checked={enabled.has(item.commandId)}
+                disabled={!canManage || saving}
                 onCheckedChange={(checked) => toggle(item.commandId, checked === true)}
                 label={item.labelKey ? t(item.labelKey, item.commandId) : item.commandId}
                 sublabel={<span className="font-mono text-xs">{item.commandId}</span>}
@@ -218,11 +233,13 @@ export function CommandSettingsPageClient() {
         </p>
       ) : null}
 
-      <div className="flex justify-end">
-        <Button type="button" onClick={handleSave} disabled={saving}>
-          {saving ? t('workflows.commandSettings.saving') : t('workflows.commandSettings.save')}
-        </Button>
-      </div>
+      {canManage ? (
+        <div className="flex justify-end">
+          <Button type="button" onClick={handleSave} disabled={!canSave}>
+            {saving ? t('workflows.commandSettings.saving') : t('workflows.commandSettings.save')}
+          </Button>
+        </div>
+      ) : null}
     </div>
   )
 }

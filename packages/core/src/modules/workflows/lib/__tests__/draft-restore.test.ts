@@ -1,6 +1,7 @@
 import {
   decideDraftRestore,
   isServerDraftEligible,
+  resolveDraftMetadata,
   stableSerializeDefinition,
 } from '../draft-restore'
 
@@ -67,6 +68,65 @@ describe('decideDraftRestore', () => {
     steps: [{ stepId: 'start', stepType: 'START' }],
     transitions: [],
   }
+
+  const sameGraph = {
+    draftDefinition: loadedDefinition,
+    loadedDefinition,
+    draftBaseUpdatedAt: '2026-07-27T10:00:00.000Z',
+    definitionUpdatedAt: '2026-07-27T10:00:00.000Z',
+  }
+
+  it.each([
+    { category: 'Restock review' },
+    { tags: ['inventory'] },
+    { icon: 'package' },
+    { editor: { annotations: { notes: [{ id: 'one', markdown: 'Check stock' }] } } },
+    { editor: { samples: { start: { data: { stock: 5 } } } } },
+    { editor: { fixtures: { test: { context: { stock: 5 } } } } },
+  ])('offers restore when only metadata differs (%j)', draftMetadata => {
+    expect(decideDraftRestore({ ...sameGraph, draftMetadata, loadedMetadata: null }))
+      .toEqual({ offerRestore: true, baseMismatch: false })
+  })
+
+  it('keeps the conflict warning when only metadata changed against an older version', () => {
+    expect(decideDraftRestore({
+      ...sameGraph,
+      definitionUpdatedAt: '2026-07-27T11:00:00.000Z',
+      loadedMetadata: { category: 'Inventory' },
+      draftMetadata: {},
+    })).toEqual({ offerRestore: true, baseMismatch: true })
+  })
+
+  it('ignores legacy graph-only metadata and keeps the loaded values when restoring a changed graph', () => {
+    const loadedMetadata = { category: 'Inventory', tags: ['stock'], editor: { layout: { x: 10 } } }
+    for (const draftMetadata of [null, undefined]) {
+      expect(decideDraftRestore({ ...sameGraph, loadedMetadata, draftMetadata })).toEqual({ offerRestore: false })
+      expect(resolveDraftMetadata(draftMetadata, loadedMetadata)).toEqual(loadedMetadata)
+    }
+  })
+
+  it('compares normalized fields while retaining server-owned metadata and editor extensions', () => {
+    const loadedMetadata = {
+      category: 'Inventory',
+      generatedBy: { module: 'example' },
+      minEngineVersion: 3,
+      editor: { layout: { x: 10, y: 20 } },
+    }
+    const draftMetadata = {
+      editor: { layout: { y: 20, x: 10 }, annotations: { notes: [], groups: [] } },
+      tags: [], icon: '', category: 'Inventory',
+    }
+    expect(decideDraftRestore({ ...sameGraph, loadedMetadata, draftMetadata })).toEqual({ offerRestore: false })
+    expect(resolveDraftMetadata({ ...draftMetadata, category: 'Restock' }, loadedMetadata)).toEqual({
+      category: 'Restock', generatedBy: loadedMetadata.generatedBy, editor: loadedMetadata.editor,
+    })
+  })
+
+  it('treats a legacy empty object and empty fields like absent metadata', () => {
+    for (const draftMetadata of [{}, { tags: [], category: '', icon: '', editor: {} }]) {
+      expect(decideDraftRestore({ ...sameGraph, draftMetadata, loadedMetadata: null })).toEqual({ offerRestore: false })
+    }
+  })
 
   it('does not offer restore when there is no draft definition', () => {
     expect(

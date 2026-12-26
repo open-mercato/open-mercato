@@ -221,8 +221,13 @@ describe('channel_discord auto-reply — the subscriber against the real runtime
   })
 
   function makeCtx() {
-    const forked = { findOne: jest.fn(async () => null), count: jest.fn(async () => 0) }
-    const em = { fork: () => forked }
+    // The policy repository reads the override directly. The subscriber and
+    // outcome recorder each fork a manager for the same in-memory fixture.
+    const em = {
+      findOne: jest.fn(async () => null),
+      count: jest.fn(async () => 0),
+      fork: jest.fn().mockReturnThis(),
+    }
     const commandBus = { execute: jest.fn(async () => ({ result: { id: 'reply-msg', threadId: null } })) }
     const resolve = jest.fn((name: string) => {
       if (name === 'em') return em

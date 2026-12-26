@@ -3,7 +3,9 @@
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/business_rules/extension-points'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -50,10 +52,11 @@ export default function RulesListPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(20)
   const t = useT()
-  const router = useRouter()
+  const { isReady, payload } = useBackendChrome()
+  const canManage = isReady && hasFeature(payload?.grantedFeatures, 'business_rules.manage')
   const queryClient = useQueryClient()
   const orgScopeVersion = useOrganizationScopeVersion()
-  const mutateRecord = useRuleListMutation('rules', orgScopeVersion)
+  const mutateRecord = useRuleListMutation('rules', orgScopeVersion, canManage)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
 
@@ -88,6 +91,7 @@ export default function RulesListPage() {
   const totalIsCapped = collection?.totalIsCapped === true
 
   const handleDelete = async (id: string, ruleName: string) => {
+    if (!canManage) return
     const confirmed = await confirm({
       title: t('business_rules.confirm.delete', { name: ruleName }),
       variant: 'destructive',
@@ -225,7 +229,7 @@ export default function RulesListPage() {
       id: 'enabled',
       header: t('business_rules.fields.enabled'),
       accessorKey: 'enabled',
-      cell: ({ row }) => (
+      cell: ({ row }) => canManage ? (
         <Button
           type="button"
           variant="ghost"
@@ -244,6 +248,8 @@ export default function RulesListPage() {
         >
           {row.original.enabled ? t('common.yes') : t('common.no')}
         </Button>
+      ) : (
+        <BooleanIcon value={row.original.enabled} trueLabel={t('common.yes')} falseLabel={t('common.no')} />
       ),
     },
     {
@@ -254,7 +260,10 @@ export default function RulesListPage() {
         <span className="font-mono text-sm">{row.original.priority}</span>
       ),
     },
-    {
+  ]
+
+  if (canManage) {
+    columns.push({
       id: 'actions',
       header: '',
       cell: ({ row }) => (
@@ -287,8 +296,8 @@ export default function RulesListPage() {
           ]}
         />
       ),
-    },
-  ]
+    })
+  }
 
   if (error) {
     return (
@@ -310,15 +319,16 @@ export default function RulesListPage() {
     <Page>
       <PageBody>
         <DataTable
-        title={t('business_rules.list.title')}
-        titleHeadingLevel={1}
-          actions={(
+          title={t('business_rules.list.title')}
+          titleHeadingLevel={1}
+          disableRowClick={!canManage}
+          actions={canManage ? (
             <Button asChild>
               <Link href="/backend/rules/create">
                 {t('business_rules.actions.create')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
           data={data}
           isLoading={isLoading}
@@ -332,7 +342,7 @@ export default function RulesListPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('business_rules.list.title')}
-              createHref="/backend/rules/create"
+              createHref={canManage ? '/backend/rules/create' : undefined}
               createLabel={t('business_rules.actions.create')}
             />
           )}

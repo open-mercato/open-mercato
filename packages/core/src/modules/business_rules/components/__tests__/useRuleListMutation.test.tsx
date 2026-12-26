@@ -25,7 +25,7 @@ const record = { id: 'item-1', updatedAt: '2026-10-12T12:00:00.000Z' }
 async function toggle(kind: 'rules' | 'sets', status: number, body: object, locale: 'en' | 'pl' = 'en') {
   const client = new QueryClient()
   const invalidate = jest.spyOn(client, 'invalidateQueries')
-  const { result } = renderHook(() => useRuleListMutation(kind, getCurrentOrganizationScopeVersion()), {
+  const { result } = renderHook(() => useRuleListMutation(kind, getCurrentOrganizationScopeVersion(), true), {
     wrapper: ({ children }) => (
       <QueryClientProvider client={client}>
         <I18nProvider locale={locale} dict={locale === 'en' ? en : pl}>{children}</I18nProvider>

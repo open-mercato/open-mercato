@@ -442,6 +442,7 @@
   "workflows.commandSettings.notConfiguredHint": "These settings have never been saved for your organisation, so the defaults above are in effect.",
   "workflows.commandSettings.pageDescription": "Choose which business commands your workflows may execute from an Update entity activity. Commands are declared by the modules that own them; ticking one lets workflows run it, and the person a workflow runs as must still hold the listed permission.",
   "workflows.commandSettings.pageTitle": "Automation Commands",
+  "workflows.commandSettings.readOnly": "You can view automation commands. Changing them requires permission to manage workflows in every organization.",
   "workflows.commandSettings.requires": "Requires:",
   "workflows.commandSettings.retry": "Retry",
   "workflows.commandSettings.save": "Save",
