@@ -4,6 +4,7 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { asValue, createContainer } from 'awilix'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { Entity, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
 import type { StartedTestContainer } from 'testcontainers'
 import { InboxEmail, InboxSettings, InboxProposal, InboxProposalAction, InboxDiscrepancy } from '../../../../../data/entities'
 import { executeAction } from '../../../../../lib/executionEngine'
@@ -41,6 +42,36 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => {
   }
 })
 
+@Entity({ tableName: 'test_sales_orders' })
+class TestSalesOrder {
+  @PrimaryKey({ type: 'uuid' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt?: Date | null = null
+}
+
+@Entity({ tableName: 'test_catalog_products' })
+class TestCatalogProduct {
+  @PrimaryKey({ type: 'uuid' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt?: Date | null = null
+}
+
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 describeWithPostgres('Inbox delivery and retirement concurrency', () => {
@@ -58,13 +89,15 @@ describeWithPostgres('Inbox delivery and retirement concurrency', () => {
       .start()
     orm = await MikroORM.init({
       driver: PostgreSqlDriver,
-      entities: [InboxEmail, InboxSettings, InboxProposal, InboxProposalAction, InboxDiscrepancy],
+      entities: [InboxEmail, InboxSettings, InboxProposal, InboxProposalAction, InboxDiscrepancy, TestSalesOrder, TestCatalogProduct],
       host: postgres.getHost(), port: postgres.getMappedPort(5432), dbName: 'postgres', user: 'postgres',
     })
     await orm.schema.create()
     mockContainer.register({
       em: asValue(orm.em.fork()), eventBus: asValue(null),
       rbacService: asValue({ userHasAllFeatures: async () => true }),
+      SalesOrder: asValue(TestSalesOrder),
+      CatalogProduct: asValue(TestCatalogProduct),
     })
     process.env.INBOX_OPS_WEBHOOK_SECRET = secret
   }, 120_000)
@@ -158,7 +191,14 @@ describeWithPostgres('Inbox delivery and retirement concurrency', () => {
     // Pause the winning form between claiming the action and submitting its receipt.
     const retired = await reprocess(new Request(`http://localhost/api/inbox_ops/emails/${email.id}/reprocess`, { method: 'POST' }))
     expect(retired.status).toBe(409)
-    const receipt = { reservationId, createdEntityId: randomUUID(), createdEntityType: kind === 'order' ? 'sales_order' : 'catalog_product' }
+    const createdEntityId = randomUUID()
+    if (kind === 'order') {
+      em.create(TestSalesOrder, { ...scope, id: createdEntityId })
+    } else {
+      em.create(TestCatalogProduct, { ...scope, id: createdEntityId })
+    }
+    await em.flush()
+    const receipt = { reservationId, createdEntityId, createdEntityType: kind === 'order' ? 'sales_order' : 'catalog_product' }
     expect((await patch(receipt)).status).toBe(200)
     expect((await patch(receipt)).status).toBe(200)
     expect((await patch({ ...receipt, createdEntityId: randomUUID() })).status).toBe(409)

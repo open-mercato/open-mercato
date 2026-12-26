@@ -1,8 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
-import { getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createSalesOrderFixture, deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
+
+export const integrationMeta = {
+  dependsOnModules: ['auth', 'directory', 'inbox_ops', 'sales'],
+}
 
 /**
  * TC-INBOX-012: Completing an action externally claims it exactly once.
@@ -86,10 +91,12 @@ test.describe('TC-INBOX-012: complete action claims the transition exactly once'
     const token = await getAuthToken(request)
     const scope = getTokenScope(token)
     const fixtures: Fixture[] = []
+    const orderIds: string[] = []
     try {
       const fixture = await seedPendingAction(scope, 'failed')
       fixtures.push(fixture)
-      const createdEntityId = randomUUID()
+      const createdEntityId = await createSalesOrderFixture(request, token)
+      orderIds.push(createdEntityId)
 
       const response = await apiRequest(request, 'PATCH', completePath(fixture), {
         token,
@@ -112,6 +119,9 @@ test.describe('TC-INBOX-012: complete action claims the transition exactly once'
       expect(repeat.status()).toBe(409)
       expect((await readAction(fixture.actionId)).created_entity_id).toBe(createdEntityId)
     } finally {
+      for (const orderId of orderIds) {
+        await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+      }
       await deleteFixtures(fixtures)
     }
   })
@@ -121,11 +131,15 @@ test.describe('TC-INBOX-012: complete action claims the transition exactly once'
     const token = await getAuthToken(request)
     const scope = getTokenScope(token)
     const fixtures: Fixture[] = []
+    const candidateIds: string[] = []
     try {
+      for (let index = 0; index < CONCURRENT_COMPLETIONS; index += 1) {
+        candidateIds.push(await createSalesOrderFixture(request, token))
+      }
+
       for (let round = 0; round < ROUNDS; round += 1) {
         const fixture = await seedPendingAction(scope)
         fixtures.push(fixture)
-        const candidateIds = Array.from({ length: CONCURRENT_COMPLETIONS }, () => randomUUID())
 
         const responses = await Promise.all(
           candidateIds.map((createdEntityId) =>
@@ -169,6 +183,9 @@ test.describe('TC-INBOX-012: complete action claims the transition exactly once'
         }])
       }
     } finally {
+      for (const orderId of candidateIds) {
+        await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+      }
       await deleteFixtures(fixtures)
     }
   })
