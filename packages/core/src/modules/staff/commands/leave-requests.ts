@@ -243,6 +243,10 @@ async function throwDateRangeError(key: string, fallback: string): Promise<never
   })
 }
 
+async function throwInvalidDateRange(): Promise<never> {
+  return throwDateRangeError('staff.leaveRequests.errors.invalidDateRange', 'End date must be after start date.')
+}
+
 async function ensureDateRangeWithinMaximum(request: StaffLeaveRequest): Promise<void> {
   if (!exceedsStaffLeaveRequestMaxDays(request.startDate, request.endDate)) return
   await throwDateRangeError('staff.leaveRequests.errors.dateRangeTooLong', 'Leave request cannot span more than 366 days.')
@@ -250,9 +254,16 @@ async function ensureDateRangeWithinMaximum(request: StaffLeaveRequest): Promise
 
 async function ensureValidDateRange(request: StaffLeaveRequest): Promise<void> {
   if (request.endDate.getTime() < request.startDate.getTime()) {
-    await throwDateRangeError('staff.leaveRequests.errors.invalidDateRange', 'End date must be after start date.')
+    await throwInvalidDateRange()
   }
   await ensureDateRangeWithinMaximum(request)
+}
+
+async function resolveLeaveDateKeys(request: StaffLeaveRequest): Promise<string[]> {
+  await ensureValidDateRange(request)
+  const dates = listDateKeysInRange(request.startDate, request.endDate)
+  if (dates.length) return dates
+  return throwInvalidDateRange()
 }
 
 async function ensureUndoablePending(request: StaffLeaveRequest): Promise<void> {
@@ -710,12 +721,11 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
     await ensurePendingStatus(request)
-    await ensureDateRangeWithinMaximum(request)
+    const dates = await resolveLeaveDateKeys(request)
 
     const memberId = typeof request.member === 'string' ? request.member : request.member.id
     const decidedByUserId = parsed.decidedByUserId ?? resolveAuthUserId(ctx)
     const now = new Date()
-    const dates = listDateKeysInRange(request.startDate, request.endDate)
     const plannerEnabled = isStaffOptionalPeerEnabled('planner')
     let createdRuleIds: string[] = []
 
