@@ -145,11 +145,12 @@ function setup(options: { existingOrder?: boolean; callerTransaction?: boolean }
     }),
   }
 
+  const eventBusEmit = jest.fn(async () => undefined)
   const container = createContainer({ injectionMode: InjectionMode.PROXY })
   container.register({
     em: asValue(em),
     dataEngine: asValue(dataEngine),
-    eventBus: asValue({ emit: jest.fn() }),
+    eventBus: asValue({ emit: eventBusEmit }),
     salesDocumentNumberGenerator: asValue({
       generate: jest.fn(async () => ({ number: 'ORDER-6491' })),
     }),
@@ -170,7 +171,7 @@ function setup(options: { existingOrder?: boolean; callerTransaction?: boolean }
     em: em as unknown as TransactionEventArgs['em'],
     transaction,
   }
-  return { ctx, em, marked, timeline, dataEngine, eventManager, transactionEvent }
+  return { ctx, em, marked, timeline, dataEngine, eventManager, transactionEvent, eventBusEmit }
 }
 
 function orderCreatedChanges(marked: MarkedChange[]) {
@@ -222,25 +223,30 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
   })
 
   test('creates the sales.order.created notification for the converted order', async () => {
-    const { ctx } = setup()
+    const { ctx, eventBusEmit } = setup()
 
     await getHandler().execute({ quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx)
 
-    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
-    expect(mockCreateForFeature).toHaveBeenCalledWith(
+    expect(eventBusEmit).toHaveBeenCalledTimes(1)
+    expect(eventBusEmit).toHaveBeenCalledWith(
+      'sales.order.staff_notification.requested',
       expect.objectContaining({
-        type: 'sales.order.created',
-        sourceEntityId: ORDER_ID,
-        requiredFeature: 'sales.orders.manage',
+        orderId: ORDER_ID,
+        orderNumber: 'ORDER-6491',
+        grandTotalGrossAmount: '10',
+        currencyCode: 'USD',
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
       }),
-      { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
     )
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 
   test('reports notification failure and still stages the committed order event', async () => {
-    const { ctx, marked } = setup()
+    const { ctx, marked, eventBusEmit } = setup()
     const failure = new Error('notification unavailable')
-    mockCreateForFeature.mockRejectedValueOnce(failure)
+    eventBusEmit.mockRejectedValueOnce(failure)
 
     await expect(
       getHandler().execute({ quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx),
@@ -255,7 +261,7 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
   })
 
   test('reindexes a converted order on redo without repeating its creation event or notification', async () => {
-    const { ctx, marked } = setup()
+    const { ctx, marked, eventBusEmit } = setup()
 
     await expect(getHandler().redo!({
       input: { quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx, logEntry: {},
@@ -266,16 +272,18 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
       identifiers: expect.objectContaining({ id: ORDER_ID }),
     }))
     expect(orderCreatedChanges(marked)).toHaveLength(0)
+    expect(eventBusEmit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 
   test('defers the mark, flush and notification until the caller transaction commits (quote acceptance)', async () => {
-    const { ctx, em, marked, timeline, dataEngine, eventManager, transactionEvent } = setup({ callerTransaction: true })
+    const { ctx, em, marked, timeline, dataEngine, eventManager, transactionEvent, eventBusEmit } = setup({ callerTransaction: true })
 
     await getHandler().execute({ quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx)
 
     expect(marked).toHaveLength(0)
     expect(dataEngine.flushOrmEntityChanges).not.toHaveBeenCalled()
+    expect(eventBusEmit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
 
     timeline.push('caller:commit')
@@ -284,14 +292,20 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
     expect(orderCreatedChanges(marked)).toHaveLength(1)
     expect(orderCreatedChanges(marked)[0].identifiers.id).toBe(ORDER_ID)
     expect(dataEngine.flushOrmEntityChanges).toHaveBeenCalledTimes(1)
-    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+    expect(eventBusEmit).toHaveBeenCalledTimes(1)
+    expect(eventBusEmit).toHaveBeenCalledWith(
+      'sales.order.staff_notification.requested',
+      expect.objectContaining({ orderId: ORDER_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }),
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
+    )
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
     expect(em.fork).toHaveBeenCalledWith({ disableContextResolution: true, useContext: false })
     expect(timeline.indexOf('side-effect:marked')).toBeGreaterThan(timeline.indexOf('caller:commit'))
     expect(timeline.indexOf('side-effect:flushed')).toBeGreaterThan(timeline.indexOf('side-effect:marked'))
   })
 
   test('emits nothing when the caller transaction rolls back (quote acceptance)', async () => {
-    const { ctx, marked, dataEngine, eventManager, transactionEvent } = setup({ callerTransaction: true })
+    const { ctx, marked, dataEngine, eventManager, transactionEvent, eventBusEmit } = setup({ callerTransaction: true })
 
     await getHandler().execute({ quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx)
     await eventManager.dispatchEvent('afterTransactionRollback', transactionEvent)
@@ -299,17 +313,19 @@ describe('sales.quotes.convert_to_order — sales.order.created side effect (#64
 
     expect(marked).toHaveLength(0)
     expect(dataEngine.flushOrmEntityChanges).not.toHaveBeenCalled()
+    expect(eventBusEmit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 
   test('marks nothing when the conversion fails', async () => {
-    const { ctx, marked } = setup({ existingOrder: true })
+    const { ctx, marked, eventBusEmit } = setup({ existingOrder: true })
 
     await expect(
       getHandler().execute({ quoteId: QUOTE_ID, orderId: ORDER_ID }, ctx),
     ).rejects.toBeInstanceOf(CrudHttpError)
 
     expect(marked).toHaveLength(0)
+    expect(eventBusEmit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 })

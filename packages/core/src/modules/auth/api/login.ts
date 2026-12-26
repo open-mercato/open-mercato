@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { userLoginSchema } from '@open-mercato/core/modules/auth/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import {
@@ -18,6 +19,7 @@ import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { resolveLoginClientMeta } from '@open-mercato/core/modules/auth/lib/loginClientMeta'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { setRateLimitRequestTelemetryContext } from '@open-mercato/shared/lib/ratelimit/telemetryContext'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   checkAuthRateLimit,
@@ -42,7 +44,11 @@ import { handleAuthRouteError } from '@open-mercato/core/modules/auth/api/routeE
 import { capturePasswordSessionProof, isAuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  getTelemetryRuntime,
+  hasTelemetryMetricConsumer,
+  hasTelemetryRateLimitObserver,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
@@ -88,6 +94,9 @@ const loginRateLimitConfig = readEndpointRateLimitConfig('LOGIN', {
 })
 const loginIpRateLimitConfig = readEndpointRateLimitConfig('LOGIN_IP', {
   points: 20, duration: 60, blockDuration: 60, keyPrefix: 'login-ip',
+})
+const loginAccountRateLimitConfig = readEndpointRateLimitConfig('LOGIN_ACCOUNT', {
+  points: 15, duration: 300, keyPrefix: 'login-account',
 })
 const LOGIN_BODY_MAX_BYTES = 16 * 1024
 
@@ -165,17 +174,35 @@ async function resolveGenericLoginError(): Promise<string> {
 }
 
 export async function POST(req: Request) {
-  try {
-    return await handleLoginRequest(req)
-  } catch (error) {
-    if (error instanceof WebhookBodyTooLargeError) {
-      return NextResponse.json({ ok: false, error: await resolveGenericLoginError() }, { status: 413 })
+  const { response } = await runInOwnedRequestScope(async () => {
+    if (
+      (typeof hasTelemetryRateLimitObserver === 'function' && hasTelemetryRateLimitObserver())
+      || (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer())
+    ) {
+      setRateLimitRequestTelemetryContext({
+        method: 'POST',
+        route: '/auth/login',
+        moduleId: 'auth',
+        skipApm: false,
+        rateLimitObserved: false,
+        rateLimitUnavailableObserved: false,
+      })
     }
-    return handleAuthRouteError(error, {
-      scope: 'auth.login',
-      message: await resolveGenericLoginError(),
-    })
-  }
+    try {
+      return { response: await handleLoginRequest(req) }
+    } catch (error) {
+      if (error instanceof WebhookBodyTooLargeError) {
+        return { response: NextResponse.json({ ok: false, error: await resolveGenericLoginError() }, { status: 413 }) }
+      }
+      return {
+        response: handleAuthRouteError(error, {
+          scope: 'auth.login',
+          message: await resolveGenericLoginError(),
+        }),
+      }
+    }
+  })
+  return response
 }
 
 async function handleLoginRequest(req: Request) {
@@ -189,15 +216,24 @@ async function handleLoginRequest(req: Request) {
   })
   if (ipRateLimitError) return ipRateLimitError
   const { email, password, remember, tenantIdRaw, requiredRoles, redirectTo } = await parseLoginForm(req)
-  // Rate limit — enforce both layers pre-auth before validation and DB work.
+  // Rate limit — enforce all layers pre-auth before validation and DB work.
   // Without a trusted client IP (e.g., RATE_LIMIT_TRUST_PROXY_DEPTH=0), returning browsers
   // presenting a valid HMAC-signed `om_rl_client` cookie bound to this email get an isolated
   // bucket while anonymous callers stay strictly pre-auth limited on `global:<emailHash>` (#10695).
+  // Across distinct IPs / IPv6 prefixes, `LOGIN_ACCOUNT` slows distributed guessing without
+  // permanently locking out accounts, while returning browsers with a valid `om_rl_client`
+  // cookie bypass the shared anonymous per-account bucket (#13907).
   const compoundConfig = requireShared ? { ...loginRateLimitConfig, requireShared } : loginRateLimitConfig
-  const { error: rateLimitError, compoundKey: rateLimitCompoundKey } = await checkAuthRateLimit({
-    req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, compoundIdentifier: email,
+  const accountConfig = requireShared ? { ...loginAccountRateLimitConfig, requireShared } : loginAccountRateLimitConfig
+  const {
+    error: rateLimitError,
+    compoundKey: rateLimitCompoundKey,
+    accountKey: rateLimitAccountKey,
+  } = await checkAuthRateLimit({
+    req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, accountConfig, compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
     useSignedClientCookieWithoutTrustedIp: true,
+    bypassAccountLimitWithSignedClientCookie: true,
   })
   if (rateLimitError) return rateLimitError
   const parsed = userLoginSchema.pick({ email: true, password: true, tenantId: true }).safeParse({
@@ -321,6 +357,9 @@ async function handleLoginRequest(req: Request) {
     }
     if (rateLimitCompoundKey) {
       await resetAuthRateLimit(rateLimitCompoundKey, compoundConfig)
+    }
+    if (rateLimitAccountKey) {
+      await resetAuthRateLimit(rateLimitAccountKey, accountConfig)
     }
   } catch (error) {
     await revokeProvisionalSession(auth, String(loginSession.id))

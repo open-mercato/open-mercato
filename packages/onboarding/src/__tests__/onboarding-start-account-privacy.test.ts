@@ -106,8 +106,6 @@ function submission(email: string, locale?: string) {
     firstName: 'Mallory',
     lastName: 'Prober',
     organizationName: 'Probe Industries',
-    password: 'Str0ng!Passw0rd',
-    confirmPassword: 'Str0ng!Passw0rd',
     termsAccepted: true,
     marketingConsent: false,
   }
@@ -198,7 +196,7 @@ describe('onboarding start does not disclose whether an email already has an acc
     expect(fresh.status).toBe(existing.status)
     expect(fresh.body).toEqual({ ok: true, email: NEW_EMAIL })
     expect(sendEmail).not.toHaveBeenCalled()
-    expect(mockHashPassword).toHaveBeenCalledWith('Str0ng!Passw0rd')
+    expect(mockHashPassword).not.toHaveBeenCalled()
   })
 
   it('answers identically inside the pending-verification window', async () => {

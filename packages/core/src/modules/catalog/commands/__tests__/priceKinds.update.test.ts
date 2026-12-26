@@ -39,7 +39,15 @@ function buildContext(record: Record<string, unknown>) {
   return {
     em,
     ctx: {
-      container: { resolve: (key: string) => (key === 'em' ? forkable : undefined) },
+      container: {
+        resolve: (key: string) => {
+          if (key === 'em') return forkable
+          if (key === 'rbacService') {
+            return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+          }
+          return undefined
+        },
+      },
       auth: { sub: 'user-1', tenantId, orgId: organizationId },
       organizationScope: null,
       selectedOrganizationId: organizationId,

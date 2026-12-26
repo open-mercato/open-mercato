@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { createHmac } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { lookup } from 'node:dns/promises'
 import type { LookupAddress, LookupAllOptions } from 'node:dns'
@@ -22,21 +23,43 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
 const lookupMock = jest.mocked(lookup as (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]>)
 const requestMock = jest.mocked(request as (options: RequestOptions, callback: (response: IncomingMessage) => void) => ClientRequest)
 const failed = { ok: false, originHeaderPresent: false, reason: 'TLS health check failed' }
+const TEST_SECRET = 'test-domain-check-secret-for-unit-tests'
+const originalSecret = process.env.DOMAIN_CHECK_SECRET
 
 function createRequest() {
   return Object.assign(new EventEmitter(), { end: jest.fn(), destroy: jest.fn() })
 }
 
-function respond(statusCode = 200) {
-  const response = { statusCode, headers: { 'x-open-mercato-origin': '1' }, resume: jest.fn() }
-  const callback = requestMock.mock.calls[0][1]
+function getHeader(headers: RequestOptions['headers'], name: string): string | undefined {
+  if (!headers) return undefined
+  const lower = name.toLowerCase()
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === lower && typeof value === 'string') return value
+  }
+  return undefined
+}
+
+function proofFor(hostname: string, nonce: string, secret = TEST_SECRET): string {
+  return createHmac('sha256', secret).update(`om-origin-proof:v1:${hostname}:${nonce}`).digest('hex')
+}
+
+function respond(statusCode = 200, extraHeaders?: Record<string, string | string[] | undefined>, callIndex = 0) {
+  const options = requestMock.mock.calls[callIndex][0]
+  const nonce = getHeader(options.headers, 'x-domain-check-nonce')
+  const headers: Record<string, string | string[] | undefined> = {
+    'x-open-mercato-origin': '1',
+    ...(statusCode === 200 && nonce ? { 'x-open-mercato-origin-proof': proofFor('shop.example.com', nonce) } : {}),
+    ...extraHeaders,
+  }
+  const response = { statusCode, headers, resume: jest.fn() }
+  const callback = requestMock.mock.calls[callIndex][1]
   if (typeof callback !== 'function') throw new Error('[internal] Missing response callback')
   callback(response as unknown as IncomingMessage)
   return response
 }
 
-async function startProbe() {
-  const result = __testing__.defaultHealthCheck('shop.example.com', 100)
+async function startProbe(hostname = 'shop.example.com') {
+  const result = __testing__.defaultHealthCheck(hostname, 100)
   await Promise.resolve()
   await Promise.resolve()
   return { result }
@@ -45,11 +68,14 @@ async function startProbe() {
 beforeEach(() => {
   jest.useFakeTimers()
   jest.resetAllMocks()
+  process.env.DOMAIN_CHECK_SECRET = TEST_SECRET
   lookupMock.mockResolvedValue([{ address: '93.184.216.34', family: 4 }])
   requestMock.mockReturnValue(createRequest() as unknown as ReturnType<typeof request>)
 })
 
 afterEach(() => {
+  if (originalSecret === undefined) delete process.env.DOMAIN_CHECK_SECRET
+  else process.env.DOMAIN_CHECK_SECRET = originalSecret
   jest.useRealTimers()
   jest.restoreAllMocks()
 })
@@ -177,7 +203,7 @@ describe('default domain health check DNS safety', () => {
   it('keeps HTTP failure diagnostics bounded', async () => {
     const { result } = await startProbe()
     respond(503)
-    await expect(result).resolves.toEqual({ ...failed, originHeaderPresent: true, reason: 'HTTP 503' })
+    await expect(result).resolves.toEqual({ ...failed, originHeaderPresent: false, reason: 'HTTP 503' })
   })
 
   it('moves a verified mapping with blocked DNS to tls_failed after retries', async () => {
@@ -189,5 +215,79 @@ describe('default domain health check DNS safety', () => {
     expect(result).toMatchObject({ status: 'tls_failed', tlsRetryCount: 1, tlsFailureReason: failed.reason })
     expect(lookupMock).toHaveBeenCalledTimes(3)
     expect(requestMock).not.toHaveBeenCalled()
+  })
+
+  it('does not send X-Domain-Check-Secret and sends a fresh hex nonce instead', async () => {
+    const { result } = await startProbe()
+    const options = requestMock.mock.calls[0][0]
+    expect(getHeader(options.headers, 'x-domain-check-secret')).toBeUndefined()
+    expect(getHeader(options.headers, 'x-domain-check-nonce')).toMatch(/^[0-9a-f]{64}$/)
+    respond(200)
+    await expect(result).resolves.toEqual({ ok: true, originHeaderPresent: true, reason: undefined })
+  })
+
+  it.each([
+    ['no origin headers', {}],
+    ['static origin marker without proof', { 'x-open-mercato-origin': '1' }],
+    ['wrong proof for nonce', { 'x-open-mercato-origin': '1', 'x-open-mercato-origin-proof': 'deadbeef' }],
+    ['proof signed for another hostname', { 'x-open-mercato-origin': '1', 'x-open-mercato-origin-proof': proofFor('other.example.com', '0'.repeat(64)) }],
+    ['duplicate proof header array', { 'x-open-mercato-origin': '1', 'x-open-mercato-origin-proof': ['a', 'b'] }],
+    ['valid proof without origin marker', { 'x-open-mercato-origin': undefined }],
+  ])('returns originHeaderPresent=false on HTTP 200 with %s', async (label, extraHeaders) => {
+    const { result } = await startProbe()
+    const options = requestMock.mock.calls[0][0]
+    const nonce = getHeader(options.headers, 'x-domain-check-nonce') ?? ''
+    const resolvedHeaders: Record<string, string | string[] | undefined> =
+      label === 'valid proof without origin marker'
+        ? { ...extraHeaders, 'x-open-mercato-origin-proof': proofFor('shop.example.com', nonce) }
+        : extraHeaders
+    const response = { statusCode: 200, headers: resolvedHeaders, resume: jest.fn() }
+    const callback = requestMock.mock.calls[0][1]
+    if (typeof callback !== 'function') throw new Error('[internal] Missing response callback')
+    callback(response as unknown as IncomingMessage)
+    await expect(result).resolves.toEqual({
+      ok: true,
+      originHeaderPresent: false,
+      reason: 'Missing valid origin-proof header',
+    })
+  })
+
+  it.each([200, 302])('refuses to activate on HTTP %i without valid origin proof', async (statusCode) => {
+    const entity = { id: 'domain-id', hostname: 'shop.example.com', status: 'verified', tlsRetryCount: 0, tlsFailureReason: null as string | null }
+    const em = { findOne: jest.fn(async () => entity), transactional: async (work: (tx: EntityManager) => unknown) => work(em as unknown as EntityManager) }
+    const service = new DomainMappingService(em as unknown as EntityManager)
+    const nonces = new Set<string>()
+    const secrets: Array<string | undefined> = []
+    requestMock.mockImplementation((options, callback) => {
+      secrets.push(getHeader(options.headers, 'x-domain-check-secret'))
+      const nonce = getHeader(options.headers, 'x-domain-check-nonce')
+      if (nonce) nonces.add(nonce)
+      const req = createRequest()
+      req.end.mockImplementation(() => {
+        const res = { statusCode, headers: { 'x-open-mercato-origin': '1' }, resume: jest.fn() }
+        callback(res as unknown as IncomingMessage)
+      })
+      return req as unknown as ReturnType<typeof request>
+    })
+    const result = await service.healthCheck(entity.id)
+    expect(result).toMatchObject({
+      status: 'tls_failed',
+      tlsRetryCount: 1,
+      tlsFailureReason: 'Missing valid origin-proof header',
+    })
+    expect(requestMock).toHaveBeenCalledTimes(3)
+    expect(secrets).toEqual([undefined, undefined, undefined])
+    expect(nonces.size).toBe(3)
+  })
+
+  it('fails closed without DNS lookup or request when DOMAIN_CHECK_SECRET is missing', async () => {
+    delete process.env.DOMAIN_CHECK_SECRET
+    await expect(__testing__.defaultHealthCheck('shop.example.com', 100)).resolves.toEqual(failed)
+    expect(lookupMock).not.toHaveBeenCalled()
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '[internal] DOMAIN_CHECK_SECRET is not configured' }),
+      { module: 'customer_accounts', code: 'customer_accounts.domain_health_check_secret_missing' },
+    )
   })
 })
