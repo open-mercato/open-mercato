@@ -75,7 +75,7 @@ Eliminate four duplicate-delivery race conditions in `@open-mercato/core` (`work
 
 ### Phase 3: Task SLA Reminder Race
 
-- [ ] 3.1 Add user_tasks.reminders_sent migration and atomic conditional claim for task_sla reminders
+- [x] 3.1 Add user_tasks.reminders_sent migration and atomic conditional claim for task_sla reminders — 62c45635a36
 
 ### Phase 4: G32 Env Unification, Validation & Default Concurrency
 
