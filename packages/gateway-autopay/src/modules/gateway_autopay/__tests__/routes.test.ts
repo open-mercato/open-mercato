@@ -72,7 +72,55 @@ const credentialsService = {
   resolve: jest.fn(async (_integrationId: string, scope: { tenantId: string }) => credentialsByTenant[scope.tenantId] ?? null),
 }
 const paymentGatewayService = { getPaymentStatus: jest.fn() }
-let rateLimiterService: { consume: jest.Mock; trustProxyDepth: number } | null = null
+let rateLimiterService: {
+  consume: jest.Mock
+  get?: jest.Mock
+  reward?: jest.Mock
+  trustProxyDepth: number
+} | null = null
+
+function installStatefulPublicLimiter(trustProxyDepth = 0) {
+  const counts = new Map<string, number>()
+  rateLimiterService = {
+    trustProxyDepth,
+    consume: jest.fn(async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+      const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+      const nextCount = (counts.get(bucketKey) ?? 0) + 1
+      counts.set(bucketKey, nextCount)
+      const allowed = nextCount <= config.points
+      return {
+        allowed,
+        remainingPoints: Math.max(0, config.points - nextCount),
+        msBeforeNext: allowed ? 0 : config.duration * 1000,
+        consumedPoints: nextCount,
+      }
+    }),
+    get: jest.fn(async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+      const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+      const consumed = counts.get(bucketKey)
+      if (!consumed) return null
+      const remainingPoints = Math.max(0, config.points - consumed)
+      return {
+        allowed: remainingPoints > 0,
+        remainingPoints,
+        msBeforeNext: remainingPoints > 0 ? 0 : config.duration * 1000,
+        consumedPoints: consumed,
+      }
+    }),
+    reward: jest.fn(async (key: string, points: number, config: { points: number; duration: number; keyPrefix?: string }) => {
+      const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+      const nextCount = Math.max(0, (counts.get(bucketKey) ?? 0) - points)
+      counts.set(bucketKey, nextCount)
+      return {
+        allowed: true,
+        remainingPoints: Math.max(0, config.points - nextCount),
+        msBeforeNext: 0,
+        consumedPoints: nextCount,
+      }
+    }),
+  }
+  return counts
+}
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -211,33 +259,21 @@ describe('GET /api/gateway_autopay/launch', () => {
   })
 
   it('keeps valid launch links working at trustProxyDepth=0 after 60+ invalid requests and isolates verified transactions', async () => {
-    const counts = new Map<string, number>()
-    rateLimiterService = {
-      trustProxyDepth: 0,
-      consume: jest.fn(async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
-        const bucketKey = `${config.keyPrefix ?? ''}:${key}`
-        const nextCount = (counts.get(bucketKey) ?? 0) + 1
-        counts.set(bucketKey, nextCount)
-        const allowed = nextCount <= config.points
-        return {
-          allowed,
-          remainingPoints: Math.max(0, config.points - nextCount),
-          msBeforeNext: allowed ? 0 : config.duration * 1000,
-          consumedPoints: nextCount,
-        }
-      }),
-    }
+    const counts = installStatefulPublicLimiter(0)
     const transactionA = makeTransaction({ id: 'txn-a', tenantId: 'tenant-a', organizationId: 'org-a' })
     const transactionB = makeTransaction({ id: 'txn-b', tenantId: 'tenant-b', organizationId: 'org-b' })
     findMock.mockResolvedValue([transactionA, transactionB] as never)
 
+    const repeatedBadToken = createLaunchGrant().token
     for (let attempt = 0; attempt < 60; attempt += 1) {
-      const invalidRes = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
+      const invalidRes = await launchGet(new Request(launchUrl(ORDER_ID, repeatedBadToken)))
       expect(invalidRes.status).toBe(404)
     }
 
-    const throttledInvalid = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
+    findMock.mockClear()
+    const throttledInvalid = await launchGet(new Request(launchUrl(ORDER_ID, repeatedBadToken)))
     expect(throttledInvalid.status).toBe(429)
+    expect(findMock).not.toHaveBeenCalled()
 
     // Valid launch request MUST still succeed after invalid flood at depth 0.
     const validRes = await launchGet(new Request(launchUrl(ORDER_ID, transactionA.grant.token)))
@@ -254,6 +290,28 @@ describe('GET /api/gateway_autopay/launch', () => {
 
     const validB = await launchGet(new Request(launchUrl(ORDER_ID, transactionB.grant.token)))
     expect(validB.status).toBe(200)
+  })
+
+  it('bounds novel invalid launch floods and concurrent spikes before DB lookup at trustProxyDepth=0', async () => {
+    installStatefulPublicLimiter(0)
+    const transactionA = makeTransaction({ id: 'txn-a', tenantId: 'tenant-a', organizationId: 'org-a' })
+    findMock.mockResolvedValue([transactionA] as never)
+
+    for (let i = 0; i < 60; i += 1) {
+      const res = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
+      expect(res.status).toBe(404)
+    }
+    for (let i = 0; i < 10; i += 1) {
+      const res = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
+      expect(res.status).toBe(429)
+    }
+
+    findMock.mockClear()
+    for (let i = 0; i < 5; i += 1) {
+      const blocked = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
+      expect(blocked.status).toBe(429)
+    }
+    expect(findMock).not.toHaveBeenCalled()
   })
 })
 
@@ -556,22 +614,7 @@ describe('GET /api/gateway_autopay/return', () => {
   })
 
   it('keeps valid signed returns working at trustProxyDepth=0 after 60+ invalid requests and isolates verified transactions', async () => {
-    const counts = new Map<string, number>()
-    rateLimiterService = {
-      trustProxyDepth: 0,
-      consume: jest.fn(async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
-        const bucketKey = `${config.keyPrefix ?? ''}:${key}`
-        const nextCount = (counts.get(bucketKey) ?? 0) + 1
-        counts.set(bucketKey, nextCount)
-        const allowed = nextCount <= config.points
-        return {
-          allowed,
-          remainingPoints: Math.max(0, config.points - nextCount),
-          msBeforeNext: allowed ? 0 : config.duration * 1000,
-          consumedPoints: nextCount,
-        }
-      }),
-    }
+    const counts = installStatefulPublicLimiter(0)
     const tenantA = makeTransaction({ id: 'txn-a', tenantId: 'tenant-a', organizationId: 'org-a' })
     const tenantB = makeTransaction({ id: 'txn-b', tenantId: 'tenant-b', organizationId: 'org-b' })
     findMock.mockResolvedValue([tenantA, tenantB] as never)
@@ -582,8 +625,12 @@ describe('GET /api/gateway_autopay/return', () => {
       expect(invalidRes.status).toBe(400)
     }
 
+    findMock.mockClear()
+    credentialsService.resolve.mockClear()
     const throttledInvalid = await returnGet(new Request(returnUrl(signedReturn('wrong-key'))))
     expect(throttledInvalid.status).toBe(429)
+    expect(findMock).not.toHaveBeenCalled()
+    expect(credentialsService.resolve).not.toHaveBeenCalled()
 
     // Control: launch route unverified bucket is isolated from return route.
     const launchRes = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
@@ -607,6 +654,57 @@ describe('GET /api/gateway_autopay/return', () => {
     const validB = await returnGet(new Request(returnUrl(signedReturn('key-b'))))
     expect(validB.status).toBe(302)
     expect(paymentGatewayService.getPaymentStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds novel invalid return floods before DB and credential resolution at trustProxyDepth=0', async () => {
+    installStatefulPublicLimiter(0)
+    findMock.mockResolvedValue([makeTransaction()] as never)
+
+    for (let i = 0; i < 60; i += 1) {
+      const res = await returnGet(new Request(returnUrl(signedReturn(`wrong-key-${i}`))))
+      expect(res.status).toBe(400)
+    }
+    for (let i = 0; i < 10; i += 1) {
+      const res = await returnGet(new Request(returnUrl(signedReturn(`novel-wrong-${i}`))))
+      expect(res.status).toBe(429)
+    }
+
+    findMock.mockClear()
+    credentialsService.resolve.mockClear()
+    for (let i = 0; i < 5; i += 1) {
+      const blocked = await returnGet(new Request(returnUrl(signedReturn(`blocked-wrong-${i}`))))
+      expect(blocked.status).toBe(429)
+    }
+    expect(findMock).not.toHaveBeenCalled()
+    expect(credentialsService.resolve).not.toHaveBeenCalled()
+  })
+
+  it('caps concurrent in-flight return verifications at trustProxyDepth=0 and releases capacity for valid returns', async () => {
+    installStatefulPublicLimiter(0)
+    const resolvers: Array<() => void> = []
+    findMock.mockImplementation(async () => new Promise((resolve) => {
+      resolvers.push(() => resolve([] as never))
+    }))
+    paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'captured' })
+
+    const inflight = Array.from({ length: 8 }, (_, idx) =>
+      returnGet(new Request(returnUrl(signedReturn(`wrong-concurrent-${idx}`)))),
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(findMock).toHaveBeenCalledTimes(8)
+
+    const overflow = await returnGet(new Request(returnUrl(signedReturn('wrong-overflow'))))
+    expect(overflow.status).toBe(429)
+    expect(overflow.headers.get('retry-after')).toBe('1')
+    expect(findMock).toHaveBeenCalledTimes(8)
+
+    while (resolvers.length > 0) resolvers.shift()?.()
+    const responses = await Promise.all(inflight)
+    expect(responses.every((res) => res.status === 400)).toBe(true)
+
+    findMock.mockResolvedValueOnce([makeTransaction()] as never)
+    const validAfterBurst = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+    expect(validAfterBurst.status).toBe(302)
   })
 
   it('fails open and reports telemetry when the rate limiter throws', async () => {

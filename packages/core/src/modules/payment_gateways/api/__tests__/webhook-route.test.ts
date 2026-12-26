@@ -9,9 +9,15 @@ import {
 import { getPaymentGatewayQueue } from '@open-mercato/core/modules/payment_gateways/lib/queue'
 import { processPaymentGatewayWebhookJob } from '@open-mercato/core/modules/payment_gateways/lib/webhook-processor'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resetUntrustedAdmissionState } from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 
 const mockResolve = jest.fn()
-const mockRateLimiterService = { trustProxyDepth: 1, consume: jest.fn() }
+const mockRateLimiterService: {
+  trustProxyDepth: number
+  consume: jest.Mock
+  get?: jest.Mock
+  reward?: jest.Mock
+} = { trustProxyDepth: 1, consume: jest.fn() }
 const mockCredentialsService = { resolve: jest.fn() }
 const mockQueue = { enqueue: jest.fn() }
 
@@ -53,6 +59,9 @@ function createMockRequest(body: string, headers: Record<string, string> = {}): 
 describe('payment gateway webhook route security', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    resetUntrustedAdmissionState(mockRateLimiterService)
+    delete mockRateLimiterService.get
+    delete mockRateLimiterService.reward
     mockRateLimiterService.consume.mockResolvedValue({
       allowed: true,
       remainingPoints: 59,
@@ -945,6 +954,33 @@ describe('payment gateway webhook route security', () => {
           }
         },
       )
+      mockRateLimiterService.get = jest.fn(
+        async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+          const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+          const consumed = counts.get(bucketKey)
+          if (!consumed) return null
+          const remainingPoints = Math.max(0, config.points - consumed)
+          return {
+            allowed: remainingPoints > 0,
+            remainingPoints,
+            msBeforeNext: remainingPoints > 0 ? 0 : config.duration * 1000,
+            consumedPoints: consumed,
+          }
+        },
+      )
+      mockRateLimiterService.reward = jest.fn(
+        async (key: string, points: number, config: { points: number; duration: number; keyPrefix?: string }) => {
+          const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+          const nextCount = Math.max(0, (counts.get(bucketKey) ?? 0) - points)
+          counts.set(bucketKey, nextCount)
+          return {
+            allowed: true,
+            remainingPoints: Math.max(0, config.points - nextCount),
+            msBeforeNext: 0,
+            consumedPoints: nextCount,
+          }
+        },
+      )
       return counts
     }
 
@@ -1006,13 +1042,19 @@ describe('payment gateway webhook route security', () => {
         expect(res.status).toBe(401)
       }
 
-      // 61st unsigned request on the same provider is throttled.
+      // 61st unsigned request on the same provider is throttled BEFORE DB lookup or signature verification.
+      ;(findWithDecryption as jest.Mock).mockClear()
+      mockCredentialsService.resolve.mockClear()
+      validHandler.mockClear()
       const throttledUnsigned = await POST(
         createMockRequest('{"session":"sess_valid"}', { 'x-forwarded-for': '198.51.100.250' }),
         { params: { provider: 'stripe' } },
       )
       expect(throttledUnsigned.status).toBe(429)
       expect(throttledUnsigned.headers.get('retry-after')).toBe('60')
+      expect(findWithDecryption).not.toHaveBeenCalled()
+      expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
+      expect(validHandler).not.toHaveBeenCalled()
 
       // Control: another provider has its own isolated unverified bucket and still answers 401.
       const otherProviderUnsigned = await POST(
@@ -1189,6 +1231,129 @@ describe('payment gateway webhook route security', () => {
       expect(await verifiedThrottled.text()).toBe('FMT:rate_limited')
       expect(verifiedThrottled.headers.get('retry-after')).toBe('60')
       expect(verifiedThrottled.headers.get('x-ratelimit-remaining')).toBe('0')
+    })
+
+    test('bounds pre-verification DB and credential work under distinct invalid floods and concurrent spikes at trustProxyDepth=0', async () => {
+      installStatefulRateLimiter(0)
+      const handler = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
+        return acceptedEvent
+      })
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler,
+        readSessionIdHint: (payload: Record<string, unknown> | null) =>
+          typeof payload?.session === 'string' ? payload.session : null,
+      })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { providerSessionId?: string }) => {
+          if (where.providerSessionId === 'sess_valid') {
+            return [{
+              id: 'txn_valid',
+              paymentId: '11111111-1111-4111-8111-111111111111',
+              providerSessionId: 'sess_valid',
+              amount: '10.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_1',
+              tenantId: 'tenant_1',
+            }]
+          }
+          return []
+        },
+      )
+
+      // 1. Exhaust unverified bucket with 60 distinct unknown session IDs.
+      for (let i = 0; i < 60; i += 1) {
+        const res = await POST(createMockRequest(JSON.stringify({ session: `unknown_${i}` })), { params: { provider: 'stripe' } })
+        expect(res.status).toBe(401)
+      }
+
+      // 2. Valid callbacks retain capacity immediately after unverified exhaustion and refund admission.
+      const validDuringExhaustion = await POST(
+        createMockRequest('{"session":"sess_valid"}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(validDuringExhaustion.status).toBe(202)
+
+      // 3. Exhaust the bounded under-pressure admission bucket (10 novel invalid probes), then prove
+      //    further novel invalid requests are rejected BEFORE DB lookup, credentials, or verification.
+      for (let i = 0; i < 10; i += 1) {
+        const res = await POST(createMockRequest(JSON.stringify({ session: `novel_${i}` })), { params: { provider: 'stripe' } })
+        expect(res.status).toBe(429)
+      }
+      ;(findWithDecryption as jest.Mock).mockClear()
+      mockCredentialsService.resolve.mockClear()
+      handler.mockClear()
+      for (let i = 0; i < 5; i += 1) {
+        const blocked = await POST(
+          createMockRequest(JSON.stringify({ session: `after_admission_${i}` })),
+          { params: { provider: 'stripe' } },
+        )
+        expect(blocked.status).toBe(429)
+      }
+      expect(findWithDecryption).not.toHaveBeenCalled()
+      expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
+      expect(handler).not.toHaveBeenCalled()
+    })
+
+    test('caps concurrent in-flight verification work at trustProxyDepth=0 and releases capacity for valid callbacks', async () => {
+      installStatefulRateLimiter(0)
+      const resolvers: Array<() => void> = []
+      const handler = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
+        return acceptedEvent
+      })
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler,
+        readSessionIdHint: (payload: Record<string, unknown> | null) =>
+          typeof payload?.session === 'string' ? payload.session : null,
+      })
+      ;(findWithDecryption as jest.Mock).mockImplementation(async () => new Promise((resolve) => {
+        resolvers.push(() => resolve([{
+          id: 'txn_valid',
+          paymentId: '11111111-1111-4111-8111-111111111111',
+          providerSessionId: 'sess_valid',
+          amount: '10.0000',
+          currencyCode: 'USD',
+          organizationId: 'org_1',
+          tenantId: 'tenant_1',
+        }]))
+      }))
+
+      // Launch 8 in-flight requests (the per-provider concurrency cap).
+      const inflight = Array.from({ length: 8 }, (_, idx) =>
+        POST(createMockRequest(JSON.stringify({ session: `concurrent_${idx}` })), { params: { provider: 'stripe' } }),
+      )
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(findWithDecryption).toHaveBeenCalledTimes(8)
+
+      // 9th concurrent request is rejected immediately with 429 BEFORE hitting DB or verification.
+      const overflow = await POST(
+        createMockRequest(JSON.stringify({ session: 'concurrent_overflow' })),
+        { params: { provider: 'stripe' } },
+      )
+      expect(overflow.status).toBe(429)
+      expect(overflow.headers.get('retry-after')).toBe('1')
+      expect(findWithDecryption).toHaveBeenCalledTimes(8)
+
+      // Release all in-flight lookups and confirm a valid signed callback succeeds.
+      while (resolvers.length > 0) resolvers.shift()?.()
+      const inflightResponses = await Promise.all(inflight)
+      expect(inflightResponses.every((res) => res.status === 401)).toBe(true)
+
+      ;(findWithDecryption as jest.Mock).mockResolvedValueOnce([{
+        id: 'txn_valid',
+        paymentId: '11111111-1111-4111-8111-111111111111',
+        providerSessionId: 'sess_valid',
+        amount: '10.0000',
+        currencyCode: 'USD',
+        organizationId: 'org_1',
+        tenantId: 'tenant_1',
+      }])
+      const validAfterBurst = await POST(
+        createMockRequest('{"session":"sess_valid"}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(validAfterBurst.status).toBe(202)
     })
   })
 })

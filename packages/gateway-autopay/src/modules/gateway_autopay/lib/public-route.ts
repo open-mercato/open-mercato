@@ -2,6 +2,14 @@ import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { enforceIpRateLimit, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
+import {
+  acquireUntrustedAdmission,
+  buildPublicRequestFingerprint,
+  chargeUnverifiedFailure,
+  rewardUntrustedAdmission,
+  type UntrustedAdmissionResult,
+  type UntrustedAdmissionScope,
+} from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 import { GatewayTransaction } from '@open-mercato/core/modules/payment_gateways/data/entities'
 import type { AutopayErrorCode } from './error-reporting'
 import {
@@ -27,10 +35,27 @@ const publicRouteUnverifiedRateLimit = {
   keyPrefix: 'gateway_autopay:public:unverified',
 }
 
+const publicRouteUntrustedAdmissionRateLimit = {
+  points: 10,
+  duration: 10,
+  keyPrefix: 'gateway_autopay:public:admission',
+}
+
 const publicRouteVerifiedRateLimit = {
   points: 60,
   duration: 60,
   keyPrefix: 'gateway_autopay:public:verified',
+}
+
+function buildPublicAdmissionScope(route: PublicRouteKind): UntrustedAdmissionScope {
+  return {
+    namespace: 'gateway_autopay',
+    scopeKey: route,
+    unverifiedConfig: publicRouteUnverifiedRateLimit,
+    admissionConfig: publicRouteUntrustedAdmissionRateLimit,
+    telemetryModule: 'gateway_autopay',
+    telemetryCode: PUBLIC_RATE_LIMIT_ERROR_CODE,
+  }
 }
 
 type Resolver = { resolve: (name: string) => unknown }
@@ -65,18 +90,42 @@ export async function limitPublicRequest(
   })
 }
 
+export type PublicUntrustedAdmission = Extract<UntrustedAdmissionResult, { allowed: true }>
+
+export async function acquireUntrustedPublicAdmission(
+  container: Resolver,
+  req: Request,
+  route: PublicRouteKind,
+  fingerprintParts: readonly string[],
+): Promise<UntrustedAdmissionResult> {
+  return acquireUntrustedAdmission(
+    container,
+    req,
+    buildPublicAdmissionScope(route),
+    buildPublicRequestFingerprint(route, fingerprintParts),
+  )
+}
+
+export async function rewardUntrustedPublicAdmission(
+  container: Resolver,
+  route: PublicRouteKind,
+  admission: PublicUntrustedAdmission,
+): Promise<void> {
+  await rewardUntrustedAdmission(container, buildPublicAdmissionScope(route), admission)
+}
+
 export async function limitUnverifiedPublicRequest(
   container: Resolver,
   req: Request,
   route: PublicRouteKind,
+  fingerprintParts?: readonly string[],
 ): Promise<Response | null> {
-  return enforceIpRateLimit(req, publicRouteUnverifiedRateLimit, {
+  return chargeUnverifiedFailure(
     container,
-    key: (clientIp) => (clientIp ? null : route),
-    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
-    telemetryModule: 'gateway_autopay',
-    telemetryCode: PUBLIC_RATE_LIMIT_ERROR_CODE,
-  })
+    req,
+    buildPublicAdmissionScope(route),
+    fingerprintParts ? buildPublicRequestFingerprint(route, fingerprintParts) : null,
+  )
 }
 
 export async function limitVerifiedPublicRequest(

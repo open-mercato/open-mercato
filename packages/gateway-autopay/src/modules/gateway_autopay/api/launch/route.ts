@@ -12,6 +12,7 @@ import {
   renderLaunchPage,
 } from '../../lib/launch'
 import {
+  acquireUntrustedPublicAdmission,
   findAutopayCandidates,
   htmlResponse,
   limitPublicRequest,
@@ -19,6 +20,7 @@ import {
   limitVerifiedPublicRequest,
   messageResponse,
   readTransactionMetadata,
+  rewardUntrustedPublicAdmission,
 } from '../../lib/public-route'
 
 export const metadata = {
@@ -52,19 +54,29 @@ export async function GET(req: Request) {
     return unavailable(404)
   }
 
+  const fingerprintParts = [orderId, token]
+  const admission = await acquireUntrustedPublicAdmission(container, req, 'launch', fingerprintParts)
+  if (!admission.allowed) return admission.response
+
   try {
-    const em = container.resolve('em') as EntityManager
-    const candidates = await findAutopayCandidates(em, orderId)
-    const matches = candidates.filter((candidate) => (
-      launchGrantMatches(readTransactionMetadata(candidate).launch, token)
-    ))
-    if (matches.length !== 1) {
-      const unverifiedLimited = await limitUnverifiedPublicRequest(container, req, 'launch')
-      if (unverifiedLimited) return unverifiedLimited
-      return unavailable(404)
+    let transaction
+    try {
+      const em = container.resolve('em') as EntityManager
+      const candidates = await findAutopayCandidates(em, orderId)
+      const matches = candidates.filter((candidate) => (
+        launchGrantMatches(readTransactionMetadata(candidate).launch, token)
+      ))
+      if (matches.length !== 1) {
+        const unverifiedLimited = await limitUnverifiedPublicRequest(container, req, 'launch', fingerprintParts)
+        if (unverifiedLimited) return unverifiedLimited
+        return unavailable(404)
+      }
+      ;[transaction] = matches
+    } finally {
+      admission.release()
     }
 
-    const [transaction] = matches
+    await rewardUntrustedPublicAdmission(container, 'launch', admission)
     const verifiedLimited = await limitVerifiedPublicRequest(container, req, 'launch', transaction)
     if (verifiedLimited) return verifiedLimited
     if (transaction.unifiedStatus !== 'pending') return unavailable(404)

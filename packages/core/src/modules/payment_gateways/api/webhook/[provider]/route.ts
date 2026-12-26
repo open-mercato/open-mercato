@@ -15,6 +15,13 @@ import {
   type WebhookResponseOutcome,
 } from '@open-mercato/shared/modules/payment_gateways/types'
 import { markQueueJobOrigin } from '@open-mercato/shared/lib/queue/dispatchOrigin'
+import {
+  acquireUntrustedAdmission,
+  buildWebhookVerificationFingerprint,
+  chargeUnverifiedFailure,
+  rewardUntrustedAdmission,
+  type UntrustedAdmissionScope,
+} from '../../../../integrations/lib/untrusted-webhook-admission'
 import type { IntegrationLogService } from '../../../../integrations/lib/log-service'
 import type { PaymentGatewayService } from '../../../lib/gateway-service'
 import type { CredentialsService } from '../../../../integrations/lib/credentials-service'
@@ -54,10 +61,27 @@ const paymentGatewayUnverifiedWebhookRateLimitConfig = {
   keyPrefix: 'payment_gateways:webhook:unverified',
 }
 
+const paymentGatewayUntrustedAdmissionRateLimitConfig = {
+  points: 10,
+  duration: 10,
+  keyPrefix: 'payment_gateways:webhook:admission',
+}
+
 const paymentGatewayVerifiedWebhookRateLimitConfig = {
   points: 60,
   duration: 60,
   keyPrefix: 'payment_gateways:webhook:verified',
+}
+
+function buildWebhookAdmissionScope(providerKey: string): UntrustedAdmissionScope {
+  return {
+    namespace: 'payment_gateways',
+    scopeKey: providerKey,
+    unverifiedConfig: paymentGatewayUnverifiedWebhookRateLimitConfig,
+    admissionConfig: paymentGatewayUntrustedAdmissionRateLimitConfig,
+    telemetryModule: 'payment_gateways',
+    telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
+  }
 }
 
 type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
@@ -93,10 +117,12 @@ async function receiveWebhook(
   registration: WebhookHandlerRegistration,
   container: RequestContainer,
 ): Promise<WebhookReceiveResult> {
+  const admissionScope = buildWebhookAdmissionScope(providerKey)
   const rejectUnverified = async (
     outcome: 'no_candidate' | 'verification_failed',
+    fingerprint?: string | null,
   ): Promise<WebhookReceiveResult> => {
-    const rateLimitResponse = await checkUnverifiedWebhookRateLimit(container, req, providerKey)
+    const rateLimitResponse = await chargeUnverifiedFailure(container, req, admissionScope, fingerprint)
     return rateLimitResponse
       ? { outcome: 'rate_limited', rateLimitResponse }
       : { outcome }
@@ -125,6 +151,7 @@ async function receiveWebhook(
   req.headers.forEach((value, key) => {
     headers[key] = value
   })
+  const requestFingerprint = buildWebhookVerificationFingerprint(providerKey, rawBody, headers)
 
   const service = container.resolve('paymentGatewayService') as PaymentGatewayService
   const em = container.resolve('em') as EntityManager
@@ -139,9 +166,23 @@ async function receiveWebhook(
     paymentIdHint = normalizePaymentIdHint(registration.readPaymentIdHint?.(payload, locatorContext))
   } catch (error: unknown) {
     reportWebhookError(error, 'payment_gateways.webhook_locator_failed')
-    return rejectUnverified('no_candidate')
+    return rejectUnverified('no_candidate', requestFingerprint)
   }
 
+  if (!sessionIdHint && !paymentIdHint) {
+    return rejectUnverified('no_candidate', requestFingerprint)
+  }
+
+  const admission = await acquireUntrustedAdmission(container, req, admissionScope, requestFingerprint)
+  if (!admission.allowed) {
+    return { outcome: 'rate_limited', rateLimitResponse: admission.response }
+  }
+
+  let match: {
+    transaction: GatewayTransaction
+    scope: { organizationId: string; tenantId: string }
+    event: Awaited<ReturnType<typeof registration.handler>>
+  }
   try {
     // The webhook endpoint is unauthenticated. Tenant/organization scope MUST come from a
     // GatewayTransaction whose per-tenant credentials successfully verify the inbound
@@ -153,25 +194,23 @@ async function receiveWebhook(
     // candidate verifies, the scope is ambiguous and we also fail closed.
     let candidates: GatewayTransaction[]
     try {
-      candidates = sessionIdHint || paymentIdHint
-        ? await findWithDecryption(
-          em,
-          GatewayTransaction,
-          {
-            providerKey,
-            ...(sessionIdHint ? { providerSessionId: sessionIdHint } : {}),
-            ...(paymentIdHint ? { paymentId: paymentIdHint } : {}),
-            deletedAt: null,
-          },
-          { limit: 10, orderBy: { createdAt: 'desc' } },
-        )
-        : []
+      candidates = await findWithDecryption(
+        em,
+        GatewayTransaction,
+        {
+          providerKey,
+          ...(sessionIdHint ? { providerSessionId: sessionIdHint } : {}),
+          ...(paymentIdHint ? { paymentId: paymentIdHint } : {}),
+          deletedAt: null,
+        },
+        { limit: 10, orderBy: { createdAt: 'desc' } },
+      )
     } catch (error: unknown) {
       reportWebhookError(error, 'payment_gateways.webhook_lookup_failed')
       return { outcome: 'processing_failed' }
     }
 
-    if (candidates.length === 0) return rejectUnverified('no_candidate')
+    if (candidates.length === 0) return rejectUnverified('no_candidate', requestFingerprint)
 
     const verifiedMatches: Array<{
       transaction: GatewayTransaction
@@ -218,7 +257,7 @@ async function receiveWebhook(
         new Error('[internal] Webhook matched multiple verified candidates'),
         { module: 'payment_gateways', code: 'payment_gateways.webhook_ambiguous_candidates' },
       )
-      return rejectUnverified('verification_failed')
+      return rejectUnverified('verification_failed', requestFingerprint)
     }
 
     if (verificationUnavailable && verifiedMatches.length === 1) {
@@ -229,13 +268,23 @@ async function receiveWebhook(
       return { outcome: 'verification_unavailable' }
     }
 
-    const [match] = verifiedMatches
-    if (!match) {
+    const [verified] = verifiedMatches
+    if (!verified) {
       return verificationUnavailable
         ? { outcome: 'verification_unavailable' }
-        : rejectUnverified('verification_failed')
+        : rejectUnverified('verification_failed', requestFingerprint)
     }
+    match = verified
+  } catch (error: unknown) {
+    reportWebhookError(error, 'payment_gateways.webhook_unexpected_failure')
+    return { outcome: 'verification_failed' }
+  } finally {
+    admission.release()
+  }
 
+  await rewardUntrustedAdmission(container, admissionScope, admission)
+
+  try {
     const verifiedRateLimitResponse = await checkVerifiedWebhookRateLimit(
       container,
       req,
@@ -376,20 +425,6 @@ async function checkProviderWebhookRateLimit(
   return enforceIpRateLimit(req, paymentGatewayWebhookRateLimitConfig, {
     container,
     key: (clientIp) => (clientIp ? `${providerKey}:${clientIp}` : null),
-    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
-    telemetryModule: 'payment_gateways',
-    telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
-  })
-}
-
-async function checkUnverifiedWebhookRateLimit(
-  container: { resolve: (name: string) => unknown },
-  req: Request,
-  providerKey: string,
-): Promise<NextResponse | null> {
-  return enforceIpRateLimit(req, paymentGatewayUnverifiedWebhookRateLimitConfig, {
-    container,
-    key: (clientIp) => (clientIp ? null : providerKey),
     errorMessage: RATE_LIMIT_ERROR_FALLBACK,
     telemetryModule: 'payment_gateways',
     telemetryCode: 'payment_gateways.webhook_rate_limit_failed',

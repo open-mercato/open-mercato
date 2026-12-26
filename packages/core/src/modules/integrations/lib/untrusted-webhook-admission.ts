@@ -1,0 +1,445 @@
+import { createHash } from 'node:crypto'
+import { NextResponse } from 'next/server'
+import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  getClientIp,
+  RATE_LIMIT_ERROR_FALLBACK,
+  resolveRateLimiterService,
+  shouldBypassRateLimitInTestMode,
+  type RateLimiterContainer,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import type { RateLimitConfig, RateLimitResult } from '@open-mercato/shared/lib/ratelimit/types'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+
+const DEFAULT_MAX_CONCURRENT_PER_SCOPE = 8
+const DEFAULT_MAX_CONCURRENT_UNDER_PRESSURE = 2
+const DEFAULT_MAX_CONCURRENT_TOTAL = 32
+const CONCURRENCY_RETRY_AFTER_MS = 1000
+const MAX_NEGATIVE_FINGERPRINTS = 4096
+const MAX_EXHAUSTED_SCOPES = 1024
+const NOOP = () => {}
+
+/**
+ * Transport and proxy headers excluded from verification fingerprints so an
+ * unauthenticated caller cannot evade negative caching by rotating spoofed
+ * forwarding or tracing headers while keeping all signature/auth headers intact.
+ */
+const IGNORED_FINGERPRINT_HEADERS = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'cache-control',
+  'cf-connecting-ip',
+  'cf-ipcountry',
+  'cf-ray',
+  'cf-visitor',
+  'connection',
+  'content-length',
+  'date',
+  'forwarded',
+  'host',
+  'keep-alive',
+  'pragma',
+  'sec-fetch-dest',
+  'sec-fetch-mode',
+  'sec-fetch-site',
+  'traceparent',
+  'tracestate',
+  'true-client-ip',
+  'user-agent',
+  'via',
+  'x-amzn-trace-id',
+  'x-client-ip',
+  'x-correlation-id',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-port',
+  'x-forwarded-proto',
+  'x-real-ip',
+  'x-request-id',
+])
+
+export type UntrustedAdmissionScope = {
+  namespace: string
+  scopeKey: string
+  unverifiedConfig: RateLimitConfig
+  admissionConfig: RateLimitConfig
+  telemetryModule: string
+  telemetryCode: string
+  maxConcurrentPerScope?: number
+  maxConcurrentUnderPressure?: number
+  maxConcurrentTotal?: number
+}
+
+export type UntrustedAdmissionResult =
+  | {
+      allowed: true
+      untrusted: boolean
+      consumedAdmissionToken: boolean
+      release: () => void
+    }
+  | {
+      allowed: false
+      response: NextResponse
+    }
+
+type NegativeFingerprintEntry = {
+  expiresAt: number
+}
+
+type AdmissionState = {
+  totalInFlight: number
+  inFlightByScope: Map<string, number>
+  unverifiedExhaustedUntil: Map<string, number>
+  negativeFingerprints: Map<string, NegativeFingerprintEntry>
+}
+
+const stateByLimiter = new WeakMap<object, AdmissionState>()
+
+function getAdmissionState(limiter: object): AdmissionState {
+  let state = stateByLimiter.get(limiter)
+  if (!state) {
+    state = {
+      totalInFlight: 0,
+      inFlightByScope: new Map(),
+      unverifiedExhaustedUntil: new Map(),
+      negativeFingerprints: new Map(),
+    }
+    stateByLimiter.set(limiter, state)
+  }
+  return state
+}
+
+function reportAdmissionError(error: unknown, scope: UntrustedAdmissionScope): void {
+  const attrs = { module: scope.telemetryModule, code: scope.telemetryCode }
+  if (typeof reportTelemetryError === 'function') {
+    reportTelemetryError(error, attrs)
+  } else if (typeof getTelemetryRuntime === 'function') {
+    getTelemetryRuntime()?.reportError(error, attrs)
+  }
+}
+
+function buildRateLimitResponse(
+  limitPoints: number,
+  remainingPoints: number,
+  msBeforeNext: number,
+): NextResponse {
+  const retryAfterSec = Math.max(1, Math.ceil(Math.max(msBeforeNext, 1000) / 1000))
+  return NextResponse.json(
+    { error: RATE_LIMIT_ERROR_FALLBACK },
+    {
+      status: 429,
+      headers: {
+        'Retry-After': String(retryAfterSec),
+        'X-RateLimit-Limit': String(limitPoints),
+        'X-RateLimit-Remaining': String(Math.max(0, remainingPoints)),
+        'X-RateLimit-Reset': String(retryAfterSec),
+      },
+    },
+  )
+}
+
+function pruneExpiredMapEntries<T extends { expiresAt: number }>(
+  map: Map<string, T>,
+  now: number,
+  maxSize: number,
+): void {
+  if (map.size < maxSize) return
+  for (const [key, entry] of map) {
+    if (entry.expiresAt <= now) map.delete(key)
+    if (map.size < maxSize) return
+  }
+  while (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value
+    if (oldestKey === undefined) break
+    map.delete(oldestKey)
+  }
+}
+
+function pruneExpiredTimestamps(map: Map<string, number>, now: number, maxSize: number): void {
+  if (map.size < maxSize) return
+  for (const [key, expiresAt] of map) {
+    if (expiresAt <= now) map.delete(key)
+    if (map.size < maxSize) return
+  }
+  while (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value
+    if (oldestKey === undefined) break
+    map.delete(oldestKey)
+  }
+}
+
+function fullScopeId(scope: UntrustedAdmissionScope): string {
+  return `${scope.namespace}:${scope.scopeKey}`
+}
+
+function recordNegativeFingerprint(
+  state: AdmissionState,
+  scopeId: string,
+  fingerprint: string | null | undefined,
+  ttlMs: number,
+  now: number,
+): void {
+  if (!fingerprint) return
+  const key = `${scopeId}:${fingerprint}`
+  if (state.negativeFingerprints.has(key)) {
+    state.negativeFingerprints.delete(key)
+  } else {
+    pruneExpiredMapEntries(state.negativeFingerprints, now, MAX_NEGATIVE_FINGERPRINTS)
+  }
+  state.negativeFingerprints.set(key, { expiresAt: now + Math.max(1000, ttlMs) })
+}
+
+function hasActiveNegativeFingerprint(
+  state: AdmissionState,
+  scopeId: string,
+  fingerprint: string | null | undefined,
+  now: number,
+): boolean {
+  if (!fingerprint) return false
+  const key = `${scopeId}:${fingerprint}`
+  const entry = state.negativeFingerprints.get(key)
+  if (!entry) return false
+  if (entry.expiresAt <= now) {
+    state.negativeFingerprints.delete(key)
+    return false
+  }
+  return true
+}
+
+function markUnverifiedExhausted(
+  state: AdmissionState,
+  scopeId: string,
+  durationMs: number,
+  now: number,
+): void {
+  pruneExpiredTimestamps(state.unverifiedExhaustedUntil, now, MAX_EXHAUSTED_SCOPES)
+  state.unverifiedExhaustedUntil.set(scopeId, now + Math.max(1000, durationMs))
+}
+
+async function isUnverifiedExhausted(
+  rateLimiterService: {
+    get?: (key: string, config: RateLimitConfig) => Promise<RateLimitResult | null>
+  },
+  state: AdmissionState,
+  scopeId: string,
+  scope: UntrustedAdmissionScope,
+  now: number,
+): Promise<boolean> {
+  const localUntil = state.unverifiedExhaustedUntil.get(scopeId)
+  if (localUntil !== undefined) {
+    if (localUntil > now) return true
+    state.unverifiedExhaustedUntil.delete(scopeId)
+  }
+
+  if (typeof rateLimiterService.get !== 'function') return false
+  try {
+    const existing = await rateLimiterService.get(scope.scopeKey, scope.unverifiedConfig)
+    if (existing && (!existing.allowed || existing.remainingPoints <= 0) && existing.msBeforeNext > 0) {
+      markUnverifiedExhausted(state, scopeId, existing.msBeforeNext, now)
+      return true
+    }
+  } catch (error) {
+    reportAdmissionError(error, scope)
+  }
+  return false
+}
+
+export function buildWebhookVerificationFingerprint(
+  providerKey: string,
+  rawBody: string | Buffer,
+  headers: Record<string, string>,
+): string {
+  const hash = createHash('sha256')
+  hash.update(providerKey)
+  hash.update('\0')
+  hash.update(rawBody)
+  hash.update('\0')
+  const entries = Object.entries(headers)
+    .map(([key, value]) => [key.toLowerCase(), value] as const)
+    .filter(([key]) => !IGNORED_FINGERPRINT_HEADERS.has(key))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  for (const [key, value] of entries) {
+    hash.update(key)
+    hash.update(':')
+    hash.update(value)
+    hash.update('\n')
+  }
+  return hash.digest('hex')
+}
+
+export function buildPublicRequestFingerprint(route: string, parts: readonly string[]): string {
+  return createHash('sha256')
+    .update(JSON.stringify([route, ...parts]))
+    .digest('hex')
+}
+
+/**
+ * Bounded pre-verification admission and concurrency gate for unauthenticated
+ * webhook and public-redirect requests when no trusted client IP is available
+ * (`getClientIp()` returns `null`, e.g. default `RATE_LIMIT_TRUST_PROXY_DEPTH=0`).
+ *
+ * Runs BEFORE candidate DB lookups, credential resolution, and signature
+ * verification:
+ * 1. When the scope's unverified failure bucket is exhausted, immediately
+ *    short-circuits replayed invalid fingerprints without touching DB,
+ *    credentials, signature verification, or the under-pressure admission budget.
+ * 2. Enforces bounded per-scope and global in-flight concurrency (tightened
+ *    while the unverified bucket is exhausted).
+ * 3. While the unverified bucket is exhausted, enforces a bounded pre-DB
+ *    admission rate limit on novel requests; callbacks that pass signature
+ *    verification refund their admission token via `rewardUntrustedAdmission`
+ *    so legitimate traffic retains capacity.
+ */
+export async function acquireUntrustedAdmission(
+  container: RateLimiterContainer,
+  req: Request,
+  scope: UntrustedAdmissionScope,
+  fingerprint?: string | null,
+): Promise<UntrustedAdmissionResult> {
+  if (shouldBypassRateLimitInTestMode(req) || !readRateLimitEnabled()) {
+    return { allowed: true, untrusted: false, consumedAdmissionToken: false, release: NOOP }
+  }
+  const rateLimiterService = resolveRateLimiterService({ container })
+  if (!rateLimiterService) {
+    return { allowed: true, untrusted: false, consumedAdmissionToken: false, release: NOOP }
+  }
+  const clientIp = getClientIp(req, rateLimiterService.trustProxyDepth)
+  if (clientIp) {
+    return { allowed: true, untrusted: false, consumedAdmissionToken: false, release: NOOP }
+  }
+
+  const state = getAdmissionState(rateLimiterService)
+  const scopeId = fullScopeId(scope)
+  const now = Date.now()
+  let exhausted = await isUnverifiedExhausted(rateLimiterService, state, scopeId, scope, now)
+
+  if (exhausted && hasActiveNegativeFingerprint(state, scopeId, fingerprint, now)) {
+    const throttled = await chargeUnverifiedFailure(container, req, scope, fingerprint)
+    if (throttled) {
+      return { allowed: false, response: throttled }
+    }
+    exhausted = false
+  }
+
+  const maxPerScope = exhausted
+    ? (scope.maxConcurrentUnderPressure ?? DEFAULT_MAX_CONCURRENT_UNDER_PRESSURE)
+    : (scope.maxConcurrentPerScope ?? DEFAULT_MAX_CONCURRENT_PER_SCOPE)
+  const maxTotal = scope.maxConcurrentTotal ?? DEFAULT_MAX_CONCURRENT_TOTAL
+  const currentScopeInFlight = state.inFlightByScope.get(scopeId) ?? 0
+
+  if (currentScopeInFlight >= maxPerScope || state.totalInFlight >= maxTotal) {
+    return {
+      allowed: false,
+      response: buildRateLimitResponse(maxPerScope, 0, CONCURRENCY_RETRY_AFTER_MS),
+    }
+  }
+
+  state.totalInFlight += 1
+  state.inFlightByScope.set(scopeId, currentScopeInFlight + 1)
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    state.totalInFlight = Math.max(0, state.totalInFlight - 1)
+    const remaining = (state.inFlightByScope.get(scopeId) ?? 1) - 1
+    if (remaining <= 0) state.inFlightByScope.delete(scopeId)
+    else state.inFlightByScope.set(scopeId, remaining)
+  }
+
+  if (exhausted) {
+    try {
+      const admissionResult = await rateLimiterService.consume(scope.scopeKey, scope.admissionConfig)
+      if (!admissionResult.allowed) {
+        release()
+        return {
+          allowed: false,
+          response: buildRateLimitResponse(
+            scope.admissionConfig.points,
+            admissionResult.remainingPoints,
+            admissionResult.msBeforeNext || scope.admissionConfig.duration * 1000,
+          ),
+        }
+      }
+      return { allowed: true, untrusted: true, consumedAdmissionToken: true, release }
+    } catch (error) {
+      reportAdmissionError(error, scope)
+      return { allowed: true, untrusted: true, consumedAdmissionToken: false, release }
+    }
+  }
+
+  return { allowed: true, untrusted: true, consumedAdmissionToken: false, release }
+}
+
+/**
+ * Refunds an under-pressure pre-DB admission token once a request proves
+ * cryptographic validity, so legitimate callbacks retain verification capacity
+ * even while an unverified flood is active.
+ */
+export async function rewardUntrustedAdmission(
+  container: RateLimiterContainer,
+  scope: UntrustedAdmissionScope,
+  admission: Extract<UntrustedAdmissionResult, { allowed: true }>,
+): Promise<void> {
+  if (!admission.untrusted || !admission.consumedAdmissionToken) return
+  const rateLimiterService = resolveRateLimiterService({ container })
+  if (!rateLimiterService || typeof rateLimiterService.reward !== 'function') return
+  try {
+    await rateLimiterService.reward(scope.scopeKey, 1, scope.admissionConfig)
+  } catch (error) {
+    reportAdmissionError(error, scope)
+  }
+}
+
+/**
+ * Charges the unverified failure bucket when no trusted client IP is available,
+ * records the failed request fingerprint for pre-DB short-circuiting under
+ * exhaustion, and activates under-pressure admission once the bucket has no
+ * remaining points.
+ */
+export async function chargeUnverifiedFailure(
+  container: RateLimiterContainer,
+  req: Request,
+  scope: UntrustedAdmissionScope,
+  fingerprint?: string | null,
+): Promise<NextResponse | null> {
+  if (shouldBypassRateLimitInTestMode(req) || !readRateLimitEnabled()) return null
+  const rateLimiterService = resolveRateLimiterService({ container })
+  if (!rateLimiterService) return null
+  const clientIp = getClientIp(req, rateLimiterService.trustProxyDepth)
+  if (clientIp) return null
+
+  const state = getAdmissionState(rateLimiterService)
+  const scopeId = fullScopeId(scope)
+  const now = Date.now()
+  const windowMs = scope.unverifiedConfig.duration * 1000
+
+  recordNegativeFingerprint(state, scopeId, fingerprint, windowMs, now)
+
+  try {
+    const result = await rateLimiterService.consume(scope.scopeKey, scope.unverifiedConfig)
+    if (!result.allowed) {
+      markUnverifiedExhausted(state, scopeId, result.msBeforeNext || windowMs, now)
+      return buildRateLimitResponse(
+        scope.unverifiedConfig.points,
+        result.remainingPoints,
+        result.msBeforeNext || windowMs,
+      )
+    }
+    if (result.remainingPoints <= 0) {
+      markUnverifiedExhausted(state, scopeId, result.msBeforeNext || windowMs, now)
+    } else {
+      state.unverifiedExhaustedUntil.delete(scopeId)
+    }
+    return null
+  } catch (error) {
+    reportAdmissionError(error, scope)
+    return null
+  }
+}
+
+/** Test-only helper to clear in-process admission state for a limiter instance. */
+export function resetUntrustedAdmissionState(limiter: object | null | undefined): void {
+  if (!limiter) return
+  stateByLimiter.delete(limiter)
+}
