@@ -128,8 +128,13 @@ async function enforceExpensiveToolRateLimit(
   context: McpToolContext,
   options: ExecuteToolOptions,
 ): Promise<ToolExecutionResult | null> {
+<<<<<<< HEAD
   if (!(tool as AiToolDefinition).agentRef && tool.name !== 'search') return null
   if (options.channel !== 'mcp' && options.channel !== 'tools-api') return null
+=======
+  if (!(tool as AiToolDefinition).agentRef && tool.name !== 'search' && tool.name !== 'execute') return null
+  if (options.channel !== 'mcp' && options.channel !== 'tools-api' && options.channel !== 'external-runtime') return null
+>>>>>>> 1d1e83b410 (fix(ai_assistant): enforce Code Mode sandbox output limits and per-user/tenant slots (#13896) (#14243))
   const decision = await checkAgentToolRateLimit(context.container, {
     tenantId: context.tenantId,
     userId: options.requester?.userId ?? context.userId,
