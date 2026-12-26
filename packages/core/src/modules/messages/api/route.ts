@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { type Kysely, sql } from 'kysely'
+import { type Kysely, type SqlBool, sql } from 'kysely'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import {
@@ -32,7 +32,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveMessageActionData } from '../lib/actions'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
 import { isAttachmentsModuleAvailable } from '../lib/optionalModules'
-import { getMessageType } from '../lib/message-types-registry'
+import { getAllMessageTypes, getMessageType } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
 import { attachOperationMetadataHeader } from '../lib/operationMetadata'
 import {
@@ -191,6 +191,24 @@ export async function GET(req: Request) {
       })
     : undefined
 
+<<<<<<< HEAD
+=======
+  const actionMessageTypes = input.hasActions !== undefined
+    ? getAllMessageTypes()
+        .filter((entry) => Boolean(entry.defaultActions?.length))
+        .map((entry) => entry.type)
+    : []
+
+  const recipientStatus = channelInboxPredicate
+    ? sql<string | null>`case when r.message_id is null and m.sender_user_id is distinct from ${scope.userId}
+        then coalesce(${channelInboxStateColumn(scope.userId, 'status')}, 'unread') else r.status end`
+    : sql<string | null>`r.status`
+  const readAt = channelInboxPredicate
+    ? sql<Date | null>`case when r.message_id is null and m.sender_user_id is distinct from ${scope.userId}
+        then ${channelInboxStateColumn(scope.userId, 'read_at')} else r.read_at end`
+    : sql<Date | null>`r.read_at`
+
+>>>>>>> e4e1707309 (fix(messages): include actionable objects and defaultActions in hasActions filter (#2061) (#13841))
   const buildBaseQuery = () => {
     let q: any = db
       .selectFrom('messages as m')
@@ -299,9 +317,43 @@ export async function GET(req: Request) {
     }
 
     if (input.hasActions !== undefined) {
-      q = input.hasActions
-        ? q.where('m.action_data', 'is not', null)
-        : q.where('m.action_data', 'is', null)
+      // Match the response `hasActions` computation (actionData.actions,
+      // message type defaultActions, and actionable attached objects) in SQL
+      // so pagination/counts stay DB-side without decrypting unbounded rows
+      // (#3278, #3386). When encryption is on, `action_data` is a JSONB string
+      // that SQL cannot inspect; non-empty strings stay treated as actionable
+      // to preserve existing behavior for encrypted payloads.
+      q = q.where((eb) => {
+        const hasActionData = sql<SqlBool>`coalesce(
+          case
+            when jsonb_typeof(m.action_data) = 'object' then
+              case
+                when jsonb_typeof(m.action_data -> 'actions') = 'array'
+                  then jsonb_array_length(m.action_data -> 'actions') > 0
+                else false
+              end
+            when jsonb_typeof(m.action_data) = 'string' then
+              btrim(m.action_data #>> '{}') not in ('', '{}', '[]', 'null')
+            else false
+          end,
+          false
+        )`
+        const hasActionableObject = eb.exists(
+          eb.selectFrom('message_objects')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('message_objects.message_id', '=', 'm.id')
+            .where('message_objects.action_required', '=', true)
+            .where('message_objects.action_type', 'is not', null)
+            .where('message_objects.action_type', '<>', ''),
+        )
+        const conditions = [
+          hasActionData,
+          hasActionableObject,
+          ...(actionMessageTypes.length > 0 ? [eb('m.type', 'in', actionMessageTypes)] : []),
+        ]
+        const matches = eb.or(conditions)
+        return input.hasActions ? matches : eb.not(matches)
+      })
     }
 
     return q
