@@ -38,11 +38,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
-<<<<<<< HEAD
-=======
 import { isUnattendedWorkflowInitiator } from './unattended-initiator'
-import { isSubWorkflowUuid } from './sub-workflow-labels'
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
 import { reportErrorSafely } from './report-error-safely'
 import {
   ExternalRuntimeNotDeferrableError,
