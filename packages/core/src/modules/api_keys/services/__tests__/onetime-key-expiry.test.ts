@@ -86,4 +86,40 @@ describe('withOnetimeApiKey — expiry guard', () => {
     const ttlMs = expiresAt.getTime() - Date.now()
     expect(ttlMs).toBeLessThanOrEqual(5 * 60 * 1000 + 2000)
   })
+
+  it('trims and persists actingUserId while keeping sessionUserId null', async () => {
+    await withOnetimeApiKey(
+      mockEm,
+      { name: 'test', tenantId: 't1', organizationId: 'o1', roles: ['r1'], actingUserId: '  user-1  ' } as any,
+      async () => 'done',
+    )
+
+    expect(createdInput!.actingUserId).toBe('user-1')
+    expect(createdInput!.sessionUserId).toBeNull()
+  })
+
+  it('rejects blank actingUserId and conflicting sessionUserId/actingUserId bindings', async () => {
+    await expect(
+      withOnetimeApiKey(
+        mockEm,
+        { name: 'test', tenantId: 't1', organizationId: 'o1', roles: ['r1'], actingUserId: '   ' } as any,
+        async () => 'done',
+      ),
+    ).rejects.toThrow('actingUserId must be a non-empty string when provided.')
+
+    await expect(
+      withOnetimeApiKey(
+        mockEm,
+        {
+          name: 'test',
+          tenantId: 't1',
+          organizationId: 'o1',
+          roles: ['r1'],
+          sessionUserId: 'user-a',
+          actingUserId: 'user-b',
+        } as any,
+        async () => 'done',
+      ),
+    ).rejects.toThrow('actingUserId must match sessionUserId when both are provided.')
+  })
 })

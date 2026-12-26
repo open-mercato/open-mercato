@@ -3,15 +3,31 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { StartedTestContainer } from 'testcontainers'
 import { applyInventoryMoveInTransaction } from '../../commands/inventory-actions'
-import { findExactBalanceForUpdate, lockCatalogVariantForStockWrite } from '../../commands/shared'
+import { findExactBalanceForUpdate, lockCatalogVariantForStockWrite, requireWarehouse } from '../../commands/shared'
+import '../../commands/configuration'
+import '../../commands/putaway'
 import * as wmsEntities from '../../data/entities'
-import { InventoryBalance, InventoryReservation, Warehouse, WarehouseLocation } from '../../data/entities'
+import { InventoryBalance, InventoryReservation, PutawayTask, Warehouse, WarehouseLocation } from '../../data/entities'
 import { inventoryMoveSchema, inventoryReservationCreateSchema, inventoryReservationReleaseSchema } from '../../data/validators'
 import { buildReservationIdempotencyKey } from '../inventoryIdempotency'
 import { WmsReservationService } from '../wmsReservationService'
 import { assertNoStockForCatalogDeletion } from '../../commands/interceptors'
+
+jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
+  emitCrudSideEffects: jest.fn(async () => undefined),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    locale: 'en',
+    dict: {},
+    t: (key: string) => key,
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn((em: { find: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.find(...args.slice(0, 3))),
@@ -1074,4 +1090,345 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
       expect(balances.reduce((sum, balance) => sum + Number(balance.quantityReserved), 0)).toBe(3)
     }
   }, 90_000)
+
+  function buildCommandContext(fixture: Pick<Fixture, 'tenantId' | 'organizationId'>): CommandRuntimeContext {
+    return {
+      container: {
+        resolve: (name: string) => {
+          if (name === 'em') return activeOrm().em
+          if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+          if (name === 'dataEngine') {
+            return {
+              setCustomFields: jest.fn(async () => undefined),
+              markOrmEntityChange: jest.fn(),
+              flushOrmEntityChanges: jest.fn(async () => undefined),
+            }
+          }
+          throw new Error(`[internal] unexpected resolve: ${name}`)
+        },
+      },
+      auth: { sub: randomUUID(), tenantId: fixture.tenantId, orgId: fixture.organizationId },
+      organizationScope: null,
+      selectedOrganizationId: fixture.organizationId,
+      organizationIds: [fixture.organizationId],
+    } as unknown as CommandRuntimeContext
+  }
+
+  it('allows concurrent stock writes in the same warehouse under PESSIMISTIC_READ without blocking each other', async () => {
+    const fixture = await seedFixture('10')
+    const em = activeOrm().em.fork()
+    const secondVariantId = randomUUID()
+    const secondLocation = em.create(WarehouseLocation, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouse: em.getReference(Warehouse, fixture.warehouseId),
+      code: 'BIN-CONCURRENT',
+      type: 'bin',
+    })
+    em.create(InventoryBalance, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouse: em.getReference(Warehouse, fixture.warehouseId),
+      location: secondLocation,
+      catalogVariantId: secondVariantId,
+      quantityOnHand: '10',
+      quantityReserved: '0',
+      quantityAllocated: '0',
+    })
+    await em.flush()
+    await em.execute(
+      'insert into catalog_product_variants (id, tenant_id, organization_id) values (?, ?, ?)',
+      [secondVariantId, fixture.tenantId, fixture.organizationId],
+    )
+
+    const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    const holder = activeOrm().em.fork()
+    await holder.begin()
+    try {
+      await requireWarehouse(holder, buildContext(fixture), fixture.warehouseId, scope)
+      // While holder keeps FOR SHARE open on the warehouse, a reservation on a
+      // different variant in the same warehouse must acquire FOR SHARE and commit.
+      const reserved = await activeOrm().em.fork().transactional((trx) =>
+        service.reserveInTransaction(
+          trx as EntityManager,
+          buildContext(fixture),
+          inventoryReservationCreateSchema.parse({
+            ...scope,
+            warehouseId: fixture.warehouseId,
+            catalogVariantId: secondVariantId,
+            quantity: 3,
+            sourceType: 'order',
+            sourceId: randomUUID(),
+          }),
+        ),
+      )
+      expect(reserved.idempotentReplay).toBe(false)
+      await holder.commit()
+    } finally {
+      if (holder.isInTransaction()) await holder.rollback()
+    }
+  }, 30_000)
+
+  it('executes concurrent opposite-direction moves move(A -> B) and move(B -> A) with zero PostgreSQL deadlocks', async () => {
+    for (let iteration = 0; iteration < 6; iteration += 1) {
+      const em = activeOrm().em.fork()
+      const tenantId = randomUUID()
+      const organizationId = randomUUID()
+      const catalogVariantId = randomUUID()
+      const warehouse = em.create(Warehouse, { tenantId, organizationId, name: 'Main', code: `WH-${randomUUID()}` })
+      const locationA = em.create(WarehouseLocation, { tenantId, organizationId, warehouse, code: 'BIN-A', type: 'bin' })
+      const locationB = em.create(WarehouseLocation, { tenantId, organizationId, warehouse, code: 'BIN-B', type: 'bin' })
+      const createdEarlier = new Date(Date.now() - 60_000)
+      const createdLater = new Date()
+      const balanceA = em.create(InventoryBalance, {
+        tenantId,
+        organizationId,
+        warehouse,
+        location: locationA,
+        catalogVariantId,
+        quantityOnHand: '10',
+        quantityReserved: '0',
+        quantityAllocated: '0',
+        createdAt: createdEarlier,
+      })
+      const balanceB = em.create(InventoryBalance, {
+        tenantId,
+        organizationId,
+        warehouse,
+        location: locationB,
+        catalogVariantId,
+        quantityOnHand: '10',
+        quantityReserved: '0',
+        quantityAllocated: '0',
+        createdAt: createdLater,
+      })
+      await em.flush()
+      await em.execute(
+        'insert into catalog_product_variants (id, tenant_id, organization_id) values (?, ?, ?)',
+        [catalogVariantId, tenantId, organizationId],
+      )
+
+      const fixture: Fixture = {
+        tenantId,
+        organizationId,
+        warehouseId: warehouse.id,
+        balanceId: balanceA.id,
+        locationId: locationA.id,
+        catalogVariantId,
+      }
+      const moveAToB = () =>
+        activeOrm().em.fork().transactional((trx) =>
+          applyInventoryMoveInTransaction(
+            trx as EntityManager,
+            buildContext(fixture),
+            inventoryMoveSchema.parse({
+              tenantId,
+              organizationId,
+              warehouseId: warehouse.id,
+              fromLocationId: locationA.id,
+              toLocationId: locationB.id,
+              catalogVariantId,
+              quantity: 2,
+              reason: 'Move A to B',
+              referenceId: randomUUID(),
+              performedBy: randomUUID(),
+            }),
+          ),
+        )
+      const moveBToA = () =>
+        activeOrm().em.fork().transactional((trx) =>
+          applyInventoryMoveInTransaction(
+            trx as EntityManager,
+            buildContext(fixture),
+            inventoryMoveSchema.parse({
+              tenantId,
+              organizationId,
+              warehouseId: warehouse.id,
+              fromLocationId: locationB.id,
+              toLocationId: locationA.id,
+              catalogVariantId,
+              quantity: 3,
+              reason: 'Move B to A',
+              referenceId: randomUUID(),
+              performedBy: randomUUID(),
+            }),
+          ),
+        )
+
+      const first = iteration % 2 === 0 ? moveAToB() : moveBToA()
+      const second = iteration % 2 === 0 ? moveBToA() : moveAToB()
+      const outcomes = await Promise.allSettled([first, second])
+      for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') {
+          expect(isDeadlock(outcome.reason)).toBe(false)
+          throw outcome.reason
+        }
+      }
+
+      const verifyEm = activeOrm().em.fork()
+      const finalA = await verifyEm.findOneOrFail(InventoryBalance, { id: balanceA.id })
+      const finalB = await verifyEm.findOneOrFail(InventoryBalance, { id: balanceB.id })
+      expect(Number(finalA.quantityOnHand)).toBe(11)
+      expect(Number(finalB.quantityOnHand)).toBe(9)
+    }
+  }, 60_000)
+
+  it('executes concurrent putaway.complete (newer staging -> older bin) and reserve with zero PostgreSQL deadlocks', async () => {
+    const completeCommand = commandRegistry.get('wms.putaway-tasks.complete')
+    if (!completeCommand) throw new Error('[internal] wms.putaway-tasks.complete command missing')
+
+    for (let iteration = 0; iteration < 6; iteration += 1) {
+      const em = activeOrm().em.fork()
+      const tenantId = randomUUID()
+      const organizationId = randomUUID()
+      const catalogVariantId = randomUUID()
+      const warehouse = em.create(Warehouse, { tenantId, organizationId, name: 'Main', code: `WH-${randomUUID()}` })
+      const binLocation = em.create(WarehouseLocation, { id: randomUUID(), tenantId, organizationId, warehouse, code: 'BIN-1', type: 'bin' })
+      const stagingLocation = em.create(WarehouseLocation, { id: randomUUID(), tenantId, organizationId, warehouse, code: 'STG-1', type: 'staging' })
+      const createdEarlier = new Date(Date.now() - 60_000)
+      const createdLater = new Date()
+      const binBalance = em.create(InventoryBalance, {
+        tenantId,
+        organizationId,
+        warehouse,
+        location: binLocation,
+        catalogVariantId,
+        quantityOnHand: '5',
+        quantityReserved: '0',
+        quantityAllocated: '0',
+        createdAt: createdEarlier,
+      })
+      const stagingBalance = em.create(InventoryBalance, {
+        tenantId,
+        organizationId,
+        warehouse,
+        location: stagingLocation,
+        catalogVariantId,
+        quantityOnHand: '4',
+        quantityReserved: '0',
+        quantityAllocated: '0',
+        createdAt: createdLater,
+      })
+      const putawayTask = em.create(PutawayTask, {
+        tenantId,
+        organizationId,
+        warehouse,
+        catalogVariantId,
+        sourceLocationId: stagingLocation.id,
+        targetLocationId: binLocation.id,
+        quantity: '4',
+        status: 'open',
+      })
+      await em.flush()
+      await em.execute(
+        'insert into catalog_product_variants (id, tenant_id, organization_id) values (?, ?, ?)',
+        [catalogVariantId, tenantId, organizationId],
+      )
+
+      const fixture: Fixture = {
+        tenantId,
+        organizationId,
+        warehouseId: warehouse.id,
+        balanceId: binBalance.id,
+        locationId: binLocation.id,
+        catalogVariantId,
+      }
+      const runPutaway = () =>
+        completeCommand.execute(
+          {
+            id: putawayTask.id,
+            tenantId,
+            organizationId,
+            targetLocationId: binLocation.id,
+            confirmedQuantity: 4,
+            performedBy: randomUUID(),
+          },
+          buildCommandContext(fixture),
+        )
+      const runReserve = () =>
+        activeOrm().em.fork().transactional((trx) =>
+          service.reserveInTransaction(trx as EntityManager, buildContext(fixture), buildReserveInput(fixture, 3)),
+        )
+
+      const first = iteration % 2 === 0 ? runPutaway() : runReserve()
+      const second = iteration % 2 === 0 ? runReserve() : runPutaway()
+      const outcomes = await Promise.allSettled([first, second])
+      for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') {
+          expect(isDeadlock(outcome.reason)).toBe(false)
+          throw outcome.reason
+        }
+      }
+
+      const verifyEm = activeOrm().em.fork()
+      const finalBin = await verifyEm.findOneOrFail(InventoryBalance, { id: binBalance.id })
+      const finalStaging = await verifyEm.findOneOrFail(InventoryBalance, { id: stagingBalance.id })
+      const finalTask = await verifyEm.findOneOrFail(PutawayTask, { id: putawayTask.id })
+      expect(Number(finalBin.quantityOnHand)).toBe(9)
+      expect(Number(finalBin.quantityReserved)).toBe(3)
+      expect(Number(finalStaging.quantityOnHand)).toBe(0)
+      expect(finalTask.status).toBe('done')
+    }
+  }, 60_000)
+
+  it('strictly serializes deleteWarehouse against an active stock write holding PESSIMISTIC_READ', async () => {
+    const deleteCommand = commandRegistry.get('wms.warehouses.delete')
+    if (!deleteCommand) throw new Error('[internal] wms.warehouses.delete command missing')
+
+    const fixture = await seedFixture('0')
+    const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    const writer = activeOrm().em.fork()
+    await writer.begin()
+    try {
+      await requireWarehouse(writer, buildContext(fixture), fixture.warehouseId, scope)
+      const balance = await writer.findOneOrFail(InventoryBalance, { id: fixture.balanceId })
+      balance.quantityOnHand = '4'
+      await writer.flush()
+
+      let settled = false
+      const deleteAttempt = deleteCommand
+        .execute({ id: fixture.warehouseId }, buildCommandContext(fixture))
+        .catch((error: unknown) => error)
+        .finally(() => { settled = true })
+
+      await waitUntilSomeSessionIsBlocked(() => settled)
+      expect(settled).toBe(false)
+
+      await writer.commit()
+      expect(await deleteAttempt).toMatchObject({ status: 409, body: { code: 'warehouse_has_stock' } })
+      const persistedWarehouse = await activeOrm().em.fork().findOneOrFail(Warehouse, { id: fixture.warehouseId })
+      expect(persistedWarehouse.deletedAt).toBeNull()
+    } finally {
+      if (writer.isInTransaction()) await writer.rollback()
+    }
+  }, 30_000)
+
+  it('strictly serializes updateWarehouse(isActive: false) against concurrent reservation PESSIMISTIC_READ', async () => {
+    const fixture = await seedFixture('10')
+    const updater = activeOrm().em.fork()
+    await updater.begin()
+    try {
+      // Mirrors updateWarehouseCommand's UPDATE acquiring FOR NO KEY UPDATE on wms_warehouses.
+      await updater.execute(
+        'update wms_warehouses set is_active = false, is_primary = false where id = ?',
+        [fixture.warehouseId],
+      )
+
+      let settled = false
+      const reserveAttempt = activeOrm().em.fork().transactional((trx) =>
+        service.reserveInTransaction(trx as EntityManager, buildContext(fixture), buildReserveInput(fixture, 3)),
+      ).catch((error: unknown) => error).finally(() => { settled = true })
+
+      await waitUntilSomeSessionIsBlocked(() => settled)
+      expect(settled).toBe(false)
+
+      await updater.commit()
+      expect(await reserveAttempt).toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+      const state = await readState(fixture)
+      expect(state.quantityReserved).toBe(0)
+      expect(state.reservations).toHaveLength(0)
+    } finally {
+      if (updater.isInTransaction()) await updater.rollback()
+    }
+  }, 30_000)
 })

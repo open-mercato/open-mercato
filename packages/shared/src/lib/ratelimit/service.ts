@@ -11,7 +11,13 @@ import {
 } from '@open-mercato/rate-limit-provider-redis'
 import { createLogger } from '../logger'
 import { parseRedisUrl } from '../redis/connection'
-import { reportTelemetryError } from '../telemetry/runtime'
+import {
+  hasTelemetryMetricConsumer,
+  hasTelemetryRateLimitObserver,
+  recordTelemetryRateLimitEvent,
+  reportTelemetryError,
+} from '../telemetry/runtime'
+import { getRateLimitRequestTelemetryContext } from './telemetryContext'
 import {
   deriveOpaqueRateLimitBucketKey,
   normalizeRateLimitConfig,
@@ -48,6 +54,7 @@ export class RateLimiterService {
 
   readonly trustProxyDepth: number
   readonly sharedEnabled: boolean
+  readonly strategyLabel: string
 
   constructor(globalConfig: RateLimitGlobalConfig, options: RateLimiterServiceOptions = {}) {
     this.globalConfig = globalConfig
@@ -57,11 +64,15 @@ export class RateLimiterService {
       this.externalStore = options.store
       this.ownsExternalStore = options.ownsStore ?? true
       this.externalProviderId = options.providerId ?? globalConfig.providerId ?? 'provider:custom'
+      this.strategyLabel = this.externalProviderId.startsWith('provider:')
+        ? this.externalProviderId
+        : `provider:${this.externalProviderId}`
       this.externalNamespace = options.namespace ?? globalConfig.namespace ?? 'default'
       this.externalDigestKey = options.digestKey ?? resolveRateLimitDigestKey(this.externalNamespace).key
       const placement = options.placement ?? 'shared'
       this.sharedEnabled = globalConfig.enabled && placement === 'shared'
     } else {
+      this.strategyLabel = globalConfig.strategy
       this.sharedEnabled = globalConfig.enabled && globalConfig.strategy === 'redis' && !!globalConfig.redisUrl
     }
   }
@@ -99,7 +110,11 @@ export class RateLimiterService {
         if (config.requireShared) {
           return this.degradedResult(config)
         }
-        return this.consumeWithLocalInsurance(key, config)
+        const fallbackResult = await this.consumeWithLocalInsurance(key, config)
+        if (!fallbackResult.degraded) {
+          this.emitFailOpenDegraded(key, config, 'external_store_fallback')
+        }
+        return fallbackResult
       }
     }
 
@@ -314,6 +329,28 @@ export class RateLimiterService {
     }
   }
 
+  private emitFailOpenDegraded(clientKey: string, config: RateLimitConfig, reason: string): void {
+    const active =
+      (typeof hasTelemetryRateLimitObserver === 'function' && hasTelemetryRateLimitObserver())
+      || (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer())
+    if (!active || typeof recordTelemetryRateLimitEvent !== 'function') return
+    const ctx = getRateLimitRequestTelemetryContext()
+    if (ctx?.skipApm) return
+    recordTelemetryRateLimitEvent({
+      outcome: 'fail_open_degraded',
+      source: 'store',
+      policyKey: config.keyPrefix?.trim() || 'default',
+      providerId: this.strategyLabel,
+      route: ctx?.route ?? '<unscoped>',
+      method: ctx?.method ?? 'UNKNOWN',
+      moduleId: ctx?.moduleId,
+      tenantId: ctx?.tenantId ?? null,
+      organizationId: ctx?.organizationId ?? null,
+      clientKey,
+      reason,
+    })
+  }
+
   private disabledResult(config: RateLimitConfig): RateLimitResult {
     return { allowed: true, remainingPoints: config.points, msBeforeNext: 0, consumedPoints: 0 }
   }
@@ -344,6 +381,28 @@ export class RateLimiterService {
     if (this.globalConfig.strategy === 'redis' && this.redisClient) {
       const insuranceLimiter = config.requireShared ? undefined : createMemoryRateLimiter(baseOpts)
       if (insuranceLimiter) {
+        const originalConsume = insuranceLimiter.consume.bind(insuranceLimiter)
+        insuranceLimiter.consume = ((
+          insuranceKey: string | number,
+          pointsToConsume?: number,
+          options?: Record<string, unknown>,
+        ) => {
+          const emitDegraded = () => {
+            this.emitFailOpenDegraded(String(insuranceKey), config, 'redis_insurance_fallback')
+          }
+          return originalConsume(insuranceKey, pointsToConsume, options).then(
+            (res) => {
+              emitDegraded()
+              return res
+            },
+            (err: unknown) => {
+              if (err instanceof RateLimiterRes) {
+                emitDegraded()
+              }
+              throw err
+            },
+          )
+        }) as RateLimiterMemory['consume']
         this.insuranceLimiters.set(cacheKey, insuranceLimiter)
       }
       limiter = createRedisRateLimiter({

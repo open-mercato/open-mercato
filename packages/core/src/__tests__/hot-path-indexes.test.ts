@@ -368,4 +368,86 @@ describe('hot-path indexes (#2966)', () => {
       expect(snapshotIndexes).not.toContain(orderNumberIndexName)
     })
   })
+
+  /**
+   * WMS movements, balances, lots, and reservations partial composite indexes (#14320).
+   *
+   * Hot org-scoped queries on wms_inventory_movements, wms_inventory_balances,
+   * wms_inventory_lots, and wms_inventory_reservations fell back to sequential or
+   * skip-prefix scans when querying without warehouse_id or filtering by location,
+   * status/expires_at, or status/created_at.
+   */
+  describe('wms partial composite indexes (#14320)', () => {
+    const expectedIndexes = [
+      {
+        table: 'wms_inventory_movements',
+        name: 'wms_inventory_movements_org_performed_at_idx',
+        entityExpression:
+          'create index "wms_inventory_movements_org_performed_at_idx" on "wms_inventory_movements" ("organization_id", "performed_at" desc) where deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_movements_org_performed_at_idx" on "wms_inventory_movements" ("organization_id", "performed_at" desc) where deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_movements',
+        name: 'wms_inventory_movements_org_location_from_performed_idx',
+        entityExpression:
+          'create index "wms_inventory_movements_org_location_from_performed_idx" on "wms_inventory_movements" ("organization_id", "location_from_id", "performed_at" desc) where location_from_id is not null and deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_movements_org_location_from_performed_idx" on "wms_inventory_movements" ("organization_id", "location_from_id", "performed_at" desc) where location_from_id is not null and deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_movements',
+        name: 'wms_inventory_movements_org_location_to_performed_idx',
+        entityExpression:
+          'create index "wms_inventory_movements_org_location_to_performed_idx" on "wms_inventory_movements" ("organization_id", "location_to_id", "performed_at" desc) where location_to_id is not null and deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_movements_org_location_to_performed_idx" on "wms_inventory_movements" ("organization_id", "location_to_id", "performed_at" desc) where location_to_id is not null and deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_balances',
+        name: 'wms_inventory_balances_org_variant_idx',
+        entityExpression:
+          'create index "wms_inventory_balances_org_variant_idx" on "wms_inventory_balances" ("organization_id", "catalog_variant_id") where deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_balances_org_variant_idx" on "wms_inventory_balances" ("organization_id", "catalog_variant_id") where deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_lots',
+        name: 'wms_inventory_lots_org_status_expires_idx',
+        entityExpression:
+          'create index "wms_inventory_lots_org_status_expires_idx" on "wms_inventory_lots" ("organization_id", "status", "expires_at") where deleted_at is null and expires_at is not null',
+        migrationSql:
+          'create index concurrently "wms_inventory_lots_org_status_expires_idx" on "wms_inventory_lots" ("organization_id", "status", "expires_at") where deleted_at is null and expires_at is not null',
+      },
+      {
+        table: 'wms_inventory_reservations',
+        name: 'wms_inventory_reservations_org_status_created_idx',
+        entityExpression:
+          'create index "wms_inventory_reservations_org_status_created_idx" on "wms_inventory_reservations" ("organization_id", "status", "created_at") where deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_reservations_org_status_created_idx" on "wms_inventory_reservations" ("organization_id", "status", "created_at") where deleted_at is null',
+      },
+    ] as const
+
+    it('declares all six partial composite indexes on the WMS entities', () => {
+      const source = readEntities('wms')
+      for (const idx of expectedIndexes) {
+        expect(source).toContain(`name: '${idx.name}'`)
+        expect(source).toContain(idx.entityExpression)
+      }
+    })
+
+    it('creates all six partial composite indexes concurrently in a WMS migration', () => {
+      const sql = readAllMigrationSql('wms')
+      for (const idx of expectedIndexes) {
+        expect(sql).toContain(idx.migrationSql)
+      }
+    })
+
+    it('records all six partial composite indexes in the WMS schema snapshot', () => {
+      for (const idx of expectedIndexes) {
+        expect(readSnapshotIndexNames('wms', idx.table)).toContain(idx.name)
+      }
+    })
+  })
 })
