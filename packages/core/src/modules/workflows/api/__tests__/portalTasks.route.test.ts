@@ -381,10 +381,19 @@ describe('completion', () => {
     )
   })
 
-  test('portal reads and completion receipts omit other actors', async () => {
+  test('portal rows keep legacy keys with null values for staff activity and internal routing', async () => {
     taskRow = makeTask()
     completeUserTask.mockImplementationOnce(async () => {
-      taskRow = makeTask({ status: 'COMPLETED', completedBy: 'internal-actor' })
+      taskRow = makeTask({
+        status: 'COMPLETED',
+        completedBy: 'internal-actor',
+        assignedToRoles: ['internal-role'],
+        comments: 'internal-comment',
+        branchInstanceId: 'internal-branch',
+        escalatedTo: 'internal-actor',
+        reassignReason: 'internal-reason',
+        completion: { surface: 'host', href: '/backend/internal' },
+      })
     })
 
     const receipt = await (await runComplete()).json()
@@ -392,7 +401,13 @@ describe('completion', () => {
     const list = await (await runList()).json()
     for (const task of [receipt.task, detail.task, list.tasks[0]]) {
       expect(task.id).toBe(TASK_ID)
-      expect(task).not.toHaveProperty('completedBy')
+      expect(task).toMatchObject({
+        branchInstanceId: null, assignedToRoles: null, entityTypes: null, entityBindings: null,
+        claimedBy: null, claimedAt: null, escalatedAt: null, escalatedTo: null, completedBy: null,
+        comments: null, reassignedBy: null, reassignedAt: null, reassignReason: null,
+        proposalId: null, completion: null,
+      })
+      expect(JSON.stringify(task)).not.toContain('internal')
     }
   })
 

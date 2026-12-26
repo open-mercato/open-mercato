@@ -53,7 +53,6 @@ describe('webhooks retention-prune worker', () => {
       .fn()
       .mockResolvedValueOnce({ affectedRows: 4 })
       .mockResolvedValueOnce({ affectedRows: 2 })
-      .mockResolvedValueOnce({ affectedRows: 3 })
       .mockResolvedValueOnce({ affectedRows: 1 })
     const forkedEm = {
       execute,
@@ -89,7 +88,7 @@ describe('webhooks retention-prune worker', () => {
     )
 
     expect(fork).toHaveBeenCalledTimes(1)
-    expect(result?.totalAffected).toBe(10)
+    expect(result?.totalAffected).toBe(7)
     expect(result?.errors).toEqual([])
   })
 

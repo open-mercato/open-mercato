@@ -318,6 +318,15 @@ describe('Workflow Definitions API', () => {
       enabled: true,
     }
 
+    test('refuses oversized editor extensions before creating a definition', async () => {
+      const response = await createDefinition(new NextRequest('http://localhost/api/workflows/definitions', {
+        method: 'POST',
+        body: JSON.stringify({ ...validDefinition, metadata: { editor: { extra: 'x'.repeat(65_536) } } }),
+      }))
+      expect(response.status).toBe(400)
+      expect(mockEm.create).not.toHaveBeenCalled()
+    })
+
     test('should create workflow definition successfully', async () => {
       mockEm.findOne.mockResolvedValue(null) // No existing definition
       mockEm.create.mockReturnValue({

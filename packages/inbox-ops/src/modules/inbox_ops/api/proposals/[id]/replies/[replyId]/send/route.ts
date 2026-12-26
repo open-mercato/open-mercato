@@ -93,7 +93,10 @@ export async function POST(req: Request) {
       ctx.scope,
     )
 
-    if (!email) return NextResponse.json({ error: 'Email not found' }, { status: 404 })
+    if (!email) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('inbox_ops.errors.emailNotFound', 'Email not found') }, { status: 404 })
+    }
     const payloadResult = draftReplyPayloadSchema.safeParse(action.payload)
     if (!payloadResult.success) {
       return NextResponse.json({ error: 'Reply payload missing required fields (to, subject, body)' }, { status: 400 })

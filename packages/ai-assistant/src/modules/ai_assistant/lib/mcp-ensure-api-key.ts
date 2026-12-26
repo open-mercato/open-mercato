@@ -15,8 +15,9 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { readHybridMcpFile, writeHybridMcpFile } from './hybrid-mcp-file'
 import { getUserRoleIds } from './user-role-ids'
+import { DEFAULT_MCP_KEY_NAME, isRolelessMcpTransportKey } from './mcp-transport-key'
 
-export const DEFAULT_MCP_KEY_NAME = '__mcp_server__'
+export { DEFAULT_MCP_KEY_NAME } from './mcp-transport-key'
 export const DEFAULT_MCP_KEY_OWNER_EMAIL = 'superadmin@acme.com'
 
 export type EnsureMcpApiKeyOptions = {
@@ -68,8 +69,7 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
   const existingKey = existingSecret?.startsWith('omk_') && !options.rotate
     ? await findApiKeyBySecret(options.em, existingSecret)
     : null
-  if (!hybrid && existingKey?.name === keyName && existingKey.sessionUserId && existingKey.organizationId
-    && existingKey.rolesJson?.length === 0) {
+  if (!hybrid && existingKey && isRolelessMcpTransportKey(existingKey, keyName)) {
     await fs.chmod(options.filePath, 0o600)
     return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
   }

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { runRouteMutationGuards, type RouteMutationGuardOperation } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { resolveErrorTranslate } from '../lib/errorTranslate'
 import { checkRateLimit } from '../lib/rateLimiter'
 import type { RequestContext } from './routeHelpers'
 
@@ -26,7 +27,8 @@ export async function limitInboxGeneration(ctx: RequestContext) {
   const result = await checkRateLimit(null, `generation:${ctx.tenantId}:${ctx.organizationId}:${ctx.userId}`,
     ctx.tenantId, undefined, limiter)
   if (result.allowed) return null
-  return NextResponse.json({ error: 'Rate limit exceeded' }, {
+  const translate = await resolveErrorTranslate()
+  return NextResponse.json({ error: translate('inbox_ops.errors.rateLimitExceeded', 'Rate limit exceeded') }, {
     status: 429, headers: { 'Retry-After': String(result.retryAfterSeconds ?? 60) },
   })
 }

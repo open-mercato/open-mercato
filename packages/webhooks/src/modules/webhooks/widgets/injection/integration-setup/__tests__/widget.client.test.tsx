@@ -87,6 +87,38 @@ describe('IntegrationSetupWidget hardening (WHK-19)', () => {
     )
   })
 
+  it('uses the entire refreshed snapshot when another editor saves between PUT and GET', async () => {
+    const updatedAt = '2026-06-01T12:05:00.000Z'
+    const latest = { credentials: { notifyOnFailedDelivery: false, otherSetting: 'new' }, updatedAt }
+    mockApiCall
+      .mockResolvedValueOnce({ ok: true, result: { items: [], total: 0 } })
+      .mockResolvedValueOnce({ ok: true, result: { credentials: { otherSetting: 'old' }, updatedAt: null } })
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: true, result: latest })
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: true, result: latest })
+
+    render(
+      <I18nProvider locale="en" dict={english}>
+        <IntegrationSetupWidget context={{ state: { isEnabled: true } }} />
+      </I18nProvider>,
+    )
+
+    const toggle = await screen.findByRole('switch')
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+    fireEvent.click(toggle)
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(toggle)
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(6))
+    const secondSave = mockApiCall.mock.calls[4][1]
+    expect(secondSave.method).toBe('PUT')
+    expect(secondSave.headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(updatedAt)
+    expect(JSON.parse(secondSave.body)).toEqual({ credentials: { notifyOnFailedDelivery: true, otherSetting: 'new' } })
+  })
+
   it('hides create and edit actions when user lacks webhooks.manage', async () => {
     mockCanManage = false
     mockApiCall

@@ -1,3 +1,4 @@
+import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import { readOwnedChatUploads } from './chat-attachment-access'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -67,7 +68,7 @@ async function ownedUploads(em: EntityManager, scope: PrivacyScope, records: Arr
     if (!record.organizationId || !record.createdByUserId || !record.attachmentIds?.length) continue
     const key = record.organizationId + ':' + record.createdByUserId
     const group = groups.get(key) ?? { userId: record.createdByUserId, organizationId: record.organizationId, ids: new Set<string>() }
-    for (const id of record.attachmentIds) if (UUID_RE.test(id)) group.ids.add(id)
+    for (const id of record.attachmentIds) if (isGuidShape(id)) group.ids.add(id.toLowerCase())
     groups.set(key, group)
   }
   const uploads = []

@@ -461,6 +461,13 @@ describe('workflows.update_definition', () => {
     definition: validDefinition,
   }
 
+  it('applies the same editor extension budget as the draft endpoint', async () => {
+    const ctx = makeCtx({ em: makeEm({ definitions: [definitionRow] }) })
+    const result = await tool.handler({ ...input, metadata: { editor: { extra: 'x'.repeat(65_536) } } }, ctx)
+    expect(result.ok).toBe(false)
+    expect(ctx.em.persisted).toHaveLength(0)
+  })
+
   it('previews structural and configuration changes to the draft without copying their values', async () => {
     const before = workflowDefinitionDataSchema.parse(validDefinition)
     const draft = {

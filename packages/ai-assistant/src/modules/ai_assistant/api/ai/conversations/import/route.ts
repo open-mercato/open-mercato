@@ -1,5 +1,5 @@
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { validateChatUploads } from '../../../../lib/chat-attachment-access'
+import { validateImportedChatUploads } from '../../../../lib/chat-attachment-access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -28,6 +28,8 @@ export const openApi: OpenApiRouteDoc = {
         'Idempotent: messages with `clientMessageId` already present in the server transcript are ' +
         'skipped and counted in `skippedMessageCount`. New messages are appended with the original ' +
         '`clientMessageId` so subsequent retries continue to dedupe. Up to 100 messages per request. ' +
+        'Each message accepts up to 32 attachment references. Legacy opaque IDs are history only. ' +
+        'Access to server uploads is verified before import. ' +
         'Attachment previews stored as `data:` URLs in the source localStorage record MUST NOT be ' +
         'forwarded to this endpoint; the UI strips them before upload.',
       responses: [
@@ -91,7 +93,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
 
     const ids = parseResult.data.messages.flatMap(message => message.attachmentIds ?? [])
-    if (!(await validateChatUploads(container, auth, ids))) {
+    if (!(await validateImportedChatUploads(container, auth, ids))) {
       const { t } = await resolveTranslations()
       return jsonError(403, t('ai_assistant.errors.attachmentAccessDenied'), 'attachment_access_denied')
     }

@@ -52,6 +52,10 @@ const mockContainer = {
   },
 }
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => 'localized:' + key }),
+}))
+
 jest.mock('../../../../lib/integration-state', () => ({
   isWebhookIntegrationEnabled: jest.fn(async () => true),
 }))
@@ -126,6 +130,7 @@ describe('POST /api/webhooks/[id]/test hardening (WHK-13)', () => {
     const response = await postTest({ eventType: 'sales.order.paid', payload: { amount: 9999 } })
 
     expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toMatchObject({ error: 'localized:webhooks.errors.customEventPermission' })
     expect(mockCreateWebhookDelivery).not.toHaveBeenCalled()
     expect(mockProcessWebhookDeliveryJob).not.toHaveBeenCalled()
   })

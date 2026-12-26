@@ -10,6 +10,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboxProposal, InboxProposalAction } from '../data/entities'
 import type { CrossModuleEntities } from '../lib/executionEngine'
+import { resolveErrorTranslate } from '../lib/errorTranslate'
 import { resolveOptionalEventBus } from '../lib/eventBus'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { z } from 'zod'
@@ -168,7 +169,10 @@ export function toExecutionContext(ctx: RequestContext, entities?: CrossModuleEn
 }
 
 export async function handleRouteError(err: unknown, label: string): Promise<NextResponse> {
-  if (err instanceof z.ZodError) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (err instanceof z.ZodError) {
+    const translate = await resolveErrorTranslate()
+    return NextResponse.json({ error: translate('inbox_ops.errors.invalidInput', 'Invalid input') }, { status: 400 })
+  }
   if (err instanceof UnauthorizedError) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }

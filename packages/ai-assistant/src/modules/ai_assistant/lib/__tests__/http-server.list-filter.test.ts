@@ -194,6 +194,23 @@ describe('MCP HTTP server — tools/list filtered per principal', () => {
     expect(result.names).toEqual(['context_whoami', 'customers.list_people', 'customers.update_person'])
   })
 
+  it('limits roleless transport discovery to the configured key and the exposure policy', async () => {
+    mockFindApiKeyBySecret.mockResolvedValue({
+      id: SERVER_KEY_ID, name: '__mcp_server__', tenantId: 'tenant-1', organizationId: 'org-1',
+      createdBy: 'user-1', sessionUserId: 'user-1', keyPrefix: 'omk_serv', rolesJson: [],
+    })
+    aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: [], isSuperAdmin: false })
+    const baseUrl = await startHandler({
+      ...DEFAULT_MCP_EXPOSURE_CONFIG, mutationMode: 'deny', deny: ['catalog.agent_tool'],
+    })
+    expect((await listTools(baseUrl)).names).toEqual(['catalog.list_products', 'context_whoami', 'customers.list_people'])
+    expect((await listTools(baseUrl, { 'x-om-session-token': SESSION_TOKEN })).names)
+      .toEqual(['catalog.list_products', 'context_whoami'])
+
+    process.env.MCP_SERVER_API_KEY = 'other-transport-fixture'
+    expect((await listTools(baseUrl)).names).toEqual(['context_whoami'])
+  })
+
   it('refuses a session header presented with an unrelated transport key', async () => {
     process.env.MCP_SERVER_API_KEY = 'different-configured-key'
     const baseUrl = await startHandler({ ...DEFAULT_MCP_EXPOSURE_CONFIG })
@@ -376,11 +393,11 @@ describe('MCP HTTP server — startup warning for overly broad MCP_SERVER_API_KE
     process.env.MCP_SERVER_API_KEY = SERVER_SECRET
     aclBySubject.set(`api_key:${SERVER_KEY_ID}`, { features: ['*'], isSuperAdmin: false })
 
-    let releaseLookup: ((value: unknown) => void) | null = null
+    const lookup: { release?: (value: unknown) => void } = {}
     mockFindApiKeyBySecret.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          releaseLookup = resolve
+          lookup.release = resolve
         }),
     )
 
@@ -416,9 +433,9 @@ describe('MCP HTTP server — startup warning for overly broad MCP_SERVER_API_KE
       expect(healthResponse?.status).toBe(200)
       // Diagnostic is still pending — server bound and served /health before lookup resolved
       expect(testLogger.warn).not.toHaveBeenCalledWith(expect.stringContaining('MCP_SERVER_API_KEY'), expect.anything())
-      expect(releaseLookup).not.toBeNull()
+      expect(lookup.release).toEqual(expect.any(Function))
 
-      releaseLookup!({
+      lookup.release!({
         id: SERVER_KEY_ID,
         tenantId: 'tenant-1',
         organizationId: 'org-1',
@@ -435,7 +452,7 @@ describe('MCP HTTP server — startup warning for overly broad MCP_SERVER_API_KE
         { source: 'env', isSuperAdmin: false, hasWildcard: true },
       )
     } finally {
-      releaseLookup?.(null)
+      lookup.release?.(null)
       controller.abort()
       await serverPromise
       if (prevKey === undefined) delete process.env.MCP_SERVER_API_KEY

@@ -2080,6 +2080,8 @@
   "workflows.validation.conditionRequired": "Wait For Condition requires a condition.",
   "workflows.validation.conditionTimeoutRequired": "Wait For Condition requires a timeout.",
   "workflows.validation.descriptionMaxLength": "Description must be 5000 characters or less",
+  "workflows.validation.draftTooLarge": "Draft exceeds 1 MiB",
+  "workflows.validation.editorExtensionsTooLarge": "Workflow editor extensions exceed 64 KiB",
   "workflows.validation.errorDirectiveFallbackInvalid": "The fallback value must be valid JSON",
   "workflows.validation.invalidActivityConfigJson": "Activity \"{activity}\" has invalid JSON in its configuration. Fix it before saving.",
   "workflows.validation.invalidAdvancedConfigJson": "Invalid JSON in Advanced Configuration. Please check your syntax.",

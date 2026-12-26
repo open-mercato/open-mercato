@@ -130,8 +130,9 @@ const crud = makeCrudRoute({
           organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
           tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
           if (!organizationId) {
+            const { translate } = await resolveTranslations()
             throw new CrudHttpError(400, {
-              error: 'Organization scope is required to create an organization-scoped schedule',
+              error: translate('scheduler.error.organization_scope_required', 'Organization scope is required to create an organization-scoped schedule'),
             })
           }
         } else if (scopeType === 'tenant') {
@@ -140,8 +141,9 @@ const crud = makeCrudRoute({
             isSuperAdmin: ctx.auth?.isSuperAdmin === true,
             allowedOrganizationIds: ctx.organizationScope?.allowedIds,
           })) {
+            const { translate } = await resolveTranslations()
             throw new CrudHttpError(403, {
-              error: 'Tenant-scoped schedules require unrestricted organization access',
+              error: translate('scheduler.error.tenant_scope_required', 'Tenant-scoped schedules require unrestricted organization access'),
             })
           }
           organizationId = null

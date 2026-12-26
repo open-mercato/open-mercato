@@ -23,7 +23,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { WorkflowDefinition } from '../../data/entities'
 import {
   createWorkflowDefinitionInputSchema,
-  createWorkflowDefinitionInputCheckedSchema,
+  createWorkflowDefinitionWriteSchema,
   type CreateWorkflowDefinitionApiInput,
   workflowListPaginationSchema,
 } from '../../data/validators'
@@ -274,7 +274,7 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
       )
     }
 
-    const input = await parseDefinitionMutation(createWorkflowDefinitionInputCheckedSchema, await readJsonSafe(request))
+    const input = await parseDefinitionMutation(createWorkflowDefinitionWriteSchema, await readJsonSafe(request))
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
@@ -417,10 +417,10 @@ export const openApi = {
     },
     POST: {
       summary: 'Create workflow definition',
-      description: 'Create a new workflow definition. The definition must include at least START and END steps with at least one transition connecting them.',
+      description: 'Create a workflow with START and END steps and at least one connecting transition. Additional metadata.editor fields share a 64 KiB UTF-8 JSON limit. Samples, annotations and fixtures have separate limits.',
       tags: ['Workflows'],
       requestBody: {
-        schema: createWorkflowDefinitionInputSchema,
+        schema: createWorkflowDefinitionWriteSchema,
         example: {
           workflowId: 'checkout-flow',
           workflowName: 'Checkout Flow',

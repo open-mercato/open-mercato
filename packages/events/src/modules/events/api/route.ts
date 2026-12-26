@@ -10,6 +10,7 @@
  */
 
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getDeclaredEvents } from '@open-mercato/shared/modules/events'
@@ -67,8 +68,9 @@ export async function GET(req: Request): Promise<Response> {
   }
   const parsed = eventsQuerySchema.safeParse(rawQuery)
   if (!parsed.success) {
+    const { translate } = await resolveTranslations()
     return Response.json(
-      { error: 'Invalid query parameters', details: parsed.error.flatten() },
+      { error: translate('events.errors.invalidQuery', 'Invalid query parameters'), details: parsed.error.flatten() },
       { status: 400 },
     )
   }

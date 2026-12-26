@@ -18,6 +18,7 @@
  *   unit of atomicity for the underlying data change.
  */
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { buildHandlerErrorFromThrown } from './pending-action-error'
 import { AiPendingActionStateError } from './pending-action-types'
 import { z } from 'zod'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
@@ -188,16 +189,6 @@ async function normalizeReturnedFailure(
  * either throw from the handler and land in `executionResult.error` or
  * succeed cleanly).
  */
-function buildHandlerErrorFromThrown(error: unknown): NonNullable<AiPendingActionExecutionResult['error']> {
-  if (error instanceof Error && 'code' in error && error.code === 'optimistic_lock_conflict') {
-    return { code: 'optimistic_lock_conflict', message: 'The record changed before this update.' }
-  }
-  const validation = error instanceof Error && error.name === 'ZodError'
-  return validation
-    ? { code: 'validation_error', message: 'Tool input validation failed.' }
-    : { code: 'handler_error', message: 'Tool execution failed.' }
-}
-
 function extractHandlerFailedRecords(raw: unknown): AiPendingActionFailedRecord[] {
   if (!raw || typeof raw !== 'object') return []
   const source = raw as Record<string, unknown>

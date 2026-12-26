@@ -75,7 +75,7 @@ jest.mock('../../../helpers', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ translate: (_key: string, fallback?: string) => fallback ?? '' })),
+  resolveTranslations: jest.fn(async () => ({ translate: (key: string) => 'localized:' + key })),
 }))
 
 import { PUT } from '../route'
@@ -131,6 +131,22 @@ describe('PUT /api/webhooks/:id — partial updates change only the sent fields'
     expect(mockEm.flush).not.toHaveBeenCalled()
     expect(mockInvalidateCache).not.toHaveBeenCalled()
     expect(mockEmitWebhooksEvent).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ Host: 'reserved' }, 'reservedHeader'],
+    [{ 'bad name': 'value' }, 'invalidHeaderName'],
+    [{ 'some-header': 'first\nsecond' }, 'invalidHeaderValue'],
+    [Object.fromEntries(Array.from({ length: 21 }, (_, i) => ['header-' + i, 'value'])), 'tooManyHeaders'],
+  ])('translates header validation in both the error and field details (%#)', async (customHeaders, key) => {
+    const response = await PUT(putRequest({ customHeaders }), context())
+    const message = 'localized:webhooks.errors.' + key
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      error: message,
+      details: { fieldErrors: { customHeaders: [message] } },
+    })
+    expect(mockEm.flush).not.toHaveBeenCalled()
   })
 
   it('rejects unknown fields via .strict() on PUT /api/webhooks/:id (WHK-12)', async () => {

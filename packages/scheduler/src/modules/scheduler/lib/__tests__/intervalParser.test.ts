@@ -115,6 +115,13 @@ describe('intervalParser', () => {
   })
 
   describe('calculateNextRunFromInterval', () => {
+    it('schedules a long legacy interval and rejects overflow from a future base', () => {
+      const base = new Date('2026-03-01T00:00:00Z')
+      expect(calculateNextRunFromInterval('4000d', base).getTime()).toBe(base.getTime() + 4000 * 86400000)
+      expect(() => calculateNextRunFromInterval('1d', new Date(8_640_000_000_000_000))).toThrow()
+      expect(() => calculateNextRunFromInterval('999999999d', base)).toThrow()
+    })
+
     it('should calculate next run from current time', () => {
       const before = new Date()
       const nextRun = calculateNextRunFromInterval('1h')
@@ -199,8 +206,8 @@ describe('intervalParser', () => {
       expect(validateInterval('365d')).toBe(true)
       expect(validateInterval('999d')).toBe(true)
       expect(validateInterval('3650d')).toBe(true)
-      expect(validateInterval('3651d')).toBe(false)
-      expect(() => parseInterval('3651d')).toThrow('maximum supported duration')
+      expect(validateInterval('4000d')).toBe(true)
+      expect(() => parseInterval('999999999d')).toThrow('maximum supported duration')
       expect(validateInterval('999999999d')).toBe(false)
     })
 

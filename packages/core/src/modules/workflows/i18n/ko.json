@@ -2080,6 +2080,8 @@
   "workflows.validation.conditionRequired": "Wait For Condition requires a condition.",
   "workflows.validation.conditionTimeoutRequired": "Wait For Condition requires a timeout.",
   "workflows.validation.descriptionMaxLength": "설명은 5000자 이하여야 합니다",
+  "workflows.validation.draftTooLarge": "초안이 1 MiB를 초과합니다.",
+  "workflows.validation.editorExtensionsTooLarge": "워크플로 편집기 확장 데이터가 64 KiB를 초과합니다.",
   "workflows.validation.errorDirectiveFallbackInvalid": "The fallback value must be valid JSON",
   "workflows.validation.invalidActivityConfigJson": "Activity \"{activity}\" has invalid JSON in its configuration. Fix it before saving.",
   "workflows.validation.invalidAdvancedConfigJson": "Invalid JSON in Advanced Configuration. Please check your syntax.",

@@ -12,21 +12,16 @@ import {
 import {
   clearExpiredWebhookPreviousSecretsBatch,
   DEFAULT_WEBHOOK_DELIVERIES_RETENTION_DAYS,
-  DEFAULT_WEBHOOK_INBOUND_RECEIPTS_RETENTION_DAYS,
   DEFAULT_WEBHOOK_INGESTIONS_RETENTION_DAYS,
-  deleteCompletedWebhookInboundReceiptsBatch,
   deleteTerminalWebhookDeliveriesBatch,
   deleteTerminalWebhookIngestionsBatch,
   pruneWebhooksOperationalData,
   readWebhookDeliveriesRetentionDays,
-  readWebhookInboundReceiptsRetentionDays,
   readWebhookIngestionsRetentionDays,
   registerWebhooksRetentionSchedule,
   resetWebhooksRetentionContinuationQueueForTests,
   WEBHOOK_DELIVERIES_RETENTION_ENV_VAR,
   WEBHOOK_DELIVERIES_TABLE,
-  WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR,
-  WEBHOOK_INBOUND_RECEIPTS_TABLE,
   WEBHOOK_INGESTIONS_RETENTION_ENV_VAR,
   WEBHOOK_INGESTIONS_TABLE,
   WEBHOOKS_MODULE_ID,
@@ -60,8 +55,6 @@ describe('webhooks retention library', () => {
       expect(readWebhookDeliveriesRetentionDays({ env: { [WEBHOOK_DELIVERIES_RETENTION_ENV_VAR]: '  ' } })).toBe(30)
       expect(readWebhookIngestionsRetentionDays({ env: {} })).toBe(DEFAULT_WEBHOOK_INGESTIONS_RETENTION_DAYS)
       expect(readWebhookIngestionsRetentionDays({ env: { [WEBHOOK_INGESTIONS_RETENTION_ENV_VAR]: '' } })).toBe(30)
-      expect(readWebhookInboundReceiptsRetentionDays({ env: {} })).toBe(DEFAULT_WEBHOOK_INBOUND_RECEIPTS_RETENTION_DAYS)
-      expect(readWebhookInboundReceiptsRetentionDays({ env: { [WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR]: ' ' } })).toBe(30)
     })
 
     it('accepts positive integer windows and disables a rule on 0', () => {
@@ -83,16 +76,6 @@ describe('webhooks retention library', () => {
       expect(
         readWebhookIngestionsRetentionDays({
           env: { [WEBHOOK_INGESTIONS_RETENTION_ENV_VAR]: '0' },
-        }),
-      ).toBeNull()
-      expect(
-        readWebhookInboundReceiptsRetentionDays({
-          env: { [WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR]: '45' },
-        }),
-      ).toBe(45)
-      expect(
-        readWebhookInboundReceiptsRetentionDays({
-          env: { [WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR]: '0' },
         }),
       ).toBeNull()
     })
@@ -188,26 +171,6 @@ describe('webhooks retention library', () => {
       expect(params).toEqual([cutoff, 250, cutoff])
     })
 
-    it('deletes only completed webhook_inbound_receipts older than cutoff and repeats the full predicate', async () => {
-      const execute = jest.fn().mockResolvedValue({ affectedRows: 5 })
-      const cutoff = new Date('2026-11-14T00:00:00.000Z')
-
-      const deleted = await deleteCompletedWebhookInboundReceiptsBatch(
-        { execute } as unknown as EntityManager,
-        { cutoff, batchSize: 100 },
-      )
-
-      expect(deleted).toBe(5)
-      const [sql, params, mode] = execute.mock.calls[0] as [string, unknown[], string]
-      expect(mode).toBe('run')
-      expect(sql).toMatch(/delete from webhook_inbound_receipts/i)
-      expect(sql.match(/dispatch_queued = true/gi)).toHaveLength(2)
-      expect(sql.match(/received_event_published = true/gi)).toHaveLength(2)
-      expect(sql.match(/delivery_claim_token is null/gi)).toHaveLength(2)
-      expect(sql.match(/created_at < \?/gi)).toHaveLength(2)
-      expect(params).toEqual([cutoff, 100, cutoff])
-    })
-
     it('clears expired previous_secret values on webhooks past the rotation grace window', async () => {
       const execute = jest.fn().mockResolvedValue({ affectedRows: 3 })
       const now = new Date('2026-12-14T03:00:00.000Z')
@@ -234,7 +197,6 @@ describe('webhooks retention library', () => {
         .fn()
         .mockResolvedValueOnce({ affectedRows: 4 })
         .mockResolvedValueOnce({ affectedRows: 3 })
-        .mockResolvedValueOnce({ affectedRows: 2 })
         .mockResolvedValueOnce({ affectedRows: 1 })
       const { em, transactional } = createMockEm(execute)
       const now = new Date('2026-12-14T03:00:00.000Z')
@@ -253,11 +215,11 @@ describe('webhooks retention library', () => {
       })
 
       expect(result.moduleId).toBe(WEBHOOKS_MODULE_ID)
-      expect(result.totalAffected).toBe(10)
+      expect(result.totalAffected).toBe(8)
       expect(result.errors).toEqual([])
       expect(result.hasMore).toBe(false)
       expect(result.continuationQueued).toBe(false)
-      expect(transactional).toHaveBeenCalledTimes(4)
+      expect(transactional).toHaveBeenCalledTimes(3)
       expect(execute).toHaveBeenNthCalledWith(
         1,
         expect.stringContaining('delete from webhook_deliveries'),
@@ -272,17 +234,12 @@ describe('webhooks retention library', () => {
       )
       expect(execute).toHaveBeenNthCalledWith(
         3,
-        expect.stringContaining('delete from webhook_inbound_receipts'),
-        [expectedCutoff, DEFAULT_RETENTION_BATCH_SIZE, expectedCutoff],
-        'run',
-      )
-      expect(execute).toHaveBeenNthCalledWith(
-        4,
         expect.stringContaining('update webhooks'),
         [now, expectedSecretCutoff, DEFAULT_RETENTION_BATCH_SIZE, expectedSecretCutoff],
         'run',
       )
-      expect(info).toHaveBeenCalledTimes(4)
+      expect(execute.mock.calls.some(([sql]) => String(sql).includes('webhook_inbound_receipts'))).toBe(false)
+      expect(info).toHaveBeenCalledTimes(3)
       expect(info.mock.calls[0]?.[1]).toMatchObject({
         moduleId: WEBHOOKS_MODULE_ID,
         table: WEBHOOK_DELIVERIES_TABLE,
@@ -300,14 +257,6 @@ describe('webhooks retention library', () => {
         continuationQueued: false,
       })
       expect(info.mock.calls[2]?.[1]).toMatchObject({
-        moduleId: WEBHOOKS_MODULE_ID,
-        table: WEBHOOK_INBOUND_RECEIPTS_TABLE,
-        windowDays: 30,
-        cutoff: expectedCutoff.toISOString(),
-        affected: 2,
-        continuationQueued: false,
-      })
-      expect(info.mock.calls[3]?.[1]).toMatchObject({
         moduleId: WEBHOOKS_MODULE_ID,
         table: WEBHOOKS_TABLE,
         cutoff: expectedSecretCutoff.toISOString(),
@@ -328,7 +277,6 @@ describe('webhooks retention library', () => {
         env: {
           [WEBHOOK_DELIVERIES_RETENTION_ENV_VAR]: '0',
           [WEBHOOK_INGESTIONS_RETENTION_ENV_VAR]: '15',
-          [WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR]: '0',
         },
         continuationQueue: null,
         logReport: false,
@@ -350,13 +298,6 @@ describe('webhooks retention library', () => {
         batches: 1,
       })
       expect(result.results[2]).toMatchObject({
-        table: WEBHOOK_INBOUND_RECEIPTS_TABLE,
-        disabled: true,
-        windowDays: null,
-        affected: 0,
-        batches: 0,
-      })
-      expect(result.results[3]).toMatchObject({
         table: WEBHOOKS_TABLE,
         disabled: false,
         affected: 0,
@@ -397,7 +338,6 @@ describe('webhooks retention library', () => {
         .fn()
         .mockRejectedValueOnce(new Error('deliveries lock timeout'))
         .mockResolvedValueOnce({ affectedRows: 5 })
-        .mockResolvedValueOnce({ affectedRows: 2 })
         .mockResolvedValueOnce({ affectedRows: 1 })
       const { em } = createMockEm(execute)
 
@@ -410,20 +350,16 @@ describe('webhooks retention library', () => {
 
       expect(result.errors).toHaveLength(1)
       expect(result.errors[0]?.table).toBe(WEBHOOK_DELIVERIES_TABLE)
-      expect(result.results).toHaveLength(3)
+      expect(result.results).toHaveLength(2)
       expect(result.results[0]).toMatchObject({
         table: WEBHOOK_INGESTIONS_TABLE,
         affected: 5,
       })
       expect(result.results[1]).toMatchObject({
-        table: WEBHOOK_INBOUND_RECEIPTS_TABLE,
-        affected: 2,
-      })
-      expect(result.results[2]).toMatchObject({
         table: WEBHOOKS_TABLE,
         affected: 1,
       })
-      expect(result.totalAffected).toBe(8)
+      expect(result.totalAffected).toBe(6)
     })
   })
 

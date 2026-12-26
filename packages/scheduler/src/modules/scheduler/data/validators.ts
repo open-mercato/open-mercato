@@ -36,11 +36,17 @@ function validateSchedulerSafeQueue(queue: string | null | undefined): boolean {
   return isSchedulerSafeQueue(queue)
 }
 
-const timezoneSchema = z
-  .string()
-  .max(MAX_TIMEZONE_LENGTH, `Timezone must be at most ${MAX_TIMEZONE_LENGTH} characters`)
+const timezoneLengthMessage = `Timezone must be at most ${MAX_TIMEZONE_LENGTH} characters`
+const invalidTimezoneMessage = 'Invalid timezone. Provide a valid IANA timezone identifier (e.g., "UTC", "America/New_York").'
+const timezoneSchema = z.string()
+  .refine((tz) => tz.length <= MAX_TIMEZONE_LENGTH, {
+    message: timezoneLengthMessage,
+    params: { i18nKey: 'scheduler.error.timezone_too_long', i18nFallback: timezoneLengthMessage },
+    abort: true,
+  })
   .refine((tz) => isValidTimezone(tz), {
-    message: 'Invalid timezone. Provide a valid IANA timezone identifier (e.g., "UTC", "America/New_York").',
+    message: invalidTimezoneMessage,
+    params: { i18nKey: 'scheduler.error.invalid_timezone', i18nFallback: invalidTimezoneMessage },
   })
 
 /**

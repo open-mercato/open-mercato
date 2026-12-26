@@ -21,7 +21,6 @@ import {
   DEFAULT_WEBHOOK_DELIVERIES_RETENTION_DAYS,
   DEFAULT_WEBHOOK_INGESTIONS_RETENTION_DAYS,
   WEBHOOK_DELIVERIES_RETENTION_ENV_VAR,
-  WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR,
   WEBHOOK_INGESTIONS_RETENTION_ENV_VAR,
   WEBHOOKS_MODULE_ID,
   WEBHOOKS_RETENTION_SCHEDULE_KEY,
@@ -30,6 +29,7 @@ import {
   Migration20261214231000_webhooks_retention_indexes,
   WEBHOOKS_RETENTION_INDEXES,
 } from '../../migrations/Migration20261214231000_webhooks_retention_indexes'
+import { receiveInboundWebhook } from '../../lib/inbound-receipt'
 import { setup as webhooksSetup } from '../../setup'
 import webhooksRetentionHandle, { handleWebhooksRetentionPruneJob } from '../retention-prune'
 
@@ -71,7 +71,6 @@ describeWithPostgres('TC-WEBHOOKS-RET-001 against disposable real PostgreSQL', (
   const savedEnv = {
     deliveries: process.env[WEBHOOK_DELIVERIES_RETENTION_ENV_VAR],
     ingestions: process.env[WEBHOOK_INGESTIONS_RETENTION_ENV_VAR],
-    receipts: process.env[WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR],
   }
 
   function em(): EntityManager {
@@ -250,7 +249,6 @@ describeWithPostgres('TC-WEBHOOKS-RET-001 against disposable real PostgreSQL', (
   beforeEach(async () => {
     delete process.env[WEBHOOK_DELIVERIES_RETENTION_ENV_VAR]
     delete process.env[WEBHOOK_INGESTIONS_RETENTION_ENV_VAR]
-    delete process.env[WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR]
     const f = fork()
     await f.execute('delete from webhook_deliveries')
     await f.execute('delete from webhook_ingestions')
@@ -263,14 +261,12 @@ describeWithPostgres('TC-WEBHOOKS-RET-001 against disposable real PostgreSQL', (
     else process.env[WEBHOOK_DELIVERIES_RETENTION_ENV_VAR] = savedEnv.deliveries
     if (savedEnv.ingestions === undefined) delete process.env[WEBHOOK_INGESTIONS_RETENTION_ENV_VAR]
     else process.env[WEBHOOK_INGESTIONS_RETENTION_ENV_VAR] = savedEnv.ingestions
-    if (savedEnv.receipts === undefined) delete process.env[WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR]
-    else process.env[WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR] = savedEnv.receipts
 
     await orm?.close(true)
     await postgres?.stop()
   }, 30_000)
 
-  it('prunes old terminal deliveries, ingestions, and completed receipts across two tenants, keeps active states and young rows, and is idempotent', async () => {
+  it('prunes terminal payloads across tenants, preserving timestamp-less deduplication after 90 days', async () => {
     const tenantA = await seedWebhookTenant('a')
     const tenantB = await seedWebhookTenant('b')
     const now = Date.now()
@@ -306,14 +302,14 @@ describeWithPostgres('TC-WEBHOOKS-RET-001 against disposable real PostgreSQL', (
       const oldReceived = await insertIngestion({ ...t, status: 'received', updatedAt: veryOld, createdAt: veryOld })
       const oldProcessing = await insertIngestion({ ...t, status: 'processing', updatedAt: veryOld, createdAt: veryOld })
 
-      // Completed old receipt is pruned past the retention window; recent receipt stays.
-      await insertInboundReceipt({ ...t, ingestionId: oldProcessed, createdAt: veryOld })
+      // The completed receipt must outlive the ingestion it refers to.
+      const oldReceipt = await insertInboundReceipt({ ...t, ingestionId: oldProcessed, createdAt: veryOld })
       const recentReceipt = await insertInboundReceipt({ ...t, ingestionId: youngProcessed, createdAt: insideIngestionWindow })
 
       return {
         keptDeliveries: [youngDelivered, youngFailed, youngExpired, oldPending, oldSending],
         keptIngestions: [youngProcessed, youngFailedIng, youngDuplicate, oldReceived, oldProcessing],
-        keptReceipts: [recentReceipt],
+        keptReceipts: [oldReceipt, recentReceipt],
       }
     }
 
@@ -339,6 +335,16 @@ describeWithPostgres('TC-WEBHOOKS-RET-001 against disposable real PostgreSQL', (
     expect(await readIds('webhook_ingestions')).toEqual(expectedIngestions)
     expect(await readIds('webhook_inbound_receipts')).toEqual(expectedReceipts)
     expect(await readIds('webhooks')).toEqual(expectedWebhooks)
+
+    // A timestamp-less redelivery after the original payload has been purged
+    // must not create another ingestion or schedule either side effect again.
+    await expect(receiveInboundWebhook(fork(), {
+      tenantId: tenantA.tenantId, organizationId: tenantA.organizationId,
+      endpointId: 'fixture_endpoint', messageId: `rcpt_${a.keptReceipts[0]}`,
+      providerKey: 'fixture_provider', eventType: 'fixture.inbound.event',
+      sourceKey: 'fixture_provider', headers: {}, payload: { fixture: true },
+    })).resolves.toBe(true)
+    expect(await readIds('webhook_ingestions')).toEqual(expectedIngestions)
 
     // Second run (with scheduler envelope fields) must be an exact no-op.
     const secondRun = await handleWebhooksRetentionPruneJob(
@@ -381,19 +387,18 @@ describeWithPostgres('TC-WEBHOOKS-RET-001 against disposable real PostgreSQL', (
     // All delete rules disabled -> nothing pruned.
     process.env[WEBHOOK_DELIVERIES_RETENTION_ENV_VAR] = '0'
     process.env[WEBHOOK_INGESTIONS_RETENTION_ENV_VAR] = '0'
-    process.env[WEBHOOK_INBOUND_RECEIPTS_RETENTION_ENV_VAR] = '0'
     const allOff = await handleWebhooksRetentionPruneJob(
       makeJob({ module: WEBHOOKS_MODULE_ID }),
       ctx,
       { continuationQueue: null, logReport: false },
     )
-    expect(allOff?.results.slice(0, 3).every((r) => r.disabled)).toBe(true)
+    expect(allOff?.results.slice(0, 2).every((r) => r.disabled)).toBe(true)
     expect(allOff?.totalAffected).toBe(0)
     expect(await readIds('webhook_deliveries')).toEqual(deliveryIds)
     expect(await readIds('webhook_ingestions')).toEqual(ingestionIds)
     expect(await readIds('webhook_inbound_receipts')).toEqual(receiptIds)
 
-    // Only deliveries and receipts disabled -> ingestions prune, deliveries & receipts remain.
+    // Only deliveries disabled -> ingestions prune, deliveries & receipts remain.
     delete process.env[WEBHOOK_INGESTIONS_RETENTION_ENV_VAR]
     const deliveriesOffOnly = await handleWebhooksRetentionPruneJob(
       makeJob({ module: WEBHOOKS_MODULE_ID }),
@@ -403,7 +408,6 @@ describeWithPostgres('TC-WEBHOOKS-RET-001 against disposable real PostgreSQL', (
     expect(deliveriesOffOnly?.results[0]?.disabled).toBe(true)
     expect(deliveriesOffOnly?.results[1]?.disabled).toBe(false)
     expect(deliveriesOffOnly?.results[1]?.affected).toBe(2)
-    expect(deliveriesOffOnly?.results[2]?.disabled).toBe(true)
     expect(await readIds('webhook_deliveries')).toEqual(deliveryIds)
     expect(await readIds('webhook_ingestions')).toEqual([])
     expect(await readIds('webhook_inbound_receipts')).toEqual(receiptIds)
@@ -428,7 +432,7 @@ describeWithPostgres('TC-WEBHOOKS-RET-001 against disposable real PostgreSQL', (
     const keptFreshDelivery = await insertDelivery({ ...tenantB, status: 'delivered', updatedAt: freshAt })
     const keptIngestion = await insertIngestion({ ...tenantA, status: 'processing', updatedAt: oldAt })
     const keptFreshIngestion = await insertIngestion({ ...tenantB, status: 'processed', updatedAt: freshAt })
-    const keptReceipt = await insertInboundReceipt({ ...tenantA, createdAt: freshAt })
+    const keptReceipt = await insertInboundReceipt({ ...tenantA, createdAt: oldAt })
 
     const ctx = makeContext()
     const queued: Array<{ payload: RetentionPrunePayload; options?: unknown }> = []

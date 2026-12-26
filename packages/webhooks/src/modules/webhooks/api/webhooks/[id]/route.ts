@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { getZodIssueTranslation } from '@open-mercato/shared/lib/i18n/translate'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { emitWebhooksEvent } from '../../../events'
 import {
@@ -102,11 +103,16 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
 
   const parsed = webhookUpdateSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) {
-    const firstMessage = parsed.error.issues[0]?.message
+    const { translate } = await resolveTranslations()
+    const translateIssue = (issue: z.ZodIssue) => {
+      const message = getZodIssueTranslation(issue)
+      return message ? translate(message.key, message.fallback) : issue.message
+    }
+    const firstIssue = parsed.error.issues[0]
     return json(
       {
-        error: firstMessage || 'Invalid request payload',
-        details: parsed.error.flatten(),
+        error: firstIssue ? translateIssue(firstIssue) : translate('webhooks.errors.invalidRequest', 'Invalid request payload'),
+        details: parsed.error.flatten(translateIssue),
       },
       { status: 400 },
     )

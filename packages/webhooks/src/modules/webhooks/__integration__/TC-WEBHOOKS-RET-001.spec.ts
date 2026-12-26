@@ -192,6 +192,9 @@ async function insertInboundReceipt(
     tenantId: string
     organizationId: string
     ingestionId?: string | null
+    dispatched?: boolean
+    published?: boolean
+    claimed?: boolean
     createdAt: Date
   },
 ): Promise<string> {
@@ -199,13 +202,16 @@ async function insertInboundReceipt(
   await em.execute(
     `insert into webhook_inbound_receipts
       (id, endpoint_id, message_id, provider_key, event_type, ingestion_id,
-       dispatch_queued, received_event_published, organization_id, tenant_id, created_at)
+       dispatch_queued, received_event_published, delivery_claim_token, organization_id, tenant_id, created_at)
      values (?, 'fixture_endpoint', ?, 'fixture_provider', 'fixture.inbound.event', ?,
-       true, true, ?, ?, ?)`,
+       ?, ?, ?, ?, ?, ?)`,
     [
       id,
       `rcpt_${id}`,
       input.ingestionId ?? null,
+      input.dispatched ?? true,
+      input.published ?? true,
+      input.claimed ? randomUUID() : null,
       input.organizationId,
       input.tenantId,
       input.createdAt,
@@ -245,7 +251,7 @@ function makeWorkerContext(container: Awaited<ReturnType<typeof createRequestCon
 }
 
 test.describe('TC-WEBHOOKS-RET-001: operational webhooks retention pruner', () => {
-  test('prunes old terminal deliveries and ingestions across two tenants, keeps active states/young rows/receipts, and is idempotent', async ({ appRuntime }) => {
+  test('prunes terminal data across two tenants, keeps deduplication receipts and active rows, and is idempotent', async ({ appRuntime }) => {
     const container = await appRuntime()
     const fixtures: TenantFixture[] = []
     const now = Date.now()
@@ -284,11 +290,14 @@ test.describe('TC-WEBHOOKS-RET-001: operational webhooks retention pruner', () =
 
         const oldReceipt = await insertInboundReceipt(seedEm, { ...fixture, ingestionId: oldProcessed, createdAt: veryOld })
         const recentReceipt = await insertInboundReceipt(seedEm, { ...fixture, ingestionId: youngProcessed, createdAt: insideIngestionWindow })
+        const pendingDispatch = await insertInboundReceipt(seedEm, { ...fixture, createdAt: veryOld, dispatched: false })
+        const pendingPublish = await insertInboundReceipt(seedEm, { ...fixture, createdAt: veryOld, published: false })
+        const inFlight = await insertInboundReceipt(seedEm, { ...fixture, createdAt: veryOld, claimed: true })
 
         return {
           keptDeliveries: [youngDelivered, youngFailed, youngExpired, oldPending, oldSending],
           keptIngestions: [youngProcessed, youngFailedIng, youngDuplicate, oldReceived, oldProcessing],
-          keptReceipts: [oldReceipt, recentReceipt],
+          keptReceipts: [oldReceipt, recentReceipt, pendingDispatch, pendingPublish, inFlight],
         }
       }
 
@@ -312,7 +321,7 @@ test.describe('TC-WEBHOOKS-RET-001: operational webhooks retention pruner', () =
           await webhooksWorker.default(makeWorkerJob({ module: 'auth' }), ctx)
           expect(await readScopedIds(getEm(container), 'webhook_deliveries', tenantIds)).toHaveLength(16)
           expect(await readScopedIds(getEm(container), 'webhook_ingestions', tenantIds)).toHaveLength(16)
-          expect(await readScopedIds(getEm(container), 'webhook_inbound_receipts', tenantIds)).toHaveLength(4)
+          expect(await readScopedIds(getEm(container), 'webhook_inbound_receipts', tenantIds)).toHaveLength(10)
 
           // Run webhooks retention pruner.
           await webhooksWorker.default(makeWorkerJob({ module: WEBHOOKS_MODULE_ID }), ctx)

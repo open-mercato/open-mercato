@@ -184,20 +184,20 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       try {
         extractedScope = source.scopeExtractor(parsedBody, headers)
       } catch {
-        return json({ error: 'Invalid webhook payload' }, { status: 400 })
+        return json({ error: translate('webhooks.errors.invalidPayload', 'Invalid webhook payload') }, { status: 400 })
       }
       if (extractedScope && typeof extractedScope === 'object') {
         const extractedTenantId = typeof extractedScope.tenantId === 'string' ? extractedScope.tenantId.trim() : ''
         const extractedOrganizationId = typeof extractedScope.organizationId === 'string' ? extractedScope.organizationId.trim() : ''
         if (extractedTenantId) {
           if (!isGuidShape(extractedTenantId)) {
-            return json({ error: 'Signature verification failed' }, { status: 401 })
+            return json({ error: translate('webhooks.errors.signatureVerificationFailed', 'Signature verification failed') }, { status: 401 })
           }
           configWhere.tenantId = extractedTenantId
         }
         if (extractedOrganizationId) {
           if (!isGuidShape(extractedOrganizationId)) {
-            return json({ error: 'Signature verification failed' }, { status: 401 })
+            return json({ error: translate('webhooks.errors.signatureVerificationFailed', 'Signature verification failed') }, { status: 401 })
           }
           configWhere.organizationId = extractedOrganizationId
         }
@@ -205,7 +205,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     }
 
     const credentialsService = tryResolve<IntegrationCredentialsService>(container, 'integrationCredentialsService')
-    if (!credentialsService) return json({ error: 'Signature verification failed' }, { status: 401 })
+    if (!credentialsService) return json({ error: translate('webhooks.errors.signatureVerificationFailed', 'Signature verification failed') }, { status: 401 })
 
     const requiredCredentialKeys = (source.credentialFields ?? [])
       .filter((field) => field.required !== false)
@@ -261,7 +261,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       return json({ error: 'Webhook credentials temporarily unavailable' }, { status: 503, headers: { 'Retry-After': '30' } })
     }
     if (!verifiedScope) {
-      return json({ error: 'Signature verification failed' }, { status: 401 })
+      return json({ error: translate('webhooks.errors.signatureVerificationFailed', 'Signature verification failed') }, { status: 401 })
     }
 
     const webhooksIntegrationEnabled = await isWebhookIntegrationEnabled(em, verifiedScope)
@@ -301,10 +301,10 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     try {
       eventType = source.eventTypeExtractor(parsedBody, headers)
     } catch {
-      return json({ error: 'Invalid webhook payload' }, { status: 400 })
+      return json({ error: translate('webhooks.errors.invalidPayload', 'Invalid webhook payload') }, { status: 400 })
     }
     if (typeof eventType !== 'string' || eventType.trim().length === 0) {
-      return json({ error: 'Invalid webhook payload' }, { status: 400 })
+      return json({ error: translate('webhooks.errors.invalidPayload', 'Invalid webhook payload') }, { status: 400 })
     }
 
     let extractedMessageId: string | undefined
@@ -312,7 +312,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       try {
         extractedMessageId = source.messageIdExtractor(parsedBody, headers)
       } catch {
-        return json({ error: 'Invalid webhook payload' }, { status: 400 })
+        return json({ error: translate('webhooks.errors.invalidPayload', 'Invalid webhook payload') }, { status: 400 })
       }
     }
     const messageId = extractedMessageId

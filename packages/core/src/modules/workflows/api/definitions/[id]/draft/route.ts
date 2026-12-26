@@ -4,6 +4,8 @@ import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveIssueMessage } from '../../../../lib/definition-error-body'
 /**
  * Workflow Definition Draft API (spec §4.7 save model)
  *
@@ -30,7 +32,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { WorkflowDefinition, WorkflowDefinitionDraft } from '../../../../data/entities'
 import {
-  upsertWorkflowDefinitionDraftInputSchema,
+  upsertWorkflowDefinitionDraftWriteSchema,
   type UpsertWorkflowDefinitionDraftApiInput,
 } from '../../../../data/validators'
 import {
@@ -204,10 +206,12 @@ export async function PUT(
     const { container, em, userId, tenantId, organizationId, definitionId } = resolved
 
     const body = await readJsonSafe(request)
-    const validation = upsertWorkflowDefinitionDraftInputSchema.safeParse(body)
+    const validation = upsertWorkflowDefinitionDraftWriteSchema.safeParse(body)
     if (!validation.success) {
+      const { translate } = await resolveTranslations()
+      const details = validation.error.issues.map(issue => ({ ...issue, message: resolveIssueMessage(issue, translate) }))
       return NextResponse.json(
-        { error: 'Validation failed', details: validation.error.issues },
+        { error: 'Validation failed', details },
         { status: 400 },
       )
     }
@@ -240,7 +244,7 @@ export async function PUT(
       return NextResponse.json(guarded.errorBody, { status: guarded.errorStatus })
     }
 
-    const effective = upsertWorkflowDefinitionDraftInputSchema.safeParse({ ...input, ...guarded.modifiedPayload })
+    const effective = upsertWorkflowDefinitionDraftWriteSchema.safeParse({ ...input, ...guarded.modifiedPayload })
     if (!effective.success) return NextResponse.json({ error: 'Invalid draft' }, { status: 400 })
     const savedDraft = await em.transactional(async tx => {
       // Lock the parent so concurrent first saves also have a row to lock.
@@ -395,9 +399,9 @@ export const openApi: OpenApiRouteDoc = {
     },
     PUT: {
       summary: 'Save the current user\'s draft',
-      description: 'Creates or updates the authenticated user\'s draft for the workflow definition. The definition payload is validated shape-only (steps and transitions must be arrays of objects) so a mid-edit, structurally incomplete graph still saves; full validation runs when the draft is promoted via the definition PUT. Draft saves never participate in the definition\'s optimistic lock.',
+      description: 'Save a personal draft. An incomplete graph is allowed if steps and transitions are arrays of objects. UTF-8 JSON limits are 1 MiB for definition and 64 KiB for additional metadata.editor fields. Samples, annotations and fixtures have separate limits. Only the draft version participates in optimistic locking.',
       requestBody: {
-        schema: upsertWorkflowDefinitionDraftInputSchema,
+        schema: upsertWorkflowDefinitionDraftWriteSchema,
         example: {
           definition: {
             steps: [{ stepId: 'start', stepName: 'Start', stepType: 'START' }],

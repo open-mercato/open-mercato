@@ -1,9 +1,9 @@
 import {
   MAX_SCHEDULE_INTERVAL_MS,
   MIN_SCHEDULE_INTERVAL_MS,
-  isValidScheduleInterval,
+  isValidBoundedScheduleInterval,
   matchScheduleInterval,
-  parseScheduleInterval,
+  parseBoundedScheduleInterval,
 } from '@open-mercato/shared/lib/schedule/interval'
 
 /**
@@ -12,14 +12,11 @@ import {
 export { MAX_SCHEDULE_INTERVAL_MS, MIN_SCHEDULE_INTERVAL_MS }
 
 export function parseInterval(interval: string): number {
-  return parseScheduleInterval(interval)
+  return parseBoundedScheduleInterval(interval)
 }
 
-export function resolveScheduleIntervalMs(interval: string): number {
-  const parsed = parseInterval(interval)
-  if (!Number.isSafeInteger(parsed) || parsed > MAX_SCHEDULE_INTERVAL_MS) {
-    throw new Error(`Interval exceeds maximum supported duration: ${interval}`)
-  }
+export function resolveScheduleIntervalMs(interval: string, baseMs = Date.now()): number {
+  const parsed = parseBoundedScheduleInterval(interval, baseMs)
   return Math.max(parsed, MIN_SCHEDULE_INTERVAL_MS)
 }
 
@@ -34,7 +31,7 @@ export function calculateNextRunFromInterval(
   if (!Number.isFinite(baseMs)) {
     throw new Error('Base date for interval calculation is invalid')
   }
-  const ms = resolveScheduleIntervalMs(interval)
+  const ms = resolveScheduleIntervalMs(interval, baseMs)
   const next = new Date(baseMs + ms)
   if (Number.isNaN(next.getTime())) {
     throw new Error(`Calculated next run time is invalid for interval: ${interval}`)
@@ -46,7 +43,7 @@ export function calculateNextRunFromInterval(
  * Validate an interval string
  */
 export function validateInterval(interval: string): boolean {
-  return isValidScheduleInterval(interval)
+  return isValidBoundedScheduleInterval(interval)
 }
 
 /**

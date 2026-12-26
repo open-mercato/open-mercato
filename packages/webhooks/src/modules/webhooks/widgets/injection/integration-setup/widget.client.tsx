@@ -55,8 +55,8 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
   const [total, setTotal] = React.useState(0)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
-  const [credentials, setCredentials] = React.useState<WebhookIntegrationCredentials>({})
-  const [credentialsUpdatedAt, setCredentialsUpdatedAt] = React.useState<string | null>(null)
+  const [settings, setSettings] = React.useState<WebhookCredentialsResponse | null>(null)
+  const settingsRequest = React.useRef(0)
   const [settingsError, setSettingsError] = React.useState<string | null>(null)
   const [isSavingSettings, setIsSavingSettings] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -66,6 +66,8 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
 
     const load = async () => {
       setIsLoading(true)
+      setSettings(null)
+      setIsSavingSettings(false)
       setError(null)
 
       try {
@@ -94,15 +96,9 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
         }
 
         if (credentialsCall.ok && credentialsCall.result?.credentials) {
-          setCredentials(credentialsCall.result.credentials)
-          setCredentialsUpdatedAt(
-            typeof credentialsCall.result.updatedAt === 'string'
-              ? credentialsCall.result.updatedAt
-              : null,
-          )
+          setSettings(credentialsCall.result)
           setSettingsError(null)
         } else {
-          setCredentialsUpdatedAt(null)
           setSettingsError(t('webhooks.integrationSetup.settingsLoadError', 'Failed to load webhook integration settings.'))
         }
       } catch {
@@ -110,7 +106,6 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
         setError(t('webhooks.integrationSetup.loadError', 'Failed to load configured webhooks.'))
         setItems([])
         setTotal(0)
-        setCredentialsUpdatedAt(null)
         setSettingsError(t('webhooks.integrationSetup.settingsLoadError', 'Failed to load webhook integration settings.'))
       } finally {
         if (mounted) setIsLoading(false)
@@ -121,19 +116,22 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
 
     return () => {
       mounted = false
+      settingsRequest.current += 1
     }
   }, [reloadToken, scopeVersion, t])
 
   const isEnabled = typedContext?.state?.isEnabled !== false
-  const notifyOnFailedDelivery = credentials.notifyOnFailedDelivery === true
+  const notifyOnFailedDelivery = settings?.credentials.notifyOnFailedDelivery === true
 
   const handleToggleFailedDeliveryNotifications = React.useCallback(async (nextValue: boolean) => {
+    if (!settings || isSavingSettings) return
+    const request = settingsRequest.current
     const nextCredentials: WebhookIntegrationCredentials = {
-      ...credentials,
+      ...settings.credentials,
       notifyOnFailedDelivery: nextValue,
     }
 
-    setCredentials(nextCredentials)
+    setSettings({ ...settings, credentials: nextCredentials })
     setIsSavingSettings(true)
     setSettingsError(null)
 
@@ -144,15 +142,16 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
-            ...buildUpsertOptimisticLockHeader(credentialsUpdatedAt),
+            ...buildUpsertOptimisticLockHeader(settings.updatedAt),
           },
           body: JSON.stringify({ credentials: nextCredentials }),
         },
         { fallback: null },
       )
 
+      if (request !== settingsRequest.current) return
       if (!call.ok) {
-        setCredentials(credentials)
+        setSettings(settings)
         if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) {
           setReloadToken((token) => token + 1)
           return
@@ -167,16 +166,17 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
         `/api/integrations/${encodeURIComponent(webhookCustomIntegrationId)}/credentials`,
         undefined,
         { fallback: null },
-      )
-      if (refreshed.ok && refreshed.result) {
-        setCredentialsUpdatedAt(
-          typeof refreshed.result.updatedAt === 'string'
-            ? refreshed.result.updatedAt
-            : null,
-        )
+      ).catch(() => null)
+      if (request !== settingsRequest.current) return
+      if (refreshed?.ok && refreshed.result?.credentials) {
+        setSettings(refreshed.result)
+      } else {
+        setSettings(null)
+        setSettingsError(t('webhooks.integrationSetup.settingsLoadError', 'Failed to load webhook integration settings.'))
       }
     } catch (saveError) {
-      setCredentials(credentials)
+      if (request !== settingsRequest.current) return
+      setSettings(settings)
       if (surfaceRecordConflict(saveError, t)) {
         setReloadToken((token) => token + 1)
         return
@@ -184,9 +184,9 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
       setSettingsError(t('webhooks.integrationSetup.settingsSaveError', 'Failed to save webhook integration settings.'))
       flash(t('webhooks.integrationSetup.settingsSaveError', 'Failed to save webhook integration settings.'), 'error')
     } finally {
-      setIsSavingSettings(false)
+      if (request === settingsRequest.current) setIsSavingSettings(false)
     }
-  }, [credentials, credentialsUpdatedAt, t])
+  }, [isSavingSettings, settings, t])
 
   return (
     <div className="space-y-4">
@@ -248,7 +248,7 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
             </Badge>
             <Switch
               checked={notifyOnFailedDelivery}
-              disabled={isSavingSettings}
+              disabled={!settings || isSavingSettings}
               onCheckedChange={(checked) => { void handleToggleFailedDeliveryNotifications(checked) }}
             />
           </div>

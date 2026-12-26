@@ -21,7 +21,7 @@ import {
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { isValidScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
+import { isValidBoundedScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
@@ -136,7 +136,7 @@ function detectScheduleValueError(
   scheduleValue: string,
 ): ScheduleValueError {
   if (scheduleValue.length === 0) return 'empty'
-  if (scheduleType === 'interval' && !isValidScheduleInterval(scheduleValue)) return 'format'
+  if (scheduleType === 'interval' && !isValidBoundedScheduleInterval(scheduleValue)) return 'format'
   return undefined
 }
 

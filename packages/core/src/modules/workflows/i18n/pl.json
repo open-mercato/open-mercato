@@ -2080,6 +2080,8 @@
   "workflows.validation.conditionRequired": "Czekaj na warunek wymaga warunku.",
   "workflows.validation.conditionTimeoutRequired": "Czekaj na warunek wymaga limitu czasu.",
   "workflows.validation.descriptionMaxLength": "Opis musi mieć 5000 znaków lub mniej",
+  "workflows.validation.draftTooLarge": "Wersja robocza przekracza 1 MiB.",
+  "workflows.validation.editorExtensionsTooLarge": "Rozszerzenia edytora przepływu pracy przekraczają 64 KiB.",
   "workflows.validation.errorDirectiveFallbackInvalid": "Wartość zastępcza musi być poprawnym JSON-em",
   "workflows.validation.invalidActivityConfigJson": "Aktywność \"{activity}\" ma nieprawidłowy JSON w konfiguracji. Popraw go przed zapisaniem.",
   "workflows.validation.invalidAdvancedConfigJson": "Nieprawidłowy JSON w Zaawansowanej Konfiguracji. Sprawdź składnię.",

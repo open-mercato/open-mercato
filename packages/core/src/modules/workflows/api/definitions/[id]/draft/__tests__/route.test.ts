@@ -144,6 +144,14 @@ beforeEach(() => {
 })
 
 describe('GET /api/workflows/definitions/[id]/draft', () => {
+  it('lets the owner retrieve and trim an oversized draft from an earlier release', async () => {
+    const extension = 'x'.repeat(1_048_576)
+    seedDraft({ definition: { steps: [], transitions: [], extension } })
+    const response = await GET(makeRequest('GET') as never, makeContext())
+    expect(response.status).toBe(200)
+    expect((await response.json()).data.definition.extension).toBe(extension)
+  })
+
   it('returns 404 when the user has no draft', async () => {
     const response = await GET(makeRequest('GET') as never, makeContext())
     expect(response.status).toBe(404)
@@ -187,6 +195,16 @@ describe('GET /api/workflows/definitions/[id]/draft', () => {
 })
 
 describe('PUT /api/workflows/definitions/[id]/draft', () => {
+  it.each([
+    { definition: { steps: [], transitions: [], extra: 'x'.repeat(1_048_576) } },
+    { ...validDraftBody, metadata: { editor: { extra: 'x'.repeat(65_536) } } },
+  ])('refuses oversized draft writes before persistence', async body => {
+    const response = await PUT(makeRequest('PUT', body) as never, makeContext())
+    expect(response.status).toBe(400)
+    expect(mockEm.persist).not.toHaveBeenCalled()
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
   it('rejects a stale draft before running the optional guard or writing', async () => {
     seedDraft()
     const request = makeRequest('PUT', validDraftBody)

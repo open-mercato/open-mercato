@@ -11,7 +11,7 @@
  *  - `list_activity_types`  → `listActivityTypes()` + the OpenAPI `zodToJsonSchema`
  *  - `get_context_schema`   → the context-schema route's own resolver + ledger
  *  - `validate_definition`  → `evaluateWorkflowDefinition` (Problems panel + 400 body)
- *  - `create_definition`    → `createWorkflowDefinitionInputCheckedSchema` (the route's gate)
+ *  - `create_definition`    → `createWorkflowDefinitionWriteSchema` (the route's gate)
  *  - `update_definition`    → the per-user `workflow_definition_drafts` layer
  *  - `start_test_run`       → `startWorkflow({ isDryRun: true })` + `buildWouldDoReport`
  *
@@ -39,7 +39,8 @@ import {
   type WorkflowDefinitionData,
 } from '../data/entities'
 import {
-  createWorkflowDefinitionInputCheckedSchema,
+  createWorkflowDefinitionWriteSchema,
+  upsertWorkflowDefinitionDraftWriteSchema,
   workflowDefinitionDataSchema,
   workflowStepTypeSchema,
 } from '../data/validators'
@@ -407,7 +408,7 @@ const createDefinitionInput = z.object({
 })
 
 function validateCreateDefinition(input: z.infer<typeof createDefinitionInput>) {
-  return createWorkflowDefinitionInputCheckedSchema.safeParse({
+  return createWorkflowDefinitionWriteSchema.safeParse({
     workflowId: input.workflowId,
     workflowName: input.workflowName,
     description: input.description,
@@ -604,6 +605,12 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
       return failure(...normalizeDefinitionValidationIssues(parsed.error))
     }
 
+    const draftInput = upsertWorkflowDefinitionDraftWriteSchema.safeParse({
+      definition: parsed.data,
+      metadata: input.metadata,
+    })
+    if (!draftInput.success) return failure(...normalizeDefinitionValidationIssues(draftInput.error))
+
     const em = resolveEm(ctx)
     const definition = await em.findOne(WorkflowDefinition, draftTargetWhere(input.definitionId, scope))
 
@@ -627,8 +634,8 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
       existingDraft.deletedAt = null
       existingDraft.organizationId = scope.organizationId ?? existingDraft.organizationId
       existingDraft.definition = parsed.data as WorkflowDefinitionData
-      if (input.metadata !== undefined) {
-        existingDraft.metadata = input.metadata as WorkflowDefinitionDraft['metadata']
+      if (draftInput.data.metadata !== undefined) {
+        existingDraft.metadata = draftInput.data.metadata as WorkflowDefinitionDraft['metadata']
       }
       existingDraft.baseUpdatedAt = definition.updatedAt
       draft = existingDraft
@@ -637,7 +644,7 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
         definitionId: input.definitionId,
         userId: ctx.userId,
         definition: parsed.data as WorkflowDefinitionData,
-        metadata: (input.metadata ?? null) as WorkflowDefinitionDraft['metadata'],
+        metadata: (draftInput.data.metadata ?? null) as WorkflowDefinitionDraft['metadata'],
         baseUpdatedAt: definition.updatedAt,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId ?? definition.organizationId,

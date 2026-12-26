@@ -53,6 +53,11 @@ function buildAction(status: string): StoredAction {
   }
 }
 
+const mockTranslate = jest.fn((key: string, fallback?: string) => fallback ?? key)
+jest.mock('../../../../../../../lib/errorTranslate', () => ({
+  resolveErrorTranslate: async () => mockTranslate,
+}))
+
 const mockFindLinked = jest.fn()
 const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown) => {
   if (entity === InboxProposalAction) {
@@ -300,7 +305,10 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     mockFindWithDecryption.mockResolvedValueOnce([
       { actionId: store.action.id, resolved: false, type: 'duplicate_order', severity: 'error' },
     ])
-    expect((await PATCH(makeRequest())).status).toBe(422)
+    mockTranslate.mockImplementationOnce((key: string) => 'localized:' + key)
+    const response = await PATCH(makeRequest())
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toEqual({ error: 'localized:inbox_ops.action.accept_blocked' })
     expect(mockNativeUpdate).not.toHaveBeenCalled()
   })
 
@@ -313,7 +321,10 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
 
   it('leaves the action pending when the target is missing from this scope', async () => {
     mockFindLinked.mockReturnValueOnce(null)
-    expect((await PATCH(makeRequest())).status).toBe(404)
+    mockTranslate.mockImplementationOnce((key: string) => 'localized:' + key)
+    const response = await PATCH(makeRequest())
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toEqual({ error: 'localized:inbox_ops.errors.linkedEntityNotFound' })
     expect(mockFindOneWithDecryption).toHaveBeenCalledWith(expect.anything(), 'SalesOrder', {
       tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null, id: SALES_ORDER_ID,
     }, expect.anything(), expect.anything())

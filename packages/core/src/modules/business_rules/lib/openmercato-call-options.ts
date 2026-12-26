@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -508,7 +508,7 @@ export async function validateOpenMercatoCallActions(
   // Batch-load referenced API keys when em.find is available and multiple unique keys are present
   const candidateKeyIds = Array.from(new Set(
     actions
-      .filter((action): action is { type?: string; config?: Record<string, any> } => (
+      .filter((action): action is { type?: string; config?: Record<string, unknown> } => (
         Boolean(action && typeof action === 'object' && (action as { type?: string }).type === 'CALL_OPEN_MERCATO')
       ))
       .map((action) => typeof action.config?.apiKeyId === 'string' ? action.config.apiKeyId : '')
@@ -516,7 +516,7 @@ export async function validateOpenMercatoCallActions(
   ))
 
   if (candidateKeyIds.length > 1 && typeof (em as Partial<EntityManager>).find === 'function') {
-    const keyFilters: Record<string, any> = {
+    const keyFilters: FilterQuery<ApiKey> = {
       id: { $in: candidateKeyIds },
       tenantId: scope.tenantId,
       deletedAt: null,
@@ -580,7 +580,7 @@ export async function validateOpenMercatoCallActions(
 
   for (const [index, action] of actions.entries()) {
     if (!action || typeof action !== 'object') continue
-    const typedAction = action as { type?: string; config?: Record<string, any> }
+    const typedAction = action as { type?: string; config?: Record<string, unknown> }
     if (typedAction.type !== 'CALL_OPEN_MERCATO') continue
 
     const config = typedAction.config ?? {}

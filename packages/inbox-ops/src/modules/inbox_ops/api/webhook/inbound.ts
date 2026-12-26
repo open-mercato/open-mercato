@@ -17,6 +17,7 @@ import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { InboxSettings, InboxEmail } from '../../data/entities'
 import type { ResendInboundAttachment } from '../../data/validators'
 import { emailContentHash, legacyContentHash, parseAddressListField, parseInboundEmail, type ParsedEmail } from '../../lib/emailParser'
+import { resolveErrorTranslate } from '../../lib/errorTranslate'
 import { createInboundResendClient } from '../../lib/resendClient'
 import {
   reportInboundAttachmentError,
@@ -249,7 +250,8 @@ export async function POST(req: Request) {
   }
 
   if (verified.data.kind === 'custom' && !extractHmacHex(verified.data.signature)) {
-    return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
+    const translate = await resolveErrorTranslate()
+    return NextResponse.json({ error: translate('inbox_ops.errors.invalidSignature', 'Invalid signature') }, { status: 400 })
   }
   const container = await createRequestContainer()
   const limiter = tryResolve<RateLimiterService>(container, 'rateLimiterService')
@@ -376,7 +378,10 @@ export async function POST(req: Request) {
   // behaves as an unauthenticated probe oracle.
   if (verified.data.kind === 'custom') {
     const inboxSecret = settings?.webhookSecret || ''
-    if (!inboxSecret && !globalSecret) return NextResponse.json({ error: 'Service unavailable' }, { status: 503 })
+    if (!inboxSecret && !globalSecret) {
+      const translate = await resolveErrorTranslate()
+      return NextResponse.json({ error: translate('inbox_ops.errors.serviceUnavailable', 'Service unavailable') }, { status: 503 })
+    }
     const acceptableSecrets = inboxSecret ? [inboxSecret] : [globalSecret]
     const signatureValid = verifyHmacAgainstAny(
       rawBody,
@@ -385,7 +390,8 @@ export async function POST(req: Request) {
       acceptableSecrets,
     )
     if (!signatureValid) {
-      return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
+      const translate = await resolveErrorTranslate()
+      return NextResponse.json({ error: translate('inbox_ops.errors.invalidSignature', 'Invalid signature') }, { status: 400 })
     }
 
     const verifiedBucketKey = settings

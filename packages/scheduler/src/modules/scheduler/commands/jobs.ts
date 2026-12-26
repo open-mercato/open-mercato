@@ -212,7 +212,10 @@ async function assertCommandTargetAuthorizedForActor(
     })
   } catch (error) {
     if (error instanceof SchedulerCommandAuthorizationError) {
-      throw new CrudHttpError(403, { error: error.message })
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, {
+        error: translate('scheduler.error.command_access_denied', 'Scheduled command actor is not authorized'),
+      })
     }
     throw error
   }
@@ -320,10 +323,10 @@ function ensureCanManageSystemScopedJob(
 
 // Tenant-wide jobs (organizationId == null) require unrestricted organization scope
 // so a single-organization user cannot manage tenant-wide schedules or escalate scope.
-function ensureCanManageTenantScopedJob(
+async function ensureCanManageTenantScopedJob(
   ctx: CommandRuntimeContext,
   job: { scopeType?: string | null; tenantId?: string | null; organizationId?: string | null },
-): void {
+): Promise<void> {
   const isTenantScoped = job.scopeType === 'tenant' && job.tenantId != null && (job.organizationId ?? null) === null
   if (!isTenantScoped) return
   if (isUnrestrictedOrganizationScope({
@@ -332,8 +335,9 @@ function ensureCanManageTenantScopedJob(
   })) {
     return
   }
+  const { translate } = await resolveTranslations()
   throw new CrudHttpError(403, {
-    error: 'Tenant-scoped scheduled jobs require unrestricted organization access.',
+    error: translate('scheduler.error.tenant_scope_required', 'Tenant-scoped schedules require unrestricted organization access'),
   })
 }
 
@@ -366,7 +370,7 @@ async function authorizeScheduleTargets(
     if (target.tenantId) ensureTenantScope(ctx, target.tenantId)
     if (target.organizationId) ensureOrganizationScope(ctx, target.organizationId)
     ensureCanManageSystemScopedJob(ctx, target)
-    ensureCanManageTenantScopedJob(ctx, target)
+    await ensureCanManageTenantScopedJob(ctx, target)
     if (
       target.targetType === 'queue'
       && typeof target.targetQueue === 'string'
@@ -516,7 +520,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
     if (input.tenantId) ensureTenantScope(ctx, input.tenantId)
     if (input.organizationId) ensureOrganizationScope(ctx, input.organizationId)
     ensureCanManageSystemScopedJob(ctx, { scopeType: input.scopeType, tenantId: input.tenantId })
-    ensureCanManageTenantScopedJob(ctx, {
+    await ensureCanManageTenantScopedJob(ctx, {
       scopeType: input.scopeType,
       tenantId: input.tenantId,
       organizationId: input.organizationId ?? null,
@@ -683,7 +687,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
     if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
-    ensureCanManageTenantScopedJob(ctx, schedule)
+    await ensureCanManageTenantScopedJob(ctx, schedule)
 
     if (ctx.request) {
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -984,7 +988,7 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
     if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
-    ensureCanManageTenantScopedJob(ctx, schedule)
+    await ensureCanManageTenantScopedJob(ctx, schedule)
 
     if (ctx.request) {
       await enforceCommandOptimisticLockWithGuards(ctx.container, {

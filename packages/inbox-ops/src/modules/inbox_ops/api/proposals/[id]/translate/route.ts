@@ -6,6 +6,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { InboxProposal, InboxProposalAction } from '../../../../data/entities'
 import type { ProposalTranslationEntry } from '../../../../data/entities'
 import { translateProposalSchema } from '../../../../data/validators'
+import { resolveErrorTranslate } from '../../../../lib/errorTranslate'
 import { translateProposalContent } from '../../../../lib/translationProvider'
 import {
   resolveRequestContext,
@@ -87,7 +88,10 @@ export async function POST(req: Request) {
       current.translations = { ...current.translations, [targetLocale]: entry }
       return true
     })
-    if (!saved) return NextResponse.json({ error: 'Proposal has changed' }, { status: 409 })
+    if (!saved) {
+      const translate = await resolveErrorTranslate()
+      return NextResponse.json({ error: translate('inbox_ops.errors.proposalChanged', 'Proposal has changed') }, { status: 409 })
+    }
 
     await guard.runAfterSuccess()
     return NextResponse.json({ translation: entry, cached: false })

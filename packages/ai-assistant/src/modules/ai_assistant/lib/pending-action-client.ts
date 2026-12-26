@@ -28,6 +28,7 @@ import type {
   AiPendingActionRecordDiff,
   AiPendingActionStatus,
 } from './pending-action-types'
+import { serializePendingActionError } from './pending-action-error'
 import type { PendingActionReconciliationState } from './pending-action-reconcile'
 
 /**
@@ -93,21 +94,17 @@ function optionalDateToIso(value: Date | string | null | undefined): string | nu
   return dateToIso(value)
 }
 
+export function serializeExecutionResult(result?: AiPendingActionExecutionResult | null): AiPendingActionExecutionResult | null {
+  if (!result?.error) return result ?? null
+  return { ...result, error: serializePendingActionError(result.error) }
+}
+
 /**
  * Build the client-facing view of a pending action. Strips server-internal
  * fields (`normalizedInput`, `createdByUserId`, `idempotencyKey`) and
  * normalizes Date instances to ISO-8601 strings so the result round-trips
  * through JSON without losing precision.
  */
-export function serializeExecutionResult(result?: AiPendingActionExecutionResult | null): AiPendingActionExecutionResult | null {
-  if (!result?.error) return result ?? null
-  const { code, message } = result.error
-  return { ...result, error: {
-    code,
-    message: code === 'handler_error' ? 'Tool execution failed.' : message,
-  } }
-}
-
 export function serializePendingActionForClient(
   row: SerializablePendingActionRow,
 ): SerializedPendingAction {

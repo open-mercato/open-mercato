@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -64,12 +65,13 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   const scope = await resolveWebhookRequestScope(request, context.auth)
   if (scope instanceof Response) return scope
 
+  const { translate } = await resolveTranslations()
   const params = await context.params
   const em = scope.em.fork()
   const webhook = await findScopedWebhook(em, scope, params.id)
 
   if (!webhook) {
-    return json({ error: 'Webhook not found' }, { status: 404 })
+    return json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
   }
 
   const integrationEnabled = await isWebhookIntegrationEnabled(em, {
@@ -77,12 +79,12 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     organizationId: webhook.organizationId,
   })
   if (!integrationEnabled) {
-    return json({ error: 'Custom Webhooks integration is disabled' }, { status: 409 })
+    return json({ error: translate('webhooks.errors.integrationDisabled', 'Custom Webhooks integration is disabled') }, { status: 409 })
   }
 
   const parsed = requestBodySchema.safeParse(await request.json().catch(() => ({})))
   if (!parsed.success) {
-    return json({ error: 'Invalid request payload', details: parsed.error.flatten() }, { status: 400 })
+    return json({ error: translate('webhooks.errors.invalidRequest', 'Invalid request payload'), details: parsed.error.flatten() }, { status: 400 })
   }
 
   const eventType = parsed.data.eventType ?? DEFAULT_TEST_EVENT_TYPE
@@ -96,7 +98,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       : false
     if (!canManage) {
       return json(
-        { error: 'Custom non-test event types require webhooks.manage permission' },
+        { error: translate('webhooks.errors.customEventPermission', 'Custom non-test event types require webhooks.manage permission') },
         { status: 403 },
       )
     }
@@ -126,7 +128,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   })
 
   const completed = await findScopedDelivery(em.fork(), scope, delivery.id)
-  if (!completed) return json({ error: 'Delivery not found' }, { status: 404 })
+  if (!completed) return json({ error: translate('webhooks.errors.deliveryNotFound', 'Delivery not found') }, { status: 404 })
 
   return json({
     success: true,

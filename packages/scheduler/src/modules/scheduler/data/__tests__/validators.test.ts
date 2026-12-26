@@ -75,6 +75,20 @@ const organizationId = '123e4567-e89b-12d3-a456-426614174001'
 describe('scheduleCreateSchema', () => {
   describe('valid schedules', () => {
     it.each([
+      ['Invalid/Place', 'scheduler.error.invalid_timezone'],
+      ['a'.repeat(101), 'scheduler.error.timezone_too_long'],
+    ])('provides localizable timezone errors for %s', (timezone, i18nKey) => {
+      const result = scheduleCreateSchema.safeParse({
+        name: 'Schedule', scopeType: 'system', targetType: 'queue', targetQueue: 'scheduler-test',
+        scheduleType: 'cron', scheduleValue: '0 0 * * *', timezone,
+      })
+      expect(result.error?.issues).toContainEqual(expect.objectContaining({
+        path: ['timezone'],
+        params: { i18nKey, i18nFallback: expect.any(String) },
+      }))
+    })
+
+    it.each([
       { scheduleType: 'cron', scheduleValue: '0 0 31 2 *', timezone: 'UTC' },
       { scheduleType: 'cron', scheduleValue: '0 0 * * *', timezone: 'Invalid/Place' },
       { scheduleType: 'interval', scheduleValue: '999999999d', timezone: 'UTC' },

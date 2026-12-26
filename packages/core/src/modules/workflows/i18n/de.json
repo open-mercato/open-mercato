@@ -2080,6 +2080,8 @@
   "workflows.validation.conditionRequired": "Auf Bedingung warten erfordert eine Bedingung.",
   "workflows.validation.conditionTimeoutRequired": "Auf Bedingung warten erfordert ein Timeout.",
   "workflows.validation.descriptionMaxLength": "Beschreibung darf maximal 5000 Zeichen lang sein",
+  "workflows.validation.draftTooLarge": "Der Entwurf ist größer als 1 MiB.",
+  "workflows.validation.editorExtensionsTooLarge": "Die Erweiterungen des Workflow-Editors sind größer als 64 KiB.",
   "workflows.validation.errorDirectiveFallbackInvalid": "Der Ersatzwert muss gültiges JSON sein",
   "workflows.validation.invalidActivityConfigJson": "Aktivität \"{activity}\" enthält ungültiges JSON in der Konfiguration. Bitte vor dem Speichern korrigieren.",
   "workflows.validation.invalidAdvancedConfigJson": "Ungültiges JSON in der erweiterten Konfiguration. Bitte überprüfen Sie die Syntax.",

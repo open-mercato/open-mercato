@@ -2080,6 +2080,8 @@
   "workflows.validation.conditionRequired": "Esperar Condición requiere una condición.",
   "workflows.validation.conditionTimeoutRequired": "Esperar Condición requiere un tiempo de espera.",
   "workflows.validation.descriptionMaxLength": "La descripcion debe tener 5000 caracteres o menos",
+  "workflows.validation.draftTooLarge": "El borrador supera 1 MiB.",
+  "workflows.validation.editorExtensionsTooLarge": "Las extensiones del editor de flujos de trabajo superan los 64 KiB.",
   "workflows.validation.errorDirectiveFallbackInvalid": "El valor alternativo debe ser JSON válido",
   "workflows.validation.invalidActivityConfigJson": "La actividad \"{activity}\" tiene JSON no válido en su configuración. Corrígelo antes de guardar.",
   "workflows.validation.invalidAdvancedConfigJson": "JSON no válido en la configuración avanzada. Revisa la sintaxis.",

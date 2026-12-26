@@ -181,7 +181,7 @@ it('accepts a valid source webhook: records ingestion, enqueues dispatch, emits 
       ingestionId: expect.any(String),
       eventType: 'payment_intent.succeeded',
     }),
-    { persistent: true, enqueue: { jobId: expect.stringMatching(/^webhook-receipt-.+-received_event$/), timeoutMs: expect.any(Number) } },
+    { persistent: true, tenantId: 't1', organizationId: 'o1', enqueue: { jobId: expect.stringMatching(/^webhook-receipt-.+-received_event$/), timeoutMs: expect.any(Number) } },
   )
   // WHK-10: source deliveries must not publish raw decrypted payload onto the persistent event queue
   expect((emitWebhooksEvent.mock.calls[0]?.[1] as Record<string, unknown>)).not.toHaveProperty('payload')
@@ -393,7 +393,7 @@ it('retries source publication without reenqueuing a dispatch that already succe
   expect(emitWebhooksEvent).toHaveBeenCalledTimes(2)
   expect(emitWebhooksEvent.mock.calls[1]).toEqual([
     ...emitWebhooksEvent.mock.calls[0].slice(0, 2),
-    { persistent: true, enqueue: { jobId: 'webhook-receipt-ing-1-received_event', timeoutMs: expect.any(Number) } },
+    { persistent: true, tenantId: 't1', organizationId: 'o1', enqueue: { jobId: 'webhook-receipt-ing-1-received_event', timeoutMs: expect.any(Number) } },
   ])
   expect(signed.verifier).toHaveBeenCalledTimes(2)
   expect(records).toHaveLength(2)

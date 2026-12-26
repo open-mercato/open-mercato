@@ -395,26 +395,9 @@ export const portalPaginationSchema = z.object({
   totalPages: z.number().int().positive(),
 })
 
-const portalTaskRowSchema = userTaskRowSchema.pick({
-  id: true,
-  workflowInstanceId: true,
-  stepInstanceId: true,
-  taskName: true,
-  description: true,
-  status: true,
-  formSchema: true,
-  formData: true,
-  assignedTo: true,
-  assigneeKind: true,
-  dueDate: true,
-  completedAt: true,
-  tenantId: true,
-  organizationId: true,
-  createdAt: true,
-  updatedAt: true,
-  priority: true,
-  kind: true,
-})
+const portalTaskRowSchema = userTaskRowSchema.describe(
+  'Portal task. Staff activity, role, branch, entity, proposal and host completion fields are redacted to null.',
+)
 
 export const portalTaskListResponseSchema = z.object({
   ok: z.literal(true),
@@ -441,7 +424,7 @@ export const portalTaskCompleteRequestSchema = completeTaskRequestSchema
 export const portalTaskCompleteResponseSchema = z.object({
   ok: z.literal(true),
   task: portalTaskRowSchema.extend({
-    completedBy: z.string().optional().describe('Present for the authenticated assignee’s own completion'),
+    completedBy: userTaskRowSchema.shape.completedBy.describe('The authenticated assignee on their own completion, otherwise null'),
   }).nullable(),
 })
 

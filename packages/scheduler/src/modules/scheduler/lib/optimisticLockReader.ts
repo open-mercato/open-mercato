@@ -1,5 +1,6 @@
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ScheduledJob } from '../data/entities.js'
 
 const logger = createLogger('scheduler').child({ component: 'optimistic-lock' })
@@ -47,6 +48,7 @@ export const readScheduledJobOptimisticLockUpdatedAt: OptimisticLockCurrentReade
     if (updatedAt instanceof Date) return updatedAt.toISOString()
     return null
   } catch (err) {
+    reportTelemetryError(err, { module: 'scheduler', code: 'scheduler.optimistic_lock_read_failed' })
     logger.error('Failed to read scheduled job updatedAt for optimistic locking', {
       resourceKind,
       resourceId,

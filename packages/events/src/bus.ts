@@ -15,6 +15,7 @@ import { isDeferredShutdownEnabled, registerDeferredShutdownHook } from '@open-m
 import { isSingleDeliveryRequested } from './single-delivery'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import {
+  getDeclaredEvent,
   isBroadcastEvent,
   isCoalescedBroadcastEvent,
   isCrossProcessBroadcastEvent,
@@ -56,6 +57,17 @@ type RegisteredSubscriber = {
   event: string
   handler: SubscriberHandler
   persistent?: boolean
+}
+
+type SubscriberPayloadResolver = (reference: EventPayload, context: SubscriberContext) => Promise<EventPayload>
+
+// Resolve inside each subscriber's own DI and database scope. The service name
+// comes exclusively from module registration, never from a job or its fields.
+function invokeSubscriber(subscriber: RegisteredSubscriber, payload: EventPayload, context: SubscriberContext) {
+  const service = context.eventName ? getDeclaredEvent(context.eventName)?.subscriberPayloadService : undefined
+  if (!service) return subscriber.handler(payload, context)
+  const resolvePayload = context.resolve<SubscriberPayloadResolver>(service)
+  return resolvePayload(payload, context).then((value) => subscriber.handler(value, context))
 }
 
 /**
@@ -614,7 +626,7 @@ function createEventBusWithState(
               operation: `${event} -> ${subscriber.id ?? subscriber.event}`,
               resourceId: subscriber.id ?? subscriber.event,
             },
-            () => subscriber.handler(payload, {
+            () => invokeSubscriber(subscriber, payload, {
               resolve: opts.resolve,
               container: opts.container,
               eventName: event,
@@ -796,7 +808,7 @@ function createEventBusWithState(
               operation: `${event} -> ${subscriber.id ?? subscriber.event}`,
               resourceId: subscriber.id ?? subscriber.event,
             },
-            () => subscriber.handler(payload, {
+            () => invokeSubscriber(subscriber, payload, {
               resolve: subscriberResolve,
               container: subscriberContainer,
               eventName: event,

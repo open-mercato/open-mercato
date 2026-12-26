@@ -1,3 +1,7 @@
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => 'localized:' + key }),
+}))
+
 jest.mock('@open-mercato/shared/modules/events', () => ({
   getDeclaredEvents: jest.fn(() => [
     {
@@ -129,6 +133,7 @@ describe('GET /api/events (core events module route)', () => {
 
     const invalidCatRes = await GET(makeReq('http://localhost/api/events?category=not-a-category'))
     expect(invalidCatRes.status).toBe(400)
+    expect(await invalidCatRes.json()).toMatchObject({ error: 'localized:events.errors.invalidQuery' })
 
     expect(openApi.methods.GET?.query).toBeDefined()
     expect(openApi.methods.GET?.errors?.map((e) => e.status)).toEqual(expect.arrayContaining([400, 401, 403]))

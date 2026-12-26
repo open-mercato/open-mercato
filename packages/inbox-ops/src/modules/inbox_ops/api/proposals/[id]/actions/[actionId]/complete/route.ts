@@ -12,6 +12,7 @@ import { organizationEventScope } from '@open-mercato/shared/lib/events/organiza
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { InboxDiscrepancy, InboxProposal, InboxProposalAction } from '../../../../../../data/entities'
+import { resolveErrorTranslate } from '../../../../../../lib/errorTranslate'
 import { getActionBlockReason } from '../../../../../../lib/actionEligibility'
 import { ExecutionError } from '../../../../../../lib/executionHelpers'
 import { ACTION_EXECUTABLE_STATUSES, ensureUserCanExecuteAction, lockActiveProposal, reconcileCompletedAction, RETRY_RECONCILIATION } from '../../../../../../lib/executionEngine'
@@ -65,12 +66,13 @@ export async function PATCH(req: Request) {
     if (isErrorResponse(resolved)) return resolved
 
     const { action, proposal } = resolved
+    const translate = await resolveErrorTranslate()
 
     let body: Record<string, unknown>
     try {
       body = await req.json()
     } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+      return NextResponse.json({ error: translate('inbox_ops.errors.invalidJsonBody', 'Invalid JSON body') }, { status: 400 })
     }
 
     const parsed = requestSchema.safeParse(body)
@@ -84,7 +86,7 @@ export async function PATCH(req: Request) {
     const input = parsed.data
     const eventId = 'inbox_ops.action.executed'
     const where = { id: action.id, proposalId: proposal.id, ...ctx.scope, deletedAt: null }
-    const conflict = () => NextResponse.json({ error: 'Action already processed' }, { status: 409 })
+    const conflict = () => NextResponse.json({ error: translate('inbox_ops.errors.actionAlreadyProcessed', 'Action already processed') }, { status: 409 })
     const claimed = await em.transactional(async (transaction) => {
       if (!await lockActiveProposal(transaction, proposal.id, ctx.scope)) return conflict()
       const current = await findOneWithDecryption(transaction, InboxProposalAction, where,
@@ -116,7 +118,7 @@ export async function PATCH(req: Request) {
         const errors = await findWithDecryption(transaction, InboxDiscrepancy, {
           ...ctx.scope, proposalId: proposal.id, actionId: action.id, severity: 'error', resolved: false, deletedAt: null,
         }, undefined, ctx.scope)
-        const reason = getActionBlockReason(current, errors)
+        const reason = getActionBlockReason(current, errors, translate)
         if (reason) return NextResponse.json({ error: reason }, { status: 422 })
         const updated = await transaction.nativeUpdate(InboxProposalAction, {
           ...where, status: { $in: ACTION_EXECUTABLE_STATUSES },
@@ -134,15 +136,15 @@ export async function PATCH(req: Request) {
       await ensureUserCanExecuteAction(current, ctx)
       if (linkedTypes[current.actionType] !== createdEntityType) return conflict()
       const linkedEntity = tryResolve<EntityClass<LinkedEntity>>(ctx.container, linkedEntities[createdEntityType])
-      if (!linkedEntity) return NextResponse.json({ error: 'Linked entity unavailable' }, { status: 503 })
+      if (!linkedEntity) return NextResponse.json({ error: translate('inbox_ops.errors.linkedEntityUnavailable', 'Linked entity unavailable') }, { status: 503 })
       const linked = await findOneWithDecryption(transaction, linkedEntity, {
         ...ctx.scope, id: createdEntityId, deletedAt: null,
       }, { fields: ['id'] }, ctx.scope)
-      if (!linked) return NextResponse.json({ error: 'Linked entity not found' }, { status: 404 })
+      if (!linked) return NextResponse.json({ error: translate('inbox_ops.errors.linkedEntityNotFound', 'Linked entity not found') }, { status: 404 })
       const blockers = await findWithDecryption(transaction, InboxDiscrepancy, {
         ...ctx.scope, proposalId: proposal.id, actionId: action.id, severity: 'error', resolved: false, deletedAt: null,
       }, undefined, ctx.scope)
-      const block = getActionBlockReason(current, blockers)
+      const block = getActionBlockReason(current, blockers, translate)
       if (block) return NextResponse.json({ error: block }, { status: 422 })
       if (current.status === 'executed' && current.createdEntityId === createdEntityId && current.createdEntityType === createdEntityType) {
         return { completed: current, reconcile: current.executionError === RETRY_RECONCILIATION }

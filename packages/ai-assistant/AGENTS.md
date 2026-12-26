@@ -1119,7 +1119,8 @@ console.log('[AI Chat] DIAGNOSTIC - Request received:', {
 ## Request handling
 
 - Resolve scope in `api/request-scope.ts`. Filter audit queries by authorized organizations.
-- Verify upload provenance and owner access in `lib/chat-attachment-access.ts`.
+- Use `lib/pending-action-error.ts` on reads and writes. Keep bounded validation paths, codes and types. Leave legacy input and stack empty.
+- Check provenance and owner access in `lib/chat-attachment-access.ts`. History allows 32 trimmed IDs per message. Opaque IDs are display-only. Live turns allow 20 UUIDs.
 - Dispose each MCP request or tool scope even on abort.
 - Lock overrides before insert or update. Keep the edit version while dirty. Clearing a model preserves loop, moderation and allowlist settings.
 
@@ -1142,30 +1143,19 @@ console.log('[AI Chat] DIAGNOSTIC - Request received:', {
 
 ### Tier 1: Server-Level Authentication
 
-Use this tier to validate that requests come from an authorized AI agent (e.g., OpenCode).
-
-```
-Request → Check x-api-key header → Validate against the api_keys table (findApiKeyBySecret)
-```
-
 | Aspect | MUST rules |
 |--------|------------|
 | **Header** | MUST use `x-api-key` — no other header name |
 | **Value** | MUST be a valid, non-expired `omk_` API-key secret from the `api_keys` table |
-| **Delivery to OpenCode** | `MCP_SERVER_API_KEY` env var when set (wins); otherwise the file at `MCP_SERVER_API_KEY_FILE` — the containerized stacks' `mcp` service provisions it idempotently via `mercato ai_assistant mcp:ensure-api-key` into the shared `mcp_shared` volume |
+| **Delivery to OpenCode** | `MCP_SERVER_API_KEY` takes precedence over `MCP_SERVER_API_KEY_FILE`. The `mcp` container uses `mcp:ensure-api-key` in `mcp_shared`. |
 | **Configured In** | Generated into `opencode.jsonc` by `docker/opencode/entrypoint.sh` |
 | **Validation** | Prefix-indexed lookup + bcrypt verification (`findApiKeyBySecret`) |
+| **Discovery** | The configured, owner-verified, roleless `__mcp_server__` key lists schemas within exposure and mutation policy. A session header applies its ACL. |
 | **Result** | Grants transport access only; tool calls fail closed (`UNAUTHORIZED`) without `_sessionToken` — no fallback (#5173) |
 
 **Code reference**: `packages/ai-assistant/src/modules/ai_assistant/lib/http-server.ts`
 
 ### Tier 2: User-Level Authentication (Session Tokens)
-
-Use this tier to identify the actual user and load their permissions for each tool call.
-
-```
-Tool call → Extract _sessionToken → Lookup in DB → Load ACL → Check permissions
-```
 
 | Aspect | MUST rules |
 |--------|------------|

@@ -22,7 +22,7 @@ describe('chat upload authorization', () => {
     expect(await validateChatUploads(container, auth, ['file', 'file'])).toEqual(['image/jpeg'])
     expect(findWithDecryption).toHaveBeenCalledWith(expect.anything(), expect.anything(),
       expect.objectContaining({ tenantId: 'tenant', organizationId: 'selected', id: { $in: ['file'] } }),
-      undefined, { tenantId: 'tenant', organizationId: 'selected' })
+      { disableIdentityMap: true, fields: expect.arrayContaining(['storageMetadata', 'recordId', 'id']) }, { tenantId: 'tenant', organizationId: 'selected' })
     expect(filterAttachmentRowsByOwnerAccess).toHaveBeenCalledWith(expect.anything(), [row], 'read')
   })
 
@@ -33,6 +33,12 @@ describe('chat upload authorization', () => {
   ])('refuses rows without a matching owner and scope', async changes => {
     jest.mocked(findWithDecryption).mockResolvedValueOnce([{ ...row, ...changes }] as never)
     expect(await validateChatUploads(container, auth, ['file'])).toBeNull()
+  })
+
+  it('retains the live-turn cap even when importing longer histories is supported', async () => {
+    jest.mocked(findWithDecryption).mockClear()
+    expect(await validateChatUploads(container, auth, Array.from({ length: 21 }, (_, i) => String(i)))).toBeNull()
+    expect(findWithDecryption).not.toHaveBeenCalled()
   })
 
   it('respects denied read access to an otherwise eligible upload', async () => {

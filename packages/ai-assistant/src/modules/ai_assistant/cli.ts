@@ -330,6 +330,7 @@ const listTools: ModuleCli = {
       const exposureConfig = resolveMcpExposureConfig(process.env, exposure.cliArgs)
       const allTools = Array.from(registry.getTools().values())
       let effectiveTools = allTools.filter((tool) => isToolExposed(tool, exposureConfig))
+      let principal = 'none (exposure config only)'
       if (apiKeySecret) {
         const container = await createRequestContainer()
         try {
@@ -340,13 +341,14 @@ const listTools: ModuleCli = {
             process.exitCode = 1
             return
           }
-          effectiveTools = filterToolsForCaller(allTools, exposureConfig, caller)
+          principal = caller.discoveryOnly ? 'transport discovery only' : 'api key ACL'
+          if (!caller.discoveryOnly) effectiveTools = filterToolsForCaller(allTools, exposureConfig, caller)
         } finally {
           await container.dispose()
         }
       }
       console.log(`\nExposure config: ${JSON.stringify(describeMcpExposureConfig(exposureConfig, allTools))}`)
-      console.log(`Principal: ${apiKeySecret ? 'api key ACL' : 'none (exposure config only)'}`)
+      console.log(`Principal: ${principal}`)
       toolNames = effectiveTools.map((tool) => tool.name)
     }
 

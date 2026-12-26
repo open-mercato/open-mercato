@@ -1,4 +1,7 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readScheduledJobOptimisticLockUpdatedAt as readVersion } from '../optimisticLockReader'
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: jest.fn() }))
 
 const input = { resourceKind: 'scheduler.job', resourceId: 'schedule', tenantId: 'tenant', organizationId: 'selected' }
 
@@ -14,6 +17,16 @@ describe('scheduler optimistic locking', () => {
         { scopeType: 'tenant', tenantId: 'tenant', organizationId: null },
         { scopeType: 'organization', tenantId: 'tenant', organizationId: 'selected' },
       ],
+    })
+  })
+
+  it('reports database failures with a stable code while returning the existing fallback', async () => {
+    const error = new Error('Database unavailable')
+    const findOne = jest.fn().mockRejectedValue(error)
+    await expect(readVersion({ findOne } as never, input)).resolves.toBeNull()
+    expect(reportTelemetryError).toHaveBeenCalledWith(error, {
+      module: 'scheduler',
+      code: 'scheduler.optimistic_lock_read_failed',
     })
   })
 

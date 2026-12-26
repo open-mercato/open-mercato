@@ -1,5 +1,6 @@
 import { acceptsMcpRequest, bindMcpRequestScope } from './mcp-request-scope'
 import { authenticateHttpApiKey } from './http-api-key-auth'
+import { isRolelessMcpTransportKey } from './mcp-transport-key'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
@@ -383,6 +384,26 @@ function buildApiKeyToolContext(
   }
 }
 
+type ApiKeyListCaller = McpExposureCaller & { discoveryOnly?: true }
+
+/**
+ * OpenCode discovers schemas before it has per-call session arguments. Only the
+ * configured, verified, roleless transport key gets this catalog. Never derive
+ * execution features from it or pass this flag to a tool handler.
+ */
+function apiKeyListCaller(
+  key: ApiKey,
+  context: McpToolContext,
+  configured: boolean,
+): ApiKeyListCaller {
+  if (configured && isRolelessMcpTransportKey(key)
+    && context.apiKeyUserId === key.sessionUserId
+    && !context.isSuperAdmin && context.userFeatures.length === 0) {
+    return { features: [], isSuperAdmin: false, discoveryOnly: true }
+  }
+  return { features: context.userFeatures, isSuperAdmin: context.isSuperAdmin }
+}
+
 /**
  * Resolve the `tools/list` principal for an API key secret exactly as the HTTP server does for a
  * request without a session token header. Returns null when the key is unknown or expired.
@@ -390,18 +411,18 @@ function buildApiKeyToolContext(
 export async function resolveApiKeyListCaller(
   container: AwilixContainer,
   apiKeySecret: string
-): Promise<McpExposureCaller | null> {
+): Promise<ApiKeyListCaller | null> {
   const em = container.resolve<EntityManager>('em')
   const apiKeyRecord = await findApiKeyBySecret(em, apiKeySecret)
-  if (!apiKeyRecord) return null
+  if (!apiKeyRecord || !await isStaffTenantActive(em, apiKeyRecord.tenantId)) return null
   const toolContext = buildApiKeyToolContext(apiKeyRecord, container, apiKeySecret)
   const apiKeyContext = await resolveApiKeyContext(apiKeyRecord, toolContext)
   const listContext = apiKeyContext ?? toolContext
-  return { features: listContext.userFeatures, isSuperAdmin: listContext.isSuperAdmin }
+  return apiKeyListCaller(apiKeyRecord, listContext, await isConfiguredDelegationKey(apiKeySecret))
 }
 
 type ListPrincipal = {
-  caller: McpExposureCaller
+  caller: ApiKeyListCaller
   principal: McpAuditPrincipal
   tenantId: string | null
   organizationId: string | null
@@ -411,7 +432,8 @@ type ListPrincipal = {
 
 /**
  * Resolve the principal whose ACL filters `tools/list` for a request.
- * A session token header selects the session user's ACL; otherwise the server API key's ACL applies.
+ * A session header always narrows discovery to the caller's ACL. Without it,
+ * use the configured transport catalog or the ordinary API key's ACL.
  * Returns null when the session token header is present but invalid or expired.
  */
 async function resolveListPrincipal(
@@ -437,7 +459,7 @@ async function resolveListPrincipal(
   const apiKeyContext = await resolveApiKeyContext(apiKeyRecord, toolContext, config.debug)
   const listContext = apiKeyContext ?? toolContext
   return {
-    caller: { features: listContext.userFeatures, isSuperAdmin: listContext.isSuperAdmin },
+    caller: apiKeyListCaller(apiKeyRecord, listContext, canDelegate),
     principal: 'api_key',
     tenantId: listContext.tenantId,
     organizationId: listContext.organizationId,
@@ -494,7 +516,7 @@ function readHandlerAbortSignal(extra: unknown): AbortSignal | undefined {
 
 /**
  * Create a stateless MCP server instance for a single request.
- * Only tools passing the exposure config and the list principal's ACL are registered, so
+ * Only tools passing the exposure config and list principal's discovery policy are registered, so
  * `tools/list` and `tools/call` see the same set. Per-call ACL checks still run at execution time
  * based on the session token provided in each tool call.
  * Returns null when the `x-om-session-token` header is invalid or expired.
@@ -518,7 +540,9 @@ async function createMcpServerForRequest(
   )
 
   const tools = await filterRunnableAgentTools(
-    filterToolsForCaller(listRegistryTools(), exposureConfig, listPrincipal.caller),
+    listPrincipal.caller.discoveryOnly
+      ? listExposedTools(exposureConfig)
+      : filterToolsForCaller(listRegistryTools(), exposureConfig, listPrincipal.caller),
     toolContext.container
   )
   const refusalAudit = createRefusalAudit({
@@ -531,7 +555,7 @@ async function createMcpServerForRequest(
   if (config.debug) {
     logger.debug('Registering tools filtered for list principal (ACL also checked per-call)', {
       toolCount: tools.length,
-      listPrincipal: sessionHeaderToken ? 'session' : 'api_key',
+      listPrincipal: listPrincipal.caller.discoveryOnly ? 'transport_discovery' : listPrincipal.principal,
     })
   }
 

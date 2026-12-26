@@ -25,7 +25,10 @@ export async function GET(req: Request) {
       pageSize: url.searchParams.get('pageSize') || undefined,
     })
 
-    if (!parsed.success) return NextResponse.json({ error: 'Invalid query' }, { status: 400 })
+    if (!parsed.success) {
+      const translate = await resolveErrorTranslate()
+      return NextResponse.json({ error: translate('inbox_ops.errors.invalidQuery', 'Invalid query') }, { status: 400 })
+    }
     const query = parsed.data
     const ctx = await resolveRequestContext(req)
 

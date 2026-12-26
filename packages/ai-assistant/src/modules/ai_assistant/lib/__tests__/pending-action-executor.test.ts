@@ -297,6 +297,35 @@ describe('executePendingActionConfirm', () => {
     })
   })
 
+  it('stores and emits validation paths and type hints without the rejected values', async () => {
+    const action = makeAction({ normalizedInput: { productId: 'p-1', patch: { quantity: 'private input' } } })
+    const repo = makeRepoStub(action)
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const tool = makeTool({
+      handler: async (input) => z.object({
+        patch: z.object({ quantity: z.number({ error: 'private validation diagnostic' }) }),
+      }).parse(input),
+    })
+    const result = await executePendingActionConfirm({
+      action, tool, agent: makeAgent(), ctx: makeCtx(),
+      repo: repo as unknown as AiPendingActionRepository, emitEvent,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.executionResult.error).toEqual({
+      name: 'ZodError', code: 'validation_error', message: 'Tool input validation failed.',
+      details: {
+        issues: [{ code: 'invalid_type', path: ['patch', 'quantity'], message: 'invalid_type', expected: 'number' }],
+        fieldErrors: { 'patch.quantity': ['invalid_type'] },
+      },
+    })
+    expect(repo.current.executionResult).toEqual(result.executionResult)
+    expect(emitEvent).toHaveBeenCalledWith(
+      PENDING_ACTION_CONFIRMED_EVENT_ID,
+      expect.objectContaining({ executionResult: result.executionResult }),
+    )
+    expect(JSON.stringify(emitEvent.mock.calls)).not.toContain('private')
+  })
+
   it('records an opaque returned failure without persisting or emitting tool diagnostics', async () => {
     const action = makeAction()
     const repo = makeRepoStub(action)
@@ -441,7 +470,7 @@ describe('executePendingActionConfirm', () => {
       findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) =>
         where.id === stored.id && where.createdByUserId === stored.createdByUserId ? stored : null,
       ),
-      persist: jest.fn(() => em),
+      persist: jest.fn().mockReturnThis(),
       flush: jest.fn(async () => undefined),
       transactional: async (run: (tx: unknown) => Promise<unknown>) => run(em),
     }

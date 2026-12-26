@@ -173,7 +173,11 @@ export async function receiveInboundWebhook(em: EntityManager, input: InboundRec
                     tenantId: input.tenantId,
                     organizationId: input.organizationId,
                   },
-              { persistent: true, enqueue: { jobId, timeoutMs: remainingMs } },
+              {
+                persistent: true,
+                ...(sourceKey ? { tenantId: input.tenantId, organizationId: input.organizationId } : {}),
+                enqueue: { jobId, timeoutMs: remainingMs },
+              },
             )
           }
         }, remainingMs)

@@ -13,8 +13,8 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { WorkflowDefinition, type WorkflowDefinitionData } from '../data/entities'
 import {
-  createWorkflowDefinitionInputCheckedSchema,
-  updateWorkflowDefinitionInputCheckedSchema,
+  createWorkflowDefinitionWriteSchema,
+  updateWorkflowDefinitionWriteSchema,
   type CreateWorkflowDefinitionApiInput,
   type UpdateWorkflowDefinitionApiInput,
 } from '../data/validators'
@@ -106,7 +106,7 @@ function logDefinition({ result }: { result: WorkflowDefinition }) {
 const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, WorkflowDefinition> = {
   id: CREATE_WORKFLOW_DEFINITION_COMMAND,
   async execute(rawInput, ctx) {
-    const input = await parseDefinitionMutation(createWorkflowDefinitionInputCheckedSchema, rawInput)
+    const input = await parseDefinitionMutation(createWorkflowDefinitionWriteSchema, rawInput)
     await assertNoRecursiveSubWorkflow(input.definition, input.workflowId)
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.create')
     const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
@@ -235,7 +235,7 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
   id: UPDATE_WORKFLOW_DEFINITION_COMMAND,
   async execute({ id: rawId, changes }, ctx) {
     const id = definitionIdSchema.parse(rawId)
-    const input = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, changes)
+    const input = await parseDefinitionMutation(updateWorkflowDefinitionWriteSchema, changes)
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.edit')
     if (id.startsWith('code:')) {
       try {

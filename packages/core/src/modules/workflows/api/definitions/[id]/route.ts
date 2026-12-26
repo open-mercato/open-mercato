@@ -20,8 +20,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowDefinition } from '../../../data/entities'
 import {
-  updateWorkflowDefinitionInputSchema,
-  updateWorkflowDefinitionInputCheckedSchema,
+  updateWorkflowDefinitionWriteSchema,
 } from '../../../data/validators'
 import { serializeWorkflowDefinition, serializeCodeWorkflowDefinition } from '../serialize'
 import {
@@ -228,7 +227,7 @@ export async function PUT(
       )
     }
 
-    const input = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, await readJsonSafe(request))
+    const input = await parseDefinitionMutation(updateWorkflowDefinitionWriteSchema, await readJsonSafe(request))
 
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
@@ -503,13 +502,13 @@ export const openApi = {
     },
     PUT: {
       summary: 'Update workflow definition',
-      description: 'Update an existing workflow definition. Supports partial updates - only provided fields will be updated.',
+      description: 'Update only the supplied fields. Additional metadata.editor fields share a 64 KiB UTF-8 JSON limit. Samples, annotations and fixtures have separate limits.',
       tags: ['Workflows'],
       pathParams: z.object({
         id: z.string().uuid(),
       }),
       requestBody: {
-        schema: updateWorkflowDefinitionInputSchema,
+        schema: updateWorkflowDefinitionWriteSchema,
         example: {
           definition: {
             steps: [

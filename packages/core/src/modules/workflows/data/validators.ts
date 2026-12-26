@@ -1176,7 +1176,7 @@ export const editorAnnotationsSchema = z.object({
 export type WorkflowEditorNoteInput = z.infer<typeof editorNoteSchema>
 export type WorkflowEditorGroupInput = z.infer<typeof editorGroupSchema>
 
-// Workflow metadata
+/** @deprecated For writes use workflowMetadataWriteSchema. Keep this schema for existing records. earliest-removal=0.14.0 */
 export const workflowMetadataSchema = z.object({
   // Only owned-definition.ts attaches generatedBy. Public edits and example fixtures cannot supply ownership.
   tags: z.array(z.string().max(50)).optional(),
@@ -1193,13 +1193,6 @@ export const workflowMetadataSchema = z.object({
     fixtures: z.record(z.string(), startFixtureSchema).optional(),
   }).passthrough().optional(),
 }).superRefine((metadata, ctx) => {
-  // Named fields have independent limits. Cap the passthrough payload too.
-  if (metadata.editor) {
-    const { samples: _samples, annotations: _annotations, fixtures: _fixtures, ...additional } = metadata.editor
-    if (JSON.stringify(additional).length > 65_536) {
-      ctx.addIssue({ code: 'custom', path: ['editor'], message: 'Workflow editor extensions exceed 64 KiB' })
-    }
-  }
   const samples = metadata.editor?.samples
   if (samples && JSON.stringify(samples).length > WORKFLOW_EDITOR_SAMPLES_MAX_CHARS) {
     ctx.addIssue({
@@ -1229,6 +1222,29 @@ export const workflowMetadataSchema = z.object({
       code: 'custom',
       path: ['editor', 'fixtures'],
       message: `A definition may keep at most ${WORKFLOW_START_FIXTURES_MAX_COUNT} start fixtures`,
+    })
+  }
+})
+
+export const WORKFLOW_EDITOR_EXTENSIONS_MAX_BYTES = 65_536
+export const WORKFLOW_DRAFT_MAX_BYTES = 1_048_576
+
+function fitsJsonByteLimit(value: object, maxBytes: number): boolean {
+  const json = JSON.stringify(value)
+  return json.length <= maxBytes && new TextEncoder().encode(json).byteLength <= maxBytes
+}
+
+// Keep the independent limits for samples, annotations and fixtures. Only the
+// remaining editor extension keys share this additional write budget.
+export const workflowMetadataWriteSchema = workflowMetadataSchema.superRefine((metadata, ctx) => {
+  if (!metadata.editor) return
+  const { samples: _samples, annotations: _annotations, fixtures: _fixtures, ...extensions } = metadata.editor
+  if (!fitsJsonByteLimit(extensions, WORKFLOW_EDITOR_EXTENSIONS_MAX_BYTES)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['editor'],
+      message: 'Workflow editor extensions exceed 64 KiB',
+      params: { i18nKey: 'workflows.validation.editorExtensionsTooLarge' },
     })
   }
 })
@@ -1315,7 +1331,7 @@ export const createWorkflowDefinitionInputSchema = z.object({
   effectiveFrom: dateOrNull.optional(),
   effectiveTo: dateOrNull.optional(),
   grantedFeatures: workflowGrantedFeaturesSchema,
-}).strict()
+})
 
 export type CreateWorkflowDefinitionApiInput = z.infer<typeof createWorkflowDefinitionInputSchema>
 
@@ -1356,6 +1372,14 @@ export type UpdateWorkflowDefinitionApiInput = z.infer<typeof updateWorkflowDefi
 export const updateWorkflowDefinitionInputCheckedSchema =
   updateWorkflowDefinitionInputSchema.superRefine(componentHasNoTriggers)
 
+// Preserve each API's original unknown-key policy. Zod strips extra create
+// keys (including caller-supplied scope), while updates remain strict.
+const metadataWriteField = { metadata: workflowMetadataWriteSchema.optional().nullable() }
+export const createWorkflowDefinitionWriteSchema =
+  createWorkflowDefinitionInputSchema.extend(metadataWriteField).superRefine(componentHasNoTriggers)
+export const updateWorkflowDefinitionWriteSchema =
+  updateWorkflowDefinitionInputSchema.extend(metadataWriteField).superRefine(componentHasNoTriggers)
+
 export const workflowDefinitionFilterSchema = z.object({
   workflowId: z.string().optional(),
   workflowName: z.string().optional(),
@@ -1380,14 +1404,21 @@ export type WorkflowDefinitionFilter = z.infer<typeof workflowDefinitionFilterSc
  * must be arrays of objects. Unknown keys (triggers, queries, signals, timers,
  * future fields) pass through untouched so a draft round-trips losslessly.
  * Full validation runs when the draft is promoted via the definition PUT.
+ * @deprecated For writes use workflowDefinitionDraftDataWriteSchema. Keep this schema for reading drafts. earliest-removal=0.14.0
  */
 export const workflowDefinitionDraftDataSchema = z.object({
   steps: z.array(z.record(z.string(), z.unknown())),
   transitions: z.array(z.record(z.string(), z.unknown())),
-}).passthrough().refine(value => JSON.stringify(value).length <= 1_048_576, { message: 'Draft exceeds 1 MiB' })
+}).passthrough()
+
+export const workflowDefinitionDraftDataWriteSchema = workflowDefinitionDraftDataSchema.refine(
+  value => fitsJsonByteLimit(value, WORKFLOW_DRAFT_MAX_BYTES),
+  { message: 'Draft exceeds 1 MiB', params: { i18nKey: 'workflows.validation.draftTooLarge' } },
+)
 
 export type WorkflowDefinitionDraftData = z.infer<typeof workflowDefinitionDraftDataSchema>
 
+/** @deprecated For writes use upsertWorkflowDefinitionDraftWriteSchema. earliest-removal=0.14.0 */
 export const upsertWorkflowDefinitionDraftInputSchema = z.object({
   definition: workflowDefinitionDraftDataSchema,
   metadata: workflowMetadataSchema.optional().nullable(),
@@ -1395,6 +1426,11 @@ export const upsertWorkflowDefinitionDraftInputSchema = z.object({
 }).strict()
 
 export type UpsertWorkflowDefinitionDraftApiInput = z.infer<typeof upsertWorkflowDefinitionDraftInputSchema>
+
+export const upsertWorkflowDefinitionDraftWriteSchema = upsertWorkflowDefinitionDraftInputSchema.extend({
+  definition: workflowDefinitionDraftDataWriteSchema,
+  ...metadataWriteField,
+})
 
 // ============================================================================
 // Test-Step (mock-first dry run) Schemas
@@ -1687,7 +1723,7 @@ export const startWorkflowInputSchema = z.object({
    */
   businessKey: z.string().trim().min(1).max(WORKFLOW_BUSINESS_KEY_MAX_LENGTH).optional(),
   reusePolicy: z.enum(WORKFLOW_BUSINESS_KEY_REUSE_POLICIES).optional(),
-}).strict()
+})
 
 export type StartWorkflowApiInput = z.infer<typeof startWorkflowInputSchema>
 
@@ -1766,7 +1802,7 @@ export const createEventTriggerInputSchema = z.object({
   config: eventTriggerConfigSchema.optional().nullable(),
   enabled: z.boolean().default(true).optional(),
   priority: z.number().int().min(0).max(9999).default(0).optional(),
-}).strict()
+})
 export type CreateEventTriggerApiInput = z.infer<typeof createEventTriggerInputSchema>
 
 export const updateEventTriggerSchema = createEventTriggerSchema.partial().extend({
