@@ -30,6 +30,11 @@ import { WorkflowInstance } from '../../data/entities'
 import { createActivityWorkerHandler } from '../activity-worker-handler'
 import { registerActivityType } from '../activity-registry'
 import { logWorkflowEvent } from '../event-logger'
+import { resumeWorkflowAfterActivities } from '../workflow-executor'
+import {
+  clearRegisteredEmailTransportForTests,
+  registerEmailTransport,
+} from '@open-mercato/shared/lib/email/transport'
 import type { WorkflowActivityJob, WorkflowActivityJobActivity } from '../activity-queue-types'
 
 const mockLogWorkflowEvent = logWorkflowEvent as jest.MockedFunction<typeof logWorkflowEvent>
@@ -249,6 +254,49 @@ describe('Activity Worker Handler (registry dispatch)', () => {
       mockEm,
       expect.objectContaining({ eventType: 'ACTIVITY_FAILED' })
     )
+  })
+
+  test('does not hand a SEND_EMAIL that timed out mid-send back to the queue for a retry (#12442)', async () => {
+    const savedFrom = process.env.EMAIL_FROM
+    process.env.EMAIL_FROM = 'system@example.com'
+    let finishSend: () => void = () => undefined
+    const transportSend = jest.fn(() => new Promise<undefined>((resolve) => {
+      finishSend = () => resolve(undefined)
+    }))
+    registerEmailTransport({ id: 'test', send: transportSend, isConfigured: () => true })
+
+    try {
+      const handler = createActivityWorkerHandler(mockEm, mockContainer)
+      // Resolves instead of rejecting: a rejection is what makes the queue run the job again.
+      await handler(
+        makeJob(
+          makePayload({
+            activityType: 'SEND_EMAIL',
+            activityConfig: { to: 'user@example.com', subject: 'Hello', body: 'Hi' },
+            timeoutMs: 20,
+            retryPolicy: { maxAttempts: 3, initialIntervalMs: 0, backoffCoefficient: 1, maxIntervalMs: 0 },
+          })
+        ),
+        jobCtx
+      )
+
+      expect(transportSend).toHaveBeenCalledTimes(1)
+      expect(mockLogWorkflowEvent).toHaveBeenCalledWith(
+        mockEm,
+        expect.objectContaining({
+          eventType: 'ACTIVITY_FAILED',
+          eventData: expect.objectContaining({
+            error: expect.stringContaining('Activity timeout after 20ms; the email was already handed to the email transport'),
+          }),
+        })
+      )
+      expect(resumeWorkflowAfterActivities).toHaveBeenCalledWith(mockEm, mockContainer, 'instance-1', undefined)
+    } finally {
+      finishSend()
+      clearRegisteredEmailTransportForTests()
+      if (savedFrom === undefined) delete process.env.EMAIL_FROM
+      else process.env.EMAIL_FROM = savedFrom
+    }
   })
 
   test('honors a webhook timeout longer than the 30-second default in the worker', async () => {

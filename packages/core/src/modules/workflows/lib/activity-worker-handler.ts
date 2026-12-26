@@ -33,7 +33,14 @@ import type { StepInstanceStatus } from '../data/entities'
 import type { WorkflowIoContract } from '../data/validators'
 import { logWorkflowEvent } from './event-logger'
 import './activity-registry-bootstrap'
-import { createInvokeAgentTriggerGrantError, CallApiRefusalError, SUB_WORKFLOW_SIGNAL_NAME, type ActivityContext } from './activity-executor'
+import {
+  createActivityTimeoutError,
+  createInvokeAgentTriggerGrantError,
+  CallApiRefusalError,
+  isActivityOutcomeUnknown,
+  SUB_WORKFLOW_SIGNAL_NAME,
+  type ActivityContext,
+} from './activity-executor'
 import { getActivityType, type ActivityExecuteDeps } from './activity-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -250,8 +257,10 @@ export function createActivityWorkerHandler(
         let timerId: NodeJS.Timeout
         const timeoutPromise = new Promise<never>((_, reject) => {
           timerId = setTimeout(() => {
+            // Built before abort(), like executeWithTimeout: it reports a send still in flight.
+            const timeoutError = createActivityTimeoutError(ac.signal, `Activity timeout after ${payload.timeoutMs}ms`)
             ac.abort()
-            reject(new Error(`Activity timeout after ${payload.timeoutMs}ms`))
+            reject(timeoutError)
           }, payload.timeoutMs)
         })
         try {
@@ -316,6 +325,13 @@ export function createActivityWorkerHandler(
 
       if (error instanceof CallApiRefusalError) {
         reportCallApiRefusal(error)
+        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
+        return
+      }
+
+      // The timed-out effect may still complete (e.g. an email already handed to the transport), so a
+      // queue retry could repeat it. Fail the activity on this attempt instead.
+      if (isActivityOutcomeUnknown(error)) {
         await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
         return
       }

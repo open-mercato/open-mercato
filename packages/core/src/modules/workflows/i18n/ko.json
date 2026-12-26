@@ -92,7 +92,7 @@
   "workflows.activities.editActivity": "액티비티 편집",
   "workflows.activities.plural": "액티비티",
   "workflows.activities.retryPolicy": "재시도 정책",
-  "workflows.activities.sendEmailSimulatedHint": "Without a configured email service, delivery is simulated — no email is actually sent.",
+  "workflows.activities.sendEmailSimulatedHint": "Without a configured email service, delivery is simulated — no email is actually sent. A template without a body also needs a custom email service.",
   "workflows.activities.singular": "액티비티",
   "workflows.activities.timeout": "타임아웃",
   "workflows.activities.title": "액티비티",

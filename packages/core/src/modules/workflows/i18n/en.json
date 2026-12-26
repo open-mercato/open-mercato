@@ -92,7 +92,7 @@
   "workflows.activities.editActivity": "Edit Activity",
   "workflows.activities.plural": "Activities",
   "workflows.activities.retryPolicy": "Retry Policy",
-  "workflows.activities.sendEmailSimulatedHint": "Without a configured email service, delivery is simulated — no email is actually sent.",
+  "workflows.activities.sendEmailSimulatedHint": "Without a configured email service, delivery is simulated — no email is actually sent. A template without a body also needs a custom email service.",
   "workflows.activities.singular": "Activity",
   "workflows.activities.timeout": "Timeout",
   "workflows.activities.title": "Activities",

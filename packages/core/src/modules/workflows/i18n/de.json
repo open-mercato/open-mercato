@@ -92,7 +92,7 @@
   "workflows.activities.editActivity": "Aktivität bearbeiten",
   "workflows.activities.plural": "Aktivitäten",
   "workflows.activities.retryPolicy": "Wiederholungsrichtlinie",
-  "workflows.activities.sendEmailSimulatedHint": "Ohne konfigurierten E-Mail-Dienst wird die Zustellung nur simuliert – es wird keine E-Mail gesendet.",
+  "workflows.activities.sendEmailSimulatedHint": "Ohne konfigurierten E-Mail-Dienst wird die Zustellung nur simuliert – es wird keine E-Mail gesendet. Auch eine Vorlage ohne Inhalt erfordert einen eigenen E-Mail-Dienst.",
   "workflows.activities.singular": "Aktivität",
   "workflows.activities.timeout": "Zeitlimit",
   "workflows.activities.title": "Aktivitäten",
