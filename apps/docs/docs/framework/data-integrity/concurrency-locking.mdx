@@ -44,13 +44,17 @@ The guard is still strictly additive at runtime:
 
 - Requests that omit the `x-om-ext-optimistic-lock-expected-updated-at`
   header continue to pass through unchanged (no 409, no behavior change).
-- The only client surface that automatically sends the header is
-  `CrudForm` with `optimisticLockUpdatedAt` set, plus any code that
-  explicitly calls `buildOptimisticLockHeader(...)`.
+- Two client surfaces send the header:
+  - `CrudForm`, automatically, whenever it has a version: the
+    `optimisticLockUpdatedAt` prop if passed, otherwise
+    `initialValues.updatedAt` (or `initialValues.updated_at`). An edit form
+    whose `initialValues` include `updatedAt` is therefore locked with no
+    extra wiring. Pass `disableOptimisticLock` to opt a form out.
+  - Any code that explicitly calls `buildOptimisticLockHeader(...)`.
 
-That means default ON gives every page access to the protection without
-forcing pages to start receiving 409s before they have wired the round-
-trip.
+That means default ON gives every page access to the protection. A custom
+page that sends no header, or a `CrudForm` that receives no `updatedAt`,
+keeps last-write-wins until it wires the round-trip.
 
 ## Opting out
 
@@ -340,8 +344,8 @@ time. The remaining work is the client + env + tests:
    (most `serializeEntity` helpers already do).
 2. Wire the client page(s) to use `buildOptimisticLockHeader(...)` and
    surface 409s with `surfaceRecordConflict(err, t)` from
-   `@open-mercato/ui/backend/conflicts` — or pass
-   `optimisticLockUpdatedAt={record.updatedAt}` to `CrudForm`, which
+   `@open-mercato/ui/backend/conflicts` — or include `updatedAt` in the
+   `CrudForm` `initialValues` (or pass `optimisticLockUpdatedAt`), which
    merges the header into every PUT/PATCH/DELETE the form issues and routes
    the conflict to the shared bar automatically.
 3. Add `<entityType>` to `OM_OPTIMISTIC_LOCK` in your deployment, or
