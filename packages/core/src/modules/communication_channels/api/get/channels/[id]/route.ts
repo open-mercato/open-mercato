@@ -7,6 +7,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CommunicationChannel } from '../../../../data/entities'
+import { getChannelAdapter } from '../../../../lib/adapter-registry-singleton'
 import {
   ChannelAccessDeniedError,
   assertCanAccessChannel,
@@ -89,6 +90,11 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     throw err
   }
 
+  const snapshotRecipientFormat = (channel.capabilities as { recipientFormat?: unknown } | null)?.recipientFormat
+  const recipientFormat =
+    getChannelAdapter(channel.providerKey)?.capabilities?.recipientFormat ??
+    (snapshotRecipientFormat === 'provider-native' ? 'provider-native' : 'email')
+
   return NextResponse.json({
     id: channel.id,
     providerKey: channel.providerKey,
@@ -98,6 +104,9 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     credentialsRef: channel.credentialsRef ?? null,
     capabilities: channel.capabilities ?? null,
     isActive: channel.isActive,
+    status: channel.status,
+    recipientFormat,
+    isPersonal: channel.userId != null,
     organizationId: channel.organizationId ?? null,
     createdAt: channel.createdAt?.toISOString?.() ?? null,
     updatedAt: channel.updatedAt?.toISOString?.() ?? null,
