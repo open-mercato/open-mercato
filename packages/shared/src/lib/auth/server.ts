@@ -275,6 +275,16 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     }
 
     const isSessionBoundKey = isSessionBoundApiKey(record) || Boolean(record.sessionToken)
+    const hasActingUser = record.actingUserId !== null && record.actingUserId !== undefined
+    const actingUserId = typeof record.actingUserId === 'string' ? record.actingUserId.trim() : ''
+    if (hasActingUser && (!actingUserId || !record.tenantId)) {
+      cache.setMiss(secret)
+      return null
+    }
+    if (isSessionBoundKey && hasActingUser && (record.sessionUserId?.trim() || '') !== actingUserId) {
+      cache.setMiss(secret)
+      return null
+    }
     const roleIds = await resolveApiKeyRoleIds(em, record)
     const roles = roleIds.length
       ? await em.find(Role, { id: { $in: roleIds }, deletedAt: null })
@@ -295,7 +305,7 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     const keyTenantId = typeof record.tenantId === 'string' && record.tenantId.trim().length > 0
       ? record.tenantId.trim()
       : null
-    if (keyTenantId && liveRoleIds.length && !keyOrganizationId && !record.sessionUserId) {
+    if (keyTenantId && liveRoleIds.length && !keyOrganizationId && !record.sessionUserId && !hasActingUser) {
       const superAcls = await em.find(
         RoleAcl,
         {
@@ -378,6 +388,18 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
       }
     }
 
+    if (hasActingUser && !isSessionBoundKey) {
+      const actingUser = await findOneWithDecryption(em, User, {
+        id: actingUserId,
+        tenantId: record.tenantId,
+        deletedAt: null,
+      }, { refresh: true }, { tenantId: record.tenantId ?? null, organizationId: record.organizationId ?? null })
+      if (!actingUser || (actingUser.tenantId ?? null) !== (record.tenantId ?? null)) {
+        cache.setMiss(secret)
+        return null
+      }
+    }
+
     const auth: Exclude<AuthContext, null> = {
       sub: `api_key:${record.id}`,
       tenantId: record.tenantId ?? null,
@@ -389,10 +411,10 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
       keyName: record.name,
       ...(actualUserId ? { userId: actualUserId } : {}),
     }
-    if (!isSessionBoundKey) {
+    if (!isSessionBoundKey && !hasActingUser) {
       regularApiKeyAuthContexts.add(auth)
       cache.setSuccess(secret, auth, record.expiresAt ? record.expiresAt.getTime() : null)
-    } else if (!verifiedSessionKeyId) {
+    } else if (isSessionBoundKey && !verifiedSessionKeyId) {
       cache.setSuccess(secret, { keyId: record.id, sessionBound: true }, record.expiresAt ? record.expiresAt.getTime() : null)
     }
     return auth

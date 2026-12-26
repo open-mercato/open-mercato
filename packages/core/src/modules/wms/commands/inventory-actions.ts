@@ -38,7 +38,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { decimalToString } from '@open-mercato/shared/lib/decimal'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   onTransactionLifetimeComplete,
   ownsTransactionLifetime,
@@ -1260,26 +1260,59 @@ export async function applyInventoryMoveInTransaction(
   if (input.lotId) {
     await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
   }
-  const sourceBalance = await findExactBalanceForUpdate(trx, scope, {
-    warehouseId: input.warehouseId,
-    locationId: input.fromLocationId,
-    catalogVariantId: input.catalogVariantId,
-    lotId: input.lotId,
-    serialNumber: input.serialNumber,
-  })
+  await lockCatalogVariantForStockWrite(trx, scope, input.catalogVariantId)
+  // Lock existing source and target balances in canonical D-R5-AV7 order
+  // (`createdAt ASC, id ASC`) so concurrent opposite-direction moves and
+  // concurrent reserve/putaway transactions never AB-BA deadlock once
+  // warehouse-row locks are shared (`PESSIMISTIC_READ`).
+  const existingBalances = await findWithDecryption(
+    trx,
+    InventoryBalance,
+    {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      warehouse: input.warehouseId,
+      location: { $in: [input.fromLocationId, input.toLocationId] },
+      catalogVariantId: input.catalogVariantId,
+      lot: input.lotId ?? null,
+      serialNumber: input.serialNumber ?? null,
+      deletedAt: null,
+    },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { createdAt: 'asc', id: 'asc' } },
+    scope,
+  )
+  const balanceLocationId = (balance: InventoryBalance) =>
+    typeof balance.location === 'string' ? balance.location : balance.location.id
+  const sourceBalance =
+    existingBalances.find((balance) => balanceLocationId(balance) === input.fromLocationId) ?? null
   if (!sourceBalance) {
     throw new CrudHttpError(409, { error: 'insufficient_stock' })
   }
   const sourceBalanceAction = 'updated' as const
-  const targetResult = await upsertBalanceBucket(trx, scope, {
-    warehouseId: input.warehouseId,
-    locationId: input.toLocationId,
-    catalogVariantId: input.catalogVariantId,
-    lotId: input.lotId,
-    serialNumber: input.serialNumber,
-  }, sourceBalance)
-  const targetBalance = targetResult.balance
-  const targetBalanceAction = targetResult.created ? ('created' as const) : ('updated' as const)
+  const existingTargetBalance =
+    existingBalances.find((balance) => balanceLocationId(balance) === input.toLocationId) ?? null
+  let targetBalance: InventoryBalance
+  let targetBalanceAction: 'created' | 'updated'
+  if (existingTargetBalance) {
+    targetBalance = existingTargetBalance
+    targetBalanceAction = 'updated'
+  } else {
+    const targetBucket: BalanceBucketInput = {
+      warehouseId: input.warehouseId,
+      locationId: input.toLocationId,
+      catalogVariantId: input.catalogVariantId,
+      lotId: input.lotId,
+      serialNumber: input.serialNumber,
+    }
+    const lockedTarget = await lockBalanceBucket(trx, scope, targetBucket)
+    if (lockedTarget) {
+      targetBalance = lockedTarget
+      targetBalanceAction = 'updated'
+    } else {
+      targetBalance = await createBalanceBucket(trx, scope, targetBucket, sourceBalance)
+      targetBalanceAction = 'created'
+    }
+  }
   const performedAt = input.performedAt ?? new Date()
   const receivedAt = await resolveReceivedAtForBalance(trx, sourceBalance, scope, performedAt)
   const movementInput: MovementMutationInput = {

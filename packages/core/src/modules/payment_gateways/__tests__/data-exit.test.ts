@@ -170,6 +170,7 @@ describe('payment_gateways data-exit GDPR return declaration', () => {
         client_secret: 'pi_live_123456_secret_LIVE_CLIENT_SECRET',
         amount: '149.90',
         captured_amount: '149.90',
+        refunded_amount: '0',
         currency_code: 'EUR',
         gateway_metadata: {
           clientSession: { token: 'SECRET_SESSION_BLOB' },
@@ -208,6 +209,7 @@ describe('payment_gateways data-exit GDPR return declaration', () => {
       gateway_status: 'succeeded',
       amount: '149.90',
       captured_amount: '149.90',
+      refunded_amount: '0',
       currency_code: 'EUR',
       last_webhook_at: '2026-12-10T10:00:00.000Z',
       last_polled_at: '2026-12-10T10:05:00.000Z',

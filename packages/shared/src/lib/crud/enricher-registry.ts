@@ -21,8 +21,14 @@ export interface EnricherSurfaceSelector {
 }
 
 const GLOBAL_ENRICHERS_KEY = '__openMercatoResponseEnrichers__'
+const GLOBAL_WATCHED_TABLES_KEY = '__openMercatoEnricherWatchedTables__'
+
+export const VALID_SQL_TABLE_NAME = /^[a-z][a-z0-9_]{0,62}$/
+
+const EMPTY_WATCHED_TABLES: ReadonlySet<string> = new Set<string>()
 
 let _enricherEntries: EnricherRegistryEntry[] | null = null
+let _watchedTables: ReadonlySet<string> | null = null
 
 function readGlobalEnrichers(): EnricherRegistryEntry[] | null {
   try {
@@ -41,6 +47,49 @@ function writeGlobalEnrichers(entries: EnricherRegistryEntry[]) {
   }
 }
 
+function readGlobalWatchedTables(): ReadonlySet<string> | null {
+  try {
+    const value = (globalThis as Record<string, unknown>)[GLOBAL_WATCHED_TABLES_KEY]
+    return value instanceof Set ? (value as ReadonlySet<string>) : null
+  } catch {
+    return null
+  }
+}
+
+function writeGlobalWatchedTables(tables: ReadonlySet<string>) {
+  try {
+    ;(globalThis as Record<string, unknown>)[GLOBAL_WATCHED_TABLES_KEY] = tables
+  } catch {
+    // ignore global assignment failures
+  }
+}
+
+function validateAndCollectPresenceGuardTables(enricher: ResponseEnricher, target: Set<string>): void {
+  const guard = enricher.presenceGuard
+  if (!guard) return
+
+  if (!Array.isArray(guard.tables) || guard.tables.length === 0) {
+    throw new Error(
+      `ResponseEnricher "${enricher.id}" declares presenceGuard with an empty tables list`,
+    )
+  }
+
+  if (enricher.cacheableOnListHit === true) {
+    throw new Error(
+      `ResponseEnricher "${enricher.id}" cannot combine presenceGuard with cacheableOnListHit: true`,
+    )
+  }
+
+  for (const table of guard.tables) {
+    if (typeof table !== 'string' || !VALID_SQL_TABLE_NAME.test(table)) {
+      throw new Error(
+        `ResponseEnricher "${enricher.id}" declares invalid presenceGuard table name "${String(table)}"`,
+      )
+    }
+    target.add(table)
+  }
+}
+
 /**
  * Register response enrichers from all modules.
  * Called during bootstrap after generated enrichers are imported.
@@ -50,14 +99,34 @@ export function registerResponseEnrichers(
 ) {
   const finalEntries = applyResponseEnricherOverridesToEntries(entries)
   const flat: EnricherRegistryEntry[] = []
+  const watchedTables = new Set<string>()
   for (const entry of finalEntries) {
     for (const enricher of entry.enrichers) {
+      validateAndCollectPresenceGuardTables(enricher, watchedTables)
       flat.push({ moduleId: entry.moduleId, enricher })
     }
   }
   flat.sort((a, b) => (b.enricher.priority ?? 0) - (a.enricher.priority ?? 0))
   _enricherEntries = flat
+  _watchedTables = watchedTables
   writeGlobalEnrichers(flat)
+  writeGlobalWatchedTables(watchedTables)
+}
+
+/**
+ * Get the set of physical SQL table names watched by registered presence-guarded enrichers.
+ */
+export function getEnricherWatchedTables(): ReadonlySet<string> {
+  const globalTables = readGlobalWatchedTables()
+  if (globalTables) return globalTables
+  return _watchedTables ?? EMPTY_WATCHED_TABLES
+}
+
+/**
+ * Check whether a physical SQL table name is watched by any registered presence-guarded enricher.
+ */
+export function isEnricherWatchedTable(tableName: string): boolean {
+  return getEnricherWatchedTables().has(tableName)
 }
 
 /**
