@@ -11,6 +11,11 @@ import type { GatewayTransaction } from '../../data/entities'
 import { createPaymentGatewayService } from '../gateway-service'
 import handleStatusPoll from '../../workers/status-poller'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),

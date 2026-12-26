@@ -6,6 +6,11 @@ import { createPaymentGatewayService } from '@open-mercato/core/modules/payment_
 import { tpayAdapterV1 } from '../lib/adapters/v1'
 import handleStatusPoll from '../workers/status-poller'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),

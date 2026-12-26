@@ -18,6 +18,11 @@ import handleStripeWebhookJob from '../workers/webhook-processor'
 const mockResolve = jest.fn()
 const mockEnqueue = jest.fn()
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({ resolve: mockResolve })),
 }))

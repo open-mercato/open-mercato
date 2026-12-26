@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { createRoutedQueueProducer } from '@open-mercato/queue'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { UnifiedPaymentStatus } from '@open-mercato/shared/modules/payment_gateways/types'
@@ -29,6 +30,21 @@ const deliverySchema = z.object({
 type Delivery = z.infer<typeof deliverySchema>
 const DELIVERY_LEASE_MS = 60_000
 
+export const paymentStatusRecoverySchema = z.object({
+  id: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+})
+type RecoveryTarget = z.infer<typeof paymentStatusRecoverySchema>
+type RecoveryJob = { statusDelivery: RecoveryTarget }
+let recoveryQueue: ReturnType<typeof createRoutedQueueProducer<RecoveryJob>> | undefined
+
+async function scheduleRecovery(target: RecoveryTarget, jobId: string, delayMs: number) {
+  recoveryQueue ??= createRoutedQueueProducer<RecoveryJob>('payment-gateways-status-poller')
+  const { id, tenantId, organizationId } = target
+  await recoveryQueue.enqueue({ statusDelivery: { id, tenantId, organizationId } }, { jobId, delayMs })
+}
+
 function readPending(transaction: GatewayTransaction) {
   const { pendingStatusEvents } = readGatewayMetadata(transaction.gatewayMetadata)
   return pendingStatusEvents === undefined ? [] : deliverySchema.array().parse(pendingStatusEvents)
@@ -50,7 +66,7 @@ function saveAndClaim(transaction: GatewayTransaction, pending: Delivery[], clai
   return available ? delivery : null
 }
 
-export function stagePaymentStatusEvents(
+export async function stagePaymentStatusEvents(
   transaction: GatewayTransaction,
   nextStatus: UnifiedPaymentStatus,
   previousStatus?: UnifiedPaymentStatus,
@@ -61,12 +77,15 @@ export function stagePaymentStatusEvents(
   if (nextStatus !== 'pending' && nextStatus !== 'unknown') {
     pending.push({ deliveryId: randomUUID(), status: nextStatus, previousStatus: impliedCaptureStatus ?? previousStatus })
   }
-  return saveAndClaim(transaction, pending, true)
+  const delivery = saveAndClaim(transaction, pending, true)
+  const staged = pending.at(-1)
+  if (staged) await scheduleRecovery(transaction, staged.deliveryId, DELIVERY_LEASE_MS)
+  return delivery
 }
 
 async function updatePendingEvents(
   em: EntityManager,
-  transaction: GatewayTransaction,
+  transaction: RecoveryTarget,
   attempted?: Delivery,
   delivered = false,
 ) {
@@ -84,9 +103,17 @@ async function updatePendingEvents(
       else delete head.leasedUntil
     }
     const next = saveAndClaim(current, pending, !attempted || delivered)
+    if (!attempted && !next && head.leasedUntil) {
+      await scheduleRecovery(current, `${head.deliveryId}-${head.leasedUntil}`, Math.max(1, head.leasedUntil - Date.now()))
+    }
     await manager.flush()
-    return next
+    return { current, next }
   })
+}
+
+export async function recoverPaymentStatusEvents(em: EntityManager, target: RecoveryTarget) {
+  const claimed = await updatePendingEvents(em, target)
+  if (claimed?.next) await deliverPaymentStatusEvents(em, claimed.current, claimed.next)
 }
 
 export async function deliverPaymentStatusEvents(
@@ -95,7 +122,7 @@ export async function deliverPaymentStatusEvents(
   first?: Delivery | null,
 ) {
   let delivery = first === undefined && hasPendingStatusEvents(transaction)
-    ? await updatePendingEvents(em, transaction)
+    ? (await updatePendingEvents(em, transaction))?.next
     : first
   while (delivery) {
     const attempted = delivery
@@ -108,8 +135,8 @@ export async function deliverPaymentStatusEvents(
         tenantId: transaction.tenantId,
         deliveryId: delivery.deliveryId,
         ...(delivery.previousStatus ? { previousStatus: delivery.previousStatus } : {}),
-      }, organizationEventScope(transaction))
-      delivery = await updatePendingEvents(em, transaction, attempted, true)
+      }, { ...organizationEventScope(transaction), persistent: true, enqueue: { jobId: delivery.deliveryId } })
+      delivery = (await updatePendingEvents(em, transaction, attempted, true))?.next
     } catch (error) {
       await updatePendingEvents(em, transaction, attempted, false)
       throw error

@@ -11,6 +11,11 @@ import {
 import type { GatewayTransaction } from '../../data/entities'
 import { createPaymentGatewayService } from '../gateway-service'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),
@@ -197,6 +202,7 @@ function buildConcurrentService(transaction: GatewayTransaction) {
       return originalFind(manager, entity, where, options, encryptionScope)
     }
     if (options?.lockMode === LockMode.PESSIMISTIC_WRITE) {
+      if (typeof where === 'object' && where && 'capturedAmount' in where) reservationAttempted.resolve()
       while (lockOwner && lockOwner !== manager) await lockReleased.promise
       if (lockOwner !== manager) {
         lockOwner = manager as unknown as Manager
@@ -882,6 +888,7 @@ describe('payment gateway service — cumulative capture ceiling (#4487)', () =>
 
 describe('payment gateway service — refund webhook that overtakes the capture', () => {
   const emitted: Array<{ eventId: string; previousStatus: unknown; scope: unknown }> = []
+  const deliveryScope = { ...scope, persistent: true, enqueue: { jobId: expect.any(String) } }
 
   beforeAll(() => {
     setGlobalEventBus({
@@ -918,8 +925,8 @@ describe('payment gateway service — refund webhook that overtakes the capture'
 
     expect(transaction.unifiedStatus).toBe(refundStatus)
     expect(transaction.capturedAmount).toBe('100')
-    const expectedEvents = [{ eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus, scope }]
-    expectedEvents.push({ eventId: `payment_gateways.payment.${refundStatus}`, previousStatus: 'captured', scope })
+    const expectedEvents = [{ eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus, scope: deliveryScope }]
+    expectedEvents.push({ eventId: `payment_gateways.payment.${refundStatus}`, previousStatus: 'captured', scope: deliveryScope })
     expect(emitted).toEqual(expectedEvents)
   })
 
@@ -962,7 +969,7 @@ describe('payment gateway service — refund webhook that overtakes the capture'
 
     expect(transaction.unifiedStatus).toBe('refunded')
     expect(transaction.capturedAmount).toBe('40.0000')
-    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_captured', scope }])
+    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_captured', scope: deliveryScope }])
   })
 
   it.each<UnifiedPaymentStatus>(['cancelled', 'failed', 'expired', 'refunded'])(

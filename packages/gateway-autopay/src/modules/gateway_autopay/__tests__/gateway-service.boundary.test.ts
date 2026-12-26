@@ -8,6 +8,11 @@ import { deriveMessageId, sanitizeOrderId } from '../lib/autopay-client'
 import { computeAutopayHash } from '../lib/hash'
 import { cancelResponseXml, refundResponseXml, statusResponseXml } from './support/autopay-xml'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),

@@ -377,7 +377,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           idempotencyKey: prepared.claim.providerIdempotencyKey,
         })
         let completionResult = result
-        let pendingDelivery: ReturnType<typeof stagePaymentStatusEvents> = null
+        let pendingDelivery: Awaited<ReturnType<typeof stagePaymentStatusEvents>> = null
         providerInvoked = true
         const statusChanged = await completePaymentOperation(
           targetEm,
@@ -413,7 +413,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
               incompatibleConcurrentStatus = current.unifiedStatus as UnifiedPaymentStatus
             }
             if (outcome === 'applied' && !incompatibleConcurrentStatus) {
-              pendingDelivery = stagePaymentStatusEvents(current, result.status)
+              pendingDelivery = await stagePaymentStatusEvents(current, result.status)
             }
             return {
               statusChanged: outcome === 'applied' && !settlementConflict,
@@ -984,7 +984,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           locked.lastPolledAt = polledAt
         }
         const delivery = result.applied
-          ? stagePaymentStatusEvents(locked, status.status, result.previousStatus, result.impliedCaptureStatus)
+          ? await stagePaymentStatusEvents(locked, status.status, result.previousStatus, result.impliedCaptureStatus)
           : undefined
         if (result.applied || result.amountChanged || result.conflict) await tx.flush()
         return { ...result, locked, delivery }
@@ -1073,7 +1073,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         }
         locked.lastWebhookAt = new Date()
         const delivery = result.applied
-          ? stagePaymentStatusEvents(locked, update.unifiedStatus, result.previousStatus, result.impliedCaptureStatus)
+          ? await stagePaymentStatusEvents(locked, update.unifiedStatus, result.previousStatus, result.impliedCaptureStatus)
           : undefined
         await tx.flush()
         return { transaction: locked, ...result, delivery }

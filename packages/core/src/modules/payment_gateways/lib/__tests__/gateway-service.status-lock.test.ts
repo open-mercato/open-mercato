@@ -11,6 +11,11 @@ import { createPaymentGatewayService } from '../gateway-service'
 
 const mockReportError = jest.fn()
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
@@ -612,7 +617,7 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(committed.capturedAmount).toBe('100')
       expect(findCallsWith((options) => (
         options?.lockMode === LockMode.PESSIMISTIC_WRITE && options?.refresh === true
-      ))).toHaveLength(1)
+      ))).toHaveLength(2)
     })
 
     it.each([
