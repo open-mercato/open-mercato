@@ -31,6 +31,8 @@ function fixture(options: { existingUser?: boolean; existingIdentity?: boolean; 
     tenantId: 'tenant-1',
     isActive: true,
     jitEnabled: false,
+    autoLinkByEmail: true,
+    allowedDomains: ['example.com'],
     authorizationUserId: 'config-author',
     deletedAt: null,
     ...options.config,
@@ -334,6 +336,95 @@ describe('SCIM authority boundaries', () => {
       await service.patchUser('identity-1', [{ op: 'replace', path: 'active', value: true }], scope, baseUrl)
       expect(em.count).not.toHaveBeenCalled()
       expect(user.isConfirmed).toBe(false)
+    })
+  })
+
+  describe('enforces autoLinkByEmail and allowedDomains on SCIM createUser (#13978)', () => {
+    it('refuses linking an existing account when autoLinkByEmail is disabled', async () => {
+      const { service, scope, user, em } = fixture({
+        existingUser: true,
+        config: { autoLinkByEmail: false, allowedDomains: ['example.com'] },
+      })
+
+      await expect(service.createUser({
+        userName: user.email,
+        externalId: 'attacker-subject',
+        active: false,
+      }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 403 })
+
+      expect(em.create).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(em.nativeDelete).not.toHaveBeenCalled()
+    })
+
+    it('refuses linking an existing account when allowedDomains is empty or does not match', async () => {
+      for (const allowedDomains of [[], ['other.example.com'], ['sub.example.com']]) {
+        const { service, scope, user, em, authorization } = fixture({
+          existingUser: true,
+          config: { autoLinkByEmail: true, allowedDomains },
+        })
+
+        await expect(service.createUser({
+          userName: user.email,
+          externalId: 'attacker-subject',
+        }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 403 })
+
+        expect(authorization.assertAccount).not.toHaveBeenCalled()
+        expect(em.create).not.toHaveBeenCalled()
+        expect(em.persist).not.toHaveBeenCalled()
+      }
+    })
+
+    it('refuses creating a new user when the email domain is not in allowedDomains', async () => {
+      for (const email of ['new@disallowed.example.com', 'new@sub.example.com', 'not-an-email', 'a@b@example.com']) {
+        const { service, scope, em, authorization } = fixture({
+          existingUser: false,
+          config: { autoLinkByEmail: true, allowedDomains: ['example.com'] },
+        })
+
+        await expect(service.createUser({
+          userName: email,
+          externalId: 'new-ext',
+        }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 403 })
+
+        expect(authorization.assertConfiguration).not.toHaveBeenCalled()
+        expect(em.create).not.toHaveBeenCalled()
+        expect(em.persist).not.toHaveBeenCalled()
+      }
+    })
+
+    it('allows creating a new user on an allowed domain even when autoLinkByEmail is disabled', async () => {
+      const { service, scope, em } = fixture({
+        existingUser: false,
+        config: { autoLinkByEmail: false, allowedDomains: ['Example.COM'] },
+      })
+
+      const result = await service.createUser({
+        userName: 'brand-new@example.com',
+        externalId: 'brand-new-ext',
+      }, scope, baseUrl)
+
+      expect(result.status).toBe(201)
+      expect(em.create).toHaveBeenCalledWith(User, expect.objectContaining({ email: 'brand-new@example.com' }))
+      expect(em.create).toHaveBeenCalledWith(SsoIdentity, expect.objectContaining({ userId: 'new-user', idpSubject: 'brand-new-ext' }))
+    })
+
+    it('links an existing account when autoLinkByEmail is enabled and the email domain is allowed (case-insensitive)', async () => {
+      const { service, scope, user, em } = fixture({
+        existingUser: true,
+        config: { autoLinkByEmail: true, allowedDomains: ['EXAMPLE.COM'] },
+      })
+
+      const result = await service.createUser({
+        userName: 'STAFF@Example.Com',
+        externalId: 'staff-ext-id',
+      }, scope, baseUrl)
+
+      expect(result.status).toBe(201)
+      expect(em.create).toHaveBeenCalledWith(SsoIdentity, expect.objectContaining({
+        userId: user.id,
+        idpSubject: 'staff-ext-id',
+      }))
     })
   })
 })
