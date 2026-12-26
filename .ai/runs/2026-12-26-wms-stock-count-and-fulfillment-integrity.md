@@ -44,5 +44,11 @@ A stale write can erase a receipt. A retry can double stock. A stale selection o
 
 ### Phase 4 - Verification
 
-- [ ] 4.1 Verify regression cases and integration coverage
-- [ ] 4.2 Run the repository validation commands and record results
+- [x] 4.1 Verify regression cases and integration coverage (c443859f80)
+- [x] 4.2 Run the repository validation commands and record results (c443859f80)
+
+## Verification
+
+The local runner passed generation, package builds, translation checks, type checking and 1,814 tests in 174 suites including PostgreSQL, WMS Sales and the explicit sort comparator check. The production build passed before the final two import corrections.
+
+The first workspace pass found a missing explicit sort comparator and a macOS runtime mismatch in the isolated app-generator tests. The first 41-case Playwright pass had 37 passes, two import compatibility failures, a pending worker job and an order timeout. The corrections retain stale-delta rejection and round additive receipts once. See [the pull request](https://github.com/open-mercato/open-mercato/pull/14380) for the Node 24 rerun, production checks and operator evidence.
