@@ -1,13 +1,34 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { renderHook } from '@testing-library/react'
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import { Dialog, DialogContent, DialogTitle } from '../../primitives/dialog'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../primitives/select'
 import { useDialogKeyHandler } from '../useDialogKeyHandler'
 
-function makeEvent(key: string, modifiers: { metaKey?: boolean; ctrlKey?: boolean } = {}): React.KeyboardEvent {
+function makeEvent(
+  key: string,
+  options: {
+    metaKey?: boolean
+    ctrlKey?: boolean
+    defaultPrevented?: boolean
+    nativeDefaultPrevented?: boolean
+    isComposing?: boolean
+    currentTarget?: EventTarget
+    target?: EventTarget
+  } = {},
+): React.KeyboardEvent {
   return {
     key,
-    metaKey: modifiers.metaKey ?? false,
-    ctrlKey: modifiers.ctrlKey ?? false,
+    metaKey: options.metaKey ?? false,
+    ctrlKey: options.ctrlKey ?? false,
+    defaultPrevented: options.defaultPrevented ?? false,
+    nativeEvent: {
+      defaultPrevented: options.nativeDefaultPrevented ?? false,
+      isComposing: options.isComposing ?? false,
+    },
+    currentTarget: options.currentTarget,
+    target: options.target,
     preventDefault: jest.fn(),
   } as unknown as React.KeyboardEvent
 }
@@ -75,5 +96,211 @@ describe('useDialogKeyHandler', () => {
     const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
     result.current(makeEvent('Tab'))
     expect(onCancel).not.toHaveBeenCalled()
+  })
+
+  it('ignores Escape when defaultPrevented is already true', () => {
+    const onCancel = jest.fn()
+    const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+    const event = makeEvent('Escape', { defaultPrevented: true })
+    result.current(event)
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('ignores Escape when nativeEvent.defaultPrevented is true', () => {
+    const onCancel = jest.fn()
+    const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+    const event = makeEvent('Escape', { nativeDefaultPrevented: true })
+    result.current(event)
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('ignores Escape and Cmd+Enter during IME composition', () => {
+    const onCancel = jest.fn()
+    const onConfirm = jest.fn()
+    const { result } = renderHook(() => useDialogKeyHandler({ onCancel, onConfirm }))
+
+    const escEvent = makeEvent('Escape', { isComposing: true })
+    result.current(escEvent)
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(escEvent.preventDefault).not.toHaveBeenCalled()
+
+    const enterEvent = makeEvent('Enter', { metaKey: true, isComposing: true })
+    result.current(enterEvent)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(enterEvent.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('ignores Escape and Cmd+Enter bubbling from a portaled element outside currentTarget', () => {
+    const onCancel = jest.fn()
+    const onConfirm = jest.fn()
+    const dialog = document.createElement('div')
+    const portaledOption = document.createElement('div')
+    const { result } = renderHook(() => useDialogKeyHandler({ onCancel, onConfirm }))
+
+    const escEvent = makeEvent('Escape', { currentTarget: dialog, target: portaledOption })
+    result.current(escEvent)
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(escEvent.preventDefault).not.toHaveBeenCalled()
+
+    const enterEvent = makeEvent('Enter', { metaKey: true, currentTarget: dialog, target: portaledOption })
+    result.current(enterEvent)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(enterEvent.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('ignores Escape when target is inside a nested popper layer within currentTarget', () => {
+    const onCancel = jest.fn()
+    const dialog = document.createElement('div')
+    const popper = document.createElement('div')
+    popper.setAttribute('data-radix-popper-content-wrapper', '')
+    const option = document.createElement('button')
+    popper.appendChild(option)
+    dialog.appendChild(popper)
+    const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+
+    const event = makeEvent('Escape', { currentTarget: dialog, target: option })
+    result.current(event)
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('still cancels on Escape when currentTarget itself is hosted inside a popper wrapper', () => {
+    const onCancel = jest.fn()
+    const outerPopper = document.createElement('div')
+    outerPopper.setAttribute('data-radix-popper-content-wrapper', '')
+    const surface = document.createElement('div')
+    const input = document.createElement('input')
+    surface.appendChild(input)
+    outerPopper.appendChild(surface)
+    const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+
+    const event = makeEvent('Escape', { currentTarget: surface, target: input })
+    result.current(event)
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['combobox', { role: 'combobox', 'aria-expanded': 'true' }],
+    ['menu trigger', { 'aria-haspopup': 'menu', 'aria-expanded': 'true' }],
+    ['dialog trigger', { 'aria-haspopup': 'dialog', 'aria-expanded': 'true' }],
+  ])('ignores Escape while an inner %s is expanded', (_label, attrs) => {
+    const onCancel = jest.fn()
+    const dialog = document.createElement('div')
+    const trigger = document.createElement('button')
+    for (const [k, v] of Object.entries(attrs)) {
+      trigger.setAttribute(k, v)
+    }
+    dialog.appendChild(trigger)
+    const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+
+    const event = makeEvent('Escape', { currentTarget: dialog, target: trigger })
+    result.current(event)
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('still cancels on Escape when an expanded accordion or aria-haspopup="false" disclosure is inside currentTarget', () => {
+    const onCancel = jest.fn()
+    const dialog = document.createElement('div')
+    const accordionTrigger = document.createElement('button')
+    accordionTrigger.setAttribute('aria-expanded', 'true')
+    const disclosureTrigger = document.createElement('button')
+    disclosureTrigger.setAttribute('aria-haspopup', 'false')
+    disclosureTrigger.setAttribute('aria-expanded', 'true')
+    dialog.appendChild(accordionTrigger)
+    dialog.appendChild(disclosureTrigger)
+    const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+
+    const event = makeEvent('Escape', { currentTarget: dialog, target: accordionTrigger })
+    result.current(event)
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores Cmd+Enter when defaultPrevented is already true', () => {
+    const onConfirm = jest.fn()
+    const { result } = renderHook(() => useDialogKeyHandler({ onConfirm }))
+    const event = makeEvent('Enter', { metaKey: true, defaultPrevented: true })
+    result.current(event)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('closes only an open Radix Select on first Escape while preserving edits, and closes the Dialog on second Escape', async () => {
+    const pointerCaptureTarget = Element.prototype as Element & {
+      hasPointerCapture?: (pointerId: number) => boolean
+      releasePointerCapture?: (pointerId: number) => void
+      scrollIntoView?: () => void
+    }
+    pointerCaptureTarget.hasPointerCapture ??= () => false
+    pointerCaptureTarget.releasePointerCapture ??= () => undefined
+    pointerCaptureTarget.scrollIntoView ??= () => undefined
+
+    function TestDialogWithSelect() {
+      const [open, setOpen] = React.useState(true)
+      const [periods, setPeriods] = React.useState('6')
+      const [frequency, setFrequency] = React.useState('monthly')
+      const handleKeyDown = useDialogKeyHandler({
+        onCancel: () => setOpen(false),
+      })
+
+      return (
+        <I18nProvider locale="en" dict={{}}>
+          <Dialog open={open} onOpenChange={setOpen}>
+            <DialogContent onKeyDown={handleKeyDown}>
+              <DialogTitle>Recurring schedule</DialogTitle>
+              <label htmlFor="test-periods">Number of periods</label>
+              <input
+                id="test-periods"
+                value={periods}
+                onChange={(event) => setPeriods(event.target.value)}
+              />
+              <Select value={frequency} onValueChange={setFrequency}>
+                <SelectTrigger aria-label="Frequency">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="weekly">Weekly</SelectItem>
+                  <SelectItem value="monthly">Monthly</SelectItem>
+                  <SelectItem value="yearly">Yearly</SelectItem>
+                </SelectContent>
+              </Select>
+            </DialogContent>
+          </Dialog>
+        </I18nProvider>
+      )
+    }
+
+    render(<TestDialogWithSelect />)
+
+    const periodsInput = screen.getByLabelText('Number of periods') as HTMLInputElement
+    fireEvent.change(periodsInput, { target: { value: '9' } })
+    expect(periodsInput.value).toBe('9')
+
+    const frequencyTrigger = screen.getByRole('combobox', { name: 'Frequency' })
+    fireEvent.pointerDown(frequencyTrigger, { button: 0, ctrlKey: false })
+    fireEvent.click(frequencyTrigger)
+
+    const option = await screen.findByRole('option', { name: 'Monthly' })
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+
+    // First Escape: closes only the open Select popup, keeps Dialog open and edits intact.
+    fireEvent.keyDown(option, { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect((screen.getByLabelText('Number of periods') as HTMLInputElement).value).toBe('9')
+
+    // Second Escape: closes the Dialog.
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Frequency' }), { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
   })
 })
