@@ -13,11 +13,6 @@ const mockGetAuth = jest.fn()
 const mockValidateGuard = jest.fn()
 const mockRunGuardAfter = jest.fn()
 
-jest.mock('@open-mercato/queue', () => ({
-  ...jest.requireActual('@open-mercato/queue'),
-  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
-}))
-
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => token === 'crudMutationGuardService'
