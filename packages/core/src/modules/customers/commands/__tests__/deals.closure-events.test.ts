@@ -12,10 +12,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import '@open-mercato/core/modules/customers/commands'
+import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { CustomerDeal } from '../../data/entities'
+import { CustomerDeal, CustomerDictionaryEntry, CustomerPipeline, CustomerPipelineStage } from '../../data/entities'
 
 type EmLike = {
   find: (...args: unknown[]) => Promise<unknown>
@@ -30,6 +31,7 @@ type EmitCall = {
 
 const DEAL_ID = '550e8400-e29b-41d4-a716-446655440000'
 const AUTHOR_USER_ID = '550e8400-e29b-41d4-a716-446655440099'
+const TARGET_STAGE_ID = '550e8400-e29b-41d4-a716-446655440012'
 
 function createKyselyStub() {
   const chain: Record<string, unknown> = {}
@@ -84,13 +86,23 @@ function createDeal(status: string): CustomerDeal {
   } as unknown as CustomerDeal
 }
 
-function createHarness(deal: CustomerDeal): { ctx: CommandRuntimeContext; emitCalls: EmitCall[] } {
+function createHarness(deal: CustomerDeal, targetLabel?: string, lockedDeal = deal): { ctx: CommandRuntimeContext; emitCalls: EmitCall[] } {
   const emitCalls: EmitCall[] = []
 
   const em: Record<string, unknown> = {
     getKysely: jest.fn(() => createKyselyStub()),
-    findOne: jest.fn(async (ctor: unknown, where: Record<string, unknown>) => {
-      if (ctor === CustomerDeal && where.id === deal.id) return deal
+    findOne: jest.fn(async (ctor: unknown, where: Record<string, unknown>, options?: { lockMode?: LockMode; refresh?: boolean }) => {
+      if (ctor === CustomerDeal && where.id === deal.id) {
+        return options?.lockMode === LockMode.PESSIMISTIC_WRITE && options.refresh ? lockedDeal : deal
+      }
+      if (ctor === CustomerPipelineStage && where.id === TARGET_STAGE_ID && targetLabel) {
+        return { id: TARGET_STAGE_ID, pipelineId: deal.pipelineId, label: targetLabel, order: 1 }
+      }
+      if (ctor === CustomerDictionaryEntry) return { value: where.normalizedValue }
+      if (ctor === CustomerPipeline && where.id === deal.pipelineId) return { id: deal.pipelineId }
+      if (ctor === CustomerPipelineStage && where.id === deal.pipelineStageId) {
+        return { id: deal.pipelineStageId, pipelineId: deal.pipelineId, label: deal.pipelineStage, order: 0 }
+      }
       return null
     }),
     find: jest.fn(async () => []),
@@ -134,6 +146,8 @@ function createHarness(deal: CustomerDeal): { ctx: CommandRuntimeContext; emitCa
       switch (token) {
         case 'em':
           return em
+        case 'rbacService':
+          return { userHasAllFeaturesWithEntityManager: async () => true }
         case 'dataEngine':
           return dataEngine
         case 'eventBus':
@@ -167,6 +181,70 @@ function findClosureEmit(emitCalls: EmitCall[], event: string): EmitCall | undef
 describe('customers.deals.update closure event scope', () => {
   afterEach(() => {
     jest.clearAllMocks()
+    jest.useRealTimers()
+  })
+
+  it('closes through an unchanged stage, preserves the first close across retries and corrections, and starts a fresh cycle after reopening', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const deal = createDeal('open')
+    const { ctx, emitCalls } = createHarness(deal)
+    const update = (values: Record<string, unknown>) => handler.execute!({
+      id: DEAL_ID, pipelineId: deal.pipelineId, pipelineStageId: deal.pipelineStageId, ...values,
+    }, ctx)
+    const first = new Date('2026-06-30T23:59:59Z')
+    jest.useFakeTimers({ now: first })
+    await update({ status: 'lost', lossReasonId: AUTHOR_USER_ID, lossNotes: 'No budget' })
+    expect(deal).toMatchObject({ closureOutcome: 'lost', lossNotes: 'No budget', closedAt: first })
+    const next = new Date('2026-07-01T00:00:01Z')
+    jest.setSystemTime(next)
+    await update({ title: 'Revised title' })
+    await update({ status: 'loose' })
+    expect(deal.closedAt).toEqual(first)
+    await update({ status: 'win' })
+    await update({ status: 'won' })
+    expect(deal).toMatchObject({ status: 'win', closureOutcome: 'won', closedAt: first, lossReasonId: null, lossNotes: null })
+    expect(emitCalls.filter(({ event }) => event === 'customers.deal.won')).toHaveLength(1)
+    expect(emitCalls.filter(({ event }) => event === 'customers.deal.lost')).toHaveLength(1)
+    await update({ status: 'open' })
+    expect(deal).toMatchObject({ closedAt: null, closureOutcome: null })
+    await update({ status: 'win' })
+    expect(deal.closedAt).toEqual(next)
+    expect(emitCalls.filter(({ event }) => event === 'customers.deal.won')).toHaveLength(2)
+  })
+
+  it('rejects a conflicting explicit outcome before applying any changes', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const deal = createDeal('open')
+    const { ctx, emitCalls } = createHarness(deal)
+    await expect(handler.execute!({ id: DEAL_ID, status: 'lost', closureOutcome: 'won' }, ctx)).rejects.toMatchObject({ status: 400 })
+    expect(deal).toMatchObject({ status: 'open', closureOutcome: null })
+    expect(emitCalls).toHaveLength(0)
+  })
+
+  it.each([
+    { status: 'open', outcome: 'won', target: 'Closed Lost' },
+    { status: 'loose', outcome: null, target: 'Won' },
+  ] as const)('rejects a stage-only move to $target against the locked outcome', async ({ status, outcome, target }) => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const current = createDeal(status)
+    current.closureOutcome = outcome
+    current.closedAt = new Date('2026-04-15T00:00:00Z')
+    const before = { ...current }
+    const { ctx, emitCalls } = createHarness(createDeal('open'), target, current)
+    await expect(handler.execute!({ id: DEAL_ID, pipelineStageId: TARGET_STAGE_ID }, ctx))
+      .rejects.toMatchObject({ status: 400, body: { code: 'DEAL_OUTCOME_CONFLICT' } })
+    expect(current).toEqual(before)
+    expect(emitCalls).toHaveLength(0)
+  })
+
+  it('keeps an open deal open when the operator only changes its Kanban lane', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const deal = createDeal('open')
+    const { ctx, emitCalls } = createHarness(deal, 'Won')
+    await handler.execute!({ id: DEAL_ID, pipelineStageId: TARGET_STAGE_ID }, ctx)
+    expect(deal).toMatchObject({ pipelineStageId: TARGET_STAGE_ID, status: 'open', closureOutcome: null })
+    expect(deal.closedAt).toBeUndefined()
+    expect(emitCalls).toHaveLength(0)
   })
 
   it('passes trusted tenant and organization scope in the emit options for a won deal', async () => {

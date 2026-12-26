@@ -81,10 +81,13 @@ describe('loadDealsSummaryQueryRows', () => {
     expect(normalizedSql(inflow)).not.toContain('closure_outcome')
     expect(normalizedSql(inflow)).not.toContain('status')
     expect(inflow[1]).toEqual([tenantId, organizationId, otherOrganizationId, '2025-09-01T00:00:00.000Z'])
-    expect(normalizedSql(monthly)).toContain("date_trunc('month', updated_at")
+    expect(normalizedSql(monthly)).toContain("date_trunc('month', closed_at")
+    expect(normalizedSql(outcomes)).toContain('closed_at >= ? AND closed_at < ? AS in_current')
+    expect(outcomes[1].slice(-2)).toEqual([previousQuarter.start.toISOString(), currentQuarter.end.toISOString()])
     for (const call of [outcomes, monthly]) {
-      expect(normalizedSql(call)).toContain("status = 'win' OR closure_outcome = 'won'")
-      expect(normalizedSql(call)).toContain("status IN ('lost', 'loose') OR closure_outcome = 'lost'")
+      expect(normalizedSql(call)).not.toContain('updated_at')
+      expect(normalizedSql(call)).toContain("closure_outcome = 'won' OR (closure_outcome IS NULL AND LOWER(BTRIM(status,")
+      expect(normalizedSql(call)).toContain("closure_outcome = 'lost' OR (closure_outcome IS NULL AND LOWER(BTRIM(status,")
       expect(normalizedSql(call)).toContain('GROUPING SETS ((organization_id, currency), ())')
       expect(normalizedSql(call)).toContain('HAVING GROUPING(organization_id) = 1 OR BOOL_OR(is_won)')
     }
@@ -144,14 +147,18 @@ describe('loadDealsSummaryQueryRows', () => {
       currentQuarter.start.toISOString(), currentQuarter.end.toISOString(),
       previousQuarter.start.toISOString(), previousQuarter.end.toISOString(),
       ...wonAliases, ...lostAliases, tenantId, organizationId,
+      previousQuarter.start.toISOString(), currentQuarter.end.toISOString(),
     ])
     expect(monthly[1]).toEqual([
       ...wonAliases, ...lostAliases, tenantId, organizationId, '2025-09-01T00:00:00.000Z',
     ])
+    expect(normalizedSql(outcomes)).toContain('closed_at >= ? AND closed_at < ? AS in_current')
+    expect(outcomes[1].slice(-2)).toEqual([previousQuarter.start.toISOString(), currentQuarter.end.toISOString()])
     for (const call of [outcomes, monthly]) {
+      expect(normalizedSql(call)).not.toContain('updated_at')
       expect(normalizedSql(call)).toContain('LOWER(BTRIM(status,')
-      expect(normalizedSql(call)).toContain("IN (?,?,?,?) OR closure_outcome = 'won'")
-      expect(normalizedSql(call)).toContain("IN (?,?,?) OR closure_outcome = 'lost'")
+      expect(normalizedSql(call)).toContain("IN (?,?,?,?))")
+      expect(normalizedSql(call)).toContain("IN (?,?,?))")
     }
     for (const queryCall of executeMock.mock.calls) {
       const sql = normalizedSql(queryCall)

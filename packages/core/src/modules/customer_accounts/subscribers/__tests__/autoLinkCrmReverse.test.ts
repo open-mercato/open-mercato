@@ -8,12 +8,20 @@ jest.mock('@open-mercato/core/modules/customers/data/entities', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/aes', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/aes'),
   lookupHashCandidates: (email: string) => [`hash:${email}`],
 }))
 
 const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
+const mockEmit = jest.fn()
+
+jest.mock('../../events', () => ({
+  emitCustomerAccountsEvent: (...args: unknown[]) => mockEmit(...args),
+}))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/logger', () => ({
@@ -40,7 +48,7 @@ function matches(row: Row, where: Record<string, unknown>): boolean {
 
 function setup() {
   const user: Row = {
-    id: 'user-a', tenantId, organizationId, emailHash: `hash:${email}`,
+    id: 'user-a', tenantId, organizationId, email, emailHash: `hash:${email}`,
     personEntityId: null, customerEntityId: null, deletedAt: null, isActive: true, emailVerifiedAt: new Date(),
   }
   const person: Row = {
@@ -73,6 +81,9 @@ function setup() {
   })
   const em = { findOne, nativeUpdate, getMetadata: () => ({ find: (entity: unknown) => ({ class: entity }) }) }
   mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => findOne(entity, where))
+  mockFindWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) =>
+    entities.filter((row) => row.kind === 'person' && row.tenantId === where.tenantId &&
+      row.organizationId === where.organizationId && row.deletedAt === null && row.primaryEmail != null))
   const ctx = { resolve: <T = unknown>() => em as unknown as T }
   const payload = { id: person.id, tenantId, organizationId }
   return { user, person, company, profile, users, entities, profiles, em, ctx, payload, beforeUpdate: (callback: () => void) => { beforeUpdate = callback } }
@@ -208,16 +219,26 @@ describe('reverse CRM auto-link organization isolation (#7852)', () => {
     expect(fixture.em.nativeUpdate).toHaveBeenCalledTimes(1)
   })
 
-  it('allows only one of two competing person links to win', async () => {
+  it('leaves a duplicate unlinked when two matching person events compete', async () => {
     const fixture = setup()
     fixture.entities.push({ ...fixture.person, id: 'person-b' })
     await Promise.all([
       handle(fixture.payload, fixture.ctx),
       handle({ ...fixture.payload, id: 'person-b' }, fixture.ctx),
     ])
-    const affected = await Promise.all(fixture.em.nativeUpdate.mock.results.map((result) => result.value as Promise<number>))
-    expect(affected.filter((count) => count === 1)).toHaveLength(1)
-    expect(['person-a', 'person-b']).toContain(fixture.user.personEntityId)
+    expect(fixture.em.nativeUpdate).not.toHaveBeenCalled()
+    expect(fixture.user.personEntityId).toBeNull()
+    expect(fixture.user.customerEntityId).toBeNull()
+    expect(mockEmit).toHaveBeenCalledWith('customer_accounts.user.crm_link_ambiguous', {
+      id: fixture.user.id, userId: fixture.user.id, tenantId, organizationId, email, matchCount: 2,
+    }, { tenantId, organizationId })
+  })
+
+  it('verifies the account address after a stale email hash hit', async () => {
+    const fixture = setup()
+    fixture.user.email = 'other@example.test'
+    await handle(fixture.payload, fixture.ctx)
+    expect(fixture.em.nativeUpdate).not.toHaveBeenCalled()
   })
 
   it.each([

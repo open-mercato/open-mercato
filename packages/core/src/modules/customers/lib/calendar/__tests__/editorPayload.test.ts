@@ -11,6 +11,8 @@ import {
   type EditorFormState,
 } from '../editorPayload'
 import { mapInteractionToCalendarItem } from '../mapItem'
+import { expandOccurrences } from '../recurrence'
+import { groupCalendarItemsByDay } from '../range'
 import { makePayload } from './fixtures'
 import type { CalendarInteractionPayload, CalendarItem } from '../../../components/calendar/types'
 
@@ -50,6 +52,101 @@ function itemFromPayload(payload: Record<string, unknown>, id = 'item-1'): Calen
   if (!mapped) throw new Error('[internal] fixture payload did not map to a calendar item')
   return mapped
 }
+
+describe('calendar edit patches', () => {
+  it.each([1, 2])('renames a weekly occurrence at index %i using the original series across DST', (index) => {
+    const raw = makePayload({
+      id: 'series', timezone: 'Europe/Warsaw', scheduledAt: '2026-03-23T09:00:00.000Z',
+      durationMinutes: 45, recurrenceRule: 'FREQ=WEEKLY;COUNT=3',
+    })
+    const range = { from: new Date('2026-03-23'), to: new Date('2026-04-07') }
+    const occurrences = expandOccurrences(mapInteractionToCalendarItem(raw, {})!, range)
+    const initialState = parseItemToFormState(occurrences[index])
+    expect(initialState).toMatchObject({
+      date: '2026-03-23', startTime: '10:00', endDate: '2026-03-23', endTime: '10:45', repeatCount: 3,
+    })
+    const options = { mode: 'edit' as const, id: raw.id, initialState }
+    const patch = buildInteractionPayload({ ...initialState, title: 'Renamed' }, options)
+    for (const key of ['date', 'time', 'scheduledAt', 'timezone', 'durationMinutes', 'allDay', 'recurrenceRule', 'recurrenceEnd']) {
+      expect(patch).not.toHaveProperty(key)
+    }
+    const saved = mapInteractionToCalendarItem({ ...raw, ...patch }, {})!
+    expect(expandOccurrences(saved, range).map(({ start }) => start.toISOString())).toEqual([
+      '2026-03-23T09:00:00.000Z', '2026-03-30T08:00:00.000Z', '2026-04-06T08:00:00.000Z',
+    ])
+    expect(buildInteractionPayload({ ...initialState, startTime: '10:15', repeatCount: 5 }, options))
+      .toMatchObject({ scheduledAt: '2026-03-23T09:15:00.000Z', durationMinutes: 30, recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO;COUNT=5' })
+  })
+
+  it.each(['in_progress', 'waiting', 'completed', 'done'])('retains the original %s status and task details', (status) => {
+    const raw = makePayload({
+      id: 'task', interactionType: 'task', status, priority: 27,
+      participants: [{ email: 'guest@example.org', status: 'accepted', rsvpStatus: 'accepted' }],
+    })
+    const initialState = parseItemToFormState(mapInteractionToCalendarItem(raw, {})!)
+    expect(initialState.status).toBe(status)
+    const options = { mode: 'edit' as const, initialState, id: raw.id }
+    const patch = buildInteractionPayload({ ...initialState, title: 'Renamed' }, options)
+    for (const key of ['status', 'priority', 'participants']) expect(patch).not.toHaveProperty(key)
+    const saved = mapInteractionToCalendarItem({ ...raw, ...patch }, {})!
+    expect(saved.raw).toMatchObject({ status, priority: 27, participants: raw.participants })
+    expect(saved.status).toBe(['done', 'completed'].includes(status) ? 'done' : 'planned')
+    expect(buildInteractionPayload({ ...initialState, status: 'canceled', priority: 'high' }, options))
+      .toMatchObject({ status: 'canceled', priority: 90 })
+  })
+
+  it('updates only the duration when the end of a single meeting changes, and saves an intentional move', () => {
+    const raw = makePayload({
+      id: 'single', timezone: 'Europe/Warsaw', scheduledAt: '2026-03-23T09:00:00.000Z', durationMinutes: 45,
+    })
+    const initialState = parseItemToFormState(mapInteractionToCalendarItem(raw, {})!)
+    const options = { mode: 'edit' as const, initialState, id: raw.id }
+    const longer = buildInteractionPayload({ ...initialState, endTime: '11:30' }, options)
+    expect(longer.durationMinutes).toBe(90)
+    expect(longer).not.toHaveProperty('scheduledAt')
+    const moved = buildInteractionPayload({ ...initialState, date: '2026-03-30', endDate: '2026-03-30' }, options)
+    expect(moved).toMatchObject({ scheduledAt: '2026-03-30T08:00:00.000Z', durationMinutes: 45 })
+  })
+
+  it('keeps three local days for each weekly occurrence across a clock change', () => {
+    const raw = makePayload({
+      id: 'three-days', timezone: 'Europe/Warsaw', scheduledAt: '2026-03-20T23:00:00.000Z', allDay: true,
+      durationMinutes: 4320, recurrenceRule: 'FREQ=WEEKLY;COUNT=3',
+    })
+    const item = mapInteractionToCalendarItem(raw, {})!
+    const range = { from: new Date('2026-03-20'), to: new Date('2026-04-07') }
+    expect(expandOccurrences(item, range).map(({ end }) => end.toISOString())).toEqual([
+      '2026-03-23T22:59:59.999Z', '2026-03-30T21:59:59.999Z', '2026-04-06T21:59:59.999Z',
+    ])
+    const tail = expandOccurrences(item, { from: new Date('2026-03-30T21:59:00Z'), to: new Date('2026-03-30T22:00:00Z') })
+    expect(tail).toHaveLength(1)
+    expect(tail[0].start.toISOString()).toBe('2026-03-27T23:00:00.000Z')
+  })
+
+  it.each([
+    ['UTC', '2026-06-01', '2026-06-01T00:00:00Z', '2026-06-03T23:59:59.999Z', 4320],
+    ['Europe/Warsaw', '2026-03-28', '2026-03-27T23:00:00Z', '2026-03-30T21:59:59.999Z', 4260],
+    ['Europe/Warsaw', '2026-10-24', '2026-10-23T22:00:00Z', '2026-10-26T22:59:59.999Z', 4380],
+  ] as const)('shows all three calendar days and keeps the span in %s from %s', (timezone, date, scheduledAt, end, durationMinutes) => {
+    const raw = makePayload({ id: 'all-day', timezone, allDay: true, scheduledAt, durationMinutes })
+    const item = mapInteractionToCalendarItem(raw, {})!
+    expect(item.end.toISOString()).toBe(end)
+    const days = Array.from({ length: 4 }, (_, offset) => {
+      const day = new Date(`${date}T12:00:00`)
+      day.setDate(day.getDate() + offset)
+      return day
+    })
+    const byDay = groupCalendarItemsByDay([item], timezone, days)
+    expect([...byDay.values()]).toEqual([[item], [item], [item]])
+    expect(groupCalendarItemsByDay([item], 'Asia/Tokyo', days)).toEqual(byDay)
+    expect(groupCalendarItemsByDay([item], 'America/New_York', days)).toEqual(byDay)
+    const initialState = parseItemToFormState(item)
+    const options = { mode: 'edit' as const, initialState, id: raw.id }
+    expect(buildInteractionPayload({ ...initialState, title: 'Renamed' }, options)).not.toHaveProperty('durationMinutes')
+    expect(buildInteractionPayload(initialState, { mode: 'create' }).durationMinutes).toBe(durationMinutes)
+    expect(buildInteractionPayload({ ...initialState, endDate: date }, options).durationMinutes).toBeNull()
+  })
+})
 
 describe('editorKindOfInteractionType', () => {
   it('maps known interaction types onto editor kinds and defaults to meeting', () => {

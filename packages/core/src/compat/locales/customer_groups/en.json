@@ -331,6 +331,7 @@
   "customer_groups.groups.personTab.explainTerms.listLabel": "Resolved commercial terms",
   "customer_groups.groups.personTab.explainTerms.loading": "Loading resolved terms…",
   "customer_groups.groups.personTab.explainTerms.notSet": "Not set",
+  "customer_groups.groups.personTab.explainTerms.scope": "These terms cover this record only. When the buyer is a person, Sales also considers the groups of their primary company.",
   "customer_groups.groups.personTab.explainTerms.tenantDefault": "Tenant default",
   "customer_groups.groups.personTab.explainTerms.title": "Explain terms",
   "customer_groups.groups.personTab.explainTerms.value.approvalPolicy.both": "Buyer and merchant",

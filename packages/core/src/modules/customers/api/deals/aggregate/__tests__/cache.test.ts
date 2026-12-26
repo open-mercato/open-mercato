@@ -497,6 +497,8 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       await readKey(`companyId=${otherCompanyId}`),
       await readKey('expectedCloseAtFrom=2026-01-01'),
       await readKey('expectedCloseAtTo=2026-12-31'),
+      await readKey('closedAtFrom=2026-03-31T23:59:59Z'),
+      await readKey('closedAtTo=2026-03-31T23:59:59Z'),
       await readKey('isOverdue=true'),
     ]
 

@@ -47,6 +47,8 @@ export type EmailThreadMessage = {
   providerKey: string | null
   /** Optimistic send status; absent on server-confirmed messages. */
   status?: EmailThreadMessageStatus
+  sendingLabel?: string
+  retryable?: boolean
   /** Human-readable failure reason shown when `status === 'failed'`. */
   statusError?: string | null
 }
@@ -342,7 +344,7 @@ function EmailMessageStatus({
     return (
       <div className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
         <Spinner className="h-3 w-3" />
-        {t('ui.email.threads.status.sending', 'Sending…')}
+        {message.sendingLabel || t('ui.email.threads.status.sending', 'Sending…')}
       </div>
     )
   }
@@ -364,7 +366,7 @@ function EmailMessageStatus({
           <TriangleAlert className="h-3.5 w-3.5 text-status-error-icon" />
           {message.statusError || t('ui.email.threads.status.failed', 'Not delivered')}
         </span>
-        {onRetry ? (
+        {onRetry && message.retryable !== false ? (
           <Button
             type="button"
             variant="outline"

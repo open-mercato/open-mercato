@@ -1,5 +1,7 @@
 import { addDays } from 'date-fns/addDays'
-import { calendarDayEndInstant, calendarDayStartInstant, calendarInstantToWallTime, calendarRecurrenceWallTimeToInstant, isCalendarTimezone } from './timezone'
+import { endOfDay } from 'date-fns/endOfDay'
+import { allDayEndInstant, allDaySpanDays } from './interactionTiming'
+import { calendarDayStartInstant, calendarInstantToWallTime, calendarRecurrenceWallTimeToInstant, isCalendarTimezone } from './timezone'
 
 export type CalendarRange = { from: Date; to: Date }
 
@@ -136,12 +138,13 @@ function expandZonedOccurrences<Item extends OccurrenceItem>(
   const startWall = calendarInstantToWallTime(item.start, timezone)
   const cursor = new Date(`${startWall.date}T00:00:00Z`)
   const seriesStartDay = Math.floor(cursor.getTime() / DAY_MS)
-  const earliestRelevant = new Date(range.from.getTime() - Math.max(0, item.end.getTime() - item.start.getTime()))
+  const duration = item.end.getTime() - item.start.getTime()
+  const spanDays = allDaySpanDays(duration / 60_000)
+  const earliestRelevant = new Date(range.from.getTime() - (item.allDay ? spanDays * DAY_MS : Math.max(0, duration)))
   const earliestWallDate = calendarInstantToWallTime(earliestRelevant, timezone).date
   const earliestDay = Math.floor(new Date(`${earliestWallDate}T00:00:00Z`).getTime() / DAY_MS)
   const finalDate = calendarInstantToWallTime(range.to, timezone).date
   const seriesWeekday = cursor.getUTCDay()
-  const duration = item.end.getTime() - item.start.getTime()
   const recurrenceEnd = typeof item.raw.recurrenceEnd === 'string' ? new Date(item.raw.recurrenceEnd).getTime() : null
   const occurrences: Item[] = []
   let occurrenceIndex = 0
@@ -156,7 +159,7 @@ function expandZonedOccurrences<Item extends OccurrenceItem>(
     const matches = rule.freq === 'DAILY' || (rule.byDay ?? [seriesWeekday]).includes(cursor.getUTCDay())
     if (start && matches) {
       if (rule.count !== null && occurrenceIndex >= rule.count) break
-      const end = item.allDay ? calendarDayEndInstant(date, timezone) : new Date(start.getTime() + duration)
+      const end = item.allDay ? allDayEndInstant(date, timezone, spanDays) : new Date(start.getTime() + duration)
       if (end && start <= range.to && end > range.from) {
         if (occurrences.length >= MAX_OCCURRENCES_PER_WINDOW) return { items: occurrences, truncated: true }
         occurrences.push({ ...item, id: `${item.id}:${occurrenceIndex}`, start, end, isRecurringOccurrence: true })
@@ -179,6 +182,7 @@ export function expandOccurrencesWithLimit<Item extends OccurrenceItem>(
   if (isCalendarTimezone(item.raw.timezone)) return expandZonedOccurrences(item, range, rule, item.raw.timezone)
 
   const durationMs = item.end.getTime() - item.start.getTime()
+  const spanDays = allDaySpanDays(durationMs / 60_000)
   const recurrenceEndTime = parseRecurrenceEndTime(item.raw.recurrenceEnd)
   const untilTime = rule.until ? rule.until.getTime() : null
   const seriesStartWeekday = item.start.getDay()
@@ -187,7 +191,7 @@ export function expandOccurrencesWithLimit<Item extends OccurrenceItem>(
   let occurrenceIndex = 0
   let cursor = new Date(item.start)
   const seriesStartDay = utcDay(cursor)
-  const earliestRelevant = new Date(range.from.getTime() - Math.max(0, durationMs))
+  const earliestRelevant = new Date(range.from.getTime() - (item.allDay ? spanDays * DAY_MS : Math.max(0, durationMs)))
   const earliestDay = utcDay(earliestRelevant)
   if (earliestDay > seriesStartDay) {
     occurrenceIndex = countMatchingDays(seriesStartDay, earliestDay, rule, seriesStartWeekday)
@@ -200,7 +204,9 @@ export function expandOccurrencesWithLimit<Item extends OccurrenceItem>(
     if (occursOn(cursor, rule, seriesStartWeekday)) {
       if (rule.count !== null && occurrenceIndex >= rule.count) break
       const occurrenceStart = new Date(cursor)
-      const occurrenceEnd = new Date(occurrenceStart.getTime() + durationMs)
+      const occurrenceEnd = item.allDay
+        ? endOfDay(addDays(occurrenceStart, spanDays - 1))
+        : new Date(occurrenceStart.getTime() + durationMs)
       if (occurrenceStart.getTime() <= range.to.getTime() && occurrenceEnd.getTime() > range.from.getTime()) {
         if (occurrences.length >= MAX_OCCURRENCES_PER_WINDOW) return { items: occurrences, truncated: true }
         occurrences.push({

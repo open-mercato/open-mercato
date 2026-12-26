@@ -35,19 +35,19 @@ export type Translator = (
 ) => string
 
 export type CustomerAddressInput = {
-  name?: string
+  name?: string | null
   recipientName?: string | null
   phone?: string | null
-  purpose?: string
-  companyName?: string
+  purpose?: string | null
+  companyName?: string | null
   addressLine1: string
-  addressLine2?: string
-  buildingNumber?: string
-  flatNumber?: string
-  city?: string
-  region?: string
-  postalCode?: string
-  country?: string
+  addressLine2?: string | null
+  buildingNumber?: string | null
+  flatNumber?: string | null
+  city?: string | null
+  region?: string | null
+  postalCode?: string | null
+  country?: string | null
   latitude?: number | null
   longitude?: number | null
   isPrimary?: boolean
@@ -394,32 +394,15 @@ export function CustomerAddressTiles({
       ...(prepared.customValues ? { customValues: prepared.customValues } : {}),
     }
 
-    const purpose = normalizeOptional(draft.purpose)
-    if (purpose !== undefined) payload.purpose = purpose
-    const name = normalizeOptional(draft.name)
-    if (name !== undefined) payload.name = name
-    const recipientName = normalizeOptional(draft.recipientName)
-    if (recipientName !== undefined) payload.recipientName = recipientName
-    else if (editingId) payload.recipientName = null
-    const phone = normalizeOptional(draft.phone)
-    if (phone !== undefined) payload.phone = phone
-    else if (editingId) payload.phone = null
-    const companyName = normalizeOptional(draft.companyName)
-    if (companyName !== undefined) payload.companyName = companyName
-    const line2 = normalizeOptional(draft.addressLine2)
-    if (line2 !== undefined) payload.addressLine2 = line2
-    const buildingNumber = normalizeOptional(draft.buildingNumber)
-    if (buildingNumber !== undefined) payload.buildingNumber = buildingNumber
-    const flatNumber = normalizeOptional(draft.flatNumber)
-    if (flatNumber !== undefined) payload.flatNumber = flatNumber
-    const city = normalizeOptional(draft.city)
-    if (city !== undefined) payload.city = city
-    const region = normalizeOptional(draft.region)
-    if (region !== undefined) payload.region = region
-    const postal = normalizeOptional(draft.postalCode)
-    if (postal !== undefined) payload.postalCode = postal
-    const country = normalizeOptional(draft.country)
-    if (country !== undefined) payload.country = country.toUpperCase()
+    const previous = editingId ? addresses.find((address) => address.id === editingId) : undefined
+    for (const key of [
+      'purpose', 'name', 'recipientName', 'phone', 'companyName', 'addressLine2', 'buildingNumber',
+      'flatNumber', 'city', 'region', 'postalCode', 'country',
+    ] as const) {
+      const value = normalizeOptional(draft[key])
+      if (value !== undefined) payload[key] = key === 'country' ? value.toUpperCase() : value
+      else if (previous?.[key]) payload[key] = null
+    }
     // On edit, an emptied coordinate must be sent as `null` to clear the stored value; omitting it
     // makes the partial-update handler keep the old coordinate. On create there is nothing to clear.
     const latitude = normalizeCoordinateInput(draft.latitude)
@@ -468,7 +451,7 @@ export function CustomerAddressTiles({
     } finally {
       setSaving(false)
     }
-  }, [draft, editingId, fieldLabels, line1FieldLabel, onCreate, onUpdate, prepareCustomValues, resetForm, t])
+  }, [addresses, draft, editingId, fieldLabels, line1FieldLabel, onCreate, onUpdate, prepareCustomValues, resetForm, t])
 
   const handleDelete = React.useCallback(
     async (id: string) => {

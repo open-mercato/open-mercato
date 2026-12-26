@@ -103,7 +103,7 @@ export async function createDealFixture(
     personIds?: string[];
     pipelineId?: string;
     pipelineStageId?: string;
-    valueAmount?: number;
+    valueAmount?: number | string;
     valueCurrency?: string;
     // Optional deal lifecycle fields — all valid on `dealCreateSchema`. Forwarded so KPI/summary
     // tests can seed won/lost/overdue/owned deals across quarters (see TC-CRM-082). `status` is a

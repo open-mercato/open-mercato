@@ -33,6 +33,7 @@ import deliverOutboundMessageCommand, { planParticipantFailure, planRejectedPart
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Message, MessageExternalParticipant } from '../../../messages/data/entities'
 import { MessageChannelLink } from '../../data/entities'
+import { emitCommunicationChannelsEvent } from '../../events'
 
 const mockFindOne = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 const mockFind = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
@@ -144,6 +145,7 @@ function claimCall(em: ReturnType<typeof makeCtx>['em']) {
 
 beforeEach(() => {
   emitMessagesEventMock.mockClear()
+  jest.mocked(emitCommunicationChannelsEvent).mockClear()
 })
 
 describe('splitParticipantsByDeliveryResult', () => {
@@ -224,6 +226,23 @@ describe('deliverOutboundMessageCommand — participants', () => {
     const retry = updates.find(([, where]) => (where as { id?: unknown }).id === 'p-b')
     expect(retry?.[2]).toMatchObject({ nextAttemptAt: expect.any(Date) })
     expect(retry?.[2]).not.toMatchObject({ deliveryStatus: 'failed' })
+    expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
+      'communication_channels.message.sent',
+      expect.objectContaining({ messageId: MSG, retryScheduled: true }),
+      { persistent: true },
+    )
+    const retryDelivery = makeCtx({ status: 'sent', externalMessageId: 'smtp-2' })
+    primeFinds(link, [participants[1]])
+    await deliverOutboundMessageCommand.execute({ messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } }, retryDelivery.ctx)
+    expect(retryDelivery.adapter.convertOutbound).toHaveBeenCalledWith(expect.objectContaining({
+      channelMetadata: expect.objectContaining({ to: ['b@example.com'], cc: [], bcc: [] }),
+    }))
+    expect(link.channelMetadata).toMatchObject({ to: ['a@example.com', 'b@example.com'], cc: ['c@example.com'] })
+    expect(emitCommunicationChannelsEvent).toHaveBeenLastCalledWith(
+      'communication_channels.message.sent',
+      expect.objectContaining({ messageId: MSG, retryScheduled: false, deliveryFailureId: undefined }),
+      { persistent: true },
+    )
   })
 
   it('addresses a joint link from all participants and records a partial rejection per participant', async () => {
@@ -265,6 +284,12 @@ describe('deliverOutboundMessageCommand — participants', () => {
     expect(stored.to).toEqual(['a@example.com', 'b@example.com'])
     expect(stored.cc).toEqual(['c@example.com'])
     expect(stored).not.toHaveProperty('bcc')
+    expect(stored.deliveryFailureId).toEqual(expect.any(String))
+    expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
+      'communication_channels.message.sent',
+      expect.objectContaining({ messageId: MSG, retryScheduled: false, deliveryFailureId: stored.deliveryFailureId }),
+      { persistent: true },
+    )
 
     const updates = participantUpdates(em)
     expect(updates).toHaveLength(2)
@@ -362,6 +387,11 @@ describe('deliverOutboundMessageCommand — participants', () => {
     )
 
     expect(result).toMatchObject({ status: 'failed', transient: true })
+    expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
+      'communication_channels.message.delivery_failed',
+      expect.objectContaining({ messageId: MSG, retryScheduled: true, deliveryFailureId: undefined }),
+      { persistent: true },
+    )
     expect(link.deliveryStatus).toBe('pending')
     const updates = participantUpdates(em)
     expect(updates).toHaveLength(4)
@@ -382,6 +412,11 @@ describe('deliverOutboundMessageCommand — participants', () => {
     const result = await deliverOutboundMessageCommand.execute({ messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } }, ctx)
 
     expect(result).toMatchObject({ status: 'failed', transient: false, participantDelivery: { nextAttemptAt: null } })
+    expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
+      'communication_channels.message.delivery_failed',
+      expect.objectContaining({ messageId: MSG, retryScheduled: false, deliveryFailureId: expect.any(String) }),
+      { persistent: true },
+    )
     expect(link.deliveryStatus).toBe('failed')
     expect(participantUpdates(em).map(([, , data]) => data.deliveryStatus)).toEqual(['failed', 'failed', 'failed', 'failed'])
     const summary = em.nativeUpdate.mock.calls.find(([entity]) => entity === Message)

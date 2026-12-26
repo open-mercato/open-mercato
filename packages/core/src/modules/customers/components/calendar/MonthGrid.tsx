@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from 'react'
-import { TZDate } from '@date-fns/tz'
 import { addDays } from 'date-fns/addDays'
 import { format } from 'date-fns/format'
 import { isSameMonth } from 'date-fns/isSameMonth'
@@ -11,7 +10,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useDateLocaleSettings, useDisplayTimeZone, useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import type { FirstDayOfWeek } from '@open-mercato/shared/lib/date-locale/types'
-import { getVisibleRange } from '../../lib/calendar/range'
+import { getVisibleRange, groupCalendarItemsByDay } from '../../lib/calendar/range'
 import { eventDisplayTitle } from '../../lib/calendar/labels'
 import { formatTimeRangeLabel } from '../../lib/calendar/format'
 import { readableTypeColor } from './EventBlock'
@@ -46,18 +45,6 @@ function buildWeeks(anchor: Date, weekStartsOn: FirstDayOfWeek): Date[][] {
     weeks.push(week)
   }
   return weeks
-}
-
-function groupItemsByDay(items: CalendarItem[], timeZone: string): Map<string, CalendarItem[]> {
-  const sorted = [...items].sort((first, second) => first.start.getTime() - second.start.getTime())
-  const byDay = new Map<string, CalendarItem[]>()
-  for (const item of sorted) {
-    const key = dayKeyOf(new TZDate(item.start.getTime(), timeZone))
-    const bucket = byDay.get(key)
-    if (bucket) bucket.push(item)
-    else byDay.set(key, [item])
-  }
-  return byDay
 }
 
 function MonthPill({ item, onItemClick, conflictDescription }: { item: CalendarItem; onItemClick: (item: CalendarItem) => void; conflictDescription?: string }) {
@@ -210,7 +197,7 @@ export function MonthGrid({ anchor, items, onItemClick, onDayOpen, conflictDescr
   const timeZone = useDisplayTimeZone()
   const weekStartsOn = useWeekStartsOn()
   const weeks = React.useMemo(() => buildWeeks(anchor, weekStartsOn), [anchor, weekStartsOn])
-  const itemsByDay = React.useMemo(() => groupItemsByDay(items, timeZone), [items, timeZone])
+  const itemsByDay = React.useMemo(() => groupCalendarItemsByDay(items, timeZone, weeks.flat()), [items, timeZone, weeks])
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden border border-border bg-background">
       <div className="flex h-9 w-full shrink-0 border-b border-border">

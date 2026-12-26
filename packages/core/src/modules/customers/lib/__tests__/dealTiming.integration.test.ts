@@ -42,7 +42,7 @@ describeWithPostgres('deal timing predicates against PostgreSQL', () => {
       CREATE TABLE customer_deals (
         id uuid PRIMARY KEY, tenant_id uuid NOT NULL, organization_id uuid NOT NULL,
         created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, deleted_at timestamptz,
-        status text NOT NULL, expected_close_at timestamptz, closure_outcome text,
+        status text NOT NULL, expected_close_at timestamptz, closed_at timestamptz, closure_outcome text,
         pipeline_id uuid, pipeline_stage text, pipeline_stage_id uuid,
         value_amount numeric, value_currency text, owner_user_id uuid
       );

@@ -64,7 +64,7 @@ function renderForm(showAssociationsGroup: boolean, onSubmit: jest.Mock) {
   renderWithProviders(
     <DealForm
       mode="edit"
-      initialValues={{ id: 'deal-1', title: 'Expansion renewal', personIds: [ADA], companyIds: [ACME] }}
+      initialValues={{ id: 'deal-1', expectedCloseAt: '2026-04-04T00:00:00.000Z', description: 'Existing', title: 'Expansion renewal', personIds: [ADA], companyIds: [ACME] }}
       onSubmit={onSubmit}
       showAssociationsGroup={showAssociationsGroup}
     />,
@@ -76,6 +76,17 @@ function renderForm(showAssociationsGroup: boolean, onSubmit: jest.Mock) {
 describe('DealForm — link lists in the submitted payload', () => {
   afterEach(() => {
     jest.clearAllMocks()
+  })
+
+  it('sends null for cleared fields and leaves omitted fields unchanged', async () => {
+    const onSubmit = jest.fn()
+    const submit = renderForm(false, onSubmit)
+    await submit({ ...VALUES, description: '', expectedCloseAt: '' })
+    await submit(VALUES)
+    expect(onSubmit.mock.calls[0][0].base).toMatchObject({ description: null, expectedCloseAt: null })
+    const omitted = JSON.parse(JSON.stringify(onSubmit.mock.calls[1][0].base))
+    expect(omitted).not.toHaveProperty('expectedCloseAt')
+    expect(omitted).not.toHaveProperty('description')
   })
 
   it('omits personIds and companyIds when the associations group is hidden', async () => {

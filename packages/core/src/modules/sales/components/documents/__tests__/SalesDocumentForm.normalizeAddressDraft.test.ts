@@ -1,4 +1,4 @@
-import { normalizeAddressDraft } from '../normalizeAddressDraft'
+import { customerAddressInput, normalizeAddressDraft } from '../normalizeAddressDraft'
 const draft = {
   name: 'Fixture GmbH',
   purpose: '',
@@ -28,6 +28,16 @@ describe('SalesDocumentForm — the create page keeps every key the editor write
       taxIdType: 'eu_vat',
       phone: '+49 30 123456',
     })
+  })
+
+  it('copies delivery contacts to the customer but keeps tax fields on the document', () => {
+    const contact = { companyName: 'Fixture GmbH', phone: '+49 30 123456', recipientName: 'Erika' }
+    const normalized = normalizeAddressDraft({ ...draft, ...contact, taxId: 'DE811907980', taxIdType: 'eu_vat' })
+    expect(normalized).toMatchObject({ ...contact, taxId: 'DE811907980' })
+    const payload = customerAddressInput('customer-1', normalized!, 'Address')
+    expect(payload).toMatchObject({ ...contact, entityId: 'customer-1', isPrimary: false, city: 'Berlin' })
+    expect(payload).not.toHaveProperty('taxId')
+    expect(payload).not.toHaveProperty('taxIdType')
   })
 
   it('still carries the postal fields beside them', () => {

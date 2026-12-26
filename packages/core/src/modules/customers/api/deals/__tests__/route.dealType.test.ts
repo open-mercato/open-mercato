@@ -327,7 +327,7 @@ describe('deal type list response and writes', () => {
   it('selects the field for lists and exports, preserves a token, and defaults a missing type to null', async () => {
     const { fields } = route.list!
     expect(typeof fields === 'function' ? fields({}, ctx) : fields).toContain('deal_type')
-    expect(await route.list!.cacheScope!({}, ctx)).toBe('deal-value-mode-v1')
+    expect(await route.list!.cacheScope!({}, ctx)).toBe('deal-value-mode-v2')
     const payload = { items: [{ id: dealId, deal_type: 'a,b' }, { id: 'legacy' }], total: 17 }
     await route.hooks!.afterList!(payload, { ...ctx, query: {} })
     expect(payload).toMatchObject({ items: [{ deal_type: 'a,b' }, { deal_type: null }], total: 17 })

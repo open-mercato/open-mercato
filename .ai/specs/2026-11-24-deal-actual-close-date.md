@@ -13,12 +13,12 @@ This slice implements [#6745](https://github.com/open-mercato/open-mercato/issue
 
 ## Problem Statement
 
-The deal stats endpoint derives the close date and sales-cycle length from the last modification. Weekly counts, quarterly rank and summary win/loss metrics also use the modification clock. A seller who updates a title, owner or notes can move an earlier closure into the current reporting period.
+Before this change the stats endpoint derived the close date and sales-cycle length from the last modification. Weekly counts, quarterly rank and summary win/loss metrics also used the modification clock. A seller who updates a title, owner or notes can move an earlier closure into the current reporting period.
 
 ## Prior spec drift
 
-- The [closure integrity spec](2026-10-22-crm-deal-closure-integrity.md) proposes outcome-specific stage rules, a stored timestamp and historical estimates. `CustomerDeal` has no stored close timestamp. Its stage history keeps one row per deal and stage, so a replay or later visit can replace the prior event time. #6745 requires unknown historical actual close dates to stay null.
-- The [vocabulary spec](2026-10-18-deal-status-vocabulary.md) defines tenant-scoped terminal aliases. `lib/dealStatus.ts` on main uses built-in aliases. [PR #9815](https://github.com/open-mercato/open-mercato/pull/9815) carries the configured resolver and supersedes closed PR #7625. The close-date implementation targets main after #9815 lands. [PR #6760](https://github.com/open-mercato/open-mercato/pull/6760) closed without merging and used a built-in `no_decision` token.
+- The [closure integrity spec](2026-10-22-crm-deal-closure-integrity.md) proposes outcome-specific stage rules, a stored timestamp and historical estimates. Existing deals lack a reliable historical close timestamp. Its stage history keeps one row per deal and stage, so a replay or later visit can replace the prior event time. #6745 requires unknown historical actual close dates to stay null.
+- The [vocabulary spec](2026-10-18-deal-status-vocabulary.md) defines tenant-scoped terminal aliases. The implementation uses the tenant resolver in `lib/dealStatusVocabulary.ts` with built-in aliases from `lib/dealStatus.ts`.
 
 ## Resolved assumptions (autonomous defaults)
 
@@ -60,7 +60,7 @@ Frozen by: `packages/core/src/modules/customers/__integration__/TC-CRM-6745-deal
 
 ## Architecture
 
-- Resolve transitions in `customers.deals.create` and `customers.deals.update` using the effective persisted status and outcome and the deal tenant's vocabulary. Follow the existing command path for REST, AI, bulk and import callers. An explicit won/lost outcome remains a terminal signal. A neutral terminal selection clears any carried won/lost outcome. Unrelated saves and stage-only moves that leave the effective disposition the same preserve the date. Configuration changes alone perform no deal writes. If an administrator reclassifies a status, a previously stored date survives subsequent terminal writes until an explicit reopen.
+- Resolve transitions in `customers.deals.create` and `customers.deals.update` using the effective persisted status and outcome and the deal tenant's vocabulary. Follow the existing command path for REST, AI, bulk and import callers. An explicit won/lost outcome remains a terminal signal. An outcome-only write preserves an existing active status for compatibility. A matching status echoed by the details form preserves that closure until a reopen. Simultaneous conflicting status and outcome values fail validation. Realized reports use the stored outcome first and consult status aliases only where the outcome is absent. A neutral terminal selection clears any carried won/lost outcome. Unrelated saves and stage-only moves that leave the effective disposition the same preserve the date. Configuration changes alone perform no deal writes. If an administrator reclassifies a status, a previously stored date survives subsequent terminal writes until an explicit reopen.
 - Read the prior state under the scoped deal row lock in the same transaction as the status, outcome and date update. Keep existing optimistic version checks and after-commit side effects. Failures roll back the transition. A retry that still finds the deal in a terminal cycle preserves its date, and a stale version is handled through the current conflict path.
 - Include the field in undo, delete/restore and replay snapshots. Restore the exact captured date, including explicit null. An older snapshot lacking the field cannot supply a historical date. Where such an undo does not change closure state, preserve a live date. Where it restores a different closure state, restore an unknown date rather than fabricating one.
 - Keep list, map and aggregate range predicates aligned, including parameter binding and cache keys. Rotate the cached stats response schema or namespace at cutover and keep existing scoped invalidation for writes and undo.
@@ -76,9 +76,10 @@ Add nullable `customer_deals.closed_at` as PostgreSQL `timestamptz`, mapped to `
 | `GET /api/customers/deals` and `GET /api/customers/deals/map` | Expose `closed_at` or `closedAt` following each route's existing item casing. Accept optional ISO timestamp bounds `closedAtFrom` and `closedAtTo`. Both bounds are inclusive and either bound excludes null dates. |
 | `GET /api/customers/deals/aggregate` | Use the same inclusive range and null behavior and apply the filter before grouping. |
 | `GET /api/customers/deals/:id` | Return nullable `closedAt` using the existing deal serializer and tenant and organization guards. |
-| `GET /api/customers/deals/:id/stats` | Add nullable `actualClosedAt` as the authoritative value. Every response includes the existing `closedAt` compatibility string, using the stored date when present and the legacy modification timestamp when absent. Compute the same-outcome weekly count and sales cycle with the stored date. Return null rank for a selected deal without a known date inside the ranked quarter. Keep the won/lost stats error contract for deals without a won/lost outcome. |
+| `GET /api/customers/deals/:id/stats` | Add nullable `actualClosedAt` as the authoritative value. Every response includes the existing `closedAt` compatibility string, using the stored date when present and the legacy modification timestamp when absent. Compute the same-outcome weekly count and sales cycle with the stored date. Rank only wins with a known amount, currency and close date in the current UTC quarter. Compare within the same currency and return null when the selected deal is ineligible. Keep the won/lost stats error contract for deals without a won/lost outcome. |
 | `GET /api/customers/deals/summary` | Use the close date for period-based won value, win rate, and won/lost trend queries. Preserve window boundaries and organization and tenant scope. Neutral terminal deals are reachable through date-filtered deal queries and remain outside the win-rate numerator and denominator. |
 | Deal query and analytics metadata | Expose the field as a nullable timestamp and allow date filtering and grouping. Keep the default date dimension for existing creation and forecast measures. |
+| `GET /api/customers/companies/:id` | `activeDealsBreakdown` and `ltvBreakdown` include `MoneyInput[]` totals by currency plus a count of amounts missing currency. These are projections of existing amounts with no additional persisted money columns. Mixed or incomplete totals have null legacy scalars. |
 | Deal mutations | No new close-date input. Add Zod validation for range and response fields. Keep existing payloads, permissions, events and response envelopes. |
 
 ## UI/UX
@@ -87,7 +88,7 @@ The existing won popup reads the new stats field when present. An explicit null 
 
 ## Migration & Backward Compatibility
 
-Deploy the additive column before runtime writers and readers. Existing `closureOutcome` remains `won | lost | null`, and `updatedAt` remains the mutation version. Keep the stats `closedAt` compatibility bridge for at least one minor release. Document its deprecation and the difference between unknown dates and legacy modification timestamps in `UPGRADE_NOTES.md`. Roll back application code with the column and known historical values intact.
+Deploy the additive column before runtime writers and readers. Existing `closureOutcome` remains `won | lost | null`, and `updatedAt` remains the mutation version. Keep the stats `closedAt` compatibility bridge for at least one minor release. The [upgrade note](../../upgrade-notes/unreleased/2026-12-26-deal-actual-close-date.md) explains the bridge and cutover. Roll back application code with the column and known historical values intact.
 
 ## Risks & Impact Review
 
@@ -100,7 +101,9 @@ Deploy the additive column before runtime writers and readers. Existing `closure
 
 ## Integration Coverage
 
-Add `TC-CRM-6745-deal-actual-close-date.spec.ts` under the Customers module. Create and clean up isolated deal, organization and vocabulary fixtures. Cover terminal creation, won/lost/neutral close, reopen/reclose, retries, a non-closure edit spanning a reporting period, historical null rows, list/detail/map/aggregate/summary/stats responses, and unauthorized access. Reclassify a previously terminal alias and verify that edits and later terminal selections preserve a known date until explicit reopen. Exercise the existing won display and Deals summary with a known and unknown date. Reuse existing stage, AI, bulk and undo suites for entry-point regression coverage. Use a disposable migrated database for historical rows and close-date SQL tests, and unit tests with controlled time for date-window edges.
+- `TC-CRM-6745-deal-actual-close-date.spec.ts` creates its own organization, user, company, pipeline and deals. It covers terminal creation, same-stage changes, retries, reopen, close again, historical nulls, quarter boundaries, ranked currencies, date-filtered list/map/aggregate queries, detail, summary, stats and unauthenticated access.
+- `TC-CRM-DEAL-STATUS-VOCABULARY-001.spec.ts` covers tenant classification and settings changes. `TC-CRM-8242-company-kpi-deal-currency.spec.ts` checks currency breakdowns through the API and company panel.
+- `TC-UNDO-001-deals.spec.ts` checks that delete undo preserves original timestamps and restores eligible note and legacy activity links. Command, API and display tests cover transition events, time boundaries, permissions, unknown dates and backward compatibility.
 
 ## Research
 
@@ -117,8 +120,9 @@ Odoo's lead model stores a read-only close date, derives the duration from it an
 
 ## Final Compliance Report
 
-The design uses the existing customers commands and scoped routes, adds a nullable column, and keeps client writes and optimistic locking on their current contracts. Runtime checks belong to the implementation PR after #9815 lands.
+The design uses the existing customers commands and scoped routes, adds a nullable column, and keeps client writes and optimistic locking on their current contracts. The reporting and restore changes are tracked under #14377. Keep this spec in progress until deployment evidence is available.
 
 ## Changelog
 
+- 2026-12-26. Implement closure-cycle dates, outcome precedence, currency-safe reports and timeline restoration in #14377.
 - 2026-11-24. Specify the persisted close date, tenant-configured terminal states, compatibility bridge and reporting cutover for #6745.

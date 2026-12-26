@@ -194,7 +194,7 @@ export function AddressesSection({
       return response.result ?? {}
     },
     update: async ({ id, payload, updatedAt }) => {
-      const input = { id, ...payload, country: payload.country ? payload.country.toUpperCase() : undefined }
+      const input = { id, ...payload, country: payload.country?.toUpperCase() ?? payload.country }
       await runWriteMutation(
         () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader(updatedAt ?? null),

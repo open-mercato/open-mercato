@@ -1,6 +1,7 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { calendarDayEndInstant, calendarInstantToWallTime, isCalendarTimezone } from '@open-mercato/core/helpers/calendar/timezone'
+import { allDayEndInstant, allDaySpanDays } from '@open-mercato/core/helpers/calendar/interactionTiming'
+import { calendarInstantToWallTime, isCalendarTimezone } from '@open-mercato/core/helpers/calendar/timezone'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -10,6 +11,7 @@ import {
 } from '../data/entities'
 import {
   applyNormalizedEvent,
+  buildAttendeeHashes,
   executeInteractionUpdateWithWatermark,
   type ApplyEventDeps,
 } from './apply-normalized-event'
@@ -89,10 +91,9 @@ function buildOutboundPayload(
   const allDay = Boolean(row.allDay)
   const timezone = isCalendarTimezone(row.timezone) ? row.timezone : null
   const dateZone = timezone ?? 'UTC'
-  const dayEnd = allDay ? calendarDayEndInstant(calendarInstantToWallTime(start, dateZone).date, dateZone) : null
   const durationMinutes = Math.max(1, Number(row.durationMinutes ?? 30))
-  const durationEndMs = start.getTime() + durationMinutes * 60_000
-  const end = new Date(dayEnd ? Math.max(dayEnd.getTime() + 1, durationEndMs) : durationEndMs)
+  const dayEnd = allDay ? allDayEndInstant(calendarInstantToWallTime(start, dateZone).date, dateZone, allDaySpanDays(durationMinutes)) : null
+  const end = new Date(dayEnd ? dayEnd.getTime() + 1 : start.getTime() + durationMinutes * 60_000)
 
   const attendees = (Array.isArray(row.participants) ? row.participants : [])
     .filter((p) => typeof p.email === 'string' && p.email.trim().length > 0)
@@ -434,6 +435,7 @@ export async function runOutboundSync(
         persisted.pendingExternalEventId = null
         persisted.externalVersion = created.version
         persisted.contentHash = computeEventContentHash(created)
+        persisted.attendeeEmailHashes = buildAttendeeHashes(created.attendees)
         if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
         persisted.externalUpdatedAt = new Date(created.updatedAt)
         persisted.externalStatus = created.status
@@ -504,6 +506,7 @@ export async function runOutboundSync(
         if (persisted) {
           persisted.externalVersion = patched.version
           persisted.contentHash = computeEventContentHash(patched)
+          persisted.attendeeEmailHashes = buildAttendeeHashes(patched.attendees)
           if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
           persisted.externalUpdatedAt = new Date(patched.updatedAt)
           persisted.externalStatus = patched.status
