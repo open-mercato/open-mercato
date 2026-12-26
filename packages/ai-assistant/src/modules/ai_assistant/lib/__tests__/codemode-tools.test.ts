@@ -367,6 +367,97 @@ describe('path traversal hardening (issue #2667)', () => {
     })
   })
 
+  describe('URL fragment hardening (issue #13947)', () => {
+    const notesEndpoint = {
+      id: 'create_person_note',
+      operationId: 'create_person_note',
+      method: 'POST',
+      path: '/api/customers/{id}/notes',
+      summary: '',
+      description: '',
+      tags: [],
+      requiredFeatures: ['customers.notes.create'],
+      parameters: [],
+      requestBodySchema: null,
+      deprecated: false,
+    }
+
+    it.each([
+      '/api/customers/people#/notes',
+      '/api/customers/people#',
+      '/api/customers/people?expand=1#/notes',
+      'customers/people#/notes',
+    ])('flags %s as unsafe', (path) => {
+      expect(isUnsafeApiRequestPath(path)).toBe(true)
+    })
+
+    it('still matches the endpoint the fragment would have smuggled past the check', () => {
+      expect(matchApiEndpointPath('/api/customers/{id}/notes', '/api/customers/people#/notes')).toBe(true)
+    })
+
+    it('denies a fragment path even when a parameterized endpoint would match', async () => {
+      mockedGetApiEndpoints.mockReset()
+      mockedGetApiEndpoints.mockResolvedValue([notesEndpoint])
+
+      const result = await authorizeCodeModeApiRequest(
+        createContext({ userFeatures: ['ai_assistant.view', 'customers.notes.create'] }),
+        'POST',
+        '/api/customers/people#/notes'
+      )
+
+      expect(result).toEqual({
+        allowed: false,
+        statusCode: 403,
+        error: 'Code Mode rejected unsafe API path: POST /api/customers/people#/notes',
+      })
+    })
+
+    it('never issues the wire request for a fragment path', async () => {
+      mockedGetApiEndpoints.mockReset()
+      mockedFetchWithTimeout.mockReset()
+      mockedFetchWithTimeout.mockResolvedValue(okResponse())
+      mockedGetApiEndpoints.mockResolvedValue([notesEndpoint])
+
+      const apiRequest = createApiRequestFn(
+        createContext({ userFeatures: ['ai_assistant.view', 'customers.notes.create'] }),
+        () => {}
+      )
+
+      const result = (await apiRequest({
+        method: 'POST',
+        path: '/api/customers/people#/notes',
+        body: {},
+      })) as { success: boolean; statusCode: number }
+
+      expect(result.success).toBe(false)
+      expect(result.statusCode).toBe(403)
+      expect(mockedFetchWithTimeout).not.toHaveBeenCalled()
+    })
+
+    it('still sends the same path without the fragment', async () => {
+      mockedGetApiEndpoints.mockReset()
+      mockedFetchWithTimeout.mockReset()
+      mockedFetchWithTimeout.mockResolvedValue(okResponse())
+      mockedGetApiEndpoints.mockResolvedValue([notesEndpoint])
+
+      const apiRequest = createApiRequestFn(
+        createContext({ userFeatures: ['ai_assistant.view', 'customers.notes.create'] }),
+        () => {}
+      )
+
+      const result = (await apiRequest({
+        method: 'POST',
+        path: '/api/customers/person-1/notes',
+        body: {},
+      })) as { success: boolean }
+
+      expect(result.success).toBe(true)
+      expect(mockedFetchWithTimeout).toHaveBeenCalledTimes(1)
+      const [sentUrl] = mockedFetchWithTimeout.mock.calls[0] as [string]
+      expect(new URL(sentUrl).pathname).toBe('/api/customers/person-1/notes')
+    })
+  })
+
   it('never issues the wire request for a traversal path', async () => {
     mockedGetApiEndpoints.mockReset()
     mockedFetchWithTimeout.mockReset()
