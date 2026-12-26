@@ -5,6 +5,10 @@ import { parseDuration } from '../lib/duration'
 import { excludeNonNormalTransitions } from '../lib/route-kinds'
 import { WORKFLOW_RUN_OUTCOMES } from '../lib/run-outcome'
 import {
+  RESERVED_SUB_WORKFLOW_PARENT_LABELS,
+  stripReservedSubWorkflowLabels,
+} from '../lib/sub-workflow-labels'
+import {
   WORKFLOW_START_FIXTURES_MAX_CHARS,
   WORKFLOW_START_FIXTURES_MAX_COUNT,
   WORKFLOW_START_FIXTURE_NAME_MAX,
@@ -1357,6 +1361,12 @@ export type TestWorkflowStepApiInput = z.infer<typeof testWorkflowStepInputSchem
 // WorkflowInstance Schemas
 // ============================================================================
 
+export { RESERVED_SUB_WORKFLOW_PARENT_LABELS, stripReservedSubWorkflowLabels }
+
+// Reserved parent linkage keys (`RESERVED_SUB_WORKFLOW_PARENT_LABELS`) are
+// engine-owned: internal sub-workflow launches populate them on child rows,
+// while `POST /api/workflows/instances` strips them alongside `initiatedBy`
+// so external callers cannot forge parent-child linkage.
 export const workflowInstanceMetadataSchema = z.object({
   entityType: z.string().max(100).optional(),
   entityId: z.string().max(255).optional(),
