@@ -17,6 +17,8 @@ export {
   checkRateLimit,
   enforceIpRateLimit,
   getClientIp,
+  getRawClientIp,
+  normalizeRateLimitIp,
   rateLimitUnavailableResponse,
   resolveRateLimiterService,
   setRateLimiterResolver,
