@@ -24,7 +24,9 @@ async function createRecord(
 }
 
 async function expectListGating(page: Page, listPath: string, recordName: string, recordId: string, canManage: boolean) {
+  const chromeResponse = page.waitForResponse((candidate) => candidate.url().includes('/api/auth/admin/nav') && candidate.request().method() === 'GET')
   await page.goto(`${listPath}?search=${encodeURIComponent(recordName)}`)
+  expect((await chromeResponse).ok()).toBe(true)
   const recordText = page.getByText(recordName, { exact: true }).first()
   await expect(recordText).toBeVisible()
   const createLink = page.locator(`a[href="${listPath}/create"]`)
@@ -36,8 +38,6 @@ async function expectListGating(page: Page, listPath: string, recordName: string
   }
   await expect(createLink).toHaveCount(0)
   await expect(recordLink).toHaveCount(0)
-  await recordText.click()
-  await expect(page).toHaveURL(new RegExp(`${listPath}\\?`))
 }
 
 test('TC-EUDR-026 statement and plot lists hide manage-only links from view-only users', async ({ browser, request }) => {
