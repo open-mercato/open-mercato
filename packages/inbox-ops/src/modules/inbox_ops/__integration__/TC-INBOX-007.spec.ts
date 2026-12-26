@@ -1,13 +1,15 @@
 import { test, expect } from '@playwright/test';
-import { getAuthToken, apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers';
+import { getTokenScope } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures';
+import { seedContactAction, deleteContactActionFixtures } from './helpers/contactAction';
+import { apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 import {
   submitTextExtraction,
   waitForEmailProcessed,
   deleteInboxEmail,
-  fetchProposalDetail,
-  findPendingAction,
 } from '@open-mercato/core/modules/core/__integration__/helpers/inboxFixtures';
+import { createInboxGenerationUser } from './helpers/generationUser';
 
 /**
  * TC-INBOX-007: Email Reprocess — retire active proposals and re-queue extraction
@@ -16,21 +18,27 @@ import {
  * Reprocess retires the email's active proposals, resets its status to `received`,
  * and re-queues extraction. A second reprocess while queued is a 409 ("already
  * queued"); reprocess after an action was executed is a 409 ("cannot reprocess").
- * The not-found path runs without an LLM; the retire/guard paths are LLM-gated.
+ * Only the retirement scenario requires an extraction provider.
  */
 test.describe('TC-INBOX-007: Email Reprocess', () => {
   const FAKE_ID = '00000000-0000-4000-8000-000000000000';
+  let actor: Awaited<ReturnType<typeof createInboxGenerationUser>>;
   let token: string;
   const createdEmailIds: string[] = [];
 
   test.beforeAll(async ({ request }) => {
     test.setTimeout(90000);
-    token = await getAuthToken(request, 'admin');
+    actor = await createInboxGenerationUser(request);
+    token = actor.token;
   });
 
   test.afterAll(async ({ request }) => {
-    for (const emailId of createdEmailIds) {
-      await deleteInboxEmail(request, token, emailId);
+    try {
+      for (const emailId of createdEmailIds.splice(0)) {
+        await deleteInboxEmail(request, token, emailId);
+      }
+    } finally {
+      await actor?.cleanup(request);
     }
   });
 
@@ -95,46 +103,28 @@ test.describe('TC-INBOX-007: Email Reprocess', () => {
   test('refuses to reprocess once an action has been executed', async ({ request }) => {
     test.setTimeout(75000);
 
-    const result = await submitTextExtraction(request, token, {
-      text: [
-        'From: Sofia Ramirez <sofia@ramirez-suministros.es>',
-        'Subject: Order PO-TC007B',
-        '',
-        'Hola,',
-        'Order request:',
-        '- 9x Gasket GK-3 at $4.50 each',
-        '',
-        'Customer reference: PO-TC007B',
-        '',
-        'Saludos,',
-        'Sofia Ramirez',
-      ].join('\n'),
-      title: 'TC-INBOX-007 executed-guard fixture',
+    const fixture = await seedContactAction(getTokenScope(token), {
+      type: 'Person',
+      name: `TC007 Contact ${Date.now()}`,
+      source: 'inbox_ops',
     });
-    expect(result.ok).toBe(true);
-    if (result.emailId) createdEmailIds.push(result.emailId);
+    try {
+      const accept = await apiRequest(
+        request,
+        'POST',
+        `/api/inbox_ops/proposals/${fixture.proposalId}/actions/${fixture.actionId}/accept`,
+        { token: actor.admin, headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: fixture.updatedAt } },
+      );
+      expect(accept.status()).toBe(200);
+      const accepted = await readJsonSafe<{ action?: { status?: string } }>(accept);
+      expect(accepted?.action?.status).toBe('executed');
 
-    const processed = await waitForEmailProcessed(request, token, result.emailId!, 45000);
-    if (!processed || processed.status === 'failed' || !processed.proposalId) {
-      test.skip(true, 'LLM extraction unavailable (no API key configured)');
-      return;
+      const reprocess = await apiRequest(request, 'POST', `/api/inbox_ops/emails/${fixture.emailId}/reprocess`, { token });
+      expect(reprocess.status()).toBe(409);
+      const body = await readJsonSafe<{ error?: string }>(reprocess);
+      expect(body?.error ?? '').toMatch(/cannot reprocess/i);
+    } finally {
+      await deleteContactActionFixtures(request, actor.admin, [fixture]);
     }
-
-    const detail = await fetchProposalDetail(request, token, processed.proposalId);
-    const action = findPendingAction(detail?.actions ?? []);
-    expect(action, 'proposal should expose at least one pending action').toBeTruthy();
-
-    const accept = await apiRequest(
-      request,
-      'POST',
-      `/api/inbox_ops/proposals/${processed.proposalId}/actions/${action!.id}/accept`,
-      { token },
-    );
-    expect(accept.status()).toBe(200);
-
-    const reprocess = await apiRequest(request, 'POST', `/api/inbox_ops/emails/${result.emailId}/reprocess`, { token });
-    expect(reprocess.status()).toBe(409);
-    const body = await readJsonSafe<{ error?: string }>(reprocess);
-    expect(body?.error ?? '').toMatch(/cannot reprocess/i);
   });
 });
