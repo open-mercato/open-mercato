@@ -39,8 +39,8 @@ A stale write can erase a receipt. A retry can double stock. A stale selection o
 
 ### Phase 3 - Warehouse operations
 
-- [ ] 3.1 Preserve receiving, putaway, transfer and retry identity
-- [ ] 3.2 Complete detail and count queues with explicit range handling
+- [x] 3.1 Preserve receiving, putaway, transfer and retry identity (3c9ef7800c)
+- [x] 3.2 Complete detail and count queues with explicit range handling (3c9ef7800c)
 
 ### Phase 4 - Verification
 
