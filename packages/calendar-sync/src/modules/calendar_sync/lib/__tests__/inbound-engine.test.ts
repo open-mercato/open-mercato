@@ -397,7 +397,7 @@ describe('applyNormalizedEvent — placement & shared meetings', () => {
       { linkId: link.id, tenantId: TENANT_ID })
     const outbound = patch.mock.calls[0][1].event
     expect(outbound.title).toBe('Renamed')
-    expect(outbound.attendees.map((attendee) => attendee.email).sort()).toEqual([
+    expect(outbound.attendees.map((attendee) => attendee.email).sort((left, right) => left.localeCompare(right))).toEqual([
       'client@customer.com', 'local@example.org', 'new@example.org', 'rep@acme.com', 'staff@example.org',
     ])
   })

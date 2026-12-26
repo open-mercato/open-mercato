@@ -775,7 +775,9 @@ function changedCompanyValues<Snapshot extends object>(
 }
 
 function sameTags(left: string[], right: string[]): boolean {
-  return snapshotsEqual([...left].sort(), [...right].sort())
+  if (left.length !== right.length) return false
+  const compareIds = (first: string, second: string) => first.localeCompare(second)
+  return snapshotsEqual([...left].sort(compareIds), [...right].sort(compareIds))
 }
 
 function companyTransaction<Result>(
