@@ -12,9 +12,8 @@ type JsonRecord = Record<string, unknown>
  * shared default organization's credentials are never overwritten. The
  * provider health check validates the client config without a network call:
  * a complete config is `healthy` and echoes the effective tenant; a config
- * that omits the required client id and secret (explicitly blanking a required
- * field is rejected with 422) is `unhealthy` with the `invalid_oauth_client`
- * reason.
+ * that omits the client id (explicitly blanking a required field is rejected
+ * with 422) is `unhealthy` with the `invalid_oauth_client` reason.
  */
 test.describe('TC-CHANNEL-MS365-002: Microsoft 365 tenant credentials + health check', () => {
   test('saving the client config flips the health check between healthy and unhealthy', async ({ request }) => {
@@ -35,7 +34,7 @@ test.describe('TC-CHANNEL-MS365-002: Microsoft 365 tenant credentials + health c
       expect(healthyBody.status).toBe('healthy')
       expect((healthyBody.details as JsonRecord | null)?.tenantId).toBe('contoso.onmicrosoft.com')
 
-      await sandbox.saveClientCredentials({ tenantId: '', scopes: '' })
+      await sandbox.saveClientCredentials({ clientSecret: '', tenantId: '', scopes: '' })
       const unhealthy = await apiRequest(request, 'POST', `/api/integrations/${MS365_INTEGRATION_ID}/health`, { token: sandbox.token })
       expect(unhealthy.status()).toBe(200)
       const unhealthyBody = (await readJsonSafe(unhealthy)) as JsonRecord

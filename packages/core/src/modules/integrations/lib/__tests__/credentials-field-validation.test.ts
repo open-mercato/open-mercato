@@ -180,43 +180,24 @@ describe('collectCredentialFieldValidationErrors', () => {
     expect(errors).toEqual({})
   })
 
-  it('enforces explicit empty/null required fields including secrets while preserving omission and optional secret clearing', () => {
-    const schemaWithOptionalSecret: IntegrationCredentialsSchema = {
-      fields: [
-        ...emailSchema.fields,
-        { key: 'optionalToken', label: 'Optional token', type: 'secret', required: false },
-      ],
-    }
-
+  it('enforces explicit empty/null required non-secret fields while preserving omission and secret clearing', () => {
     expect(
       collectCredentialFieldValidationErrors(
-        schemaWithOptionalSecret,
-        { region: '', fromAddress: '   ', tls: null, sandbox: null, apiKey: '', optionalToken: '' },
+        emailSchema,
+        { region: '', fromAddress: '   ', tls: null, sandbox: null, apiKey: '' },
         { rejectExplicitEmptyRequired: true },
       ),
     ).toEqual({
       region: 'AWS region is required.',
       fromAddress: 'From address is required.',
-      apiKey: 'API key is required.',
       tls: 'TLS mode is required.',
       sandbox: 'Sandbox is required.',
-    })
-
-    // Explicit blank required secret is rejected even if also listed in preservedSecretFields
-    expect(
-      collectCredentialFieldValidationErrors(
-        schemaWithOptionalSecret,
-        { apiKey: '   ' },
-        { rejectExplicitEmptyRequired: true, preservedSecretFields: { apiKey: true } },
-      ),
-    ).toEqual({
-      apiKey: 'API key is required.',
     })
 
     // Omitted fields remain valid for partial API updates
     expect(
       collectCredentialFieldValidationErrors(
-        schemaWithOptionalSecret,
+        emailSchema,
         { region: 'eu-west-2' },
         { rejectExplicitEmptyRequired: true },
       ),
@@ -255,14 +236,6 @@ describe('collectCredentialFieldValidationErrors', () => {
         conditionalSchema,
         { mode: 'a', fromAddress: 'ok@example.com' },
         { requireAllVisibleFields: true, preservedSecretFields: { secretA: false } },
-      ),
-    ).toEqual({ secretA: 'Secret A is required.' })
-
-    expect(
-      collectCredentialFieldValidationErrors(
-        conditionalSchema,
-        { mode: 'a', secretA: '   ', fromAddress: 'ok@example.com' },
-        { requireAllVisibleFields: true, preservedSecretFields: { secretA: true } },
       ),
     ).toEqual({ secretA: 'Secret A is required.' })
 

@@ -87,6 +87,7 @@ describe('gateway_stripe credentials save validation (#13941)', () => {
     ['empty webhookSecret', { ...validCredentials, webhookSecret: '' }],
     ['whitespace webhookSecret', { ...validCredentials, webhookSecret: '   ' }],
     ['null webhookSecret', { ...validCredentials, webhookSecret: null }],
+    ['single-field empty webhookSecret', { webhookSecret: '' }],
     ['omitted webhookSecret', { publishableKey: validCredentials.publishableKey, secretKey: validCredentials.secretKey }],
     ['empty secretKey', { ...validCredentials, secretKey: '' }],
     ['omitted secretKey', { publishableKey: validCredentials.publishableKey, webhookSecret: validCredentials.webhookSecret }],
@@ -106,7 +107,7 @@ describe('gateway_stripe credentials save validation (#13941)', () => {
     )
     expect(response.status).toBe(422)
     const body = await response.json()
-    expect(body.details.fieldErrors.webhookSecret).toBe('Webhook Signing Secret is required.')
+    expect(body.error).toBe('gateway_stripe.credentials.errors.requiredFields')
     expect(saveMock).not.toHaveBeenCalled()
   })
 

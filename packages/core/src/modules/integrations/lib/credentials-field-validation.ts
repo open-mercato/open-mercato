@@ -142,9 +142,9 @@ export type CollectCredentialValidationErrorsOptions = {
    */
   requireAllVisibleFields?: boolean
   /**
-   * When true, explicitly supplied blank/null values for required visible fields
-   * (including secret fields) fail validation even when `requireAllVisibleFields` is false.
-   * Optional secret fields still allow explicit empty-string clearing.
+   * When true, explicitly supplied blank/null values for non-secret required visible fields
+   * fail validation even when `requireAllVisibleFields` is false. Secret fields still allow
+   * explicit empty-string clearing.
    */
   rejectExplicitEmptyRequired?: boolean
   /**
@@ -243,16 +243,14 @@ export function collectCredentialFieldValidationErrors(
     }
 
     const normalizedValue = typeof value === 'string' ? value : ''
-    const isWhitespaceOnly = normalizedValue.length > 0 && normalizedValue.trim().length === 0
     const isPreservedSecret = field.type === 'secret'
-      && !isWhitespaceOnly
       && Object.prototype.hasOwnProperty.call(preservedSecretFields, field.key)
       && Boolean(preservedSecretFields[field.key])
 
-    if (field.required && normalizedValue.trim().length === 0) {
+    if (field.required && !isPreservedSecret && normalizedValue.trim().length === 0) {
       if (
-        (requireAllVisibleFields && !isPreservedSecret)
-        || (rejectExplicitEmptyRequired && hasKey)
+        requireAllVisibleFields
+        || (rejectExplicitEmptyRequired && hasKey && field.type !== 'secret')
       ) {
         addError(field, 'required')
       }

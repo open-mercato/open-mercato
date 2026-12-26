@@ -69,7 +69,7 @@ function redactUrlUserinfo(value: unknown): unknown {
 
 function hasPresentValue(value: unknown): boolean {
   if (value === undefined || value === null) return false
-  if (typeof value === 'string') return value.trim().length > 0
+  if (typeof value === 'string') return value.length > 0
   if (typeof value === 'object') return Object.keys(value as Record<string, unknown>).length > 0
   return true
 }
@@ -114,9 +114,8 @@ export function maskSecretCredentials(
 /**
  * Reverse of {@link maskSecretCredentials} for the save path. The exact mask
  * sentinel and explicitly listed omitted secret fields mean "leave unchanged".
- * Explicit values win over the list (including an empty string used to clear an
- * optional secret; required secret fields reject explicit empty/null values in
- * schema validation), while plain omission retains the full-replacement contract.
+ * Explicit values win over the list, including an empty string used to clear a
+ * secret, while plain omission retains the full-replacement contract.
  */
 export function mergeMaskedSecretCredentials(
   schema: IntegrationCredentialsSchema | undefined,

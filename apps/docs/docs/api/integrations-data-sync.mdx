@@ -101,7 +101,7 @@ curl -X GET "$BASE_URL/integrations/$INTEGRATION_ID/credentials" \
 
 **Feature:** `integrations.credentials.manage`
 
-The request remains a full-blob replacement by default. To retain an already configured write-only secret while updating other fields, omit its value from `credentials` and list its schema field name in `unchangedSecretFields`. Plain omission without that list removes the field; an explicit empty string clears optional secret fields, whereas explicitly sending an empty, whitespace-only, or `null` value for a required secret field returns `422` (use `{}` to clear all credentials).
+The request remains a full-blob replacement by default. To retain an already configured write-only secret while updating other fields, omit its value from `credentials` and list its schema field name in `unchangedSecretFields`. Plain omission without that list removes the field; an explicit empty string clears it.
 
 ```bash
 curl -X PUT "$BASE_URL/integrations/$INTEGRATION_ID/credentials" \
