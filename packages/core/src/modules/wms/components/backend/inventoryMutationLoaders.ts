@@ -24,7 +24,20 @@ type InventoryLotListRow = {
 }
 
 const OPTIONAL_LOOKUP_HEADERS = { 'x-om-forbidden-redirect': '0' }
+const MAX_LABEL_LOOKUP_BATCH_SIZE = 100
 type LabelLookupOptions = { throwOnFailure: true }
+
+function normalizeUniqueIds(ids: string[]): string[] {
+  return [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
+}
+
+function chunkIds(ids: string[], chunkSize = MAX_LABEL_LOOKUP_BATCH_SIZE): string[][] {
+  const chunks: string[][] = []
+  for (let offset = 0; offset < ids.length; offset += chunkSize) {
+    chunks.push(ids.slice(offset, offset + chunkSize))
+  }
+  return chunks
+}
 
 function assertLabelLookupSucceeded(status: number): void {
   if (status !== 403 && status !== 404) {
@@ -38,23 +51,29 @@ async function loadCrudOptionsByIds<T>(
   mapItem: (item: T) => CrudFieldOption | null,
   options?: LabelLookupOptions,
 ): Promise<CrudFieldOption[]> {
-  const normalizedIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
+  const normalizedIds = normalizeUniqueIds(ids)
   if (normalizedIds.length === 0) return []
-  const params = buildQuery({
-    page: 1,
-    pageSize: normalizedIds.length,
-    ids: normalizedIds.join(','),
-  })
-  const call = options
-    ? await apiCall<PagedResponse<T>>(`${endpoint}?${params}`, { headers: OPTIONAL_LOOKUP_HEADERS })
-    : await apiCall<PagedResponse<T>>(`${endpoint}?${params}`)
-  if (!call.ok) {
-    if (options) assertLabelLookupSucceeded(call.status)
-    return []
+  const results: CrudFieldOption[] = []
+  for (const chunk of chunkIds(normalizedIds)) {
+    const params = buildQuery({
+      page: 1,
+      pageSize: chunk.length,
+      ids: chunk.join(','),
+    })
+    const call = options
+      ? await apiCall<PagedResponse<T>>(`${endpoint}?${params}`, { headers: OPTIONAL_LOOKUP_HEADERS })
+      : await apiCall<PagedResponse<T>>(`${endpoint}?${params}`)
+    if (!call.ok) {
+      if (options) assertLabelLookupSucceeded(call.status)
+      continue
+    }
+    results.push(
+      ...(call.result?.items ?? [])
+        .map(mapItem)
+        .filter((option): option is CrudFieldOption => option !== null),
+    )
   }
-  return (call.result?.items ?? [])
-    .map(mapItem)
-    .filter((option): option is CrudFieldOption => option !== null)
+  return results
 }
 
 function readStringList(value: unknown): string[] | null {
@@ -68,6 +87,79 @@ function buildSilentForbiddenError(body: unknown): ForbiddenError {
     requiredFeatures: readStringList(payload.requiredFeatures),
     requiredRoles: readStringList(payload.requiredRoles),
   })
+}
+
+function mapWarehouseLabelOption(item: {
+  id?: string | null
+  name?: string | null
+  code?: string | null
+}): CrudFieldOption | null {
+  const value = typeof item.id === 'string' ? item.id : null
+  if (!value) return null
+  return { value, label: item.name || item.code || value }
+}
+
+function mapLocationLabelOption(item: {
+  id?: string | null
+  code?: string | null
+}): CrudFieldOption | null {
+  const value = typeof item.id === 'string' ? item.id : null
+  if (!value) return null
+  return { value, label: item.code || value }
+}
+
+export async function resolveCatalogVariantLabels(
+  ids: string[],
+  options?: LabelLookupOptions,
+): Promise<Record<string, string>> {
+  const normalizedIds = normalizeUniqueIds(ids)
+  if (normalizedIds.length === 0) return {}
+  const labels: Record<string, string> = {}
+  for (const chunk of chunkIds(normalizedIds)) {
+    const params = buildQuery({ page: 1, pageSize: chunk.length, ids: chunk.join(',') })
+    // Best-effort label: a 403 must not raise the global access-denied banner.
+    const call = await apiCall<PagedResponse<{ id?: string | null; name?: string | null; sku?: string | null }>>(
+      `${CATALOG_VARIANT_LABELS_ENDPOINT}?${params}`,
+      { headers: OPTIONAL_LOOKUP_HEADERS },
+    )
+    if (call.status === 403) throw buildSilentForbiddenError(call.result)
+    if (!call.ok) {
+      if (options) assertLabelLookupSucceeded(call.status)
+      continue
+    }
+    for (const item of call.result?.items ?? []) {
+      const id = typeof item.id === 'string' ? item.id.trim() : ''
+      if (!id) continue
+      labels[id] = item.sku?.trim() || item.name?.trim() || id
+    }
+  }
+  return labels
+}
+
+export async function resolveWarehouseLabels(
+  ids: string[],
+  options?: LabelLookupOptions,
+): Promise<Record<string, string>> {
+  const optionsList = await loadCrudOptionsByIds(
+    '/api/wms/warehouses',
+    ids,
+    mapWarehouseLabelOption,
+    options,
+  )
+  return Object.fromEntries(optionsList.map((option) => [option.value, option.label]))
+}
+
+export async function resolveLocationLabels(
+  ids: string[],
+  options?: LabelLookupOptions,
+): Promise<Record<string, string>> {
+  const optionsList = await loadCrudOptionsByIds(
+    '/api/wms/locations',
+    ids,
+    mapLocationLabelOption,
+    options,
+  )
+  return Object.fromEntries(optionsList.map((option) => [option.value, option.label]))
 }
 
 export async function resolveCatalogVariantLabel(catalogVariantId: string, options?: LabelLookupOptions): Promise<string | null> {
@@ -90,28 +182,20 @@ export async function resolveCatalogVariantLabel(catalogVariantId: string, optio
 }
 
 export async function resolveWarehouseLabel(warehouseId: string, options?: LabelLookupOptions): Promise<string | null> {
-  const [option] = await loadCrudOptionsByIds<{ id?: string | null; name?: string | null; code?: string | null }>(
+  const [option] = await loadCrudOptionsByIds(
     '/api/wms/warehouses',
     [warehouseId],
-    (item) => {
-      const value = typeof item.id === 'string' ? item.id : null
-      if (!value) return null
-      return { value, label: item.name || item.code || value }
-    },
+    mapWarehouseLabelOption,
     options,
   )
   return option?.label ?? null
 }
 
 export async function resolveLocationLabel(locationId: string, options?: LabelLookupOptions): Promise<string | null> {
-  const [option] = await loadCrudOptionsByIds<{ id?: string | null; code?: string | null }>(
+  const [option] = await loadCrudOptionsByIds(
     '/api/wms/locations',
     [locationId],
-    (item) => {
-      const value = typeof item.id === 'string' ? item.id : null
-      if (!value) return null
-      return { value, label: item.code || value }
-    },
+    mapLocationLabelOption,
     options,
   )
   return option?.label ?? null
@@ -220,6 +304,42 @@ export async function findLotIdByNumber(
     (item) => item.lot_number?.trim().toLowerCase() === normalizedLotNumber.toLowerCase(),
   )
   return typeof match?.id === 'string' ? match.id : null
+}
+
+export type LotNumberLookupResult =
+  | { status: 'found'; lotId: string }
+  | { status: 'not_found' }
+  | { status: 'inconclusive' }
+  | { status: 'failed'; response: Response }
+
+const LOT_NUMBER_LOOKUP_PAGE_SIZE = 100
+const LOT_NUMBER_LOOKUP_MAX_PAGES = 5
+
+export async function lookupLotIdByNumber(
+  catalogVariantId: string,
+  lotNumber: string,
+): Promise<LotNumberLookupResult> {
+  const variantId = catalogVariantId.trim()
+  const normalizedLotNumber = lotNumber.trim()
+  if (!variantId || !normalizedLotNumber) return { status: 'not_found' }
+  const target = normalizedLotNumber.toLowerCase()
+
+  for (let page = 1; page <= LOT_NUMBER_LOOKUP_MAX_PAGES; page += 1) {
+    const params = buildQuery({
+      page,
+      pageSize: LOT_NUMBER_LOOKUP_PAGE_SIZE,
+      catalogVariantId: variantId,
+      search: normalizedLotNumber,
+    })
+    const call = await apiCall<PagedResponse<InventoryLotListRow>>(`/api/wms/lots?${params}`)
+    if (!call.ok) return { status: 'failed', response: call.response }
+    const items = call.result?.items ?? []
+    const match = items.find((item) => item.lot_number?.trim().toLowerCase() === target)
+    if (typeof match?.id === 'string') return { status: 'found', lotId: match.id }
+    const totalPages = call.result?.totalPages ?? 1
+    if (items.length === 0 || page >= totalPages) return { status: 'not_found' }
+  }
+  return { status: 'inconclusive' }
 }
 
 export class InventoryLotMutationError extends Error {

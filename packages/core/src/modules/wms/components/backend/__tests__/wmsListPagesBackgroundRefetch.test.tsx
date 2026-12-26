@@ -72,8 +72,11 @@ jest.mock('../useWmsInventoryMutationAccess', () => ({
 jest.mock('../inventoryMutationLoaders', () => ({
   loadWarehouseOptions: jest.fn(async () => []),
   resolveWarehouseLabel: jest.fn(async () => ''),
+  resolveWarehouseLabels: jest.fn(async () => ({})),
   resolveCatalogVariantLabel: jest.fn(async () => ''),
+  resolveCatalogVariantLabels: jest.fn(async () => ({})),
   resolveLocationLabel: jest.fn(async () => ''),
+  resolveLocationLabels: jest.fn(async () => ({})),
 }))
 
 jest.mock('../CreateAsnDialog', () => ({ CreateAsnDialog: () => null }))

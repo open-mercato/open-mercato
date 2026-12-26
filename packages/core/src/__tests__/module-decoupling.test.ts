@@ -5,7 +5,7 @@
  * (catalog, sales, api_keys) are disabled — removed from the generated
  * module registry and entity IDs.
  *
- * `journal_entry_line_dimensions` is checked the same way, but more
+ * `ledger_dimensions` is checked the same way, but more
  * narrowly: it has zero real consumers in Phase 1 (`posting_rules`,
  * `fixed_assets` are still future work), so the only thing worth asserting
  * is that it is absent without anything else crashing — there is no
@@ -274,13 +274,13 @@ describe('Module Decoupling', () => {
       expect(entityIds).not.toHaveProperty('api_keys')
     })
 
-    // journal_entry_line_dimensions has zero consumers in Phase 1
+    // ledger_dimensions has zero consumers in Phase 1
     // (posting_rules/fixed_assets are still future work), so disabling it
     // is expected to be a pure no-op — nothing else in `reducedModules`/
     // `reducedE` references it, unlike catalog (see sections 2-3 below).
-    it('getEntityIds() has no journal_entry_line_dimensions key', () => {
+    it('getEntityIds() has no ledger_dimensions key', () => {
       const entityIds = getEntityIds()
-      expect(entityIds).not.toHaveProperty('journal_entry_line_dimensions')
+      expect(entityIds).not.toHaveProperty('ledger_dimensions')
     })
 
     it('still contains core modules', () => {
@@ -411,30 +411,13 @@ describe('Module Decoupling', () => {
   })
 
   describe('5. configs/upgrade-actions.ts loads without crashing', () => {
-    it('imports and exposes upgradeActions array and compareVersions function', async () => {
+    it('imports and exposes compareVersions without pulling in optional modules', async () => {
       const mod = await import(
         '@open-mercato/core/modules/configs/lib/upgrade-actions'
       )
 
-      expect(Array.isArray(mod.upgradeActions)).toBe(true)
       expect(typeof mod.compareVersions).toBe('function')
-    })
-
-    it('upgradeActions array is defined and non-empty', async () => {
-      const mod = await import(
-        '@open-mercato/core/modules/configs/lib/upgrade-actions'
-      )
-
-      expect(Array.isArray(mod.upgradeActions)).toBe(true)
-    })
-
-    it('actionsUpToVersion returns actions without crashing', async () => {
-      const mod = await import(
-        '@open-mercato/core/modules/configs/lib/upgrade-actions'
-      )
-
-      const actions = mod.actionsUpToVersion('99.99.99')
-      expect(Array.isArray(actions)).toBe(true)
+      expect(mod.compareVersions('0.11.0', '0.12.0')).toBeLessThan(0)
     })
   })
 

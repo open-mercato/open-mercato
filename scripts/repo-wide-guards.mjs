@@ -105,6 +105,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every packages/* and apps/mercato module acl.ts — localized ACL feature catalog coverage and English title drift (#5500)',
       },
       {
+        path: 'src/modules/customers/commands/__tests__/emailThreadSummaries.test.ts',
+        scans: 'packages and apps — ensures customers.email_thread_summary.create stays excluded from unattended workflow/scheduler/agent allowlists (#13163)',
+      },
+      {
         path: 'src/modules/entities/lib/__tests__/entityAcl.firstPartyCoverage.test.ts',
         scans: 'first-party entity and ACL declarations across packages and apps — relation target permissions (#9106)',
       },
@@ -155,6 +159,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/__tests__/crud-indexer-config.test.ts',
         scans: 'packages/ and apps/ — CRUD indexer configuration',
+      },
+      {
+        path: 'src/modules/dashboards/__tests__/generative-format-boundary.test.ts',
+        scans: 'packages/ and apps/ sources and workspace manifests — the generated-view format stays internal to the dashboards module',
       },
       {
         path: 'src/modules/portal/__tests__/boundaryNavigation.test.ts',
@@ -302,6 +310,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/lib/retention/__tests__/schedule-uuid-guard.test.ts',
         scans: 'every apps/* and packages/* source file — forbids new local stableScheduleUuid or stableUuidFromString declarations outside packages/shared/src/lib/retention/schedule.ts (#11210)',
       },
+      {
+        path: 'src/modules/__tests__/setup-integration-presets.test.ts',
+        scans: 'every module setup.ts under packages/ and apps/ — environment preset providers must stay wired through applyIntegrationPresets rather than onTenantCreated or seedDefaults (#13871)',
+      },
     ],
   },
   {
@@ -445,6 +457,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
       },
       {
+        path: 'src/modules/data_exit/__tests__/gdpr-return.test.ts',
+        scans: 'packages/core/src/modules/audit_logs/migrations/.snapshot-open-mercato.json — recovery ledger tables keep empty GDPR return projection across physical snapshot columns',
+      },
+      {
         path: 'src/modules/privacy/__tests__/tenant-purge-inventory.test.ts',
         scans: 'packages/shared/src/lib/db/tableInventory.generated.ts — every database table in the shared inventory must be explicitly classified for whole-tenant purge (#11961)',
       },
@@ -505,6 +521,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/example_customers_sync/lib/__tests__/customerInteractions.contract.test.ts',
         scans: 'packages/core customers customerInteractionReader — compiles the example_customers_sync local reader shape against the owner service',
       },
+      {
+        path: 'src/__tests__/product-configurator-opt-in.test.ts',
+        scans: 'packages/create-app/template/src/modules.ts — product_configurator is registered only behind OM_ENABLE_PRODUCT_CONFIGURATOR',
+      },
     ],
   },
 ]
@@ -514,6 +534,10 @@ export const REPO_WIDE_GUARDS = [
  * Each entry needs a reason, so the next person can tell "already covered" from "forgotten".
  */
 export const CROSS_PACKAGE_EXCEPTIONS = [
+  {
+    path: 'packages/cli/src/lib/__tests__/documents-collaboration.test.ts',
+    reason: 'Creates a fake Documents package under a per-test mkdtemp app root; its package paths are fixtures, not reads of repository Documents source. The CLI test suite owns this supervisor behavior.',
+  },
   {
     path: 'apps/mercato/src/components/__tests__/DemoFeedbackWidget.test.tsx',
     reason: 'Reads onboarding locale dictionaries as fixture data for the app widget; it does not audit onboarding source. The app-owned Jest suite runs when this component changes, and onboarding owns dictionary validation.',
@@ -613,6 +637,14 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   {
     path: 'packages/core/src/modules/entities/__tests__/cli-enc-key-003.integration.test.ts',
     reason: 'Live PostgreSQL / testcontainers integration test gated behind OM_PG_INTEGRATION=1; bundles the local CLI entry point from repoRoot rather than auditing other packages statically.',
+  },
+  {
+    path: 'packages/enterprise/src/modules/maintenance/__tests__/store.test.ts',
+    reason: 'Package-local unit test — `apps` is a synthetic temp-dir path and `process.cwd()` only asserts the argument passed to a mocked `createRequire`; it reads nothing outside packages/enterprise.',
+  },
+  {
+    path: 'packages/shared/src/lib/crud/__tests__/enricher-presence-cross-process.integration.test.ts',
+    reason: 'Package-local integration test — reads only its own `packages/shared/dist` build output and a per-test `mkdtemp` fixture directory; it does not audit or read other packages.',
   },
 ]
 

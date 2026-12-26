@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveStorageProviderRequest } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import {
+  isReservedStoragePath,
+  resolveStorageProviderRequest,
+} from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import { isS3KeyAddressableByScope, isS3KeyScopedToTenant } from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import type { S3StorageDriver } from '../../../../lib/s3-driver'
@@ -44,6 +47,12 @@ export async function POST(req: Request) {
   }
 
   const { key, operation, expiresIn, contentType, size } = parsed.data
+  if (isReservedStoragePath(key)) {
+    return NextResponse.json(
+      { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
+      { status: 403 },
+    )
+  }
   const canAccessKey = operation === 'download'
     ? isS3KeyAddressableByScope(key, scope.organizationId, scope.tenantId)
     : isS3KeyScopedToTenant(key, scope.organizationId, scope.tenantId)
@@ -133,11 +142,11 @@ export default POST
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Storage',
-  summary: 'Generate S3 pre-signed URL',
+  summary: 'Generate S3 signed download URL or upload proxy URL',
   methods: {
     POST: {
-      summary: 'Generate a pre-signed URL for direct browser upload or download',
-      description: 'Returns a time-limited URL that allows a browser to directly upload or download a file from S3.',
+      summary: 'Generate a provider-signed download URL or a one-time application upload proxy URL',
+      description: 'Returns a time-limited provider-signed S3 URL for downloads, or a one-time application upload proxy URL (/api/storage-providers/s3/signed-upload/{token}) that enforces tenant quota, size limits, and content checks before writing to S3.',
       requestBody: { contentType: 'application/json', schema: requestSchema },
       responses: [{ status: 200, description: 'Pre-signed URL and expiry', schema: responseSchema }],
       errors: [
@@ -145,7 +154,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Invalid payload or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Key not scoped to this tenant', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Key not scoped to this tenant or targets a reserved system partition', schema: z.object({ error: z.string() }) },
       ],
     },
   },

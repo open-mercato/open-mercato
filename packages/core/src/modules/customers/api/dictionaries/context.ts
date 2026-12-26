@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -212,6 +213,16 @@ export async function resolveDictionaryRouteContext(
     request: req,
     selectedId: options?.selectedId,
   })
+  const requestedSelectedId = typeof options?.selectedId === 'string' && options.selectedId.trim().length > 0
+    ? options.selectedId.trim()
+    : null
+  if (
+    requestedSelectedId
+    && !isAllOrganizationsSelection(requestedSelectedId)
+    && (scope?.selectionRejected || scope?.selectedId !== requestedSelectedId)
+  ) {
+    throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+  }
   const em = (container.resolve('em') as EntityManager)
   const tenantId = scope?.tenantId ?? auth.tenantId
   const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
@@ -228,13 +239,13 @@ export async function resolveDictionaryRouteContext(
     if (normalized) candidateIds.add(normalized)
   }
 
-  pushCandidate(organizationId)
-  pushCandidate(auth.orgId ?? null)
-  if (Array.isArray(scope?.filterIds)) {
+  const selectedOrganizationId = normalizeId(scope?.selectedId)
+  if (selectedOrganizationId) {
+    pushCandidate(selectedOrganizationId)
+  } else if (Array.isArray(scope?.filterIds)) {
     for (const id of scope.filterIds) pushCandidate(id)
-  }
-  if (Array.isArray(scope?.allowedIds)) {
-    for (const id of scope.allowedIds) pushCandidate(id)
+  } else if (organizationId) {
+    pushCandidate(organizationId)
   }
 
   let cache: CacheStrategy | undefined
@@ -242,34 +253,38 @@ export async function resolveDictionaryRouteContext(
     cache = (container.resolve('cache') as CacheStrategy)
   } catch {}
 
+  const hasExplicitEmptyScope = Array.isArray(scope?.filterIds) && scope.filterIds.length === 0
+
   const readableOrganizationIds = new Set<string>()
-  try {
-    const shouldLoadAll = candidateIds.size === 0
-    const organizations = await em.find(
-      Organization,
-      {
-        tenant: tenantId as any,
-        deletedAt: null,
-        ...(shouldLoadAll ? {} : { id: { $in: Array.from(candidateIds) } }),
-      } as any,
-      { fields: ['id', 'ancestorIds'] },
-    )
-    for (const organization of organizations) {
-      const id = normalizeId(organization.id)
-      if (id) readableOrganizationIds.add(id)
-      if (Array.isArray(organization.ancestorIds)) {
-        for (const ancestorId of organization.ancestorIds) {
-          const normalized = normalizeId(ancestorId)
-          if (normalized) readableOrganizationIds.add(normalized)
+  if (!hasExplicitEmptyScope) {
+    try {
+      const shouldLoadAll = candidateIds.size === 0
+      const organizations = await em.find(
+        Organization,
+        {
+          tenant: tenantId as any,
+          deletedAt: null,
+          ...(shouldLoadAll ? {} : { id: { $in: Array.from(candidateIds) } }),
+        } as any,
+        { fields: ['id', 'ancestorIds'] },
+      )
+      for (const organization of organizations) {
+        const id = normalizeId(organization.id)
+        if (id) readableOrganizationIds.add(id)
+        if (Array.isArray(organization.ancestorIds)) {
+          for (const ancestorId of organization.ancestorIds) {
+            const normalized = normalizeId(ancestorId)
+            if (normalized) readableOrganizationIds.add(normalized)
+          }
         }
       }
-    }
-    if (!shouldLoadAll && readableOrganizationIds.size === 0) {
+      if (!shouldLoadAll && readableOrganizationIds.size === 0) {
+        for (const id of candidateIds) readableOrganizationIds.add(id)
+      }
+    } catch (err) {
+      logger.warn('Failed to resolve ancestor organizations', { component: 'dictionaries.context', err })
       for (const id of candidateIds) readableOrganizationIds.add(id)
     }
-  } catch (err) {
-    logger.warn('Failed to resolve ancestor organizations', { component: 'dictionaries.context', err })
-    for (const id of candidateIds) readableOrganizationIds.add(id)
   }
 
   const commandContext: CommandRuntimeContext = {

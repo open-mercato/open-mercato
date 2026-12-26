@@ -515,6 +515,26 @@ describe('S3StorageDriver', () => {
     })
   })
 
+  describe('getPathPrefix()', () => {
+    it('returns an empty string by default and normalizes configured pathPrefix consistently with prepareStoragePath', () => {
+      expect(new S3StorageDriver(BASE_CONFIG).getPathPrefix()).toBe('')
+      expect(new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: 'backups/' }).getPathPrefix()).toBe('backups/')
+      expect(new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: 'backups' }).getPathPrefix()).toBe('backups/')
+      expect(new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: '/backups/' }).getPathPrefix()).toBe('backups/')
+
+      const driver = new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: '/backups' })
+      expect(driver.prepareStoragePath({
+        partitionCode: 'uploads',
+        orgId: ' org-1 ',
+        tenantId: ' tenant-1 ',
+        fileName: 'report.txt',
+      })).toMatch(/^backups\/uploads\/org_org-1\/tenant_tenant-1\//)
+
+      expect(() => new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: '../escape' })).toThrow('[internal] Invalid S3 pathPrefix')
+      expect(() => new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: 'bad\n' })).toThrow('[internal] Invalid S3 pathPrefix')
+    })
+  })
+
   describe('listObjects()', () => {
     it('returns files from S3 response', async () => {
       mockSend.mockResolvedValueOnce({

@@ -7,6 +7,7 @@
  * password) must return the same generic 401 body and run a constant-time bcrypt
  * comparison so the response cannot be used to enumerate accounts per tenant.
  */
+import * as nativeArgon2 from '@node-rs/argon2'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
@@ -67,6 +68,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('bcryptjs', () => ({
+  hash: jest.requireActual<typeof import('bcryptjs')>('bcryptjs').hash,
   compare: (...args: unknown[]) => mockBcryptCompare(...args),
 }))
 
@@ -77,6 +79,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   rateLimitErrorSchema: {},
   getClientIp: jest.fn(() => '127.0.0.1'),
+  getRawClientIp: jest.fn(() => '127.0.0.1'),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => ({
@@ -411,7 +414,7 @@ describe('POST /api/customer_accounts/login — verified tenant continuation', (
   })
 })
 
-describe('POST /api/customer_accounts/login — password work profile across rejections', () => {
+describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/customer_accounts/login — password work profile across rejections (%s)', (scheduleMode) => {
   const bcrypt = jest.requireActual<typeof import('bcryptjs')>('bcryptjs')
   const realVerify = (user: unknown, password: string) =>
     new CustomerUserService({} as never).verifyPassword(user as never, password)
@@ -419,6 +422,7 @@ describe('POST /api/customer_accounts/login — password work profile across rej
 
   beforeAll(async () => {
     storedHash = await bcrypt.hash('Secret123!', 4)
+    if (scheduleMode === 'schedule-historical') storedHash = await nativeArgon2.hash('Secret123!', { memoryCost: 1024, timeCost: 1, parallelism: 2, version: 0, salt: Buffer.alloc(8, 7), outputLen: 64 })
   })
 
   beforeEach(() => {
@@ -430,6 +434,8 @@ describe('POST /api/customer_accounts/login — password work profile across rej
     mockBcryptCompare.mockImplementation((password: string, hashed: string) => bcrypt.compare(password, hashed))
     mockVerifyPassword.mockImplementation(realVerify)
     mockResetFailedAttemptsUnlessLocked.mockResolvedValue(true)
+    mockTranslate.mockImplementation((_key: string, fallback: string) => fallback)
+    if (scheduleMode !== 'padding') installCountingHasher()
   })
 
   afterEach(() => {
@@ -438,15 +444,30 @@ describe('POST /api/customer_accounts/login — password work profile across rej
     setPasswordHasher(null)
   })
 
-  async function profileOf(setup: () => void, password: string) {
+  function installCountingHasher() {
     const argon2 = {
-      hash: jest.fn(async () => '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI'),
-      verify: jest.fn(async () => false),
+      hash: jest.fn(async (...args: Parameters<typeof nativeArgon2.hash>) => scheduleMode === 'padding' ? '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI' : nativeArgon2.hash(...args)),
+      verify: jest.fn(async (...args: Parameters<typeof nativeArgon2.verify>) => scheduleMode === 'padding' ? false : nativeArgon2.verify(...args)),
     }
     setPasswordHasher(createPasswordHasher(
-      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 } },
+      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 },
+        ...(scheduleMode !== 'padding' ? { verificationSchedule: {
+          profiles: [
+            { algorithm: 'bcrypt' as const, cost: 4 },
+            { algorithm: 'argon2id' as const, version: 19 as const, memoryCost: 1024, timeCost: 1, parallelism: 1, saltLength: 16, outputLength: 32 },
+            { algorithm: 'argon2id' as const, version: 16 as const, memoryCost: 1024, timeCost: 1, parallelism: 2, saltLength: 8, outputLength: 64 },
+          ],
+          budgets: { maxProfileCount: 3, maxMemoryKiB: 1024, maxWorkKiBPasses: 8192, maxBcryptWork: 48,
+            maxSaltLength: 16, maxOutputLength: 64, maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
+        } } : {}),
+      },
       { loadArgon2: async () => argon2 },
     ))
+    return argon2
+  }
+
+  async function profileOf(setup: () => void, password: string) {
+    const argon2 = installCountingHasher()
     mockBcryptCompare.mockClear()
     setup()
     const res = await POST(makeRequest(baseBody({ password })))
@@ -484,7 +505,7 @@ describe('POST /api/customer_accounts/login — password work profile across rej
       mockCheckLockout.mockReturnValueOnce(true)
     }, 'Secret123!')
 
-    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: 1, argon2Verify: 1, bcrypt: 1 } })
+    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: scheduleMode === 'padding' ? 1 : 2, argon2Verify: scheduleMode === 'padding' ? 1 : 2, bcrypt: 1 } })
     for (const rejected of [unverified, concurrentLock, unknownAccount, inactive, locked]) {
       expect(rejected).toEqual(wrongPassword)
     }
@@ -542,5 +563,40 @@ describe('POST /api/customer_accounts/login — password work profile across rej
 
     await expect(POST(makeRequest(baseBody()))).rejects.toBe(error)
     expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/customer_accounts/login — rate limit precedes tenant resolution', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+  })
+
+  test('AC-1: a rate-limited caller is refused before any tenant/organization lookup', async () => {
+    const { NextResponse } = await import('next/server')
+    mockCheckAuthRateLimit.mockResolvedValue({
+      error: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+      compoundKey: null,
+    })
+    mockResolveTenantContext.mockResolvedValue({ tenantId })
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(429)
+    expect(mockResolveTenantContext).not.toHaveBeenCalled()
+  })
+
+  test('AC-1: an unknown organization is only reported after the rate limit admitted the request', async () => {
+    const { TenantResolutionError } = jest.requireMock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext') as {
+      TenantResolutionError: new (message: string, status?: number) => Error
+    }
+    mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
+    mockResolveTenantContext.mockRejectedValue(new TenantResolutionError('Organization not found', 400))
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(400)
+    expect(mockCheckAuthRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockCheckAuthRateLimit.mock.invocationCallOrder[0]).toBeLessThan(mockResolveTenantContext.mock.invocationCallOrder[0])
   })
 })

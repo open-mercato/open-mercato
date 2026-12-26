@@ -190,4 +190,73 @@ describe('planner availability access — delegates to staff resolver when regis
       expect(isCrudHttpError(err)).toBe(true)
     }
   })
+
+  it('evaluates access against params.organizationId rather than selectedOrganizationId', async () => {
+    const resolver = {
+      resolveAvailabilityWriteAccess: jest.fn(async (ctx: AvailabilityAccessContext) => ({
+        canManageAll: ctx.organizationId === 'org-b' && ctx.selectedOrganizationId === 'org-b',
+        canManageSelf: false,
+        canManageUnavailability: false,
+        memberId: null,
+        tenantId: 'tenant-1',
+        organizationId: ctx.organizationId ?? ctx.selectedOrganizationId ?? null,
+      })),
+    }
+    const container = buildContainer({ registered: true, resolver })
+    const selectedOrgBCtx = ctxWithContainer(container, {
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-b' } as AvailabilityAccessContext['auth'],
+      selectedOrganizationId: 'org-b',
+    })
+
+    await expect(
+      assertAvailabilityWriteAccess(
+        selectedOrgBCtx,
+        { subjectType: 'member', subjectId: 'member-a', organizationId: 'org-a' },
+        translate,
+      ),
+    ).rejects.toMatchObject({ status: 403 })
+
+    expect(resolver.resolveAvailabilityWriteAccess).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-a',
+        selectedOrganizationId: 'org-a',
+      }),
+    )
+
+    const allowed = await assertAvailabilityWriteAccess(
+      selectedOrgBCtx,
+      { subjectType: 'member', subjectId: 'member-b', organizationId: 'org-b' },
+      translate,
+    )
+    expect(allowed.canManageAll).toBe(true)
+    expect(allowed.organizationId).toBe('org-b')
+  })
+
+  it('normalizes selectedOrganizationId when resolveAvailabilityWriteAccess receives ctx.organizationId directly', async () => {
+    const resolver = {
+      resolveAvailabilityWriteAccess: jest.fn(async (ctx: AvailabilityAccessContext) => ({
+        canManageAll: false,
+        canManageSelf: false,
+        canManageUnavailability: false,
+        memberId: null,
+        tenantId: 'tenant-1',
+        organizationId: ctx.selectedOrganizationId ?? null,
+      })),
+    }
+    const container = buildContainer({ registered: true, resolver })
+    const access = await resolveAvailabilityWriteAccess(
+      ctxWithContainer(container, {
+        selectedOrganizationId: 'org-b',
+        organizationId: 'org-a',
+      }),
+    )
+
+    expect(resolver.resolveAvailabilityWriteAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-a',
+        selectedOrganizationId: 'org-a',
+      }),
+    )
+    expect(access.organizationId).toBe('org-a')
+  })
 })

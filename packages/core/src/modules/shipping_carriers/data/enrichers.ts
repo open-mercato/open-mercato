@@ -24,6 +24,9 @@ export const salesShipmentCarrierEnricher: ResponseEnricher<SalesShipmentRecord,
   targetEntity: 'sales.shipment',
   priority: 40,
   timeout: 2000,
+  presenceGuard: {
+    tables: ['carrier_shipments'],
+  },
   async enrichOne(record, context) {
     const orderId = readOrderId(record)
     if (!orderId) return record

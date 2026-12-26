@@ -19,7 +19,7 @@ type CapturedCrudOptions = {
     create?: { commandId?: string }
   }
   list?: {
-    fields?: readonly string[]
+    fields?: string[] | ((query: unknown, ctx: unknown) => string[])
   }
   hooks?: {
     afterList?: (payload: ListPayload, context: ListHookContext) => Promise<void> | void
@@ -232,7 +232,8 @@ describe('creator provenance list shaping', () => {
     ['customers.companies.create', 'companies'],
     ['customers.deals.create', 'deals'],
   ] as const)('selects created_by_user_id for %s', (commandId) => {
-    expect(crudOptions(commandId).list?.fields).toContain('created_by_user_id')
+    const fields = crudOptions(commandId).list?.fields
+    expect(typeof fields === 'function' ? fields({}, {}) : fields).toContain('created_by_user_id')
   })
 
   it('normalizes people creator ids and prefers the decrypted entity value', async () => {

@@ -27,6 +27,7 @@ import handler from '../ai-auto-reply'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { composeMessageSchema } from '@open-mercato/core/modules/messages/data/validators'
 import { listNonEmailSenderChannelTypes } from '@open-mercato/core/modules/messages/lib/channel-sender-identity'
+import { MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
 import { CHANNEL_DISCORD_AUTO_REPLY_AGENT_ID } from '../../ai-agents'
 import { DISCORD_CHANNEL_TYPE } from '../../lib/channel-identity'
 import { CHANNEL_DISCORD_AI_PROPOSAL_MESSAGE_TYPE } from '../../message-types'
@@ -40,15 +41,24 @@ type ResolveMap = {
   commandBus?: { execute: jest.Mock }
   aiPresent?: boolean
   threadAssignee?: string | null
+  readableUserIds?: string[]
   alreadyHandled?: boolean
   countError?: Error
 }
 
 function makeCtx(map: ResolveMap) {
+  const readable = new Set(
+    map.readableUserIds ?? (map.threadAssignee ? [map.threadAssignee] : []),
+  )
   const forked = {
-    findOne: jest.fn(async () =>
-      map.threadAssignee ? { assignedUserId: map.threadAssignee } : null,
-    ),
+    findOne: jest.fn(async (entity: unknown, where: { recipientUserId?: string }) => {
+      if (entity === MessageRecipient) {
+        return where.recipientUserId && readable.has(where.recipientUserId)
+          ? { id: 'recipient-row', recipientUserId: where.recipientUserId }
+          : null
+      }
+      return map.threadAssignee ? { assignedUserId: map.threadAssignee } : null
+    }),
     count: jest.fn(async (_entity: unknown, _where: {
       tenantId: string
       organizationId: string | null
@@ -93,8 +103,18 @@ function channelRow(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function messageRow(body: string) {
-  return { id: 'm-1', threadId: 'thread-1', subject: 'Discord', type: 'channel.discord', body }
+function messageRow(body: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'm-1',
+    threadId: 'thread-1',
+    subject: 'Discord',
+    type: 'channel.discord',
+    body,
+    senderUserId: 'external-sender',
+    visibility: 'public',
+    sourceEntityType: 'communication_channels.external_conversation',
+    ...overrides,
+  }
 }
 
 function agentOutput(overrides: Record<string, unknown> = {}) {
@@ -239,6 +259,26 @@ describe('channel_discord ai-auto-reply subscriber — routing', () => {
     expect(args.input.sourceEntityId).toBe('m-1')
     expect(args.input.body).toContain('We are open 9-5.')
     expect(hasDiscordProposalOrigin({ ...args.input, senderUserId: args.input.userId })).toBe(true)
+  })
+
+  it('(complex, assignee cannot read personal channel) falls back to the readable channel owner', async () => {
+    findOne
+      .mockResolvedValueOnce(channelRow({ userId: 'owner-user-1' }))
+      .mockResolvedValueOnce(messageRow('I want a refund on my order'))
+      .mockResolvedValueOnce(channelRow({ userId: 'owner-user-1' }))
+    const { ctx, commandBus } = makeCtx({
+      aiPresent: true,
+      threadAssignee: 'agent-user-1',
+      readableUserIds: ['owner-user-1'],
+    })
+
+    await handler(basePayload, ctx)
+
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+    const [, args] = commandBus.execute.mock.calls[0]
+    expect(args.input.type).toBe(CHANNEL_DISCORD_AI_PROPOSAL_MESSAGE_TYPE)
+    expect(args.input.isDraft).toBe(false)
+    expect(args.input.recipients).toEqual([{ userId: 'owner-user-1', type: 'to' }])
   })
 
   it('(complex, nobody assigned) stores the proposal as a draft rather than losing it', async () => {

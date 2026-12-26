@@ -13,7 +13,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: () => mockResolveTranslations(),
 }))
 
-import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx, type ListConfig } from '@open-mercato/shared/lib/crud/factory'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import * as crudCacheHelpers from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -340,6 +340,23 @@ describe('CRUD Factory', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: 'Internal server error',
       code: 'INTERNAL_ERROR',
+    })
+    expect(resolveOrganizationScopeForRequest).toHaveBeenCalledWith(expect.objectContaining({ request }))
+    expect(resolveContainerValue).not.toHaveBeenCalled()
+  })
+
+  it.each(['GET', ...scopeWriteMethods] as const)('returns 503 DATABASE_UNAVAILABLE for %s when request scope resolution fails with a transient DB error (#14325)', async (method) => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockRejectedValueOnce(
+      new Error('timeout exceeded when trying to connect'),
+    )
+    const request = createScopeRequest(method)
+
+    const response = await route[method](request)
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('2')
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'DATABASE_UNAVAILABLE',
     })
     expect(resolveOrganizationScopeForRequest).toHaveBeenCalledWith(expect.objectContaining({ request }))
     expect(resolveContainerValue).not.toHaveBeenCalled()
@@ -2028,6 +2045,46 @@ describe('CRUD Factory', () => {
       for (const item of res.items) item.title = `patched:${item.title}`
     }
 
+    it.each(['query engine', 'ORM fallback'])('signals only exports to afterList on the %s path', async (path) => {
+      const afterList = jest.fn()
+      const cacheEnabled = jest.spyOn(crudCacheHelpers, 'isCrudCacheEnabled').mockReturnValue(true)
+      let emptyScope = false
+      const hookedRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+        list: {
+          schema: querySchema,
+          ...(path === 'query engine' ? { entityId: 'example.todo', fields: ['id', 'title'] } : {}),
+        },
+        hooks: {
+          beforeList: (_query, ctx) => {
+            if (emptyScope) ctx.organizationIds = []
+          },
+          afterList,
+        },
+      })
+      const url = 'http://x/api/example/todos'
+      try {
+        for (const format of ['csv', 'json']) {
+          const request = new Request(`${url}?format=${format}`)
+          expect((await hookedRoute.GET(request)).status).toBe(200)
+          expect(afterList).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ request, exportFormat: format }))
+        }
+        afterList.mockClear()
+        for (const cacheStatus of ['miss', 'hit']) {
+          const response = await hookedRoute.GET(new Request(url))
+          expect(response.headers.get('x-om-cache')).toBe(cacheStatus)
+        }
+        emptyScope = true
+        const empty = await hookedRoute.GET(new Request(`${url}?page=2`))
+        expect((await empty.json()).items).toEqual([])
+        expect(afterList).toHaveBeenCalledTimes(3)
+        for (const [, context] of afterList.mock.calls) expect(context).not.toHaveProperty('exportFormat')
+      } finally {
+        cacheEnabled.mockRestore()
+      }
+    })
+
     it('GET applies afterList mutations to the query-engine export, matching the JSON list', async () => {
       const hookedRoute = makeCrudRoute({
         metadata: { GET: { requireAuth: true } },
@@ -2281,6 +2338,87 @@ describe('CRUD Factory', () => {
       const res = await route.GET(new Request('http://x/api/example/todos?format=json'))
       expect(res.status).toBe(500)
       expect(queryEngine.query).toHaveBeenCalledTimes(1000)
+    })
+  })
+
+  describe('list.transformItem request context', () => {
+    const EXPORT_PAGE_SIZE = 1000
+    type TransformItem = NonNullable<ListConfig<z.infer<typeof querySchema>>['transformItem']>
+
+    afterEach(() => {
+      queryEngine.query.mockImplementation(async (_entityId: any, _q: any) => ({ items: [{ id: 'id-1', title: 'A', is_done: false, organization_id: defaultOrganizationId, tenant_id: defaultTenantId }], total: 1 }))
+    })
+
+    const makeItems = (count: number, offset = 0) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `id-${offset + index}`,
+        title: `Todo ${offset + index}`,
+        is_done: false,
+        organization_id: defaultOrganizationId,
+        tenant_id: defaultTenantId,
+      }))
+
+    const makeContextRoute = (transformItem: TransformItem) => makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+      indexer: { entityType: 'example.todo' },
+      list: {
+        schema: querySchema,
+        entityId: 'example.todo',
+        fields: ['id', 'title'],
+        sortFieldMap: { id: 'id' },
+        buildFilters: () => ({} as any),
+        transformItem,
+      },
+    })
+
+    const expectedContext = (format?: string) => expect.objectContaining({
+      auth: expect.objectContaining({ sub: 'u1', tenantId: defaultTenantId }),
+      container: expect.anything(),
+      query: expect.objectContaining({ page: 1, pageSize: 50, sortField: 'id', ...(format ? { format } : {}) }),
+    })
+
+    it('passes the request context and validated query to transformItem on the list path', async () => {
+      const transformItem = jest.fn((item: { id: string; title: string }, ctx: Parameters<TransformItem>[1]) => ({
+        id: item.id,
+        title: item.title,
+        viewer: ctx?.auth?.sub,
+      }))
+      const res = await makeContextRoute(transformItem).GET(new Request('http://x/api/example/todos'))
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.items).toEqual([expect.objectContaining({ id: 'id-1', title: 'A', viewer: 'u1' })])
+      expect(transformItem).toHaveBeenCalledTimes(1)
+      expect(transformItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'id-1' }), expectedContext())
+    })
+
+    it('passes the same context to transformItem for every export continuation page', async () => {
+      const pages = [makeItems(EXPORT_PAGE_SIZE), makeItems(2, EXPORT_PAGE_SIZE)]
+      queryEngine.query.mockImplementation(async (_entityId: any, q: any) => {
+        const page = q?.page?.page ?? 1
+        return { items: (pages[page - 1] ?? []).map((item) => ({ ...item })), total: EXPORT_PAGE_SIZE + 2 }
+      })
+      const transformItem = jest.fn((item: { id: string; title: string }, _ctx: Parameters<TransformItem>[1]) => ({
+        id: item.id,
+        title: item.title,
+      }))
+      const res = await makeContextRoute(transformItem).GET(new Request('http://x/api/example/todos?format=json'))
+      expect(res.status).toBe(200)
+      expect(JSON.parse(await res.text())).toHaveLength(EXPORT_PAGE_SIZE + 2)
+      expect(transformItem).toHaveBeenCalledTimes(EXPORT_PAGE_SIZE + 2)
+      const continuationCall = transformItem.mock.calls.find(([item]) => item.id === `id-${EXPORT_PAGE_SIZE}`)
+      expect(continuationCall?.[1]).toEqual(expectedContext('json'))
+      expect(continuationCall?.[1]).toBe(transformItem.mock.calls[0][1])
+    })
+
+    it('keeps one-argument transformItem callbacks working', async () => {
+      const transformItem: TransformItem = (item: { id: string; title: string }) => ({ id: item.id, title: `seen:${item.title}` })
+      const directCall = { id: 'direct', title: 'Direct' }
+      expect(transformItem(directCall)).toEqual({ id: 'direct', title: 'seen:Direct' })
+      const res = await makeContextRoute(transformItem).GET(new Request('http://x/api/example/todos'))
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.items).toEqual([expect.objectContaining({ id: 'id-1', title: 'seen:A' })])
     })
   })
 

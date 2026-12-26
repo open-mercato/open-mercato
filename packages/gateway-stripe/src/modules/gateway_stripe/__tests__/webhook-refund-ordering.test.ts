@@ -417,4 +417,50 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
     expect(transaction.unifiedStatus).toBe('captured')
     expect(emitted).toEqual([])
   })
+
+  it('never stores buyer PII or client_secret in transaction.gatewayMetadata on Stripe webhooks (#13911)', async () => {
+    const transaction = seedTransaction('pending')
+
+    expect(await deliver(stripeEvent('payment_intent.succeeded', {
+      ...paymentIntent('succeeded'),
+      client_secret: 'pi_reorder_secret_leaked',
+      receipt_email: 'buyer@example.com',
+      shipping: { name: 'Alice Buyer', phone: '+15550100', address: { line1: '123 Main St' } },
+      billing_details: { name: 'Alice Buyer', email: 'buyer@example.com' },
+    }).request)).toBe(202)
+
+    expect(await deliver(stripeEvent('charge.refunded', charge({
+      amount_refunded: 400,
+      billing_details: {
+        name: 'Alice Buyer',
+        email: 'buyer@example.com',
+        phone: '+15550100',
+        address: { line1: '123 Main St', city: 'Warsaw' },
+      },
+      receipt_email: 'buyer@example.com',
+      customer_details: { email: 'buyer@example.com' },
+    })).request)).toBe(202)
+
+    expect(transaction.unifiedStatus).toBe('partially_refunded')
+    expect(transaction.gatewayMetadata).toMatchObject({
+      id: 'ch_reorder',
+      object: 'charge',
+      payment_intent: 'pi_reorder',
+      status: 'succeeded',
+      amount: 1000,
+      amount_captured: 1000,
+      amount_refunded: 400,
+      captured: true,
+      refunded: false,
+    })
+    const serialized = JSON.stringify(transaction.gatewayMetadata)
+    expect(serialized).not.toContain('buyer@example.com')
+    expect(serialized).not.toContain('Alice Buyer')
+    expect(serialized).not.toContain('+15550100')
+    expect(serialized).not.toContain('123 Main St')
+    expect(serialized).not.toContain('billing_details')
+    expect(serialized).not.toContain('receipt_email')
+    expect(serialized).not.toContain('client_secret')
+    expect(serialized).not.toContain('pi_reorder_secret_leaked')
+  })
 })

@@ -111,4 +111,33 @@ describe('messages confirmation route', () => {
     expect(response.status).toBe(403)
     await expect(response.json()).resolves.toEqual({ error: 'Access denied' })
   })
+
+  it('returns 403 for a named recipient on an unsent draft (#13912)', async () => {
+    emFork.findOne.mockImplementation(async (entity: unknown) => {
+      if (entity === Message) return createMessage({ senderUserId: 'sender-2', isDraft: true })
+      if (entity === MessageRecipient) return { messageId: 'message-1', recipientUserId: 'user-1' }
+      return null
+    })
+
+    const response = await GET(new Request('http://localhost', { method: 'GET' }), {
+      params: { id: 'message-1' },
+    })
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual({ error: 'Access denied' })
+  })
+
+  it('returns 200 for the author of an unsent draft (#13912)', async () => {
+    emFork.findOne.mockImplementation(async (entity: unknown) => {
+      if (entity === Message) return createMessage({ senderUserId: 'user-1', isDraft: true })
+      if (entity === MessageConfirmation) return null
+      return null
+    })
+
+    const response = await GET(new Request('http://localhost', { method: 'GET' }), {
+      params: { id: 'message-1' },
+    })
+
+    expect(response.status).toBe(200)
+  })
 })

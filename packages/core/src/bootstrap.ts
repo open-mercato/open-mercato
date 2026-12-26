@@ -43,6 +43,7 @@ import {
 } from '@open-mercato/search'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
   closePreparedRateLimitAdmissionProvider,
   prepareRateLimitAdmissionProvider,
@@ -66,6 +67,7 @@ import {
 import { asScopedService, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
 import { runInRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { registerSyncSubscribers } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
+import { setEnricherPresenceDefaultCache } from '@open-mercato/shared/lib/crud/enricher-presence-subscriber'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { registerScopedSearchModule } from '@open-mercato/search/di'
 import type { SearchIndexer } from '@open-mercato/search'
@@ -210,6 +212,7 @@ const UNSEALED_GLOBAL_CACHE_KEY_PATTERNS = [
   'domain_routing:*',
   'sso:scim-admission:*',
   'database_usage:*',
+  'apm:*',
   'module-config:*',
   'rbac:*',
   'customer_rbac:*',
@@ -446,6 +449,8 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
   return service
 }
 
+setRateLimiterResolver(getCachedRateLimiterService)
+
 async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
   const prepared = await prepareRateLimitAdmissionProvider()
   if (prepared.kind !== 'provider') return
@@ -473,6 +478,7 @@ export async function bootstrap(container: AwilixContainer) {
   if (!cache) {
     cache = createObservedCacheService()
   }
+  setEnricherPresenceDefaultCache(getCachedCacheService)
   container.register({ cache: asValue(cache) })
 
   const registerEventBus = (queueStrategy: 'local' | 'async'): EventBus => {
@@ -721,6 +727,7 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
+  setEnricherPresenceDefaultCache(() => getCachedCacheService() ?? cache)
   await prepareSelectedKmsDriver()
   await prepareSearchTokenProvider()
   const kmsService = createKmsService()

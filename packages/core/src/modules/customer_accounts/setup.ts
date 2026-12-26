@@ -3,6 +3,8 @@ import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { EXAMPLE_PORTAL_ACCOUNTS, resolveExamplePortalSeedPassword } from '@open-mercato/core/modules/customer_accounts/lib/exampleAccounts'
 import {
   CustomerRole,
@@ -13,8 +15,12 @@ import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { syncDefaultCustomerRoleAcls } from './lib/customerRoleAclSync'
 import { DEFAULT_CUSTOMER_ROLE_FEATURES, provisionDefaultCustomerRoles } from './lib/defaultCustomerRoles'
 import { organizationCustomerRoleSlug } from './lib/customerRoleSlugs'
+import {
+  CUSTOMER_ACCOUNTS_DELETION_CLEANUP_QUEUE,
+  CUSTOMER_ACCOUNTS_DELETION_CLEANUP_SCHEDULE_KEY,
+} from './lib/deletionCleanup'
 import { registerCustomerAccountsRetentionSchedules } from './lib/retention'
-import type { RetentionScheduleContainer } from '@open-mercato/shared/lib/retention/schedule'
+import { stableScheduleUuid, type RetentionScheduleContainer } from '@open-mercato/shared/lib/retention/schedule'
 
 export { DEFAULT_CUSTOMER_ROLE_SLUGS } from './lib/customerRoleSlugs'
 
@@ -38,8 +44,10 @@ type SchedulerServiceLike = {
 
 // Stable, deterministic UUIDs for the two domain-routing system schedules so
 // re-running setup re-upserts the same rows instead of creating duplicates.
+const logger = createLogger('customer_accounts').child({ component: 'setup' })
 const DOMAIN_VERIFICATION_SCHEDULE_ID = '5e9ef5fc-1f4d-5b3d-8b58-8e1a5a4d1001'
 const DOMAIN_TLS_RETRY_SCHEDULE_ID = '5e9ef5fc-1f4d-5b3d-8b58-8e1a5a4d1002'
+const DELETION_CLEANUP_SCHEDULE_ID = stableScheduleUuid(CUSTOMER_ACCOUNTS_DELETION_CLEANUP_SCHEDULE_KEY)
 
 function intervalSecondsFromEnv(envName: string, fallbackSeconds: number): string {
   const parsed = Number.parseInt(process.env[envName] ?? '', 10)
@@ -88,6 +96,32 @@ async function registerDomainSchedules(
   })
 }
 
+async function registerDeletionCleanupSchedule(
+  container: { hasRegistration?: (name: string) => boolean; resolve: (name: string) => unknown },
+): Promise<void> {
+  if (typeof container.hasRegistration !== 'function' || !container.hasRegistration('schedulerService')) {
+    return
+  }
+  const schedulerService = container.resolve('schedulerService') as SchedulerServiceLike
+
+  await schedulerService.register({
+    id: DELETION_CLEANUP_SCHEDULE_ID,
+    name: 'Customer portal — pending deletion cleanup reconciliation',
+    description:
+      'Retries persistent customer_accounts.user.deleted event dispatch for soft-deleted portal users whose initial enqueue failed.',
+    scopeType: 'system',
+    scheduleType: 'interval',
+    scheduleValue: intervalSecondsFromEnv('CUSTOMER_DELETION_CLEANUP_INTERVAL_SECONDS', 60),
+    timezone: 'UTC',
+    targetType: 'queue',
+    targetQueue: CUSTOMER_ACCOUNTS_DELETION_CLEANUP_QUEUE,
+    targetPayload: {},
+    sourceType: 'module',
+    sourceModule: 'customer_accounts',
+    isEnabled: true,
+  })
+}
+
 export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
     superadmin: ['customer_accounts.*'],
@@ -118,6 +152,22 @@ export const setup: ModuleSetupConfig = {
       )
     } catch {
       // Scheduler may not be installed in this deployment; ignore.
+    }
+
+    try {
+      await registerDeletionCleanupSchedule(
+        container as { hasRegistration?: (name: string) => boolean; resolve: (name: string) => unknown },
+      )
+    } catch (error) {
+      logger.warn('Failed to register customer deletion cleanup reconciliation schedule', {
+        tenantId,
+        organizationId,
+        err: error,
+      })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'customer_accounts',
+        code: 'customer_accounts.deletion_cleanup_schedule.register_failed',
+      })
     }
 
     try {

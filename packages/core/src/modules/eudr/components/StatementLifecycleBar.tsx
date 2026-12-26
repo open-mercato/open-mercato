@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { CheckCircle2 } from 'lucide-react'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -28,12 +28,13 @@ import {
   EUDR_AMEND_WINDOW_MS,
   EUDR_STATEMENT_TRANSITIONS,
 } from '../lib/statement-lifecycle'
+import { StatementReadinessChecklist } from './StatementReadinessChecklist'
 import { statusBadgeVariant } from './formConfig'
-import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 
 type StatementLifecycleRecord = {
   id: string
   status: EudrStatementStatus
+  quantityKg?: string | null
   referenceNumber: string | null
   verificationNumber: string | null
   referenceIssuedAt: string | null
@@ -57,6 +58,7 @@ type MutationContext = {
 export type StatementLifecycleBarProps = {
   statement: StatementLifecycleRecord
   speciesMissing?: boolean
+  hasUnsavedChanges?: boolean
   onChanged: () => void
 }
 
@@ -83,12 +85,6 @@ function parseDate(value: string | null | undefined): Date | null {
   if (!value) return null
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
-}
-
-function addYears(date: Date, years: number): Date {
-  const next = new Date(date)
-  next.setFullYear(next.getFullYear() + years)
-  return next
 }
 
 function remainingParts(ms: number): { hours: number; minutes: number } {
@@ -130,10 +126,10 @@ const confirmBodyKeys: Record<EudrStatementStatus, string> = {
 export function StatementLifecycleBar({
   statement,
   speciesMissing = false,
+  hasUnsavedChanges = false,
   onChanged,
 }: StatementLifecycleBarProps) {
   const translate = useT()
-  const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [now, setNow] = React.useState(() => new Date())
   const [referenceDialogOpen, setReferenceDialogOpen] = React.useState(false)
@@ -160,7 +156,6 @@ export function StatementLifecycleBar({
     && issuedAt !== null
     && now.getTime() >= issuedAt.getTime()
     && amendRemainingMs > 0
-  const retainUntil = submittedAt ? addYears(submittedAt, 5) : null
 
   const performTransition = React.useCallback(async (
     nextStatus: EudrStatementStatus,
@@ -209,14 +204,17 @@ export function StatementLifecycleBar({
       setReferenceDialogOpen(true)
       return
     }
+    const description = translate(confirmBodyKeys[nextStatus])
     const confirmed = await confirm({
       title: translate(confirmTitleKeys[nextStatus]),
-      text: translate(confirmBodyKeys[nextStatus]),
+      text: nextStatus === 'submitted' && statement.quantityKg
+        ? `${description} ${translate('eudr.statements.form.quantityKg')} · ${statement.quantityKg}`
+        : description,
       variant: nextStatus === 'archived' || nextStatus === 'withdrawn' ? 'destructive' : 'default',
     })
     if (!confirmed) return
     await performTransition(nextStatus)
-  }, [confirm, performTransition, statement.status, translate])
+  }, [confirm, performTransition, statement.quantityKg, statement.status, translate])
 
   const referenceFields = React.useMemo<CrudField[]>(() => [
     {
@@ -274,9 +272,9 @@ export function StatementLifecycleBar({
               </StatusBadge>
             ) : null}
           </div>
-          {retainUntil ? (
+          {submittedAt ? (
             <p className="text-sm text-muted-foreground">
-              {translate('eudr.lifecycle.retainUntil', { date: formatDisplayDate(retainUntil, locale || undefined) ?? '' })}
+              {translate('eudr.lifecycle.retentionPending')}
             </p>
           ) : null}
         </div>
@@ -285,6 +283,7 @@ export function StatementLifecycleBar({
             <Button
               key={nextStatus}
               type="button"
+              disabled={hasUnsavedChanges}
               variant={nextStatus === 'archived' || nextStatus === 'withdrawn' ? 'outline' : 'default'}
               onClick={() => void handleTransitionClick(nextStatus)}
             >
@@ -295,7 +294,18 @@ export function StatementLifecycleBar({
         </div>
       </div>
 
-      {gateReasons.length > 0 ? (
+      {hasUnsavedChanges ? (
+        <Alert status="warning" style="lighter">
+          {translate('eudr.lifecycle.saveChangesFirst')}
+        </Alert>
+      ) : statement.status === 'draft' ? (
+        <StatementReadinessChecklist
+          statementId={statement.id}
+          status={statement.status}
+          updatedAt={statement.updatedAt}
+          gateReasons={gateReasons}
+        />
+      ) : gateReasons.length > 0 ? (
         <Alert status="warning" style="lighter">
           <AlertTitle>{translate('eudr.lifecycle.gateFailureTitle')}</AlertTitle>
           <div className="text-sm leading-5">

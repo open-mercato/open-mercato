@@ -1,4 +1,9 @@
 import type { NextResponse } from 'next/server'
+import {
+  buildClearSessionCookieOptions,
+  getCustomerAuthCookieName,
+  getCustomerSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 
@@ -70,14 +75,9 @@ export function applySecondFactorGateDecision(
       maxAge: cookie.maxAgeSeconds,
     })
   }
-  for (const name of CUSTOMER_AUTH_COOKIES_CLEARED_ON_INTERCEPT) {
-    res.cookies.set(name, '', {
-      httpOnly: true,
-      path: '/',
-      sameSite: 'lax',
-      secure,
-      maxAge: 0,
-    })
+  const clearOptions = buildClearSessionCookieOptions()
+  for (const name of [getCustomerAuthCookieName(), getCustomerSessionCookieName()]) {
+    res.cookies.set(name, '', clearOptions)
   }
   return res
 }

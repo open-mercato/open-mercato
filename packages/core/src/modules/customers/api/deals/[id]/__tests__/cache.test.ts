@@ -17,7 +17,14 @@ const cache = {
   set: jest.fn(),
 }
 
+const mockLoadLastContactedAt = jest.fn(async () => new Map<string, string | null>())
+jest.mock('../../../../lib/interactionRecency', () => ({
+  ...jest.requireActual('../../../../lib/interactionRecency'),
+  loadLastContactedAt: mockLoadLastContactedAt,
+}))
+
 const mockEm = {
+  getMetadata: () => ({ getByClassName: () => undefined }),
   find: jest.fn(),
   findOne: jest.fn(),
 }
@@ -140,6 +147,29 @@ afterAll(() => {
 })
 
 describe('GET /api/customers/deals/[id] caching', () => {
+  it('computes the current last contact on both a cache miss and a hit without storing it', async () => {
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    const { GET } = await loadRoute()
+    const first = '2026-04-10T09:00:00.000Z'
+    const second = '2026-04-12T10:00:00.000Z'
+    mockLoadLastContactedAt.mockClear()
+      .mockResolvedValueOnce(new Map([[dealId, first]]))
+      .mockResolvedValueOnce(new Map([[dealId, second]]))
+    cache.get.mockResolvedValueOnce(null)
+    const miss = await GET(makeRequest(), routeContext)
+    expect((await miss.json()).deal.lastContactedAt).toBe(first)
+    const [key, stored] = cache.set.mock.calls[0]
+    expect(JSON.stringify(stored)).not.toContain('lastContactedAt')
+
+    cache.get.mockResolvedValueOnce(stored)
+    const hit = await GET(makeRequest(), routeContext)
+    expect((await hit.json()).deal.lastContactedAt).toBe(second)
+    expect(cache.get).toHaveBeenLastCalledWith(key)
+    expect(cache.set).toHaveBeenCalledTimes(1)
+    expect(mockLoadLastContactedAt).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(stored)).not.toContain('lastContactedAt')
+  })
+
   it('does not touch the cache when the crud cache flag is off', async () => {
     delete process.env.ENABLE_CRUD_API_CACHE
     const { GET } = await loadRoute()
@@ -170,7 +200,7 @@ describe('GET /api/customers/deals/[id] caching', () => {
 
     const [key, value, opts] = cache.set.mock.calls[0]
     expect(key).toBe(
-      `customers:deal:detail:v2:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=full:include=none:related=111`,
+      `customers:deal:detail:v3:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=full:include=none:related=111`,
     )
     // The request-specific viewer block is never cached.
     expect(value).not.toHaveProperty('viewer')
@@ -235,7 +265,7 @@ describe('GET /api/customers/deals/[id] caching', () => {
     const [key, value] = cache.set.mock.calls[0]
     expect(value.deal.dealType).toBe('Expansion,Renewal')
     expect(key).toBe(
-      `customers:deal:detail:v2:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=lite:include=stages:related=111`,
+      `customers:deal:detail:v3:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=lite:include=stages:related=111`,
     )
   })
 

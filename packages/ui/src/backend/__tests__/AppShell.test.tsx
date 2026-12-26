@@ -560,18 +560,6 @@ describe('AppShell', () => {
     })
   })
 
-  it('passes legacy upgrade banner suppression to the layout injection slot', () => {
-    renderWithProviders(
-      <AppShell groups={groups} canManageUpgradeActions={false}><div>Child content</div></AppShell>,
-      { dict },
-    )
-
-    expect(mockInjectionSpot).toHaveBeenCalledWith(expect.objectContaining({
-      spotId: 'backend:layout:top',
-      context: expect.objectContaining({ canManageUpgradeActions: false }),
-    }))
-  })
-
   it('resets breadcrumb to server-provided values when pathname changes', async () => {
     mockPathname = '/backend/users'
 
@@ -696,7 +684,7 @@ describe('AppShell', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: 'User Entities' })).toHaveClass('bg-muted')
+      expect(screen.getByRole('link', { name: 'User Entities' })).toHaveClass('bg-sidebar-accent')
       expect(screen.getByRole('link', { name: 'Calendar Entity' })).toBeInTheDocument()
     })
   })
@@ -1280,8 +1268,8 @@ describe('AppShell', () => {
       const dataExitLink = screen.getByRole('link', { name: 'Data exit' })
       const subjectLink = screen.getByRole('link', { name: 'GDPR subject export' })
       expect(dataExitLink.compareDocumentPosition(subjectLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      expect(subjectLink.className).toContain('bg-muted')
-      expect(dataExitLink.className).not.toContain('bg-muted text-foreground')
+      expect(subjectLink.className).toContain('bg-sidebar-accent text-sidebar-accent-foreground')
+      expect(dataExitLink.className).not.toContain('bg-sidebar-accent text-sidebar-accent-foreground')
     } finally {
       mockPathname = previousPathname
       mockInjectedMenuItemsBySurface = {}

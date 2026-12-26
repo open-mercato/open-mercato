@@ -26,8 +26,9 @@ const isPriceKindInTenantMock = jest.fn(async (..._args: unknown[]) => true)
 jest.mock('../../../../../lib/priceKindScope', () => ({
   isPriceKindInTenant: (...args: unknown[]) => isPriceKindInTenantMock(...args),
 }))
+const resolveOrganizationScopeMock = jest.fn(async (): Promise<unknown> => null)
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeMock(...(args as [])),
 }))
 const resolveTermsMock = jest.fn()
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
@@ -35,6 +36,8 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
 }))
 
 import { GET, PUT } from '../route'
+import { upsertCustomerGroupTerms, type TermsWriteInput } from '../../../../../commands/groupTerms'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { ResolvedTerms } from '../../../../../services/customerGroupsService'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -76,7 +79,11 @@ function createFakeEm({ group = null, terms = null, sourceGroups = [] }: FakeEmO
   const persist = jest.fn()
   const flush = jest.fn(async () => {})
   const find = jest.fn(async () => sourceGroups)
-  const em: Record<string, unknown> = { findOne, find, create, persist, flush }
+  const em: Record<string, unknown> = {
+    findOne, find, create, persist, flush, assign: Object.assign,
+    getConnection: () => ({ execute: async () => [{ deleted_at: null }] }),
+    getTransactionContext: () => undefined,
+  }
   em.fork = () => em
   return em as unknown as {
     findOne: typeof findOne
@@ -90,6 +97,15 @@ function setupContainer(em: unknown) {
   mockContainer.mockResolvedValue({
     resolve: (name: string) => {
       if (name === 'em') return em
+      if (name === 'dataEngine') return undefined
+      if (name === 'commandBus') return {
+        execute: async (id: string, { input, ctx }: { input: TermsWriteInput; ctx: CommandRuntimeContext }) => {
+          expect(id).toBe(upsertCustomerGroupTerms.id)
+          const result = await upsertCustomerGroupTerms.execute(input, ctx)
+          const metadata = await upsertCustomerGroupTerms.buildLog!({ input, ctx, result, snapshots: {} })
+          return { result, logEntry: { ...metadata, id: TERMS_ID, undoToken: 'terms-undo', commandId: id } }
+        },
+      }
       if (name === 'customerGroupsService') return { resolveTerms: resolveTermsMock }
       throw new Error(`unexpected resolve: ${name}`)
     },
@@ -151,6 +167,7 @@ function tenantDefaultResolvedTerms(): ResolvedTerms {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  resolveOrganizationScopeMock.mockResolvedValue(null)
   resolveTermsMock.mockResolvedValue(tenantDefaultResolvedTerms())
   process.env.OM_OPTIMISTIC_LOCK = 'all'
   mockAuth.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID } as never)
@@ -307,6 +324,7 @@ describe('PUT /api/customer-groups/[id]/terms', () => {
     )
     const body = await res.json()
     expect(body.terms.id).toBe(TERMS_ID)
+    expect(res.headers.get('x-om-operation')).toContain('terms-undo')
   })
 
   it('updates only the submitted fields on an existing row', async () => {
@@ -604,6 +622,45 @@ describe('PUT /api/customer-groups/[id]/terms', () => {
     )
   })
 
+  it('undoes a terms edit with exact amounts and invalidates the terms index', async () => {
+    const terms = { ...existingTerms, defaultCreditLimit: '9007199254740993.01' }
+    const em = createFakeEm({ group: existingGroup, terms })
+    const markOrmEntityChange = jest.fn()
+    const ctx = {
+      container: { resolve: (name: string) => name === 'em' ? em : name === 'dataEngine' ? { markOrmEntityChange } : undefined },
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
+      selectedOrganizationId: ORG_ID,
+      organizationScope: null,
+      organizationIds: [ORG_ID],
+    } as unknown as CommandRuntimeContext
+    const input = { groupId: GROUP_ID, observedTermsId: TERMS_ID, payload: { defaultCreditLimit: '1200.23', paymentTermsDays: 15 } }
+    const result = await upsertCustomerGroupTerms.execute(input, ctx)
+    expect(terms).toMatchObject({ defaultCreditLimit: '1200.23', paymentTermsDays: 15 })
+    const log = await upsertCustomerGroupTerms.buildLog!({ input, ctx, result, snapshots: {} })
+    await upsertCustomerGroupTerms.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } })
+    expect(terms).toMatchObject({ defaultCreditLimit: '9007199254740993.01', paymentTermsDays: 30 })
+    expect(markOrmEntityChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: 'updated', indexer: { entityType: 'customer_groups:customer_group_terms' },
+    }))
+  })
+
+  it('undoes a first save by retiring the terms row', async () => {
+    const em = createFakeEm({ group: existingGroup })
+    const ctx = {
+      container: { resolve: (name: string) => name === 'em' ? em : undefined },
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
+      selectedOrganizationId: ORG_ID,
+      organizationScope: null,
+      organizationIds: [ORG_ID],
+    } as unknown as CommandRuntimeContext
+    const input = { groupId: GROUP_ID, observedTermsId: null, payload: { paymentTermsDays: 15 } }
+    const result = await upsertCustomerGroupTerms.execute(input, ctx)
+    em.findOne.mockImplementation(async (entity) => entity === CustomerGroupTerms ? result.terms : existingGroup)
+    const log = await upsertCustomerGroupTerms.buildLog!({ input, ctx, result, snapshots: {} })
+    await upsertCustomerGroupTerms.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } })
+    expect(result.terms.deletedAt).toBeInstanceOf(Date)
+  })
+
   it('does not announce a write rejected by the optimistic lock', async () => {
     setupContainer(createFakeEm({ group: existingGroup, terms: { ...existingTerms } }))
 
@@ -656,6 +713,107 @@ describe('PUT /api/customer-groups/[id]/terms', () => {
 
     expect(res.status).toBe(400)
     expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects with 409 when an org-restricted admin changes terms of a group with out-of-scope members', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    const em = createFakeEm({ group: existingGroup, terms: null }) as unknown as Record<string, unknown> & { flush: jest.Mock }
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => {
+        if (sql.includes('to_regclass')) return [{ present: true }]
+        if (sql.includes('for update')) return [{ deleted_at: null }]
+        return [{ total: '1' }]
+      }),
+    })
+    setupContainer(em)
+
+    const res = await PUT(
+      jsonRequest({ allowPurchaseOnAccount: true, defaultCreditLimit: '100000' }),
+      routeCtx(),
+    )
+
+    expect(res.status).toBe(409)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(announceTermsUpdatedMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects with 403 when an org-restricted admin changes terms of the default group', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    const em = createFakeEm({ group: { ...existingGroup, isDefault: true }, terms: null }) as unknown as Record<string, unknown> & { flush: jest.Mock }
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => {
+        if (sql.includes('to_regclass')) return [{ present: true }]
+        if (sql.includes('for update')) return [{ deleted_at: null }]
+        return [{ total: '0' }]
+      }),
+    })
+    setupContainer(em)
+
+    const res = await PUT(jsonRequest({ paymentTermsDays: 60 }), routeCtx())
+
+    expect(res.status).toBe(403)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('allows an unrestricted admin with a selected org to change terms even when other orgs have members', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    const em = createFakeEm({ group: { ...existingGroup, isDefault: true }, terms: null }) as unknown as Record<string, unknown> & { flush: jest.Mock }
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => {
+        if (sql.includes('to_regclass')) return [{ present: true }]
+        if (sql.includes('for update')) return [{ deleted_at: null }]
+        return [{ total: '3' }]
+      }),
+    })
+    setupContainer(em)
+
+    const res = await PUT(jsonRequest({ paymentTermsDays: 60 }), routeCtx())
+
+    expect(res.status).toBe(200)
+    expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('rejects undoing a terms edit after an out-of-scope member joined the group', async () => {
+    const terms = { ...existingTerms }
+    const em = createFakeEm({ group: existingGroup, terms }) as unknown as Record<string, unknown> & { flush: jest.Mock }
+    let outsideCount = '0'
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => {
+        if (sql.includes('to_regclass')) return [{ present: true }]
+        if (sql.includes('for update')) return [{ deleted_at: null }]
+        return [{ total: outsideCount }]
+      }),
+    })
+    const ctx = {
+      container: { resolve: (name: string) => (name === 'em' ? em : undefined) },
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
+      selectedOrganizationId: ORG_ID,
+      organizationScope: { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID },
+      organizationIds: [ORG_ID],
+    } as unknown as CommandRuntimeContext
+    const input = { groupId: GROUP_ID, observedTermsId: TERMS_ID, payload: { paymentTermsDays: 15 } }
+    const result = await upsertCustomerGroupTerms.execute(input, ctx)
+    const log = await upsertCustomerGroupTerms.buildLog!({ input, ctx, result, snapshots: {} })
+
+    outsideCount = '1'
+    await expect(
+      upsertCustomerGroupTerms.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } }),
+    ).rejects.toMatchObject({ status: 409 })
   })
 })
 

@@ -41,7 +41,6 @@ describe('RunStepInspector', () => {
             outputData: { chargeId: 'ch_1' },
             enteredAt: '2026-07-29T10:00:00.000Z',
             exitedAt: '2026-07-29T10:00:02.000Z',
-            executionTimeMs: 1234,
             retryCount: 1,
           },
         ]}
@@ -50,7 +49,7 @@ describe('RunStepInspector', () => {
 
     expect(screen.getByText('Input')).toBeInTheDocument()
     expect(screen.getByText('Output')).toBeInTheDocument()
-    expect(screen.getByText('1.2s')).toBeInTheDocument()
+    expect(screen.getByText('2.0s')).toBeInTheDocument()
     // retryCount 1 means the step ran twice.
     expect(screen.getByText('2')).toBeInTheDocument()
   })

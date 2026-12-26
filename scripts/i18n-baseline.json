@@ -356,20 +356,6 @@
         "short": [],
         "empty": []
       },
-      "cart/cart": {
-        "count": 7,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected"
-        ],
-        "short": [],
-        "empty": []
-      },
       "channel-discord/channel_discord": {
         "count": 2,
         "identical": [
@@ -984,22 +970,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 8,
-        "identical": [
-          "inbox_ops.activity_type.email",
-          "inbox_ops.edit_dialog.email",
-          "inbox_ops.edit_dialog.status",
-          "inbox_ops.list.filters.status",
-          "inbox_ops.list.status",
-          "inbox_ops.log.status",
-          "inbox_ops.settings.status"
-        ],
-        "short": [
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "integrations": {
         "count": 6,
         "identical": [
@@ -1587,6 +1557,22 @@
         ],
         "empty": []
       },
+      "inbox-ops/inbox_ops": {
+        "count": 8,
+        "identical": [
+          "inbox_ops.activity_type.email",
+          "inbox_ops.edit_dialog.email",
+          "inbox_ops.edit_dialog.status",
+          "inbox_ops.list.filters.status",
+          "inbox_ops.list.status",
+          "inbox_ops.log.status",
+          "inbox_ops.settings.status"
+        ],
+        "short": [
+          "inbox_ops.preview.sku"
+        ],
+        "empty": []
+      },
       "ledger/ledger": {
         "count": 3,
         "identical": [
@@ -1768,25 +1754,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -2290,7 +2257,7 @@
         "empty": []
       },
       "customers": {
-        "count": 711,
+        "count": 705,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -2309,8 +2276,6 @@
           "customers.activityComposer.schedule",
           "customers.activityComposer.scheduledLabel",
           "customers.activityComposer.today",
-          "customers.activityComposer.types.email",
-          "customers.activityComposer.types.meeting",
           "customers.activityComposer.validation.descriptionRequired",
           "customers.activityComposer.validation.typeRequired",
           "customers.activityLog.emptyDescription",
@@ -2922,7 +2887,6 @@
           "customers.timeline.history.filtered",
           "customers.timeline.history.seeAll",
           "customers.timeline.history.title",
-          "customers.timeline.history.titleGeneric",
           "customers.timeline.pinned",
           "customers.timeline.planned.cancel",
           "customers.timeline.planned.completed",
@@ -2935,14 +2899,11 @@
           "customers.timeline.planned.overdueToday",
           "customers.timeline.planned.reschedule",
           "customers.timeline.planned.schedule",
-          "customers.timeline.planned.title",
           "customers.timeline.planned.upcoming",
           "customers.timeline.unpin"
         ],
         "short": [
           "customers.activityComposer.dateLabel",
-          "customers.activityComposer.types.call",
-          "customers.activityComposer.types.note",
           "customers.activityLog.direction.to",
           "customers.activityLog.direction.with",
           "customers.calendar.editor.repeat.days.sat",
@@ -3399,17 +3360,6 @@
           "forms.studio.style.padding.xl",
           "forms.studio.style.padding.xs",
           "forms.studio.yesNo.no"
-        ],
-        "empty": []
-      },
-      "inbox_ops": {
-        "count": 3,
-        "identical": [
-          "inbox_ops.activity_type.email",
-          "inbox_ops.edit_dialog.email"
-        ],
-        "short": [
-          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -4228,6 +4178,17 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 3,
+        "identical": [
+          "inbox_ops.activity_type.email",
+          "inbox_ops.edit_dialog.email"
+        ],
+        "short": [
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -5157,25 +5118,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -6477,7 +6419,7 @@
         "empty": []
       },
       "customers": {
-        "count": 773,
+        "count": 765,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -6497,8 +6439,6 @@
           "customers.activityComposer.schedule",
           "customers.activityComposer.scheduledLabel",
           "customers.activityComposer.today",
-          "customers.activityComposer.types.email",
-          "customers.activityComposer.types.meeting",
           "customers.activityComposer.validation.descriptionRequired",
           "customers.activityComposer.validation.typeRequired",
           "customers.activityLog.emptyDescription",
@@ -7092,7 +7032,6 @@
           "customers.schedule.visibility",
           "customers.schedule.visibility.public",
           "customers.schedule.visibility.team",
-          "customers.search.badge.person",
           "customers.search.fallback.person",
           "customers.tags.manage.addValue",
           "customers.tags.manage.badge.required",
@@ -7159,7 +7098,6 @@
           "customers.timeline.history.filtered",
           "customers.timeline.history.seeAll",
           "customers.timeline.history.title",
-          "customers.timeline.history.titleGeneric",
           "customers.timeline.pinned",
           "customers.timeline.planned.cancel",
           "customers.timeline.planned.completed",
@@ -7172,15 +7110,12 @@
           "customers.timeline.planned.overdueToday",
           "customers.timeline.planned.reschedule",
           "customers.timeline.planned.schedule",
-          "customers.timeline.planned.title",
           "customers.timeline.planned.upcoming",
           "customers.timeline.unpin",
           "customers.widgets.newCustomers.kind.person"
         ],
         "short": [
           "customers.activityComposer.dateLabel",
-          "customers.activityComposer.types.call",
-          "customers.activityComposer.types.note",
           "customers.activityLog.direction.to",
           "customers.activityLog.direction.with",
           "customers.calendar.editor.repeat.days.fri",
@@ -7242,7 +7177,6 @@
           "customers.schedule.to",
           "customers.schedule.types.call",
           "customers.schedule.types.task",
-          "customers.search.badge.deal",
           "customers.search.fallback.deal",
           "customers.tags.manage.badge.system",
           "customers.tags.manage.columns.icon",
@@ -7841,23 +7775,6 @@
           "forms.studio.style.padding.xl",
           "forms.studio.style.padding.xs",
           "forms.studio.style.section.foreground"
-        ],
-        "empty": []
-      },
-      "inbox_ops": {
-        "count": 9,
-        "identical": [
-          "inbox_ops.activity_type.meeting",
-          "inbox_ops.contact_type.person",
-          "inbox_ops.edit_dialog.status",
-          "inbox_ops.list.filters.status",
-          "inbox_ops.list.status",
-          "inbox_ops.log.status",
-          "inbox_ops.settings.status"
-        ],
-        "short": [
-          "inbox_ops.edit_dialog.name",
-          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -9019,6 +8936,23 @@
         ],
         "empty": []
       },
+      "inbox-ops/inbox_ops": {
+        "count": 9,
+        "identical": [
+          "inbox_ops.activity_type.meeting",
+          "inbox_ops.contact_type.person",
+          "inbox_ops.edit_dialog.status",
+          "inbox_ops.list.filters.status",
+          "inbox_ops.list.status",
+          "inbox_ops.log.status",
+          "inbox_ops.settings.status"
+        ],
+        "short": [
+          "inbox_ops.edit_dialog.name",
+          "inbox_ops.preview.sku"
+        ],
+        "empty": []
+      },
       "ledger/ledger": {
         "count": 9,
         "identical": [
@@ -9471,25 +9405,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -11221,15 +11136,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 2,
-        "identical": [],
-        "short": [
-          "inbox_ops.category.rfq",
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "messages": {
         "count": 3,
         "identical": [
@@ -12653,6 +12559,15 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 2,
+        "identical": [],
+        "short": [
+          "inbox_ops.category.rfq",
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },

@@ -15,6 +15,8 @@ import {
 } from '../../../../../lib/security'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
+  createReservedPartitionDeniedResponse,
+  isReservedStoragePath,
   mapStorageProviderHttpError,
 } from '../../../../../lib/storage-provider-http'
 
@@ -70,6 +72,9 @@ export async function GET(_req: Request, ctx: RouteContext) {
       { error: t('attachments.storageProviders.errors.accessDenied', 'Access denied.'), code: 'STORAGE_ACCESS_DENIED' },
       { status: 403 },
     )
+  }
+  if (isReservedStoragePath(payload.k)) {
+    return createReservedPartitionDeniedResponse(t)
   }
 
   try {

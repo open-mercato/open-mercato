@@ -111,7 +111,7 @@ const listPricesTool = defineApiBackedAiTool<
   description:
     'List catalog prices (base + offer-scoped) for the caller tenant + organization. Filters: product, variant, or price kind.',
   inputSchema: listPricesInput,
-  requiredFeatures: ['catalog.products.view'],
+  requiredFeatures: ['catalog.pricing.view'],
   toOperation: (input, ctx) => {
     assertTenantScope(ctx as unknown as CatalogToolContext)
     const limit = input.limit ?? 50

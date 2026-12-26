@@ -82,13 +82,19 @@ function makeEm(schedule: Record<string, unknown> | null) {
 
 const userHasAllFeatures = jest.fn()
 
-function makeCtx(auth: Record<string, unknown> | null, em: any, rbacService: any = { userHasAllFeatures }) {
+function makeCtx(
+  auth: Record<string, unknown> | null,
+  em: any,
+  rbacService: any = { userHasAllFeatures },
+  overrides: Record<string, unknown> = {},
+) {
   return {
     auth,
     container: {
       resolve: jest.fn((name: string) => (name === 'rbacService' ? rbacService : em)),
     },
     selectedOrganizationId: null,
+    ...overrides,
   } as any
 }
 
@@ -222,6 +228,110 @@ describe('scheduler.jobs.trigger', () => {
     const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
 
     expect(result.outcome).toBe('enqueued')
+  })
+
+  it('allows triggering an org-scoped schedule in a non-home organization included in ctx.organizationScope', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'organization', tenantId: 'tenant-a', organizationId: 'org-b' }))
+    const ctx = makeCtx(
+      { ...tenantActor, orgId: 'org-b' },
+      em,
+      { userHasAllFeatures },
+      {
+        organizationScope: {
+          tenantId: 'tenant-a',
+          selectedId: 'org-b',
+          filterIds: ['org-b'],
+          allowedIds: ['org-a', 'org-b'],
+        },
+        selectedOrganizationId: 'org-b',
+      },
+    )
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+
+    expect(result.outcome).toBe('enqueued')
+    expect(enqueue).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows triggering an org-scoped schedule under unrestricted All organizations scope', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'organization', tenantId: 'tenant-a', organizationId: 'org-b' }))
+    const ctx = makeCtx(
+      { ...tenantActor, orgId: null },
+      em,
+      { userHasAllFeatures },
+      {
+        organizationScope: {
+          tenantId: 'tenant-a',
+          selectedId: null,
+          filterIds: null,
+          allowedIds: null,
+        },
+        selectedOrganizationId: null,
+      },
+    )
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+
+    expect(result.outcome).toBe('enqueued')
+  })
+
+  it('returns not_found for an org-scoped schedule outside ctx.organizationScope', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'organization', tenantId: 'tenant-a', organizationId: 'org-b' }))
+    const ctx = makeCtx(
+      { ...tenantActor, orgId: 'org-a' },
+      em,
+      { userHasAllFeatures },
+      {
+        organizationScope: {
+          tenantId: 'tenant-a',
+          selectedId: 'org-a',
+          filterIds: ['org-a'],
+          allowedIds: ['org-a'],
+        },
+        selectedOrganizationId: 'org-a',
+      },
+    )
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+
+    expect(result.outcome).toBe('not_found')
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with not_found for an org-scoped schedule when organizationScope is omitted and orgId is null', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'organization', tenantId: 'tenant-a', organizationId: 'org-b' }))
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, makeCtx(tenantActor, em))
+
+    expect(result.outcome).toBe('not_found')
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with not_found when ctx.organizationScope is explicitly empty', async () => {
+    const trigger = loadTriggerCommand()
+    const em = makeEm(makeSchedule({ scopeType: 'tenant', tenantId: 'tenant-a', organizationId: null }))
+    const ctx = makeCtx(
+      tenantActor,
+      em,
+      { userHasAllFeatures },
+      {
+        organizationScope: {
+          tenantId: 'tenant-a',
+          selectedId: null,
+          filterIds: [],
+          allowedIds: [],
+        },
+      },
+    )
+
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
+
+    expect(result.outcome).toBe('not_found')
+    expect(enqueue).not.toHaveBeenCalled()
   })
 
   it('refuses a command schedule the triggering user is not authorized to run, instead of enqueueing it', async () => {

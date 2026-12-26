@@ -185,36 +185,103 @@ export function applyOrderStatusTransitionState(
   return { notifyCreated: false }
 }
 
-export async function notifyStaffOfCreatedOrder(ctx: CommandRuntimeContext, order: SalesOrder): Promise<void> {
+export const ORDER_STAFF_NOTIFICATION_REQUESTED_EVENT = 'sales.order.staff_notification.requested'
+
+export type OrderCreatedStaffNotificationPayload = {
+  orderId: string
+  orderNumber: string
+  grandTotalGrossAmount?: string | null
+  currencyCode?: string | null
+  tenantId: string
+  organizationId?: string | null
+}
+
+type OrderNotificationEventBus = {
+  emit: (event: string, payload: unknown, options?: EventBusEmitOptions) => Promise<void>
+}
+
+function resolveOrderNotificationEventBus(
+  container: CommandRuntimeContext['container'] | undefined,
+): OrderNotificationEventBus | null {
+  if (!container || typeof container.resolve !== 'function') return null
   try {
-    const notificationService = resolveNotificationService(ctx.container)
-    const typeDef = notificationTypes.find((type) => type.type === 'sales.order.created')
-    if (!typeDef) return
-    const totalAmount =
-      order.grandTotalGrossAmount && order.currencyCode
-        ? `${order.grandTotalGrossAmount} ${order.currencyCode}`
-        : ''
-    const totalDisplay = totalAmount ? ` (${totalAmount})` : ''
-    const notificationInput = buildFeatureNotificationFromType(typeDef, {
-      requiredFeature: 'sales.orders.manage',
-      bodyVariables: {
-        orderNumber: order.orderNumber,
-        total: totalDisplay,
-        totalAmount,
-      },
-      sourceEntityType: 'sales:order',
-      sourceEntityId: order.id,
-      linkHref: `/backend/sales/orders/${order.id}`,
-    })
-    // Bulk-import backfills opt out of the per-record notification fan-out (and its inline
-    // e-mail delivery); interactive creates are unaffected.
-    if (!ctx.bulkImport?.skipNotifications) {
-      await notificationService.createForFeature(notificationInput, {
+    const candidate = container.resolve('eventBus') as Partial<OrderNotificationEventBus> | null | undefined
+    return candidate && typeof candidate.emit === 'function'
+      ? (candidate as OrderNotificationEventBus)
+      : null
+  } catch {
+    return null
+  }
+}
+
+export async function deliverOrderCreatedStaffNotification(
+  resolver: Parameters<typeof resolveNotificationService>[0],
+  payload: OrderCreatedStaffNotificationPayload,
+  scope?: { tenantId?: string | null; organizationId?: string | null },
+): Promise<void> {
+  const tenantId = scope?.tenantId ?? payload.tenantId
+  if (!tenantId) return
+  const organizationId = scope?.organizationId !== undefined ? scope.organizationId : (payload.organizationId ?? null)
+  const notificationService = resolveNotificationService(resolver)
+  const typeDef = notificationTypes.find((type) => type.type === 'sales.order.created')
+  if (!typeDef) return
+  const totalAmount =
+    payload.grandTotalGrossAmount && payload.currencyCode
+      ? `${payload.grandTotalGrossAmount} ${payload.currencyCode}`
+      : ''
+  const totalDisplay = totalAmount ? ` (${totalAmount})` : ''
+  const notificationInput = buildFeatureNotificationFromType(typeDef, {
+    requiredFeature: 'sales.orders.manage',
+    bodyVariables: {
+      orderNumber: payload.orderNumber,
+      total: totalDisplay,
+      totalAmount,
+    },
+    sourceEntityType: 'sales:order',
+    sourceEntityId: payload.orderId,
+    linkHref: `/backend/sales/orders/${payload.orderId}`,
+  })
+  await notificationService.createForFeature(notificationInput, {
+    tenantId,
+    organizationId,
+  })
+}
+
+export async function notifyStaffOfCreatedOrder(ctx: CommandRuntimeContext, order: SalesOrder): Promise<void> {
+  // Bulk-import backfills opt out of the per-record notification fan-out (and its inline
+  // e-mail delivery); interactive creates are unaffected.
+  if (ctx.bulkImport?.skipNotifications) return
+
+  const payload: OrderCreatedStaffNotificationPayload = {
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+    grandTotalGrossAmount: order.grandTotalGrossAmount ?? null,
+    currencyCode: order.currencyCode ?? null,
+    tenantId: order.tenantId,
+    organizationId: order.organizationId ?? null,
+  }
+
+  try {
+    const eventBus = resolveOrderNotificationEventBus(ctx.container)
+    if (eventBus) {
+      await eventBus.emit(ORDER_STAFF_NOTIFICATION_REQUESTED_EVENT, payload, {
+        persistent: true,
         tenantId: order.tenantId,
         organizationId: order.organizationId ?? null,
       })
+      return
     }
+
+    await deliverOrderCreatedStaffNotification(ctx.container, payload, {
+      tenantId: order.tenantId,
+      organizationId: order.organizationId ?? null,
+    })
   } catch (err) {
     logger.error('sales order staff notification failed', { err, orderId: order.id })
+    reportTelemetryError(err, {
+      module: 'sales',
+      code: 'sales.order_created_notification_failed',
+      attributes: { orderId: order.id },
+    })
   }
 }

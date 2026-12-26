@@ -12,7 +12,9 @@ export async function POST(request: Request) {
     request,
     routePath: 'wms/inventory/move',
     inputSchema: inventoryMoveSchema,
+    stampAuthenticatedActor: true,
     commandId: 'wms.inventory.move',
+    requiredFeatureSets: [['wms.adjust_inventory']],
     describeResource: (input) => ({
       resourceKind: 'wms.inventory',
       resourceId: `${input.warehouseId}:${input.fromLocationId}:${input.catalogVariantId}`,
@@ -36,7 +38,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Move inventory',
-      description: 'Moves stock from one location to another within a warehouse and appends a transfer movement.',
+      description: 'Moves stock from one location to another within a warehouse and appends a transfer movement. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
       requestBody: { contentType: 'application/json', schema: inventoryMoveSchema },
       responses: [{ status: 200, description: 'Inventory moved', schema: successSchema }],
       errors: [

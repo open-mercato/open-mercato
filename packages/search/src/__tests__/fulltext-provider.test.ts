@@ -346,3 +346,32 @@ test('FullTextSearchStrategy.bulkIndex resolves encryption maps once per unique 
   await expect(strategy.clearIndex('t1')).rejects.toMatchObject({ code: 'unsupported_operation' })
   await expect(strategy.recreateIndex('t1')).rejects.toMatchObject({ code: 'unsupported_operation' })
 })
+
+test('FullTextSearchStrategy strips deprecated badge from pre-upgrade indexed presenters', async () => {
+  const { driver } = fixture()
+  const legacyPresenter = {
+    title: 'Legacy company',
+    subtitle: 'Acme Corp',
+    icon: 'building',
+    badge: 'Company',
+  } as unknown as NonNullable<Awaited<ReturnType<typeof driver.search>>[number]['presenter']>
+  const search = jest.fn().mockResolvedValue([
+    {
+      entityId: 'customers:customer_company_profile',
+      recordId: 'rec-1',
+      score: 0.95,
+      organizationId: 'o1',
+      presenter: legacyPresenter,
+      url: '/backend/customers/companies/rec-1',
+    },
+  ])
+  const strategy = new FullTextSearchStrategy({ ...driver, search }, undefined, capabilities)
+  const results = await strategy.search('Acme', { tenantId: 't1', organizationId: 'o1' })
+
+  expect(results[0]?.presenter).toEqual({
+    title: 'Legacy company',
+    subtitle: 'Acme Corp',
+    icon: 'building',
+  })
+  expect(Object.prototype.hasOwnProperty.call(results[0]?.presenter ?? {}, 'badge')).toBe(false)
+})

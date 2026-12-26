@@ -191,6 +191,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@mercato-postgres-${DEPLOY_ENV:-local}:5432/${POSTGRES_DB:-open-mercato}
       CACHE_REDIS_URL: redis://mercato-redis-${DEPLOY_ENV:-local}:6379
       CACHE_STRATEGY: redis
+      CACHE_TTL: ${CACHE_TTL:-300000}
       AUTO_SPAWN_WORKERS: "false"
       AUTO_SPAWN_SCHEDULER: "false"
       MEILISEARCH_HOST: http://mercato-meilisearch-${DEPLOY_ENV:-local}:7700
@@ -254,6 +255,7 @@ services:
       args:
         - OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES:-false}
         - OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS:-false}
+        - OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM:-false}
         - POSTGRES_CLIENT_MAJOR=${POSTGRES_CLIENT_MAJOR:-17}
         - CONTAINER_PORT=${CONTAINER_PORT:-3000}
         # Optional internal Alpine mirror for proxy-blocked corporate networks
@@ -279,7 +281,7 @@ services:
           echo "ERROR: init-or-migrate.sh not found. Please rebuild the container: docker compose build --no-cache app"
           exit 1
         fi
-        INIT_COMMAND='yarn mercato init' sh /app/docker/scripts/init-or-migrate.sh
+        INIT_COMMAND='yarn mercato init --no-examples --no-demo-users' sh /app/docker/scripts/init-or-migrate.sh
         yarn start
     volumes:
       - init_marker:/tmp/init-marker
@@ -308,6 +310,9 @@ services:
       UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-16}
       OM_ENABLE_ENTERPRISE_MODULES: ${OM_ENABLE_ENTERPRISE_MODULES:-false}
       OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: ${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS:-false}
+      OM_ENABLE_ENTERPRISE_MODULES_APM: ${OM_ENABLE_ENTERPRISE_MODULES_APM:-false}
+      OM_APM_DATABASE_URL: ${OM_APM_DATABASE_URL:-}
+      OM_APM_ENABLED: ${OM_APM_ENABLED:-true}
       DEPLOY_ENV: ${DEPLOY_ENV:-local}
       PORT: ${CONTAINER_PORT:-3000}
       TELEMETRY_BACKEND: ${TELEMETRY_BACKEND:-}
@@ -336,7 +341,11 @@ services:
       CONSENT_INTEGRITY_SECRET: ${CONSENT_INTEGRITY_SECRET:-}
       # Set APP_URL to the public application origin in production deployments.
       APP_URL: ${APP_URL:-http://localhost:3000}
-      # Optional: unset disables realtime document collaboration (single-user editing keeps working).
+      # The Compose profile runs a separate service. Keep host-only auto-start off.
+      DOCUMENTS_COLLAB_DEV_AUTO: "false"
+      DOCUMENTS_COLLAB_MODE: ${DOCUMENTS_COLLAB_MODE:-}
+      DOCUMENTS_COLLAB_URL: ${DOCUMENTS_COLLAB_URL:-}
+      DOCUMENTS_COLLAB_PORT: ${DOCUMENTS_COLLAB_PORT:-4101}
       NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: ${NEXT_PUBLIC_DOCUMENTS_COLLAB_URL:-}
       # Required only when collaboration is enabled: a unique high-entropy shared secret
       # (>= 32 UTF-8 bytes). The sidecar fails closed at runtime when it is missing or too short.
@@ -366,6 +375,7 @@ services:
       NEXT_PUBLIC_QUEUE_STRATEGY: ${NEXT_PUBLIC_QUEUE_STRATEGY:-local}
       CACHE_REDIS_URL: redis://mercato-redis-${DEPLOY_ENV:-local}:6379
       CACHE_STRATEGY: redis
+      CACHE_TTL: ${CACHE_TTL:-300000}
       RATE_LIMIT_STRATEGY: ${RATE_LIMIT_STRATEGY:-memory}
       OM_MULTI_INSTANCE: ${OM_MULTI_INSTANCE:-false}
       OM_INSTANCE_COUNT: ${OM_INSTANCE_COUNT:-1}
@@ -407,9 +417,10 @@ services:
       DEMO_MODE: ${DEMO_MODE:-false}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
-      NEW_RELIC_APP_NAME: ${NEW_RELIC_APP_NAME:-}
-      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
-      OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING: ${OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING:-false}
+      OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING: ${OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING:-true}
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: ${OM_QUERY_INDEX_ENTITY_BLOCKLIST:-}
+      OPTIMIZE_INDEX_COVERAGE_STATS: ${OPTIMIZE_INDEX_COVERAGE_STATS:-}
+      SCHEDULE_AUTO_REINDEX: ${SCHEDULE_AUTO_REINDEX:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
       # Development fallback only; production init rejects placeholders and enforces password policy.
@@ -465,11 +476,8 @@ services:
     restart: unless-stopped
     ports:
       - "${DOCUMENTS_COLLAB_PORT:-4101}:${DOCUMENTS_COLLAB_PORT:-4101}"
-    # Liveness only: any HTTP reply (including 503 when collaboration is not
-    # configured) means the process is serving; a connection error means it is
-    # down. Readiness would false-negative on the optional collab feature.
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:'+(process.env.DOCUMENTS_COLLAB_PORT||4101)+'/healthz',r=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:'+(process.env.DOCUMENTS_COLLAB_PORT||4101)+'/healthz',res=>process.exit(res.statusCode===200?0:1)).on('error',()=>process.exit(1))\""]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -500,6 +508,7 @@ services:
       # can decrypt the same data as the app.
       CACHE_REDIS_URL: redis://mercato-redis-${DEPLOY_ENV:-local}:6379
       CACHE_STRATEGY: redis
+      CACHE_TTL: ${CACHE_TTL:-300000}
     depends_on:
       encryption-preflight:
         condition: service_completed_successfully

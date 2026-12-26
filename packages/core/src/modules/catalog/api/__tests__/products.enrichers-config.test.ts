@@ -18,12 +18,14 @@ describe('catalog products route enricher config', () => {
     mockMakeCrudRoute.mockClear()
   })
 
-  it('opts the products route into catalog.product enrichers', async () => {
+  it('opts the products route into catalog.product enrichers and product filter joins', async () => {
+    const { CATALOG_PRODUCT_FILTER_JOINS } = await import('../../lib/productFilters')
     await import('../products/route')
 
     expect(mockMakeCrudRoute).toHaveBeenCalled()
     expect(mockMakeCrudRoute.mock.calls[0]?.[0]?.enrichers).toEqual({
       entityId: 'catalog:catalog_product',
     })
+    expect(mockMakeCrudRoute.mock.calls[0]?.[0]?.list?.joins).toEqual(CATALOG_PRODUCT_FILTER_JOINS)
   })
 })

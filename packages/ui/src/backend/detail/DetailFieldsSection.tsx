@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '../injection/useRegisteredComponent'
+import { DetailReadOnly } from './DetailReadOnly'
 import {
   InlineMultilineEditor,
   InlineSelectEditor,
@@ -66,11 +67,13 @@ export type DetailFieldConfig =
 export type DetailFieldsSectionProps = {
   fields: DetailFieldConfig[]
   className?: string
+  readOnly?: boolean
 }
 
-function DetailFieldsSectionImpl({ fields, className }: DetailFieldsSectionProps) {
+function DetailFieldsSectionImpl({ fields, className, readOnly = false }: DetailFieldsSectionProps) {
   return (
-    <div className={['grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3', className].filter(Boolean).join(' ')}>
+    <DetailReadOnly readOnly={readOnly}>
+      <div className={['grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3', className].filter(Boolean).join(' ')}>
       {fields.map((field) => {
         const variant = field.editorVariant ?? 'muted'
         const activateOnClick = field.activateOnClick ?? true
@@ -144,7 +147,8 @@ function DetailFieldsSectionImpl({ fields, className }: DetailFieldsSectionProps
           </div>
         )
       })}
-    </div>
+      </div>
+    </DetailReadOnly>
   )
 }
 

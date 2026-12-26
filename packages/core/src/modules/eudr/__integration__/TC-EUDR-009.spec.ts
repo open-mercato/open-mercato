@@ -1,3 +1,4 @@
+import { documentedCriteria } from './filingFixtures'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -63,12 +64,8 @@ async function waitForBackendTable(page: Page): Promise<void> {
 }
 
 async function expectActionVisible(page: Page, name: RegExp): Promise<void> {
-  const link = page.getByRole('link', { name }).first()
-  if (await link.isVisible().catch(() => false)) {
-    await expect(link).toBeVisible()
-    return
-  }
-  await expect(page.getByRole('button', { name }).first()).toBeVisible()
+  const action = page.getByRole('link', { name }).or(page.getByRole('button', { name })).first()
+  await expect(action).toBeVisible()
 }
 
 async function createStatement(
@@ -103,7 +100,7 @@ async function createRiskAssessment(
 ): Promise<string> {
   const response = await apiRequest(request, 'POST', RISK_ASSESSMENTS_PATH, {
     token,
-    data: { statementId, criteria: {}, conclusion: 'negligible' },
+    data: { statementId, criteria: documentedCriteria, conclusion: 'negligible' },
   })
   expect(response.status(), `create risk assessment failed: ${response.status()}`).toBe(201)
   const body = await readJsonSafe<{ id?: string }>(response)

@@ -39,6 +39,7 @@ type ResolverContainer = {
 }
 
 export type OrderUsageReinstateContext = ResolverContainer & {
+  hasRegistration?: (name: string) => boolean
   container?: ScopedResolveContainer
   tenantId?: string | null
   organizationId?: string | null
@@ -288,7 +289,7 @@ export async function handleOrderUsageReinstate(
   }
 
   const scope: PromotionsCodeScope = { tenantId, organizationId }
-  const container = ctx.container ?? buildScopedContainerFromResolve(ctx.resolve)
+  const container = ctx.container ?? buildScopedContainerFromResolve(ctx.resolve, ctx.hasRegistration?.bind(ctx))
   let em: EntityManager
   let outcome: ReinstateOutcome
   try {
