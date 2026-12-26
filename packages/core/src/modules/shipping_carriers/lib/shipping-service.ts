@@ -27,6 +27,7 @@ import {
 
 const CARRIER_SHIPMENT_NOT_FOUND_MARKER = Symbol.for('@open-mercato/shipping_carriers/CarrierShipmentNotFoundError')
 const SHIPMENT_CANCEL_IN_PROGRESS_MARKER = Symbol.for('@open-mercato/shipping_carriers/ShipmentCancelInProgressError')
+const SHIPPING_PROVIDER_NOT_REGISTERED_MARKER = Symbol.for('@open-mercato/shipping_carriers/ShippingProviderNotRegisteredError')
 const CANCEL_LOCK_WAIT_DEADLINE_MS = 15_000
 const CANCEL_LOCK_MAX_CONCURRENT_HOLDERS = 4
 
@@ -70,6 +71,28 @@ export function isShipmentCancelInProgressError(error: unknown): error is Shipme
   return !!error
     && typeof error === 'object'
     && (error as Record<symbol, unknown>)[SHIPMENT_CANCEL_IN_PROGRESS_MARKER] === true
+}
+
+export class ShippingProviderNotRegisteredError extends Error {
+  readonly [SHIPPING_PROVIDER_NOT_REGISTERED_MARKER] = true
+  readonly providerKey: string
+
+  constructor(providerKey: string) {
+    super(`No shipping adapter registered for provider: ${providerKey}`)
+    this.name = 'ShippingProviderNotRegisteredError'
+    this.providerKey = providerKey
+  }
+}
+
+/**
+ * Type-safe check that works across module/bundle boundaries. Prefer this over
+ * `instanceof ShippingProviderNotRegisteredError` in route handlers, where the thrown
+ * error may originate from a different bundle than the one performing the check.
+ */
+export function isShippingProviderNotRegisteredError(error: unknown): error is ShippingProviderNotRegisteredError {
+  return !!error
+    && typeof error === 'object'
+    && (error as Record<symbol, unknown>)[SHIPPING_PROVIDER_NOT_REGISTERED_MARKER] === true
 }
 
 export function createShippingCarrierService(deps: {
@@ -126,7 +149,7 @@ export function createShippingCarrierService(deps: {
 
   async function resolveAdapter(providerKey: string, scope: { organizationId: string; tenantId: string }) {
     const adapter = getShippingAdapter(providerKey)
-    if (!adapter) throw new Error(`No shipping adapter registered for provider: ${providerKey}`)
+    if (!adapter) throw new ShippingProviderNotRegisteredError(providerKey)
     const credentials = await integrationCredentialsService.resolve(`carrier_${providerKey}`, scope) ?? {}
     return { adapter, credentials }
   }

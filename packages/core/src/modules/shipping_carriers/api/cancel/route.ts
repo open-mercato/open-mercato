@@ -147,7 +147,7 @@ export const openApi = {
         { status: 200, description: 'Shipment cancelled' },
         { status: 404, description: 'Shipment not found' },
         { status: 409, description: 'Another cancellation request for this shipment is already in progress' },
-        { status: 422, description: 'Validation failed or shipment cannot be cancelled in its current status' },
+        { status: 422, description: 'Validation failed, unknown shipping provider, or shipment cannot be cancelled in its current status' },
         { status: 500, description: 'Internal error while committing shipment cancellation' },
         { status: 502, description: 'Provider upstream error' },
         { status: 503, description: 'Cancellation lock temporarily unavailable' },
