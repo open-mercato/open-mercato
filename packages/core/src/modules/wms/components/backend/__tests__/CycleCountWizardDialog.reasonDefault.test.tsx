@@ -63,8 +63,10 @@ jest.mock('@open-mercato/ui/primitives/dialog', () => ({
   DialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
 }))
 
+const mockInvalidateQueries = jest.fn(async () => undefined)
+
 jest.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ invalidateQueries: jest.fn(async () => undefined) }),
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }))
 
 jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
@@ -403,5 +405,16 @@ describe('CycleCountWizardDialog performedBy', () => {
     const payload = postedPayload()
     expect(payload.performedBy).toBe(UUID_USER)
     expect((payload.metadata as { setup?: { assigneeId?: string } } | undefined)?.setup?.assigneeId).toBe(UUID_ASSIGNEE)
+  })
+
+  it('invalidates inventory console, SKU, location, and lot detail queries after posting a cycle count', async () => {
+    await advanceToReviewStep('3')
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() => expect(mockInvalidateQueries).toHaveBeenCalledTimes(4))
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-inventory-console'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-sku-detail'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-location-detail'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-lot-detail'] })
   })
 })

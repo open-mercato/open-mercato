@@ -1134,8 +1134,12 @@ export function CycleCountWizardDialog({
         }),
         'success',
       )
-      await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
-      await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] }),
+        queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] }),
+        queryClient.invalidateQueries({ queryKey: ['wms-location-detail'] }),
+        queryClient.invalidateQueries({ queryKey: ['wms-lot-detail'] }),
+      ])
       setLinesPosted((n) => n + 1)
       resetToStep2()
     } catch (error) {
