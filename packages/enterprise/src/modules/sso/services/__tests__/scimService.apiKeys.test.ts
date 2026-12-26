@@ -8,6 +8,8 @@ import {
   isSessionOwnerEligibleByCheckers,
   resetSessionOwnerEligibilityCheckersForTests,
 } from '@open-mercato/shared/lib/auth/sessionOwnerEligibility'
+import { lockLateAuthorizationApiKeyRows } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerModules, tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import type { Module } from '@open-mercato/shared/modules/registry'
@@ -28,6 +30,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/core/modules/auth/lib/authorizationStateLocks', () => ({
   lockAuthorizationUserRows: jest.fn(),
+  lockLateAuthorizationApiKeyRows: jest.fn(async () => undefined),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -192,6 +195,11 @@ describe('SCIM deactivation session API key cleanup', () => {
       { orderBy: { createdAt: 'asc', id: 'asc' } },
       { tenantId: TENANT_ID, organizationId: null },
     )
+    expect(lockLateAuthorizationApiKeyRows).toHaveBeenCalledWith(em, [KEY_ID_1, KEY_ID_2])
+    const lockCallOrder = jest.mocked(lockLateAuthorizationApiKeyRows).mock.invocationCallOrder[0]
+    const apiKeyDeleteCallIndex = em.nativeDelete.mock.calls.findIndex(([entity]) => entity === ApiKey)
+    expect(apiKeyDeleteCallIndex).toBeGreaterThanOrEqual(0)
+    expect(lockCallOrder).toBeLessThan(em.nativeDelete.mock.invocationCallOrder[apiKeyDeleteCallIndex])
     expect(em.nativeDelete).toHaveBeenCalledWith(ApiKey, {
       id: { $in: [KEY_ID_1, KEY_ID_2] },
       sessionUserId: USER_ID,
@@ -200,6 +208,17 @@ describe('SCIM deactivation session API key cleanup', () => {
     expect(cache.get('secret-mcp-1')).toBeUndefined()
     expect(cache.get('secret-mcp-2')).toBeUndefined()
     expect(cache.get('secret-other-user')).toEqual({ keyId: 'other-key', sessionBound: true })
+  })
+
+  it('aborts API key deletion with 409 without mutating cache when a late session key is contended', async () => {
+    const { em, scope, service } = createScimFixture()
+    const cache = getSharedApiKeyAuthCache()
+    cache.setSuccess('secret-mcp-1', { keyId: KEY_ID_1, sessionBound: true }, null)
+    jest.mocked(lockLateAuthorizationApiKeyRows).mockRejectedValueOnce(new CrudHttpError(409, { error: 'drift' }))
+
+    await expect(service.deleteUser(IDENTITY_ID, scope)).rejects.toMatchObject({ status: 409 })
+    expect(em.nativeDelete).not.toHaveBeenCalledWith(ApiKey, expect.anything())
+    expect(cache.get('secret-mcp-1')).toEqual({ keyId: KEY_ID_1, sessionBound: true })
   })
 
   it('deletes session-bound API keys when SCIM POST links an existing user as active:false', async () => {
@@ -279,31 +298,49 @@ describe('SSO session owner eligibility checker', () => {
     expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
-  it('rejects a user with a legacy tenantless SSO deactivation backed by org + config even when key organizationId is null or different', async () => {
-    jest.mocked(findWithDecryption).mockResolvedValue([
-      { id: 'legacy-deact', userId: USER_ID, tenantId: null, organizationId: ORG_ID, ssoConfigId: CONFIG_ID, reactivatedAt: null } as SsoUserDeactivation,
-    ])
-    jest.mocked(findOneWithDecryption)
-      .mockResolvedValueOnce({ id: ORG_ID } as Organization)
-      .mockResolvedValueOnce({ id: CONFIG_ID } as SsoConfig)
+  it('batches legacy tenantless SSO deactivation checks with $in queries across multiple orgs and configs', async () => {
+    const otherTenantOrgId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    const otherConfigId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+    jest.mocked(findWithDecryption)
+      .mockResolvedValueOnce([
+        { id: 'legacy-other', userId: USER_ID, tenantId: null, organizationId: otherTenantOrgId, ssoConfigId: otherConfigId, reactivatedAt: null } as SsoUserDeactivation,
+        { id: 'legacy-match', userId: USER_ID, tenantId: null, organizationId: ORG_ID, ssoConfigId: CONFIG_ID, reactivatedAt: null } as SsoUserDeactivation,
+      ])
+      .mockResolvedValueOnce([{ id: ORG_ID } as Organization])
+      .mockResolvedValueOnce([{ id: CONFIG_ID, organizationId: ORG_ID } as SsoConfig])
 
     await expect(isSsoSessionOwnerEligible(em, { ...scope, organizationId: null })).resolves.toBe(false)
-    expect(findOneWithDecryption).toHaveBeenNthCalledWith(
-      1,
-      em,
-      Organization,
-      { id: ORG_ID, tenant: TENANT_ID },
-      { fields: ['id'], refresh: true },
-      { tenantId: TENANT_ID, organizationId: ORG_ID },
-    )
-    expect(findOneWithDecryption).toHaveBeenNthCalledWith(
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+    expect(findWithDecryption).toHaveBeenNthCalledWith(
       2,
       em,
-      SsoConfig,
-      { id: CONFIG_ID, organizationId: ORG_ID, tenantId: null },
+      Organization,
+      { id: { $in: [otherTenantOrgId, ORG_ID] }, tenant: TENANT_ID },
       { fields: ['id'], refresh: true },
-      { tenantId: null, organizationId: ORG_ID },
+      { tenantId: TENANT_ID, organizationId: null },
     )
+    expect(findWithDecryption).toHaveBeenNthCalledWith(
+      3,
+      em,
+      SsoConfig,
+      { id: { $in: [CONFIG_ID] }, organizationId: { $in: [ORG_ID] }, tenantId: null },
+      { fields: ['id', 'organizationId'], refresh: true },
+      { tenantId: null, organizationId: null },
+    )
+  })
+
+  it('requires exact (ssoConfigId, organizationId) pair match for batched legacy SSO deactivations', async () => {
+    const secondOrgId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    const secondConfigId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    jest.mocked(findWithDecryption)
+      .mockResolvedValueOnce([
+        { id: 'legacy-cross', userId: USER_ID, tenantId: null, organizationId: ORG_ID, ssoConfigId: secondConfigId, reactivatedAt: null } as SsoUserDeactivation,
+      ])
+      .mockResolvedValueOnce([{ id: ORG_ID } as Organization])
+      .mockResolvedValueOnce([{ id: secondConfigId, organizationId: secondOrgId } as SsoConfig])
+
+    await expect(isSsoSessionOwnerEligible(em, scope)).resolves.toBe(true)
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it('allows an active user in a single indexed lookup without touching Organization or SsoConfig', async () => {

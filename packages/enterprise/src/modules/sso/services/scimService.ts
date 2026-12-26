@@ -2,7 +2,10 @@ import { EntityManager, LockMode, type FilterQuery, type RequiredEntityData } fr
 import { User, Session } from '@open-mercato/core/modules/auth/data/entities'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
-import { lockAuthorizationUserRows } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+import {
+  lockAuthorizationUserRows,
+  lockLateAuthorizationApiKeyRows,
+} from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SsoConfig, SsoIdentity, SsoUserDeactivation, ScimProvisioningLog } from '../data/entities'
 import { toScimUserResource, fromScimUserPayload, type ScimUserResource, type ScimUserPayload } from '../lib/scim-mapper'
@@ -520,6 +523,9 @@ export class ScimService {
         txEm,
         { tenantId: apiKeyTenantId },
         userId,
+        {
+          lockIdsBeforeDelete: (ids) => lockLateAuthorizationApiKeyRows(txEm, ids),
+        },
       )
       const deletedKeyIds = (erased.deletedRefs ?? []).map((ref) => ref.recordId)
       if (deletedKeyIds.length > 0) {

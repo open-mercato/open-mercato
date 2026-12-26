@@ -149,7 +149,6 @@ async function findApiKeyIdsOwnedByUsers(
     ApiKey,
     {
       sessionUserId: { $in: ids },
-      deletedAt: null,
     } as FilterQuery<ApiKey>,
     { orderBy: { id: 'ASC' } },
   )
@@ -178,7 +177,7 @@ export async function lockAuthorizationUserRows(
   await lockRowsInIdOrder(em, User, userIds)
 }
 
-async function lockLateReferencingApiKeyRows(
+export async function lockLateAuthorizationApiKeyRows(
   em: EntityManager,
   apiKeyIds: readonly string[],
 ): Promise<void> {
@@ -301,11 +300,14 @@ export async function lockAuthorizationState(
   await lockAuthorizationRoleRows(em, roleIds)
 
   const stableReferencingApiKeyIds = await findApiKeyIdsReferencingRoles(em, roleIds)
-  const lateReferencingApiKeyIds = unexpectedIds([...apiKeyIds, ...referencingApiKeyIds], stableReferencingApiKeyIds)
+  const lateReferencingApiKeyIds = unexpectedIds(
+    [...apiKeyIds, ...referencingApiKeyIds, ...ownedApiKeyIds],
+    stableReferencingApiKeyIds,
+  )
   if (options.sealReplayFootprint && lateReferencingApiKeyIds.length) {
     throw authorizationStateDrift()
   }
-  await lockLateReferencingApiKeyRows(em, lateReferencingApiKeyIds)
+  await lockLateAuthorizationApiKeyRows(em, lateReferencingApiKeyIds)
 
   for (const tenantId of tenantIds) {
     await lockOrganizationHierarchyForTenant(em, tenantId)

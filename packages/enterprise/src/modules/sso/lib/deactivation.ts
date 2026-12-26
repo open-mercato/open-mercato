@@ -10,21 +10,13 @@ type DeactivationScope = {
   ssoConfigId?: string
 }
 
-type DeactivationOptions = {
-  refresh?: boolean
-}
-
 const NONMATCHING_ID = '00000000-0000-0000-0000-000000000000'
 
 export async function isSsoUserDeactivated(
   em: EntityManager,
   scope: DeactivationScope,
-  options: DeactivationOptions = {},
 ): Promise<boolean> {
   const organizationId = scope.organizationId ?? NONMATCHING_ID
-  const deactivationOptions = options.refresh ? { refresh: true } : {}
-  const lookupOptions = options.refresh ? { fields: ['id'] as const, refresh: true } : { fields: ['id'] as const }
-
   const deactivation = await findOneWithDecryption(
     em,
     SsoUserDeactivation,
@@ -35,7 +27,7 @@ export async function isSsoUserDeactivated(
       reactivatedAt: null,
       ...(scope.ssoConfigId ? { ssoConfigId: scope.ssoConfigId } : {}),
     },
-    deactivationOptions,
+    {},
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
   const legacyDeactivation = await findOneWithDecryption(
@@ -47,19 +39,19 @@ export async function isSsoUserDeactivated(
       reactivatedAt: null,
       ...(scope.ssoConfigId ? { ssoConfigId: scope.ssoConfigId } : {}),
     },
-    deactivationOptions,
+    {},
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
   const organization = await findOneWithDecryption(
     em, Organization,
     { id: organizationId, tenant: scope.tenantId ?? NONMATCHING_ID },
-    lookupOptions,
+    { fields: ['id'] },
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
   const config = await findOneWithDecryption(
     em, SsoConfig,
     { id: legacyDeactivation?.ssoConfigId ?? NONMATCHING_ID, organizationId, tenantId: null },
-    lookupOptions,
+    { fields: ['id'] },
     { tenantId: null, organizationId: scope.organizationId },
   )
   return Boolean(scope.organizationId && (deactivation || (
@@ -103,25 +95,37 @@ export async function isSsoUserDeactivatedForSessionOwner(
     return Boolean(scope.organizationId && rows.some((row) => row.organizationId === scope.organizationId))
   }
 
-  for (const row of rows) {
-    if (row.tenantId !== null || !row.organizationId) continue
-    const organization = await findOneWithDecryption(
-      em,
-      Organization,
-      { id: row.organizationId, tenant: scope.tenantId },
-      { fields: ['id'], refresh: true },
-      { tenantId: scope.tenantId, organizationId: row.organizationId },
-    )
-    if (!organization) continue
-    const config = await findOneWithDecryption(
-      em,
-      SsoConfig,
-      { id: row.ssoConfigId, organizationId: row.organizationId, tenantId: null },
-      { fields: ['id'], refresh: true },
-      { tenantId: null, organizationId: row.organizationId },
-    )
-    if (config) return true
-  }
+  const legacyRows = rows.filter(
+    (row): row is SsoUserDeactivation & { organizationId: string } =>
+      row.tenantId === null && Boolean(row.organizationId),
+  )
+  if (legacyRows.length === 0) return false
 
-  return false
+  const legacyOrgIds = Array.from(new Set(legacyRows.map((row) => row.organizationId)))
+  const organizations = await findWithDecryption(
+    em,
+    Organization,
+    { id: { $in: legacyOrgIds }, tenant: scope.tenantId },
+    { fields: ['id'], refresh: true },
+    { tenantId: scope.tenantId, organizationId: null },
+  )
+  if (organizations.length === 0) return false
+
+  const matchedOrgIds = new Set(organizations.map((organization) => organization.id))
+  const matchedRows = legacyRows.filter((row) => matchedOrgIds.has(row.organizationId))
+  if (matchedRows.length === 0) return false
+
+  const matchedConfigIds = Array.from(new Set(matchedRows.map((row) => row.ssoConfigId)))
+  const matchedRowOrgIds = Array.from(new Set(matchedRows.map((row) => row.organizationId)))
+  const configs = await findWithDecryption(
+    em,
+    SsoConfig,
+    { id: { $in: matchedConfigIds }, organizationId: { $in: matchedRowOrgIds }, tenantId: null },
+    { fields: ['id', 'organizationId'], refresh: true },
+    { tenantId: null, organizationId: null },
+  )
+  if (configs.length === 0) return false
+
+  const configPairKeys = new Set(configs.map((config) => `${config.id}:${config.organizationId}`))
+  return matchedRows.some((row) => configPairKeys.has(`${row.ssoConfigId}:${row.organizationId}`))
 }
