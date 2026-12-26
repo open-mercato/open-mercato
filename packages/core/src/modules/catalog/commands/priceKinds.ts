@@ -46,6 +46,15 @@ const PRICE_KIND_CHANGE_KEYS = [
   'isActive',
 ] as const satisfies readonly string[]
 
+async function throwCodeHeldByDeletedPriceKindError(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'catalog.priceKinds.errors.codeHeldByDeleted',
+    'This code is still used by a deleted price kind. Choose a different code.',
+  )
+  throw new CrudHttpError(400, { error: message, fieldErrors: { code: message } })
+}
+
 async function loadPriceKindSnapshot(em: EntityManager, id: string): Promise<PriceKindSnapshot | null> {
   const record = await em.findOne(CatalogPriceKind, { id })
   if (!record) return null
@@ -96,8 +105,8 @@ const createPriceKindCommand: CommandHandler<PriceKindCreateInput, { priceKindId
     const existing = await em.findOne(CatalogPriceKind, {
       code: parsed.code,
       tenantId: parsed.tenantId,
-      deletedAt: null,
     })
+    if (existing?.deletedAt) await throwCodeHeldByDeletedPriceKindError()
     if (existing) {
       throw new CrudHttpError(400, { error: 'Price kind code already exists for this tenant.' })
     }
@@ -200,8 +209,8 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
       const conflict = await em.findOne(CatalogPriceKind, {
         code: parsed.code,
         tenantId: record.tenantId,
-        deletedAt: null,
       })
+      if (conflict?.deletedAt) await throwCodeHeldByDeletedPriceKindError()
       if (conflict) {
         throw new CrudHttpError(400, { error: 'Price kind code already exists.' })
       }
