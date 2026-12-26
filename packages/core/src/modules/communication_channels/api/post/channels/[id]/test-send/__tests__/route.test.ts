@@ -22,14 +22,10 @@ class ChannelAccessDeniedErrorMock extends Error {}
 
 const em = { fork: () => em }
 
-<<<<<<< HEAD
-let credentialsService: { resolve: jest.Mock } | null = null
-=======
 let credentialsService: { resolve: jest.Mock; resolveById?: jest.Mock } | null = null
 let externalEmailBudgetService: { reserve: jest.Mock } | null = {
   reserve: reserveExternalEmailBudgetMock,
 }
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
 
 const container = {
   resolve: jest.fn((name: string, options?: { allowUnregistered?: boolean }) => {
@@ -74,8 +70,6 @@ jest.mock('../../../../../../lib/route-mutation-guard', () => ({
   validateRouteMutationGuard: (...args: unknown[]) => validateRouteMutationGuardMock(...args),
 }))
 
-<<<<<<< HEAD
-=======
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
     t: (_key: string, fallback: string) => fallback,
@@ -88,7 +82,6 @@ import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import polish from '../../../../../../i18n/pl.json'
 import { registerSystemEmailProviderConfigResolver } from '../../../../../../lib/system-email-provider-config'
 import { TEST_SEED_PROVIDER_KEY } from '../../../../../../lib/test-seed'
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
 import { POST } from '../route'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -264,10 +257,6 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
 
   beforeEach(() => {
     jest.clearAllMocks()
-<<<<<<< HEAD
-    credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS) }
-    getAuthFromRequestMock.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID })
-=======
     credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS), resolveById: jest.fn(async () => SMTP_CREDENTIALS) }
     externalEmailBudgetService = { reserve: reserveExternalEmailBudgetMock }
     reserveExternalEmailBudgetMock.mockResolvedValue(null)
@@ -277,7 +266,6 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
       orgId: ORGANIZATION_ID,
       email: 'caller@example.com',
     })
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
     assertCanManageChannelMock.mockImplementation(() => {})
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })

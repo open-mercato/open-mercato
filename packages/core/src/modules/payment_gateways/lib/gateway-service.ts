@@ -29,7 +29,6 @@ import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
 import { reconcileSessionAmountWithOrder, resolveConflictTranslator } from './order-amount-reconciliation'
 import {
   alignCapturedAmountWithStatus,
-<<<<<<< HEAD
   assertNothingCapturedBeforeCancel,
   assertCaptureWithinRemaining,
   formatAmountUnits,
@@ -37,19 +36,6 @@ import {
   releaseCaptureAmount,
   reserveCaptureAmount,
   settleCapturedAmount,
-=======
-  alignRefundedAmountWithStatus,
-  assertCaptureWithinRemainingExact,
-  assertNothingCapturedBeforeCancel,
-  assertRefundWithinRemainingExact,
-  hasCapturedOrReservedFunds,
-  releaseCaptureAmountExact,
-  releaseRefundAmountExact,
-  reserveCaptureAmountExact,
-  reserveRefundAmountExact,
-  settleCapturedAmountExact,
-  settleRefundedAmountExact,
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
 } from './capture-ledger'
 import {
   completePaymentOperation,
@@ -380,12 +366,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       amount: String(input.amount),
       // An automatic-capture session comes back already captured, so the ledger has to start
       // at the full amount — otherwise a later manual capture would look like the first one.
-<<<<<<< HEAD
       capturedAmount: session.status === 'captured' ? String(input.amount) : '0',
-=======
-      capturedAmount: session.status === 'captured' ? (resolveExactDecimal(input.amountExact, input.amount) ?? '0') : '0',
-      refundedAmount: '0',
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
       currencyCode: input.currencyCode,
       gatewayMetadata: {
         ...(session.providerData ?? {}),
@@ -686,15 +667,12 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       scope: { organizationId: string; tenantId: string },
       operationId?: string,
     ): Promise<RefundResult> {
-      let reservedAmount: string | null = null
-      let providerAmountExact = amount === undefined ? undefined : (resolveExactDecimal(amount, null) ?? undefined)
       return executeManualOperation({
         action: 'refund',
         transactionId,
         operationId,
         payload: { amount: amount ?? null, reason: reason ?? null },
         scope,
-<<<<<<< HEAD
         invoke: ({ adapter, credentials, transaction, idempotencyKey }) => adapter.refund({
           sessionId: readProviderSessionId(transaction),
           amount,
@@ -702,67 +680,11 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           credentials,
           idempotencyKey,
         }),
-=======
-        assertInitialAllowed: (transaction) => { assertRefundWithinRemainingExact(transaction, amount) },
-        beforeInvoke: async ({ transaction, operation }) => {
-          const alreadyRefunded = toDecimal(resolveExactDecimal(transaction.refundedAmount, null) ?? 0)
-          reservedAmount = await reserveRefundAmountExact(em, { transaction, operation, amount, scope })
-          // "Refund the rest" has to name the remaining amount once part of the capture is
-          // already refunded, otherwise the provider would refund the full captured amount again.
-          if (amount === undefined && alreadyRefunded.gt(0)) {
-            providerAmountExact = reservedAmount
-          }
-        },
-        releaseOnFailure: async ({ transaction, operation, providerInvoked }) => {
-          if (reservedAmount === null) return
-          if (providerInvoked) {
-            await writeTransactionLog(
-              transaction.providerKey,
-              { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
-              transaction.id,
-              'warn',
-              'Refund reservation stays outstanding because the provider call already returned',
-              { operationId: operation.operationId, reservedAmount },
-            )
-            return
-          }
-          const released = await releaseRefundAmountExact(em, { transactionId, operation, reservedAmount, scope })
-          if (released) return
-          await writeTransactionLog(
-            transaction.providerKey,
-            { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
-            transaction.id,
-            'warn',
-            'Refund reservation stays outstanding after a failed refund',
-            { operationId: operation.operationId, reservedAmount },
-          )
-        },
-        invoke: async ({ adapter, credentials, transaction, idempotencyKey }) => {
-          const requestedAmountExact = providerAmountExact
-          const result = await adapter.refund({
-            sessionId: readProviderSessionId(transaction),
-            amount: requestedAmountExact === undefined ? undefined : decimalToNumber(requestedAmountExact),
-            amountExact: requestedAmountExact,
-            reason,
-            credentials,
-            idempotencyKey,
-          })
-          const refundedAmountExact = resolveExactDecimal(result.refundedAmountExact ?? requestedAmountExact ?? reservedAmount, result.refundedAmount)
-          return refundedAmountExact === null ? result : { ...result, refundedAmountExact }
-        },
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
         applyResult: (transaction, result) => {
           transaction.gatewayRefundId = result.refundId
           transaction.gatewayMetadata = {
             ...readGatewayMetadata(transaction.gatewayMetadata),
             refundResult: result.providerData,
-          }
-          if (reservedAmount !== null) {
-            settleRefundedAmountExact(
-              transaction,
-              reservedAmount,
-              resolveExactDecimal(result.refundedAmountExact, result.refundedAmount) ?? undefined,
-            )
           }
         },
         afterCommit: (transaction, result) => writeTransactionLog(
@@ -814,90 +736,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
 
     async getPaymentStatus(transactionId: string, scope: { organizationId: string; tenantId: string }): Promise<GatewayPaymentStatus> {
       const transaction = await findTransactionOrThrow(transactionId, scope)
-<<<<<<< HEAD
       const { adapter, credentials } = await resolveAdapterAndCredentials(
-=======
-      let status: GatewayPaymentStatus
-      try {
-        const { adapter, credentials } = await resolveAdapterAndCredentials(
-          transaction.providerKey,
-          { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
-        )
-        const currencyCode = transaction.currencyCode?.trim().toUpperCase()
-        const currencyDecimalPlaces = resolveIsoCurrencyDecimalPlaces(currencyCode)
-        const amount = parseDecimal(transaction.amount)
-        const expectedAmount = amount && currencyCode && currencyDecimalPlaces !== null
-          ? restoreMoney({ amount: amount.toFixed(), currencyCode, currencyDecimalPlaces })
-          : null
-        status = await adapter.getStatus({
-          sessionId: readProviderSessionId(transaction),
-          credentials,
-          expectedAmount,
-        })
-      } catch (error) {
-        try {
-          await stampLastPolledAt(transaction, new Date())
-        } catch (stampError) {
-          logger.warn('Failed to record last poll time after a failed status read', {
-            transactionId: transaction.id,
-            providerKey: transaction.providerKey,
-            err: stampError,
-          })
-        }
-        throw error
-      }
-
-      const polledAt = new Date()
-      if (status.status === transaction.unifiedStatus) {
-        await stampLastPolledAt(transaction, polledAt)
-        return status
-      }
-
-      // Use a fresh identity map so the locked reread cannot reuse the pre-poll transaction.
-      const outcome = await em.fork().transactional(async (tx) => {
-        const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
-        const lockedStatus = locked.unifiedStatus as UnifiedPaymentStatus
-        if (status.status === 'cancelled' && hasCapturedOrReservedFunds(locked)) {
-          return { applied: false, previousStatus: lockedStatus, retainedStatus: lockedStatus }
-        }
-        if (!isValidTransition(lockedStatus, status.status)) {
-          return { applied: false, previousStatus: lockedStatus }
-        }
-        locked.unifiedStatus = status.status
-        alignCapturedAmountWithStatus(locked, status.status)
-        alignRefundedAmountWithStatus(locked, status.status)
-        locked.gatewayStatus = status.status
-        locked.gatewayMetadata = { ...readGatewayMetadata(locked.gatewayMetadata), statusResult: status.providerData ?? null }
-        locked.lastPolledAt = polledAt
-        await tx.flush()
-        return { applied: true, previousStatus: lockedStatus }
-      })
-
-      if (!outcome.applied) {
-        await stampLastPolledAt(transaction, polledAt)
-        return outcome.retainedStatus ? { ...status, status: outcome.retainedStatus } : status
-      }
-
-      try {
-        await findTransactionOrThrow(transactionId, scope, em, { refresh: true })
-      } catch (refreshError) {
-        logger.warn('Failed to re-read transaction after a polled status update', {
-          transactionId,
-          providerKey: transaction.providerKey,
-          err: refreshError,
-        })
-        reportErrorSafely(refreshError, 'payment_gateways.poll_status_reread_failed')
-      }
-      await emitStatusEvent(status.status, {
-        transactionId: transaction.id,
-        paymentId: transaction.paymentId,
-        providerKey: transaction.providerKey,
-        previousStatus: outcome.previousStatus,
-        organizationId: transaction.organizationId,
-        tenantId: transaction.tenantId,
-      }, transaction)
-      await writeTransactionLog(
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
         transaction.providerKey,
         { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
       )
@@ -950,62 +789,11 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         receivedAt?: string
       }
     }, scope: { organizationId: string; tenantId: string }): Promise<void> {
-<<<<<<< HEAD
       const transaction = await findTransactionOrThrow(transactionId, scope)
       const currentStatus = transaction.unifiedStatus as UnifiedPaymentStatus
       const canTransition = isValidTransition(currentStatus, update.unifiedStatus)
       const shouldApplyStatus = canTransition && update.unifiedStatus !== currentStatus
       const previousStatus = transaction.unifiedStatus
-=======
-      const { transaction, previousStatus, impliedCaptureStatus, shouldApplyStatus } = await em.fork().transactional(async (tx) => {
-        const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
-        const currentStatus = locked.unifiedStatus as UnifiedPaymentStatus
-        const recoverableFailure = currentStatus === 'failed' && wasRetryableFailure(locked)
-        const isTerminalUncaptured = currentStatus === 'expired' || currentStatus === 'cancelled' || currentStatus === 'failed'
-        const canRecoverCapture = recoverableFailure || (isTerminalUncaptured && update.webhookEvent?.processed === true)
-        const implied = resolveImpliedCaptureStatus(canRecoverCapture ? 'pending' : currentStatus, update.unifiedStatus)
-        const recordsProviderCapture = update.unifiedStatus === 'captured' && canRecoverCapture
-        const cancellationWouldHideCapturedFunds = update.unifiedStatus === 'cancelled' && hasCapturedOrReservedFunds(locked)
-        const canTransition = !cancellationWouldHideCapturedFunds && (
-          isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recordsProviderCapture
-        )
-        const applies = canTransition && update.unifiedStatus !== currentStatus
-        if (applies) {
-          if (implied) {
-            alignCapturedAmountWithStatus(locked, implied)
-            alignRefundedAmountWithStatus(locked, implied)
-          }
-          locked.unifiedStatus = update.unifiedStatus
-          alignCapturedAmountWithStatus(locked, update.unifiedStatus)
-          alignRefundedAmountWithStatus(locked, update.unifiedStatus)
-        }
-        if (applies || !recoverableFailure) {
-          if (update.providerStatus) locked.gatewayStatus = update.providerStatus
-          if (update.providerData) {
-            locked.gatewayMetadata = mergeSanitizedWebhookMetadata(locked.gatewayMetadata, update.providerData)
-          }
-        }
-        if (update.webhookEvent) {
-          const webhookLog = readWebhookLog(locked.webhookLog)
-          webhookLog.push({
-            eventType: update.webhookEvent.eventType,
-            receivedAt: update.webhookEvent.receivedAt ?? new Date().toISOString(),
-            idempotencyKey: update.webhookEvent.idempotencyKey,
-            unifiedStatus: update.unifiedStatus,
-            processed: update.webhookEvent.processed,
-          })
-          locked.webhookLog = webhookLog
-        }
-        locked.lastWebhookAt = new Date()
-        await tx.flush()
-        return {
-          transaction: locked,
-          previousStatus: currentStatus,
-          impliedCaptureStatus: applies ? implied : null,
-          shouldApplyStatus: applies,
-        }
-      })
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
       if (shouldApplyStatus) {
         transaction.unifiedStatus = update.unifiedStatus
         alignCapturedAmountWithStatus(transaction, update.unifiedStatus)

@@ -28,8 +28,6 @@
   "communication_channels.errors.missingChannelId": "Kein Kanal ausgewählt.",
   "communication_channels.errors.pollNowPushDriven": "Der Kanal ist Push-gesteuert — Abrufen ist nicht anwendbar. Eingehende Nachrichten kommen über die Push-Verbindung des Anbieters.",
   "communication_channels.errors.reactionFailed": "Reaktion fehlgeschlagen",
-<<<<<<< HEAD
-=======
   "communication_channels.errors.reactionNotFound": "Reaktion nicht gefunden",
   "communication_channels.errors.reactionUnavailable": "Für diese Nachricht sind keine Kanalreaktionen verfügbar.",
   "communication_channels.errors.reassignRedoConflict": "Diese Neuzuweisung konnte nicht sicher wiederholt werden. Die aktuelle Zuweisung wurde beibehalten.",
@@ -47,7 +45,6 @@
   "communication_channels.errors.setPrimaryUnsupportedType": "Nur E-Mail-Kanäle können als primär festgelegt werden.",
   "communication_channels.errors.testSendOperatorOwnEmailOnly": "Test-E-Mails über Kanäle mit Betreiber-Zugangsdaten dürfen nur an Ihre eigene E-Mail-Adresse gesendet werden.",
   "communication_channels.errors.threadNotFound": "Thread nicht gefunden",
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
   "communication_channels.errors.undoBlockedPrimaryConflict": "Ein anderer Kanal ist jetzt für diesen Benutzer als primär festgelegt. Setze ihn auf nicht-primär, bevor du den getrennten Kanal wieder als primär festlegst.",
   "communication_channels.infoPanel.aria": "Kanalinfo",
   "communication_channels.infoPanel.assignedTo": "Zugewiesen an",

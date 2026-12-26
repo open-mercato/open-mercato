@@ -28,8 +28,6 @@
   "communication_channels.errors.missingChannelId": "Ningún canal seleccionado.",
   "communication_channels.errors.pollNowPushDriven": "El canal funciona con push — el sondeo no aplica. Los mensajes entrantes llegan por la conexión push del proveedor.",
   "communication_channels.errors.reactionFailed": "La reacción falló",
-<<<<<<< HEAD
-=======
   "communication_channels.errors.reactionNotFound": "Reacción no encontrada",
   "communication_channels.errors.reactionUnavailable": "Este mensaje no admite reacciones del canal.",
   "communication_channels.errors.reassignRedoConflict": "No se pudo rehacer esta reasignación de forma segura. Se conservó la asignación actual.",
@@ -47,7 +45,6 @@
   "communication_channels.errors.setPrimaryUnsupportedType": "Solo los canales de correo electrónico pueden establecerse como principales.",
   "communication_channels.errors.testSendOperatorOwnEmailOnly": "Los envíos de prueba en canales que usan credenciales de correo del operador solo pueden dirigirse a tu propia dirección de correo electrónico.",
   "communication_channels.errors.threadNotFound": "Hilo no encontrado",
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
   "communication_channels.errors.undoBlockedPrimaryConflict": "Otro canal es ahora el principal para este usuario. Configúralo como no principal antes de restaurar el canal desconectado como principal.",
   "communication_channels.infoPanel.aria": "Información del canal",
   "communication_channels.infoPanel.assignedTo": "Asignado a",

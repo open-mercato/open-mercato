@@ -64,10 +64,14 @@ describe('POST /api/search/embeddings — Ollama baseUrl SSRF guard', () => {
     const moduleConfigService = {
       setValue: jest.fn().mockResolvedValue(undefined),
     }
-<<<<<<< HEAD
     mockCreateRequestContainer.mockResolvedValue({
       resolve: jest.fn((name: string) => {
         if (name === 'moduleConfigService') return moduleConfigService
+        if (name === 'rbacService') {
+          return {
+            resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+          }
+        }
         if (name === 'embeddingProviderProbe') {
           return { checkAvailability: mockCheckAvailability }
         }
@@ -75,17 +79,6 @@ describe('POST /api/search/embeddings — Ollama baseUrl SSRF guard', () => {
         throw new Error(`unexpected resolve(${name})`)
       }),
       dispose: jest.fn(),
-=======
-    const container = createContainer()
-    container.register({
-      moduleConfigService: asValue(moduleConfigService),
-      rbacService: asValue({
-        resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
-      }),
-      embeddingProviderProbe: asValue({ checkAvailability: mockCheckAvailability }),
-      em: asValue({ transactional: (callback: () => Promise<void>) => callback() }),
-      vectorDrivers: asValue([{ id: 'pgvector', getTableDimension: async () => 768 }]),
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
     })
 
     mockResolveEmbeddingConfig.mockResolvedValue(null)

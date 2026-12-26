@@ -26,6 +26,7 @@ describe('SsoService role revocation on denied login', () => {
       { resolve: () => provider } as never,
       accountLinkingService as never,
       {} as never,
+      {} as never,
       rbacService as never,
     )
 
@@ -45,6 +46,7 @@ describe('SsoService role revocation on denied login', () => {
       { resolve: () => provider } as never,
       accountLinkingService as never,
       {} as never,
+      {} as never,
       rbacService as never,
     )
 
@@ -52,64 +54,4 @@ describe('SsoService role revocation on denied login', () => {
 
     expect(rbacService.invalidateUserCache).not.toHaveBeenCalled()
   })
-<<<<<<< HEAD
-=======
-
-  it('retains the provider config version through account and final session checks', async () => {
-    const now = new Date('2026-11-25T00:00:00.000Z')
-    jest.spyOn(Date, 'now').mockReturnValue(now.getTime())
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      JWT_SECRET: randomBytes(32).toString('hex'),
-      REMEMBER_ME_DAYS: '5',
-    })
-    const originalVersion = new Date('2026-11-15T00:00:00.000Z')
-    const config = {
-      id: 'config-1', protocol: 'oidc', tenantId: null, organizationId: 'org-1',
-      clientSecretEnc: null, updatedAt: originalVersion,
-    }
-    findOneWithDecryption.mockResolvedValue(config)
-    const user = { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1', email: 'user@example.com' }
-    const accountLinkingService = { resolveUser: jest.fn(async () => ({ user, identity: { id: 'identity-1' } })) }
-    const authService = {
-      getUserRoles: jest.fn(async () => ['employee']),
-      updateLastLoginAt: jest.fn(),
-      createSession: jest.fn(async () => ({ session: { id: 'session-1' }, token: 'refresh-token' })),
-    }
-    const provider = {
-      handleCallback: jest.fn(async () => {
-        config.updatedAt = new Date(originalVersion.getTime() + 1)
-        return { subject: 'subject-1', email: user.email, emailVerified: true }
-      }),
-    }
-    const service = new SsoService(
-      {} as never,
-      { resolve: () => provider } as never,
-      accountLinkingService as never,
-      authService as never,
-      { invalidateUserCache: jest.fn() } as never,
-    )
-
-    const login = await service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback')
-    const expiresAt = new Date('2026-11-30T00:00:00.000Z')
-    expect(login).toMatchObject({
-      tenantId: 'tenant-1', sessionToken: 'refresh-token', sessionExpiresAt: expiresAt,
-    })
-    const claims = verifyAudienceJwt('staff', login.token)
-    expect(claims).toMatchObject({
-      sub: 'user-1', sid: 'session-1', tenantId: 'tenant-1', orgId: 'org-1', email: user.email, roles: ['employee'],
-    })
-    expect(claims?.exp - claims?.iat).toBe(8 * 60 * 60)
-    expect(claims).not.toHaveProperty('mfa_pending')
-    expect(verifyAudienceJwt('customer', login.token)).toBeNull()
-
-    expect(accountLinkingService.resolveUser).toHaveBeenCalledWith(config,
-      expect.objectContaining({ subject: 'subject-1' }), '', originalVersion.getTime())
-    expect(authService.createSession).toHaveBeenCalledWith(user, expiresAt, {
-      tenantId: 'tenant-1', organizationId: 'org-1', ssoConfigId: config.id,
-      configUpdatedAt: originalVersion.getTime(),
-    })
-    expect(authService.getUserRoles).toHaveBeenCalledWith(user, 'tenant-1')
-  })
->>>>>>> d9737973f9 (fix(sso): encrypt OIDC client secrets at rest (#13932) (#14300))
 })

@@ -108,14 +108,10 @@ export type SystemEmailProviderConfigResolver = {
 - Existing Resend deployments continue to work when `RESEND_API_KEY` and a sender address are set, because `SYSTEM_EMAIL_PROVIDER` defaults to `resend`.
 - Deployments that previously relied on a tenant channel for superadmin resets or invitations must configure the instance provider and sender. If that provider is unavailable, delivery fails without falling back to tenant credentials. A compatibility fallback would keep privileged credential email inside the tenant-managed delivery boundary, so this path requires the Emergency Security Exception and named maintainer acceptance. Other recipients retain the existing routing rules. API clients continue using the existing reset and invite requests, and previously issued links retain their original expiry.
 - `shared` no longer contains provider delivery code or provider dependencies.
-<<<<<<< HEAD
-- SES is additive through `@open-mercato/channel-ses`.
-=======
 - SES is additive through `@open-mercato/channel-ses`; generic SMTP is additive through `@open-mercato/channel-smtp`.
 - `@open-mercato/channel-imap`'s `isInternalHost` and `resolveSafeHostAddress` keep their existing import paths and behaviour; both now delegate to `@open-mercato/shared/lib/host-pinning`.
 - `SystemEmailProviderConfigResolver.usesOperatorCredentials`, `isOperatorEmailCredentials`, and `matchesOperatorEmailSecret` are strictly additive. Existing third-party resolvers that omit `usesOperatorCredentials` remain source- and runtime-compatible and automatically fall back to constant-time secret-field comparison (or ambient-auth detection when `isConfigured()` is true and the preset has no secret fields).
 - On `POST /api/communication_channels/channels/[id]/test-send`, enforcing the tenant external email budget (`429` / fail-closed `503`) and restricting operator-credential channels to the caller's own email (`403`) is a security-hardening change that closes an unlimited outbound relay bypass; tenants wishing to test-send to arbitrary recipients must configure tenant-owned provider credentials, and non-email / `provider-native` channels remain unaffected.
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
 - Inbox Ops inbound/reply Resend webhook behavior is unchanged.
 
 ## Test Plan
@@ -123,9 +119,6 @@ export type SystemEmailProviderConfigResolver = {
 - Shared tests cover transport delegation, disabled delivery, sender fallback, missing transport, configuration checks, attachments, `replyTo`, and scope propagation.
 - Resend adapter tests mock the Resend SDK and verify HTML/text rendering, `replyTo`, attachments, and provider failure handling.
 - SES adapter tests mock Nodemailer/AWS SDK and verify region resolution, HTML/text rendering, `replyTo`, attachments, configuration set mapping, and provider failure handling.
-<<<<<<< HEAD
-- Communication hub tests cover system email dispatch through the adapter registry and pre-tenant env fallback.
-=======
 - SMTP adapter tests swap the transport seam and verify relay coordinates, HTML/text rendering, `replyTo`, base64 attachments, missing-recipient/subject rejection, and provider failure handling; credential tests cover the SSRF guard, the cleartext refusal and both escape hatches; preset tests cover port-derived TLS defaults and the selected-provider gate.
 - SMTP recipient handling is covered at the send boundary for both callers: the array `convertOutbound` produces, the raw string the hub test-send route passes straight to `sendMessage`, and the comma-separated form system email supports. A relay that accepts one recipient and rejects another is asserted to report `failed` with the message id and the accepted/rejected split preserved, never an unqualified `sent`.
 - SMTP `validateCredentials` tests cover the per-field shape errors, the loopback-host and cleartext refusals firing at save time without dialling the relay, and the auth/unreachable classification that never echoes the relay banner back to the client.
@@ -134,7 +127,6 @@ export type SystemEmailProviderConfigResolver = {
 - Communication hub tests cover system email dispatch through the adapter registry and pre-tenant env fallback.
 - Channel `test-send` unit tests (`test-send/__tests__/route.test.ts`, `system-email-provider-config.test.ts`, and `channel-{resend,ses,smtp}/lib/__tests__/system-email-config.test.ts`) and Playwright integration coverage (`TC-CHANNEL-EMAIL-13919-test-send-budget.spec.ts`) cover external email budget reservation (`429`/`503` fail-closed, shared ledger with `POST /api/messages`), operator-credential own-email restriction (`403` before budget charge, case-insensitive self-send `200`), tenant-owned credential allowance, and provider-native channel exemption.
 - The SMTP operator-sender integration test resolves real environment credentials through the hub and real adapter, asserting an explicit hostile caller From is replaced before the fake transport sends. Provider tests cover forged stored senders, per-message display/list/CRLF overrides, missing operator sender and independently owned credentials.
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
 - Auth reset tests cover the reset handler through the Communications Hub with an in-memory adapter, including instance credentials for superadmins, scoped credentials for other users, and the generic response when the grant check fails.
 - Browser integration coverage visits `/start` at desktop and mobile widths and verifies the onboarding CTA, disabled superadmin control, connected database state, responsive layout, and absence of browser errors.
 - Run focused package tests/typechecks, `yarn check:dep-versions`, generated registry refresh, and the full contrib gate before moving the draft PR toward review.

@@ -28,8 +28,6 @@
   "communication_channels.errors.missingChannelId": "Nie wybrano kanału.",
   "communication_channels.errors.pollNowPushDriven": "Kanał działa w trybie push — odpytywanie go nie dotyczy. Wiadomości przychodzące docierają połączeniem push dostawcy.",
   "communication_channels.errors.reactionFailed": "Reakcja nie powiodła się",
-<<<<<<< HEAD
-=======
   "communication_channels.errors.reactionNotFound": "Nie znaleziono reakcji",
   "communication_channels.errors.reactionUnavailable": "Reakcje kanału są niedostępne dla tej wiadomości.",
   "communication_channels.errors.reassignRedoConflict": "Nie można było bezpiecznie ponowić tego przypisania. Obecne przypisanie zostało zachowane.",
@@ -47,7 +45,6 @@
   "communication_channels.errors.setPrimaryUnsupportedType": "Jako główny można ustawić wyłącznie kanał e-mail.",
   "communication_channels.errors.testSendOperatorOwnEmailOnly": "Wysyłki testowe w kanałach korzystających z poświadczeń e-mail operatora można kierować wyłącznie na własny adres e-mail.",
   "communication_channels.errors.threadNotFound": "Nie znaleziono wątku",
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
   "communication_channels.errors.undoBlockedPrimaryConflict": "Inny kanał jest teraz głównym dla tego użytkownika. Ustaw go jako niegłówny, zanim przywrócisz rozłączony kanał jako główny.",
   "communication_channels.infoPanel.aria": "Informacje o kanale",
   "communication_channels.infoPanel.assignedTo": "Przypisane do",
