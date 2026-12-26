@@ -16,6 +16,15 @@ import { Notification, NotificationPreference } from '../data/entities'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+// `notifications.recipient_user_id` holds a staff user id or, for portal bell entries, a customer user id.
+const RECIPIENT_SUBJECT_KINDS = new Set(['auth:user', 'customer_accounts:user'])
+
+function readRecipientId(request: PrivacyRequest): string | null {
+  const { scope, subject } = request
+  if (!scope.tenantId || !subject || !RECIPIENT_SUBJECT_KINDS.has(subject.kind)) return null
+  return UUID_RE.test(subject.id) ? subject.id : null
+}
+
 function toIso(value: Date | string | null | undefined): string | null {
   if (!value) return null
   return value instanceof Date ? value.toISOString() : String(value)
@@ -142,10 +151,11 @@ export async function deleteNotificationsForUser(
 export function createNotificationsPrivacyHandler(em: EntityManager): PrivacyHandler {
   return {
     async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
-      if (!request.scope.tenantId || !request.subject || request.subject.kind !== 'auth:user' || !UUID_RE.test(request.subject.id)) {
+      const recipientId = readRecipientId(request)
+      if (!recipientId) {
         return { sections: [], files: 0 }
       }
-      const { notifications, preferences } = await loadUserNotificationRows(em, request.scope, request.subject.id)
+      const { notifications, preferences } = await loadUserNotificationRows(em, request.scope, recipientId)
       const sections: PrivacyCountResult['sections'] = []
       if (notifications.length > 0) {
         sections.push({ key: 'notifications', records: notifications.length })
@@ -157,10 +167,11 @@ export function createNotificationsPrivacyHandler(em: EntityManager): PrivacyHan
     },
 
     async exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult> {
-      if (!request.scope.tenantId || !request.subject || request.subject.kind !== 'auth:user' || !UUID_RE.test(request.subject.id)) {
+      const recipientId = readRecipientId(request)
+      if (!recipientId) {
         return { sections: [] }
       }
-      const { notifications, preferences } = await loadUserNotificationRows(em, request.scope, request.subject.id)
+      const { notifications, preferences } = await loadUserNotificationRows(em, request.scope, recipientId)
       const sections: PrivacyExportResult['sections'] = []
       if (notifications.length > 0) {
         sections.push({
@@ -213,12 +224,12 @@ export function createNotificationsPrivacyHandler(em: EntityManager): PrivacyHan
     },
 
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
-      if (!request.scope.tenantId || !request.subject || request.subject.kind !== 'auth:user' || !UUID_RE.test(request.subject.id)) {
+      const recipientId = readRecipientId(request)
+      if (!recipientId) {
         return emptyEraseResult()
       }
-      const userId = request.subject.id
       const run = async (ownerTx?: EntityManager): Promise<PrivacyEraseResult> =>
-        deleteNotificationsForUser(ownerTx ?? em, request.scope, userId, { dryRun: opts.dryRun })
+        deleteNotificationsForUser(ownerTx ?? em, request.scope, recipientId, { dryRun: opts.dryRun })
       const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt
       return withReceipt ? withReceipt('erase', run) : run()
     },
