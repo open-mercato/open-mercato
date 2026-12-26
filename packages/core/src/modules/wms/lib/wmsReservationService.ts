@@ -103,6 +103,7 @@ export type ReservationMetadata = {
   releasedReason?: string
   releasedAt?: string
   allocatedAt?: string
+  pendingAllocationEvent?: { deliveryId: string; quantity: string; leasedUntil: number }
   lastTrimmedReason?: string
   lastTrimmedAt?: string
   releaseOperations?: Record<string, string>
@@ -354,7 +355,6 @@ export function extractReservationMetadata(reservation: InventoryReservation): R
 }
 
 function releaseOperation(ctx: CommandRuntimeContext, input: InventoryReservationReleaseInput) {
-  if (input.quantity === undefined) return null
   const key = ctx.request?.headers.get('idempotency-key') ?? input.metadata?.idempotencyKey
   if (key == null) return null
   if (typeof key !== 'string' || !key.trim() || key.length > 255) throw badRequest('invalid_idempotency_key')
@@ -362,7 +362,7 @@ function releaseOperation(ctx: CommandRuntimeContext, input: InventoryReservatio
   return {
     key: createHash('sha256').update(key.trim()).digest('hex'),
     signature: createHash('sha256').update(signature).digest('hex'),
-    quantity: toNumericString(input.quantity),
+    quantity: input.quantity === undefined ? null : toNumericString(input.quantity),
   }
 }
 
@@ -445,7 +445,7 @@ export async function lockAllocationBuckets(
   const lotIds = [...new Set(buckets.flatMap((bucket) => bucket.lotId ? [bucket.lotId] : []))]
   const lock = { lockMode: LockMode.PESSIMISTIC_READ, refresh: true, orderBy: { id: 'asc' } } as const
   const locations = await findWithDecryption(em, WarehouseLocation, {
-    ...authorized, id: { $in: locationIds }, warehouse: warehouseId, deletedAt: null, isActive: true,
+    ...authorized, id: { $in: locationIds }, warehouse: warehouseId, deletedAt: null,
   }, lock, scope)
   if (locations.length !== locationIds.length || locations.some((location) => !isReservableLocationType(location.type))) {
     throw conflict('invalid_tracking_state')
@@ -1222,7 +1222,7 @@ export class WmsReservationService {
           reservationId: reservation.id,
           warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
           catalogVariantId: reservation.catalogVariantId,
-          quantity: previous && operation ? operation.quantity : reservation.quantity,
+          quantity: previous && operation?.quantity ? operation.quantity : reservation.quantity,
           tenantId: reservation.tenantId,
           organizationId: reservation.organizationId,
           reservationEntity: reservation,

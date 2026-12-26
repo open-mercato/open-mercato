@@ -25,6 +25,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
+import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
@@ -315,6 +316,15 @@ describeWithDatabase('wms.inventory.release vs trim/allocate contenders (real Po
     expect(result.reservationEntity.metadata).toMatchObject({ strategy: 'fefo' })
   })
 
+  it('allocates existing stock in an inactive bin that remains reservable', async () => {
+    const { locationId, receive, reserve } = await seedLot()
+    const { balanceEntity } = await receive('id')
+    await orm.em.fork().nativeUpdate(WarehouseLocation, { id: locationId }, { isActive: false })
+    const { reservationId } = await reserve()
+    await allocate({ reservationId })
+    expect(Number((await readBalance(balanceEntity.id)).quantityAllocated)).toBe(5)
+  })
+
   it('rejects a quarantined lot under lock and keeps its reservation releasable', async () => {
     const { ctx, lot, receive, reserve } = await seedLot()
     const { balanceEntity } = await receive('id')
@@ -336,6 +346,9 @@ describeWithDatabase('wms.inventory.release vs trim/allocate contenders (real Po
     await Promise.all([release(input, key), release(input, key)])
     expect(Number((await readBalance(balanceId)).quantityReserved)).toBe(3)
     await release(input, key)
+    await expect(release({ reservationId, reason: 'trim' }, key)).rejects.toMatchObject({
+      status: 409, body: { error: 'idempotency_key_conflict' },
+    })
     expect(Number((await readBalance(balanceId)).quantityReserved)).toBe(3)
     await release(input, randomUUID())
     expect(Number((await readBalance(balanceId)).quantityReserved)).toBe(1)
@@ -353,6 +366,38 @@ describeWithDatabase('wms.inventory.release vs trim/allocate contenders (real Po
     expect(jest.mocked(emitWmsEvent).mock.calls.filter(
       ([event, payload]) => event === 'wms.inventory.allocated' && payload.reservationId === reservationId,
     )).toHaveLength(1)
+  })
+
+  it.each(['publish', 'side effects'])('retries a committed allocation after failed %s without repeating stock changes', async (failure) => {
+    const { warehouseId, locationId } = await seedWarehouseAndLocation()
+    const { reservationId, balanceId } = await seedReservation(warehouseId, locationId, 5)
+    const error = new Error('[internal] unavailable')
+    if (failure === 'publish') jest.mocked(emitWmsEvent).mockRejectedValueOnce(error)
+    else jest.mocked(emitCrudSideEffects).mockRejectedValueOnce(error)
+    await expect(allocate({ reservationId })).rejects.toBe(error)
+    const committed = await readReservation(reservationId)
+    expect(committed.metadata).toMatchObject({
+      allocationState: 'allocated',
+      pendingAllocationEvent: { deliveryId: expect.any(String), leasedUntil: 0, quantity: committed.quantity },
+    })
+    expect(Number((await readBalance(balanceId)).quantityAllocated)).toBe(5)
+
+    await Promise.all([allocate({ reservationId }), allocate({ reservationId })])
+    await allocate({ reservationId })
+    const attempts = jest.mocked(emitWmsEvent).mock.calls.filter(
+      ([event, payload]) => event === 'wms.inventory.allocated' && payload.reservationId === reservationId,
+    )
+    expect(attempts).toHaveLength(failure === 'publish' ? 2 : 1)
+    const deliveryId = attempts[0][1].deliveryId
+    expect(committed.metadata).toMatchObject({ pendingAllocationEvent: { deliveryId } })
+    for (const [, payload, options] of attempts) {
+      expect(payload).toMatchObject({ deliveryId, quantity: committed.quantity, reservationId, warehouseId })
+      expect(options).toMatchObject({
+        tenantId: TENANT_ID, organizationId: ORG_ID, persistent: true, enqueue: { jobId: deliveryId },
+      })
+    }
+    expect((await readReservation(reservationId)).metadata).not.toHaveProperty('pendingAllocationEvent')
+    expect(Number((await readBalance(balanceId)).quantityAllocated)).toBe(5)
   })
 
   it('serializes two concurrent trims so the second, racing on a now-stale excess, is rejected instead of over-releasing', async () => {

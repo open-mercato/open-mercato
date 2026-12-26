@@ -347,6 +347,7 @@ All list routes:
 #### Release reservation
 - `POST /api/wms/inventory/release`
 - A caller releasing a quantity can supply the optional `Idempotency-Key` header. Keep it stable for retries of that release and use a new key for each independent release. A matching replay returns success without changing stock again. Reusing the key on that reservation for different release details returns 409. Unkeyed partial releases remain independent operations.
+- Allocation saves the event identity and quantity in the same transaction as the balance change. If publication fails, retrying allocation on the active reservation publishes the pending event without moving the stock a second time. A claim expires after 60 seconds. After queue acceptance, persistent subscribers can retry with the same delivery ID.
 - Request: `{ "reservationId": "uuid", "reason": "order_cancelled" }`
 - Response: `{ "ok": true }`
 - A reservation with no non-cancelled pick task releases as before. `allocationState = allocated` decrements `quantity_allocated`. Every other state decrements `quantity_reserved`. A non-cancelled pick task returns `409 release_blocked_by_wave` and writes nothing. The phase 3 order-cancel subscriber handles that reservation.
