@@ -47,3 +47,24 @@ yarn i18n:check-sync
 ```
 
 Integration coverage lives under `packages/core/src/modules/warranty_claims/__integration__/TC-WC-*.spec.ts`; run the relevant `TC-WC-*` scenario when changing API or portal behavior.
+
+## Performance Fixture Seeder (`seed-perf`)
+
+Deterministic `perf-v1` dataset seeding (`XS`/`S`/`M`/`L`) via `@open-mercato/shared/lib/perfSeed` lives in `lib/perfSeed/` and `cli.ts`:
+
+```bash
+# Dry-run counts (no DB writes)
+yarn mercato warranty_claims seed-perf --tenant <tenantId> --org <orgId> --tier XS --dry-run
+
+# Standalone seed (synthetic UUIDv5 order/customer links)
+yarn mercato warranty_claims seed-perf --tenant <tenantId> --org <orgId> --tier XS --out-dir .mercato/perf-seed/warranty_claims/XS
+
+# Linked seed against real scoped sales_orders & customer_entities (decrypts upstream customer PII before snapshotting)
+yarn mercato warranty_claims seed-perf --tenant <tenantId> --org <orgId> --tier XS --link-existing \
+  [--sales-catalog <path>] [--customers-catalog <path>] [--owners-file <path>]
+
+# Post-seed reindex for search and query index benchmarks
+yarn mercato search reindex --tenant <tenantId> --org <orgId> --force
+yarn mercato query_index reindex --tenant <tenantId> --force
+```
+

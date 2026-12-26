@@ -7,6 +7,7 @@
 //   mercato ledger invalidate-reports  --tenant <id> --org <id>
 //   mercato ledger sweep-idempotency
 //   mercato ledger attest-base-currency --tenant <id> --org <id>
+//   mercato ledger seed-perf --tenant <id> --org <id> --tier XS|S|M|L [--link-existing] [--dry-run]
 
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
@@ -16,6 +17,7 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { bumpIdempotencyEpoch, bumpReportRevision, setIdempotencyKeyRequired, type ScopeState } from './lib/scopeState'
 import { sweepIdempotencyReceipts } from './lib/idempotency'
 import { attestBaseCurrency } from './lib/baseCurrencyFence'
+import { runPerfSeed } from './lib/perfSeed/run'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -129,6 +131,23 @@ const attestBase: ModuleCli = {
   },
 }
 
-const commands = [cutover, bumpEpoch, invalidateReports, sweep, attestBase]
+const seedPerf: ModuleCli = {
+  command: 'seed-perf',
+  databaseAccess: 'tenant-or-maintenance',
+  async run(rest) {
+    const exitCode = await runPerfSeed(rest, {
+      createContainer: createRequestContainer,
+      writeLine: (line) => {
+        process.stdout.write(`${line}\n`)
+      },
+      writeError: (line) => {
+        process.stderr.write(`${line}\n`)
+      },
+    })
+    process.exitCode = exitCode
+  },
+}
+
+const commands = [cutover, bumpEpoch, invalidateReports, sweep, attestBase, seedPerf]
 
 export default commands
