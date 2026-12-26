@@ -277,4 +277,46 @@ describe('DealLinkedEntitiesTab', () => {
 
     expect(await screen.findByText('Linus Torvalds')).toBeInTheDocument()
   })
+
+  it('uses company noun, Polish plural counter, and accusative confirm button when entityKind is company (#8113)', async () => {
+    const plDict = require('../../../i18n/pl.json') as Record<string, string>
+    const catalog = {
+      'company-1': { id: 'company-1', label: 'Brightside Solar', subtitle: 'brightside.example' },
+      'company-2': { id: 'company-2', label: 'Solar Grid', subtitle: 'solargrid.example' },
+    }
+
+    renderWithProviders(
+      <DealLinkedEntitiesTab
+        entityKind="company"
+        entityLabel="Firma"
+        entityLabelPlural="Firmy"
+        manageLabel="Zarządzaj powiązanymi firmami"
+        searchPlaceholder="Szukaj powiązanych firm…"
+        linkedItems={[catalog['company-1']]}
+        linkedCount={1}
+        selectedIds={['company-1']}
+        hrefBuilder={(id) => `/backend/customers/companies-v2/${id}`}
+        onSaveSelection={async () => {}}
+        searchEntities={async () => ({
+          items: [catalog['company-1'], catalog['company-2']],
+          totalPages: 1,
+        })}
+        fetchEntitiesByIds={async (ids) => ids.map((id) => catalog[id as keyof typeof catalog])}
+        icon={<span>icon</span>}
+      />,
+      { locale: 'pl', dict: plDict },
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zarządzaj powiązaniami' }))
+
+    expect(await screen.findByRole('heading', { name: 'Powiąż firmy' })).toBeInTheDocument()
+    expect(screen.getByText('Powiąż istniejącą firmę z tą szansą')).toBeInTheDocument()
+    expect(screen.getByText('Wybrano 1 firmę')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Powiąż firmę' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Powiąż firma' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/person selected|people selected|Wybrano \d+ osob/i)).not.toBeInTheDocument()
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Wybierz Solar Grid' }))
+    expect(await screen.findByText('Wybrano 2 firmy')).toBeInTheDocument()
+  })
 })
