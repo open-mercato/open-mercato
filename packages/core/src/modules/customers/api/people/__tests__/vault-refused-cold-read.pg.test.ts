@@ -15,6 +15,7 @@ import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import * as customerEntities from '../../../data/entities'
 import { defaultEncryptionMaps } from '../../../encryption'
 import '../../../commands/people'
@@ -22,7 +23,7 @@ import { GET, POST } from '../route'
 import { GET as GET_DETAIL } from '../[id]/route'
 import { startFakeVault, type FakeVault, type FakeVaultMode } from '../../../../../__tests__/support/fake-vault'
 
-type RequestContainer = { resolve: (name: string) => unknown }
+type RequestContainer = { resolve: (name: string) => unknown; hasRegistration: (name: string) => boolean }
 
 let mockRequestContainer: (() => RequestContainer) | null = null
 const mockActor = { sub: randomUUID(), tenantId: randomUUID(), orgId: randomUUID(), roles: ['admin'] }
@@ -95,7 +96,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
     ormConfig = {
-      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
+      entities: [...Object.values(customerEntities), Organization, Tenant, CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'vault_refused_test',
@@ -106,6 +107,8 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     processes.push(schemaOrm)
     await schemaOrm.schema.create()
     const em = schemaOrm.em.fork()
+    const tenant = em.create(Tenant, { id: scope.tenantId, name: 'Encryption test tenant' })
+    em.create(Organization, { id: scope.organizationId, tenant, name: 'Encryption test organization' })
     for (const map of defaultEncryptionMaps.filter((entry) => ENCRYPTED_ENTITY_IDS.includes(entry.entityId))) {
       em.create(EncryptionMap, { ...scope, entityId: map.entityId, fieldsJson: map.fields, isActive: true })
     }
@@ -141,6 +144,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       const encryption = new TenantDataEncryptionService(em, { kms })
       const queryEngine = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
       const container: RequestContainer = {
+        hasRegistration: (name: string) => ['em', 'dataEngine', 'tenantEncryptionService', 'eventBus', 'crudMutationGuardService', 'rbacService', 'featureTogglesService', 'cache', 'commandBus', 'queryEngine', 'accessScopeQueryHook', 'accessScopeFieldHook'].includes(name),
         resolve: (name: string) => {
           switch (name) {
             case 'em': return em
@@ -183,6 +187,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       registerTenantEncryptionSubscriber(em, encryption)
       const queryEngine = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
       const container: RequestContainer = {
+        hasRegistration: (name: string) => ['em', 'dataEngine', 'tenantEncryptionService', 'eventBus', 'crudMutationGuardService', 'rbacService', 'featureTogglesService', 'cache', 'commandBus', 'queryEngine', 'accessScopeQueryHook', 'accessScopeFieldHook'].includes(name),
         resolve: (name: string) => {
           switch (name) {
             case 'em': return em

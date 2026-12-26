@@ -1,3 +1,9 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { getPasswordHasher, isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
@@ -26,6 +32,7 @@ import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
 import { consultCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGateConsult'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
@@ -40,7 +47,7 @@ export async function POST(req: Request) {
   } catch (error) {
     if (isPasswordHasherBusyError(error)) {
       const { translate } = await resolveTranslations()
-      return passwordHasherBusyResponse(translate('auth.login.errors.invalidCredentials', 'Invalid email or password'))
+      return passwordHasherBusyResponse(translate('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.'))
     }
     if (isEncryptionUnavailableError(error)) {
       const { translate } = await resolveTranslations()
@@ -60,8 +67,9 @@ async function handlePortalLoginRequest(req: Request) {
   }
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -71,6 +79,15 @@ async function handlePortalLoginRequest(req: Request) {
   }
 
   const { email, password } = parsed.data
+  const { error: rateLimitError, compoundKey } = await checkAuthRateLimit({
+    req,
+    ipConfig: customerLoginIpRateLimitConfig,
+    compoundConfig: customerLoginRateLimitConfig,
+    compoundIdentifier: email,
+    isolateByIdentifierWithoutTrustedIp: true,
+  })
+  if (rateLimitError) return rateLimitError
+
   let tenantId: string
   try {
     const context = await resolveTenantContext(req, parsed.data.tenantId, {
@@ -84,16 +101,8 @@ async function handlePortalLoginRequest(req: Request) {
     throw err
   }
 
-  const { error: rateLimitError, compoundKey } = await checkAuthRateLimit({
-    req,
-    ipConfig: customerLoginIpRateLimitConfig,
-    compoundConfig: customerLoginRateLimitConfig,
-    compoundIdentifier: email,
-    isolateByIdentifierWithoutTrustedIp: true,
-  })
-  if (rateLimitError) return rateLimitError
-
   const container = await createRequestContainer()
+  await requireCustomerPortalEnabled(container, tenantId)
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
 
   const user = await customerUserService.findByEmail(email, tenantId)
@@ -106,26 +115,26 @@ async function handlePortalLoginRequest(req: Request) {
   // conveyed out-of-band (e.g. email), never in the synchronous response.
   if (!user || !user.passwordHash || !(await isCustomerTenantActive(container.resolve('em') as EntityManager, tenantId))) {
     await getPasswordHasher().equalizeTiming(password)
-    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }).catch(reportLoginEventError)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (!user.isActive) {
     await getPasswordHasher().equalizeTiming(password)
-    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }).catch(reportLoginEventError)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (customerUserService.checkLockout(user)) {
     await getPasswordHasher().equalizeTiming(password)
-    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(reportLoginEventError)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   const passwordValid = await customerUserService.verifyPassword(user, password)
   if (!passwordValid) {
     await customerUserService.incrementFailedAttempts(user)
-    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_password', tenantId }).catch(reportLoginEventError)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_password', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
@@ -134,7 +143,7 @@ async function handlePortalLoginRequest(req: Request) {
       email,
       reason: 'email_not_verified',
       tenantId,
-    }).catch(reportLoginEventError)
+    }, organizationEventScope(user)).catch(reportLoginEventError)
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
@@ -144,7 +153,7 @@ async function handlePortalLoginRequest(req: Request) {
       const customerUserService = tenantContainer.resolve('customerUserService') as CustomerUserService
 
       if (!(await customerUserService.resetFailedAttemptsUnlessLocked(user))) {
-        void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(reportLoginEventError)
+        void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
         return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
       }
       await customerUserService.updateLastLoginAt(user)
@@ -174,6 +183,7 @@ async function handlePortalLoginRequest(req: Request) {
         container: tenantContainer,
         fallbackEmail: email,
         onEventError: reportLoginEventError,
+        sessionUnavailableRetry: 'same-request',
       })
     } finally {
       await tenantContainer.dispose()
@@ -209,12 +219,13 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Login successful, or second factor required (enterprise security module enabled and user enrolled/enforced)', schema: z.union([loginSuccessSchema, mfaRequiredResponseSchema]) },
   ],
   errors: [
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 400, description: 'Validation failed', schema: errorSchema },
     { status: 401, description: 'Invalid credentials', schema: errorSchema },
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
     { status: 429, description: 'Too many login attempts', schema: rateLimitErrorSchema },
     { status: 500, description: 'The tenant encryption key is unavailable; generic error without a code', schema: errorSchema },
-    { status: 503, description: 'Password hashing capacity temporarily exhausted (retry after the Retry-After interval), or the second-factor check is unavailable', schema: errorSchema },
+    { status: 503, description: 'Password hashing capacity temporarily exhausted (retry after the Retry-After interval), second-factor check is unavailable, or session issuance is temporarily unavailable', schema: errorSchema },
   ],
 }
 

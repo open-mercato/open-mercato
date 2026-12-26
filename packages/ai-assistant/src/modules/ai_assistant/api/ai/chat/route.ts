@@ -29,6 +29,7 @@ import {
   matchesScopedBaseurlOrigin,
   readBaseurlAllowlist,
   RuntimeBaseurlNotAllowlistedError,
+  StoredAiBaseUrlNotAllowlistedError,
 } from '../../../lib/baseurl-allowlist'
 import {
   assertRuntimeBaseurlForModelInput,
@@ -183,10 +184,14 @@ export const openApi: OpenApiRouteDoc = {
             'Typed codes: `runtime_override_disabled` (agent has allowRuntimeOverride:false), ' +
             '`provider_unknown` (provider id not registered), ' +
             '`provider_not_configured` (provider registered but no API key in env), ' +
-            '`baseurl_not_allowlisted` (baseUrl not in AI_RUNTIME_BASEURL_ALLOWLIST).',
+            '`baseurl_not_allowlisted` (the requested or selected saved base URL is outside the allowlist).',
         },
         { status: 401, description: 'Unauthenticated caller.' },
-        { status: 403, description: 'Caller lacks agent-level or tool-level required features.' },
+        {
+          status: 403,
+          description:
+            'Caller lacks agent-level or tool-level required features, or attempted to post to a conversation owned by another user (`code: "conversation_read_only"`).',
+        },
         { status: 404, description: 'Unknown agent id.' },
         { status: 409, description: 'Agent/tool/execution-mode policy violation.' },
         { status: 500, description: 'Internal runtime failure.' },
@@ -701,6 +706,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       if (error instanceof Error && error.name === 'AiChatConversationOrgNotFoundError') {
         return jsonError(400, error.message, 'organization_not_found')
       }
+      if (error instanceof Error && error.name === 'AiChatConversationAccessError') {
+        return jsonError(403, error.message, 'conversation_read_only')
+      }
       logger.error('AI Chat Agent — Failed to persist user message', { err: error })
     }
 
@@ -749,9 +757,12 @@ export async function POST(req: NextRequest): Promise<Response> {
       runId,
     })
   } catch (error) {
-    if (error instanceof RuntimeBaseurlNotAllowlistedError) {
-      const { translate } = await resolveTranslations()
-      return jsonError(400, translate('ai_assistant.errors.runtimeBaseurlNotAllowlisted'), error.code)
+    if (error instanceof RuntimeBaseurlNotAllowlistedError || error instanceof StoredAiBaseUrlNotAllowlistedError) {
+      const { t } = await resolveTranslations()
+      const messageKey = error instanceof StoredAiBaseUrlNotAllowlistedError
+        ? 'ai_assistant.errors.savedBaseUrlNotAllowed'
+        : 'ai_assistant.errors.runtimeBaseurlNotAllowlisted'
+      return jsonError(400, t(messageKey), error.code)
     }
     if (error instanceof AgentPolicyError) {
       return jsonError(statusForDenyCode(error.code), error.message, error.code)
@@ -766,10 +777,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       return jsonError(503, 'Content safety check temporarily unavailable.', 'moderation_unavailable')
     }
     logger.error('AI Chat Agent — Dispatch failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Agent dispatch failed.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.chat_dispatch_failed')
+    return jsonError(500, 'Agent dispatch failed.', 'internal_error')
   }
 }

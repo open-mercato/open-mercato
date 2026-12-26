@@ -25,20 +25,6 @@ export type SearchResultPresenter = {
   title: string
   subtitle?: string
   icon?: string
-  /**
-   * @deprecated No search UI renders this field, and none is planned — the Cmd+K dialog,
-   * the topbar inline results and `/backend/search` render only `title`, `subtitle` and `icon`.
-   * Slated for removal in 0.11.0.
-   *
-   * For an entity-type label, add a `search.entityType.<module>.<entity>` translation key
-   * instead: every search surface already renders one next to the result title, so a badge
-   * carrying the same word would render it twice. Declare that key in your own module's
-   * `i18n/*.json` — dictionaries are merged flat across modules, so a `search.*` key
-   * contributed by any module resolves normally. For per-record detail (a status, a
-   * counterparty, a date), put the value in `subtitle`, which is rendered.
-   * earliest-removal=0.11.0
-   */
-  badge?: string
 }
 
 /**
@@ -401,9 +387,9 @@ export type SearchIndexSource = {
 export type SearchFieldPolicy = {
   /** Fields safe to send to external providers (fuzzy searchable) */
   searchable?: string[]
-  /** Fields for hash-based search only (encrypted/sensitive) */
+  /** Omit these fields from plaintext fulltext and vector field selection for hash-based lookup. Token indexing applies its own policy. */
   hashOnly?: string[]
-  /** Fields to exclude from all search */
+  /** Omit these fields from fulltext and vector field selection. Use OM_SEARCH_FIELD_BLOCKLIST to exclude fields from search_tokens. */
   excluded?: string[]
   /** Exact field names (case-insensitive) excluded from search_tokens when plaintext and routed via SQL ILIKE bypass */
   enumFields?: string[]

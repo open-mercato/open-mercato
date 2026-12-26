@@ -34,10 +34,14 @@ export type DealDetailPayload = {
     pipelineStageId: string | null
     valueAmount: string | null
     valueCurrency: string | null
+    valueMode?: 'manual' | 'line_items'
+    calculatedValue?: { amount: string; currencyCode: string } | null
     probability: number | null
     expectedCloseAt: string | null
+    lastContactedAt?: string | null
     ownerUserId: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     source: string | null
     closureOutcome: 'won' | 'lost' | null
     lossReasonId: string | null

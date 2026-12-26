@@ -6,11 +6,14 @@ const CORE_PACKAGE = '@open-mercato/core'
 
 export const MOVED_CORE_MODULES: Readonly<Record<string, string>> = Object.freeze({
   cart: '@open-mercato/cart',
+  inbox_ops: '@open-mercato/inbox-ops',
   promotions: '@open-mercato/promotions',
   ecommerce: '@open-mercato/ecommerce',
   customer_groups: '@open-mercato/customer-groups',
   availability: '@open-mercato/availability',
   assisted_selling: '@open-mercato/assisted-selling',
+  ledger: '@open-mercato/ledger',
+  sales_invoices_gl_posting: '@open-mercato/ledger',
 })
 
 export type MovedCoreModuleLocator = Pick<PackageResolver, 'getModulePaths' | 'getPackageRoot'>

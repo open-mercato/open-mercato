@@ -10,8 +10,10 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { AttachmentAssignmentsEditor } from '../AttachmentLibrary'
 import type { AssignmentDraft } from '@open-mercato/ui/backend/detail'
 
+const translateMock = jest.fn((key: string, fallback?: string) => fallback ?? key)
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (_key: string, fallback?: string) => fallback ?? _key,
+  useT: () => translateMock,
 }))
 
 const labels = {
@@ -80,5 +82,30 @@ describe('AttachmentAssignmentsEditor (upload dialog)', () => {
     expect(inputs[1]).toHaveValue('p-1')
     expect(inputs[4]).toHaveValue('customers.person')
     expect(inputs[5]).toHaveValue('c-3')
+  })
+
+  it('renders localized labels.empty when there are no assignments', () => {
+    render(
+      <AttachmentAssignmentsEditor
+        value={[]}
+        onChange={jest.fn()}
+        labels={{ ...labels, empty: 'Brak przypisań.' }}
+      />,
+    )
+
+    expect(screen.getByText('Brak przypisań.')).toBeInTheDocument()
+    expect(screen.queryByText('No assignments yet.')).not.toBeInTheDocument()
+  })
+
+  it('falls back to the translated default empty label when labels.empty is omitted', () => {
+    translateMock.mockImplementationOnce((key, fallback) =>
+      key === 'attachments.library.upload.assignments.empty' ? 'Noch keine Zuordnungen.' : (fallback ?? key),
+    )
+
+    render(<EditorHarness initial={[]} />)
+
+    expect(screen.getByText('Noch keine Zuordnungen.')).toBeInTheDocument()
+    expect(screen.queryByText('No assignments yet.')).not.toBeInTheDocument()
+    expect(translateMock).toHaveBeenCalledWith('attachments.library.upload.assignments.empty', 'No assignments yet.')
   })
 })

@@ -1,3 +1,4 @@
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 import { z } from 'zod'
 import type { AiAgentDefinition } from '../../../../lib/ai-agent-definition'
 import type { AiToolDefinition } from '../../../../lib/types'
@@ -6,6 +7,7 @@ import {
   seedAgentRegistryForTests,
 } from '../../../../lib/agent-registry'
 import { toolRegistry, registerMcpTool } from '../../../../lib/tool-registry'
+import { StoredAiBaseUrlNotAllowlistedError } from '../../../../lib/baseurl-allowlist'
 
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
@@ -13,6 +15,8 @@ const createRequestContainerMock = jest.fn()
 const runAiAgentTextMock = jest.fn()
 const createOrGetConversationMock = jest.fn()
 const appendConversationMessageMock = jest.fn()
+
+jest.mock('../../../../lib/report-ai-assistant-error')
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -26,6 +30,12 @@ jest.mock('../../../../lib/api-key-principal', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    t: (key: string) => jest.requireActual<Record<string, string>>('../../../../i18n/en.json')[key],
+  }),
 }))
 
 jest.mock('../../../../lib/agent-runtime', () => {
@@ -59,7 +69,7 @@ const readBaseurlAllowlistMock = jest.fn()
 const isBaseurlAllowlistedMock = jest.fn()
 
 jest.mock('../../../../lib/baseurl-allowlist', () => ({
-  ...jest.requireActual('../../../../lib/baseurl-allowlist'),
+  ...jest.requireActual<typeof import('../../../../lib/baseurl-allowlist')>('../../../../lib/baseurl-allowlist'),
   readBaseurlAllowlist: (...args: unknown[]) => readBaseurlAllowlistMock(...args),
   isBaseurlAllowlisted: (...args: unknown[]) => isBaseurlAllowlistedMock(...args),
 }))
@@ -482,6 +492,34 @@ describe('POST /api/ai/chat', () => {
     )
   })
 
+  it('returns 403 conversation_read_only and does not invoke runAiAgentText when createOrGet throws AiChatConversationAccessError', async () => {
+    seedAgentRegistryForTests([
+      makeAgent({
+        id: 'customers.assistant',
+        moduleId: 'customers',
+      }),
+    ])
+    const accessError = new Error('Conversation is not accessible to the caller.')
+    accessError.name = 'AiChatConversationAccessError'
+    createOrGetConversationMock.mockRejectedValueOnce(accessError)
+
+    const response = await POST(
+      buildRequest({
+        agent: 'customers.assistant',
+        body: {
+          conversationId: 'conv-other-user',
+          messages: [{ id: 'msg-user-1', role: 'user', content: 'Trying to reply to shared chat' }],
+        },
+      }) as any,
+    )
+
+    expect(response.status).toBe(403)
+    const json = await response.json()
+    expect(json.code).toBe('conversation_read_only')
+    expect(runAiAgentTextMock).not.toHaveBeenCalled()
+    expect(appendConversationMessageMock).not.toHaveBeenCalled()
+  })
+
 
   it('persists the end-of-turn citations chunk as a citations ui part', async () => {
     seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
@@ -536,6 +574,21 @@ describe('POST /api/ai/chat', () => {
     expect(appendConversationMessageMock).not.toHaveBeenCalled()
   })
 
+  it('returns a generic 500 and reports an unexpected dispatch failure', async () => {
+    seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
+    const failure = new Error('Mock runtime failure')
+    runAiAgentTextMock.mockRejectedValueOnce(failure)
+
+    const response = await POST(buildRequest({
+      agent: 'customers.assistant',
+      body: { messages: [{ role: 'user', content: 'Test message' }] },
+    }) as Parameters<typeof POST>[0])
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Agent dispatch failed.', code: 'internal_error' })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.chat_dispatch_failed')
+  })
+
   it('maps AgentPolicyError thrown by the runtime to the canonical HTTP status', async () => {
     const { AgentPolicyError } = await import('../../../../lib/agent-tools')
     seedAgentRegistryForTests([
@@ -555,6 +608,24 @@ describe('POST /api/ai/chat', () => {
     expect(response.status).toBe(409)
     const json = await response.json()
     expect(json.code).toBe('tool_not_whitelisted')
+  })
+
+  it('returns the localized error for a disallowed saved endpoint', async () => {
+    seedAgentRegistryForTests([
+      makeAgent({ id: 'customers.assistant', moduleId: 'customers' }),
+    ])
+    runAiAgentTextMock.mockRejectedValueOnce(new StoredAiBaseUrlNotAllowlistedError())
+
+    const response = await POST(buildRequest({
+      agent: 'customers.assistant',
+      body: { messages: [{ role: 'user', content: 'Test message' }] },
+    }) as Parameters<typeof POST>[0])
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      code: 'baseurl_not_allowlisted',
+      error: 'The saved AI endpoint is no longer allowed. Contact your administrator to update the AI settings.',
+    })
   })
 
   describe('Phase 4a — query-param override validation', () => {

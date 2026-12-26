@@ -198,4 +198,37 @@ describe('workflow event-trigger subscriber', () => {
       errors: 0,
     })
   })
+
+  it('forwards ctx.container when supplied by the event bus', async () => {
+    const entityManager = {}
+    const resolve = jest.fn((name: string) => {
+      if (name === 'em') return entityManager
+      throw new Error(`Unexpected dependency: ${name}`)
+    })
+    const container = {
+      resolve,
+      hasRegistration: jest.fn(() => false),
+    }
+
+    await handle(
+      { orderId: 'order-1' },
+      {
+        eventName: 'sales.order.created',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        resolve,
+        container: container as never,
+      }
+    )
+
+    expect(processEventTriggersMock).toHaveBeenCalledWith(
+      entityManager,
+      container,
+      expect.objectContaining({
+        eventName: 'sales.order.created',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+    )
+  })
 })

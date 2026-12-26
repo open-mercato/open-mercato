@@ -4,12 +4,17 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   DEFAULT_POLICY,
   MODEL_ADAPTER_TIMEOUT_MS,
+  describeOptionsSchema,
+  filterDescribedOptions,
+  resolveAdapterModules,
   resolvePolicy,
   searchPolicySchema,
+  type AdapterRegistryEntry,
+  type OptionField,
   type SearchPolicy,
   type SearchPolicyInput,
 } from '@open-mercato/web-research'
-import { adapterSecretFields, decryptAdapterSecrets } from './secretStorage'
+import { decryptAdapterSecrets } from './secretStorage'
 
 /** The adapter enabled by default; also the one that needs its own budget. */
 const MODEL_ADAPTER_ID = 'model-native'
@@ -173,11 +178,39 @@ export const guardrailsSchema = z.object({
   maxFetchBytes: z.number().int().min(1024).optional(),
 }).strict()
 
+const FORBIDDEN_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function hasForbiddenOptionKey(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  for (const [adapterId, entry] of Object.entries(value)) {
+    if (FORBIDDEN_OPTION_KEYS.has(adapterId)) return true
+    if (typeof entry === 'object' && entry !== null && !Array.isArray(entry)) {
+      for (const optionKey of Object.keys(entry)) {
+        if (FORBIDDEN_OPTION_KEYS.has(optionKey)) return true
+      }
+    }
+  }
+  return false
+}
+
+const adapterOptionsSchema = z
+  .custom<Record<string, Record<string, unknown>>>(
+    (value) =>
+      typeof value === 'object' &&
+      value !== null &&
+      !Array.isArray(value) &&
+      !hasForbiddenOptionKey(value),
+    'Invalid adapter options',
+  )
+  .pipe(z.record(z.string(), z.record(z.string(), z.unknown())))
+
 /** Shape persisted under `agent_orchestrator` / `web_search`. */
 export const storedSettingsSchema = searchPolicySchema.extend({
   guardrails: guardrailsSchema.optional(),
-  adapterOptions: z.record(z.string(), z.unknown()).optional(),
+  adapterOptions: adapterOptionsSchema.optional(),
 })
+
+export type StoredWebSearchSettingsPatch = z.infer<typeof storedSettingsSchema>
 
 type ModuleConfigServiceLike = {
   getRecord(
@@ -205,7 +238,6 @@ export async function resolveWebSearchSettings(
   tenantId: string | null,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<WebSearchSettings> {
-  const base = resolveEnvSettings(env)
   const service = resolveModuleConfig(container)
 
   let stored: Record<string, unknown> | null = null
@@ -215,15 +247,82 @@ export async function resolveWebSearchSettings(
       const record = await service.getRecord(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, {
         tenantId,
       })
-      if (record && typeof record.value === 'object' && record.value !== null) {
-        stored = record.value as Record<string, unknown>
+      if (record && isStoredDocument(record.value)) {
+        stored = record.value
         if (record.source === 'tenant') source = 'tenant'
+      } else if (record?.source === 'tenant') {
+        const instance = await service.getRecord(WEB_SEARCH_CONFIG_MODULE, WEB_SEARCH_CONFIG_NAME, { tenantId: null })
+        stored = instance && isStoredDocument(instance.value) ? instance.value : null
       }
     } catch {
       stored = null
     }
   }
 
+  return resolveWebSearchSettingsFromStored(container, tenantId, stored, source, env)
+}
+
+export function isStoredDocument(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Described tenant-configurable option fields for every installed adapter.
+ *
+ * Resolved from the container's adapter registry rather than a hand-maintained
+ * list so host-only capabilities (`z.custom`) and unknown keys are stripped on
+ * load for every built-in and third-party adapter alike. Fails closed to `{}`
+ * when no registry is registered.
+ */
+export function describeInstalledAdapterFields(
+  container: AwilixContainer,
+): Record<string, readonly OptionField[]> {
+  let entries: readonly AdapterRegistryEntry[]
+  try {
+    entries = (container.resolve('webResearchAdapterEntries') as AdapterRegistryEntry[]) ?? []
+  } catch {
+    return {}
+  }
+  const fields: Record<string, readonly OptionField[]> = {}
+  for (const loaded of resolveAdapterModules(entries).loaded) {
+    fields[loaded.module.id] = describeOptionsSchema(loaded.module)
+  }
+  return fields
+}
+
+/**
+ * Strips unknown adapters and any option key not returned by
+ * `describeOptionsSchema` from a stored `adapterOptions` map. Ensures legacy
+ * rows written before stricter write validation can never feed host-only or
+ * unrecognized options to an adapter at read, health, preview, or tool time.
+ */
+export function sanitizeStoredAdapterOptions(
+  rawAdapterOptions: unknown,
+  fieldsByAdapter: Readonly<Record<string, readonly OptionField[]>>,
+): Record<string, Record<string, unknown>> {
+  if (!isStoredDocument(rawAdapterOptions)) return {}
+  const sanitized: Record<string, Record<string, unknown>> = {}
+  for (const [adapterId, rawOptions] of Object.entries(rawAdapterOptions)) {
+    if (!Object.hasOwn(fieldsByAdapter, adapterId) || !isStoredDocument(rawOptions)) continue
+    sanitized[adapterId] = filterDescribedOptions(rawOptions, fieldsByAdapter[adapterId])
+  }
+  return sanitized
+}
+
+/**
+ * The settings `resolveWebSearchSettings` would answer for an already-read
+ * stored document (the tenant row, or the inherited instance row). A save
+ * resolves from the row it read under the write lock, so the merge never works
+ * on a value another save has since replaced.
+ */
+export async function resolveWebSearchSettingsFromStored(
+  container: AwilixContainer,
+  tenantId: string | null,
+  stored: Record<string, unknown> | null,
+  source: 'tenant' | 'instance',
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<WebSearchSettings> {
+  const base = resolveEnvSettings(env)
   const storedPolicy = stored ? searchPolicySchema.safeParse(stored) : null
   const merged = resolvePolicy({
     ...base.policy,
@@ -232,12 +331,14 @@ export async function resolveWebSearchSettings(
   const policy = withModelAdapterBudget(merged)
 
   const storedGuardrails = (stored?.guardrails ?? {}) as Partial<WebSearchGuardrails>
+  const describedFields = describeInstalledAdapterFields(container)
+  const sanitizedStoredOptions = sanitizeStoredAdapterOptions(stored?.adapterOptions, describedFields)
   const unreadableAdapterIds = new Set<string>()
   const adapterOptions = await decryptAdapterSecrets(
     container,
     tenantId,
-    (stored?.adapterOptions ?? {}) as Record<string, unknown>,
-    adapterSecretFields(container),
+    sanitizedStoredOptions,
+    describedFields,
     (adapterId) => unreadableAdapterIds.add(adapterId),
   )
   let unreadableSecrets: WebSearchSettings['unreadableSecrets']

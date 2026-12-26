@@ -4,7 +4,7 @@
 import { flash } from '../FlashMessages'
 import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { pushOperation } from '../operations/store'
+import { getOperationStorageKey, pushOperation } from '../operations/store'
 import { pushPartialIndexWarning } from '../indexes/store'
 import { createScopedHeaderStack } from './scopedHeaderStack'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -307,6 +307,7 @@ export async function apiFetch(
   // pre-auth 401 raises a bogus "Session expired" banner right after signing in.
   const requestPathname = readPathname()
   const requestScopeVersion = getCurrentOrganizationScopeVersion()
+  const operationOwner = getOperationStorageKey()
   const res = await baseFetch(input, mergedInit)
   // The session cookie is bound to this host, so a cross-origin 401/403 says
   // nothing about the staff session. Global `window.fetch` is routed through
@@ -384,7 +385,7 @@ export async function apiFetch(
   try {
     const header = res.headers.get('x-om-operation')
     const metadata = deserializeOperationMetadata(header)
-    if (metadata) pushOperation(metadata)
+    if (metadata && operationOwner && operationOwner === getOperationStorageKey()) pushOperation(metadata)
   } catch {
     // ignore malformed headers
   }

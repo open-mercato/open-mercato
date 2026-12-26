@@ -28,7 +28,7 @@ import { DealFormField } from './DealFormField'
 import { DealSectionCard } from './DealSectionCard'
 import { DealCustomAttributes, type DealCustomAttributesLoadState } from './DealCustomAttributes'
 import { SuffixInput } from './SuffixInput'
-import { sanitizeProbability } from './dealNumericInput'
+import { isValidDealProbabilityInput } from './dealNumericInput'
 import { decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { useDealPipelines, type PipelineOption, type PipelineStageOption } from './useDealPipelines'
 import { useDealCustomFields } from './useDealCustomFields'
@@ -171,8 +171,28 @@ function InjectedFieldsCard({ children }: { children?: React.ReactNode }) {
 
 function RevealOnErrors({ errors, onReveal }: { errors: Record<string, string>; onReveal: () => void }) {
   const hasHiddenError = Object.keys(errors).some(isMoreDetailsField)
+  const firstErrorRef = React.useRef<string | undefined>(undefined)
+  firstErrorRef.current = Object.keys(errors)[0]
   React.useEffect(() => {
-    if (hasHiddenError) onReveal()
+    if (!hasHiddenError) return
+    onReveal()
+    const fieldId = firstErrorRef.current
+    if (!fieldId || !isMoreDetailsField(fieldId)) return
+    let innerFrame = 0
+    const outerFrame = requestAnimationFrame(() => {
+      innerFrame = requestAnimationFrame(() => {
+        const form = document.getElementById(CONTEXT_ID)
+        const field = Array.from(form?.querySelectorAll<HTMLElement>('[data-crud-field-id]') ?? [])
+          .find((element) => element.dataset.crudFieldId === fieldId)
+        const control = field?.querySelector<HTMLElement>('[data-crud-focus-target], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex="0"]')
+        control?.focus({ preventScroll: true })
+        field?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(outerFrame)
+      cancelAnimationFrame(innerFrame)
+    }
   }, [hasHiddenError, onReveal])
   return null
 }
@@ -206,6 +226,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     return seeded.ownerUserId || !currentUserId ? seeded : { ...seeded, ownerUserId: currentUserId }
   }, [initialValues, currentUserId])
   const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const [probabilityBlurError, setProbabilityBlurError] = React.useState<string | null>(null)
   const autoFilledProbability = React.useRef<string | null>(null)
   // Optional fields start collapsed like the quick-create forms in other CRMs; a seeded value
   // keeps them visible so the caller's prefill is never hidden.
@@ -329,6 +350,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
               pipelines={pipelines}
               stages={currentStages}
               stagesFailed={stagesFailed}
+              stagesLoading={stagesLoading}
               onRetryStages={retryStages}
               pipelineName={pipelineName(current.pipelineId)}
               ownerInitialOption={ownerInitialOption}
@@ -368,6 +390,8 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
       fields: [...MORE_DETAILS_FIELDS],
       component: ({ values, setValue, errors, injectedFields }) => {
         const current = readCreateValues(values)
+        const probabilityError = errors.probability
+          ?? (probabilityBlurError && !isValidDealProbabilityInput(current.probability) ? probabilityBlurError : undefined)
         return (
           <>
           <DealMoreDetails
@@ -398,7 +422,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
               <DealFormField
                 fieldId="probability"
                 label={tr('customers.deals.create.fields.probability', 'Probability')}
-                error={errors.probability}
+                error={probabilityError}
               >
                 <SuffixInput
                   suffix="%"
@@ -406,10 +430,18 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
                   value={current.probability}
                   onChange={(event) => {
                     autoFilledProbability.current = null
-                    setValue('probability', sanitizeProbability(event.target.value))
+                    setProbabilityBlurError(null)
+                    setValue('probability', event.target.value)
+                  }}
+                  onBlur={() => {
+                    setProbabilityBlurError(
+                      isValidDealProbabilityInput(current.probability)
+                        ? null
+                        : tr('customers.people.detail.deals.probabilityInvalid', 'Probability must be a whole number between 0 and 100'),
+                    )
                   }}
                   placeholder="0"
-                  aria-invalid={errors.probability ? true : undefined}
+                  aria-invalid={probabilityError ? true : undefined}
                   disabled={isSubmitting}
                 />
               </DealFormField>
@@ -446,6 +478,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     },
   ], [
     stagesFailed,
+    stagesLoading,
     retryStages,
     isSubmitting,
     loadStages,
@@ -454,6 +487,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     ownerInitialOption,
     pipelineName,
     pipelines,
+    probabilityBlurError,
     revealMoreDetails,
     stages,
     stagesPipelineId,
@@ -480,16 +514,18 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
         {/* The app breadcrumb already ends in "Create deal", so the bar repeats no title; the
             page still owns an h1 for assistive tech and the readiness checks. */}
         <h1 className="sr-only">{tr('customers.deals.create.title', 'Create deal')}</h1>
-        <FormHeader
-          mode="edit"
-          backHref={returnTo}
-          backLabel={tr('customers.deals.create.back', 'Back to deals')}
-          actions={{
-            cancelHref: returnTo,
-            cancelLabel,
-            submit: { formId: CONTEXT_ID, pending: isSubmitting, label: submitLabel, icon: Save, disabled: !customFieldsLoaded || stagesLoading || stagesFailed },
-          }}
-        />
+        <div title={stagesLoading ? tr('customers.deals.create.stagesLoading', 'Stages are still loading. Try again in a moment.') : undefined}>
+          <FormHeader
+            mode="edit"
+            backHref={returnTo}
+            backLabel={tr('customers.deals.create.back', 'Back to deals')}
+            actions={{
+              cancelHref: returnTo,
+              cancelLabel,
+              submit: { formId: CONTEXT_ID, pending: isSubmitting, label: submitLabel, icon: Save, disabled: !customFieldsLoaded || stagesLoading || stagesFailed },
+            }}
+          />
+        </div>
       </div>
       <div className="mt-6 max-w-5xl">
         <CrudForm<Record<string, unknown>> embedded hideFooterActions formId={CONTEXT_ID}

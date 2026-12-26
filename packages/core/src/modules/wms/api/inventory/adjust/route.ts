@@ -12,7 +12,9 @@ export async function POST(request: Request) {
     request,
     routePath: 'wms/inventory/adjust',
     inputSchema: inventoryAdjustSchema,
+    stampAuthenticatedActor: true,
     commandId: 'wms.inventory.adjust',
+    requiredFeatureSets: [['wms.adjust_inventory']],
     describeResource: (input) => ({
       resourceKind: 'wms.inventory',
       resourceId: `${input.warehouseId}:${input.locationId}:${input.catalogVariantId}`,
@@ -36,14 +38,14 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Adjust inventory',
-      description: 'Applies a manual inventory adjustment and appends a movement ledger row.',
+      description: 'Applies a manual inventory adjustment and appends a movement ledger row. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
       requestBody: { contentType: 'application/json', schema: inventoryAdjustSchema },
       responses: [{ status: 200, description: 'Inventory adjusted', schema: successSchema }],
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 409, description: 'Insufficient stock', schema: errorSchema },
-        { status: 422, description: 'Invalid location', schema: errorSchema },
+        { status: 422, description: 'Invalid or inactive location, invalid catalog variant or lot, or lot/serial required for a tracked variant (invalid_location, catalog_variant_not_found, invalid_lot, lot_required, serial_required)', schema: errorSchema },
       ],
     },
   },

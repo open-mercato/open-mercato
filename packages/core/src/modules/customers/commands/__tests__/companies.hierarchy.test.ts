@@ -2,6 +2,7 @@ import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomerCompanyProfile, CustomerEntity } from '../../data/entities'
+import { companyTransactionFixture } from './companyTransactionFixture'
 import '../companies'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -58,6 +59,8 @@ function sourceLog(saved: ReturnType<typeof snapshot>) {
 }
 
 class CompanyStore {
+  private transaction = companyTransactionFixture()
+  getContext = this.transaction.getContext
   entity: Row | null = null
   profile: Row | null = null
   childCount = 0
@@ -74,11 +77,15 @@ class CompanyStore {
   fork = () => this
   isInTransaction = () => this.checkpoint !== undefined
   begin = jest.fn(async () => { this.checkpoint = structuredClone({ entity: this.entity, profile: this.profile }) })
-  commit = jest.fn(async () => { this.checkpoint = undefined })
+  commit = jest.fn(async () => {
+    this.checkpoint = undefined
+    await this.transaction.complete('commit')
+  })
   rollback = jest.fn(async () => {
     Object.assign(this, this.checkpoint)
     this.checkpoint = undefined
     this.drafts = []
+    await this.transaction.complete('rollback')
   })
   transactional = async (run: (em: CompanyStore) => Promise<unknown>) => {
     await this.begin()
@@ -153,7 +160,7 @@ function fixture(store = new CompanyStore()) {
     },
   }
   const ctx = {
-    container: { resolve: (key: string) => services[key] },
+    container: { hasRegistration: (key: string) => Object.hasOwn(services, key), resolve: (key: string) => services[key] },
     auth: { sub: 'actor', tenantId, orgId: organizationId },
     selectedOrganizationId: organizationId, organizationScope: null, organizationIds: null,
   } as unknown as CommandRuntimeContext
@@ -162,6 +169,34 @@ function fixture(store = new CompanyStore()) {
 
 afterEach(() => {
   jest.clearAllMocks()
+})
+
+describe('company snapshot profile reads', () => {
+  it('captures a populated company profile without a second profile query', async () => {
+    const store = new CompanyStore().seed(null)
+    store.entity!.companyProfile = store.profile
+    const { ctx } = fixture(store)
+
+    const after = await create.captureAfter!(createInput, { entityId: companyId, companyId: profileId }, ctx)
+
+    expect(after).toMatchObject({
+      entity: { id: companyId, tenantId, organizationId, displayName: 'Current name' },
+      profile: { id: profileId, legalName: 'Current legal name' },
+    })
+    expect(store.findOne.mock.calls.filter(([model]) => model === CustomerCompanyProfile)).toHaveLength(0)
+  })
+
+  it.each([
+    { tenantId: '55555555-5555-4555-8555-555555555555' },
+    { organizationId: '66666666-6666-4666-8666-666666666666' },
+  ])('refuses a populated profile outside its company scope: %j', async (foreignScope) => {
+    const store = new CompanyStore().seed(null)
+    store.entity!.companyProfile = { ...store.profile, ...foreignScope }
+    const { ctx } = fixture(store)
+
+    await expect(create.captureAfter!(createInput, { entityId: companyId, companyId: profileId }, ctx)).resolves.toBeNull()
+    expect(store.findOne.mock.calls.filter(([model]) => model === CustomerCompanyProfile)).toHaveLength(0)
+  })
 })
 
 describe('company parent writes', () => {

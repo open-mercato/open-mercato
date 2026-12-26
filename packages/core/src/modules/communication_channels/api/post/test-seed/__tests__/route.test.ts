@@ -6,6 +6,7 @@ const mockFindOneWithDecryption = jest.fn()
 const mockEmitEvent = jest.fn()
 const mockExecute = jest.fn()
 const mockLoadAcl = jest.fn()
+const mockUserHasAllFeatures = jest.fn()
 const mockClearCapturedMessages = jest.fn()
 const mockListCapturedMessages = jest.fn()
 const mockIsCaptureAccessAuthorized = jest.fn()
@@ -24,7 +25,7 @@ const mockEm = {
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { loadAcl: mockLoadAcl }
+    if (token === 'rbacService') return { loadAcl: mockLoadAcl, userHasAllFeatures: mockUserHasAllFeatures }
     if (token === 'commandBus') return { execute: (...args: unknown[]) => mockCommandExecute(...args) }
     return undefined
   }),
@@ -58,6 +59,7 @@ jest.mock('../../../../lib/test-seed', () => ({
 }))
 
 import { POST } from '../route'
+import { COMMUNICATION_CHANNELS_SYSTEM_USER_ID } from '../../../../lib/system-user'
 
 const CALLER_USER = 'caller-user-id'
 const OTHER_USER = 'other-user-id'
@@ -175,6 +177,13 @@ describe('POST /api/communication_channels/test-seed — emit-inbound channel au
     const res = await POST(emitInboundRequest(CHANNEL_ID))
 
     expect(res.status).toBe(201)
+    expect(mockCreateTestSeedPlatformMessage).toHaveBeenCalledWith(
+      mockEm,
+      expect.objectContaining({
+        senderUserId: COMMUNICATION_CHANNELS_SYSTEM_USER_ID,
+        recipientUserId: null,
+      }),
+    )
     expect(mockEmitEvent).toHaveBeenCalledTimes(1)
   })
 
@@ -194,6 +203,13 @@ describe('POST /api/communication_channels/test-seed — emit-inbound channel au
       messageId: 'seeded-message-id',
       conversationId: 'created-row-id',
     })
+    expect(mockCreateTestSeedPlatformMessage).toHaveBeenCalledWith(
+      mockEm,
+      expect.objectContaining({
+        senderUserId: COMMUNICATION_CHANNELS_SYSTEM_USER_ID,
+        recipientUserId: CALLER_USER,
+      }),
+    )
     expect(mockEmitEvent).toHaveBeenCalledWith(
       'communication_channels.message.received',
       expect.objectContaining({ channelId: CHANNEL_ID, tenantId: CALLER_TENANT }),
@@ -267,7 +283,7 @@ describe('POST /api/communication_channels/test-seed — system capture authoriz
  * against an empty result. That is precisely the assertion that stayed green
  * while the AI auto-reply panel could list nothing at all (#5602).
  */
-describe('POST /api/communication_channels/test-seed — connect-channel provider labelling', () => {
+describe('POST /api/communication_channels/test-seed — connect-channel', () => {
   function connectRequest(body: Record<string, unknown>): Request {
     return new Request('http://localhost/api/communication_channels/test-seed', {
       method: 'POST',
@@ -299,6 +315,30 @@ describe('POST /api/communication_channels/test-seed — connect-channel provide
 
     const [, args] = mockCommandExecute.mock.calls[0]
     expect(args.input.providerKey).toBe('__test_seed_chat__')
+    expect(args.input.userId).toBe(CALLER_USER)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
+  })
+
+  it('rejects shared connections without the tenant channel feature', async () => {
+    mockUserHasAllFeatures.mockResolvedValueOnce(false)
+
+    const res = await POST(connectRequest({ shared: true }))
+
+    expect(res.status).toBe(403)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(CALLER_USER, ['communication_channels.connect_tenant_channel'], {
+      tenantId: CALLER_TENANT,
+      organizationId: CALLER_ORG,
+    })
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  it('connects an ownerless channel with the tenant channel feature', async () => {
+    mockUserHasAllFeatures.mockResolvedValueOnce(true)
+
+    const res = await POST(connectRequest({ shared: true }))
+
+    expect(res.status).toBe(201)
+    expect(mockCommandExecute.mock.calls[0][1].input.userId).toBeNull()
   })
 
   it('relabels the connected row and reports the key it ended up with', async () => {

@@ -2,8 +2,10 @@ import {
   absDecimal,
   compareDecimals,
   decimalsEqual,
+  decimalToString,
   divideDecimals,
   isZeroDecimal,
+  MAX_DECIMAL_INTEGER_DIGITS,
   minDecimal,
   multiplyDecimals,
   negateDecimal,
@@ -11,15 +13,17 @@ import {
   parseDecimal,
   resolveIsoCurrencyDecimalPlaces,
   roundDecimal,
+  subtractDecimals,
   sumDecimals,
   toDecimal,
   type DecimalInput,
   type DecimalValue,
 } from '@open-mercato/shared/lib/decimal'
-import { selectUnits } from './unit-selection'
+import { floorNonNegativeQuotient, selectUnits } from './unit-selection'
 import type {
   AddFreeItemEffect,
   CartDiscountEffect,
+  DeliveryDiscountEffect,
   EnrichedEvaluateItem,
   EvaluationContext,
   LineDiscountEffect,
@@ -32,9 +36,9 @@ import type {
 // Engine Data Flow Pass 3, §Data Models "Benefit"/"Quantity caps", §API Contracts
 // "Resolved Effect Types"/"Invariants", §Amendment — 2026-09-07 B.1-B.6, D-R4-7, D-R4-10).
 // Pure: no DB access, no system-clock reads, no catalog lookups. Dispatches on
-// `benefit.type` to one handler per Release 4 shipped benefit type; an unrecognized type
-// (including the hidden `delivery_discount`, D-R4-14) produces no effect rather than
-// throwing, so one malformed/unsupported benefit never aborts the rest of the promotion.
+// `benefit.type` to one handler per shipped benefit type; an unrecognized type produces
+// no effect rather than throwing, so one malformed/unsupported benefit never aborts the
+// rest of the promotion.
 
 type DiscountType = 'percentage' | 'fixed'
 
@@ -283,16 +287,18 @@ function resolveFreeProduct(benefit: NormalizedBenefit, context: EvaluationConte
   return [effect]
 }
 
-function computeTriggerQuantityAvailable(config: Record<string, unknown>, context: EvaluationContext): number {
+function computeTriggerQuantityAvailable(config: Record<string, unknown>, context: EvaluationContext): DecimalValue {
   const triggerProductId = readNullableString(config.triggerProductId)
   const triggerCategoryId = readNullableString(config.triggerCategoryId)
-  let total = 0
+  const quantities: DecimalValue[] = []
   for (const item of context.items) {
     if (triggerProductId !== null && item.productId !== triggerProductId) continue
     if (triggerCategoryId !== null && !item.categoryIds.includes(triggerCategoryId)) continue
-    total += Number(item.quantity)
+    const parsed = parseDecimal(item.quantity)
+    if (parsed === null || parsed.lte(0)) continue
+    quantities.push(parsed)
   }
-  return total
+  return sumDecimals(quantities)
 }
 
 // `buy_x_get_y` is the one benefit type that can emit either `ADD_FREE_ITEM` or
@@ -307,18 +313,26 @@ function computeTriggerQuantityAvailable(config: Record<string, unknown>, contex
 // independent cap on top of whatever `selectUnits` already applied.
 function resolveBuyXGetY(benefit: NormalizedBenefit, context: EvaluationContext, promotionId: string): ResolvedEffect[] {
   const config = benefit.config
-  const triggerQuantity = readNumber(config.triggerQuantity, 0)
-  if (triggerQuantity <= 0) return []
+  const triggerQuantity = parseDecimal(readNumber(config.triggerQuantity, 0))
+  if (triggerQuantity === null || triggerQuantity.lte(0)) return []
 
-  const rewardQuantity = readNumber(config.rewardQuantity, 0)
+  const rewardQuantity = parseDecimal(readNumber(config.rewardQuantity, 0))
+  if (rewardQuantity === null || rewardQuantity.lte(0)) return []
   const maxApplications = readNullableNumber(config.maxApplications)
   const triggerQuantityAvailable = computeTriggerQuantityAvailable(config, context)
+  let applicationsDecimal = floorNonNegativeQuotient(triggerQuantityAvailable, triggerQuantity)
+  if (applicationsDecimal === null || applicationsDecimal.lte(0)) return []
 
-  let applications = Math.floor(triggerQuantityAvailable / triggerQuantity)
-  if (maxApplications !== null) applications = Math.min(applications, maxApplications)
-  if (applications <= 0) return []
+  if (maxApplications !== null) {
+    const parsedCap = parseDecimal(maxApplications)
+    if (parsedCap === null || parsedCap.lte(0)) return []
+    const flooredCap = parsedCap.round(0, 0)
+    if (flooredCap.lte(0)) return []
+    applicationsDecimal = minDecimal(applicationsDecimal, flooredCap)
+  }
+  if (applicationsDecimal.lte(0) || applicationsDecimal.e + rewardQuantity.e >= MAX_DECIMAL_INTEGER_DIGITS - 1) return []
 
-  const totalRewardQuantity = applications * rewardQuantity
+  const totalRewardQuantityDecimal = multiplyDecimals(applicationsDecimal, rewardQuantity)
   const discountType = readDiscountType(config.discountType)
   const value = readString(config.value, '0')
   const labels = readLabels(config.labels)
@@ -331,7 +345,7 @@ function resolveBuyXGetY(benefit: NormalizedBenefit, context: EvaluationContext,
       label: labels,
       productId: readString(config.rewardProductId, ''),
       variantId: readNullableString(config.rewardVariantId),
-      quantity: totalRewardQuantity,
+      quantity: Number(decimalToString(totalRewardQuantityDecimal)),
       reason: 'BUY_X_GET_Y',
       promotionId,
     }
@@ -341,14 +355,16 @@ function resolveBuyXGetY(benefit: NormalizedBenefit, context: EvaluationContext,
   const selection = selectUnits(benefit, context)
   if (selection.lines.length === 0) return []
 
-  let remainingEntitlement = totalRewardQuantity
+  let remainingEntitlement = totalRewardQuantityDecimal
   const trimmedLines: UnitSelection['lines'] = []
   for (const line of selection.lines) {
-    if (remainingEntitlement <= 0) break
-    const appliedQuantity = Math.min(line.appliedQuantity, remainingEntitlement)
-    if (appliedQuantity > 0) {
-      trimmedLines.push({ ...line, appliedQuantity })
-      remainingEntitlement -= appliedQuantity
+    if (remainingEntitlement.lte(0)) break
+    const lineApplied = parseDecimal(line.appliedQuantity)
+    if (lineApplied === null || lineApplied.lte(0)) continue
+    const appliedDecimal = minDecimal(lineApplied, remainingEntitlement)
+    if (appliedDecimal.gt(0)) {
+      trimmedLines.push({ ...line, appliedQuantity: Number(decimalToString(appliedDecimal)) })
+      remainingEntitlement = subtractDecimals(remainingEntitlement, appliedDecimal)
     }
   }
   // A <100%-off reward discounts an existing line; after trimming to the trigger-derived
@@ -416,6 +432,50 @@ function resolveTieredDiscount(benefit: NormalizedBenefit, context: EvaluationCo
   )
 }
 
+// The delivery charge in the evaluation currency, or null — no effect — when the caller
+// omits it, passes a malformed or negative amount, or a cost in another currency.
+function readDeliveryCost(context: EvaluationContext): DecimalValue | null {
+  const cost = context.deliveryCost
+  if (cost == null) return null
+  if (cost.currency?.code !== context.currency.trim().toUpperCase()) return null
+  const amount = parseDecimal(cost.amount)
+  if (amount === null || amount.lt(0)) return null
+  return amount
+}
+
+// `deliveryCost` is the GROSS delivery charge, tax included (D-R5-PR8). Promotions has no
+// tax rate for it, so the one amount computed on that figure is reported as both
+// `amountGross` (authoritative) and `amountNet`, with `basis: 'gross'`; the consumer
+// derives net and tax from the shipping tax rate. Without delivery context, or for another
+// method code, no effect resolves (not a zero effect).
+function resolveDeliveryDiscount(benefit: NormalizedBenefit, context: EvaluationContext): ResolvedEffect[] {
+  if (context.deliveryMethodCode == null) return []
+  const deliveryCost = readDeliveryCost(context)
+  if (deliveryCost === null) return []
+
+  const config = benefit.config
+  const deliveryMethodCode = readNullableString(config.deliveryMethodCode)
+  if (deliveryMethodCode === null || deliveryMethodCode !== context.deliveryMethodCode) return []
+
+  const discountType = readDiscountType(config.discountType)
+  const value = readString(config.value, '0')
+  const fractionDigits = getCurrencyFractionDigits(context)
+  const raw = computeRawAmountPair(discountType, value, deliveryCost, deliveryCost, 1)
+  const amountGross = roundHalfUpToMinorUnits(raw.rawGross, fractionDigits)
+
+  const effect: DeliveryDiscountEffect = {
+    type: 'DELIVERY_DISCOUNT',
+    appliesTo: 'order',
+    currency: context.currency,
+    label: readLabels(config.labels),
+    deliveryMethodCode,
+    amountNet: amountGross,
+    amountGross,
+    basis: 'gross',
+  }
+  return [effect]
+}
+
 export function resolveEffects(benefits: NormalizedBenefit[], context: EvaluationContext, promotionId: string): ResolvedEffect[] {
   const effects: ResolvedEffect[] = []
 
@@ -437,8 +497,7 @@ export function resolveEffects(benefits: NormalizedBenefit[], context: Evaluatio
         effects.push(...resolveTieredDiscount(benefit, context))
         break
       case 'delivery_discount':
-        // D-R4-14: hidden from the admin tree builder; no rule tree in Release 4 can ever
-        // select it into a live promotion. Defensive no-op rather than throwing.
+        effects.push(...resolveDeliveryDiscount(benefit, context))
         break
       default:
         // An unrecognized benefit type produces no effect and never aborts the rest of

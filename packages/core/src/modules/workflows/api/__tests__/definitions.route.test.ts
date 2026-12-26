@@ -97,6 +97,7 @@ describe('Workflow Definitions API', () => {
 
     const commandBus = new CommandBus()
     mockContainer = {
+      hasRegistration: (name: string) => ['em', 'commandBus', 'dataEngine', 'eventBus', 'actionLogService', 'authContext', 'rbacService'].includes(name),
       resolve: jest.fn((name: string) => {
         if (name === 'em') return mockEm
         if (name === 'commandBus') return commandBus
@@ -349,6 +350,23 @@ describe('Workflow Definitions API', () => {
       expect(mockEm.flush).toHaveBeenCalled()
     })
 
+    test.each(['sibling-org', testOrgId])('checks duplicates within the caller organization (existing=%s)', async (existingOrganizationId) => {
+      const existing = {
+        id: 'existing-definition', workflowId: validDefinition.workflowId,
+        tenantId: testTenantId, organizationId: existingOrganizationId,
+      }
+      mockEm.findOne.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
+        Object.entries(where).every(([key, value]) => Reflect.get(existing, key) === value) ? existing : null,
+      )
+      mockEm.create.mockReturnValue({ id: 'new-definition', ...validDefinition, tenantId: testTenantId, organizationId: testOrgId })
+      const response = await createDefinition(new NextRequest('http://localhost/api/workflows/definitions', {
+        method: 'POST', body: JSON.stringify(validDefinition),
+      }))
+
+      expect(response.status).toBe(existingOrganizationId === testOrgId ? 409 : 201)
+      expect(mockEm.create).toHaveBeenCalledTimes(existingOrganizationId === testOrgId ? 0 : 1)
+    })
+
     test('should default new definitions to strict interpolation', async () => {
       mockEm.findOne.mockResolvedValue(null)
       mockEm.create.mockReturnValue({ id: 'new-def-id' })
@@ -414,7 +432,7 @@ describe('Workflow Definitions API', () => {
       expect(data.error).toContain('already exists')
       expect(mockEm.findOne).toHaveBeenCalledWith(
         WorkflowDefinition,
-        { workflowId: 'test-workflow', tenantId: testTenantId },
+        { workflowId: 'test-workflow', tenantId: testTenantId, organizationId: testOrgId },
         { fields: ['id'], orderBy: { version: 'DESC' } }
       )
     })
@@ -425,6 +443,7 @@ describe('Workflow Definitions API', () => {
         userHasAllFeatures: jest.fn().mockResolvedValue(false),
       }
       const localContainer = {
+        hasRegistration: (name: string) => ['em', 'authContext', 'rbacService'].includes(name),
         resolve: jest.fn((name: string) => {
           if (name === 'em') return mockEm
           if (name === 'authContext') return mockAuthContext
@@ -908,6 +927,7 @@ describe('Workflow Definitions API', () => {
         userHasAllFeatures: jest.fn().mockResolvedValue(false),
       }
       const localContainer = {
+        hasRegistration: (name: string) => ['em', 'authContext', 'rbacService'].includes(name),
         resolve: jest.fn((name: string) => {
           if (name === 'em') return mockEm
           if (name === 'authContext') return mockAuthContext
@@ -1181,6 +1201,7 @@ describe('Workflow Definitions API', () => {
         userHasAllFeatures: jest.fn().mockResolvedValue(false),
       }
       const localContainer = {
+        hasRegistration: (name: string) => ['em', 'authContext', 'rbacService'].includes(name),
         resolve: jest.fn((name: string) => {
           if (name === 'em') return mockEm
           if (name === 'authContext') return mockAuthContext

@@ -5,6 +5,7 @@ import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import type { EnqueueOptions } from '@open-mercato/queue'
 import type { OtelExportJobPayload } from '../../queue'
 import type { OtelExportSettings } from '../../../data/validators'
+import { isActiveAgentRunStatus } from '../../../data/entities'
 import {
   isExportEnabledFor,
   isOtelExportDeploymentEndpointUsable,
@@ -23,7 +24,7 @@ import {
   type OtelExportDestinationResult,
   type OtelExportDestinationScope,
 } from './exportDestination'
-import { recordOtelExportHealth } from './exportHealth'
+import { recordOtelExportOutcome, type OtelExportScope } from './exportHealth'
 import type { RunExportBundle } from './loadRunExportBundle'
 import { loadRunExportContent, type RunExportContent } from './loadRunExportContent'
 import { mapAgentRunToOtlp } from './mapAgentRunToOtlp'
@@ -246,7 +247,7 @@ export type EnqueueOtelExportForDisposedProposalDeps = EnqueueOtelExportForRunEv
  * time anchors the window instead.
  */
 function isFirstExportPending(run: DisposedProposalRun, delayMs: number, nowMs: number): boolean {
-  if (run.runStatus === 'running') return true
+  if (isActiveAgentRunStatus(run.runStatus)) return true
   const exportAnchor = run.runCompletedAt ?? run.runCreatedAt
   return nowMs < exportAnchor.getTime() + delayMs
 }
@@ -430,13 +431,30 @@ async function postAllChunks(
   return null
 }
 
+type OtelExportJobTarget = { scope: OtelExportScope; destinationId: string | null }
+
+function recordJobOutcome(
+  deps: ProcessOtelExportJobDeps,
+  job: OtelExportJobPayload,
+  target: OtelExportJobTarget,
+  outcome: { outcome: 'success' } | { outcome: 'error'; errorCode: string },
+): Promise<void> {
+  return recordOtelExportOutcome(deps.container, {
+    ...outcome,
+    scope: target.scope,
+    agentRunId: job.runId,
+    destinationId: target.destinationId,
+    attempts: job.attempt + 1,
+  })
+}
+
 async function handleUnexpectedJobFailure(
   error: unknown,
   job: OtelExportJobPayload,
-  tenantId: string | null,
+  target: OtelExportJobTarget | null,
   deps: ProcessOtelExportJobDeps,
 ): Promise<OtelExportJobOutcome> {
-  const attributes = { runId: job.runId, tenantId: tenantId ?? undefined, attempt: job.attempt }
+  const attributes = { runId: job.runId, tenantId: target?.scope.tenantId, attempt: job.attempt }
   logger.warn('otel export job failed unexpectedly', {
     ...attributes,
     error: error instanceof Error ? error.message : String(error),
@@ -453,9 +471,9 @@ async function handleUnexpectedJobFailure(
   if (job.attempt + 1 >= OTEL_EXPORT_MAX_ATTEMPTS) {
     reportExportError(new Error('[internal] otel export failed'), OTEL_EXPORT_ERROR_CODES.failed, attributes)
   }
-  if (tenantId) {
+  if (target) {
     try {
-      await recordOtelExportHealth(deps.container, tenantId, { outcome: 'error', errorCode: 'unexpected' })
+      await recordJobOutcome(deps, job, target, { outcome: 'error', errorCode: 'unexpected' })
     } catch (healthError) {
       logger.warn('could not record the otel export health', {
         runId: job.runId,
@@ -494,11 +512,12 @@ export async function processOtelExportJob(
   const job = readJobPayload(payload)
   if (!job) return 'invalid_payload'
 
-  let tenantId: string | null = null
+  let target: OtelExportJobTarget | null = null
   try {
     const bundle = await deps.loadBundle(job.runId)
     if (!bundle) return 'missing_run'
-    tenantId = bundle.run.tenantId
+    const tenantId = bundle.run.tenantId
+    target = { scope: { tenantId, organizationId: bundle.run.organizationId }, destinationId: null }
     const { settings } = await readOtelExportSettings(deps.container, tenantId)
     const enabled = isExportEnabledFor({
       deployment,
@@ -507,6 +526,7 @@ export async function processOtelExportJob(
       runSource: bundle.run.source,
     })
     if (!enabled) return 'not_enabled'
+    target = { ...target, destinationId: settings.destination }
 
     const resolveDestination: ResolveOtelExportJobDestination =
       deps.resolveDestination ??
@@ -520,17 +540,17 @@ export async function processOtelExportJob(
       const attributes = { tenantId, runId: job.runId, attempt: job.attempt, errorCode: destination.error }
       logger.warn('otel export destination unavailable', attributes)
       reportExportError(new Error('[internal] otel export destination unavailable'), OTEL_EXPORT_ERROR_CODES.rejected, attributes)
-      await recordOtelExportHealth(deps.container, tenantId, { outcome: 'error', errorCode: destination.error })
+      await recordJobOutcome(deps, job, target, { outcome: 'error', errorCode: destination.error })
       return 'destination_unavailable'
     }
 
-    const mode = resolveContentExportMode({ deployment, tenant: settings, runCapture: bundle.manifest?.['om.capture'] })
+    const mode = resolveContentExportMode({ deployment, tenant: settings, runCapture: { level: bundle.run.captureLevel } })
     const loadContent: LoadOtelExportContent =
       deps.loadContent ?? ((target, contentMode) => loadRunExportContent(deps.container, target, { mode: contentMode }))
     const content = mode === 'full' ? await loadContent(bundle, mode) : null
     const failure = await postAllChunks(bundle, content, deployment, destination, settings.exportUserIds, env, deps.post)
     if (!failure) {
-      await recordOtelExportHealth(deps.container, tenantId, { outcome: 'success' })
+      await recordJobOutcome(deps, job, target, { outcome: 'success' })
       return 'exported'
     }
 
@@ -544,9 +564,9 @@ export async function processOtelExportJob(
     const code = failure.outcome === 'retry' ? OTEL_EXPORT_ERROR_CODES.failed : OTEL_EXPORT_ERROR_CODES.rejected
     logger.warn('otel export gave up', attributes)
     reportExportError(new Error(`[internal] otel export ${failure.outcome === 'retry' ? 'failed' : 'rejected'}`), code, attributes)
-    await recordOtelExportHealth(deps.container, tenantId, { outcome: 'error', errorCode })
+    await recordJobOutcome(deps, job, target, { outcome: 'error', errorCode })
     return failure.outcome === 'retry' ? 'failed' : 'rejected'
   } catch (error) {
-    return handleUnexpectedJobFailure(error, job, tenantId, deps)
+    return handleUnexpectedJobFailure(error, job, target, deps)
   }
 }

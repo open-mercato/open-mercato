@@ -39,7 +39,11 @@ describe('messages send-email worker without the attachments module (#9201)', ()
       jobId: 'job-1',
       attemptNumber: 1,
       queueName: 'messages-email',
-      resolve: (name: string) => (name === 'em' ? emFork : null),
+      resolve: (name: string) => {
+        if (name === 'em') return emFork
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        return null
+      },
     }
 
     await handle(
@@ -55,7 +59,10 @@ describe('messages send-email worker without the attachments module (#9201)', ()
       ctx as never,
     )
 
-    expect(sendMessageEmailToRecipientMock).toHaveBeenCalledWith(expect.objectContaining({ attachments: [] }))
+    expect(sendMessageEmailToRecipientMock).toHaveBeenCalledWith(expect.objectContaining({
+      attachments: [],
+      attachmentAccess: undefined,
+    }))
     expect(find).toHaveBeenCalledTimes(1)
   })
 })

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useRefusedUndoTokens } from '@open-mercato/ui/backend/operations/store'
 import { Plus } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -24,6 +25,7 @@ import {
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import {
   EUDR_MITIGATION_STATUSES,
   EUDR_MITIGATION_TYPES,
@@ -76,9 +78,7 @@ function optionalText(value: unknown): string | null {
 
 function formatDate(value: string | null | undefined, emptyLabel: string, locale: string): string {
   if (!value) return emptyLabel
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return emptyLabel
-  return date.toLocaleDateString(locale || undefined)
+  return formatDisplayDate(value, locale || undefined) ?? emptyLabel
 }
 
 function formatDateInput(value: string | null | undefined): string {
@@ -124,6 +124,7 @@ export function MitigationActionsSection({
   const [dialogMode, setDialogMode] = React.useState<'create' | 'edit' | null>(null)
   const [editingRow, setEditingRow] = React.useState<MitigationActionRow | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
+  const refusedUndoTokens = useRefusedUndoTokens()
   const mutationContextId = `eudr-mitigation-actions:${riskAssessmentId}`
   const { runMutation, retryLastMutation } = useGuardedMutation<MutationContext>({
     contextId: mutationContextId,
@@ -156,7 +157,7 @@ export function MitigationActionsSection({
     return () => {
       cancelled = true
     }
-  }, [reloadToken, riskAssessmentId, translate])
+  }, [reloadToken, riskAssessmentId, translate, refusedUndoTokens])
 
   const refreshRows = React.useCallback(() => {
     setReloadToken((currentToken) => currentToken + 1)
@@ -302,21 +303,20 @@ export function MitigationActionsSection({
   ], [locale, translate])
 
   return (
-    <section className="space-y-4 rounded-lg border border-border bg-card p-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold">{translate('eudr.mitigationActions.title')}</h2>
-          <p className="text-sm text-muted-foreground">{translate('eudr.mitigationActions.description')}</p>
-        </div>
-        <Button type="button" onClick={openCreateDialog}>
-          <Plus className="size-4" aria-hidden="true" />
-          {translate('eudr.mitigationActions.actions.add')}
-        </Button>
-      </div>
-
+    <section id="mitigation-actions" className="scroll-mt-20">
       <DataTable<MitigationActionRow>
-        title={translate('eudr.mitigationActions.tableTitle')}
+        title={translate('eudr.mitigationActions.title')}
+        titleHelp={{
+          title: translate('eudr.mitigationActions.title'),
+          body: translate('eudr.mitigationActions.description'),
+        }}
         titleHeadingLevel={2}
+        actions={(
+          <Button type="button" onClick={openCreateDialog}>
+            <Plus className="size-4" aria-hidden="true" />
+            {translate('eudr.mitigationActions.actions.add')}
+          </Button>
+        )}
         columns={columns}
         data={rows}
         isLoading={loading}
@@ -348,7 +348,8 @@ export function MitigationActionsSection({
           />
         )}
         perspective={{ tableId: 'eudr.risk_assessments.detail.mitigation_actions' }}
-        disableRowClick
+        rowClickActionIds={['edit']}
+        stickyFirstColumn
         stickyActionsColumn
       />
 
@@ -388,11 +389,14 @@ export function MitigationActionsSection({
                 notes: optionalText(values.notes),
               }
               if (dialogMode === 'edit' && editingRow) {
+                const changes = Object.fromEntries(Object.entries(payload).filter(([field]) =>
+                  field !== 'riskAssessmentId' && values[field] !== initialValues[field],
+                ))
                 await withScopedApiRequestHeaders(
                   buildOptimisticLockHeader(editingRow.updatedAt),
                   () => updateCrud('eudr/mitigation-actions', {
                     id: editingRow.id,
-                    ...payload,
+                    ...changes,
                   }, {
                     errorMessage: translate('eudr.mitigationActions.updateError'),
                   }),

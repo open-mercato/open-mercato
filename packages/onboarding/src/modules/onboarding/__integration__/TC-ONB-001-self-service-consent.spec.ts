@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
+import { readOnboardingRequestId, waitForOnboardingVerificationLink } from '@open-mercato/core/helpers/integration/onboardingEmailFixture';
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes';
 
 export const integrationMeta = {
@@ -44,6 +45,8 @@ type ConsentEventRow = {
   document_kind: string | null;
   document_version: number | null;
   document_content_hash: string | null;
+  label_key: string | null;
+  label_hash: string | null;
   idempotency_key: string | null;
   integrity_hash: string;
 };
@@ -59,26 +62,6 @@ type PendingRequestAtRest = {
 
 const ONBOARDING_PASSWORD = 'IntegrationPass123!';
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
-
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
-}
-
-async function replaceVerificationToken(email: string, token: string): Promise<string> {
-  return withClient(async (client) => {
-    const result = await client.query<{ id: string }>(
-      `update onboarding_requests
-         set token_hash = $2,
-             expires_at = now() + interval '24 hours',
-             updated_at = now()
-       where email_hash = any($1::text[])
-       returning id`,
-      [lookupHashCandidates(email), hashToken(token)],
-    );
-    expect(result.rowCount, 'onboarding request should exist after submitting the form').toBe(1);
-    return result.rows[0].id;
-  });
-}
 
 async function readPendingRequestAtRest(email: string): Promise<PendingRequestAtRest> {
   return withClient(async (client) => {
@@ -135,7 +118,7 @@ async function readConsentEventsForUser(userId: string, tenantId: string): Promi
     const result = await client.query<ConsentEventRow>(
       `select id, subject_ref, consent_type, action, source,
               document_id, document_kind, document_version, document_content_hash,
-              idempotency_key, integrity_hash
+              label_key, label_hash, idempotency_key, integrity_hash
          from consent_events
         where tenant_id = $1
           and idempotency_key like $2
@@ -193,7 +176,6 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     const unique = randomUUID().slice(0, 8);
     const email = `qa-onboarding-${unique}@example.test`;
     const organizationName = `QA Onboarding ${unique}`;
-    const token = `integration-onboarding-${randomUUID().replace(/-/g, '')}`;
 
     await page.goto('/onboarding');
     await expect(page.getByText('Create your Open Mercato workspace')).toBeVisible();
@@ -206,6 +188,34 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     await page.locator('input[name="confirmPassword"]').fill(ONBOARDING_PASSWORD);
     await page.locator('#terms').click();
     await page.locator('#marketingConsent').click();
+    const marketingLabelText = await page.locator('label:has(#marketingConsent) > span').last().textContent();
+    expect(marketingLabelText).toBeTruthy();
+    const forged = await page.request.post('/api/onboarding/onboarding', {
+      data: {
+        email,
+        firstName: 'QA',
+        lastName: 'Onboarding',
+        organizationName,
+        password: ONBOARDING_PASSWORD,
+        confirmPassword: ONBOARDING_PASSWORD,
+        termsAccepted: true,
+        marketingConsent: true,
+        marketingLabelText: 'A different consent label',
+        locale: 'en',
+      },
+    });
+    expect(forged.status()).toBe(400);
+    expect(await forged.json()).toMatchObject({
+      ok: false,
+      fieldErrors: { marketingConsent: expect.any(String) },
+    });
+    await withClient(async (client) => {
+      const result = await client.query(
+        'select id from onboarding_requests where email_hash = any($1::text[])',
+        [lookupHashCandidates(email)],
+      );
+      expect(result.rowCount).toBe(0);
+    });
     await page.getByRole('button', { name: 'Send verification email' }).click();
 
     await expect(page.getByRole('status')).toContainText('Check your inbox');
@@ -219,8 +229,9 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     expectEncryptedPayload(pendingAtRest.organization_name);
     expectEncryptedPayload(pendingAtRest.password_hash);
 
-    const requestId = await replaceVerificationToken(email, token);
-    const verifyUrl = `${BASE_URL}/api/onboarding/onboarding/verify?token=${encodeURIComponent(token)}`;
+    const requestId = await readOnboardingRequestId(email);
+    const verificationLink = await waitForOnboardingVerificationLink(email);
+    const verifyUrl = new URL(verificationLink.pathname + verificationLink.search, BASE_URL).toString();
 
     await page.setContent(`<a href="${verifyUrl}">Verify workspace</a>`);
     await page.getByRole('link', { name: 'Verify workspace' }).click();
@@ -268,7 +279,9 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     expect(marketingEvent, 'marketing_email ledger event should be recorded with stable idempotency key').toBeTruthy();
     expect(marketingEvent?.action).toBe('granted');
     expect(marketingEvent?.source).toBe('onboarding');
-    expect(marketingEvent?.integrity_hash).toMatch(/^cev1:[a-f0-9]{64}$/);
+    expect(marketingEvent?.label_key).toBe('onboarding.form.marketingLabel');
+    expect(marketingEvent?.label_hash).toBe(createHash('sha256').update(marketingLabelText!).digest('hex'));
+    expect(marketingEvent?.integrity_hash).toMatch(/^cev2:[a-f0-9]{64}$/);
     expect(marketingEvent?.subject_ref).toBe(termsEvent?.subject_ref);
 
     await page.goto(`/login?tenant=${encodeURIComponent(completed.tenant_id!)}`);

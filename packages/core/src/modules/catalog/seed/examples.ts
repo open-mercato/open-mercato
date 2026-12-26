@@ -439,7 +439,7 @@ type ProductSeed = {
   variantFieldsetCode: string;
   unit: string;
   metadata?: Record<string, unknown>;
-  customFields?: Record<string, string | number | boolean | null>;
+  customFields?: Record<string, string | string[] | number | boolean | null>;
   media?: MediaSeed[];
   variants: VariantSeed[];
 };
@@ -560,7 +560,7 @@ const PRODUCT_SEEDS: ProductSeed[] = [
       service_duration_minutes: 60,
       service_buffer_minutes: 15,
       service_location: "Salon Studio 3",
-      service_resources: "stylist,wash_station",
+      service_resources: ["stylist", "wash_station"],
       service_remote_available: false,
     },
     media: [{ file: "hairdresser-service.png" }],
@@ -595,7 +595,7 @@ const PRODUCT_SEEDS: ProductSeed[] = [
       service_duration_minutes: 90,
       service_buffer_minutes: 20,
       service_location: "Wellness Suite B",
-      service_resources: "therapist,treatment_room,steam_room",
+      service_resources: ["therapist", "treatment_room", "steam_room"],
       service_remote_available: false,
     },
     media: [{ file: "massage-service.png" }],

@@ -1,5 +1,6 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { PrivacyRecordRef, PrivacyScope } from '@open-mercato/shared/modules/privacy'
 import type { CredentialsService } from '../../integrations/lib/credentials-service'
@@ -25,6 +26,9 @@ import {
 } from './status-sync'
 
 const CARRIER_SHIPMENT_NOT_FOUND_MARKER = Symbol.for('@open-mercato/shipping_carriers/CarrierShipmentNotFoundError')
+const SHIPMENT_CANCEL_IN_PROGRESS_MARKER = Symbol.for('@open-mercato/shipping_carriers/ShipmentCancelInProgressError')
+const CANCEL_LOCK_WAIT_DEADLINE_MS = 15_000
+const CANCEL_LOCK_MAX_CONCURRENT_HOLDERS = 4
 
 export class CarrierShipmentNotFoundError extends Error {
   readonly [CARRIER_SHIPMENT_NOT_FOUND_MARKER] = true
@@ -44,6 +48,28 @@ export function isCarrierShipmentNotFoundError(error: unknown): error is Carrier
   return !!error
     && typeof error === 'object'
     && (error as Record<symbol, unknown>)[CARRIER_SHIPMENT_NOT_FOUND_MARKER] === true
+}
+
+export class ShipmentCancelInProgressError extends Error {
+  readonly [SHIPMENT_CANCEL_IN_PROGRESS_MARKER] = true
+  readonly shipmentId: string
+
+  constructor(shipmentId: string) {
+    super(`Shipment cancellation is already in progress: ${shipmentId}`)
+    this.name = 'ShipmentCancelInProgressError'
+    this.shipmentId = shipmentId
+  }
+}
+
+/**
+ * Type-safe check that works across module/bundle boundaries. Prefer this over
+ * `instanceof ShipmentCancelInProgressError` in route handlers, where the thrown
+ * error may originate from a different bundle than the one performing the check.
+ */
+export function isShipmentCancelInProgressError(error: unknown): error is ShipmentCancelInProgressError {
+  return !!error
+    && typeof error === 'object'
+    && (error as Record<symbol, unknown>)[SHIPMENT_CANCEL_IN_PROGRESS_MARKER] === true
 }
 
 export function createShippingCarrierService(deps: {
@@ -321,23 +347,84 @@ export function createShippingCarrierService(deps: {
       tenantId: string
     }) {
       const scope = { organizationId: input.organizationId, tenantId: input.tenantId }
-      const shipment = await findShipmentOrThrow(input.shipmentId, scope)
-      if (!isValidShippingTransition(shipment.unifiedStatus as UnifiedShipmentStatus, 'cancelled')) {
-        throw new ShipmentCancelNotAllowedError(shipment.unifiedStatus)
+      // Fast pre-check and credential lookup run strictly OUTSIDE withAdvisoryXactLock:
+      // integrationCredentialsService.resolve() queries the outer EntityManager, so calling
+      // it inside the lock transaction would violate the advisory-lock contract and risk
+      // pool-starvation deadlocks under concurrent cancellations.
+      const precheckShipment = await findShipmentOrThrow(input.shipmentId, scope)
+      if (!isValidShippingTransition(precheckShipment.unifiedStatus as UnifiedShipmentStatus, 'cancelled')) {
+        throw new ShipmentCancelNotAllowedError(precheckShipment.unifiedStatus)
       }
-      const { adapter, credentials } = await resolveAdapter(input.providerKey, {
-        organizationId: input.organizationId,
-        tenantId: input.tenantId,
-      })
-      const result = await adapter.cancelShipment({
-        shipmentId: shipment.carrierShipmentId,
-        reason: input.reason,
-        credentials,
-      })
-      shipment.unifiedStatus = result.status
-      await em.flush()
+      const { adapter, credentials } = await resolveAdapter(input.providerKey, scope)
+      // Serialize concurrent cancellations for the same shipment with a per-shipment
+      // transaction-scoped advisory lock (non-blocking pg_try_advisory_xact_lock with
+      // backoff). Unlike holding a PESSIMISTIC_WRITE row lock across the carrier HTTP
+      // call, the advisory lock leaves carrier_shipments unlocked so delivery webhooks
+      // and tracking refreshes can commit immediately; the row lock is taken only after
+      // the carrier responds to recheck and persist the final status atomically.
+      // Per-process holders are capped so bursts across distinct shipments cannot exhaust
+      // the DB pool or starve webhooks.
+      const lockKey = `shipping_carriers:cancel:${scope.tenantId}:${scope.organizationId}:${input.shipmentId}`
+      let result: { status: UnifiedShipmentStatus }
+      let shipmentId: string
+      try {
+        const outcome = await withAdvisoryXactLock(em, lockKey, async (tx) => {
+          const shipment = await findOneWithDecryption(
+            tx,
+            CarrierShipment,
+            {
+              id: input.shipmentId,
+              organizationId: scope.organizationId,
+              tenantId: scope.tenantId,
+              deletedAt: null,
+            },
+            undefined,
+            scope,
+          )
+          if (!shipment) {
+            throw new CarrierShipmentNotFoundError()
+          }
+          if (!isValidShippingTransition(shipment.unifiedStatus as UnifiedShipmentStatus, 'cancelled')) {
+            throw new ShipmentCancelNotAllowedError(shipment.unifiedStatus)
+          }
+          const cancelResult = await adapter.cancelShipment({
+            shipmentId: shipment.carrierShipmentId,
+            reason: input.reason,
+            credentials,
+          })
+          const locked = await findOneWithDecryption(
+            tx,
+            CarrierShipment,
+            {
+              id: shipment.id,
+              organizationId: scope.organizationId,
+              tenantId: scope.tenantId,
+              deletedAt: null,
+            },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          )
+          if (!locked) throw new CarrierShipmentNotFoundError()
+          if (!isValidShippingTransition(locked.unifiedStatus as UnifiedShipmentStatus, 'cancelled')) {
+            throw new ShipmentCancelNotAllowedError(locked.unifiedStatus)
+          }
+          locked.unifiedStatus = cancelResult.status
+          await tx.flush()
+          return { result: cancelResult, shipmentId: locked.id }
+        }, {
+          waitDeadlineMs: CANCEL_LOCK_WAIT_DEADLINE_MS,
+          maxConcurrentHolders: CANCEL_LOCK_MAX_CONCURRENT_HOLDERS,
+        })
+        result = outcome.result
+        shipmentId = outcome.shipmentId
+      } catch (error: unknown) {
+        if (error instanceof AdvisoryLockUnavailableError && error.reason === 'deadline') {
+          throw new ShipmentCancelInProgressError(input.shipmentId)
+        }
+        throw error
+      }
       await emitShippingEvent('shipping_carriers.shipment.cancelled', {
-        shipmentId: shipment.id,
+        shipmentId,
         providerKey: input.providerKey,
         organizationId: input.organizationId,
         tenantId: input.tenantId,

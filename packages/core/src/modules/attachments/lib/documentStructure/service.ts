@@ -10,6 +10,7 @@ import {
 } from '../../data/entities'
 import { assertAttachmentScopeInvariant, isSuperAdminAuth } from '../access'
 import { evaluateAttachmentAccess, type AttachmentAccessContext } from '../access-runner'
+import { isOwnerManagedTextAttachment } from '../metadata'
 import {
   buildCitation,
   buildCitationRef,
@@ -365,13 +366,16 @@ export function createAttachmentDocumentStructureService(
     if (!attachment) return null
     const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment, { decrypt: true })
     if (!partition) return null
+    const accessContext = scope.auth === undefined ? null : deps.accessContext?.() ?? null
     const access = await evaluateAttachmentAccess({
       auth: principal,
       attachment,
       partition,
       action: 'read',
-      context: scope.auth === undefined ? null : deps.accessContext?.() ?? null,
+      context: accessContext,
+      em,
       requireAuthForPublic: true,
+      requireParentEntityAccess: accessContext !== null,
     })
     return access.ok ? { attachment, scope: normalized } : null
   }
@@ -591,7 +595,7 @@ export function createAttachmentDocumentStructureService(
 
     async requestExtraction(input) {
       const grant = await authorize(input.attachmentId, input.scope)
-      if (!grant) return null
+      if (!grant || isOwnerManagedTextAttachment(grant.attachment.storageMetadata)) return null
       if (!input.force) {
         const live = await findLiveExtraction(grant, ['id', 'status', 'skipReason'])
         if (live && isReusableDocumentExtraction(live)) {

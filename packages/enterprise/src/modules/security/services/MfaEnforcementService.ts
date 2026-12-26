@@ -22,11 +22,15 @@ import {
 } from '../lib/mfa-principal'
 import {
   resolveEffectiveEnforcement,
+  type EffectiveEnforcement,
   type EnforcementPolicyLayer,
 } from '../lib/enforcement-precedence'
-import { mfaProviderSupportsAudience } from '../lib/mfa-provider-interface'
+import {
+  findUnsupportedEnforcementAllowedMethods,
+  buildUnsupportedAllowedMethodsError,
+  normalizeEnforcementAllowedMethods,
+} from '../lib/enforcement-allowed-methods'
 import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
-import { mfaProviders as defaultMfaProviders } from '../security.mfa-providers'
 
 function readStringList(value: unknown): string[] {
   const parsed = typeof value === 'string' ? safeParseJson(value) : value
@@ -128,12 +132,14 @@ export type MfaEnforcementAuthScope = {
   tenantId: string | null
   organizationId?: string | null
   isSuperAdmin?: boolean
+  allowedOrganizationIds?: readonly string[] | null
 }
 
 export class MfaEnforcementServiceError extends Error {
   constructor(
     message: string,
     public readonly statusCode: number,
+    public readonly denial?: ReturnType<typeof buildUnsupportedAllowedMethodsError>,
   ) {
     super(message)
     this.name = 'MfaEnforcementServiceError'
@@ -164,19 +170,66 @@ function findPolicyByScope(
   )
 }
 
+async function resolveEffectiveAudienceEnforcement(
+  em: EntityManager,
+  tenantId: string,
+  orgId: string | null | undefined,
+  audience: EnforcementAudience,
+) {
+  const [organizationPolicy, tenantPolicy, platformPolicy] = await Promise.all([
+    orgId ? findPolicyByScope(em, EnforcementScope.ORGANISATION, tenantId, orgId, audience) : Promise.resolve(null),
+    findPolicyByScope(em, EnforcementScope.TENANT, tenantId, undefined, audience),
+    findPolicyByScope(em, EnforcementScope.PLATFORM, undefined, undefined, audience),
+  ])
+  return resolveEffectiveEnforcement([platformPolicy, tenantPolicy, organizationPolicy])
+}
+
+function materializeEffectivePolicy(
+  effective: EffectiveEnforcement<MfaEnforcementPolicy>,
+  audience: EnforcementAudience,
+): MfaEnforcementPolicy | null {
+  const policy = effective.policy
+  if (!policy || !effective.enforced) return policy
+
+  const sameMethods = JSON.stringify(normalizeMethodList(policy.allowedMethods))
+    === JSON.stringify(effective.allowedMethods)
+  const sameDeadline = (policy.enforcementDeadline?.getTime() ?? null)
+    === (effective.enforcementDeadline?.getTime() ?? null)
+  if (sameMethods && sameDeadline) return policy
+
+  const view = new MfaEnforcementPolicy()
+  Object.assign(view, {
+    id: policy.id,
+    scope: policy.scope,
+    audience,
+    tenantId: policy.tenantId ?? null,
+    organizationId: policy.organizationId ?? null,
+    isEnforced: true,
+    allowedMethods: effective.allowedMethods,
+    enforcementDeadline: effective.enforcementDeadline,
+    enforcedBy: policy.enforcedBy,
+    createdAt: policy.createdAt,
+    updatedAt: policy.updatedAt,
+    deletedAt: policy.deletedAt ?? null,
+  })
+  return view
+}
+
 export async function resolveEffectivePortalPolicy(
   em: EntityManager,
   tenantId: string,
   orgId?: string | null,
 ): Promise<MfaEnforcementPolicy | null> {
-  const audience = EnforcementAudience.PORTAL
-  if (orgId) {
-    const organizationPolicy = await findPolicyByScope(em, EnforcementScope.ORGANISATION, tenantId, orgId, audience)
-    if (organizationPolicy) return organizationPolicy
-  }
+  const effective = await resolveEffectiveAudienceEnforcement(em, tenantId, orgId, EnforcementAudience.PORTAL)
+  return materializeEffectivePolicy(effective, EnforcementAudience.PORTAL)
+}
 
-  const tenantPolicy = await findPolicyByScope(em, EnforcementScope.TENANT, tenantId, undefined, audience)
-  return tenantPolicy ?? findPolicyByScope(em, EnforcementScope.PLATFORM, undefined, undefined, audience)
+export async function resolveEffectiveBackofficeEnforcement(
+  em: EntityManager,
+  tenantId: string,
+  orgId?: string | null,
+) {
+  return resolveEffectiveAudienceEnforcement(em, tenantId, orgId, EnforcementAudience.BACKOFFICE)
 }
 
 export class MfaEnforcementService {
@@ -331,7 +384,7 @@ export class MfaEnforcementService {
     const audience = data.audience ?? EnforcementAudience.BACKOFFICE
     const effectiveScope: MfaEnforcementAuthScope = scope ?? { tenantId: null, isSuperAdmin: false }
     this.assertCreatePolicyScope(normalized, effectiveScope)
-    this.assertAllowedMethodsSupported(audience, normalized.allowedMethods)
+    this.assertAllowedMethodsSupported(audience, data.allowedMethods ?? null)
 
 
     const existing = await this.findPolicyByScope(
@@ -437,7 +490,10 @@ export class MfaEnforcementService {
     })
 
     this.assertUpdatePolicyScope(policy, mergedInput, effectiveScope)
-    this.assertAllowedMethodsSupported(audience, mergedInput.allowedMethods)
+    this.assertAllowedMethodsSupported(
+      audience,
+      data.allowedMethods === undefined ? mergedInput.allowedMethods : data.allowedMethods,
+    )
 
     if (
       mergedInput.scope !== policy.scope ||
@@ -592,37 +648,8 @@ export class MfaEnforcementService {
       return resolveEffectivePortalPolicy(em, tenantId, orgId)
     }
 
-    const [organizationPolicy, tenantPolicy, platformPolicy] = await Promise.all([
-      orgId ? this.findPolicyByScope(EnforcementScope.ORGANISATION, tenantId, orgId, audience, em) : Promise.resolve(null),
-      this.findPolicyByScope(EnforcementScope.TENANT, tenantId, undefined, audience, em),
-      this.findPolicyByScope(EnforcementScope.PLATFORM, undefined, undefined, audience, em),
-    ])
-    const effective = resolveEffectiveEnforcement([platformPolicy, tenantPolicy, organizationPolicy])
-    const policy = effective.policy
-    if (!policy || !effective.enforced) return policy
-
-    const sameMethods = JSON.stringify(normalizeMethodList(policy.allowedMethods))
-      === JSON.stringify(effective.allowedMethods)
-    const sameDeadline = (policy.enforcementDeadline?.getTime() ?? null)
-      === (effective.enforcementDeadline?.getTime() ?? null)
-    if (sameMethods && sameDeadline) return policy
-
-    const view = new MfaEnforcementPolicy()
-    Object.assign(view, {
-      id: policy.id,
-      scope: policy.scope,
-      audience,
-      tenantId: policy.tenantId ?? null,
-      organizationId: policy.organizationId ?? null,
-      isEnforced: true,
-      allowedMethods: effective.allowedMethods,
-      enforcementDeadline: effective.enforcementDeadline,
-      enforcedBy: policy.enforcedBy,
-      createdAt: policy.createdAt,
-      updatedAt: policy.updatedAt,
-      deletedAt: policy.deletedAt ?? null,
-    })
-    return view
+    const effective = await resolveEffectiveBackofficeEnforcement(em, tenantId, orgId)
+    return materializeEffectivePolicy(effective, audience)
   }
 
   async checkPrincipalCompliance(
@@ -661,6 +688,38 @@ export class MfaEnforcementService {
     }
   }
 
+  private assertScopedOrganizationAccess(
+    targetScope: EnforcementScope,
+    targetOrganizationId: string | null,
+    scope: MfaEnforcementAuthScope,
+  ): void {
+    if (scope.allowedOrganizationIds !== undefined) {
+      if (scope.allowedOrganizationIds === null) return
+      if (targetScope === EnforcementScope.TENANT) {
+        throw new MfaEnforcementServiceError(
+          'Tenant-wide security settings require access to all organizations.',
+          403,
+        )
+      }
+      if (
+        targetScope === EnforcementScope.ORGANISATION
+        && (!targetOrganizationId || !scope.allowedOrganizationIds.includes(targetOrganizationId))
+      ) {
+        throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
+      }
+      return
+    }
+
+    if (
+      targetScope === EnforcementScope.ORGANISATION
+      && scope.organizationId !== undefined
+      && scope.organizationId !== null
+      && targetOrganizationId !== scope.organizationId
+    ) {
+      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
+    }
+  }
+
   private assertCreatePolicyScope(
     normalized: {
       scope: EnforcementScope
@@ -686,14 +745,7 @@ export class MfaEnforcementService {
       throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
     }
 
-    if (
-      normalized.scope === EnforcementScope.ORGANISATION
-      && scope.organizationId !== undefined
-      && scope.organizationId !== null
-      && normalized.organizationId !== scope.organizationId
-    ) {
-      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
-    }
+    this.assertScopedOrganizationAccess(normalized.scope, normalized.organizationId, scope)
   }
 
   private assertUpdatePolicyScope(
@@ -726,23 +778,8 @@ export class MfaEnforcementService {
       throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
     }
 
-    if (
-      proposed.scope === EnforcementScope.ORGANISATION
-      && scope.organizationId !== undefined
-      && scope.organizationId !== null
-      && proposed.organizationId !== scope.organizationId
-    ) {
-      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
-    }
-
-    if (
-      existing.scope === EnforcementScope.ORGANISATION
-      && scope.organizationId !== undefined
-      && scope.organizationId !== null
-      && existing.organizationId !== scope.organizationId
-    ) {
-      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
-    }
+    this.assertScopedOrganizationAccess(proposed.scope, proposed.organizationId, scope)
+    this.assertScopedOrganizationAccess(existing.scope, existing.organizationId ?? null, scope)
   }
 
   private assertDeletePolicyScope(
@@ -762,14 +799,7 @@ export class MfaEnforcementService {
       throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
     }
 
-    if (
-      existing.scope === EnforcementScope.ORGANISATION
-      && scope.organizationId !== undefined
-      && scope.organizationId !== null
-      && existing.organizationId !== scope.organizationId
-    ) {
-      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
-    }
+    this.assertScopedOrganizationAccess(existing.scope, existing.organizationId ?? null, scope)
   }
 
   private async findPolicyByScope(
@@ -888,36 +918,21 @@ export class MfaEnforcementService {
   }
 
   private normalizeAllowedMethods(allowedMethods?: string[] | null): string[] | null {
-    if (!allowedMethods || allowedMethods.length === 0) {
-      return null
-    }
-    const normalized = Array.from(new Set(allowedMethods.map((method) => method.trim()).filter(Boolean)))
-    return normalized.length > 0 ? normalized : null
-  }
-
-  private getSupportedMethodTypesForAudience(audience: EnforcementAudience): Set<string> {
-    if (this.mfaProviderRegistry) {
-      return new Set(this.mfaProviderRegistry.listForAudience(audience).map((provider) => provider.type))
-    }
-    return new Set(
-      defaultMfaProviders
-        .filter((provider) => mfaProviderSupportsAudience(provider, audience))
-        .map((provider) => provider.type),
-    )
+    return normalizeEnforcementAllowedMethods(allowedMethods)
   }
 
   private assertAllowedMethodsSupported(
     audience: EnforcementAudience,
     allowedMethods: string[] | null,
   ): void {
-    if (!allowedMethods || allowedMethods.length === 0) return
-    const supported = this.getSupportedMethodTypesForAudience(audience)
-    const unsupported = allowedMethods.filter((method) => !supported.has(method))
+    const unsupported = findUnsupportedEnforcementAllowedMethods(
+      audience,
+      allowedMethods,
+      this.mfaProviderRegistry,
+    )
     if (unsupported.length > 0) {
-      throw new MfaEnforcementServiceError(
-        `Unsupported MFA method(s) for audience '${audience}': ${unsupported.join(', ')}`,
-        400,
-      )
+      const denial = buildUnsupportedAllowedMethodsError(audience, unsupported)
+      throw new MfaEnforcementServiceError(denial.code, 400, denial)
     }
   }
 

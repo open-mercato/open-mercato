@@ -14,6 +14,7 @@ import { resolveAuthActorId } from '../../../../lib/interactionRequestContext'
 import { CustomerEntity } from '../../../../data/entities'
 import { listGrantsForViewerOnPerson, listSharedChannelIds } from '../../../../lib/conversationShares'
 import { isMessageOnPersonEmailHistory } from '../../../../lib/personEmailThreads'
+import { CRM_OUTREACH_POLICY_ID } from '../../../../lib/outreachSuppression'
 import type { SendAsUserService } from '@open-mercato/core/modules/communication_channels/lib/send-as-user'
 
 export const metadata = {
@@ -24,6 +25,9 @@ export const metadata = {
   },
 }
 
+const MAX_COMPOSE_PLAIN_BODY_CHARS = 50_000
+const MAX_COMPOSE_HTML_BODY_CHARS = 100_000
+
 const composeSchema = z
   .object({
     userChannelId: z.string().uuid(),
@@ -31,14 +35,24 @@ const composeSchema = z
     cc: z.array(z.string().email()).max(50).optional(),
     bcc: z.array(z.string().email()).max(50).optional(),
     subject: z.string().min(1).max(500),
-    body: z.string().min(1).max(200_000),
+    body: z.string().min(1).max(MAX_COMPOSE_HTML_BODY_CHARS),
     bodyFormat: z.enum(['text', 'html']).default('html'),
     visibility: z.enum(['private', 'shared']).default('private'),
     inReplyTo: z.string().max(500).optional(),
     references: z.array(z.string().max(500)).max(50).optional(),
     parentMessageId: z.string().uuid().optional(),
+    scheduledAt: z.coerce.date().optional(),
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.bodyFormat === 'text' && data.body.length > MAX_COMPOSE_PLAIN_BODY_CHARS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['body'],
+        message: `Plain-text email body must contain at most ${MAX_COMPOSE_PLAIN_BODY_CHARS} characters`,
+      })
+    }
+  })
 
 type RbacService = {
   userHasAllFeatures: (
@@ -123,41 +137,47 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   // email this caller could see on this Person's Emails tab — the same feature,
   // anchor and visibility rule as `GET .../email-threads`, including conversation
   // shares and shared team mailboxes. Anything else answers like an unknown id.
-  if (body.parentMessageId) {
-    const viewerUserId = auth.isApiKey ? null : auth.sub ?? null
-    const shareScope = { tenantId: auth.tenantId as string, organizationId }
-    const canViewPeople = await callerHasFeature(container, userId, 'customers.people.view', shareScope)
-    const [sharedConversations, sharedChannelIds] = canViewPeople
-      ? await Promise.all([
-          listGrantsForViewerOnPerson(em, shareScope, viewerUserId, personId),
-          listSharedChannelIds(em, shareScope, viewerUserId),
-        ])
-      : [[], []]
-    const parentVisible =
-      canViewPeople &&
-      (await isMessageOnPersonEmailHistory(em, {
-        personId,
-        tenantId: auth.tenantId as string,
-        organizationId,
-        viewerUserId,
-        userFeatures: undefined,
-        sharedConversations,
-        sharedChannelIds,
-        messageId: body.parentMessageId,
-      }))
-    if (!parentVisible) {
-      const { translate } = await resolveTranslations()
-      return NextResponse.json(
-        {
-          error: translate(
-            'customers.email.errors.parentMessageNotFound',
-            'The email you are replying to was not found',
-          ),
-        },
-        { status: 404 },
-      )
+  const validateParent = async (parentMessageId: string | undefined): Promise<Response | null> => {
+    if (parentMessageId) {
+      const viewerUserId = auth.isApiKey ? null : auth.sub ?? null
+      const shareScope = { tenantId: auth.tenantId as string, organizationId }
+      const canViewPeople = await callerHasFeature(container, userId, 'customers.people.view', shareScope)
+      const [sharedConversations, sharedChannelIds] = canViewPeople
+        ? await Promise.all([
+            listGrantsForViewerOnPerson(em, shareScope, viewerUserId, personId),
+            listSharedChannelIds(em, shareScope, viewerUserId),
+          ])
+        : [[], []]
+      const parentVisible =
+        canViewPeople &&
+        (await isMessageOnPersonEmailHistory(em, {
+          personId,
+          tenantId: auth.tenantId as string,
+          organizationId,
+          viewerUserId,
+          userFeatures: undefined,
+          sharedConversations,
+          sharedChannelIds,
+          messageId: parentMessageId,
+        }))
+      if (!parentVisible) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          {
+            error: translate(
+              'customers.email.errors.parentMessageNotFound',
+              'The email you are replying to was not found',
+            ),
+          },
+          { status: 404 },
+        )
+      }
     }
+    return null
   }
+  const parentError = await validateParent(body.parentMessageId)
+  if (parentError) return parentError
+  const originalParentMessageId = body.parentMessageId
 
   const guardResult = await runRouteMutationGuards({
     container,
@@ -167,11 +187,23 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       resourceKind: 'customers.person',
       resourceId: personId,
       operation: 'custom',
+      mutationPayload: body,
     },
     legacyOperation: 'custom',
   })
   if (!guardResult.ok) {
     return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const guarded = composeSchema.safeParse(guardResult.modifiedPayload)
+    if (!guarded.success) {
+      return NextResponse.json({ error: guarded.error.message }, { status: 422 })
+    }
+    body = guarded.data
+  }
+  if (body.parentMessageId !== originalParentMessageId) {
+    const rewrittenParentError = await validateParent(body.parentMessageId)
+    if (rewrittenParentError) return rewrittenParentError
   }
 
   // 2. Call the hub's send-as-user facade in-process (resolved via DI) so the
@@ -196,18 +228,42 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       inReplyTo: body.inReplyTo,
       references: body.references,
       parentMessageId: body.parentMessageId,
+      scheduledAt: body.scheduledAt,
       channelMetadata: {
         crmVisibility: body.visibility,
         crmPersonId: personId,
+      },
+      requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+      policyContext: {
+        version: 1,
+        channel: 'email',
+        personId,
       },
     },
   )
 
   if (!sendResult.ok) {
-    return NextResponse.json({ error: sendResult.error }, { status: sendResult.status, headers: sendResult.headers })
+    return NextResponse.json(
+      {
+        error: sendResult.error,
+        ...(sendResult.code ? { code: sendResult.code } : {}),
+        ...(sendResult.reasonCode ? { reasonCode: sendResult.reasonCode } : {}),
+        ...(sendResult.recipients ? { recipients: sendResult.recipients } : {}),
+        ...(sendResult.fieldErrors ? { fieldErrors: sendResult.fieldErrors } : {}),
+      },
+      { status: sendResult.status, headers: sendResult.headers },
+    )
   }
 
   await guardResult.runAfterSuccess()
+
+  if (sendResult.scheduledAt) {
+    return NextResponse.json({
+      messageId: sendResult.messageId,
+      threadId: sendResult.threadId,
+      scheduledAt: sendResult.scheduledAt,
+    })
+  }
 
   // Delivery is async (handled by the outbound queue worker), so this is the
   // enqueue time — not the provider send time — and the provider's external
@@ -226,13 +282,13 @@ export const openApi = {
       summary: 'Compose + send an email anchored to a Person',
       tags: ['Customers', 'Email'],
       responses: [
-        { status: 200, description: 'Email queued for send' },
-        { status: 400, description: 'Invalid person id' },
+        { status: 200, description: 'Email queued for send, or scheduled when `scheduledAt` is set (response carries `scheduledAt` instead of `queuedAt`)' },
+        { status: 400, description: 'Invalid person id, or `scheduledAt` is in the past, too far ahead or not a whole minute (`fieldErrors.scheduledAt`)' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Missing customers.email.compose feature or mutation guard rejection' },
         { status: 404, description: 'Person or channel not found, or the reply parent is not an email the caller can see on this Person' },
-        { status: 409, description: 'Channel not connected' },
-        { status: 422, description: 'Invalid request body' },
+        { status: 409, description: 'Channel not connected or CRM outreach suppressed (do_not_contact / do_not_email)' },
+        { status: 422, description: 'Invalid request body, or `scheduledAt` set while scheduled sending is unavailable' },
         { status: 500, description: 'Send failed' },
       ],
     },

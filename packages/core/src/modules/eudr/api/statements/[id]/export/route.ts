@@ -7,18 +7,11 @@ import { E } from '#generated/entities.ids.generated'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import {
-  EudrDueDiligenceStatement,
-  EudrEvidenceSubmission,
-  EudrMitigationAction,
-  EudrPlot,
-  EudrProductMapping,
-  EudrRiskAssessment,
-} from '../../../../data/entities'
+import { EudrDueDiligenceStatement } from '../../../../data/entities'
 import {
   EUDR_ACTIVITY_TYPES,
   EUDR_ACTOR_ROLES,
@@ -30,8 +23,8 @@ import {
   EUDR_STATEMENT_STATUSES,
   EUDR_SUBMISSION_STATUSES,
 } from '../../../../data/validators'
-import { hasMissingSpecies } from '../../../../lib/species'
-import { EUDR_AMEND_WINDOW_MS } from '../../../../lib/statement-lifecycle'
+import { readPacket } from '../../../../lib/statement-packet'
+import { validatedGeolocations } from '../../../../lib/geometry'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['eudr.statements.view', 'eudr.submissions.view', 'eudr.mappings.view', 'eudr.plots.view', 'eudr.risk.view'] },
@@ -55,43 +48,6 @@ function hasPrivilegedStatementExportAccess(auth: AuthenticatedContext): boolean
   return auth.isSuperAdmin === true
 }
 
-function toIsoString(value: unknown): string | null {
-  if (value instanceof Date) return value.toISOString()
-  if (typeof value !== 'string' || value.length === 0) return null
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toISOString()
-}
-
-function stringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return []
-  return value.filter((entry): entry is string => typeof entry === 'string')
-}
-
-function asNumber(value: unknown): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const parsed = Number(value)
-    if (Number.isFinite(parsed)) return parsed
-  }
-  return 0
-}
-
-function addMilliseconds(value: Date | null | undefined, milliseconds: number): string | null {
-  if (!value) return null
-  const time = value.getTime()
-  if (Number.isNaN(time)) return null
-  return new Date(time + milliseconds).toISOString()
-}
-
-function addYears(value: Date | null | undefined, years: number): string | null {
-  if (!value) return null
-  const time = value.getTime()
-  if (Number.isNaN(time)) return null
-  const date = new Date(time)
-  date.setUTCFullYear(date.getUTCFullYear() + years)
-  return date.toISOString()
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -105,139 +61,6 @@ function normalizeGeometry(value: unknown): GeoJsonGeometry | null {
     return value as GeoJsonGeometry
   }
   return null
-}
-
-function statementPayload(statement: EudrDueDiligenceStatement) {
-  return {
-    id: statement.id,
-    title: statement.title,
-    commodity: statement.commodity,
-    referenceNumber: statement.referenceNumber ?? null,
-    verificationNumber: statement.verificationNumber ?? null,
-    status: statement.status,
-    activityType: statement.activityType ?? null,
-    actorRole: statement.actorRole ?? null,
-    referencedStatements: statement.referencedStatements ?? [],
-    quantityKg: statement.quantityKg ?? null,
-    supplementaryUnit: statement.supplementaryUnit ?? null,
-    supplementaryQuantity: statement.supplementaryQuantity ?? null,
-    orderId: statement.orderId ?? null,
-    submittedAt: toIsoString(statement.submittedAt),
-    referenceIssuedAt: toIsoString(statement.referenceIssuedAt),
-    orderSnapshot: statement.orderSnapshot ?? null,
-    notes: statement.notes ?? null,
-    createdAt: toIsoString(statement.createdAt),
-    updatedAt: toIsoString(statement.updatedAt),
-  }
-}
-
-function submissionPayload(submission: EudrEvidenceSubmission) {
-  return {
-    id: submission.id,
-    supplierEntityId: submission.supplierEntityId,
-    supplierSnapshot: submission.supplierSnapshot ?? null,
-    commodity: submission.commodity,
-    productMappingId: submission.productMappingId ?? null,
-    statementId: submission.statementId ?? null,
-    originCountry: submission.originCountry ?? null,
-    geolocation: submission.geolocation ?? null,
-    quantityKg: submission.quantityKg ?? null,
-    batchNumber: submission.batchNumber ?? null,
-    harvestFrom: toIsoString(submission.harvestFrom),
-    harvestTo: toIsoString(submission.harvestTo),
-    producerName: submission.producerName ?? null,
-    attachmentIds: stringArray(submission.attachmentIds),
-    plotIds: stringArray(submission.plotIds),
-    status: submission.status,
-    completenessScore: asNumber(submission.completenessScore),
-    missingFields: stringArray(submission.missingFields),
-    notes: submission.notes ?? null,
-    createdAt: toIsoString(submission.createdAt),
-    updatedAt: toIsoString(submission.updatedAt),
-  }
-}
-
-function productMappingPayload(mapping: EudrProductMapping) {
-  return {
-    id: mapping.id,
-    productId: mapping.productId,
-    productSnapshot: mapping.productSnapshot ?? null,
-    commodity: mapping.commodity,
-    hsCode: mapping.hsCode ?? null,
-    speciesScientificName: mapping.speciesScientificName ?? null,
-    speciesCommonName: mapping.speciesCommonName ?? null,
-    isInScope: mapping.isInScope,
-    notes: mapping.notes ?? null,
-    createdAt: toIsoString(mapping.createdAt),
-    updatedAt: toIsoString(mapping.updatedAt),
-  }
-}
-
-function riskAssessmentPayload(assessment: EudrRiskAssessment | null) {
-  if (!assessment) return null
-  return {
-    id: assessment.id,
-    statementId: assessment.statementId,
-    countryRisks: assessment.countryRisks,
-    overallTier: assessment.overallTier,
-    criteria: assessment.criteria,
-    conclusion: assessment.conclusion,
-    isSimplified: assessment.isSimplified,
-    assessedAt: toIsoString(assessment.assessedAt),
-    assessedByName: assessment.assessedByName ?? null,
-    reviewDueAt: toIsoString(assessment.reviewDueAt),
-    notes: assessment.notes ?? null,
-    createdAt: toIsoString(assessment.createdAt),
-    updatedAt: toIsoString(assessment.updatedAt),
-  }
-}
-
-function mitigationActionPayload(action: EudrMitigationAction) {
-  return {
-    id: action.id,
-    riskAssessmentId: action.riskAssessmentId,
-    actionType: action.actionType,
-    title: action.title,
-    description: action.description ?? null,
-    status: action.status,
-    dueDate: toIsoString(action.dueDate),
-    completedAt: toIsoString(action.completedAt),
-    notes: action.notes ?? null,
-    createdAt: toIsoString(action.createdAt),
-    updatedAt: toIsoString(action.updatedAt),
-  }
-}
-
-function plotPayload(plot: EudrPlot) {
-  return {
-    id: plot.id,
-    supplierEntityId: plot.supplierEntityId,
-    supplierSnapshot: plot.supplierSnapshot ?? null,
-    name: plot.name,
-    externalId: plot.externalId ?? null,
-    description: plot.description ?? null,
-    originCountry: plot.originCountry,
-    plotType: plot.plotType,
-    geometry: plot.geometry ?? null,
-    areaHa: plot.areaHa ?? null,
-    validationWarnings: stringArray(plot.validationWarnings),
-    producerName: plot.producerName ?? null,
-    isActive: plot.isActive,
-    createdAt: toIsoString(plot.createdAt),
-    updatedAt: toIsoString(plot.updatedAt),
-  }
-}
-
-function lifecyclePayload(statement: EudrDueDiligenceStatement) {
-  const retentionBase = statement.submittedAt ?? statement.createdAt
-  return {
-    activityType: statement.activityType ?? null,
-    actorRole: statement.actorRole ?? null,
-    submittedAt: toIsoString(statement.submittedAt),
-    referenceIssuedAt: toIsoString(statement.referenceIssuedAt),
-    amendWindowEndsAt: addMilliseconds(statement.referenceIssuedAt, EUDR_AMEND_WINDOW_MS),
-    retainUntil: addYears(retentionBase, 5),
-  }
 }
 
 async function loadExportData(req: NextRequest, id: string) {
@@ -276,7 +99,7 @@ async function loadExportData(req: NextRequest, id: string) {
     }
   }
 
-  const statement = await em.findOne(EudrDueDiligenceStatement, statementFilter)
+  const statement = await findOneWithDecryption(em, EudrDueDiligenceStatement, statementFilter, undefined, { tenantId: auth.tenantId })
   if (!statement) {
     return { response: Response.json({ error: translate('eudr.errors.statement_not_found', 'Statement not found') }, { status: 404 }) }
   }
@@ -286,103 +109,17 @@ async function loadExportData(req: NextRequest, id: string) {
     organizationId: statement.organizationId,
   }
 
-  const submissions = await findWithDecryption(
-    em,
-    EudrEvidenceSubmission,
-    {
-      statementId: id,
-      deletedAt: null,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    },
-    {},
-    scope,
-  )
-
-  const productMappingIds = Array.from(
-    new Set(
-      submissions
-        .map((submission) => submission.productMappingId)
-        .filter((productMappingId): productMappingId is string => typeof productMappingId === 'string' && productMappingId.length > 0),
-    ),
-  )
-  const productMappings = productMappingIds.length
-    ? await em.find(EudrProductMapping, {
-        id: { $in: productMappingIds },
-        deletedAt: null,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-      } as FilterQuery<EudrProductMapping>)
-    : []
-
-  const riskAssessments = await findWithDecryption(
-    em,
-    EudrRiskAssessment,
-    {
-      statementId: id,
-      deletedAt: null,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    },
-    { orderBy: { assessedAt: 'DESC', createdAt: 'DESC' } },
-    scope,
-  )
-  const latestRiskAssessment = riskAssessments[0] ?? null
-
-  const mitigationActions = latestRiskAssessment
-    ? await findWithDecryption(
-        em,
-        EudrMitigationAction,
-        {
-          riskAssessmentId: latestRiskAssessment.id,
-          deletedAt: null,
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-        },
-        { orderBy: { createdAt: 'ASC' } },
-        scope,
-      )
-    : []
-
-  const plotIds = Array.from(
-    new Set(
-      submissions
-        .flatMap((submission) => stringArray(submission.plotIds))
-        .filter((plotId) => plotId.length > 0),
-    ),
-  )
-  const plots = plotIds.length
-    ? await findWithDecryption(
-        em,
-        EudrPlot,
-        {
-          id: { $in: plotIds },
-          deletedAt: null,
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-        },
-        {},
-        scope,
-      )
-    : []
-
-  const supplierNames = await loadSupplierNames(container.resolve('queryEngine') as QueryEngine, scope, plots)
-
-  return {
-    statement,
-    submissions,
-    productMappings,
-    latestRiskAssessment,
-    mitigationActions,
-    plots,
-    supplierNames,
-  }
+  const packet = await readPacket(em, statement)
+  const supplierNames = packet.source === 'live' && req.nextUrl.searchParams.get('format') === 'geojson'
+    ? await loadSupplierNames(container.resolve('queryEngine') as QueryEngine, scope, packet.plots)
+    : new Map<string, string>()
+  return { packet, supplierNames }
 }
 
 async function loadSupplierNames(
   queryEngine: QueryEngine,
   scope: Scope,
-  plots: EudrPlot[],
+  plots: Awaited<ReturnType<typeof readPacket>>['plots'],
 ): Promise<Map<string, string>> {
   const supplierIds = Array.from(
     new Set(
@@ -398,19 +135,22 @@ async function loadSupplierNames(
   try {
     const customersEntityId = (E as Record<string, Record<string, string>>).customers?.customer_entity
     if (!customersEntityId) return new Map()
-    const result = await queryEngine.query<Record<string, unknown>>(customersEntityId, {
-      fields: ['id', 'display_name'],
-      filters: { id: { $in: supplierIds } },
-      page: { page: 1, pageSize: Math.min(supplierIds.length, 100) },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId ?? undefined,
-    })
     const names = new Map<string, string>()
-    for (const item of result.items) {
-      const supplierId = typeof item.id === 'string' ? item.id : null
-      const rawName = item.display_name ?? item.displayName
-      const displayName = typeof rawName === 'string' && rawName.length ? rawName : null
-      if (supplierId && displayName) names.set(supplierId, displayName)
+    for (let offset = 0; offset < supplierIds.length; offset += 100) {
+      const batch = supplierIds.slice(offset, offset + 100)
+      const result = await queryEngine.query<Record<string, unknown>>(customersEntityId, {
+        fields: ['id', 'display_name'],
+        filters: { id: { $in: batch } },
+        page: { page: 1, pageSize: batch.length },
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      for (const item of result.items) {
+        const supplierId = typeof item.id === 'string' ? item.id : null
+        const rawName = item.display_name ?? item.displayName
+        const displayName = typeof rawName === 'string' && rawName.length ? rawName : null
+        if (supplierId && displayName) names.set(supplierId, displayName)
+      }
     }
     return names
   } catch {
@@ -418,45 +158,9 @@ async function loadSupplierNames(
   }
 }
 
-function buildJsonPacket(data: Exclude<Awaited<ReturnType<typeof loadExportData>>, { response: Response }>) {
-  const submissionItems = data.submissions.map(submissionPayload)
-  const gaps = submissionItems
-    .filter((submission) => submission.status !== 'verified' || submission.completenessScore !== 100)
-    .map((submission) => ({
-      submissionId: submission.id,
-      status: submission.status,
-      completenessScore: submission.completenessScore,
-      missingFields: submission.missingFields,
-    }))
-  const verifiedCount = submissionItems.filter((submission) => submission.status === 'verified').length
-  const completeCount = submissionItems.filter((submission) => submission.completenessScore === 100).length
-
-  return {
-    generatedAt: new Date().toISOString(),
-    statement: statementPayload(data.statement),
-    submissions: submissionItems,
-    productMappings: data.productMappings.map(productMappingPayload),
-    readiness: {
-      ready: submissionItems.length > 0 && submissionItems.every((submission) => submission.status === 'verified' && submission.completenessScore === 100),
-      submissionCount: submissionItems.length,
-      verifiedCount,
-      completeCount,
-      gaps,
-      warnings: data.productMappings.some((mapping) => hasMissingSpecies(mapping))
-        ? ['eudr.warnings.speciesMissing']
-        : [],
-    },
-    riskAssessment: riskAssessmentPayload(data.latestRiskAssessment),
-    mitigationActions: data.mitigationActions.map(mitigationActionPayload),
-    plots: data.plots.map(plotPayload),
-    lifecycle: lifecyclePayload(data.statement),
-    referencedStatements: data.statement.referencedStatements ?? [],
-  }
-}
-
 function buildGeoJsonPacket(data: Exclude<Awaited<ReturnType<typeof loadExportData>>, { response: Response }>) {
   const features: GeoJsonFeature[] = []
-  for (const plot of data.plots) {
+  for (const plot of data.packet.plots) {
     const geometry = normalizeGeometry(plot.geometry)
     if (!geometry) continue
     features.push({
@@ -473,17 +177,13 @@ function buildGeoJsonPacket(data: Exclude<Awaited<ReturnType<typeof loadExportDa
     })
   }
 
-  for (const submission of data.submissions) {
-    const geometry = normalizeGeometry(submission.geolocation)
-    if (!geometry) continue
-    features.push({
-      type: 'Feature',
-      geometry,
-      properties: {
-        submissionId: submission.id,
-        source: 'submission_geolocation',
-      },
-    })
+  for (const submission of data.packet.submissions) {
+    for (const feature of validatedGeolocations(submission.geolocation)) {
+      features.push({
+        ...feature,
+        properties: { ...feature.properties, submissionId: submission.id, source: 'submission_geolocation' },
+      })
+    }
   }
 
   return {
@@ -520,7 +220,7 @@ export async function GET(
     })
   }
 
-  return Response.json(buildJsonPacket(data))
+  return Response.json(data.packet)
 }
 
 const errorSchema = z.object({
@@ -534,6 +234,9 @@ const referencedStatementResponseSchema = z.object({
 
 const exportResponseSchema = z.object({
   generatedAt: z.string(),
+  source: z.string(),
+  packetVersion: z.number(),
+  documentVersions: z.array(z.object({ id: z.string(), submissionId: z.string(), version: z.string(), createdAt: z.string(), size: z.number() })),
   statement: z.object({
     id: z.string().uuid(),
     title: z.string(),
@@ -600,6 +303,8 @@ const exportResponseSchema = z.object({
   })),
   readiness: z.object({
     ready: z.boolean(),
+    evidenceComplete: z.boolean(),
+    reasons: z.array(z.string()),
     submissionCount: z.number(),
     verifiedCount: z.number(),
     completeCount: z.number(),
@@ -619,6 +324,7 @@ const exportResponseSchema = z.object({
       tier: z.string(),
     })),
     overallTier: z.enum(EUDR_RISK_TIERS),
+    evidenceDigest: z.string().nullable(),
     criteria: z.record(z.string(), z.unknown()),
     conclusion: z.enum(EUDR_RISK_CONCLUSIONS),
     isSimplified: z.boolean(),

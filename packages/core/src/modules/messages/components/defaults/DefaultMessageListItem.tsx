@@ -1,32 +1,44 @@
 "use client"
 
 import type { MessageListItemProps } from '@open-mercato/shared/modules/messages/types'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime, formatDisplayTime, todayInZone } from '@open-mercato/ui/primitives/date-format'
+import { resolveDisplayTimeZone, useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { CheckCircle2, FileText, Paperclip, Zap } from 'lucide-react'
+import type { ResolvedDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/types'
 
-function formatDateTime(value: Date | null, unknownDate: string): string {
-  if (!value) return unknownDate
-  if (Number.isNaN(value.getTime())) return unknownDate
-  return value.toLocaleString()
+function formatDateTime(
+  value: Date | null,
+  unknownDate: string,
+  locale: string,
+  settings: ResolvedDateLocaleSettings,
+): string {
+  return formatDisplayDateTime(value, locale, settings) ?? unknownDate
 }
 
-function formatSentTime(value: Date | null, unknownDate: string): string {
+function formatSentTime(
+  value: Date | null,
+  unknownDate: string,
+  locale: string,
+  settings: ResolvedDateLocaleSettings,
+): string {
   if (!value) return unknownDate
   if (Number.isNaN(value.getTime())) return unknownDate
 
-  const now = new Date()
-  const isSameDay = now.toDateString() === value.toDateString()
-  if (isSameDay) {
-    return value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const timeZone = resolveDisplayTimeZone(settings)
+  const today = todayInZone(timeZone)
+  const sentDay = todayInZone(timeZone, value)
+  if (today === sentDay) {
+    return formatDisplayTime(value, locale, settings) ?? unknownDate
   }
 
-  const isSameYear = now.getFullYear() === value.getFullYear()
+  const isSameYear = today.slice(0, 4) === sentDay.slice(0, 4)
   if (isSameYear) {
-    return value.toLocaleDateString([], { month: 'short', day: 'numeric' })
+    return value.toLocaleDateString(settings.locale ?? locale, { month: 'short', day: 'numeric', timeZone })
   }
 
-  return value.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })
+  return value.toLocaleDateString(settings.locale ?? locale, { year: 'numeric', month: 'short', day: 'numeric', timeZone })
 }
 
 function truncateWords(value: string, maxWords: number): string {
@@ -39,12 +51,42 @@ function truncateWords(value: string, maxWords: number): string {
 
 export function DefaultMessageListItem({ message, onClick }: MessageListItemProps) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const senderLabel = message.senderName?.trim() || t('messages.list.noRecipient', '(No recipient)')
   const subject = message.subject.trim() || t('messages.list.noSubject', '(No subject)')
   const unknownDate = t('messages.unknownDate', 'Unknown date')
-  const notSentYet = '—'
-  const absoluteSentAt = message.isDraft ? notSentYet : formatDateTime(message.sentAt, unknownDate)
-  const sentAtLabel = message.isDraft ? notSentYet : formatSentTime(message.sentAt, unknownDate)
+  const draftStatusLabel = t('messages.status.draft', 'Draft')
+  const scheduledLabel = message.scheduledAt
+    ? t('messages.detail.scheduledFor', 'Scheduled for {date}', { date: formatDateTime(message.scheduledAt, unknownDate, locale, dateLocaleSettings) })
+    : null
+  const absoluteSentAt = scheduledLabel ?? (
+    message.isDraft
+      ? null
+      : formatDateTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  )
+  const sentAtLabel = scheduledLabel ?? (
+    message.isDraft
+      ? draftStatusLabel
+      : formatSentTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  )
+  const ariaLabel = scheduledLabel
+    ? t('messages.openDraftDetailedA11y', 'Open draft {subject}, {sender}, {status}', {
+        subject,
+        sender: senderLabel,
+        status: scheduledLabel,
+      })
+    : message.isDraft
+      ? t('messages.openDraftDetailedA11y', 'Open draft {subject}, {sender}, {status}', {
+          subject,
+          sender: senderLabel,
+          status: draftStatusLabel,
+        })
+      : t('messages.openMessageDetailedA11y', 'Open message {subject} from {sender}, sent {sentAt}', {
+          subject,
+          sender: senderLabel,
+          sentAt: absoluteSentAt ?? unknownDate,
+        })
   const bodyPreview = truncateWords(message.body || '', 16)
 
   return (
@@ -55,11 +97,7 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
       )}
       role="button"
       tabIndex={0}
-      aria-label={t('messages.openMessageDetailedA11y', 'Open message {subject} from {sender}, sent {sentAt}', {
-        subject,
-        sender: senderLabel,
-        sentAt: absoluteSentAt,
-      })}
+      aria-label={ariaLabel}
       onClick={onClick}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -68,8 +106,8 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
         }
       }}
     >
-      <div className="flex items-center gap-3">
-        <span className={cn('w-40 flex-shrink-0 truncate text-sm md:w-56', message.unread ? 'font-semibold' : 'font-normal')}>
+      <div className="flex min-w-0 items-center gap-3">
+        <span className={cn('w-28 flex-shrink-0 truncate text-sm sm:w-40 md:w-56', message.unread ? 'font-semibold' : 'font-normal')}>
           {senderLabel}
         </span>
 
@@ -95,8 +133,8 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
         </div>
 
         <span
-          className={cn('flex-shrink-0 text-xs', message.unread ? 'font-semibold text-foreground' : 'font-normal text-muted-foreground')}
-          title={absoluteSentAt}
+          className={cn('flex-shrink-0 whitespace-nowrap text-xs', message.unread ? 'font-semibold text-foreground' : 'font-normal text-muted-foreground')}
+          title={scheduledLabel ?? (message.isDraft ? draftStatusLabel : (absoluteSentAt ?? unknownDate))}
         >
           {sentAtLabel}
         </span>

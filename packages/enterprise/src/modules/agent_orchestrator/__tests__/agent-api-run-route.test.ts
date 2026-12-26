@@ -2,7 +2,7 @@
 import { NextResponse } from 'next/server'
 import { POST, metadata } from '../api/agent-api/agents/[id]/run/route'
 import { AgentCallSettingsUnsupportedError, AgentInvokeDeniedError, AGENT_INVOKE_DENIED_CODE } from '../lib/runtime/errors'
-import { AgentNotFoundError } from '../lib/runtime/agentRuntime'
+import { AgentNotFoundError } from '../lib/runtime/errors'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
@@ -62,6 +62,7 @@ function verified(scope: string) {
       scope,
       grantId: GRANT,
     },
+    agentPrincipalId: 'principal-ext-1',
     actorUserId: AGENT_USER,
     onBehalfOfUserId: HUMAN,
     scopes: scope.split(' ').filter(Boolean),
@@ -228,7 +229,7 @@ describe('POST /agent-api/agents/:id/run', () => {
       organizationId: ORG,
       userId: AGENT_USER,
       invoker: { kind: 'agent_token', agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN, grantId: GRANT },
-      runAs: { agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN },
+      runAs: { agentPrincipalId: 'principal-ext-1', agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN },
       entryPoint: 'agent_api',
       correlationId: 'corr-42',
     })

@@ -12,7 +12,7 @@ import type { JsonValue } from '@open-mercato/shared/lib/json'
 export type WarehouseLocationType = 'zone' | 'aisle' | 'rack' | 'bin' | 'slot' | 'dock' | 'staging'
 export type InventoryStrategy = 'fifo' | 'lifo' | 'fefo'
 export type InventoryLotStatus = 'available' | 'hold' | 'quarantine' | 'expired'
-export type InventoryReservationSourceType = 'order' | 'transfer' | 'manual'
+export type InventoryReservationSourceType = 'order' | 'transfer' | 'manual' | 'checkout'
 export type InventoryReservationStatus = 'active' | 'released' | 'fulfilled'
 export type InventoryMovementType =
   | 'receipt'
@@ -499,6 +499,7 @@ export class ReceivingLine extends WmsScopedEntity {
     | 'rejectionReason'
     | 'receivedQty'
     | 'qcStatus'
+    | 'appliedReceiveIdempotencyKeys'
 
   @ManyToOne(() => Asn, { fieldName: 'asn_id' })
   asn!: Asn
@@ -526,6 +527,9 @@ export class ReceivingLine extends WmsScopedEntity {
 
   @Property({ name: 'rejection_reason', type: 'text', nullable: true })
   rejectionReason?: string | null
+
+  @Property({ name: 'applied_receive_idempotency_keys', type: 'jsonb', nullable: true })
+  appliedReceiveIdempotencyKeys?: string[] | null
 }
 
 @Entity({ tableName: 'wms_putaway_tasks' })

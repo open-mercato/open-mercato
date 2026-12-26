@@ -9,9 +9,18 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { AiPendingActionRepository } from '../../../../../data/repositories/AiPendingActionRepository'
 import { hasRequiredFeatures } from '../../../../../lib/auth'
 import { serializePendingActionForClient } from '../../../../../lib/pending-action-client'
-import { AI_PENDING_ACTION_APPROVE_FEATURE } from '../../../../../lib/pending-action-types'
+import {
+  AI_PENDING_ACTION_APPROVE_FEATURE,
+  AiPendingActionStateError,
+} from '../../../../../lib/pending-action-types'
 import { checkStatusAndExpiry } from '../../../../../lib/pending-action-recheck'
 import { executePendingActionCancel } from '../../../../../lib/pending-action-cancel'
+import {
+  resolvePendingActionAlreadyResolvedMessage,
+  resolvePendingActionExpiredMessage,
+  resolvePendingActionNotFoundMessage,
+} from '../../../../../lib/pending-action-messages'
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -163,18 +172,16 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
 
     const em = container.resolve<EntityManager>('em')
     const repo = new AiPendingActionRepository(em)
-    const row = await repo.getByIdForApprover(
-      pendingActionId,
-      { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
-      {
-        userId: auth.sub,
-        canApproveAny: hasRequiredFeatures(
-          [AI_PENDING_ACTION_APPROVE_FEATURE],
-          acl.features,
-          acl.isSuperAdmin,
-        ),
-      },
-    )
+    const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
+    const viewer = {
+      userId: auth.sub,
+      canApproveAny: hasRequiredFeatures(
+        [AI_PENDING_ACTION_APPROVE_FEATURE],
+        acl.features,
+        acl.isSuperAdmin,
+      ),
+    }
+    const row = await repo.getByIdForApprover(pendingActionId, scope, viewer)
     if (!row) {
       return jsonError(
         404,
@@ -193,44 +200,62 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     }
 
     const statusCheck = checkStatusAndExpiry(row)
-    if (!statusCheck.ok) {
-      // Expired short-circuit: flip to `expired` + emit `ai.action.expired`
-      // so Step 5.12 does not race to do it. Return 409 so the client
-      // surfaces the TTL loss rather than silently cancelling.
-      if (statusCheck.code === 'expired') {
-        const cancelResult = await executePendingActionCancel({
-          action: row,
-          ctx: {
-            tenantId: auth.tenantId,
-            organizationId: auth.orgId ?? null,
-            userId: auth.sub,
-            container,
-          },
-          repo,
-        })
-        return jsonError(409, statusCheck.message, 'expired', {
-          pendingAction: serializePendingActionForClient(cancelResult.row),
-        })
-      }
+    if (!statusCheck.ok && statusCheck.code !== 'expired') {
       return jsonError(statusCheck.status, statusCheck.message, statusCheck.code, statusCheck.extra)
     }
 
-    const cancelResult = await executePendingActionCancel({
-      action: row,
-      ctx: {
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
-        userId: auth.sub,
-        container,
-      },
-      reason: parsedBody.reason,
-      repo,
-    })
+    const cancelCtx = {
+      tenantId: auth.tenantId,
+      organizationId: auth.orgId ?? null,
+      userId: auth.sub,
+      container,
+    }
+    let cancelResult
+    try {
+      cancelResult = await executePendingActionCancel(
+        !statusCheck.ok && statusCheck.code === 'expired'
+          ? { action: row, ctx: cancelCtx, repo }
+          : { action: row, ctx: cancelCtx, reason: parsedBody.reason, repo },
+      )
+    } catch (error) {
+      if (!(error instanceof AiPendingActionStateError)) throw error
+      const current = await repo.getByIdForApprover(pendingActionId, scope, viewer)
+      if (!current) {
+        return jsonError(
+          404,
+          await resolvePendingActionNotFoundMessage(),
+          'pending_action_not_found',
+        )
+      }
+      if (current.status === 'cancelled') {
+        return NextResponse.json({
+          ok: true,
+          pendingAction: serializePendingActionForClient(current),
+        })
+      }
+      if (current.status === 'expired') {
+        return jsonError(
+          409,
+          await resolvePendingActionExpiredMessage(),
+          'expired',
+          { pendingAction: serializePendingActionForClient(current) },
+        )
+      }
+      return jsonError(
+        409,
+        await resolvePendingActionAlreadyResolvedMessage(),
+        'invalid_status',
+        {
+          status: current.status,
+          pendingAction: serializePendingActionForClient(current),
+        },
+      )
+    }
 
     if (cancelResult.status === 'expired') {
       return jsonError(
         409,
-        'Pending action has expired. The model must re-propose the mutation.',
+        await resolvePendingActionExpiredMessage(),
         'expired',
         { pendingAction: serializePendingActionForClient(cancelResult.row) },
       )
@@ -242,10 +267,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     })
   } catch (error) {
     logger.error('AI Pending Action CANCEL — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to cancel pending action.',
-      'cancel_internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.pending_action_cancel_failed')
+    return jsonError(500, 'Failed to cancel pending action.', 'cancel_internal_error')
   }
 }

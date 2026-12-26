@@ -4,7 +4,13 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { emitOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import {
+  confirmOrganizationSwitch,
+  emitOrganizationScopeChanged,
+  subscribeOrganizationScopeSync,
+  type OrganizationScopeChangedDetail,
+  type OrganizationScopeSyncResult,
+} from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { OrganizationSelect, type OrganizationTreeNode } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
 import { TenantSelect, type TenantRecord } from '@open-mercato/core/modules/directory/components/TenantSelect'
 import { Building2, Check, ChevronDown, Settings2 } from 'lucide-react'
@@ -138,6 +144,9 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
   const router = useRouter()
   const pathname = usePathname()
   const t = useT()
+  const translateRef = React.useRef(t)
+  translateRef.current = t
+  const activeLoadAbortRef = React.useRef<{ current: boolean } | null>(null)
   const [state, setState] = React.useState<SwitcherState>({ status: 'loading' })
   const [cookieState, setCookieState] = React.useState<SelectedCookieState>(() => readSelectedOrganizationCookie())
   const [tenantCookieState, setTenantCookieState] = React.useState<TenantCookieState>(() => readSelectedTenantCookie())
@@ -196,142 +205,244 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
 
   const handleChange = React.useCallback((next: string | null) => {
     const tenantId = state.status === 'ready' ? state.tenantId ?? null : tenantValue || null
-    persistSelection(tenantId, next, { refresh: true })
-  }, [persistSelection, state, tenantValue])
+    if ((next || null) === (value || null)) {
+      persistSelection(tenantId, next, { refresh: true })
+      return
+    }
+    void confirmOrganizationSwitch().then((allowed) => {
+      if (!allowed) return
+      persistSelection(tenantId, next, { refresh: true })
+    })
+  }, [persistSelection, state, tenantValue, value])
 
-  type LoadOptions = { tenantId?: string | null; abortRef?: { current: boolean }; refreshAfter?: boolean }
+  type LoadOptions = {
+    tenantId?: string | null
+    abortRef?: { current: boolean }
+    refreshAfter?: boolean
+    onSettled?: (result: OrganizationScopeSyncResult) => void
+  }
 
   const load = React.useCallback(async (options?: LoadOptions) => {
     const abortRef = options?.abortRef
+    let settled = false
+    const settle = (result: OrganizationScopeSyncResult) => {
+      if (settled) return
+      settled = true
+      options?.onSettled?.(result)
+    }
     const targetTenant = typeof options?.tenantId === 'string' && options.tenantId.trim().length > 0 ? options.tenantId.trim() : null
     setState({ status: 'loading' })
     try {
-      const params = new URLSearchParams()
-      if (targetTenant) params.set('tenantId', targetTenant)
-      const search = params.toString()
-      const url = `/api/directory/organization-switcher${search ? `?${search}` : ''}`
-      const call = await apiCall<OrganizationSwitcherPayload>(url)
-      if (abortRef?.current) return
-      if (call.status === 401 || call.status === 403) {
-        setState({ status: 'hidden' })
-        return
-      }
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('organizationSwitcher.error', 'Failed to load'))
-      }
-      const json = (call.result ?? {}) as OrganizationSwitcherPayload
-      if (abortRef?.current) return
-      const rawItems = Array.isArray(json.items) ? json.items : []
-      const selected = typeof json.selectedId === 'string' ? json.selectedId : null
-      const manage = Boolean(json.canManage)
-      const resolvedTenantId = typeof json.tenantId === 'string' && json.tenantId.trim().length > 0 ? json.tenantId.trim() : null
-      const tenantList = Array.isArray(json.tenants)
-        ? (json.tenants as unknown[]).map((entry) => {
-            if (!entry || typeof entry !== 'object') return null
-            const record = entry as Record<string, unknown>
-            const id = typeof record.id === 'string' ? record.id : null
-            if (!id) return null
-            const name = typeof record.name === 'string' && record.name.length > 0 ? record.name : id
-            const isActive = record.isActive !== false
-            return { id, name, isActive }
-          }).filter((tenant): tenant is TenantRecord => tenant !== null)
-        : []
-      const cookieInfo = cookieStateRef.current
-      const shouldFallbackToFirst =
-        !selected
-        && (
-          !cookieInfo.hasCookie
-          || (cookieInfo.raw !== null && cookieInfo.raw !== ALL_ORGANIZATIONS_COOKIE_VALUE)
-        )
-      const fallbackSelected = selected ?? (shouldFallbackToFirst ? findFirstSelectable(rawItems) : null)
-      const isSuperAdmin = Boolean(json.isSuperAdmin)
-      const canViewAllOrganizations = Boolean(json.canViewAllOrganizations)
-      if (!rawItems.length && !manage && !isSuperAdmin && tenantList.length === 0) {
-        setState({ status: 'hidden' })
-        if (fallbackSelected) {
-          persistSelection(resolvedTenantId, fallbackSelected, { refresh: false })
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        // Read live cookies right before and after the request so an external cookie update
+        // (for example switching to `__all__` in another tab or before a reload) is never
+        // misinterpreted against stale mount-time state and overwritten with a fallback org.
+        const requestOrgCookie = typeof document !== 'undefined' ? readSelectedOrganizationCookie() : cookieStateRef.current
+        const requestTenantCookie = typeof document !== 'undefined' ? readSelectedTenantCookie() : tenantCookieRef.current
+        const params = new URLSearchParams()
+        if (targetTenant) params.set('tenantId', targetTenant)
+        const search = params.toString()
+        const url = `/api/directory/organization-switcher${search ? `?${search}` : ''}`
+        const call = await apiCall<OrganizationSwitcherPayload>(url)
+        if (abortRef?.current) {
+          settle({ ok: false, scope: null, aborted: true })
+          return
         }
+        if (call.status === 401 || call.status === 403) {
+          setState({ status: 'hidden' })
+          settle({ ok: false, scope: null })
+          return
+        }
+        if (!call.ok) {
+          await raiseCrudError(call.response, translateRef.current('organizationSwitcher.error', 'Failed to load'))
+        }
+        const json = (call.result ?? {}) as OrganizationSwitcherPayload
+        if (abortRef?.current) {
+          settle({ ok: false, scope: null, aborted: true })
+          return
+        }
+        const liveOrgCookie = typeof document !== 'undefined' ? readSelectedOrganizationCookie() : cookieStateRef.current
+        const liveTenantCookie = typeof document !== 'undefined' ? readSelectedTenantCookie() : tenantCookieRef.current
+        const orgCookieChangedInFlight =
+          liveOrgCookie.hasCookie !== requestOrgCookie.hasCookie
+          || liveOrgCookie.raw !== requestOrgCookie.raw
+        const tenantCookieChangedInFlight =
+          liveTenantCookie.hasCookie !== requestTenantCookie.hasCookie
+          || liveTenantCookie.raw !== requestTenantCookie.raw
+        if (orgCookieChangedInFlight || tenantCookieChangedInFlight) {
+          cookieStateRef.current = liveOrgCookie
+          tenantCookieRef.current = liveTenantCookie
+          setCookieState(liveOrgCookie)
+          setTenantCookieState(liveTenantCookie)
+          if (attempt === 0) continue
+          setState({ status: 'error' })
+          settle({ ok: false, scope: null })
+          return
+        }
+        if (
+          liveOrgCookie.hasCookie !== cookieStateRef.current.hasCookie
+          || liveOrgCookie.raw !== cookieStateRef.current.raw
+        ) {
+          cookieStateRef.current = liveOrgCookie
+          setCookieState(liveOrgCookie)
+        }
+        if (
+          liveTenantCookie.hasCookie !== tenantCookieRef.current.hasCookie
+          || liveTenantCookie.raw !== tenantCookieRef.current.raw
+        ) {
+          tenantCookieRef.current = liveTenantCookie
+          setTenantCookieState(liveTenantCookie)
+        }
+        const rawItems = Array.isArray(json.items) ? json.items : []
+        const selected = typeof json.selectedId === 'string' ? json.selectedId : null
+        const manage = Boolean(json.canManage)
+        const resolvedTenantId = typeof json.tenantId === 'string' && json.tenantId.trim().length > 0 ? json.tenantId.trim() : null
+        const tenantList = Array.isArray(json.tenants)
+          ? (json.tenants as unknown[]).map((entry) => {
+              if (!entry || typeof entry !== 'object') return null
+              const record = entry as Record<string, unknown>
+              const id = typeof record.id === 'string' ? record.id : null
+              if (!id) return null
+              const name = typeof record.name === 'string' && record.name.length > 0 ? record.name : id
+              const isActive = record.isActive !== false
+              return { id, name, isActive }
+            }).filter((tenant): tenant is TenantRecord => tenant !== null)
+          : []
+        const cookieInfo = liveOrgCookie
+        const shouldFallbackToFirst =
+          !selected
+          && (
+            !cookieInfo.hasCookie
+            || (cookieInfo.raw !== null && cookieInfo.raw !== ALL_ORGANIZATIONS_COOKIE_VALUE)
+          )
+        const fallbackSelected = selected ?? (shouldFallbackToFirst ? findFirstSelectable(rawItems) : null)
+        const isSuperAdmin = Boolean(json.isSuperAdmin)
+        const canViewAllOrganizations = Boolean(json.canViewAllOrganizations)
+        if (!rawItems.length && !manage && !isSuperAdmin && tenantList.length === 0) {
+          setState({ status: 'hidden' })
+          if (fallbackSelected) {
+            persistSelection(resolvedTenantId, fallbackSelected, { refresh: false })
+          }
+          settle({ ok: true, scope: { organizationId: fallbackSelected, tenantId: resolvedTenantId ?? null } })
+          if (options?.refreshAfter) {
+            try { router.refresh() } catch {}
+          }
+          return
+        }
+        setState({
+          status: 'ready',
+          nodes: rawItems as OrganizationMenuNode[],
+          selectedId: fallbackSelected,
+          canManage: manage,
+          canViewAllOrganizations,
+          tenantId: resolvedTenantId,
+          tenants: tenantList,
+          isSuperAdmin,
+        })
+        const currentTenantCookie = liveTenantCookie
+        const initialServerScope = !targetTenant && !cookieInfo.hasCookie && !currentTenantCookie.hasCookie
+          && selected && selected === initialOrganizationId && resolvedTenantId && resolvedTenantId === initialTenantId
+          ? { organizationId: selected, tenantId: resolvedTenantId }
+          : undefined
+        if (resolvedTenantId !== null) {
+          if (!currentTenantCookie.hasCookie || currentTenantCookie.value !== resolvedTenantId) {
+            persistTenant(resolvedTenantId, { refresh: false })
+          }
+        } else if (currentTenantCookie.hasCookie && currentTenantCookie.value === '') {
+          // Covers a cookie left blank by an earlier build. The old condition was `value !== ''`,
+          // which excluded exactly the blank cookie it needed to clear; scoping to `value === ''`
+          // clears it without discarding an explicit tenant selection.
+          persistTenant(null, { refresh: false })
+        }
+        const currentCookie = liveOrgCookie
+        if (fallbackSelected) {
+          // With no tenant to match, an absent cookie is the correct state — the blank cookie this
+          // used to compare against is exactly what is no longer written.
+          const tenantMatches = resolvedTenantId === null
+            ? true
+            : currentTenantCookie.hasCookie && currentTenantCookie.value === resolvedTenantId
+          if (
+            !currentCookie.hasCookie ||
+            currentCookie.value !== fallbackSelected ||
+            currentCookie.raw !== fallbackSelected ||
+            !tenantMatches
+          ) {
+            persistSelection(resolvedTenantId, fallbackSelected, { refresh: false, initialServerScope })
+          } else {
+            emitOrganizationScopeChanged({ organizationId: fallbackSelected, tenantId: resolvedTenantId ?? null })
+          }
+        } else {
+          if (
+            !currentCookie.hasCookie ||
+            currentCookie.raw !== ALL_ORGANIZATIONS_COOKIE_VALUE ||
+            currentCookie.value !== '' ||
+            (resolvedTenantId !== null && currentTenantCookie.value !== resolvedTenantId)
+          ) {
+            persistSelection(resolvedTenantId, null, { refresh: false })
+          } else {
+            emitOrganizationScopeChanged({ organizationId: null, tenantId: resolvedTenantId ?? null })
+          }
+        }
+        settle({ ok: true, scope: { organizationId: fallbackSelected, tenantId: resolvedTenantId ?? null } })
         if (options?.refreshAfter) {
           try { router.refresh() } catch {}
         }
         return
       }
-      setState({
-        status: 'ready',
-        nodes: rawItems as OrganizationMenuNode[],
-        selectedId: fallbackSelected,
-        canManage: manage,
-        canViewAllOrganizations,
-        tenantId: resolvedTenantId,
-        tenants: tenantList,
-        isSuperAdmin,
-      })
-      const currentTenantCookie = tenantCookieRef.current
-      const initialServerScope = !targetTenant && !cookieInfo.hasCookie && !currentTenantCookie.hasCookie
-        && selected && selected === initialOrganizationId && resolvedTenantId && resolvedTenantId === initialTenantId
-        ? { organizationId: selected, tenantId: resolvedTenantId }
-        : undefined
-      if (resolvedTenantId !== null) {
-        if (!currentTenantCookie.hasCookie || currentTenantCookie.value !== resolvedTenantId) {
-          persistTenant(resolvedTenantId, { refresh: false })
-        }
-      } else if (currentTenantCookie.hasCookie && currentTenantCookie.value === '') {
-        // Covers a cookie left blank by an earlier build. The old condition was `value !== ''`,
-        // which excluded exactly the blank cookie it needed to clear; scoping to `value === ''`
-        // clears it without discarding an explicit tenant selection.
-        persistTenant(null, { refresh: false })
-      }
-      const currentCookie = cookieStateRef.current
-      if (fallbackSelected) {
-        // With no tenant to match, an absent cookie is the correct state — the blank cookie this
-        // used to compare against is exactly what is no longer written.
-        const tenantMatches = resolvedTenantId === null
-          ? true
-          : currentTenantCookie.hasCookie && currentTenantCookie.value === resolvedTenantId
-        if (
-          !currentCookie.hasCookie ||
-          currentCookie.value !== fallbackSelected ||
-          currentCookie.raw !== fallbackSelected ||
-          !tenantMatches
-        ) {
-          persistSelection(resolvedTenantId, fallbackSelected, { refresh: false, initialServerScope })
-        } else {
-          emitOrganizationScopeChanged({ organizationId: fallbackSelected, tenantId: resolvedTenantId ?? null })
-        }
-      } else {
-        if (
-          !currentCookie.hasCookie ||
-          currentCookie.raw !== ALL_ORGANIZATIONS_COOKIE_VALUE ||
-          currentCookie.value !== '' ||
-          (resolvedTenantId !== null && currentTenantCookie.value !== resolvedTenantId)
-        ) {
-          persistSelection(resolvedTenantId, null, { refresh: false })
-        } else {
-          emitOrganizationScopeChanged({ organizationId: null, tenantId: resolvedTenantId ?? null })
-        }
-      }
-      if (options?.refreshAfter) {
-        try { router.refresh() } catch {}
-      }
+      settle({ ok: false, scope: null })
     } catch {
-      if (abortRef?.current) return
+      if (abortRef?.current) {
+        settle({ ok: false, scope: null, aborted: true })
+        return
+      }
       setState({ status: 'error' })
+      settle({ ok: false, scope: null })
     }
-  }, [initialOrganizationId, initialTenantId, persistSelection, persistTenant, router, t])
+  }, [initialOrganizationId, initialTenantId, persistSelection, persistTenant, router])
+
+  const startLoad = React.useCallback((options?: Omit<LoadOptions, 'abortRef'>) => {
+    if (activeLoadAbortRef.current) {
+      activeLoadAbortRef.current.current = true
+    }
+    const abortRef = { current: false }
+    activeLoadAbortRef.current = abortRef
+    void load({ ...options, abortRef })
+    return abortRef
+  }, [load])
 
   const handleTenantChange = React.useCallback((nextTenantId: string | null) => {
     const normalized = typeof nextTenantId === 'string' && nextTenantId.trim().length > 0 ? nextTenantId.trim() : null
     const currentTenant = state.status === 'ready' ? state.tenantId : (tenantValue || null)
     if ((currentTenant ?? null) === (normalized ?? null)) return
-    persistTenant(normalized, { refresh: false })
-    load({ tenantId: normalized ?? undefined, refreshAfter: true })
-  }, [load, persistTenant, state, tenantValue])
+    void confirmOrganizationSwitch().then((allowed) => {
+      if (!allowed) return
+      persistTenant(normalized, { refresh: false })
+      startLoad({ tenantId: normalized ?? undefined, refreshAfter: true })
+    })
+  }, [persistTenant, startLoad, state, tenantValue])
 
   React.useEffect(() => {
-    const abortRef = { current: false }
-    load({ abortRef })
-    return () => { abortRef.current = true }
-  }, [load, pathname])
+    const abortRef = startLoad()
+    return () => {
+      abortRef.current = true
+      if (activeLoadAbortRef.current === abortRef) {
+        activeLoadAbortRef.current = null
+      }
+    }
+  }, [pathname, startLoad])
+
+  React.useEffect(() => {
+    return subscribeOrganizationScopeSync((detail) => {
+      startLoad({ refreshAfter: true, onSettled: detail.onSettled })
+    })
+  }, [startLoad])
+
+  React.useEffect(() => () => {
+    if (activeLoadAbortRef.current) {
+      activeLoadAbortRef.current.current = true
+      activeLoadAbortRef.current = null
+    }
+  }, [])
 
   const nodes = React.useMemo<OrganizationTreeNode[]>(() => {
     if (state.status !== 'ready') return []

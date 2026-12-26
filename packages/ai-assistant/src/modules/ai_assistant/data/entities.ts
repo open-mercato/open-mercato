@@ -125,6 +125,16 @@ export class AiAgentPromptOverride {
   name: 'ai_pending_actions_tenant_org_status_channel_created_idx',
   properties: ['tenantId', 'organizationId', 'status', 'channel', 'createdAt'],
 })
+@Index({
+  name: 'ai_pending_actions_terminal_age_idx',
+  expression:
+    'create index "ai_pending_actions_terminal_age_idx" on "ai_pending_actions" ((coalesce("resolved_at", "created_at"))) where "status" in (\'confirmed\', \'cancelled\', \'expired\', \'failed\')',
+})
+@Index({
+  name: 'ai_pending_actions_attachment_ids_gin_idx',
+  expression:
+    'create index "ai_pending_actions_attachment_ids_gin_idx" on "ai_pending_actions" using gin ("attachment_ids") where "attachment_ids" <> \'[]\'::jsonb',
+})
 export class AiPendingAction {
   [OptionalProps]?:
     | 'createdAt'
@@ -580,9 +590,9 @@ export class AiTokenUsageDaily {
  * equals the MOST RESTRICTIVE of `{ code-declared, override }`. Escalation is
  * a code-level change and is rejected at the route layer.
  *
- * Hierarchy (most restrictive → least): `read-only` < `destructive-confirm-required`
- * < `confirm-required`. The route never allows an override to widen the
- * code-declared policy.
+ * Hierarchy (most restrictive → least): `read-only` < `confirm-required`
+ * < `destructive-confirm-required`. The route never allows an override to
+ * widen the code-declared policy.
  */
 /**
  * Tenant-scoped allowlist clipping which providers and models the runtime is
@@ -736,6 +746,11 @@ export class AiAgentMutationPolicyOverride {
 @Index({
   name: 'ai_chat_conversations_tenant_org_deleted_idx',
   properties: ['tenantId', 'organizationId', 'deletedAt'],
+})
+@Index({
+  name: 'ai_chat_conversations_deleted_at_idx',
+  expression:
+    'create index "ai_chat_conversations_deleted_at_idx" on "ai_chat_conversations" ("deleted_at") where "deleted_at" is not null',
 })
 export class AiChatConversation {
   [OptionalProps]?:
@@ -900,6 +915,16 @@ export class AiChatConversationParticipant {
   name: 'ai_chat_messages_tenant_org_deleted_idx',
   properties: ['tenantId', 'organizationId', 'deletedAt'],
 })
+@Index({
+  name: 'ai_chat_messages_deleted_at_idx',
+  expression:
+    'create index "ai_chat_messages_deleted_at_idx" on "ai_chat_messages" ("deleted_at") where "deleted_at" is not null',
+})
+@Index({
+  name: 'ai_chat_messages_attachment_ids_gin_idx',
+  expression:
+    'create index "ai_chat_messages_attachment_ids_gin_idx" on "ai_chat_messages" using gin ("attachment_ids") where "attachment_ids" is not null and "attachment_ids" <> \'[]\'::jsonb',
+})
 export class AiChatMessage {
   [OptionalProps]?:
     | 'createdAt'
@@ -977,6 +1002,7 @@ export class AiChatMessage {
 @Entity({ tableName: 'ai_moderation_flags' })
 @Index({ name: 'ai_moderation_flags_tenant_created_idx', properties: ['tenantId', 'createdAt'] })
 @Index({ name: 'ai_moderation_flags_tenant_user_idx', properties: ['tenantId', 'userId'] })
+@Index({ name: 'ai_moderation_flags_created_at_idx', properties: ['createdAt'] })
 export class AiModerationFlag {
   [OptionalProps]?: 'id' | 'createdAt' | 'organizationId'
 

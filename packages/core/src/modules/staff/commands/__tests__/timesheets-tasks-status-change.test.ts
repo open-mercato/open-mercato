@@ -194,13 +194,14 @@ function makeHarness(options: HarnessOptions = {}) {
 
 function ctxFor(
   em: unknown,
-  overrides: { tenantId?: string; expectedUpdatedAt?: string } = {},
+  overrides: { tenantId?: string; sub?: string; expectedUpdatedAt?: string; canManageProjects?: boolean } = {},
 ) {
+  const canManageProjects = overrides.canManageProjects ?? true
   const headers: Record<string, string> = {}
   if (overrides.expectedUpdatedAt) headers[OPTIMISTIC_LOCK_HEADER_NAME] = overrides.expectedUpdatedAt
   return {
     auth: {
-      sub: USER_ID,
+      sub: overrides.sub ?? USER_ID,
       tenantId: overrides.tenantId ?? TENANT_ID,
       orgId: ORG_ID,
       roles: [],
@@ -215,6 +216,16 @@ function ctxFor(
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() }
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures: jest.fn().mockResolvedValue(canManageProjects),
+            loadAcl: jest.fn().mockResolvedValue({
+              isSuperAdmin: false,
+              features: canManageProjects ? ['staff.timesheets.projects.manage'] : ['staff.timesheets.tasks.manage'],
+              organizations: [ORG_ID],
+            }),
+          }
+        }
         throw new Error(`[internal] unexpected resolve ${name}`)
       },
     } as unknown as AwilixContainer,
@@ -443,5 +454,27 @@ describe('staff.timesheets.tasks.status_change', () => {
     for (const entry of whereLog) {
       expect(entry.where).toMatchObject({ tenantId: TENANT_ID, organizationId: ORG_ID })
     }
+  })
+
+  it('404s before mutating or revealing version conflicts when caller lacks project write access', async () => {
+    const command = await loadStatusChangeCommand()
+    const { em, tasks } = makeHarness()
+
+    const { status } = await captureError(
+      command.execute(
+        { id: TASK_ID, taskStatusId: DONE_ID, position: 500 },
+        ctxFor(em, {
+          sub: 'api_key:non-member-key',
+          canManageProjects: false,
+          expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+        }),
+      ),
+    )
+
+    expect(status).toBe(404)
+    expect(tasks[0].taskStatusId).toBe(BACKLOG_ID)
+    expect(tasks[0].closedAt).toBeNull()
+    expect(tasks[0].position).toBe(1000)
+    expect(mockEmitStaffEvent).not.toHaveBeenCalled()
   })
 })

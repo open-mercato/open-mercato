@@ -18,6 +18,10 @@ import {
 } from '../openapi'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import {
+  canViewCatalogPricingForOrg,
+  resolveCatalogPricingViewAccess,
+} from '../../lib/pricingAccess'
 
 const rawBodySchema = z.object({}).passthrough()
 
@@ -29,6 +33,8 @@ const listSchema = z
     channelId: z.string().uuid().optional(),
     channelIds: z.string().optional(),
     id: z.string().uuid().optional(),
+    exactOrganizationId: z.string().uuid().optional(),
+    exactTenantId: z.string().uuid().optional(),
     search: z.string().optional(),
     isActive: z.string().optional(),
     withDeleted: z.coerce.boolean().optional(),
@@ -57,6 +63,8 @@ export function normalizeSearch(term?: string | null): string | null {
 
 export function buildOfferFilters(query: OfferListQuery): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
+  if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
+  if (query.exactTenantId) filters.tenant_id = { $eq: query.exactTenantId }
   const searchTerm = normalizeSearch(query.search)
   if (query.id) {
     filters.id = { $eq: query.id }
@@ -98,16 +106,58 @@ export async function decorateOffersWithDetails(
   if (!scopeTenantId) {
     throw new CrudHttpError(403, '[internal] Missing tenant scope for offer decoration')
   }
+  const isDenyAllOrgScope = Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0
+  const isAllOrgsUnrestrictedScope =
+    ctx.selectedOrganizationId === null && ctx.organizationIds === null
   const scopeOrgIds =
     Array.isArray(ctx.organizationIds) && ctx.organizationIds.length
       ? Array.from(new Set(ctx.organizationIds))
-      : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null)
-        ? [(ctx.selectedOrganizationId ?? ctx.auth?.orgId) as string]
-        : []
+      : isAllOrgsUnrestrictedScope || isDenyAllOrgScope
+        ? []
+        : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null)
+          ? [(ctx.selectedOrganizationId ?? ctx.auth?.orgId) as string]
+          : []
+  if (isDenyAllOrgScope || (!isAllOrgsUnrestrictedScope && scopeOrgIds.length === 0)) {
+    items.forEach((item) => {
+      item.product = null
+      item.prices = []
+      item.productChannelPrice = null
+      item.productDefaultPrices = []
+    })
+    return
+  }
   const scopeWhere: Record<string, unknown> = { tenantId: scopeTenantId }
   if (scopeOrgIds.length === 1) scopeWhere.organizationId = scopeOrgIds[0]
   else if (scopeOrgIds.length > 1) scopeWhere.organizationId = { $in: scopeOrgIds }
   const scope = { tenantId: scopeTenantId, organizationId: scopeOrgIds.length === 1 ? scopeOrgIds[0] : null }
+  const readOfferOrgId = (item: Record<string, unknown>): string | null => {
+    if (typeof item?.organizationId === 'string' && item.organizationId.trim()) return item.organizationId
+    if (typeof item?.organization_id === 'string' && item.organization_id.trim()) return item.organization_id
+    return null
+  }
+  const pricingAccess = await resolveCatalogPricingViewAccess({
+    container: ctx.container,
+    userId: ctx.auth?.sub,
+    tenantId: scopeTenantId,
+    organizationIds: items.map(readOfferOrgId).filter((id): id is string => !!id),
+    fallbackOrganizationId: ctx.selectedOrganizationId ?? (scopeOrgIds.length === 1 ? scopeOrgIds[0] : null),
+    selectionRejected: ctx.organizationScope?.selectionRejected,
+    telemetryCode: 'catalog.offers_pricing_acl_check_failed',
+  })
+  const allowedItems = items.filter((item) => canViewCatalogPricingForOrg(readOfferOrgId(item), pricingAccess))
+  const allowedOfferIds = allowedItems
+    .map((item) => (item?.id ? String(item.id) : null))
+    .filter((value): value is string => !!value)
+  const allowedProductIds = Array.from(new Set(
+    allowedItems
+      .map((item) => (item?.productId ? String(item.productId) : null))
+      .filter((value): value is string => !!value),
+  ))
+  const allowedOrgFilter =
+    scope.organizationId === null && pricingAccess.allowedOrganizationIds.size > 0
+      ? { organizationId: { $in: Array.from(pricingAccess.allowedOrganizationIds) } }
+      : {}
+  const priceScopeWhere = { ...scopeWhere, ...allowedOrgFilter }
   const [products, prices, defaultVariants] = await Promise.all([
     productIds.length
       ? em.find(
@@ -118,19 +168,19 @@ export async function decorateOffersWithDetails(
           },
         )
       : [],
-    offerIds.length
+    allowedOfferIds.length
       ? findWithDecryption(
           em,
           CatalogProductPrice,
-          { offer: { $in: offerIds }, ...scopeWhere },
+          { offer: { $in: allowedOfferIds }, ...priceScopeWhere },
           { populate: ['priceKind'] },
           scope,
         )
       : [],
-    productIds.length
+    allowedProductIds.length
       ? em.find(
           CatalogProductVariant,
-          { product: { $in: productIds }, isDefault: true, ...scopeWhere },
+          { product: { $in: allowedProductIds }, isDefault: true, ...priceScopeWhere },
           { fields: ['id', 'product'] },
         )
       : [],
@@ -230,34 +280,80 @@ export async function decorateOffersWithDetails(
       })
       .filter((value): value is string => !!value),
   ))
-  const channelFilterValues = channelIds.length ? [...channelIds, null] : [null]
-  const fallbackTargets: Array<Record<string, unknown>> = []
-  if (productIds.length) fallbackTargets.push({ product: { $in: productIds } })
+  const channelWhere: Record<string, unknown> = channelIds.length
+    ? {
+        $or: [
+          { channelId: { $in: channelIds } },
+          { channelId: null },
+        ],
+      }
+    : { channelId: null }
   const defaultVariantIds = Array.from(variantToProductMap.keys())
-  if (defaultVariantIds.length) fallbackTargets.push({ variant: { $in: defaultVariantIds } })
-  const fallbackEntries = fallbackTargets.length
+  const productFallbackEntries = allowedProductIds.length
     ? await findWithDecryption(
         em,
         CatalogProductPrice,
         {
           offer: null,
-          ...scopeWhere,
-          $and: [
-            { $or: fallbackTargets },
-            channelFilterValues.includes(null)
-              ? {
-                  $or: [
-                    { channelId: { $in: channelFilterValues.filter((id): id is string => typeof id === 'string') } },
-                    { channelId: null },
-                  ],
-                }
-              : { channelId: { $in: channelFilterValues } },
-          ],
+          product: { $in: allowedProductIds },
+          ...priceScopeWhere,
+          ...channelWhere,
         },
         { populate: ['priceKind'] },
         scope,
       )
     : []
+  // Exclude rows already matched by the product fallback lookup in SQL so overlapping
+  // product+variant fallback rows are not joined, hydrated, and decrypted twice.
+  const excludeMatchedProductsWhere: Record<string, unknown> | null = allowedProductIds.length
+    ? {
+        $or: [
+          { product: null },
+          { product: { $nin: allowedProductIds } },
+        ],
+      }
+    : null
+  const variantFallbackEntries = defaultVariantIds.length
+    ? await findWithDecryption(
+        em,
+        CatalogProductPrice,
+        {
+          offer: null,
+          variant: { $in: defaultVariantIds },
+          ...priceScopeWhere,
+          ...(excludeMatchedProductsWhere
+            ? channelIds.length
+              ? { $and: [channelWhere, excludeMatchedProductsWhere] }
+              : { ...channelWhere, ...excludeMatchedProductsWhere }
+            : channelWhere),
+        },
+        { populate: ['priceKind'] },
+        scope,
+      )
+    : []
+  let fallbackEntries: CatalogProductPrice[]
+  if (productFallbackEntries.length === 0) {
+    fallbackEntries = variantFallbackEntries
+  } else if (variantFallbackEntries.length === 0) {
+    fallbackEntries = productFallbackEntries
+  } else {
+    fallbackEntries = []
+    const seenFallbackIds = new Set<string>()
+    for (const entry of productFallbackEntries) {
+      if (entry.id) {
+        if (seenFallbackIds.has(entry.id)) continue
+        seenFallbackIds.add(entry.id)
+      }
+      fallbackEntries.push(entry)
+    }
+    for (const entry of variantFallbackEntries) {
+      if (entry.id) {
+        if (seenFallbackIds.has(entry.id)) continue
+        seenFallbackIds.add(entry.id)
+      }
+      fallbackEntries.push(entry)
+    }
+  }
   fallbackEntries.forEach((entry) => {
     const entryChannelId = typeof entry.channelId === 'string' && entry.channelId.length
       ? entry.channelId
@@ -320,6 +416,12 @@ export async function decorateOffersWithDetails(
   items.forEach((item) => {
     const productId = String(item?.productId ?? '')
     item.product = productId ? productMap.get(productId) ?? null : null
+    if (!canViewCatalogPricingForOrg(readOfferOrgId(item), pricingAccess)) {
+      item.prices = []
+      item.productChannelPrice = null
+      item.productDefaultPrices = []
+      return
+    }
     item.prices = priceMap.get(String(item?.id ?? '')) ?? []
     const rowChannelId = typeof item?.channelId === 'string'
       ? item.channelId
@@ -409,7 +511,7 @@ const crud = makeCrudRoute({
         const { translate } = await resolveTranslations()
         return parseScopedCommandInput(offerUpdateSchema, raw ?? {}, ctx, translate)
       },
-      response: () => ({ ok: true }),
+      response: ({ result }) => ({ ok: true, updatedAt: result?.updatedAt }),
     },
     delete: {
       commandId: 'catalog.offers.delete',
@@ -470,7 +572,7 @@ export const openApi = createCatalogCrudOpenApi({
   },
   update: {
     schema: offerUpdateSchema,
-    responseSchema: defaultOkResponseSchema,
+    responseSchema: defaultOkResponseSchema.extend({ updatedAt: z.string().optional() }),
     description: 'Updates an existing offer by id.',
   },
   del: {

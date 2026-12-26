@@ -86,7 +86,7 @@ describe('catalog bulk-create routes — organization scoping', () => {
     )
     expect(mockQueue.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({ scope: expect.objectContaining({ organizationId: 'org-b' }) }),
-      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS, jobType: 'catalog:product-bulk-create' },
     )
   })
 
@@ -295,4 +295,37 @@ describe('catalog bulk-create routes — organization scoping', () => {
       { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
     )
   })
+
+  it.each(['optionSchema', 'option_schema'] as const)(
+    'products/bulk-create rejects oversized legacy metadata.%s rows with 400 and localized issue paths before queueing',
+    async (legacyKey) => {
+      const response = await postProductsBulkCreate(
+        request('/api/catalog/products/bulk-create', {
+          items: [
+            {
+              title: 'Legacy ReDoS Product',
+              metadata: {
+                [legacyKey]: [{ title: `a${'-'.repeat(32_000)}a`, values: [] }],
+              },
+            },
+          ],
+        }),
+      )
+
+      expect(response.status).toBe(400)
+      await expect(response.json()).resolves.toEqual({
+        ok: false,
+        progressJobId: null,
+        message: 'Invalid payload',
+        errors: [
+          {
+            path: `items.0.metadata.${legacyKey}.0.title`,
+            message: 'Option title must be at most 255 characters.',
+          },
+        ],
+      })
+      expect(createJob).not.toHaveBeenCalled()
+      expect(mockQueue.enqueue).not.toHaveBeenCalled()
+    },
+  )
 })

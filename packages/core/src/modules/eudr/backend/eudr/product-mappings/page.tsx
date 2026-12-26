@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
+import { useRefusedUndoTokens } from '@open-mercato/ui/backend/operations/store'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -24,6 +25,7 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { EudrCommodity } from '../../../data/validators'
 import { commodityOptions, type ProductSnapshot } from '../../../components/formConfig'
 import { MappingSuggestionsDialog } from '../../../components/MappingSuggestionsDialog'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 type ProductMappingRow = {
   id: string
@@ -46,9 +48,7 @@ type ProductMappingsResponse = {
 
 function formatDateTime(value: string | null | undefined, emptyLabel: string, locale: string): string {
   if (!value) return emptyLabel
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return emptyLabel
-  return date.toLocaleString(locale || undefined)
+  return formatDisplayDateTime(value, locale || undefined) ?? emptyLabel
 }
 
 function formatProduct(row: ProductMappingRow, unavailableLabel: string): string {
@@ -79,6 +79,7 @@ export default function EudrProductMappingsPage() {
   const [filters, setFilters] = React.useState<FilterValues>({})
   const [loading, setLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
+  const refusedUndoTokens = useRefusedUndoTokens()
   const [suggestionsOpen, setSuggestionsOpen] = React.useState(false)
   const mutationContextId = 'eudr-product-mappings-list:delete'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
@@ -141,7 +142,7 @@ export default function EudrProductMappingsPage() {
     return () => {
       cancelled = true
     }
-  }, [queryParams, reloadToken, scopeVersion, translate])
+  }, [queryParams, reloadToken, scopeVersion, translate, refusedUndoTokens])
 
   const refreshRows = React.useCallback(() => {
     setReloadToken((currentToken) => currentToken + 1)
@@ -194,11 +195,11 @@ export default function EudrProductMappingsPage() {
       header: translate('eudr.productMappings.list.columns.product'),
       enableSorting: false,
       cell: ({ row }) => (
-        <Link href={`/backend/eudr/product-mappings/${row.original.id}`} className="font-medium hover:underline">
+        <Link href={`/backend/eudr/product-mappings/${row.original.id}`} className="line-clamp-2 w-36 max-w-full whitespace-normal font-medium hover:underline md:block md:w-60 md:truncate" title={formatProduct(row.original, translate('eudr.common.recordUnavailable'))}>
           {formatProduct(row.original, translate('eudr.common.recordUnavailable'))}
         </Link>
       ),
-      meta: { maxWidth: '260px', truncate: true },
+      meta: { truncate: false },
     },
     {
       accessorKey: 'commodity',
@@ -248,6 +249,7 @@ export default function EudrProductMappingsPage() {
     <Page>
       <PageBody>
         <DataTable<ProductMappingRow>
+          stickyFirstColumn
         title={translate('eudr.productMappings.list.title')}
         titleHeadingLevel={1}
           columns={columns}

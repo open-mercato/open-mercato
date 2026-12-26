@@ -5,6 +5,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { onboardingVerifySchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
+import { screenOnboardingJurisdiction } from '@open-mercato/onboarding/modules/onboarding/lib/jurisdiction-screening'
 import type { OnboardingRequest } from '@open-mercato/onboarding/modules/onboarding/data/entities'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
 import { sendWorkspaceReadyEmail } from '@open-mercato/onboarding/modules/onboarding/lib/ready-email'
@@ -31,8 +32,10 @@ import {
   isProvisioningLeaseActive,
   startProvisioningLeaseHeartbeat,
   type ProvisioningLease,
+  ONBOARDING_PROCESSING_LOCK_MS,
 } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
+import { runModuleIntegrationPresets } from '@open-mercato/shared/modules/setup'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -158,7 +161,7 @@ async function handleGet(req: Request) {
   if (request.tenantId && !await hasPersistedWorkspace(em, request)) return redirectWithStatus(baseUrl, 'invalid')
   if (request.status === 'completed' && request.tenantId) {
     if (!request.preparationCompletedAt) {
-      return redirectToPreparing(baseUrl, request.tenantId)
+      return redirectToPreparing(baseUrl, request.tenantId, request.id)
     }
     if (!request.readyEmailSentAt) {
       after(async () => {
@@ -177,21 +180,33 @@ async function handleGet(req: Request) {
     }
     return redirectToLogin(baseUrl, request.tenantId)
   }
-  const lockWindowMs = 15 * 60 * 1000
   const processingStartedAt = request.processingStartedAt?.getTime() ?? 0
-  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - lockWindowMs
+  const processingFresh = request.status === 'processing' && processingStartedAt > Date.now() - ONBOARDING_PROCESSING_LOCK_MS
   if (processingFresh) {
     const recovered = await completeProvisionedRequest(request)
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
-    return redirectToPreparing(baseUrl, request.tenantId ?? null)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
+    return redirectToPreparing(baseUrl, request.tenantId ?? null, request.id)
   }
   if (request.status === 'processing' && !processingFresh) {
     const recovered = await completeProvisionedRequest(request)
-    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+    if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     await service.resetProcessing(request)
   }
   if (request.status !== 'pending') {
     return redirectWithStatus(baseUrl, 'invalid')
+  }
+  const screening = await screenOnboardingJurisdiction({
+    email: request.email,
+    phase: 'verify',
+  })
+  if (!screening.allowed) {
+    return new NextResponse(screening.message, {
+      status: screening.status,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        ...screening.headers,
+      },
+    })
   }
   const claimed = await service.startProcessing(request, new Date())
   if (!claimed) {
@@ -201,16 +216,20 @@ async function handleGet(req: Request) {
     // provisioning, which would throw USER_EXISTS and could strand the request (#2742).
     const currentService = new OnboardingService(em.fork())
     const current = await currentService.findById(request.id)
+    if (current && (
+      current.tokenHash !== request.tokenHash ||
+      (current.status === 'pending' && current.expiresAt <= new Date())
+    )) return redirectWithStatus(baseUrl, 'invalid')
     if (current?.status === 'completed' && current.tenantId) {
       return current.preparationCompletedAt
         ? redirectToLogin(baseUrl, current.tenantId)
-        : redirectToPreparing(baseUrl, current.tenantId)
+        : redirectToPreparing(baseUrl, current.tenantId, request.id)
     }
     if (current?.status === 'processing') {
       const recovered = await completeProvisionedRequest(current)
-      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId)
+      if (recovered) return redirectToPreparing(baseUrl, recovered.tenantId, request.id)
     }
-    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null)
+    return redirectToPreparing(baseUrl, current?.tenantId ?? request.tenantId ?? null, request.id)
   }
   // From here on the request row is written only through lease-guarded native updates.
   // Detach it from the request EM so a flush issued by provisioning code sharing that EM
@@ -332,6 +351,9 @@ async function handleGet(req: Request) {
             source: 'onboarding',
             ipAddress: clientIp,
             document: null,
+            label: request.marketingLabelHash
+              ? { key: 'onboarding.form.marketingLabel', hash: request.marketingLabelHash }
+              : null,
             idempotencyKey: `onboarding:${request.id}:marketing_email:granted`,
           })
         })
@@ -359,10 +381,26 @@ async function handleGet(req: Request) {
               tenantId: resolvedTenantId,
               organizationId: resolvedOrganizationId,
               container: seedContainer,
+              creationSource: 'self-service',
             }),
           })),
         )
       }
+      await runModuleIntegrationPresets({
+        modules,
+        context: {
+          em,
+          tenantId: resolvedTenantId,
+          organizationId: resolvedOrganizationId,
+          container,
+          creationSource: 'self-service',
+        },
+        invoke: async (mod) => {
+          throw new Error(
+            `[internal] applyIntegrationPresets (${mod.id}) must never run during self-service onboarding`,
+          )
+        },
+      })
       const heldSince = await activeLease.release()
       if (!heldSince) throw new ProvisioningLeaseLostError()
       const completed = await service.markCompleted(request, {
@@ -380,7 +418,7 @@ async function handleGet(req: Request) {
           organizationId: resolvedOrganizationId,
         })
       })
-      return redirectToPreparing(baseUrl, resolvedTenantId)
+      return redirectToPreparing(baseUrl, resolvedTenantId, request.id)
     })
   } catch (error) {
     const heldSince = lease ? await lease.release() : request.processingStartedAt ?? null
@@ -413,6 +451,10 @@ const onboardingVerifyDoc: OpenApiMethodDoc = {
   query: onboardingVerifyQuerySchema,
   responses: [
     { status: 302, description: 'Redirect to onboarding UI or login' },
+  ],
+  errors: [
+    { status: 403, description: 'Pending verification blocked by operator jurisdiction screening policy (plain-text English notice)' },
+    { status: 503, description: 'Jurisdiction screening policy is misconfigured or unavailable (plain-text English notice)' },
   ],
 }
 

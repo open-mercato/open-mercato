@@ -51,6 +51,7 @@ export async function runGenerateWatchSuite(
   }
   if (selected('entities')) record(await generators.generateModuleEntities({ resolver, quiet }))
   if (selected('di')) record(await generators.generateModuleDi({ resolver, quiet }))
+  if (selected('instrumentation')) record(await generators.generateModuleInstrumentation({ resolver, quiet }))
   if (selected('package-sources')) record(await generators.generateModulePackageSources({ resolver, quiet }))
   if (selected('web-research-adapters')) record(await generators.generateWebResearchAdapters({ resolver, quiet }))
   if (selected('cache-providers')) record(await generators.generateCacheProviders({ resolver, quiet }))
@@ -58,8 +59,14 @@ export async function runGenerateWatchSuite(
   if (selected('ocr-providers')) record(await generators.generateOcrProviders({ resolver, quiet }))
   if (selected('queue-providers')) record(await generators.generateQueueProviders({ resolver, quiet }))
   if (selected('backup-storage-providers')) record(await generators.generateBackupStorageProviders({ resolver, quiet }))
+  if (selected('storage-providers')) record(await generators.generateStorageProviders({ resolver, quiet }))
   if (selected('search-token-providers')) record(await generators.generateSearchTokenProviders({ resolver, quiet }))
+  if (selected('fulltext-providers')) record(await generators.generateFulltextProviders({ resolver, quiet }))
   if (selected('scheduler-providers')) record(await generators.generateSchedulerProviders({ resolver, quiet }))
+  if (selected('rate-limit-admission-providers')) record(await generators.generateRateLimitAdmissionProviders({ resolver, quiet }))
+  if (selected('rate-limit-providers')) record(await generators.generateRateLimitProviders({ resolver, quiet }))
+  if (selected('event-transport-providers')) record(await generators.generateEventTransportProviders({ resolver, quiet }))
+  if (selected('vector-providers')) record(await generators.generateVectorProviders({ resolver, quiet }))
   if (cascadeReason) {
     if (onOpenApiCascade) onOpenApiCascade(cascadeReason)
     else if (!quiet) console.log(`[generate:watch] Cascading; groups=openapi; reason=${cascadeReason}`)

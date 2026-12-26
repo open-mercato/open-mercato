@@ -22,7 +22,7 @@ const mockEm = {
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { getGrantedFeatures: async () => ['customers.*'] }
+    if (token === 'rbacService') return { userHasAllFeatures: async () => false, getGrantedFeatures: async () => ['customers.*'] }
     return null
   }),
 }
@@ -70,6 +70,15 @@ jest.mock('#generated/entities.ids.generated', () => ({
   },
 }), { virtual: true })
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string, fallback: string) =>
+      key === 'customers.errors.invalid_company_id'
+        ? 'Nieprawidłowy identyfikator firmy'
+        : fallback,
+  })),
+}))
+
 describe('GET /api/customers/companies/[id] — company payload fields', () => {
   beforeEach(() => {
     jest.resetModules()
@@ -105,7 +114,7 @@ describe('GET /api/customers/companies/[id] — company payload fields', () => {
     mockEm.find.mockResolvedValue([])
   })
 
-  it('serializes temperature and renewalQuarter in the company object', async () => {
+  it('serializes temperature, renewal quarter and relationship health on the company without the lookup hash', async () => {
     const createdAt = new Date('2026-04-10T08:00:00.000Z')
 
     mockFindOneWithDecryption
@@ -132,6 +141,8 @@ describe('GET /api/customers/companies/[id] — company payload fields', () => {
         isActive: true,
         temperature: 'hot',
         renewalQuarter: 'Q3',
+        relationshipHealth: 'at_risk',
+        relationshipHealthHash: 'hidden',
         createdAt,
         updatedAt: createdAt,
       })
@@ -149,6 +160,8 @@ describe('GET /api/customers/companies/[id] — company payload fields', () => {
     expect(response.status).toBe(200)
     expect(body.company.temperature).toBe('hot')
     expect(body.company.renewalQuarter).toBe('Q3')
+    expect(body.company.relationshipHealth).toBe('at_risk')
+    expect(body.company).not.toHaveProperty('relationshipHealthHash')
   })
 
   it('serializes null temperature and renewalQuarter when unset', async () => {
@@ -195,6 +208,84 @@ describe('GET /api/customers/companies/[id] — company payload fields', () => {
     expect(response.status).toBe(200)
     expect(body.company.temperature).toBeNull()
     expect(body.company.renewalQuarter).toBeNull()
+    expect(body.company.relationshipHealth).toBeNull()
+    expect(body.company.createdByName).toBeNull()
+  })
+
+  it.each([
+    {
+      label: 'resolves an active same-tenant creator display name',
+      createdByUserId: 'creator-active',
+      userRow: { id: 'creator-active', tenantId: 'tenant-1', deletedAt: null, name: 'Grace Hopper', email: 'grace@example.com' },
+      expectedName: 'Grace Hopper',
+    },
+    {
+      label: 'returns null for a soft-deleted creator',
+      createdByUserId: 'creator-deleted',
+      userRow: { id: 'creator-deleted', tenantId: 'tenant-1', deletedAt: new Date('2026-04-11T00:00:00.000Z'), name: 'Deleted User', email: 'deleted@example.com' },
+      expectedName: null,
+    },
+    {
+      label: 'returns null without email fallback when creator name is empty',
+      createdByUserId: 'creator-email-only',
+      userRow: { id: 'creator-email-only', tenantId: 'tenant-1', deletedAt: null, name: null, email: 'emailonly@example.com' },
+      expectedName: null,
+    },
+    {
+      label: 'returns null for a cross-tenant creator',
+      createdByUserId: 'creator-foreign',
+      userRow: { id: 'creator-foreign', tenantId: 'tenant-2', deletedAt: null, name: 'Other Tenant', email: 'other@example.com' },
+      expectedName: null,
+    },
+  ])('company.createdByName: $label', async ({ createdByUserId, userRow, expectedName }) => {
+    const createdAt = new Date('2026-04-10T08:00:00.000Z')
+    const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce({
+        id: '2408107d-0000-4000-8000-000000000003',
+        kind: 'company',
+        deletedAt: null,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        companyProfile: null,
+        displayName: 'Gamma Corp',
+        description: null,
+        ownerUserId: null,
+        createdByUserId,
+        primaryEmail: null,
+        primaryPhone: null,
+        status: null,
+        lifecycleStage: null,
+        source: null,
+        nextInteractionAt: null,
+        nextInteractionName: null,
+        nextInteractionRefId: null,
+        nextInteractionIcon: null,
+        nextInteractionColor: null,
+        isActive: true,
+        createdAt,
+        updatedAt: createdAt,
+      })
+      .mockResolvedValueOnce(null)
+
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === User) {
+        return userRow.tenantId === where.tenantId ? [userRow] : []
+      }
+      return []
+    })
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request('http://localhost/api/customers/companies/2408107d-0000-4000-8000-000000000003'),
+      { params: { id: '2408107d-0000-4000-8000-000000000003' } },
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.company.createdByUserId).toBe(createdByUserId)
+    expect(body.company.createdByName).toBe(expectedName)
   })
 })
 
@@ -434,5 +525,16 @@ describe('GET /api/customers/companies/[id] — people count without include=peo
     expect(body.counts.people).toBe(3)
     // The people list itself stays empty without `include=people` — only the count is served.
     expect(body.people).toEqual([])
+  })
+
+  it('returns a localized 400 error for a malformed company id (#6176)', async () => {
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request('http://localhost/api/customers/companies/not-a-uuid'),
+      { params: { id: 'not-a-uuid' } },
+    )
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Nieprawidłowy identyfikator firmy' })
   })
 })

@@ -93,7 +93,7 @@ describe('POST /api/auth/reset — no tenant encryption key (D45)', () => {
     if (typeof callback !== 'function') throw new Error('Expected a reset callback')
     await callback()
 
-    expect(mockRequestPasswordReset).toHaveBeenCalledWith(email)
+    expect(mockRequestPasswordReset).toHaveBeenCalledWith(email, undefined)
     expect(mockSendStaffCredentialEmail).not.toHaveBeenCalled()
     if (code) {
       expect(mockLoggerError).toHaveBeenCalledWith('Password reset background work failed', { code })

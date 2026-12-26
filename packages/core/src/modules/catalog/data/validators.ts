@@ -8,9 +8,13 @@ import {
   CATALOG_PRODUCT_TYPES,
   CATALOG_SERVICE_WORK_ALLOCATION_MODES,
   CATALOG_SERVICE_WORK_TARGET_TYPES,
+  CATALOG_SKU_FORMAT_ERROR_KEY,
+  CATALOG_SKU_FORMAT_FALLBACK,
+  CATALOG_SKU_MAX_LENGTH,
+  isCatalogSkuFormatValid,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
-import { REFERENCE_UNIT_CODES } from '../lib/unitCodes'
+import { canonicalizeUnitCode, isValidReferenceUnitCode } from '../lib/unitCodes'
 import {
   getCatalogPriceAmountValidationMessage,
   validateCatalogPriceAmountInput,
@@ -24,6 +28,9 @@ import {
   omnibusPerishableGoodsRuleSchema,
 } from '../lib/omnibusTypes'
 import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
+import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
+import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { slugify } from '@open-mercato/shared/lib/slugify'
 
 const uuid = () => z.string().uuid()
 
@@ -59,9 +66,13 @@ const handleSchema = z
 
 const skuSchema = z
   .string()
+  .refine(isCatalogSkuFormatValid, {
+    message: CATALOG_SKU_FORMAT_FALLBACK,
+    params: { i18nKey: CATALOG_SKU_FORMAT_ERROR_KEY, i18nFallback: CATALOG_SKU_FORMAT_FALLBACK },
+  })
   .trim()
-  .regex(/^[A-Za-z0-9\-_\.]+$/, 'SKU may include letters, numbers, hyphen, underscore, or period')
-  .max(191)
+  .min(1)
+  .max(CATALOG_SKU_MAX_LENGTH)
 
 const variantOptionValuesSchema = z
   .record(
@@ -74,27 +85,123 @@ const variantOptionValuesSchema = z
   )
   .optional()
 
+const OPTION_SCHEMA_MAX_OPTIONS = 64
+const OPTION_SCHEMA_MAX_CHOICES = 200
+const OPTION_SCHEMA_MAX_LABEL_LENGTH = 255
+const OPTION_SCHEMA_MAX_CODE_LENGTH = 150
+const LEGACY_OPTION_SCHEMA_KEYS = ['optionSchema', 'option_schema'] as const
+
+const LEGACY_OPTION_SCHEMA_ERROR_KEYS = {
+  maxOptions: 'catalog.products.validation.legacyOptionSchema.maxOptions',
+  titleTooLong: 'catalog.products.validation.legacyOptionSchema.titleTooLong',
+  codeTooLong: 'catalog.products.validation.legacyOptionSchema.codeTooLong',
+  maxValues: 'catalog.products.validation.legacyOptionSchema.maxValues',
+  valueLabelTooLong: 'catalog.products.validation.legacyOptionSchema.valueLabelTooLong',
+  valueCodeTooLong: 'catalog.products.validation.legacyOptionSchema.valueCodeTooLong',
+} as const
+
+const LEGACY_OPTION_SCHEMA_ERROR_FALLBACKS: Record<
+  keyof typeof LEGACY_OPTION_SCHEMA_ERROR_KEYS,
+  string
+> = {
+  maxOptions: `Option schema cannot contain more than ${OPTION_SCHEMA_MAX_OPTIONS} options.`,
+  titleTooLong: `Option title must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters.`,
+  codeTooLong: `Option code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters.`,
+  maxValues: `Option cannot contain more than ${OPTION_SCHEMA_MAX_CHOICES} values.`,
+  valueLabelTooLong: `Option value label must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters.`,
+  valueCodeTooLong: `Option value code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters.`,
+}
+
+function addLegacyOptionSchemaIssue(
+  ctx: z.RefinementCtx,
+  path: Array<string | number>,
+  reason: keyof typeof LEGACY_OPTION_SCHEMA_ERROR_KEYS,
+) {
+  const i18nKey = LEGACY_OPTION_SCHEMA_ERROR_KEYS[reason]
+  const i18nFallback = LEGACY_OPTION_SCHEMA_ERROR_FALLBACKS[reason]
+  ctx.addIssue({
+    code: 'custom',
+    path,
+    message: i18nFallback,
+    params: { i18nKey, i18nFallback },
+  })
+}
+
 const optionChoiceSchema = z.object({
   code: slugSchema,
-  label: z.string().trim().max(255).optional(),
+  label: z.string().trim().max(OPTION_SCHEMA_MAX_LABEL_LENGTH).optional(),
 })
 
 const optionDefinitionSchema = z.object({
   code: slugSchema,
-  label: z.string().trim().min(1).max(255),
+  label: z.string().trim().min(1).max(OPTION_SCHEMA_MAX_LABEL_LENGTH),
   description: z.string().trim().max(2000).nullable().optional(),
   inputType: z.enum(['select', 'text', 'textarea', 'number']),
   isRequired: z.boolean().optional(),
   isMultiple: z.boolean().optional(),
-  choices: z.array(optionChoiceSchema).max(200).optional(),
+  choices: z.array(optionChoiceSchema).max(OPTION_SCHEMA_MAX_CHOICES).optional(),
 })
 
 const optionSchema = z.object({
   version: z.number().int().min(1).optional(),
   name: z.string().trim().max(255).nullable().optional(),
   description: z.string().trim().max(4000).nullable().optional(),
-  options: z.array(optionDefinitionSchema).max(64),
+  options: z.array(optionDefinitionSchema).max(OPTION_SCHEMA_MAX_OPTIONS),
 })
+
+const productLegacyOptionSchemaRefinement = (
+  input: { metadata?: Record<string, unknown> },
+  ctx: z.RefinementCtx,
+) => {
+  const metadata = input.metadata
+  if (!metadata || typeof metadata !== 'object') return
+
+  for (const key of LEGACY_OPTION_SCHEMA_KEYS) {
+    const raw = metadata[key]
+    if (!Array.isArray(raw)) continue
+    if (raw.length > OPTION_SCHEMA_MAX_OPTIONS) {
+      addLegacyOptionSchemaIssue(ctx, ['metadata', key], 'maxOptions')
+      continue
+    }
+    raw.forEach((entry, optionIndex) => {
+      if (!entry || typeof entry !== 'object') return
+      const source = entry as Record<string, unknown>
+      if (typeof source.title === 'string') {
+        const title = source.title.trim()
+        if (title.length > OPTION_SCHEMA_MAX_LABEL_LENGTH) {
+          addLegacyOptionSchemaIssue(ctx, ['metadata', key, optionIndex, 'title'], 'titleTooLong')
+        } else if (title.length > 0 && slugify(title).length > OPTION_SCHEMA_MAX_CODE_LENGTH) {
+          addLegacyOptionSchemaIssue(ctx, ['metadata', key, optionIndex, 'title'], 'codeTooLong')
+        }
+      }
+      const values = source.values
+      if (!Array.isArray(values)) return
+      if (values.length > OPTION_SCHEMA_MAX_CHOICES) {
+        addLegacyOptionSchemaIssue(ctx, ['metadata', key, optionIndex, 'values'], 'maxValues')
+        return
+      }
+      values.forEach((value, choiceIndex) => {
+        if (!value || typeof value !== 'object') return
+        const choice = value as Record<string, unknown>
+        if (typeof choice.label !== 'string') return
+        const label = choice.label.trim()
+        if (label.length > OPTION_SCHEMA_MAX_LABEL_LENGTH) {
+          addLegacyOptionSchemaIssue(
+            ctx,
+            ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
+            'valueLabelTooLong',
+          )
+        } else if (label.length > 0 && slugify(label).length > OPTION_SCHEMA_MAX_CODE_LENGTH) {
+          addLegacyOptionSchemaIssue(
+            ctx,
+            ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
+            'valueCodeTooLong',
+          )
+        }
+      })
+    })
+  }
+}
 
 const tagLabelSchema = z.string().trim().min(1).max(100)
 
@@ -111,6 +218,45 @@ const offerBaseSchema = z.object({
 const offerInputSchema = offerBaseSchema.extend({
   id: uuid().optional(),
 })
+
+const offerVersionSchema = z.object({
+  id: uuid(),
+  updatedAt: z.string().datetime({ offset: true }).refine((value) => !isNotYetSavedVersion(value)),
+}).strict()
+
+const offerChangeInputSchema = offerInputSchema.extend({
+  updatedAt: offerVersionSchema.shape.updatedAt.optional(),
+})
+
+export const offerChangeUpsertSchema = offerChangeInputSchema
+  .catchall(z.unknown())
+  .superRefine((entry, ctx) => {
+    const { base } = splitCustomFieldPayload(entry)
+    if (!offerChangeInputSchema.strict().safeParse(base).success) {
+      ctx.addIssue({ code: 'custom', message: 'validation_failed' })
+    }
+    if (Boolean(entry.id) !== Boolean(entry.updatedAt)) {
+      ctx.addIssue({ code: 'custom', path: ['updatedAt'], message: 'validation_failed' })
+    }
+  })
+
+const productOfferChangesSchema = z.object({
+  upserts: z.array(offerChangeUpsertSchema).max(100),
+  deletes: z.array(offerVersionSchema).max(100),
+}).strict().superRefine(({ upserts, deletes }, ctx) => {
+  const ids = new Set<string>()
+  for (const [kind, entries] of [['upserts', upserts], ['deletes', deletes]] as const) {
+    entries.forEach(({ id }, index) => {
+      if (!id) return
+      if (ids.has(id.toLowerCase())) {
+        ctx.addIssue({ code: 'custom', path: [kind, index, 'id'], message: 'validation_failed' })
+      }
+      ids.add(id.toLowerCase())
+    })
+  }
+})
+
+export type ProductOfferChanges = z.infer<typeof productOfferChangesSchema>
 
 export const offerCreateSchema = scoped.merge(
   offerBaseSchema.extend({
@@ -134,7 +280,15 @@ const productTypeSchema = z.enum(CATALOG_PRODUCT_TYPES)
 const serviceWorkTargetTypeSchema = z.enum(CATALOG_SERVICE_WORK_TARGET_TYPES)
 const serviceWorkAllocationModeSchema = z.enum(CATALOG_SERVICE_WORK_ALLOCATION_MODES)
 const uomRoundingModeSchema = z.enum(['half_up', 'down', 'up'])
-const unitPriceReferenceUnitSchema = z.enum(REFERENCE_UNIT_CODES)
+const unitPriceReferenceUnitSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(50)
+  .transform((value) => canonicalizeUnitCode(value) ?? value.toLowerCase())
+  .refine((value) => isValidReferenceUnitCode(value), {
+    message: 'catalog.products.unitPrice.errors.referenceUnit',
+  })
 const unitPriceConfigSchema = z.object({
   enabled: z.boolean().optional(),
   referenceUnit: unitPriceReferenceUnitSchema.nullable().optional(),
@@ -342,11 +496,13 @@ const productComplianceCrossFieldRefinement = (
 export const productCreateSchema = productBaseSchema
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+  .superRefine(productLegacyOptionSchemaRefinement)
 
 export const productBulkCreateRowSchema = productBaseSchema
   .omit({ organizationId: true, tenantId: true })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+  .superRefine(productLegacyOptionSchemaRefinement)
 
 export const productsBulkCreateSchema = z.object({
   items: z.array(productBulkCreateRowSchema).min(1).max(2000),
@@ -359,9 +515,16 @@ export const productUpdateSchema = z
   .merge(productBaseSchema.partial())
   .extend({
     productType: productTypeSchema.optional(),
+    offerChanges: productOfferChangesSchema.optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.offers !== undefined && input.offerChanges !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['offerChanges'], message: 'validation_failed' })
+    }
   })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+  .superRefine(productLegacyOptionSchemaRefinement)
 
 export const serviceMediaInputSchema = z.object({
   id: uuid().optional(),
@@ -412,12 +575,7 @@ export const serviceUpdateSchema = z
 const variantBaseSchema = scoped.extend({
   productId: uuid(),
   name: z.string().trim().max(255).optional(),
-  sku: z
-    .string()
-    .trim()
-    .regex(/^[A-Za-z0-9\-_\.]+$/)
-    .max(191)
-    .optional(),
+  sku: skuSchema.optional(),
   barcode: z.string().trim().max(191).optional(),
   gtinType: z.enum(CATALOG_GTIN_TYPES).nullable().optional(),
   hsCode: z.string().trim().min(1).max(32).nullable().optional(),
@@ -605,6 +763,9 @@ export const priceUpdateSchema = z
     announce: z.boolean().optional(),
   })
   .merge(priceBaseSchema.partial())
+  .extend({
+    customerGroupId: priceBaseSchema.shape.customerGroupId.nullable(),
+  })
   .superRefine(priceQuantityRangeRefinement)
   .superRefine(priceValidityWindowRefinement)
 

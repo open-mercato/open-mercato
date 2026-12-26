@@ -1,5 +1,8 @@
 "use client"
 
+import { useQuery } from '@tanstack/react-query'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { pipelinesQueryOptions, pipelineStagesQueryOptions } from '../pipelineQueries'
 import { extractResponseEnricherNamespaces } from '@open-mercato/shared/lib/crud/response-enricher-namespaces'
 import * as React from 'react'
 import { z } from 'zod'
@@ -11,6 +14,8 @@ import {
   resolveExactDecimal,
 } from '@open-mercato/shared/lib/decimal'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -33,6 +38,7 @@ import { formatCurrencyOptionLabel } from '../../lib/currencyOptionLabel'
 import { DictionaryEntrySelect } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { normalizeCustomFieldSubmitValue } from './customFieldUtils'
 import { DealOwnerSelect, type DealOwnerOption } from './DealOwnerSelect'
+import { dealProbabilityFieldSchema, parseDealAmount } from './create/dealNumericInput'
 import { DealTypeField } from './DealTypeField'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 
@@ -210,21 +216,6 @@ type EntityMultiSelectProps = {
 
 const DEAL_ENTITY_IDS = [E.customers.customer_deal]
 const CURRENCY_PRIORITY = ['EUR', 'USD', 'GBP', 'PLN'] as const
-const PIPELINE_OPTIONS_TTL_MS = 60_000
-const PIPELINE_STAGE_OPTIONS_TTL_MS = 30_000
-
-type MetadataCacheEntry<T> = {
-  expiresAt: number
-  promise: Promise<T>
-}
-
-let pipelineOptionsCache: MetadataCacheEntry<PipelineOption[]> | null = null
-const pipelineStageOptionsCache = new Map<string, MetadataCacheEntry<PipelineStageOption[]>>()
-
-function isFreshCacheEntry<T>(entry: MetadataCacheEntry<T> | null | undefined): entry is MetadataCacheEntry<T> {
-  return Boolean(entry && entry.expiresAt > Date.now())
-}
-
 function normalizePipelineOptions(options: PipelineOption[] | undefined): PipelineOption[] {
   const byId = new Map<string, PipelineOption>()
   for (const option of options ?? []) {
@@ -250,44 +241,6 @@ function normalizePipelineStageOptions(options: PipelineStageOption[] | undefine
   return [...(options ?? [])]
     .filter((option) => option.id)
     .sort((left, right) => left.order - right.order)
-}
-
-async function fetchPipelineOptions(): Promise<PipelineOption[]> {
-  if (isFreshCacheEntry(pipelineOptionsCache)) return pipelineOptionsCache.promise
-  const entry: MetadataCacheEntry<PipelineOption[]> = {
-    expiresAt: Date.now() + PIPELINE_OPTIONS_TTL_MS,
-    promise: apiCall<{ items: PipelineOption[] }>('/api/customers/pipelines')
-      .then((call) => (call.ok && call.result?.items ? normalizePipelineOptions(call.result.items) : [])),
-  }
-  pipelineOptionsCache = entry
-  try {
-    return await entry.promise
-  } catch (error) {
-    if (pipelineOptionsCache === entry) pipelineOptionsCache = null
-    throw error
-  }
-}
-
-async function fetchPipelineStageOptions(pipelineId: string): Promise<PipelineStageOption[]> {
-  const cached = pipelineStageOptionsCache.get(pipelineId)
-  if (isFreshCacheEntry(cached)) return cached.promise
-  const entry: MetadataCacheEntry<PipelineStageOption[]> = {
-    expiresAt: Date.now() + PIPELINE_STAGE_OPTIONS_TTL_MS,
-    promise: apiCall<{ items: PipelineStageOption[] }>(`/api/customers/pipeline-stages?pipelineId=${encodeURIComponent(pipelineId)}`)
-      .then((call) => (call.ok && call.result?.items ? normalizePipelineStageOptions(call.result.items) : [])),
-  }
-  pipelineStageOptionsCache.set(pipelineId, entry)
-  try {
-    return await entry.promise
-  } catch (error) {
-    if (pipelineStageOptionsCache.get(pipelineId) === entry) pipelineStageOptionsCache.delete(pipelineId)
-    throw error
-  }
-}
-
-export function resetDealPipelineMetadataCacheForTests() {
-  pipelineOptionsCache = null
-  pipelineStageOptionsCache.clear()
 }
 
 const schema = z.object({
@@ -341,24 +294,7 @@ const schema = z.object({
       'customers.people.detail.deals.currencyInvalid',
     )
     .optional(),
-  probability: z
-    .preprocess((value) => {
-      if (value === '' || value === null || value === undefined) return undefined
-      if (typeof value === 'number') return value
-      if (typeof value === 'string') {
-        const trimmed = value.trim()
-        if (!trimmed) return undefined
-        const parsed = Number(trimmed)
-        if (Number.isNaN(parsed)) return value
-        return parsed
-      }
-      return value
-    }, z
-      .number()
-      .min(0, 'customers.people.detail.deals.probabilityInvalid')
-      .max(100, 'customers.people.detail.deals.probabilityInvalid')
-      .optional())
-    .optional(),
+  probability: dealProbabilityFieldSchema,
   expectedCloseAt: z
     .string()
     .transform((value) => value.trim())
@@ -893,6 +829,7 @@ export function DealForm({
   const [pending, setPending] = React.useState(false)
   const initialOrganizationId = initialValues?.organizationId
   const dealOrganizationId = typeof initialOrganizationId === 'string' ? initialOrganizationId : null
+  const hasCalculatedValue = initialValues?.valueMode === 'line_items'
   const hasInitialDealType = Object.prototype.hasOwnProperty.call(initialValues ?? {}, 'dealType')
   const {
     data: currencyDictionaryData,
@@ -976,68 +913,44 @@ export function DealForm({
 
   const disabled = pending || isSubmitting
   const canDelete = mode === 'edit' && typeof onDelete === 'function'
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const hasChromeFeature = (feature: string) =>
+    isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, feature))
+  const canViewPipelines = hasChromeFeature('customers.pipelines.view')
+  const canManageCustomerSettings = hasChromeFeature('customers.settings.manage')
+  const canManageDictionaries = hasChromeFeature('dictionaries.manage')
+  const canManageCustomFields = hasChromeFeature('entities.definitions.manage')
 
-  const mountedRef = React.useRef(false)
-  const seedPipelineOptions = React.useMemo(
-    () => normalizePipelineOptions(initialPipelineOptions),
-    [initialPipelineOptions],
+  const scopeVersion = useOrganizationScopeVersion()
+  const [seedScope] = React.useState(scopeVersion)
+  const initialPipelineId = initialValues?.pipelineId
+    ?? (typeof initialValues?.pipeline_id === 'string' ? initialValues.pipeline_id : '')
+  const dealId = typeof initialValues?.id === 'string' ? initialValues.id : undefined
+  const [selection, setSelection] = React.useState<{ dealId?: string; initialId: string; id: string } | null>(null)
+  const selectedPipelineId = selection?.initialId === initialPipelineId && selection.dealId === dealId
+    ? selection.id
+    : initialPipelineId
+  const canUseSeeds = scopeVersion === seedScope
+  const pipelinesQuery = useQuery({
+    ...pipelinesQueryOptions<PipelineOption>(scopeVersion),
+    enabled: canViewPipelines,
+  })
+  const pipelines = React.useMemo(
+    () => mergePipelineOptions(
+      normalizePipelineOptions(canUseSeeds ? initialPipelineOptions : undefined),
+      normalizePipelineOptions(pipelinesQuery.data),
+    ),
+    [canUseSeeds, initialPipelineOptions, pipelinesQuery.data],
   )
-  const seedPipelineStageOptions = React.useMemo(
-    () => Array.isArray(initialPipelineStageOptions) ? normalizePipelineStageOptions(initialPipelineStageOptions) : null,
-    [initialPipelineStageOptions],
+  const seededStages = canUseSeeds && selectedPipelineId === initialPipelineId ? initialPipelineStageOptions : undefined
+  const stagesQuery = useQuery({
+    ...pipelineStagesQueryOptions<PipelineStageOption>(scopeVersion, selectedPipelineId),
+    enabled: canViewPipelines && Boolean(selectedPipelineId) && !seededStages,
+  })
+  const pipelineStages = React.useMemo(
+    () => selectedPipelineId ? normalizePipelineStageOptions(seededStages ?? stagesQuery.data) : [],
+    [selectedPipelineId, seededStages, stagesQuery.data],
   )
-
-  const [pipelines, setPipelines] = React.useState<PipelineOption[]>(() => seedPipelineOptions)
-  const [pipelineStages, setPipelineStages] = React.useState<PipelineStageOption[]>(() => seedPipelineStageOptions ?? [])
-
-  React.useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
-  const loadStagesForPipeline = React.useCallback(async (pipelineId: string) => {
-    if (!pipelineId) {
-      if (mountedRef.current) setPipelineStages([])
-      return
-    }
-    try {
-      const stages = await fetchPipelineStageOptions(pipelineId)
-      if (mountedRef.current) setPipelineStages(stages)
-    } catch {
-      if (mountedRef.current) setPipelineStages([])
-    }
-  }, [])
-
-  React.useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const loaded = await fetchPipelineOptions()
-        if (cancelled || !mountedRef.current) return
-        setPipelines(mergePipelineOptions(seedPipelineOptions, loaded))
-      } catch {
-        if (!cancelled && mountedRef.current && seedPipelineOptions.length > 0) {
-          setPipelines(seedPipelineOptions)
-        }
-      }
-    })().catch(() => {})
-    return () => { cancelled = true }
-  }, [seedPipelineOptions])
-
-  React.useEffect(() => {
-    const pid = initialValues?.pipelineId
-    if (typeof pid === 'string' && pid.length) {
-      if (seedPipelineStageOptions) {
-        setPipelineStages(seedPipelineStageOptions)
-        return
-      }
-      loadStagesForPipeline(pid).catch(() => {})
-    } else {
-      setPipelineStages([])
-    }
-  }, [initialValues?.pipelineId, loadStagesForPipeline, seedPipelineStageOptions])
 
   const baseFields = React.useMemo<CrudField[]>(() => [
     {
@@ -1051,16 +964,22 @@ export function DealForm({
       label: t('customers.people.detail.deals.fields.status', 'Status'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue }) => (
-        <DictionarySelectField
-          kind="deal-statuses"
-          value={typeof value === 'string' ? value : undefined}
-          onChange={(next) => setValue(next ?? '')}
-          labels={dictionaryLabels.status}
-          selectClassName="w-full"
-          organizationId={dealOrganizationId}
-        />
-      ),
+      component: ({ value, setValue, disabled: fieldDisabled }) => {
+        const isFieldDisabled = disabled || Boolean(fieldDisabled)
+        return (
+          <DictionarySelectField
+            kind="deal-statuses"
+            value={typeof value === 'string' ? value : undefined}
+            onChange={(next) => setValue(next ?? '')}
+            labels={dictionaryLabels.status}
+            selectClassName="w-full"
+            organizationId={dealOrganizationId}
+            disabled={isFieldDisabled}
+            allowInlineCreate={canManageCustomerSettings && !isFieldDisabled}
+            showManage={canManageCustomerSettings && !isFieldDisabled}
+          />
+        )
+      },
     } as CrudField,
     {
       id: 'dealType',
@@ -1086,15 +1005,15 @@ export function DealForm({
       label: t('customers.people.detail.deals.fields.pipeline', 'Pipeline'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue, setFormValue }) => (
+      component: ({ value, setValue, setFormValue, disabled: fieldDisabled }) => (
         <Select
           value={typeof value === 'string' && value ? value : undefined}
           onValueChange={(next) => {
             setValue(next ?? '')
             setFormValue?.('pipelineStageId', '')
-            loadStagesForPipeline(next ?? '').catch(() => {})
+            setSelection({ dealId, initialId: initialPipelineId, id: next ?? '' })
           }}
-          disabled={disabled}
+          disabled={disabled || Boolean(fieldDisabled)}
         >
           <SelectTrigger>
             <SelectValue placeholder={t('customers.deals.form.pipeline.placeholder', 'Select pipeline…')} />
@@ -1112,7 +1031,7 @@ export function DealForm({
       label: t('customers.people.detail.deals.fields.pipelineStage', 'Pipeline stage'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, values, setValue, setFormValue }) => (
+      component: ({ value, values, setValue, setFormValue, disabled: fieldDisabled }) => (
         <Select
           value={typeof value === 'string' && value ? value : undefined}
           onValueChange={(next) => {
@@ -1123,7 +1042,7 @@ export function DealForm({
               setFormValue?.('probability', stage.defaultProbability)
             }
           }}
-          disabled={disabled || !pipelineStages.length}
+          disabled={disabled || Boolean(fieldDisabled) || !pipelineStages.length}
         >
           <SelectTrigger>
             <SelectValue placeholder={t('customers.deals.form.pipelineStage.placeholder', 'Select stage…')} />
@@ -1141,37 +1060,43 @@ export function DealForm({
       label: t('customers.people.detail.deals.fields.valueAmount', 'Amount'),
       type: 'decimal',
       layout: 'half',
+      parseValue: parseDealAmount,
+      ...(hasCalculatedValue ? { readOnly: true, description: t('customers.deals.lineItems.source.calculated') } : {}),
     },
     {
       id: 'valueCurrency',
       label: t('customers.people.detail.deals.fields.valueCurrency', 'Currency'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue }) => (
-        <div className="space-y-1">
-          <DictionaryEntrySelect
-            value={typeof value === 'string' ? value : undefined}
-            onChange={(next) => setValue(next ?? '')}
-            fetchOptions={fetchCurrencyOptions}
-            labels={currencyDictionaryLabels}
-            manageHref="/backend/config/dictionaries?key=currency"
-            allowInlineCreate={false}
-            allowAppearance={false}
-            selectClassName="w-full"
-            sortOptions="none"
-            disabled={disabled}
-            showLabelInput={false}
-          />
-          {resolvedCurrencyError ? (
-            <div className="text-xs text-muted-foreground">{resolvedCurrencyError}</div>
-          ) : null}
-        </div>
-      ),
+      component: ({ value, setValue, disabled: fieldDisabled }) => {
+        const isFieldDisabled = disabled || Boolean(fieldDisabled)
+        return (
+          <div className="space-y-1">
+            <DictionaryEntrySelect
+              value={typeof value === 'string' ? value : undefined}
+              onChange={(next) => setValue(next ?? '')}
+              fetchOptions={fetchCurrencyOptions}
+              labels={currencyDictionaryLabels}
+              manageHref="/backend/config/dictionaries?key=currency"
+              allowInlineCreate={false}
+              allowAppearance={false}
+              showManage={canManageDictionaries && !isFieldDisabled}
+              selectClassName="w-full"
+              sortOptions="none"
+              disabled={isFieldDisabled}
+              showLabelInput={false}
+            />
+            {resolvedCurrencyError ? (
+              <div className="text-xs text-muted-foreground">{resolvedCurrencyError}</div>
+            ) : null}
+          </div>
+        )
+      },
     } as CrudField,
     {
       id: 'probability',
       label: t('customers.people.detail.deals.fields.probability', 'Probability (%)'),
-      type: 'number',
+      type: 'text',
       layout: 'half',
     },
     {
@@ -1185,12 +1110,12 @@ export function DealForm({
       label: t('customers.deals.fields.owner', 'Owner'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue }) => {
+      component: ({ value, setValue, disabled: fieldDisabled }) => {
         const controlProps = {
           value: typeof value === 'string' ? value : null,
           setValue: (next: string) => setValue(next),
           initialOption: initialOwnerOption ?? null,
-          disabled,
+          disabled: disabled || Boolean(fieldDisabled),
         }
         return mode === 'create'
           ? <DealOwnerCreateField {...controlProps} />
@@ -1206,7 +1131,7 @@ export function DealForm({
       id: 'personIds',
       label: t('customers.people.detail.deals.fields.people', 'People'),
       type: 'custom',
-      component: ({ value, setValue, autoFocus }) => (
+      component: ({ value, setValue, autoFocus, disabled: fieldDisabled }) => (
         <EntityMultiSelect
           value={Array.isArray(value) ? value : []}
           onChange={(next) => setValue(next)}
@@ -1218,7 +1143,7 @@ export function DealForm({
           errorLabel={t('customers.deals.form.people.error', 'Failed to load people.')}
           search={searchPeople}
           fetchByIds={fetchPeopleByIds}
-          disabled={disabled}
+          disabled={disabled || Boolean(fieldDisabled)}
           autoFocus={autoFocus}
         />
       ),
@@ -1227,7 +1152,7 @@ export function DealForm({
       id: 'companyIds',
       label: t('customers.people.detail.deals.fields.companies', 'Companies'),
       type: 'custom',
-      component: ({ value, setValue }) => (
+      component: ({ value, setValue, disabled: fieldDisabled }) => (
         <EntityMultiSelect
           value={Array.isArray(value) ? value : []}
           onChange={(next) => setValue(next)}
@@ -1239,11 +1164,11 @@ export function DealForm({
           errorLabel={t('customers.deals.form.companies.error', 'Failed to load companies.')}
           search={searchCompanies}
           fetchByIds={fetchCompaniesByIds}
-          disabled={disabled}
+          disabled={disabled || Boolean(fieldDisabled)}
         />
       ),
     } as CrudField,
-  ], [currencyDictionaryLabels, dealOrganizationId, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, loadStagesForPipeline, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, hasInitialDealType, initialOwnerOption, mode, searchCompanies, searchPeople, t])
+  ], [canManageCustomerSettings, canManageDictionaries, currencyDictionaryLabels, dealOrganizationId, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, dealId, initialPipelineId, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, hasCalculatedValue, hasInitialDealType, initialOwnerOption, mode, searchCompanies, searchPeople, t])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     const nextGroups: CrudFormGroup[] = [
@@ -1304,7 +1229,7 @@ export function DealForm({
       status: initialValues?.status ?? '',
       ...(hasInitialDealType ? { dealType: initialValues?.dealType } : {}),
       pipelineStage: initialValues?.pipelineStage ?? '',
-      pipelineId: initialValues?.pipelineId ?? (typeof (initialValues as Record<string, unknown>)?.pipeline_id === 'string' ? (initialValues as Record<string, unknown>).pipeline_id as string : ''),
+      pipelineId: initialPipelineId,
       pipelineStageId: initialValues?.pipelineStageId ?? (typeof (initialValues as Record<string, unknown>)?.pipeline_stage_id === 'string' ? (initialValues as Record<string, unknown>).pipeline_stage_id as string : ''),
       valueAmount: resolveExactDecimal(initialValues?.valueAmountExact, initialValues?.valueAmount) ?? undefined,
       valueCurrency: normalizeCurrency(initialValues?.valueCurrency ?? null),
@@ -1323,7 +1248,7 @@ export function DealForm({
           .map(([key, value]) => [key, value]),
       ),
     }
-  }, [hasInitialDealType, initialValues])
+  }, [hasInitialDealType, initialPipelineId, initialValues])
 
   const handleSubmit = React.useCallback(
     async (values: Record<string, unknown>) => {
@@ -1349,9 +1274,11 @@ export function DealForm({
           pipelineStage: parsed.data.pipelineStage || undefined,
           pipelineId: parsed.data.pipelineId || undefined,
           pipelineStageId: parsed.data.pipelineStageId || undefined,
-          valueAmount:
-            typeof parsed.data.valueAmount === 'string' ? decimalToNumber(parsed.data.valueAmount) : undefined,
-          valueAmountExact: parsed.data.valueAmount,
+          ...(hasCalculatedValue ? {} : {
+            valueAmount:
+              typeof parsed.data.valueAmount === 'string' ? decimalToNumber(parsed.data.valueAmount) : undefined,
+            valueAmountExact: parsed.data.valueAmount,
+          }),
           valueCurrency: parsed.data.valueCurrency || undefined,
           probability:
             typeof parsed.data.probability === 'number' ? parsed.data.probability : undefined,
@@ -1382,7 +1309,7 @@ export function DealForm({
         setPending(false)
       }
     },
-    [hasInitialDealType, isSubmitting, mode, onSubmit, pending, showAssociationsGroup, t],
+    [hasCalculatedValue, hasInitialDealType, isSubmitting, mode, onSubmit, pending, showAssociationsGroup, t],
   )
 
   return (
@@ -1410,6 +1337,7 @@ export function DealForm({
       resourceId={typeof initialValues?.id === 'string' ? initialValues.id : undefined}
       entityIds={DEAL_ENTITY_IDS}
       initialValues={embeddedInitialValues}
+      customFieldsManageMode={canManageCustomFields ? undefined : 'hidden'}
       onSubmit={handleSubmit}
       onDelete={canDelete ? onDelete : undefined}
       deleteVisible={canDelete}

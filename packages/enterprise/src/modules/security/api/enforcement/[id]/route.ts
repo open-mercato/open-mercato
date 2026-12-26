@@ -17,6 +17,12 @@ import {
   canAccessEnforcementAudience,
   resolveEnforcementAudienceAccess,
 } from '../_access'
+import {
+  findUnsupportedEnforcementAllowedMethods,
+  buildUnsupportedAllowedMethodsError,
+  normalizeEnforcementAllowedMethods,
+  tryResolveMfaProviderRegistry,
+} from '../../../lib/enforcement-allowed-methods'
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -41,11 +47,12 @@ async function assertActorOwnsRequestedPolicyScope(
   context: EnforcementRequestContext,
   current: MfaEnforcementPolicy,
   data: UpdateEnforcementPolicyInput,
+  audience: EnforcementAudience,
 ): Promise<void> {
   const scope = data.scope ?? current.scope
   const tenantId = data.tenantId ?? current.tenantId ?? null
   const organizationId = data.organizationId ?? current.organizationId ?? null
-  await assertActorOwnsEnforcementScope(context, scope, scopeIdFromPolicy({ scope, tenantId, organizationId }))
+  await assertActorOwnsEnforcementScope(context, scope, scopeIdFromPolicy({ scope, tenantId, organizationId }), audience)
 }
 
 const okResponseSchema = z.object({
@@ -94,14 +101,32 @@ export async function PUT(req: Request, context: { params: Promise<{ id: string 
     if (parsedBody.data.audience !== undefined && parsedBody.data.audience !== policyAudience) {
       return securityApiError(400, ENFORCEMENT_AUDIENCE_IMMUTABLE_MESSAGE)
     }
-    await assertActorOwnsEnforcementScope(requestContext, policy.scope, scopeIdFromPolicy(policy))
-    await assertActorOwnsRequestedPolicyScope(requestContext, policy, parsedBody.data)
+    await assertActorOwnsEnforcementScope(requestContext, policy.scope, scopeIdFromPolicy(policy), policyAudience)
+    await assertActorOwnsRequestedPolicyScope(requestContext, policy, parsedBody.data, policyAudience)
+
+    if (parsedBody.data.allowedMethods !== undefined) {
+      const unsupportedMethods = findUnsupportedEnforcementAllowedMethods(
+        policyAudience,
+        parsedBody.data.allowedMethods,
+        tryResolveMfaProviderRegistry(requestContext.container),
+      )
+      if (unsupportedMethods.length > 0) {
+        return securityApiError(400, buildUnsupportedAllowedMethodsError(policyAudience, unsupportedMethods))
+      }
+    }
+
+    const normalizedData = parsedBody.data.allowedMethods === undefined
+      ? parsedBody.data
+      : {
+          ...parsedBody.data,
+          allowedMethods: normalizeEnforcementAllowedMethods(parsedBody.data.allowedMethods),
+        }
 
     const commandBus = requestContext.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.enforcement.update', {
       input: {
         id: params.data.id,
-        data: parsedBody.data,
+        data: normalizedData,
       },
       ctx: requestContext.commandContext,
     })
@@ -133,7 +158,7 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
     if (!canAccessEnforcementAudience(access, policyAudience)) {
       return securityApiError(403, 'Forbidden')
     }
-    await assertActorOwnsEnforcementScope(requestContext, policy.scope, scopeIdFromPolicy(policy))
+    await assertActorOwnsEnforcementScope(requestContext, policy.scope, scopeIdFromPolicy(policy), policyAudience)
 
     const commandBus = requestContext.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.enforcement.delete', {

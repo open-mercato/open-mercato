@@ -1,7 +1,7 @@
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { attachmentPartitionVisibility, indexAttachmentPartitions } from '../../lib/partitionScope'
 import { createAttachmentAccessContext } from '../../lib/access-runner'
-import { requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../../lib/access-query'
+import { scanAuthorizedAttachments } from '../../lib/access-query'
 import { withAttachmentAccessErrors } from '../../lib/access-errors'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -10,7 +10,6 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { sql } from 'kysely'
 import { Attachment, AttachmentPartition } from '../../data/entities'
 import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '../../lib/imageUrls'
 import { readAttachmentMetadata } from '../../lib/metadata'
@@ -18,6 +17,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { applyAssignmentEnrichments, resolveAssignmentEnrichments } from '../../lib/assignmentDetails'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { ensureDefaultPartitions } from '../../lib/partitions'
+import { resolveLibraryExcludedEntities } from '../../lib/access-protection'
 import {
   attachmentsTag,
   attachmentListQuerySchema as openApiListQuerySchema,
@@ -96,10 +96,19 @@ async function listAttachments(req: Request) {
   } catch {
     queryEngine = null
   }
+  const scope = { tenantId: auth.tenantId, organizationId }
+  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !organizationId), { orderBy: { title: 'asc' } })
+  // Owners declared `listInLibrary: false` (in the registry or durably on a partition) never
+  // enter the candidate queries, so their rows cost neither a fetch nor an owner-access
+  // resolver call in the records, count and facet passes below.
+  const excludedEntityIds = resolveLibraryExcludedEntities(partitions)
   const qb = em.createQueryBuilder(Attachment, 'a')
   const baseFilter: Record<string, unknown> = { tenantId: auth.tenantId }
   if (organizationId) {
     baseFilter.organizationId = organizationId
+  }
+  if (excludedEntityIds.length > 0) {
+    baseFilter.entityId = { $nin: excludedEntityIds }
   }
   qb.where(baseFilter)
   if (search && search.trim().length > 0) {
@@ -111,7 +120,6 @@ async function listAttachments(req: Request) {
   if (tagList.length > 0) {
     qb.andWhere(`coalesce(a.storage_metadata->'tags', '[]'::jsonb) @> ?::jsonb`, [JSON.stringify(tagList)])
   }
-  const countQb = qb.clone()
   const orderMap: Record<string, string> = {
     fileName: 'a.file_name',
     fileSize: 'a.file_size',
@@ -121,30 +129,20 @@ async function listAttachments(req: Request) {
   qb.orderBy({ [orderColumn]: sortDir === 'asc' ? 'asc' : 'desc', 'a.id': 'asc' })
   qb.limit(pageSize).offset(offset)
 
-  const scope = { tenantId: auth.tenantId, organizationId }
-  const partitions = await em.find(AttachmentPartition, attachmentPartitionVisibility(scope, !organizationId), { orderBy: { title: 'asc' } })
-  const protectedScan = requiresAttachmentAccessScan(partitions)
   const accessContext = createAttachmentAccessContext(container)
   const deadline = Date.now() + 15_000
-  let records: Attachment[]
-  let total: number
-  let authorizedTags: string[] | null = null
-  if (protectedScan) {
-    const scanned = await scanAuthorizedAttachments({
-      auth: scopedAuth, context: accessContext, partitions, offset, limit: pageSize, deadline,
-      loadBatch: (batchOffset, limit) => qb.clone().limit(limit).offset(batchOffset).getResultList(),
-    })
-    records = scanned.records
-    total = scanned.total
-    const facetQuery = em.createQueryBuilder(Attachment, 'a').where(baseFilter).orderBy({ 'a.id': 'asc' })
-    const facets = await scanAuthorizedAttachments({
-      auth: scopedAuth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
-      loadBatch: (batchOffset, limit) => facetQuery.clone().limit(limit).offset(batchOffset).getResultList(),
-    })
-    authorizedTags = facets.tags
-  } else {
-    ;[records, total] = await Promise.all([qb.getResultList(), countQb.getCount('a.id', true)])
-  }
+  const scanned = await scanAuthorizedAttachments({
+    auth: scopedAuth, context: accessContext, partitions, offset, limit: pageSize, deadline,
+    loadBatch: (batchOffset, limit) => qb.clone().limit(limit).offset(batchOffset).getResultList(),
+  })
+  const records = scanned.records
+  const total = scanned.total
+  const facetQuery = em.createQueryBuilder(Attachment, 'a').where(baseFilter).orderBy({ 'a.id': 'asc' })
+  const facets = await scanAuthorizedAttachments({
+    auth: scopedAuth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
+    loadBatch: (batchOffset, limit) => facetQuery.clone().limit(limit).offset(batchOffset).getResultList(),
+  })
+  const authorizedTags: string[] | null = facets.tags
   const partitionFor = indexAttachmentPartitions(partitions)
   const items = records.map((record) => {
     const metadata = readAttachmentMetadata(record.storageMetadata)
@@ -188,21 +186,7 @@ async function listAttachments(req: Request) {
     : items
 
   const totalPages = Math.max(1, Math.ceil(Number(total) / pageSize))
-  let availableTags = authorizedTags ?? []
-  if (!protectedScan) {
-  const db = em.getKysely<any>() as any
-  let tagQuery = db
-    .selectFrom('attachments')
-    .select(sql<string>`distinct jsonb_array_elements_text(coalesce(storage_metadata->'tags', '[]'::jsonb))`.as('tag'))
-    .where('tenant_id', '=', auth.tenantId)
-  if (organizationId) {
-    tagQuery = tagQuery.where('organization_id', '=', organizationId)
-  }
-  const tagRows = await tagQuery.orderBy('tag', 'asc').execute() as Array<{ tag?: string | null }>
-  availableTags = tagRows
-    .map((row) => (typeof row.tag === 'string' ? row.tag.trim() : ''))
-    .filter((tag) => tag.length > 0)
-  }
+  const availableTags = authorizedTags ?? []
 
   return NextResponse.json({
     items: enrichedItems,
@@ -217,7 +201,7 @@ async function listAttachments(req: Request) {
       description: entry.description ?? null,
       isPublic: entry.isPublic ?? false,
     })),
-  }, { headers: protectedScan ? { 'Cache-Control': 'private, no-store' } : undefined })
+  }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
 export const GET = withAttachmentAccessErrors(listAttachments)

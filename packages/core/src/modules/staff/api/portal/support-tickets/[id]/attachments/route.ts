@@ -52,6 +52,30 @@ import {
 import { emitSupportAttachmentActivity } from '../../../../../lib/support/supportActivity'
 
 const logger = createLogger('staff').child({ component: 'api/portal/support-tickets/attachments' })
+const ATTACHMENT_STORAGE_CONFIG_ERROR_MARKER = Symbol.for('@open-mercato/AttachmentStorageConfigurationError')
+
+type AttachmentStorageConfigErrorLike = Error & {
+  code: string
+  reason: string
+}
+
+function isStorageConfigurationError(err: unknown): err is AttachmentStorageConfigErrorLike {
+  return Boolean(err)
+    && typeof err === 'object'
+    && (err as Record<symbol, unknown>)[ATTACHMENT_STORAGE_CONFIG_ERROR_MARKER] === true
+}
+
+async function storageConfigurationErrorResponse(err: AttachmentStorageConfigErrorLike): Promise<Response> {
+  const { t } = await resolveTranslations()
+  return NextResponse.json(
+    {
+      error: t('attachments.errors.storageConfigurationInvalid', 'Attachment storage configuration is unavailable.'),
+      code: err.code,
+      reason: err.reason,
+    },
+    { status: 503 },
+  )
+}
 
 export const metadata = {
   GET: { requireAuth: false },
@@ -80,6 +104,25 @@ async function resolveDriverFactory(api: PortalAttachmentsApi, scope: SupportPor
   } catch {
     return new api.StorageDriverFactory(scope.em)
   }
+}
+
+async function resolveDriverForAttachment(
+  api: PortalAttachmentsApi,
+  scope: SupportPortalScope,
+  attachment: Pick<AttachmentEntity, 'partitionCode' | 'storageDriver' | 'tenantId' | 'organizationId'>,
+) {
+  const factory = await resolveDriverFactory(api, scope)
+  const driverScope = {
+    tenantId: attachment.tenantId ?? scope.tenantId,
+    organizationId: attachment.organizationId ?? scope.organizationId,
+  }
+  if (typeof factory.resolveForAttachmentRecord === 'function') {
+    return factory.resolveForAttachmentRecord(
+      { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+      driverScope,
+    )
+  }
+  return factory.resolveForPartition(attachment.partitionCode, driverScope)
 }
 
 async function loadVisibleAttachment(
@@ -123,14 +166,12 @@ export async function GET(req: Request) {
         const partition = await api.resolveAttachmentPartition(scope.em, attachment.partitionCode, attachment)
         if (!partition) return notFound()
         if (!api.checkAttachmentAccess(portalAttachmentAuth(scope), attachment, partition, { requireAuthForPublic: true }).ok) return notFound()
-        const driver = await (await resolveDriverFactory(api, scope)).resolveForPartition(attachment.partitionCode, {
-          tenantId: attachment.tenantId ?? scope.tenantId,
-          organizationId: attachment.organizationId ?? scope.organizationId,
-        })
+        const driver = await resolveDriverForAttachment(api, scope, attachment)
         let buffer: Buffer
         try {
           buffer = (await driver.read(attachment.partitionCode, attachment.storagePath)).buffer
-        } catch {
+        } catch (err) {
+          if (isStorageConfigurationError(err)) throw err
           return notFound()
         }
         const headers: Record<string, string> = {
@@ -147,6 +188,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ items: await listCustomerVisibleAttachments(api, scope, owned.task.id, canManage) })
     })
   } catch (err) {
+    if (isStorageConfigurationError(err)) return storageConfigurationErrorResponse(err)
     return portalErrorResponse(err, 'staff portal support attachments GET failed')
   }
 }
@@ -224,6 +266,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, item: serializePortalAttachment(api, attachment, owned.task.id, scope.auth.sub, true) }, { status: 201 })
     })
   } catch (err) {
+    if (isStorageConfigurationError(err)) return storageConfigurationErrorResponse(err)
     return portalErrorResponse(err, 'staff portal support attachments POST failed')
   }
 }
@@ -252,19 +295,25 @@ export async function DELETE(req: Request) {
         input: { resourceKind: SUPPORT_TICKET_RESOURCE_KIND, resourceId: owned.task.id, operation: 'delete', mutationPayload: { attachmentId } },
       })
       if (!guarded.ok) return guarded.response
+      let resolvedDriver: Awaited<ReturnType<typeof resolveDriverForAttachment>> | null = null
+      if (attachment.storagePath) {
+        try {
+          resolvedDriver = await resolveDriverForAttachment(api, scope, attachment)
+        } catch (err) {
+          if (isStorageConfigurationError(err)) throw err
+          logger.error('staff portal support attachment storage resolution failed', { err, attachmentId })
+          getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_storage_cleanup_failed' })
+        }
+      }
       const removal = await api.removeAttachmentRecord(scope.em, attachment)
       if (!removal.removed) return notFound()
       await api.clearAttachmentThumbnailCache(attachment.partitionCode, attachment.id).catch((err) => {
         logger.error('staff portal support attachment thumbnail cleanup failed', { err, attachmentId })
         getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_thumbnail_cleanup_failed' })
       })
-      if (attachment.storagePath && removal.releaseStorage) {
+      if (attachment.storagePath && removal.releaseStorage && resolvedDriver) {
         try {
-          const driver = await (await resolveDriverFactory(api, scope)).resolveForPartition(attachment.partitionCode, {
-            tenantId: attachment.tenantId ?? scope.tenantId,
-            organizationId: attachment.organizationId ?? scope.organizationId,
-          })
-          await driver.delete(attachment.partitionCode, attachment.storagePath)
+          await resolvedDriver.delete(attachment.partitionCode, attachment.storagePath)
         } catch (err) {
           logger.error('staff portal support attachment storage cleanup failed', { err, attachmentId })
           getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_attachment_storage_cleanup_failed' })
@@ -290,6 +339,7 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ ok: true })
     })
   } catch (err) {
+    if (isStorageConfigurationError(err)) return storageConfigurationErrorResponse(err)
     return portalErrorResponse(err, 'staff portal support attachments DELETE failed')
   }
 }

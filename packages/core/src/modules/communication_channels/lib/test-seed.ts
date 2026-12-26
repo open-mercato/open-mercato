@@ -17,6 +17,8 @@ import type {
   ValidateCredentialsInput,
   ValidateCredentialsResult,
   VerifyWebhookInput,
+  InboundSourceOption,
+  ListInboundSourcesInput,
 } from './adapter'
 import { baseEmailCapabilities } from './email-capabilities'
 import { resolveOutboundAttachmentBytes } from './outbound-attachments'
@@ -133,6 +135,7 @@ export async function createTestSeedPlatformMessage(
     providerKey: string
     threadId?: string
     senderUserId: string
+    recipientUserId?: string | null
     subject?: string
     bodyText?: string
     channelId: string
@@ -161,7 +164,18 @@ export async function createTestSeedPlatformMessage(
       input.organizationId,
     ],
   )) as Array<{ id: string }>
-  return rows[0]?.id ?? null
+  const messageId = rows[0]?.id ?? null
+  if (messageId && input.recipientUserId) {
+    await em.getConnection().execute(
+      `INSERT INTO message_recipients
+         (message_id, recipient_user_id, recipient_type, status, created_at)
+       VALUES
+         (?, ?, 'to', 'unread', now())
+       ON CONFLICT (message_id, recipient_user_id) DO NOTHING`,
+      [messageId, input.recipientUserId],
+    )
+  }
+  return messageId
 }
 
 /**
@@ -180,15 +194,20 @@ export async function deleteTestSeedPlatformMessage(
   },
 ): Promise<void> {
   await em.getConnection().execute(
-    `DELETE FROM messages
-     WHERE id = ?
-       AND (
-         (source_entity_type = 'communication_channels.test_seed_inbound' AND source_entity_id = ?)
-         OR
-         (source_entity_type = 'communication_channels.external_conversation' AND source_entity_id = ?)
-       )
-       AND tenant_id = ?
-       AND organization_id IS NOT DISTINCT FROM ?`,
+    `WITH deleted_messages AS (
+       DELETE FROM messages
+       WHERE id = ?
+         AND (
+           (source_entity_type = 'communication_channels.test_seed_inbound' AND source_entity_id = ?)
+           OR
+           (source_entity_type = 'communication_channels.external_conversation' AND source_entity_id = ?)
+         )
+         AND tenant_id = ?
+         AND organization_id IS NOT DISTINCT FROM ?
+       RETURNING id
+     )
+     DELETE FROM message_recipients
+     WHERE message_id IN (SELECT id FROM deleted_messages)`,
     [
       input.messageId,
       input.channelId,
@@ -340,12 +359,27 @@ async function captureTestSeedMessage(record: TestSeedCapturedMessage): Promise<
  * edit/delete, nor conversation history — so the strict registry validator
  * (`validateAdapterCapabilities`) requires only the core method surface.
  */
+const TEST_SEED_RETRY_AFTER_MS = 120_000
+
 const testSeedCapabilities: ChannelCapabilities = {
   ...baseEmailCapabilities,
   fileSharing: true,
   conversationHistory: false,
   realtimePush: false,
+  inboundSources: true,
 }
+
+/**
+ * Fixed mailbox listing for the inbound-sources integration tests: two
+ * selectable folders, a non-inbound one and an unselectable container.
+ */
+export const TEST_SEED_INBOUND_SOURCES: InboundSourceOption[] = [
+  { id: 'INBOX', name: 'INBOX', selectable: true },
+  { id: 'Offers', name: 'Offers', selectable: true },
+  { id: 'Invoices', name: 'Invoices', selectable: true },
+  { id: 'Sent', name: 'Sent', selectable: false, unselectableReason: 'not_inbound' },
+  { id: 'Archive', name: 'Archive', selectable: false, unselectableReason: 'not_selectable' },
+]
 
 /**
  * The attachments as the capture always recorded them. Only the files the hub
@@ -404,11 +438,32 @@ class TestSeedChannelAdapter implements ChannelAdapter {
   readonly channelType: string = 'email'
   readonly capabilities = testSeedCapabilities
 
+  async listInboundSources(_input: ListInboundSourcesInput): Promise<InboundSourceOption[]> {
+    return TEST_SEED_INBOUND_SOURCES.map((option) => ({ ...option }))
+  }
+
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
     const injectedFailure = await resolveInjectedSendFailure(input.metadata?.subject)
     if (injectedFailure) {
       return { externalMessageId: '', conversationId: input.conversationId, status: 'failed', error: injectedFailure }
     }
+    // Delivery-outcome fixtures for the integration harness: a `+ratelimit@`
+    // recipient makes the whole send a transient 429 with a retry time, a
+    // `+reject@` recipient is rejected while the others are accepted.
+    const recipients = (['to', 'cc', 'bcc'] as const).flatMap((role) => {
+      const value = input.metadata?.[role]
+      return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+    })
+    if (recipients.some((address) => /\+ratelimit@/i.test(address))) {
+      return {
+        externalMessageId: '',
+        status: 'failed',
+        error: 'TEST_SEED_RATE_LIMITED: 429 Too Many Requests',
+        transient: true,
+        retryAt: new Date(Date.now() + TEST_SEED_RETRY_AFTER_MS),
+      }
+    }
+    const rejected = recipients.filter((address) => /\+reject@/i.test(address))
     // Synthesize a deterministic-looking RFC2822-style message id; never touches
     // the network. The delivery worker persists this as the external message id.
     const externalMessageId = `test-seed-${Date.now()}-${Math.random().toString(16).slice(2, 10)}@test-seed.local`
@@ -425,6 +480,19 @@ class TestSeedChannelAdapter implements ChannelAdapter {
       metadata: input.metadata,
       captureCorrelationToken: resolveTestEmailCaptureCorrelationToken() ?? undefined,
     })
+    if (rejected.length > 0) {
+      return {
+        externalMessageId,
+        conversationId: input.conversationId,
+        status: 'failed',
+        error: `TEST_SEED_PARTIALLY_REJECTED: 550 5.1.1 rejected ${rejected.join(', ')}`,
+        metadata: {
+          testSeed: true,
+          accepted: recipients.filter((address) => !rejected.includes(address)),
+          rejected,
+        },
+      }
+    }
     return {
       externalMessageId,
       conversationId: input.conversationId,
@@ -515,6 +583,7 @@ const testSeedChatCapabilities: ChannelCapabilities = {
   ...testSeedCapabilities,
   fileSharing: false,
   recipientFormat: 'provider-native',
+  inboundSources: false,
 }
 
 /**
@@ -577,6 +646,7 @@ export function ensureTestSeedAdapterRegistered(): void {
     providerKey: TEST_SEED_PROVIDER_KEY,
     isConfigured: isTestChannelSeedingEnabled,
     resolveCredentials: ({ fromAddress }) => ({ testSeed: true, fromAddress }),
+    usesOperatorCredentials: (credentials) => credentials.testSeed === true,
   })
   if (!hasChannelAdapter(TEST_SEED_PROVIDER_KEY)) {
     registerChannelAdapter(getTestSeedChannelAdapter())

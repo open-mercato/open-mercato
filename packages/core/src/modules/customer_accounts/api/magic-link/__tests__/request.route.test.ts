@@ -2,6 +2,10 @@
 
 const mockEnqueue = jest.fn()
 
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: async () => ({ resolve: () => undefined }),
+}))
+
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/authLinkQueue', () => ({
   getMagicLinkDeliveryQueue: () => ({ enqueue: (...args: unknown[]) => mockEnqueue(...args) }),
 }))
@@ -10,10 +14,6 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
   checkAuthRateLimit: jest.fn(async () => ({ error: null })),
   customerMagicLinkRateLimitConfig: {},
   customerMagicLinkIpRateLimitConfig: {},
-}))
-
-jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier', () => ({
-  readNormalizedEmailFromJsonRequest: jest.fn(async () => 'buyer@example.com'),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext', () => {

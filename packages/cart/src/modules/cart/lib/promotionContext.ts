@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { TransactionContext } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
+  compareDecimals,
   decimalToNumber,
   divideDecimals,
   isZeroDecimal,
@@ -49,7 +51,7 @@ import type { CartVisibilityResult, ResolvedAssortmentScope } from './visibility
 // body is split into a READ section (the code housekeeping below, `promotionsService.evaluate()`,
 // the gift-line visibility batch check, the product/variant/line-numbering fetches — every
 // one of them a query against the SAME forked `em` the caller's earlier phases already
-// mutated) followed by a MUTATE section (line discount amounts, gift-line create/remove,
+// mutated) followed by a MUTATE section (line discount amounts, gift-line create/update/remove,
 // the CartPromotionApplication sync). No query runs after any mutation inside this phase —
 // an interleaved read would silently drop the earlier scalar changes under MikroORM v7.
 // `promotionsService.extendReservation()`/the `CodeReservation` existence check below are
@@ -110,12 +112,86 @@ function giftLineKey(promotionId: string, productId: string, variantId: string |
   return `${promotionId}:${productId}:${variantId ?? ''}`
 }
 
+function giftLineMatchesEffect(giftLine: CartLine, quantity: number, currencyCode: string): boolean {
+  const currentQuantity = parseDecimal(giftLine.quantity)
+  const targetQuantity = parseDecimal(quantity)
+  if (currentQuantity === null || targetQuantity === null || compareDecimals(currentQuantity, targetQuantity) !== 0) {
+    return false
+  }
+  const unitNet = parseDecimal(giftLine.unitPriceNet)
+  const unitGross = parseDecimal(giftLine.unitPriceGross)
+  if (unitNet === null || !isZeroDecimal(unitNet) || unitGross === null || !isZeroDecimal(unitGross)) {
+    return false
+  }
+  if (giftLine.taxRate != null || giftLine.discountTotalNet != null) {
+    return false
+  }
+  const totals = giftLine.lineTotals as
+    | {
+        line?: { quantity?: unknown; currencyCode?: unknown }
+        netAmount?: unknown
+        grossAmount?: unknown
+        taxAmount?: unknown
+        discountAmount?: unknown
+      }
+    | null
+    | undefined
+  if (totals?.line?.currencyCode !== currencyCode) {
+    return false
+  }
+  const totalsQuantity = parseDecimal(totals?.line?.quantity)
+  if (totalsQuantity === null || compareDecimals(totalsQuantity, targetQuantity) !== 0) {
+    return false
+  }
+  const netAmount = parseDecimal(totals?.netAmount)
+  const grossAmount = parseDecimal(totals?.grossAmount)
+  const taxAmount = parseDecimal(totals?.taxAmount)
+  const discountAmount = parseDecimal(totals?.discountAmount)
+  if (
+    netAmount === null || !isZeroDecimal(netAmount) ||
+    grossAmount === null || !isZeroDecimal(grossAmount) ||
+    taxAmount === null || !isZeroDecimal(taxAmount) ||
+    discountAmount === null || !isZeroDecimal(discountAmount)
+  ) {
+    return false
+  }
+  return true
+}
+
 function discountTaxRate(amountNet: unknown, amountGross: unknown): number | null {
   const net = parseDecimal(amountNet)
   const gross = parseDecimal(amountGross)
   if (!net || !gross || isZeroDecimal(net)) return null
   const rate = multiplyDecimals(subtractDecimals(divideDecimals(gross, net), 1), 100)
   return decimalToNumber(roundDecimal(rate, 4))
+}
+
+/**
+ * The order-scope draft of a `CART_DISCOUNT` effect. The totals phase and the sales snapshot
+ * (D-CA3-3) both build their drafts here, so `getSalesSnapshot` returns the very drafts behind
+ * `Cart.totals`. The sales calculator only reduces `taxTotal` for a discount adjustment when it
+ * can see a tax rate (`extractAdjustmentTaxRate` in sales/lib/calculations.ts); the effect's
+ * `amountNet`/`amountGross` already embed the cart's blended tax split, so the rate travels as
+ * `metadata.taxRate`.
+ */
+export function buildOrderDiscountDraft(
+  promotionId: string,
+  effect: CartDiscountEffect,
+  locale: string,
+): SalesAdjustmentDraft {
+  const taxRate = discountTaxRate(effect.amountNet, effect.amountGross)
+  return {
+    scope: 'order',
+    kind: 'discount',
+    promotionId,
+    amountNet: Number(effect.amountNet),
+    amountGross: Number(effect.amountGross),
+    amountNetExact: effect.amountNet,
+    amountGrossExact: effect.amountGross,
+    currencyCode: effect.currency,
+    label: pickEffectLabel(effect.label ?? {}, locale),
+    metadata: taxRate !== null ? { taxRate } : null,
+  }
 }
 
 type ApplicationEntry = {
@@ -170,7 +246,7 @@ export type BuildPromotionsEffectsPhaseParams = {
  * Builds the ONE `withAtomicFlush` phase that: calls `promotionsService.evaluate()` against
  * the cart's non-flagged, non-gift lines (and its own currently-held, still-reserved codes —
  * Step 7.2); maps `LINE_DISCOUNT` onto `CartLine.discountTotalNet` and `CART_DISCOUNT` onto
- * `adjustments`; creates/removes `ADD_FREE_ITEM` gift lines (assortment-checked, buyer-immutable
+ * `adjustments`; creates/updates/removes `ADD_FREE_ITEM` gift lines (assortment-checked, buyer-immutable
  * per `commands/lines.ts`'s existing `promotion_line_immutable` guard); drops `DELIVERY_DISCOUNT`;
  * extends every held code's reservation ("cart activity", D-R4-8); and syncs
  * `CartPromotionApplication` rows to the current evaluation.
@@ -277,7 +353,9 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
         } else if (effect.type === 'CART_DISCOUNT') {
           cartDiscountEntries.push({ promotionId: applied.promotionId, effect })
         } else if (effect.type === 'ADD_FREE_ITEM') {
-          freeItemEffects.push({ promotionId: applied.promotionId, effect })
+          if (Number.isFinite(effect.quantity) && effect.quantity > 0) {
+            freeItemEffects.push({ promotionId: applied.promotionId, effect })
+          }
         }
         // `DELIVERY_DISCOUNT` — dropped (D-R4-14/§6): never mapped to anything.
       }
@@ -293,9 +371,13 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
     const giftLinesToRemove = Array.from(existingGiftByKey.entries())
       .filter(([key]) => !keepKeys.has(key))
       .map(([, line]) => line)
-    const newFreeItemEffects = freeItemEffects.filter(
-      ({ promotionId, effect }) => !existingGiftByKey.has(giftLineKey(promotionId, effect.productId, effect.variantId ?? null)),
-    )
+    const keptFreeItemEffects: Array<{ promotionId: string; effect: AddFreeItemEffect; line: CartLine }> = []
+    const newFreeItemEffects: Array<{ promotionId: string; effect: AddFreeItemEffect }> = []
+    for (const entry of freeItemEffects) {
+      const existing = existingGiftByKey.get(giftLineKey(entry.promotionId, entry.effect.productId, entry.effect.variantId ?? null))
+      if (existing) keptFreeItemEffects.push({ ...entry, line: existing })
+      else newFreeItemEffects.push(entry)
+    }
 
     // ---- READ section part 2: every remaining `em` query this phase needs, before any
     // mutation below ----
@@ -364,6 +446,36 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
       removedGiftLines.push(giftLine)
     }
 
+    // Reconcile every kept gift line's quantity, free-unit pricing, and lineTotals from the
+    // current evaluation so lowering/raising paid quantity (or fixing an already-open stale
+    // cart) takes effect immediately rather than freezing the quantity written on creation.
+    for (const { effect, line: giftLine } of keptFreeItemEffects) {
+      if (giftLineMatchesEffect(giftLine, effect.quantity, cart.currencyCode)) continue
+      const giftLineTotals = await salesCalculationService.calculateLine({
+        documentKind: 'quote',
+        line: {
+          kind: 'product',
+          productId: giftLine.productId,
+          productVariantId: giftLine.variantId ?? null,
+          name: giftLine.name,
+          quantity: effect.quantity,
+          currencyCode: cart.currencyCode,
+          unitPriceNet: 0,
+          unitPriceGross: 0,
+          taxRate: null,
+          configuration: null,
+        },
+        context: { tenantId: cart.tenantId, organizationId: cart.organizationId, currencyCode: cart.currencyCode, amountDecimalPlaces },
+      })
+      giftLine.quantity = String(effect.quantity)
+      giftLine.unitPriceNet = '0'
+      giftLine.unitPriceGross = '0'
+      giftLine.taxRate = null
+      giftLine.discountTotalNet = null
+      giftLine.pricedAt = now
+      giftLine.lineTotals = giftLineTotals as unknown as Record<string, unknown>
+    }
+
     const createdGiftLineByKey = new Map<string, CartLine>()
     for (const { promotionId, effect } of newFreeItemEffects) {
       const ref = { productId: effect.productId, variantId: effect.variantId ?? null }
@@ -401,6 +513,7 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
       })
 
       const giftLine = em.create(CartLine, {
+        id: randomUUID(),
         organizationId: cart.organizationId,
         tenantId: cart.tenantId,
         cartId: cart.id,
@@ -445,32 +558,20 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
       pushApplication(promotionId, { cartLineId: line.id, effect, amountNet: effect.amountNet, amountGross: effect.amountGross })
     }
     for (const { promotionId, effect } of cartDiscountEntries) {
-      const taxRate = discountTaxRate(effect.amountNet, effect.amountGross)
-      adjustments.push({
-        scope: 'order',
-        kind: 'discount',
-        promotionId,
-        amountNet: Number(effect.amountNet),
-        amountGross: Number(effect.amountGross),
-        amountNetExact: effect.amountNet,
-        amountGrossExact: effect.amountGross,
-        currencyCode: effect.currency,
-        label: pickEffectLabel(effect.label, cart.locale),
-        // The sales calculator only reduces `taxTotal` for a discount adjustment when it
-        // can see a tax rate (`extractAdjustmentTaxRate` in sales/lib/calculations.ts) — it
-        // otherwise treats a discount as tax-neutral, which is correct for a manually
-        // entered flat amount but wrong here: `amountNet`/`amountGross` above already embed
-        // the cart's blended tax split, so without this metadata the order's tax total kept
-        // reflecting the pre-discount price while subtotalNet/Gross were correctly reduced.
-        metadata: taxRate !== null ? { taxRate } : null,
-      })
+      adjustments.push(buildOrderDiscountDraft(promotionId, effect, cart.locale))
       pushApplication(promotionId, { cartLineId: null, effect, amountNet: effect.amountNet, amountGross: effect.amountGross })
     }
-    for (const { promotionId, effect } of newFreeItemEffects) {
-      const createdLine = createdGiftLineByKey.get(giftLineKey(promotionId, effect.productId, effect.variantId ?? null))
+    // A kept gift line keeps the row its promotion already has (pointed at the line), so an
+    // entered gift code survives every later re-price; a kept gift without a row gets none.
+    const promotionsWithApplications = new Set(existingApplications.map((application) => application.promotionId))
+    for (const { promotionId, effect } of freeItemEffects) {
+      const key = giftLineKey(promotionId, effect.productId, effect.variantId ?? null)
+      const createdLine = createdGiftLineByKey.get(key)
+      const keptLine = promotionsWithApplications.has(promotionId) ? existingGiftByKey.get(key) : undefined
       // A rejected gift (visibility/missing product) never got a line — no application row.
-      if (!createdLine) continue
-      pushApplication(promotionId, { cartLineId: createdLine.id, effect, amountNet: null, amountGross: null })
+      const giftLine = createdLine ?? keptLine
+      if (!giftLine) continue
+      pushApplication(promotionId, { cartLineId: giftLine.id, effect, amountNet: null, amountGross: null })
     }
 
     // ---- Sync `CartPromotionApplication` rows to the current evaluation (mutations only:
@@ -515,6 +616,7 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
         keepApplicationKeys.add(`${promotionId}:${entry.cartLineId ?? ''}`)
       }
     }
+    const zeroedCodePromotions = new Set<string>()
     for (const existingApplication of existingApplications) {
       const codeId = existingApplication.codeId ?? null
 
@@ -535,8 +637,12 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
         continue
       }
 
-      if (!appliedPromotionIds.has(existingApplication.promotionId) && codeId != null) {
-        // THE KEY DESIGN DECISION above: keep the entered-code row, zero its effect.
+      // Check `applicationsByPromotion` rather than `appliedPromotionIds` alone so a
+      // code-bearing promotion whose only effect was filtered out (e.g. ADD_FREE_ITEM with
+      // quantity <= 0, or a dropped/unavailable effect) keeps one zeroed entered-code row
+      // instead of silently losing the buyer's code on the next re-price.
+      if (!applicationsByPromotion.has(existingApplication.promotionId) && codeId != null && !zeroedCodePromotions.has(existingApplication.promotionId)) {
+        zeroedCodePromotions.add(existingApplication.promotionId)
         existingApplication.effect = {} as Record<string, unknown>
         existingApplication.amountNet = null
         existingApplication.amountGross = null

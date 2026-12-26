@@ -1,13 +1,14 @@
+import { isAlternativeApiAuth, readApiAuthMode, readApiMethodMetadata } from '../../modules/api-auth'
 // Phase 1 of spec 2026-04-27-ai-tools-api-backed-dry-refactor.md.
 //
 // In-process API operation runner used by typed AI tools to reuse existing
-// API route handlers without HTTP, fetch, or a second RBAC pass. The runner
+// API route handlers without HTTP or fetch. The runner
 // resolves the matched route entry from the generated `apiRoutes` manifest,
 // validates that the route is documented (`openApi`) and that mutation routes
 // declare `requiredFeatures`, asserts the route's required features are
-// covered by the tool definition, then invokes the route handler directly with
-// a synthetic Request that carries a Symbol-keyed trusted-auth envelope so the
-// shared auth resolver short-circuits cookie/JWT/API-key parsing.
+// covered by the tool definition, and applies feature scope to reads. The synthetic
+// Request carries a Symbol-keyed trusted-auth envelope so the shared auth resolver
+// short-circuits cookie/JWT/API-key parsing.
 import {
   attachTrustedAuthContext,
   type AuthContext,
@@ -23,6 +24,7 @@ import { hasAllFeatures } from '../../security/features'
 import { checkFeatureSetsWithLegacy, readLegacyFeatureSets } from '../../security/featurePolicy'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '../crud/optimistic-lock-headers'
 import { normalizeIsoToken } from '../crud/optimistic-lock'
+import { reportTelemetryError } from '../telemetry/runtime'
 import type { AiToolDefinition, McpToolContext } from './tool-types'
 
 export type AiApiHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -74,10 +76,17 @@ type ResolvedHandler = (req: Request, ctx?: { params: RouteMatchParams }) => Pro
 type LoadedRouteModule = Record<string, unknown>
 
 type MethodMetadata = {
-  requireAuth?: boolean
   requireFeatures?: string[]
   /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
   legacyRequireFeatures?: string[][]
+}
+type FeatureReadAuthorization = {
+  authorizeFeatureRead(input: {
+    auth: NonNullable<AuthContext>
+    request: Request
+    requiredFeatures: string[]
+    legacyFeatureSets?: string[][]
+  }): Promise<boolean>
 }
 
 function normalizeMethod(method: string): AiApiHttpMethod {
@@ -130,22 +139,25 @@ function decodePathForManifestMatch(path: string): string | null {
   }
 }
 
-function buildAuthEnvelope(ctx: AiToolExecutionContext): TrustedAuthContextEnvelope {
+function buildAuthEnvelope(ctx: AiToolExecutionContext, principalApiKeyId?: string): TrustedAuthContextEnvelope {
   const userId = ctx.userId
   if (!userId) {
     return { auth: null, status: 'invalid' }
   }
   // Match HTTP API-key auth so routes can distinguish a key from a staff user.
-  const apiKeyId = userId.startsWith('api_key:')
+  const apiKeyId = principalApiKeyId ?? (userId.startsWith('api_key:')
     ? userId.slice('api_key:'.length)
-    : undefined
+    : undefined)
+  const apiKeyUserId = principalApiKeyId ? ctx.apiKeyUserId ?? null : null
   const auth: AuthContext = {
-    sub: userId,
+    sub: principalApiKeyId ? `api_key:${principalApiKeyId}` : userId,
     tenantId: ctx.tenantId,
     orgId: ctx.organizationId,
     roles: [],
     isSuperAdmin: ctx.isSuperAdmin,
-    ...(apiKeyId ? { isApiKey: true, keyId: apiKeyId } : { userId }),
+    ...(apiKeyId
+      ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
+      : { userId }),
   }
   return { auth, status: 'authenticated' }
 }
@@ -161,16 +173,9 @@ function pickHandler(entry: ApiRouteManifestEntry, mod: LoadedRouteModule, metho
 }
 
 function extractMethodMetadata(metadata: unknown, method: AiApiHttpMethod): MethodMetadata | null {
-  if (!metadata || typeof metadata !== 'object') return null
-  const record = metadata as Record<string, unknown>
-  const perMethod = record[method]
-  const source: Record<string, unknown> = perMethod && typeof perMethod === 'object'
-    ? (perMethod as Record<string, unknown>)
-    : record
+  const source = readApiMethodMetadata(metadata, method)
+  if (!source) return null
   const result: MethodMetadata = {}
-  if (typeof source.requireAuth === 'boolean') {
-    result.requireAuth = source.requireAuth
-  }
   if (Array.isArray(source.requireFeatures)) {
     const features = source.requireFeatures.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
     if (features.length > 0) result.requireFeatures = features
@@ -321,6 +326,13 @@ export function createAiApiOperationRunner(
         ) as AiApiOperationResponse<T>
       }
 
+      const authMode = readApiAuthMode(readApiMethodMetadata(mod.metadata, method)?.requireAuth)
+      if (isAlternativeApiAuth(authMode) || authMode === 'invalid') {
+        return failure(
+          403,
+          `[internal] Route ${method} ${path} uses authentication mode "${String(authMode)}" unavailable to staff AI tools`,
+        ) as AiApiOperationResponse<T>
+      }
       const methodMetadata = extractMethodMetadata(mod.metadata, method)
       const routeFeatures = methodMetadata?.requireFeatures ?? []
       const isMutation = MUTATION_METHODS.has(method)
@@ -345,7 +357,28 @@ export function createAiApiOperationRunner(
         ) as AiApiOperationResponse<T>
       }
 
-      attachTrustedAuthContext(syntheticRequest, buildAuthEnvelope(ctx))
+      const needsReadScope = method === 'GET' && routeFeatures.length > 0
+      const envelope = buildAuthEnvelope(ctx, needsReadScope ? ctx.principalApiKeyId : undefined)
+      if (needsReadScope) {
+        const { auth } = envelope
+        if (!auth) return failure(401, 'Unauthorized') as AiApiOperationResponse<T>
+        try {
+          const scopeService = ctx.container.resolve<FeatureReadAuthorization>('organizationScopeService')
+          const allowed = await scopeService.authorizeFeatureRead({
+            auth,
+            request: syntheticRequest,
+            requiredFeatures: routeFeatures,
+            ...(methodMetadata?.legacyRequireFeatures?.length
+              ? { legacyFeatureSets: methodMetadata.legacyRequireFeatures }
+              : {}),
+          })
+          if (!allowed) return failure(403, 'Forbidden') as AiApiOperationResponse<T>
+        } catch (error) {
+          reportTelemetryError(error, { module: 'shared', code: 'shared.ai_operation_scope_resolution_failed' })
+          return failure(503, 'Service temporarily unavailable') as AiApiOperationResponse<T>
+        }
+      }
+      attachTrustedAuthContext(syntheticRequest, envelope)
 
       let response: Response
       try {

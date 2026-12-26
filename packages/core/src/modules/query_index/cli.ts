@@ -1,13 +1,15 @@
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { currentDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { type Kysely, sql } from 'kysely'
+import { type Kysely, type SelectQueryBuilder, sql } from 'kysely'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { createTokenDocDecryptor } from './lib/decrypt-for-tokens'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { getExcludedQueryIndexEntities, skipExcludedQueryIndexEntity } from './lib/entity-exclusions'
 
 type ProgressBarHandle = {
   update(completed: number): void
@@ -25,6 +27,7 @@ import {
 } from './lib/batch'
 import { createSearchTokenGateQueryEngine } from './lib/search-entity-policy'
 import { reindexEntity, isTenantlessReindexTarget, DEFAULT_REINDEX_PARTITIONS } from './lib/reindexer'
+import { upsertIndexRow } from './lib/indexer'
 import type { ReindexJobResult } from './lib/reindexer'
 
 /**
@@ -33,6 +36,7 @@ import type { ReindexJobResult } from './lib/reindexer'
  */
 function warnIfReindexRefused(entityType: string, result: ReindexJobResult): void {
   if (!result.refused) return
+  if (result.refused === 'configured-entity-exclusion') return
   const detail = result.refused === 'no-tenant-column'
     ? 'the source table has no tenant_id column and the entity type is not declared tenant-global'
     : result.refused === 'declared-global-but-org-scoped'
@@ -41,8 +45,13 @@ function warnIfReindexRefused(entityType: string, result: ReindexJobResult): voi
   console.warn(`  -> ${entityType}: reindex REFUSED, nothing was indexed - ${detail}`)
 }
 import { purgeIndexScope } from './lib/purge'
+import { customerProfileParentActive, isCustomerProfileEntityType } from './lib/document'
 import { refreshCoverageSnapshot } from './lib/coverage'
-import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
+import {
+  flattenSystemEntityIds,
+  getReservedSystemEntityTypes,
+  isReservedSystemEntityType,
+} from '@open-mercato/shared/lib/entities/system-entities'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import type { EventBus } from '@open-mercato/events'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
@@ -54,12 +63,15 @@ import {
   buildSearchTokenIndexes,
   dropLegacySearchTokensTable,
   getSearchTokensStatus,
+  purgeSearchTokens,
   rekeySearchTokens,
   swapSearchTokensTables,
   SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH,
   SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS,
   SEARCH_TOKENS_DEFAULT_PARTITIONS,
+  SEARCH_TOKENS_DEFAULT_PURGE_BATCH,
   SEARCH_TOKENS_DEFAULT_SWAP_RETRIES,
+  SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE,
 } from './lib/search-tokens-backfill'
 
 type ParsedArgs = Record<string, string | boolean>
@@ -254,9 +266,13 @@ type RebuildExecutionOptions = {
   supportsDeletedFilter: boolean
 }
 
+type ProfileScopeRow = { id: string; organization_id: string | null; tenant_id: string | null }
+type ProfileScopeTables = Record<string, ProfileScopeRow>
+
 type RebuildResult = {
   processed: number
   matched: number
+  removedRecord?: { tenantId: string | null; organizationId: string | null }
   keyUnavailable: number
 }
 
@@ -305,7 +321,9 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
 
   const { decryptDoc, ciphertextGuard, keyUnavailableCount } = createTokenDocDecryptor(encryption, dekKeyCache)
 
-  const applyFilters = <QB extends { where: (...args: any[]) => QB }>(q: QB): QB => {
+  const filtersOutDeletedParents = !includeDeleted && isCustomerProfileEntityType(entityType)
+
+  const applyScopeFilters = <QB extends { where: (...args: any[]) => QB }>(q: QB): QB => {
     let chain = q
     if (!global) {
       if (orgOverride !== undefined && supportsOrgFilter) {
@@ -321,12 +339,35 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
     return chain
   }
 
+  const applyFilters = <O>(
+    q: SelectQueryBuilder<ProfileScopeTables, string, O>,
+  ): SelectQueryBuilder<ProfileScopeTables, string, O> => {
+    const chain = applyScopeFilters(q)
+    return filtersOutDeletedParents ? chain.where(customerProfileParentActive(tableName)) : chain
+  }
+
   if (recordId) {
     const row = await applyFilters(
       db.selectFrom(tableName as any).selectAll() as any,
     )
       .where('id' as any, '=', recordId)
       .executeTakeFirst() as AnyRow | undefined
+    if (!row && filtersOutDeletedParents) {
+      const scopeDb = db as Kysely<ProfileScopeTables>
+      const orphanedProfile: ProfileScopeRow | undefined = await applyScopeFilters(
+        scopeDb.selectFrom(tableName).select(['id', 'organization_id', 'tenant_id']),
+      )
+        .where('id', '=', recordId)
+        .executeTakeFirst()
+      if (orphanedProfile) {
+        const removedScope = {
+          organizationId: orgOverride ?? orphanedProfile.organization_id ?? null,
+          tenantId: tenantOverride ?? orphanedProfile.tenant_id ?? null,
+        }
+        await upsertIndexRow(em, { entityType, recordId, ...removedScope })
+        return { processed: 0, matched: 0, keyUnavailable: 0, removedRecord: removedScope }
+      }
+    }
     if (!row) return { processed: 0, matched: 0, keyUnavailable: 0 }
     const bar = createProgressBar(progressLabel ?? `Rebuilding ${entityType}`, 1)
     const singleResult = await upsertIndexBatch(
@@ -454,7 +495,7 @@ const MAX_TARGETED_REPAIR_RECORDS = 5000
  * List the base records in scope that have no live index row, so a repair rebuilds only
  * what is actually missing instead of re-upserting the whole entity for a one-row gap.
  */
-async function findUnindexedRecordIds(
+export async function findUnindexedRecordIds(
   db: Kysely<any>,
   options: {
     entityType: string
@@ -479,6 +520,7 @@ async function findUnindexedRecordIds(
     )
     .limit(options.limit)
   if (columns.has('deleted_at')) query = query.where('b.deleted_at' as any, 'is', null as any)
+  if (isCustomerProfileEntityType(options.entityType)) query = query.where(customerProfileParentActive('b'))
   if (options.tenantId != null && columns.has('tenant_id')) {
     query = query.where('b.tenant_id' as any, '=', options.tenantId)
   }
@@ -620,6 +662,12 @@ const rebuild: ModuleCli = {
       return
     }
 
+    if (isReservedSystemEntityType(entity)) {
+      console.log(`Skipping reserved system entity ${entity}`)
+      return
+    }
+    if (skipExcludedQueryIndexEntity(entity)) return
+
     const globalFlag = flagEnabled(args, 'global')
     const includeDeleted = flagEnabled(args, 'withDeleted')
     const orgId = stringOption(args, 'org', 'organizationId')
@@ -638,6 +686,7 @@ const rebuild: ModuleCli = {
       const supportsOrg = columns.has('organization_id')
       const supportsTenant = columns.has('tenant_id')
       const supportsDeleted = columns.has('deleted_at')
+      const skipsDeletedRows = supportsDeleted || isCustomerProfileEntityType(entity)
 
       if (!globalFlag && orgId && !supportsOrg) {
         console.warn(`[query_index] ${entity} does not expose organization_id, ignoring --org filter`)
@@ -645,7 +694,7 @@ const rebuild: ModuleCli = {
       if (!globalFlag && tenantId && !supportsTenant) {
         console.warn(`[query_index] ${entity} does not expose tenant_id, ignoring --tenant filter`)
       }
-      if (!includeDeleted && !supportsDeleted) {
+      if (!includeDeleted && !skipsDeletedRows) {
         console.warn(`[query_index] ${entity} does not expose deleted_at, cannot skip deleted rows`)
       }
 
@@ -669,7 +718,18 @@ const rebuild: ModuleCli = {
       })
 
       if (recordId) {
-        if (result.processed === 0) {
+        if (result.removedRecord) {
+          const bus = container.resolve('eventBus') as {
+            emitEvent(event: string, payload: Record<string, unknown>, options?: Record<string, unknown>): Promise<void>
+          }
+          await bus.emitEvent('search.delete_record', {
+            entityId: entity,
+            recordId,
+            organizationId: result.removedRecord.organizationId,
+            tenantId: result.removedRecord.tenantId,
+          }, { rethrowHandlerErrors: true })
+          console.log(`Removed index entry for ${entity} record ${recordId}: its parent customer entity is deleted`)
+        } else if (result.processed === 0) {
           console.log(`No matching row found for ${entity} with id ${recordId}`)
         } else {
           console.log(`Rebuilt index for ${entity} record ${recordId}${describeKeyUnavailable(result.keyUnavailable)}`)
@@ -684,7 +744,7 @@ const rebuild: ModuleCli = {
         includeDeleted,
         supportsOrg,
         supportsTenant,
-        supportsDeleted,
+        supportsDeleted: skipsDeletedRows,
       })
 
       if (result.matched === 0) {
@@ -750,11 +810,13 @@ const rebuildAll: ModuleCli = {
       let totalKeyUnavailable = 0
       for (let idx = 0; idx < entityIds.length; idx += 1) {
         const entity = entityIds[idx]!
+        if (skipExcludedQueryIndexEntity(entity)) continue
         const tableName = resolveEntityTableName(em, entity)
         const columns = await getColumnSet(db, tableName)
         const supportsOrg = columns.has('organization_id')
         const supportsTenant = columns.has('tenant_id')
         const supportsDeleted = columns.has('deleted_at')
+        const skipsDeletedRows = supportsDeleted || isCustomerProfileEntityType(entity)
 
         if (!globalFlag && orgId && !supportsOrg) {
           console.warn(`[query_index] ${entity} does not expose organization_id, ignoring --org filter`)
@@ -762,7 +824,7 @@ const rebuildAll: ModuleCli = {
         if (!globalFlag && tenantId && !supportsTenant) {
           console.warn(`[query_index] ${entity} does not expose tenant_id, ignoring --tenant filter`)
         }
-        if (!includeDeleted && !supportsDeleted) {
+        if (!includeDeleted && !skipsDeletedRows) {
           console.warn(`[query_index] ${entity} does not expose deleted_at, cannot skip deleted rows`)
         }
 
@@ -773,7 +835,7 @@ const rebuildAll: ModuleCli = {
           includeDeleted,
           supportsOrg,
           supportsTenant,
-          supportsDeleted,
+          supportsDeleted: skipsDeletedRows,
         })
 
         console.log(`[${idx + 1}/${entityIds.length}] Rebuilding ${entity}${scopeLabel}`)
@@ -839,6 +901,11 @@ const reindex: ModuleCli = {
     const resetCoverageFlag = flagEnabled(args, 'resetCoverage')
     const skipResetCoverageFlag = flagEnabled(args, 'skipResetCoverage', 'noResetCoverage')
     const skipPurge = flagEnabled(args, 'skipPurge', 'noPurge')
+    if (entity && isReservedSystemEntityType(entity)) {
+      console.log(`Skipping reserved system entity ${entity}`)
+      return
+    }
+    if (entity && skipExcludedQueryIndexEntity(entity)) return
 
     const container = await createRequestContainer()
     const baseEm = (container.resolve('em') as EntityManager)
@@ -1023,6 +1090,7 @@ const reindex: ModuleCli = {
       }
       for (let idx = 0; idx < entityIds.length; idx += 1) {
         const id = entityIds[idx]!
+        if (skipExcludedQueryIndexEntity(id)) continue
         await recordIndexerLog(
           { em: baseEm },
           {
@@ -1764,6 +1832,151 @@ const searchTokensRekey: ModuleCli = {
   },
 }
 
+const searchTokensPurge: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance',
+  command: 'search-tokens:purge',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const hasEntityOption = Object.prototype.hasOwnProperty.call(args, 'entity')
+      || Object.prototype.hasOwnProperty.call(args, 'e')
+      || Object.prototype.hasOwnProperty.call(args, 'entityType')
+    const entity = stringOption(args, 'entity', 'e', 'entityType')
+    const excluded = flagEnabled(args, 'excluded')
+
+    if (hasEntityOption && !entity) {
+      console.error('Invalid --entity: expected a non-empty entity type.')
+      process.exitCode = 1
+      return
+    }
+    if (entity && excluded) {
+      console.error('Cannot combine --entity with --excluded. Pass either --entity <module:entity> or --excluded.')
+      process.exitCode = 1
+      return
+    }
+    if (!entity && !excluded) {
+      console.error(
+        'Usage: mercato query_index search-tokens:purge (--entity <module:entity> | --excluded) ' +
+        '(--tenant <uuid|null> | --all-tenants) [--org <uuid|null>] [--include-index] [--batch <n>] [--dry-run]',
+      )
+      process.exitCode = 1
+      return
+    }
+
+    const hasTenantOption = Object.prototype.hasOwnProperty.call(args, 'tenant')
+      || Object.prototype.hasOwnProperty.call(args, 'tenantId')
+    const tenantArg = stringOption(args, 'tenant', 'tenantId')
+    const allTenants = flagEnabled(args, 'all-tenants', 'allTenants', 'global')
+    if (allTenants && (hasTenantOption || tenantArg !== undefined)) {
+      console.error('Cannot combine --all-tenants/--global with --tenant. Pass either --tenant <uuid|null> or --all-tenants.')
+      process.exitCode = 1
+      return
+    }
+    if (!allTenants && !hasTenantOption && tenantArg === undefined) {
+      console.error(
+        'Missing required --tenant <uuid|null> (or pass --all-tenants for a deliberate maintenance-only global purge).',
+      )
+      process.exitCode = 1
+      return
+    }
+    if (hasTenantOption && !tenantArg) {
+      console.error('Invalid --tenant: expected a valid UUID or "null".')
+      process.exitCode = 1
+      return
+    }
+    if (tenantArg && tenantArg !== 'null' && !isSearchTokenUuid(tenantArg)) {
+      console.error(`Invalid --tenant UUID: "${tenantArg}". Pass a valid UUID or "null".`)
+      process.exitCode = 1
+      return
+    }
+    const tenantId = allTenants ? undefined : (tenantArg === 'null' ? null : tenantArg!)
+    if (isDatabaseRuntimeEnabled() && (allTenants || tenantId === null)) {
+      if (currentDatabaseExecutionContext()?.kind !== 'maintenance') {
+        console.error('Refusing unscoped/global search-tokens:purge outside a classified maintenance database context.')
+        process.exitCode = 1
+        return
+      }
+    }
+
+    const hasOrgOption = Object.prototype.hasOwnProperty.call(args, 'org')
+      || Object.prototype.hasOwnProperty.call(args, 'organizationId')
+    const orgArg = stringOption(args, 'org', 'organizationId')
+    if (hasOrgOption && !orgArg) {
+      console.error('Invalid --org: expected a valid UUID or "null".')
+      process.exitCode = 1
+      return
+    }
+    if (orgArg && orgArg !== 'null' && !isSearchTokenUuid(orgArg)) {
+      console.error(`Invalid --org UUID: "${orgArg}". Pass a valid UUID or "null".`)
+      process.exitCode = 1
+      return
+    }
+    const organizationId = orgArg === undefined ? undefined : (orgArg === 'null' ? null : orgArg)
+
+    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', PG_INT4_MAX, 'batch', 'batchSize', 'batch-size')
+    if (!parsedBatch.ok) {
+      console.error(parsedBatch.error)
+      process.exitCode = 1
+      return
+    }
+    const batchSize = parsedBatch.value ?? SEARCH_TOKENS_DEFAULT_PURGE_BATCH
+    const includeIndex = flagEnabled(args, 'include-index', 'includeIndex')
+    const dryRun = flagEnabled(args, 'dry-run', 'dryRun')
+
+    const targetEntityTypes = excluded
+      ? Array.from(
+        new Set([
+          ...getExcludedQueryIndexEntities(),
+          ...getReservedSystemEntityTypes().filter((id) => id.startsWith('query_index:')),
+        ]),
+      )
+      : [entity!]
+
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve('em') as EntityManager
+      const result = await purgeSearchTokens(em, {
+        entityTypes: targetEntityTypes,
+        tenantId,
+        ...(allTenants ? { allTenants: true } : {}),
+        organizationId,
+        includeIndex,
+        batchSize,
+        dryRun,
+      })
+      const modeLabel = dryRun ? 'Dry-run' : 'Purge'
+      for (const entry of result.entities) {
+        const tokenCount = dryRun ? entry.tokensMatched : entry.tokensDeleted
+        const shadowSuffix = entry.shadowTokensMatched > 0 || entry.shadowTokensDeleted > 0
+          ? `, shadowTokens=${dryRun ? entry.shadowTokensMatched : entry.shadowTokensDeleted}`
+          : ''
+        const indexSuffix = includeIndex
+          ? `, entity_indexes=${dryRun ? entry.indexRowsMatched : entry.indexRowsDeleted}, entity_index_coverage=${dryRun ? entry.coverageRowsMatched : entry.coverageRowsDeleted}`
+          : ''
+        console.log(
+          `  -> ${entry.entityType}: search_tokens=${tokenCount}${shadowSuffix}${indexSuffix}`,
+        )
+      }
+      const totalTokens = dryRun ? result.totalTokensMatched : result.totalTokensDeleted
+      const totalShadowSuffix = result.totalShadowTokensMatched > 0 || result.totalShadowTokensDeleted > 0
+        ? `, shadowTokens=${dryRun ? result.totalShadowTokensMatched : result.totalShadowTokensDeleted}`
+        : ''
+      const totalIndexSuffix = includeIndex
+        ? `, entity_indexes=${dryRun ? result.totalIndexRowsMatched : result.totalIndexRowsDeleted}, entity_index_coverage=${dryRun ? result.totalCoverageRowsMatched : result.totalCoverageRowsDeleted}`
+        : ''
+      console.log(
+        `${modeLabel} complete (storageMode=${result.storageMode}, entities=${result.entities.length}, ` +
+        `batchSize=${result.batchSize}, search_tokens=${totalTokens}${totalShadowSuffix}${totalIndexSuffix})`,
+      )
+      console.log(SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE)
+    } finally {
+      const disposable = container as { dispose?: () => Promise<void> } | null | undefined
+      if (typeof disposable?.dispose === 'function') {
+        await disposable.dispose()
+      }
+    }
+  },
+}
+
 export default [
   rebuild,
   rebuildAll,
@@ -1775,4 +1988,5 @@ export default [
   searchTokensSwap,
   searchTokensDropLegacy,
   searchTokensRekey,
+  searchTokensPurge,
 ]

@@ -1,9 +1,21 @@
+import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
+
+jest.mock('../../../../../../lib/report-ai-assistant-error')
+
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const repoGetByIdMock = jest.fn()
 const repoSetStatusMock = jest.fn()
 const emitEventMock = jest.fn()
+const requestHeaders = { acceptLanguage: '' }
+
+jest.mock('next/headers', () => ({
+  cookies: async () => ({ get: () => undefined }),
+  headers: async () => ({
+    get: (name: string) => (name.toLowerCase() === 'accept-language' ? requestHeaders.acceptLanguage : null),
+  }),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -33,6 +45,10 @@ jest.mock('../../../../../../data/repositories/AiPendingActionRepository', () =>
 })
 
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { AiPendingActionStateError } from '../../../../../../lib/pending-action-types'
+import enTranslations from '../../../../../../i18n/en.json'
+import plTranslations from '../../../../../../i18n/pl.json'
 import { POST } from '../route'
 
 const PENDING_ACTION_ID = '3b7e1f2a-6c4d-4a9e-8f1b-2c3d4e5f6a7b'
@@ -89,6 +105,10 @@ describe('POST /api/ai/actions/:id/cancel route (Step 5.9)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    requestHeaders.acceptLanguage = ''
+    registerModules([
+      { id: 'ai_assistant', translations: { en: enTranslations, pl: plTranslations } },
+    ] as unknown as Parameters<typeof registerModules>[0])
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
 
@@ -356,11 +376,128 @@ describe('POST /api/ai/actions/:id/cancel route (Step 5.9)', () => {
   })
 
   it('500 cancel_internal_error when the repo throws unexpectedly', async () => {
-    repoGetByIdMock.mockRejectedValueOnce(new Error('db down'))
+    const failure = new Error('Mock repository failure')
+    repoGetByIdMock.mockRejectedValueOnce(failure)
+
+    const response = await POST(
+      buildRequest() as Parameters<typeof POST>[0],
+      buildContext(PENDING_ACTION_ID),
+    )
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({
+      error: 'Failed to cancel pending action.',
+      code: 'cancel_internal_error',
+    })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.pending_action_cancel_failed')
+  })
+
+  it.each(['confirmed', 'executing', 'failed'] as const)(
+    '409 invalid_status without leaking state-machine text when cancel loses race to %s',
+    async (winningStatus) => {
+      repoGetByIdMock
+        .mockResolvedValueOnce(makeRow({ status: 'pending' }))
+        .mockResolvedValueOnce(makeRow({ status: winningStatus }))
+        .mockResolvedValueOnce(makeRow({ status: winningStatus }))
+      repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError(winningStatus, 'cancelled'))
+
+      const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+      expect(response.status).toBe(409)
+      const body = await response.json()
+      expect(body.code).toBe('invalid_status')
+      expect(body.status).toBe(winningStatus)
+      expect(body.error).toBe(enTranslations['ai_assistant.chat.mutation_cards.confirmation.invalidStatusBody'])
+      expect(body.error).not.toContain('Illegal AiPendingAction')
+      expect(body.pendingAction.status).toBe(winningStatus)
+      expect(emitEventMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it('localizes cancellation-race errors for Polish requests (invalid_status, expired, not_found)', async () => {
+    requestHeaders.acceptLanguage = 'pl'
+    try {
+      repoGetByIdMock
+        .mockResolvedValueOnce(makeRow({ status: 'pending' }))
+        .mockResolvedValueOnce(makeRow({ status: 'confirmed' }))
+        .mockResolvedValueOnce(makeRow({ status: 'confirmed' }))
+      repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('confirmed', 'cancelled'))
+      const conflictRes = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+      expect(conflictRes.status).toBe(409)
+      const conflictBody = await conflictRes.json()
+      expect(conflictBody.code).toBe('invalid_status')
+      expect(conflictBody.status).toBe('confirmed')
+      expect(conflictBody.error).toBe(plTranslations['ai_assistant.chat.mutation_cards.confirmation.invalidStatusBody'])
+
+      repoGetByIdMock
+        .mockResolvedValueOnce(makeRow({ status: 'pending' }))
+        .mockResolvedValueOnce(makeRow({ status: 'expired' }))
+      repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('expired', 'cancelled'))
+      const expiredRes = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+      expect(expiredRes.status).toBe(409)
+      const expiredBody = await expiredRes.json()
+      expect(expiredBody.code).toBe('expired')
+      expect(expiredBody.error).toBe(plTranslations['ai_assistant.pendingActions.errors.expired'])
+
+      repoGetByIdMock
+        .mockResolvedValueOnce(makeRow({ status: 'pending' }))
+        .mockResolvedValueOnce(null)
+      repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('confirmed', 'cancelled'))
+      const missingRes = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+      expect(missingRes.status).toBe(404)
+      const missingBody = await missingRes.json()
+      expect(missingBody.code).toBe('pending_action_not_found')
+      expect(missingBody.error).toBe(plTranslations['ai_assistant.pendingActions.errors.pending_action_not_found'])
+    } finally {
+      requestHeaders.acceptLanguage = ''
+    }
+  })
+
+  it('200 cancelled without re-emitting when another cancel wins the race', async () => {
+    const cancelledRow = makeRow({
+      status: 'cancelled',
+      executionResult: { error: { code: 'cancelled_by_user', message: '' } },
+    })
+    repoGetByIdMock
+      .mockResolvedValueOnce(makeRow({ status: 'pending' }))
+      .mockResolvedValueOnce(cancelledRow)
+    repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('cancelled', 'cancelled'))
 
     const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
-    expect(response.status).toBe(500)
+    expect(response.status).toBe(200)
     const body = await response.json()
-    expect(body.code).toBe('cancel_internal_error')
+    expect(body.ok).toBe(true)
+    expect(body.pendingAction.status).toBe('cancelled')
+    expect(emitEventMock).not.toHaveBeenCalled()
+  })
+
+  it('409 expired without re-emitting when expiry wins the race', async () => {
+    const expiredRow = makeRow({ status: 'expired' })
+    repoGetByIdMock
+      .mockResolvedValueOnce(makeRow({ status: 'pending' }))
+      .mockResolvedValueOnce(expiredRow)
+    repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('expired', 'cancelled'))
+
+    const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+    expect(response.status).toBe(409)
+    const body = await response.json()
+    expect(body.code).toBe('expired')
+    expect(body.pendingAction.status).toBe('expired')
+    expect(emitEventMock).not.toHaveBeenCalled()
+  })
+
+  it('200 cancelled when an expired-row cancel loses to a concurrent cancel', async () => {
+    const expiredSnapshot = makeRow({ expiresAt: new Date('2020-01-01T00:00:00.000Z') })
+    const cancelledRow = makeRow({ status: 'cancelled' })
+    repoGetByIdMock
+      .mockResolvedValueOnce(expiredSnapshot)
+      .mockResolvedValueOnce(cancelledRow)
+    repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('cancelled', 'expired'))
+
+    const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.ok).toBe(true)
+    expect(body.pendingAction.status).toBe('cancelled')
+    expect(emitEventMock).not.toHaveBeenCalled()
   })
 })

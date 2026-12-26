@@ -3,11 +3,14 @@
 import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { LoadingMessage, ErrorMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
-import { handleSectionMutationError, readRowUpdatedAt } from './optimisticLock'
+import { handleSectionMutationError, readRowUpdatedAt, salesDocumentMutationVersion } from './optimisticLock'
+import { useSalesDocumentMutation } from './useSalesDocumentMutation'
 import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -19,6 +22,7 @@ import { emitSalesDocumentTotalsRefresh } from '@open-mercato/core/modules/sales
 import { extensionPoints } from '@open-mercato/core/modules/sales/extension-points'
 import { PaymentDialog, type PaymentFormData, type PaymentTotals } from './PaymentDialog'
 import { extractCustomFieldValues } from './customFieldHelpers'
+import { localizePaymentMethodName } from '../../lib/paymentMethodLabels'
 import { Plus } from 'lucide-react'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
@@ -31,6 +35,7 @@ type PaymentRow = {
   paymentReference: string | null
   paymentMethodId: string | null
   paymentMethodName: string | null
+  paymentMethodCode: string | null
   status: string | null
   statusEntryId: string | null
   statusLabel: string | null
@@ -50,7 +55,7 @@ type SalesDocumentPaymentsSectionProps = {
   tenantId?: string | null
   documentUpdatedAt?: string | null
   onActionChange?: (action: SectionAction | null) => void
-  onTotalsChange?: () => void
+  onTotalsChange?: () => void | Promise<void>
   onPaymentsChange?: (payments: PaymentRow[]) => void
 }
 
@@ -91,9 +96,12 @@ export function SalesDocumentPaymentsSection({
 }: SalesDocumentPaymentsSectionProps) {
   const t = useT()
   const locale = useLocale()
+  const { state: paymentGrantState, features } = useBackendChromePolicy()
+  const canManagePayments = paymentGrantState === 'ready' && hasFeature(features, 'sales.payments.manage')
   const { organizationId, tenantId } = useOrganizationScopeDetail()
   const resolvedOrganizationId = orgFromProps ?? organizationId ?? null
   const resolvedTenantId = tenantFromProps ?? tenantId ?? null
+  const runDocumentMutation = useSalesDocumentMutation('order', orderId, { enabled: canManagePayments })
   const [payments, setPayments] = React.useState<PaymentRow[]>([])
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -137,6 +145,7 @@ export function SalesDocumentPaymentsSection({
                 : typeof item.payment_method_code === 'string'
                   ? item.payment_method_code
                   : null,
+            paymentMethodCode: typeof item.payment_method_code === 'string' ? item.payment_method_code : null,
             status: typeof item.status === 'string' ? item.status : null,
             statusEntryId:
               typeof (item as any).status_entry_id === 'string'
@@ -190,9 +199,10 @@ export function SalesDocumentPaymentsSection({
   }, [loadPayments])
 
   const openCreate = React.useCallback(() => {
+    if (!canManagePayments) return
     setEditingPayment(null)
     setDialogOpen(true)
-  }, [])
+  }, [canManagePayments])
 
   const handleDialogChange = React.useCallback((nextOpen: boolean) => {
     setDialogOpen(nextOpen)
@@ -203,6 +213,7 @@ export function SalesDocumentPaymentsSection({
 
   const openEditPayment = React.useCallback(
     (record: PaymentRow) => {
+      if (!canManagePayments) return
       setEditingPayment({
         id: record.id,
         updatedAt: record.updatedAt ?? null,
@@ -217,12 +228,12 @@ export function SalesDocumentPaymentsSection({
       })
       setDialogOpen(true)
     },
-    [currencyCode]
+    [canManagePayments, currencyCode]
   )
 
   const handlePaymentSaved = React.useCallback(
     async (_totals?: PaymentTotals | null) => {
-      onTotalsChange?.()
+      await onTotalsChange?.()
       await loadPayments()
       emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
       handleDialogChange(false)
@@ -232,48 +243,61 @@ export function SalesDocumentPaymentsSection({
 
   const handleDelete = React.useCallback(
     async (row: PaymentRow) => {
+      if (!canManagePayments) return
+      const body = {
+        id: row.id,
+        orderId,
+        organizationId: resolvedOrganizationId ?? undefined,
+        tenantId: resolvedTenantId ?? undefined,
+      }
+      let deletedOk = false
       try {
-        const result = await withScopedApiRequestHeaders(
-          // The server guards the PARENT order's aggregate version (Gap A), so
-          // send the order's `updated_at`, not the payment row's.
-          buildOptimisticLockHeader(documentUpdatedAt ?? undefined),
-          () =>
-            deleteCrud<{ orderTotals?: PaymentTotals | null }>('sales/payments', {
-              body: {
-                id: row.id,
-                orderId,
-                organizationId: resolvedOrganizationId ?? undefined,
-                tenantId: resolvedTenantId ?? undefined,
-              },
-              errorMessage: t('sales.documents.payments.errorDelete', 'Failed to delete payment.'),
-            })
+        await runDocumentMutation(
+          async () => {
+            const result = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
+              () => deleteCrud<{ orderTotals?: PaymentTotals | null }>('sales/payments', {
+                body,
+                errorMessage: t('sales.documents.payments.errorDelete', 'Failed to delete payment.'),
+              }),
+            )
+            deletedOk = Boolean(result.ok)
+            return result
+          },
+          body,
+          {
+            onSuccess: async () => {
+              if (!deletedOk) return
+              await onTotalsChange?.()
+              flash(t('sales.documents.payments.deleted', 'Payment deleted.'), 'success')
+              await loadPayments()
+              emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+            },
+          },
         )
-        if (result.ok) {
-          onTotalsChange?.()
-          flash(t('sales.documents.payments.deleted', 'Payment deleted.'), 'success')
-          await loadPayments()
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
-        }
       } catch (err) {
-        if (handleSectionMutationError(err, t, () => void loadPayments())) {
+        if (handleSectionMutationError(err, t, () => {
+          void loadPayments()
+          void onTotalsChange?.()
+        })) {
           return
         }
         logger.error('sales.payments.delete', { err })
         flash(t('sales.documents.payments.errorDelete', 'Failed to delete payment.'), 'error')
       }
     },
-    [documentUpdatedAt, loadPayments, onTotalsChange, orderId, resolvedOrganizationId, resolvedTenantId, t]
+    [canManagePayments, documentUpdatedAt, loadPayments, onTotalsChange, orderId, resolvedOrganizationId, resolvedTenantId, runDocumentMutation, t]
   )
 
   React.useEffect(() => {
     if (!onActionChange) return
-    onActionChange({
+    onActionChange(canManagePayments ? {
       label: addActionLabel,
       onClick: openCreate,
       disabled: false,
-    })
+    } : null)
     return () => onActionChange(null)
-  }, [addActionLabel, onActionChange, openCreate])
+  }, [addActionLabel, canManagePayments, onActionChange, openCreate])
 
   const columns = React.useMemo<ColumnDef<PaymentRow>[]>(
     () => [
@@ -285,7 +309,10 @@ export function SalesDocumentPaymentsSection({
       {
         accessorKey: 'paymentMethodName',
         header: t('sales.documents.payments.method', 'Method'),
-        cell: ({ row }) => row.original.paymentMethodName ?? '—',
+        cell: ({ row }) =>
+          row.original.paymentMethodName || row.original.paymentMethodCode
+            ? localizePaymentMethodName(t, row.original.paymentMethodName, row.original.paymentMethodCode)
+            : '—',
       },
       {
         // Injected columns are placed against `ColumnDef.id` before the table is
@@ -318,13 +345,13 @@ export function SalesDocumentPaymentsSection({
           tooltipContent: (row: PaymentRow) => formatDisplayDateTime(row.createdAt, locale) ?? undefined,
         },
       },
-      {
+      ...(canManagePayments ? [{
         id: 'actions',
         header: t('ui.dataTable.actionsColumn', 'Actions'),
         cell: PaymentActionsCell,
-      },
+      }] : []),
     ],
-    [currencyCode, locale, t]
+    [canManagePayments, currencyCode, locale, t]
   )
 
   if (loading) {
@@ -352,18 +379,18 @@ export function SalesDocumentPaymentsSection({
   return (
     <div className="space-y-4">
       {payments.length ? (
-        <PaymentActionsContext.Provider value={(payment) => (
+        <PaymentActionsContext.Provider value={(payment) => canManagePayments ? (
           <RowActions
             items={[
               { id: 'edit', label: editActionLabel, onSelect: () => openEditPayment(payment) },
               { id: 'delete', label: deleteActionLabel, destructive: true, onSelect: () => void handleDelete(payment) },
             ]}
           />
-        )}>
+        ) : null}>
           <DataTable<PaymentRow>
             columns={columns}
             data={payments}
-            onRowClick={openEditPayment}
+            onRowClick={canManagePayments ? openEditPayment : undefined}
             extensionTableId={extensionPoints.hosts.paymentsTable.tableId}
           />
         </PaymentActionsContext.Provider>
@@ -374,17 +401,17 @@ export function SalesDocumentPaymentsSection({
             'sales.documents.payments.emptyDescription',
             'Track received payments to keep outstanding balances up to date.'
           )}
-          action={{
+          action={canManagePayments && !onActionChange ? {
             label: addActionLabel,
             onClick: openCreate,
             icon: <Plus className="h-4 w-4" aria-hidden />,
             disabled: loading,
-          }}
+          } : undefined}
         />
       )}
 
       <PaymentDialog
-        open={dialogOpen}
+        open={canManagePayments && dialogOpen}
         onOpenChange={handleDialogChange}
         mode={editingPayment ? 'edit' : 'create'}
         payment={editingPayment}

@@ -23,15 +23,16 @@ import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato/ui/backend/crud/CollapsibleZoneLayout'
+import { useGroupCollapse } from '@open-mercato/ui/backend/crud/useGroupCollapse'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
-import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
-import { CompanyHierarchySection } from '../../../../components/detail/CompanyHierarchySection'
+import { lazyCompanySection } from '../../../../components/detail/lazyCompanySection'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../../../../components/detail/CompanyPeopleSection'
 import type { TagSummary } from '../../../../components/detail/types'
 import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
@@ -46,6 +47,7 @@ import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../
 import { resolveActivityStartOnDay } from '../../../../components/detail/schedule/useScheduleFormState'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import {
   buildCompanyEditPayload,
   createCompanyEditFields,
@@ -56,14 +58,21 @@ import {
   type CompanyOverview,
 } from '../../../../components/formConfig'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { useRecordAccess, withRecordAccessMeta } from '@open-mercato/ui/backend/access/useRecordAccess'
+import { RECORD_ACCESS_META_KEY } from '@open-mercato/shared/lib/access/types'
+import { readRecordAccessMeta, useRecordAccess } from '@open-mercato/ui/backend/access/useRecordAccess'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
 type CompanyDetailOverview = CompanyOverview & {
-  company: CompanyOverview['company'] & { createdByUserId?: string | null }
+  company: CompanyOverview['company'] & {
+    createdByUserId?: string | null
+    createdByName?: string | null
+  }
 }
+
+const CompanyHierarchySection = lazyCompanySection(async () => (await import('../../../../components/detail/CompanyHierarchySection')).CompanyHierarchySection)
+const CompanyIdentifiersSection = lazyCompanySection(async () => (await import('../../../../components/identifiers/CompanyIdentifiersSection')).default)
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
@@ -78,7 +87,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   const [data, setData] = React.useState<CompanyDetailOverview | null>(null)
   const recordAccess = useRecordAccess(data?.company)
-  const canEditCompany = recordAccess.canEdit
+  const profileAccess = useRecordAccess(data?.profile)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [refreshStatus, setRefreshStatus] = React.useState<'idle' | 'failed' | 'retrying'>('idle')
@@ -101,33 +110,67 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     [pathname, router, searchParams],
   )
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
-  const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
-  const { canViewPeople } = usePeopleAccess()
+  const { canViewDeals: hasDealsView, isReady: isDealsAccessReady = true } = useDealsAccess()
+  const { canViewPeople: hasPeopleView, isReady: isPeopleAccessReady = true } = usePeopleAccess()
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const grantedFeatures = chrome?.grantedFeatures
+  const isAccessReady = isChromeReady && isDealsAccessReady && isPeopleAccessReady
+  const canViewDeals = isAccessReady && hasDealsView
+  const canViewPeople = isAccessReady && hasPeopleView
+  const canManageCompany = isChromeReady && hasFeature(grantedFeatures, 'customers.companies.manage')
+  const canManageDeals = isChromeReady && hasFeature(grantedFeatures, 'customers.deals.manage')
+  const canViewInteractions = isChromeReady && hasFeature(grantedFeatures, 'customers.interactions.view')
+  const canManageInteractions = isChromeReady && hasFeature(grantedFeatures, 'customers.interactions.manage')
+  const canViewActivities = isChromeReady && hasFeature(grantedFeatures, 'customers.activities.view')
+  const canManageActivities = isChromeReady && hasFeature(grantedFeatures, 'customers.activities.manage')
+  const canViewFiles = isChromeReady && hasFeature(grantedFeatures, 'attachments.view')
+  const canManageFiles = isChromeReady && hasFeature(grantedFeatures, 'attachments.manage')
+  const canViewHistory = isChromeReady && hasFeature(grantedFeatures, 'audit_logs.view_self')
+  const canSendMessage = isChromeReady && hasFeature(grantedFeatures, 'messages.compose')
+  const canManageSettings = isChromeReady && hasFeature(grantedFeatures, 'customers.settings.manage')
+  const canEditCompany = canManageCompany && recordAccess.canEdit
+  const useCanonicalInteractions = data?.interactionMode === 'canonical'
+  const canViewActivityLogTab = canViewInteractions || (!useCanonicalInteractions && canViewActivities)
+  const canSetParent = canEditCompany && Boolean(data?.company?.organizationId)
+    && [recordAccess, profileAccess].every((access) => access.canEdit
+      && access.levelOf('parentCompanyId') === 'editable' && access.levelOf('parent_company_id') === 'editable')
+  const vatAccess = [recordAccess, profileAccess].flatMap((access) => [access.levelOf('taxId'), access.levelOf('tax_id')])
+  const vatLevel = vatAccess.includes('hidden') ? 'hidden' : vatAccess.includes('masked') ? 'masked'
+    : !profileAccess.canEdit || vatAccess.includes('read_only') ? 'read_only' : 'editable'
+  const showIdentifiers = vatLevel !== 'hidden' && vatLevel !== 'masked'
+  const manageIdentifiers = canEditCompany && vatLevel === 'editable'
+  const canManageTags = canEditCompany && canViewActivities && canManageActivities
+  const canManageCustomFields = canEditCompany && isChromeReady && hasFeature(grantedFeatures, 'entities.definitions.manage')
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
-  const [hierarchyRefreshKey, setHierarchyRefreshKey] = React.useState(0)
+  const [companyRefreshKey, setCompanyRefreshKey] = React.useState(0)
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
+  const detailRef = React.useRef<HTMLDivElement>(null)
+  const { setExpanded: setBusinessProfileExpanded } = useGroupCollapse('company-v2', 'businessProfile')
   const { organizationId } = useOrganizationScopeDetail()
-  const { payload: chrome } = useBackendChrome()
-  const canManageCompany = hasFeature(chrome?.grantedFeatures, 'customers.companies.manage')
+  const scopeVersion = useOrganizationScopeVersion()
   const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
   const companyFormOptions = React.useMemo(
     () => ({
       includeParentCompany: true,
       includeRelationshipTypes: relationshipTypesLoaded,
-      readOnlyRelationshipTypes: !canManageCompany,
+      readOnlyRelationshipTypes: !canEditCompany,
+      canManageDictionaries: canEditCompany && canManageSettings,
     }),
-    [relationshipTypesLoaded, canManageCompany],
+    [relationshipTypesLoaded, canEditCompany, canManageSettings],
   )
   const formSchema = React.useMemo(() => createCompanyEditSchema(companyFormOptions), [companyFormOptions])
   const formFields = React.useMemo(() => createCompanyEditFields(t, companyFormOptions), [t, companyFormOptions])
   const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, companyFormOptions), [t, companyFormOptions])
-  const initialValues = React.useMemo(
-    () => (data ? withRecordAccessMeta(mapCompanyOverviewToFormValues(data, locale), data.company) : undefined),
-    [data, locale],
-  )
+  const initialValues = React.useMemo(() => {
+    if (!data) return undefined
+    const values = mapCompanyOverviewToFormValues(data, locale)
+    const access = readRecordAccessMeta(data.company)
+    if (!access && vatLevel === 'editable') return values
+    return { ...values, [RECORD_ACCESS_META_KEY]: { ...access, fields: { ...access?.fields, taxId: vatLevel } } }
+  }, [data, locale, vatLevel])
   const zoneSections = React.useMemo<ZoneSectionDescriptor[]>(() => [
     { id: 'identity', icon: Building2, label: t('customers.companies.form.sections.identity', 'Identity') },
     { id: 'contact', icon: Hash, label: t('customers.companies.form.sections.contact', 'Contact') },
@@ -250,10 +293,15 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     [currentCompanyId, data, isDirty, isSaving, id, mutationContextId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -269,18 +317,19 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     handleMarkDone,
     handleCancelActivity,
   } = usePlannedActivities({
-    scope: { entityId: currentCompanyId ?? id ?? '' },
+    scope: { entityId: canViewInteractions ? (currentCompanyId ?? id ?? '') : '' },
     includeTasks: true,
     runMutationWithContext,
     logContext: 'customers.companies-v2',
     onAfterChange: refreshCompany,
   })
 
-  const isActivityTabActive = activeTab === 'activity-log'
+  const isActivityTabActive = activeTab === 'activity-log' && isChromeReady && canViewInteractions
   React.useEffect(() => {
     if (!isActivityTabActive) return
     void loadPlannedActivities({ cache: true })
   }, [isActivityTabActive, loadPlannedActivities])
+  useInteractionUndoRefresh(isActivityTabActive ? undefined : refreshCompany, 'customers.companies-v2')
 
   // Publish page-load record context to the AppShell-owned `backend:record:current`
   // mount so the enterprise record_locks widget resolves `customers.company` + id
@@ -356,10 +405,13 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   })
 
   const injectedTabIds = React.useMemo(() => injectedTabs.map((tab) => tab.id), [injectedTabs])
+  const resolvedUrlTab = React.useMemo<CompanyTabId>(
+    () => resolveLegacyTab(searchParams?.get('tab'), injectedTabIds),
+    [searchParams, injectedTabIds],
+  )
   React.useEffect(() => {
-    const requested = resolveLegacyTab(searchParams?.get('tab'), injectedTabIds)
-    setActiveTab(requested === 'deals' && isDealsAccessReady && !canViewDeals ? 'people' : requested)
-  }, [searchParams, injectedTabIds, isDealsAccessReady, canViewDeals])
+    setActiveTab(resolvedUrlTab)
+  }, [resolvedUrlTab])
 
   // Tags
   const handleTagsChange = React.useCallback((nextTags: TagSummary[]) => {
@@ -369,7 +421,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   // Section action (for tabs that expose add/create buttons)
   const handleSectionActionChange = React.useCallback((action: SectionAction | null) => {
-    setSectionAction((prev) => (action !== null ? action : prev))
+    setSectionAction(action)
   }, [])
 
   const handleSectionAction = React.useCallback(() => {
@@ -381,13 +433,27 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     setSectionAction(null)
   }, [activeTab])
 
-  // A `?tab=deals` deep link must not strand users without `customers.deals.view`
-  // on a tab that no longer exists for them. Wait for the granted features to load
-  // so a permitted user is never bounced off the tab mid-fetch.
-  React.useEffect(() => {
-    if (!isDealsAccessReady || canViewDeals) return
-    setActiveTab((current) => (current === 'deals' ? 'people' : current))
-  }, [isDealsAccessReady, canViewDeals])
+  const hiddenTabIds = React.useMemo(() => {
+    if (!isAccessReady) return showIdentifiers ? undefined : ['identifiers']
+    return [
+      ...(!canViewPeople ? ['people'] : []),
+      ...(!canViewDeals ? ['deals'] : []),
+      ...(!canViewActivityLogTab ? ['activity-log'] : []),
+      ...(!canViewHistory ? ['changelog'] : []),
+      ...(!canViewFiles ? ['files'] : []),
+      ...(!canViewActivities ? ['addresses'] : []),
+      ...(!showIdentifiers ? ['identifiers'] : []),
+    ]
+  }, [
+    isAccessReady,
+    showIdentifiers,
+    canViewPeople,
+    canViewDeals,
+    canViewActivityLogTab,
+    canViewHistory,
+    canViewFiles,
+    canViewActivities,
+  ])
 
   // Deals scope
   const dealsScope = React.useMemo(
@@ -431,7 +497,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     }
     flash(t('customers.companies.list.deleteSuccess', 'Company deleted.'), 'success')
     router.push('/backend/customers/companies')
-  }, [canEditCompany, confirm, data?.company?.id, router, runMutationWithContext, t])
+  }, [canEditCompany, confirm, data?.company, router, runMutationWithContext, t])
 
   // Form submit handler (lifted from CompanyDataTab)
   const handleFormSubmit = React.useCallback(
@@ -461,22 +527,36 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           }
           throw err
         }
+        if (!manageIdentifiers || (values.taxId ?? '').trim() === (initialValues?.taxId ?? '').trim()) delete payload.taxId
         await updateCrud('customers/companies', payload)
-        setHierarchyRefreshKey((current) => current + 1)
+        setCompanyRefreshKey((current) => current + 1)
         flash(t('customers.companies.form.updateSuccess', 'Company updated.'), 'success')
         await loadData()
       } finally {
         setIsSaving(false)
       }
     },
-    [canEditCompany, companyFormOptions, initialValues, loadData, locale, organizationId, t],
+    [canEditCompany, companyFormOptions, initialValues, loadData, locale, manageIdentifiers, organizationId, t],
   )
+
+  const openParentCompanyPicker = React.useCallback(() => {
+    detailRef.current?.querySelector<HTMLButtonElement>('[data-zone-expand]')?.click()
+    setBusinessProfileExpanded(true)
+    requestAnimationFrame(() => {
+      const trigger = formWrapperRef.current?.querySelector<HTMLButtonElement>('[data-crud-field-id="parentCompanyId"] button[aria-haspopup]')
+      if (!trigger || trigger.disabled) return
+      trigger.scrollIntoView({ block: 'center' })
+      trigger.focus({ preventScroll: true })
+      trigger.click()
+    })
+  }, [setBusinessProfileExpanded])
 
   // Save handler (triggers form submit via ref)
   const handleHeaderSave = React.useCallback(() => {
+    if (!canEditCompany) return
     const form = formWrapperRef.current?.querySelector('form')
     if (form) form.requestSubmit()
-  }, [])
+  }, [canEditCompany])
 
   // Loading / error states
   if (isLoading) {
@@ -523,12 +603,11 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   }
 
   const companyId = data.company.id
-  const useCanonicalInteractions = data.interactionMode === 'canonical'
 
   return (
     <Page>
       <PageBody>
-        <div className="space-y-4">
+        <div ref={detailRef} className="space-y-4">
           {/* UMES header injection */}
           <InjectionSpot spotId={extensionPoints.hosts.companyHeader.spotId} context={injectionContext} data={data} />
           <InjectionSpot spotId={extensionPoints.hosts.companyStatusBadges.spotId} context={injectionContext} data={data} />
@@ -538,10 +617,16 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             actions={<InjectionSpot spotId={extensionPoints.hosts.companyHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
             createdByUserId={data.company.createdByUserId}
+            createdByName={data.company.createdByName}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
             onDelete={handleDelete}
+            canManageCompany={canManageCompany}
+            canManageTags={canManageTags}
+            canManageSettings={canManageSettings}
+            canSendMessage={canSendMessage}
+            canViewHistory={canViewHistory}
             isDirty={isDirty}
             isSaving={isSaving}
             canEdit={canEditCompany}
@@ -560,7 +645,10 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           ) : null}
 
           {/* KPI bar — always visible above zones */}
-          <CompanyKpiBar data={data} canViewDeals={typeof data.kpis?.activeDealsCount === 'number'} />
+          <CompanyKpiBar
+            data={data}
+            canViewDeals={canViewDeals && (data.kpis === undefined || typeof data.kpis.activeDealsCount === 'number')}
+          />
 
           {/* Two-zone layout: zone1 = form, zone2 = tabs */}
           <CustomerDetailSidebar spotId={extensionPoints.hosts.companySidebar.spotId} context={injectionContext} data={data} onDataChange={setData} disabled={isSaving}>
@@ -586,6 +674,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                   initialValues={initialValues}
                   onSubmit={handleFormSubmit}
                   onDelete={handleDelete}
+                  readOnly={!canEditCompany}
+                  readOnlyDisplay="fields"
+                  customFieldsManageMode={canManageCustomFields ? undefined : 'hidden'}
                   optimisticLockUpdatedAt={(data?.company as { updatedAt?: string } | undefined)?.updatedAt}
                   hideFooterActions
                   collapsibleGroups={{ pageType: 'company-v2', chevronPosition: 'right' }}
@@ -599,6 +690,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 activeTab={activeTab}
                 onTabChange={handleTabChange}
                 isLoadingInjectedTabs={injectedTabsLoading}
+                isAccessReady={isAccessReady}
+                hiddenTabIds={hiddenTabIds}
                 injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
                 peopleCount={data.counts?.people ?? 0}
                 dealsCount={dealCount}
@@ -625,12 +718,31 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 )}
 
                 {activeTab === 'hierarchy' && (
-                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={hierarchyRefreshKey} />
+                  <CompanyHierarchySection
+                    key={companyId}
+                    companyId={companyId}
+                    refreshKey={companyRefreshKey}
+                    onSetParent={canSetParent ? openParentCompanyPicker : undefined}
+                    isSaving={isSaving}
+                  />
+                )}
+
+                {activeTab === 'identifiers' && showIdentifiers && (
+                  <CompanyIdentifiersSection
+                    key={`${scopeVersion}:${companyId}`}
+                    companyId={companyId}
+                    canManage={manageIdentifiers}
+                    companyBusy={isDirty || isSaving}
+                    refreshKey={companyRefreshKey}
+                    onChange={loadData}
+                    runGuardedMutation={runMutationWithContext}
+                  />
                 )}
 
                 {activeTab === 'deals' && canViewDeals && (
                   <DealsSection
                     scope={dealsScope}
+                    canManage={canManageDeals}
                     emptyLabel={t('customers.companies.detail.empty.deals', 'No deals linked to this company.')}
                     addActionLabel={t('customers.companies.detail.actions.addDeal', 'Add deal')}
                     emptyState={{
@@ -644,7 +756,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                   />
                 )}
 
-                {activeTab === 'activity-log' && (
+                {activeTab === 'activity-log' && canViewActivityLogTab && (
                   <ActivityLogTab
                     entityType="company"
                     entityId={companyId}
@@ -660,24 +772,30 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                     runGuardedMutation={runMutationWithContext}
                     refreshKey={activityRefreshKey}
                     useCanonicalInteractions={useCanonicalInteractions}
+                    canManage={canManageInteractions}
+                    canViewInteractions={canViewInteractions}
+                    canViewLegacyActivities={canViewActivities}
                   />
                 )}
 
-                {activeTab === 'changelog' && companyId && (
+                {activeTab === 'changelog' && canViewHistory && companyId && (
                   <ChangelogTab entityId={companyId} entityType="company" />
                 )}
 
-                {activeTab === 'files' && (
+                {activeTab === 'files' && canViewFiles && (
                   <AttachmentsSection
                     entityId={E.customers.customer_entity}
                     recordId={companyId}
+                    readOnly={!canManageFiles}
                     title={t('customers.companies.detail.tabs.files', 'Files')}
                   />
                 )}
 
-                {activeTab === 'addresses' && (
+                {activeTab === 'addresses' && canViewActivities && (
                   <AddressesSection
                     entityId={companyId}
+                    readOnly={!canManageActivities}
+                    canManageSettings={canManageSettings}
                     emptyLabel={t('customers.companies.detail.empty.addresses', 'No addresses recorded.')}
                     addActionLabel={t('customers.companies.detail.addresses.add', 'Add address')}
                     emptyState={{
@@ -703,15 +821,18 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           <InjectionSpot spotId={extensionPoints.hosts.companyFooter.spotId} context={injectionContext} data={data} />
 
           {/* Schedule Activity Dialog */}
-          <ScheduleActivityDialog
-            open={scheduleDialogOpen}
-            onClose={() => { setScheduleDialogOpen(false); setScheduleEditData(null) }}
-            entityId={companyId}
-            entityName={companyName}
-            entityType="company"
-            onActivityCreated={() => { void handleActivityCreated() }}
-            editData={scheduleEditData}
-          />
+          {canManageInteractions ? (
+            <ScheduleActivityDialog
+              open={scheduleDialogOpen}
+              onClose={() => { setScheduleDialogOpen(false); setScheduleEditData(null) }}
+              entityId={companyId}
+              organizationId={data.company.organizationId ?? null}
+              entityName={companyName}
+              entityType="company"
+              onActivityCreated={() => { void handleActivityCreated() }}
+              editData={scheduleEditData}
+            />
+          ) : null}
           {ConfirmDialogElement}
         </div>
       </PageBody>

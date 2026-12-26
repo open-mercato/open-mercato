@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -8,6 +13,7 @@ import { CustomerTokenService } from '@open-mercato/core/modules/customer_accoun
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 import { emitCustomerEmailVerified, verifyCustomerEmail } from '../../lib/verifyCustomerEmail'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
@@ -15,8 +21,9 @@ export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth:
 export async function POST(req: Request) {
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -32,7 +39,10 @@ export async function POST(req: Request) {
 
     const em = container.resolve('em') as EntityManager
     const result = await em.transactional(async (tx) => {
-      const identity = await customerTokenService.verifyPasswordResetToken(parsed.data.token, tenantId, tx)
+      const identity = await customerTokenService.verifyPasswordResetToken(
+        parsed.data.token, tenantId, tx,
+        (resolvedTenantId) => requireCustomerPortalEnabled(container, resolvedTenantId),
+      )
       if (!identity) return null
       return verifyCustomerEmail(tx, identity, customerSessionService, {
         password: parsed.data.password,
@@ -44,14 +54,14 @@ export async function POST(req: Request) {
     const { user, newlyVerified } = result
     if (newlyVerified) await emitCustomerEmailVerified(user)
 
+    const eventScope = { tenantId: user.tenantId, organizationId: user.organizationId ?? null }
     await emitCustomerAccountsEvent('customer_accounts.password.changed', {
       userId: user.id,
-      tenantId: user.tenantId,
-      organizationId: user.organizationId ?? null,
+      ...eventScope,
       changedBy: 'reset',
       changedById: null,
       at: new Date().toISOString(),
-    }).catch(() => undefined)
+    }, eventScope).catch(() => undefined)
 
     return NextResponse.json({ ok: true })
   })
@@ -73,6 +83,8 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Password reset successful', schema: successSchema },
   ],
   errors: [
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
+    { status: 403, description: 'Customer portal is disabled', schema: errorSchema },
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
   ],
 }

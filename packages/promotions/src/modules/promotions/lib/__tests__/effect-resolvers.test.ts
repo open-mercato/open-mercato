@@ -2,10 +2,12 @@
 // Contracts "Resolved Effect Types"/"Invariants", §Amendment — 2026-09-07, D-R4-7,
 // D-R4-10). All fixtures are pure in-memory objects — no DB, no helpers needed.
 
+import { restoreMoney, type Money } from '@open-mercato/shared/lib/money'
 import { resolveEffects } from '../effect-resolvers'
 import type {
   AddFreeItemEffect,
   CartDiscountEffect,
+  DeliveryDiscountEffect,
   EnrichedEvaluateItem,
   EvaluationContext,
   LineDiscountEffect,
@@ -318,6 +320,396 @@ describe('buy_x_get_y', () => {
   })
 })
 
+describe('fractional quantities across unit-supporting benefit types (#13922)', () => {
+  const unitPriceNet = '100.00'
+  const unitPriceGross = '123.00'
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-61.50'],
+    ['1.0001', 1, '-50.00', '-61.50'],
+    ['2.5', 2, '-100.00', '-123.00'],
+  ])('product_discount (50%% per unit, maxQuantity 2) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('product_discount', 'unit', {
+      productId: null,
+      limitToCategoryId: null,
+      discountType: 'percentage',
+      value: '50',
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: 2,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      type: 'LINE_DISCOUNT',
+      appliesTo: 'unit',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', '-25.00', '-30.75'],
+    ['1', '-50.00', '-61.50'],
+    ['1.0001', '-50.01', '-61.51'],
+    ['2.5', '-125.00', '-153.75'],
+  ])('product_discount (50%% per line control) keeps fractional qty %s proportional', (qty, expectedNet, expectedGross) => {
+    const b = benefit('product_discount', 'line', {
+      productId: null,
+      limitToCategoryId: null,
+      discountType: 'percentage',
+      value: '50',
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const [effect] = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    expect(effect).toMatchObject({
+      type: 'LINE_DISCOUNT',
+      appliesTo: 'line',
+      lineQuantity: Number(qty),
+      appliedQuantity: Number(qty),
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-50.00'],
+    ['1.0001', 1, '-50.00', '-50.00'],
+    ['2.5', 2, '-100.00', '-100.00'],
+  ])('product_discount (fixed 50 per unit) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('product_discount', 'unit', {
+      productId: null,
+      limitToCategoryId: null,
+      discountType: 'fixed',
+      value: '50',
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-61.50'],
+    ['1.0001', 1, '-50.00', '-61.50'],
+    ['2.5', 2, '-100.00', '-123.00'],
+  ])('buy_x_get_y (50%% off reward, applies_to: unit) for reward qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('buy_x_get_y', 'unit', {
+      triggerProductId: 'trigger-product',
+      triggerCategoryId: null,
+      triggerQuantity: 2,
+      rewardProductId: 'reward-product',
+      rewardVariantId: null,
+      rewardQuantity: 2,
+      discountType: 'percentage',
+      value: '50',
+      maxApplications: null,
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [
+      item({ lineId: 'line-trigger', productId: 'trigger-product', quantity: '4' }),
+      item({ lineId: 'line-reward', productId: 'reward-product', quantity: qty, unitPriceNet, unitPriceGross }),
+    ]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-reward',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-61.50'],
+    ['1.0001', 1, '-50.00', '-61.50'],
+    ['2.5', 2, '-100.00', '-123.00'],
+  ])('tiered_discount (50%% off, applies_to: unit) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('tiered_discount', 'unit', {
+      limitToCategoryId: null,
+      tiers: [{ threshold: '10', discountType: 'percentage', value: '50' }],
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-a',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-50.00'],
+    ['1.0001', 1, '-50.00', '-50.00'],
+    ['2.5', 2, '-100.00', '-100.00'],
+  ])('buy_x_get_y (fixed 50 off reward, applies_to: unit) for reward qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('buy_x_get_y', 'unit', {
+      triggerProductId: 'trigger-product',
+      triggerCategoryId: null,
+      triggerQuantity: 2,
+      rewardProductId: 'reward-product',
+      rewardVariantId: null,
+      rewardQuantity: 2,
+      discountType: 'fixed',
+      value: '50',
+      maxApplications: null,
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [
+      item({ lineId: 'line-trigger', productId: 'trigger-product', quantity: '4' }),
+      item({ lineId: 'line-reward', productId: 'reward-product', quantity: qty, unitPriceNet, unitPriceGross }),
+    ]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-reward',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-50.00'],
+    ['1.0001', 1, '-50.00', '-50.00'],
+    ['2.5', 2, '-100.00', '-100.00'],
+  ])('tiered_discount (fixed 50 off, applies_to: unit) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('tiered_discount', 'unit', {
+      limitToCategoryId: null,
+      tiers: [{ threshold: '10', discountType: 'fixed', value: '50' }],
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-a',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it('buy_x_get_y uses exact decimal trigger totals and ignores NaN/negative trigger lines (M3)', () => {
+    const b = benefit('buy_x_get_y', 'unit', {
+      triggerProductId: 'trigger-product',
+      triggerCategoryId: null,
+      triggerQuantity: 1,
+      rewardProductId: 'reward-product',
+      rewardVariantId: null,
+      rewardQuantity: 1,
+      discountType: 'percentage',
+      value: '100',
+      maxApplications: null,
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+
+    expect(resolveEffects([b], context({ items: [item({ productId: 'trigger-product', quantity: '0.99999999999999999' })] }), 'promo-1')).toEqual([])
+
+    const exactOne = [
+      item({ lineId: 't1', productId: 'trigger-product', quantity: '0.3' }),
+      item({ lineId: 't2', productId: 'trigger-product', quantity: '0.3' }),
+      item({ lineId: 't3', productId: 'trigger-product', quantity: '0.3' }),
+      item({ lineId: 't4', productId: 'trigger-product', quantity: '0.1' }),
+    ]
+    const [effect] = resolveEffects([b], context({ items: exactOne }), 'promo-1') as AddFreeItemEffect[]
+    expect(effect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+
+    expect(resolveEffects([b], context({ items: [item({ productId: 'trigger-product', quantity: 'NaN' })] }), 'promo-1')).toEqual([])
+    const withNegative = [
+      item({ lineId: 't-pos', productId: 'trigger-product', quantity: '1' }),
+      item({ lineId: 't-neg', productId: 'trigger-product', quantity: '-1' }),
+    ]
+    const [negEffect] = resolveEffects([b], context({ items: withNegative }), 'promo-1') as AddFreeItemEffect[]
+    expect(negEffect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+  })
+
+  it('buy_x_get_y fails closed on invalid maxApplications, handles 300-digit boundary, and trims line entitlement with exact decimals (F1, F2, F3)', () => {
+    const lineBxgy = (overrides: Record<string, unknown> = {}) =>
+      benefit('buy_x_get_y', 'line', {
+        triggerProductId: 'trigger-product',
+        triggerCategoryId: null,
+        triggerQuantity: 1,
+        rewardProductId: 'reward-product',
+        rewardVariantId: null,
+        rewardQuantity: 1,
+        discountType: 'percentage',
+        value: '50',
+        maxApplications: null,
+        maxDiscount: null,
+        labels,
+        selector: 'cart_order',
+        maxQuantity: null,
+        maxLines: null,
+        quantityStep: null,
+        nthPosition: null,
+        ...overrides,
+      })
+
+    const trimItems = [
+      item({ lineId: 't1', productId: 'trigger-product', quantity: '1', unitPriceNet: '10.00', unitPriceGross: '10.00' }),
+      item({ lineId: 'r1', productId: 'reward-product', quantity: '0.3', unitPriceNet: '10.10', unitPriceGross: '10.10' }),
+      item({ lineId: 'r2', productId: 'reward-product', quantity: '0.6', unitPriceNet: '10.10', unitPriceGross: '10.10' }),
+      item({ lineId: 'r3', productId: 'reward-product', quantity: '0.1', unitPriceNet: '10.10', unitPriceGross: '10.10' }),
+    ]
+    const trimEffects = resolveEffects([lineBxgy()], context({ items: trimItems }), 'promo-1') as LineDiscountEffect[]
+    expect(trimEffects).toHaveLength(3)
+    expect(trimEffects[2]).toMatchObject({ targetLineId: 'r3', appliedQuantity: 0.1, amountNet: '-0.51' })
+
+    const triggerItems = [item({ lineId: 't1', productId: 'trigger-product', quantity: '5' })]
+    for (const badCap of [Number.NaN, -Infinity, Infinity, 0, -2, 0.5, 1e308]) {
+      expect(resolveEffects([lineBxgy({ value: '100', maxApplications: badCap })], context({ items: triggerItems }), 'promo-1')).toEqual([])
+    }
+    const [cappedEffect] = resolveEffects(
+      [lineBxgy({ value: '100', maxApplications: 1.5 })],
+      context({ items: triggerItems }),
+      'promo-1',
+    ) as AddFreeItemEffect[]
+    expect(cappedEffect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+
+    const nines300 = `${'9'.repeat(300)}.5`
+    expect(() =>
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1, maxApplications: 1 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: nines300 })] }),
+        'promo-1',
+      ),
+    ).not.toThrow()
+    expect(
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1e308 })],
+        context({ items: triggerItems }),
+        'promo-1',
+      ),
+    ).toEqual([])
+
+    const nines51Below1 = `0.${'9'.repeat(51)}`
+    const nines51Below2 = `1.${'9'.repeat(51)}`
+    expect(
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: nines51Below1 })] }),
+        'promo-1',
+      ),
+    ).toEqual([])
+    const [below2Effect] = resolveEffects(
+      [lineBxgy({ value: '100', triggerQuantity: 1 })],
+      context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: nines51Below2 })] }),
+      'promo-1',
+    ) as AddFreeItemEffect[]
+    expect(below2Effect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+
+    const diff299Dividend = `${'9'.repeat(300)}.${'9'.repeat(51)}`
+    expect(() =>
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1, maxApplications: 1 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: diff299Dividend })] }),
+        'promo-1',
+      ),
+    ).not.toThrow()
+
+    expect(
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1, rewardQuantity: 1e200 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: '1e200' })] }),
+        'promo-1',
+      ),
+    ).toEqual([])
+  })
+})
+
 describe('tiered_discount', () => {
   it('picks the highest qualifying tier under applies_to: order', () => {
     const b = benefit('tiered_discount', 'order', {
@@ -378,10 +770,91 @@ describe('tiered_discount', () => {
   })
 })
 
+function money(amount: string, currencyCode = 'USD'): Money {
+  return restoreMoney({ amount, currencyCode, currencyDecimalPlaces: 2 })
+}
+
 describe('delivery_discount and unrecognized types', () => {
-  it('delivery_discount always returns no effect (D-R4-14)', () => {
-    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '10', labels })
-    expect(resolveEffects([b], context({ items: [] }), 'promo-1')).toEqual([])
+  const percentage = () =>
+    benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '10', labels })
+
+  it('returns no effect when the context carries no delivery method or cost (every cart-stage caller)', () => {
+    expect(resolveEffects([percentage()], context({ items: [] }), 'promo-1')).toEqual([])
+    expect(resolveEffects([percentage()], context({ deliveryMethodCode: 'standard' }), 'promo-1')).toEqual([])
+    expect(resolveEffects([percentage()], context({ deliveryCost: money('20.00') }), 'promo-1')).toEqual([])
+  })
+
+  it('returns no effect when the context delivery method does not match the benefit config', () => {
+    const ctx = context({ deliveryMethodCode: 'express', deliveryCost: money('20.00') })
+    expect(resolveEffects([percentage()], ctx, 'promo-1')).toEqual([])
+  })
+
+  it('resolves a percentage DELIVERY_DISCOUNT on the gross cost with amountNet equal to amountGross', () => {
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('20.00') })
+    const effects = resolveEffects([percentage()], ctx, 'promo-1')
+    expect(effects).toEqual([
+      {
+        type: 'DELIVERY_DISCOUNT',
+        appliesTo: 'order',
+        currency: 'USD',
+        label: labels,
+        deliveryMethodCode: 'standard',
+        amountNet: '-2.00',
+        amountGross: '-2.00',
+        basis: 'gross',
+      },
+    ])
+  })
+
+  it('a fixed delivery_discount is clamped to the delivery cost, never exceeding it', () => {
+    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'fixed', value: '100', labels })
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('9.99') })
+    const effect = resolveEffects([b], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountNet).toBe('-9.99')
+    expect(effect.amountGross).toBe('-9.99')
+    expect(effect.basis).toBe('gross')
+  })
+
+  it('rounds the gross discount half-up at the currency minor unit', () => {
+    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '15', labels })
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('9.99') })
+    const effect = resolveEffects([b], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountGross).toBe('-1.50')
+    expect(effect.amountNet).toBe('-1.50')
+  })
+
+  it('clamps a percentage above 100 to the delivery cost', () => {
+    const b = benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '150', labels })
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('8.00') })
+    const effect = resolveEffects([b], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountGross).toBe('-8.00')
+  })
+
+  it('matches the delivery cost currency case-insensitively against the evaluation currency', () => {
+    const ctx = context({ currency: 'usd', deliveryMethodCode: 'standard', deliveryCost: money('20.00') })
+    const effect = resolveEffects([percentage()], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(effect.amountGross).toBe('-2.00')
+  })
+
+  it('resolves a zero discount for a free delivery charge', () => {
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('0.00') })
+    const effect = resolveEffects([percentage()], ctx, 'promo-1')[0] as DeliveryDiscountEffect
+    expect(Number(effect.amountGross)).toBe(0)
+    expect(effect.amountNet).toBe(effect.amountGross)
+  })
+
+  it('returns no effect when the delivery cost is in another currency than the evaluation', () => {
+    const ctx = context({ deliveryMethodCode: 'standard', deliveryCost: money('20.00', 'EUR') })
+    expect(resolveEffects([percentage()], ctx, 'promo-1')).toEqual([])
+  })
+
+  it('returns no effect, without throwing, for a malformed or negative in-process cost', () => {
+    const malformed = { amount: 'not-a-number', currency: money('0').currency } as unknown as Money
+    const malformedCtx = context({ deliveryMethodCode: 'standard', deliveryCost: malformed })
+    expect(() => resolveEffects([percentage()], malformedCtx, 'promo-1')).not.toThrow()
+    expect(resolveEffects([percentage()], malformedCtx, 'promo-1')).toEqual([])
+    const negativeCtx = context({ deliveryMethodCode: 'standard', deliveryCost: money('-5.00') })
+    expect(resolveEffects([percentage()], negativeCtx, 'promo-1')).toEqual([])
   })
 
   it('an unrecognized benefit type returns no effect without throwing', () => {

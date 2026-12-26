@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -16,6 +17,7 @@ import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../data/entit
 import { staffTimeEntrySegmentCreateSchema } from '../../../../../data/validators'
 import { assertTimeEntryUnlocked } from '../../../../../commands/timesheets-entries'
 import { getOwnStaffMemberIds } from '../../../../../lib/staffMemberResolver'
+import { assertTimeEntrySegmentRangeOrdered } from '../../../../../lib/timesheets/timeEntrySegmentRange'
 import {
   STAFF_TIME_TRACKING_RESOURCE_KINDS,
   runStaffMutationGuardAfterSuccess,
@@ -102,6 +104,7 @@ export async function POST(req: Request) {
       },
       translate,
     )
+    assertTimeEntrySegmentRangeOrdered(input.startedAt, input.endedAt, 'endedAt', translate)
 
     const guardResult = await runStaffMutationGuards(
       container,
@@ -174,7 +177,7 @@ export async function POST(req: Request) {
       timeEntryId: segment.timeEntryId,
       tenantId,
       organizationId,
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
       logger.error('staff.timesheets emit time_entry_segment.created failed', { err })
     })
 
@@ -224,7 +227,7 @@ export const openApi: OpenApiRouteDoc = {
           }),
         },
         { status: 404, description: 'Time entry not found', schema: z.object({ error: z.string() }) },
-        { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid payload or an endedAt earlier than startedAt', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
       ],
     },

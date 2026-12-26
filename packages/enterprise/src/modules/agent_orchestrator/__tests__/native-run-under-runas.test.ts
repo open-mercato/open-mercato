@@ -254,6 +254,9 @@ function createCommandBus(orm: FakeOrm, commandRunAs: CommandRunAs[]) {
             runtime: input.runtime,
             externalRunId: input.stampExternalRunIdFromId ? id : (input.externalRunId ?? null),
             source: input.source ?? 'runtime',
+            principalId: input.principalId ?? null,
+            principalUserId: input.principalUserId ?? null,
+            onBehalfOfUserId: input.onBehalfOfUserId ?? null,
           }),
         )
         await em.flush()
@@ -351,9 +354,10 @@ function registerResearcherVariant(id: string, extra: Partial<AgentRegistryEntry
   return entry
 }
 
-function seedPrincipal(orm: FakeOrm, agentDefinitionId: string, overrides: Row = {}): void {
+function seedPrincipal(orm: FakeOrm, agentDefinitionId: string, overrides: Row = {}): string {
+  const id = randomUUID()
   orm.seed(AgentPrincipal, {
-    id: randomUUID(),
+    id,
     tenantId: TENANT,
     organizationId: ORG,
     userId: AGENT_USER,
@@ -364,13 +368,16 @@ function seedPrincipal(orm: FakeOrm, agentDefinitionId: string, overrides: Row =
     deletedAt: null,
     ...overrides,
   })
+  return id
 }
 
-function manifestPrincipal(orm: FakeOrm): unknown {
-  const manifest = rowsForRun(orm, AgentSpan, String(onlyRun(orm).id)).find(
-    (span) => span.name === RUN_MANIFEST_SPAN_NAME,
-  )
-  return (manifest?.attributes as Record<string, unknown> | undefined)?.['om.principal']
+const UNBOUND_PRINCIPAL = { principalId: null, principalUserId: null, onBehalfOfUserId: null }
+
+function runPrincipal(orm: FakeOrm): Row {
+  const run = onlyRun(orm)
+  const manifest = rowsForRun(orm, AgentSpan, String(run.id)).find((span) => span.name === RUN_MANIFEST_SPAN_NAME)
+  expect(manifest?.attributes).not.toHaveProperty(['om.principal'])
+  return { principalId: run.principalId, principalUserId: run.principalUserId, onBehalfOfUserId: run.onBehalfOfUserId }
 }
 
 const SCRIPTED_OUTPUT = {
@@ -513,7 +520,7 @@ describe('native run without a principal (harness control)', () => {
 
     expect(result.kind).toBe('research')
     expectEveryAuditRow(orm)
-    expect(manifestPrincipal(orm)).toBeUndefined()
+    expect(runPrincipal(orm)).toEqual(UNBOUND_PRINCIPAL)
     expect(commandRunAs.every((runAs) => runAs === undefined)).toBe(true)
   })
 
@@ -524,7 +531,7 @@ describe('native run without a principal (harness control)', () => {
 
     await createService(orm).run(AGENT_ID, { subjectId: SUBJECT_ID }, baseCtx)
 
-    expect(manifestPrincipal(orm)).toBeUndefined()
+    expect(runPrincipal(orm)).toEqual(UNBOUND_PRINCIPAL)
   })
 })
 
@@ -532,14 +539,14 @@ describe('central runAs binding (identity spec Phase 2)', () => {
   it("binds the agent's own enabled principal when the caller passes no runAs", async () => {
     const orm = createFakeOrm()
     seedOnlineEval(orm)
-    seedPrincipal(orm, AGENT_ID)
+    const principalId = seedPrincipal(orm, AGENT_ID)
     const commandRunAs: CommandRunAs[] = []
 
     const result = await createService(orm, commandRunAs).run(AGENT_ID, { subjectId: SUBJECT_ID }, baseCtx)
 
     expect(result.kind).toBe('research')
     expectEveryAuditRow(orm)
-    expect(manifestPrincipal(orm)).toEqual({ agentPrincipalId: null, agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN })
+    expect(runPrincipal(orm)).toEqual({ principalId, principalUserId: AGENT_USER, onBehalfOfUserId: HUMAN })
     expect(commandRunAs.length).toBeGreaterThan(0)
     for (const runAs of commandRunAs) {
       expect(runAs).toEqual({ actorUserId: AGENT_USER, onBehalfOfUserId: HUMAN, source: 'agent' })
@@ -557,7 +564,7 @@ describe('central runAs binding (identity spec Phase 2)', () => {
       { ...baseCtx, invoker: { kind: 'api_key', apiKeyId: randomUUID(), ownerUserId: keyOwner } },
     )
 
-    expect(manifestPrincipal(orm)).toMatchObject({ agentUserId: AGENT_USER, onBehalfOfUserId: keyOwner })
+    expect(runPrincipal(orm)).toMatchObject({ principalUserId: AGENT_USER, onBehalfOfUserId: keyOwner })
   })
 
   it('keeps a caller-provided runAs instead of resolving one', async () => {
@@ -566,7 +573,7 @@ describe('central runAs binding (identity spec Phase 2)', () => {
 
     await createService(orm).run(AGENT_ID, { subjectId: SUBJECT_ID }, runAsCtx)
 
-    expect(manifestPrincipal(orm)).toMatchObject({ agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN })
+    expect(runPrincipal(orm)).toMatchObject({ principalUserId: AGENT_USER, onBehalfOfUserId: HUMAN })
   })
 
   it('refuses an agent declaring principal.required that has no principal, before any run row', async () => {
@@ -589,13 +596,13 @@ describe('central runAs binding (identity spec Phase 2)', () => {
     const result = await createService(orm).run(REQUIRED_AGENT_ID, { subjectId: SUBJECT_ID }, baseCtx)
 
     expect(result.kind).toBe('research')
-    expect(manifestPrincipal(orm)).toMatchObject({ agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN })
+    expect(runPrincipal(orm)).toMatchObject({ principalUserId: AGENT_USER, onBehalfOfUserId: HUMAN })
   })
 
   it('binds a delegated child to its own principal on behalf of the original human, never the parent agent', async () => {
     const orm = createFakeOrm()
     seedOnlineEval(orm)
-    seedPrincipal(orm, AGENT_ID)
+    const principalId = seedPrincipal(orm, AGENT_ID)
     const commandRunAs: CommandRunAs[] = []
 
     await withAgentActor({ agentUserId: PARENT_AGENT_USER, onBehalfOfUserId: HUMAN }, () =>
@@ -607,7 +614,7 @@ describe('central runAs binding (identity spec Phase 2)', () => {
     )
 
     expectEveryAuditRow(orm)
-    expect(manifestPrincipal(orm)).toEqual({ agentPrincipalId: null, agentUserId: AGENT_USER, onBehalfOfUserId: HUMAN })
+    expect(runPrincipal(orm)).toEqual({ principalId, principalUserId: AGENT_USER, onBehalfOfUserId: HUMAN })
     for (const runAs of commandRunAs) {
       expect(runAs).toEqual({ actorUserId: AGENT_USER, onBehalfOfUserId: HUMAN, source: 'agent' })
     }
@@ -642,7 +649,7 @@ describe('integrity set sync under a bound principal', () => {
       logs.restore()
     }
 
-    expect(manifestPrincipal(orm)).toMatchObject({ agentUserId: AGENT_USER })
+    expect(runPrincipal(orm)).toMatchObject({ principalUserId: AGENT_USER })
     const sets = orm.rows(AgentGuardrailSet).filter((row) => row.capability === INTEGRITY_AGENT_ID)
     expect(sets).toHaveLength(1)
     expect(sets[0]).toMatchObject({ tenantId: TENANT, organizationId: ORG })
@@ -660,14 +667,7 @@ describe('native run under runAs (agent principal on behalf of a human)', () => 
 
     expect(result.kind).toBe('research')
     expectEveryAuditRow(orm)
-    const manifest = rowsForRun(orm, AgentSpan, String(onlyRun(orm).id)).find(
-      (span) => span.name === RUN_MANIFEST_SPAN_NAME,
-    )
-    expect((manifest?.attributes as Record<string, unknown>)['om.principal']).toEqual({
-      agentPrincipalId: null,
-      agentUserId: AGENT_USER,
-      onBehalfOfUserId: HUMAN,
-    })
+    expect(runPrincipal(orm)).toEqual({ principalId: null, principalUserId: AGENT_USER, onBehalfOfUserId: HUMAN })
   })
 
   it('completes the run and logs no context-assembly or trace-capture failure', async () => {
@@ -853,6 +853,7 @@ describe('ambient run correlation for tool writes', () => {
     expect(actionLog).toHaveBeenCalledTimes(1)
     const logged = actionLog.mock.calls[0][0]
     expect(logged.context).toEqual({
+      operationId: expect.any(String),
       correlation: { agentRunId: runId, correlationId: 'corr-1', agentId: AGENT_ID, agentVersion: expect.stringMatching(/^sha256:[0-9a-f]{16}$/) },
     })
     expect(getAmbientAuditCorrelation()).toBeNull()

@@ -6,6 +6,7 @@ import {
   seedAgentRegistryForTests,
 } from '../../../../lib/agent-registry'
 import { toolRegistry, registerMcpTool } from '../../../../lib/tool-registry'
+import { StoredAiBaseUrlNotAllowlistedError } from '../../../../lib/baseurl-allowlist'
 
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
@@ -455,7 +456,7 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
     expect(json.error).not.toContain('OPENAI_API_KEY')
   })
 
-  it('keeps an unclassified runtime failure a 500', async () => {
+  it('returns the localized error for a disallowed saved endpoint', async () => {
     seedAgentRegistryForTests([
       makeAgent({
         id: 'catalog.extract',
@@ -464,18 +465,45 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
         output: { schemaName: 'Extract', schema: z.object({ title: z.string() }) },
       }),
     ])
-    runAiAgentObjectMock.mockRejectedValueOnce(new Error('boom'))
+    runAiAgentObjectMock.mockRejectedValueOnce(new StoredAiBaseUrlNotAllowlistedError())
+
+    const response = await POST(buildRequest({
+      agent: 'catalog.extract',
+      messages: [{ role: 'user', content: 'Test message' }],
+    }) as Parameters<typeof POST>[0])
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      code: 'baseurl_not_allowlisted',
+      error: 'The saved AI endpoint is no longer allowed. Contact your administrator to update the AI settings.',
+    })
+  })
+
+  it('returns a generic 500 and reports an unexpected runtime failure', async () => {
+    seedAgentRegistryForTests([
+      makeAgent({
+        id: 'catalog.extract',
+        moduleId: 'catalog',
+        executionMode: 'object',
+        output: { schemaName: 'Extract', schema: z.object({ title: z.string() }) },
+      }),
+    ])
+    const failure = new Error('Mock runtime failure')
+    runAiAgentObjectMock.mockRejectedValueOnce(failure)
 
     const response = await POST(
       buildRequest({
         agent: 'catalog.extract',
         messages: [{ role: 'user', content: 'hi' }],
-      }) as any,
+      }) as Parameters<typeof POST>[0],
     )
 
     expect(response.status).toBe(500)
-    expect((await response.json()).code).toBe('internal_error')
-    expect(reportAiAssistantErrorMock).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual({
+      error: 'Agent object dispatch failed.',
+      code: 'internal_error',
+    })
+    expect(reportAiAssistantErrorMock).toHaveBeenCalledWith(failure, 'ai_assistant.run_object_dispatch_failed')
   })
 
   describe('structured-output failures', () => {
@@ -701,6 +729,7 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
         correlationId: 'corr-123',
         callSettings: { temperature: 0.2 },
         timeoutMs: 120000,
+        signal: expect.any(AbortSignal),
       })
     })
 

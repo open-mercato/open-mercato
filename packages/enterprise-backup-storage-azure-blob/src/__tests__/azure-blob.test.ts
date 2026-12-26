@@ -85,6 +85,7 @@ describe('@open-mercato/enterprise-backup-storage-azure-blob', () => {
       connectionString: 'DefaultEndpointsProtocol=https;AccountName=current;AccountKey=AQIDBA==;BlobEndpoint=https://current.blob.local/account',
     }
     const driver = createAzureBlobDriverFromContainer(settings, createInMemoryAzureContainer())
+    expect(azureBlobBackupStorageDriver.resolveStaticDescriptor!(settings)).toEqual(driver.descriptor)
     expect(driver.descriptor.label).toBe('Azure Blob · current/backups')
     const serviceClient = BlobServiceClient.fromConnectionString(settings.connectionString)
     expect(driver.descriptor.destination?.endpointHost).toBe(new URL(serviceClient.url).host)

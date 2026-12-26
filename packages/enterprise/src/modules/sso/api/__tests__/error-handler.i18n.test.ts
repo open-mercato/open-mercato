@@ -43,7 +43,7 @@ function buildService(existingConfig: SsoConfig | null): SsoConfigService {
   const em = {
     findOne: jest.fn().mockResolvedValue(existingConfig),
     flush: jest.fn().mockResolvedValue(undefined),
-    getConnection: jest.fn().mockReturnValue({ execute: jest.fn().mockResolvedValue([]) }),
+    execute: jest.fn().mockResolvedValue([]),
     transactional: jest.fn(),
   }
   em.transactional.mockImplementation(async (callback: (tx: EntityManager) => Promise<unknown>) => callback(em as unknown as EntityManager))

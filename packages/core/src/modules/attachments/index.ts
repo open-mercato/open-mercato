@@ -10,6 +10,7 @@ export const metadata: ModuleInfo = {
 }
 
 export {
+  type AttachmentDataExitObjectRef,
   type AttachmentOwner,
   type AttachmentProviderCleanup,
   type AttachmentService,
@@ -18,11 +19,19 @@ export {
   type DescribedScopedAttachment,
   type DescribeManyScopedAttachmentsInput,
   type DescribeScopedAttachmentInput,
+  type ReadScopedAttachmentForOwnerInput,
   type OpenedScopedAttachment,
   type ReadScopedAttachmentInput,
   type ReadScopedAttachmentResult,
+  type ReleaseOwnedScopedAttachmentsInput,
+  type ReleaseOwnedScopedAttachmentsResult,
   type ReleaseScopedAttachmentInput,
 } from './lib/attachment-service'
+export type {
+  AttachmentPersistLink,
+  AttachmentPersistLinkExtras,
+  AttachmentTextExtractionMode,
+} from './lib/scoped-upload-service'
 
 export {
   type AttachmentDocumentStructureService,
@@ -82,11 +91,35 @@ export type {
   ProtectedAttachmentTarget,
 } from './lib/access-types'
 export { registerAttachmentAccessResolvers } from './lib/access-registry'
-export { syncAttachmentAccessProtection } from './lib/access-protection'
-export { createAttachmentAccessContext, evaluateAttachmentAccess } from './lib/access-runner'
-export type { AttachmentAccessContext, AttachmentAccessResult } from './lib/access-runner'
+export {
+  ATTACHMENT_ACCESS_REGISTRY_INVALID_MESSAGE,
+  isAttachmentAccessRegistryInvalidError,
+  syncAttachmentAccessProtection,
+} from './lib/access-protection'
+export {
+  createAttachmentAccessContext,
+  evaluateAttachmentAccess,
+  ORGANIZATION_BRANDING_LOGO_CHECKER_KEY,
+} from './lib/access-runner'
+export type {
+  AttachmentAccessContext,
+  AttachmentAccessResult,
+  OrganizationBrandingLogoChecker,
+} from './lib/access-runner'
+export {
+  authorizeAttachmentParentEntityRequest,
+  evaluateAttachmentParentEntityAccess,
+  mapAttachmentActionToParentAction,
+  type AttachmentParentEntityAccessResult,
+  type AttachmentParentEntityAction,
+  type AttachmentParentFeatureReader,
+} from './lib/parent-entity-access'
 export { buildAttachmentAccessAuth, evaluateAttachmentRowAccess } from './lib/access-rows'
-export { KNOWN_DIRECT_ATTACHMENT_READER_MODULES, listUnguardedAttachmentReaders } from './lib/access-readers'
+export {
+  isAttachmentAccessRegistryInvalid,
+  KNOWN_DIRECT_ATTACHMENT_READER_MODULES,
+  listUnguardedAttachmentReaders,
+} from './lib/access-readers'
 export type {
   AttachmentAccessDestination,
   AttachmentAccessPrincipal,

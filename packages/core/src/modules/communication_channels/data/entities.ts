@@ -91,6 +91,9 @@ export class CommunicationChannel {
     | 'status'
     | 'lastError'
     | 'channelState'
+    | 'inboundSources'
+    | 'inboundSourcesUpdatedAt'
+    | 'lifecycleGeneration'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -195,6 +198,30 @@ export class CommunicationChannel {
    */
   @Property({ name: 'channel_state', type: 'json', nullable: true })
   channelState?: Record<string, unknown> | null
+
+  /**
+   * Provider sources the channel reads inbound mail from: IMAP mailbox paths or
+   * Gmail label ids. `null` keeps the provider default (INBOX). Written only by
+   * the inbound-sources route; see .ai/specs/2026-11-29-channel-inbound-sources.md.
+   */
+  @Property({ name: 'inbound_sources', type: 'json', nullable: true })
+  inboundSources?: string[] | null
+
+  /**
+   * Version of `inboundSources`. Unlike `updatedAt` it does not move on polls, so
+   * it backs the setting's stale-write check and lets a poll that started from
+   * the previous setting discard its commit.
+   */
+  @Property({ name: 'inbound_sources_updated_at', type: Date, nullable: true })
+  inboundSourcesUpdatedAt?: Date | null
+
+  /**
+   * Monotonically increasing generation bumped by every lifecycle write that
+   * changes `status`, `is_active`, `deleted_at`, or `credentials_ref`, plus every
+   * connect/reconnect. Routine access-token refreshes never bump it.
+   */
+  @Property({ name: 'lifecycle_generation', type: 'bigint', default: 0 })
+  lifecycleGeneration: string = '0'
 
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string
@@ -327,9 +354,23 @@ export class ExternalMessage {
 @Index({ name: 'message_channel_links_message_idx', properties: ['messageId'] })
 @Index({ name: 'message_channel_links_ext_conv_idx', properties: ['externalConversationId'] })
 @Index({ name: 'message_channel_links_ext_msg_idx', properties: ['externalMessageId'] })
-@Unique({ name: 'message_channel_links_message_uq', properties: ['messageId'] })
+@Index({
+  name: 'message_channel_links_payload_retention_created_at_idx',
+  expression:
+    `create index "message_channel_links_payload_retention_created_at_idx" on "message_channel_links" ("created_at") where "channel_payload" is not null and ("direction" = 'inbound' or ("direction" = 'outbound' and "delivery_status" not in ('pending', 'queued')))`,
+})
+@Index({
+  name: 'message_channel_links_message_joint_uq',
+  expression:
+    'create unique index "message_channel_links_message_joint_uq" on "message_channel_links" ("message_id") where "external_participant_id" is null',
+})
+@Index({
+  name: 'message_channel_links_message_participant_uq',
+  expression:
+    'create unique index "message_channel_links_message_participant_uq" on "message_channel_links" ("message_id", "external_participant_id") where "external_participant_id" is not null',
+})
 export class MessageChannelLink {
-  [OptionalProps]?: 'createdAt' | 'deliveryStatus' | 'externalMessageId' | 'channelPayload' | 'channelContentType' | 'interactiveState' | 'channelMetadata' | 'organizationId'
+  [OptionalProps]?: 'createdAt' | 'deliveryStatus' | 'externalMessageId' | 'channelPayload' | 'channelContentType' | 'interactiveState' | 'channelMetadata' | 'organizationId' | 'externalParticipantId'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -344,6 +385,10 @@ export class MessageChannelLink {
 
   @Property({ name: 'external_message_id', type: 'uuid', nullable: true })
   externalMessageId?: string | null
+
+  /** Logical link to messages.message_external_participant.id (cross-module, no DB FK). Set for a "send separately" delivery; NULL for a joint send. */
+  @Property({ name: 'external_participant_id', type: 'uuid', nullable: true })
+  externalParticipantId?: string | null
 
   @Property({ name: 'provider_key', type: 'text' })
   providerKey!: string
@@ -563,6 +608,7 @@ export class ChannelThreadToken {
 @Entity({ tableName: 'channel_ingest_dead_letters' })
 @Index({ name: 'channel_ingest_dead_letters_channel_idx', properties: ['channelId', 'tenantId'] })
 @Index({ name: 'channel_ingest_dead_letters_created_idx', properties: ['tenantId', 'createdAt'] })
+@Index({ name: 'channel_ingest_dead_letters_created_at_idx', properties: ['createdAt'] })
 export class ChannelIngestDeadLetter {
   [OptionalProps]?:
     | 'createdAt'

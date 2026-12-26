@@ -256,7 +256,20 @@ export interface EventBus {
     options?: EmitOptions,
     resolve?: <T = unknown>(name: string) => T,
     container?: ScopedResolveContainer,
+    targetSubscriberIds?: string[],
   ): Promise<QueuedDispatchResult[]>
+
+  /**
+   * Enqueue a targeted retry job for specific failed persistent subscriber IDs so
+   * already-succeeded sibling subscribers (such as outbound webhooks or workflows)
+   * are not replayed on retry.
+   */
+  enqueueQueuedRetry?(
+    event: string,
+    payload: EventPayload,
+    options?: EmitOptions,
+    targetSubscriberIds?: string[],
+  ): Promise<void>
 
   /**
    * Clear all events from the persistent queue.

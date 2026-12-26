@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { FormHeader, type ActionItem } from '@open-mercato/ui/backend/forms'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import {
@@ -25,6 +25,8 @@ type MessageHeaderProps = {
   updatingState: boolean
   isArchived: boolean
   showSubject?: boolean
+  canCompose: boolean
+  canUseMessageActions: boolean
   onReply: () => void
   onForward: () => void
   onEdit: () => void
@@ -37,15 +39,38 @@ type MessageHeaderProps = {
   }
 }
 
+const ADDRESSEE_LABEL_LIMIT = 3
+
+/** External "to" and "cc" addresses for the header; BCC stays out of the visible header. */
+export function formatExternalAddressees(detail: Pick<MessageDetail, 'externalParticipants'>): string | null {
+  const participants = (detail.externalParticipants ?? []).filter((participant) => participant.role !== 'bcc')
+  const emails = participants.length > 0
+    ? [...participants].sort((left, right) => (left.role === right.role ? 0 : left.role === 'to' ? -1 : 1)).map((participant) => participant.email)
+    : []
+  if (emails.length === 0) return null
+  const shown = emails.slice(0, ADDRESSEE_LABEL_LIMIT).join(', ')
+  return emails.length > ADDRESSEE_LABEL_LIMIT ? `${shown} +${emails.length - ADDRESSEE_LABEL_LIMIT}` : shown
+}
+
 export function MessageHeader(props: MessageHeaderProps) {
   const t = useT()
+  const locale = useLocale()
   const showSubject = props.showSubject !== false
-  const canReply = !props.detail.isDraft && props.detail.typeDefinition.allowReply
+  const canReply = props.canCompose && !props.detail.isDraft && props.detail.typeDefinition.allowReply
   const senderLabel = getMessageParticipantLabel(props.detail)
+  const unknownDate = t('messages.unknownDate', 'Unknown date')
+  const dateLabel = props.detail.status === 'scheduled' && props.detail.scheduledAt
+    ? t('messages.detail.scheduledFor', 'Scheduled for {date}', { date: formatDateTime(props.detail.scheduledAt, unknownDate, locale) })
+    : props.detail.status === 'releasing'
+      ? t('messages.status.releasing', 'Sending…')
+      : props.detail.isDraft
+      ? t('messages.status.draft', 'Draft')
+      : formatDateTime(props.detail.sentAt, unknownDate, locale)
+  const toLabel = formatExternalAddressees(props.detail)
   const actionItems = React.useMemo(() => {
     const items: ActionItem[] = []
 
-    if (props.detail.isDraft && props.detail.canEditDraft) {
+    if (props.canCompose && props.detail.isDraft && props.detail.canEditDraft) {
       items.push({
         id: 'edit',
         label: t('messages.actions.edit', 'Edit'),
@@ -54,7 +79,7 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    if (!props.detail.isDraft && props.detail.typeDefinition.allowForward) {
+    if (props.canCompose && !props.detail.isDraft && props.detail.typeDefinition.allowForward) {
       items.push({
         id: 'forward',
         label: t('messages.forward', 'Forward'),
@@ -63,7 +88,7 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    if (!props.detail.isDraft) {
+    if (props.canUseMessageActions && !props.detail.isDraft && props.detail.canArchive) {
       items.push({
         id: 'toggle-read',
         label: props.detail.isRead
@@ -75,7 +100,7 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    if (!props.detail.isDraft && props.detail.canArchive) {
+    if (props.canUseMessageActions && !props.detail.isDraft && props.detail.canArchive) {
       items.push({
         id: 'toggle-archive',
         label: props.isArchived
@@ -87,13 +112,15 @@ export function MessageHeader(props: MessageHeaderProps) {
       })
     }
 
-    items.push({
-      id: 'delete',
-      label: t('messages.actions.delete', 'Delete'),
-      icon: Trash2,
-      onSelect: props.onDelete,
-      disabled: props.updatingState,
-    })
+    if (props.canUseMessageActions) {
+      items.push({
+        id: 'delete',
+        label: t('messages.actions.delete', 'Delete'),
+        icon: Trash2,
+        onSelect: props.onDelete,
+        disabled: props.updatingState,
+      })
+    }
 
     return items
   }, [props, t])
@@ -123,10 +150,10 @@ export function MessageHeader(props: MessageHeaderProps) {
         <FormHeader
           mode="detail"
           title={showSubject ? props.detail.subject : undefined}
-          subtitle={`${t('messages.detail.from', 'From')}: ${senderLabel}`}
-          statusBadge={<p className="text-xs text-muted-foreground">{props.detail.isDraft
-            ? '—'
-            : formatDateTime(props.detail.sentAt, t('messages.unknownDate', 'Unknown date'))}</p>}
+          subtitle={toLabel
+            ? `${t('messages.detail.from', 'From')}: ${senderLabel} · ${t('messages.detail.to', 'To')}: ${toLabel}`
+            : `${t('messages.detail.from', 'From')}: ${senderLabel}`}
+          statusBadge={<p className="text-xs text-muted-foreground">{dateLabel}</p>}
           utilityActions={canReply ? (
             <IconButton
               type="button"

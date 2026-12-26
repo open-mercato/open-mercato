@@ -48,14 +48,44 @@ export type QueueDriverContext<Settings> = QueueDriverOperation & {
   timeoutMs: number
 }
 
+export type QueueRedriveDelivery = {
+  publishing(destination: 'source' | 'quarantine'): void
+  accepted(): void
+  requestRemoval(): void
+  removalRequestCompleted(): void
+  leaveUnacknowledged(): void
+}
+
+export type QueueRedriveOptions = QueueDriverOperation & {
+  limit: number
+  isRecoverable(encoded: string): boolean
+  observeDelivery?(encoded: string | null): QueueRedriveDelivery
+}
+
+export type QueueRedriveProgress = {
+  observed: number
+  acceptedTransfers: number
+  acceptedQuarantineTransfers: number
+  removalRequested: number
+  /** The transport call returned successfully. Broker settlement remains transport-specific. */
+  removalRequestsCompleted: number
+  leftUnacknowledged: number
+  uncertainPublications: number
+  observedWithoutCompletedRemovalRequest: number
+  deliveries: ReadonlyArray<{
+    jobId?: string
+    destination?: 'source' | 'quarantine'
+    publication: 'not_attempted' | 'uncertain' | 'accepted'
+    removalRequest: 'not_requested' | 'outcome_unknown' | 'completed'
+    leftUnacknowledged: boolean
+  }>
+}
+
 export type QueueDriverRuntime<Settings = unknown> = {
   publish(route: QueuePreparedRoute<Settings>, encoded: string, options: QueueDriverOperation & { delayMs: number }): Promise<void>
   startConsumer(route: QueuePreparedRoute<Settings>, options: QueueDriverConsumerOptions): Promise<QueueDriverConsumer>
   status?(route: QueuePreparedRoute<Settings>, options: QueueDriverOperation): Promise<Record<string, number | null>>
-  redrive?(route: QueuePreparedRoute<Settings>, options: QueueDriverOperation & {
-    limit: number
-    isRecoverable(encoded: string): boolean
-  }): Promise<number>
+  redrive?(route: QueuePreparedRoute<Settings>, options: QueueRedriveOptions): Promise<number>
   close(options: QueueDriverOperation): Promise<void>
 }
 
@@ -157,6 +187,18 @@ export class QueueDriverError extends Error {
     super(`[internal] ${names.length ? `[${names.join(' / ')}] ` : ''}${messages[code]}`)
     this.name = 'QueueDriverError'
     this.code = code
+  }
+}
+
+export class QueueRedriveError extends QueueDriverError {
+  constructor(
+    code: QueueDriverErrorCode,
+    /** A snapshot of reported deliveries. Null means the provider reported no deliveries. */
+    readonly progress: QueueRedriveProgress | null,
+    context: { packageName?: string; queueName?: string } = {},
+  ) {
+    super(code, context)
+    this.name = 'QueueRedriveError'
   }
 }
 

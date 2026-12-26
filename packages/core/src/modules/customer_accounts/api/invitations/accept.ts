@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -18,6 +23,7 @@ import { issueCustomerSessionResponse } from '@open-mercato/core/modules/custome
 import { consultCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGateConsult'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
@@ -28,8 +34,9 @@ export async function POST(req: Request) {
   }
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -68,6 +75,7 @@ export async function POST(req: Request) {
           scope,
         )
       },
+      (tenantId) => requireCustomerPortalEnabled(container, tenantId),
     )
   } catch (error) {
     if (isCustomerInvitationEmailConflictError(error)) {
@@ -123,6 +131,8 @@ export async function POST(req: Request) {
         emailVerified: true,
         emitLoginSuccess: false,
         onSessionCreated: emitAccountCreatedEvents,
+        onSessionUnavailable: emitAccountCreatedEvents,
+        sessionUnavailableRetry: 'fresh-sign-in',
       })
     } finally {
       await tenantContainer.dispose()
@@ -156,10 +166,11 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Invitation accepted, second factor required before the session is issued (enterprise security module enabled and user enrolled/enforced)', schema: mfaRequiredResponseSchema },
   ],
   errors: [
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 400, description: 'Invalid or expired invitation', schema: errorSchema },
-    { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
+    { status: 403, description: 'Customer portal is disabled or request was submitted cross-site', schema: errorSchema },
     { status: 409, description: 'An account with this email address already exists', schema: errorSchema },
-    { status: 503, description: 'Second-factor check is temporarily unavailable', schema: errorSchema },
+    { status: 503, description: 'Second-factor check or session issuance is temporarily unavailable', schema: errorSchema },
   ],
 }
 

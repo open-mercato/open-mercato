@@ -20,6 +20,7 @@ function createDealFilterContext(rows: Array<{ id: string }>, url = 'https://exa
     request: new Request(url),
     container: {
       resolve: (key: string) => {
+        if (key === 'moduleConfigService') return undefined
         if (key !== 'em') throw new Error(`Unexpected container key: ${key}`)
         return em
       },
@@ -83,6 +84,26 @@ describe('customers deals list filters', () => {
     const filters = await buildDealListFilters(parsed)
     // 'won' expands to canonical 'win' + alias 'won' so kanban + list agree regardless of spelling
     expect(filters.status).toEqual({ $in: ['open', 'win', 'won'] })
+  })
+
+  it('combines tenant terminal aliases with literal deal types and built-in pipeline stages', async () => {
+    const query = dealListQuerySchema.parse({
+      status: 'win',
+      dealType: ['Enterprise, annual'],
+      pipelineStage: 'Marketing Qualified Lead',
+    })
+    const filters = await buildDealListFilters(query, undefined, {
+      won: ['Signed'], lost: ['Declined'], closed: ['Archived'],
+    })
+
+    expect(filters.status).toEqual({ $in: ['Signed', 'win', 'won'] })
+    expect(filters.deal_type).toEqual({ $in: ['Enterprise, annual'] })
+    expect(filters.$and).toEqual([{
+      $or: [
+        { pipeline_stage: { $ilike: 'marketing\\_qualified\\_lead' } },
+        { pipeline_stage: { $ilike: 'Marketing Qualified Lead' } },
+      ],
+    }])
   })
 
   it('expands won/lost synonyms so kanban Win/Lose filters match list semantics', async () => {
@@ -457,6 +478,37 @@ describe('customers deals list filters', () => {
   })
 })
 
+it('uses a tenant vocabulary for both plain and advanced status filters', async () => {
+  const vocabulary = { won: ['Signed'], lost: ['declined'], closed: ['archived'] }
+  const execute = jest.fn().mockResolvedValue([{ status: '  sIgNeD  ' }])
+  const ctx = {
+    auth: { tenantId, orgId: organizationId },
+    container: {
+      resolve: (key: string) => key === 'em' ? { getConnection: () => ({ execute }) } : ({
+        getRecord: async () => ({ value: vocabulary, source: 'tenant', tenantId, updatedAt: '2026-10-18T00:00:00.000Z' }),
+      }),
+    },
+  } as unknown as CrudCtx
+  const plain = await buildDealListFilters(dealListQuerySchema.parse({ status: 'win' }), ctx)
+  expect(plain.status).toEqual({ $in: ['Signed', '  sIgNeD  ', 'win', 'won'] })
+  const mixed = await buildDealListFilters(dealListQuerySchema.parse({ status: 'win,Custom Review' }), ctx)
+  expect(mixed.status).toEqual({ $in: ['Signed', '  sIgNeD  ', 'win', 'won', 'custom review', 'Custom Review'] })
+  const { makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
+  const { serializeTree } = await import('@open-mercato/shared/lib/query/advanced-filter')
+  const tree = makeRuleTree({ field: 'status', operator: 'is', value: 'win' })
+  const filters = await buildDealListFilters(dealListQuerySchema.parse(serializeTree(tree)), ctx)
+  expect(JSON.stringify(filters)).toContain('  sIgNeD  ')
+  expect(JSON.stringify(filters)).toContain('won')
+  const negative = makeRuleTree({ field: 'status', operator: 'is_not', value: 'win' })
+  const negativeFilters = await buildDealListFilters(dealListQuerySchema.parse(serializeTree(negative)), ctx)
+  expect(JSON.stringify(negativeFilters)).toContain('$nin')
+  expect(JSON.stringify(negativeFilters)).toContain('  sIgNeD  ')
+  const callsBeforeTextFilter = execute.mock.calls.length
+  const text = makeRuleTree({ field: 'status', operator: 'contains', value: 'Signed' })
+  await buildDealListFilters(dealListQuerySchema.parse(serializeTree(text)), ctx)
+  expect(execute).toHaveBeenCalledTimes(callsBeforeTextFilter)
+})
+
 describe('customers deals list hasExpectedCloseAt filter', () => {
   it('maps true to not-null, false to null and leaves absent untouched', async () => {
     expect((await buildDealListFilters(dealListQuerySchema.parse({ hasExpectedCloseAt: 'true' }))).expected_close_at)
@@ -530,6 +582,21 @@ describe('customers deals list contradiction check', () => {
     const response = await GET(new Request('https://example.test/api/customers/deals?hasExpectedCloseAt=false&isOverdue=true'))
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toMatchObject({ code: 'undated_with_overdue', error: expect.any(String) })
+  })
+
+  it('expands date-only created_at between ranges to full inclusive UTC day bounds', async () => {
+    const { makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
+    const { serializeTree } = await import('@open-mercato/shared/lib/query/advanced-filter')
+    const tree = makeRuleTree({ field: 'created_at', operator: 'between', value: ['2026-12-23', '2026-12-23'] })
+    const query = dealListQuerySchema.parse(serializeTree(tree))
+    const { ctx } = createDealFilterContext([])
+    const filters = await buildDealListFilters(query, ctx)
+
+    const treeWhere = extractTreeWhere(filters)
+    expect(treeWhere.created_at).toEqual({
+      $gte: '2026-12-23T00:00:00.000Z',
+      $lte: '2026-12-23T23:59:59.999Z',
+    })
   })
 })
 

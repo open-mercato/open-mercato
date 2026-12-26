@@ -17,6 +17,7 @@ import {
   type VectorIndexEntry,
 } from '../types'
 import type { VectorDriver } from '../types'
+import { VectorStoreProviderError, type VectorStoreResolver } from '../provider'
 import type { SearchFieldPolicy } from '@open-mercato/shared/modules/search'
 import { normalizeDefinitionKey } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { computeChecksum } from './checksum'
@@ -165,6 +166,7 @@ const ENRICHMENT_FIELD_HINTS: Record<EntityId, string[]> = {
 
 export type VectorIndexServiceOptions = {
   drivers: VectorDriver[]
+  resolver?: VectorStoreResolver
   embeddingService: EmbeddingService
   queryEngine: QueryEngine
   moduleConfigs: VectorModuleConfig[]
@@ -217,7 +219,7 @@ export class VectorIndexService {
     for (const driver of opts.drivers) {
       this.driverMap.set(driver.id, driver)
     }
-    this.defaultDriverId = opts.defaultDriverId ?? 'pgvector'
+    this.defaultDriverId = opts.defaultDriverId ?? opts.resolver?.getDefaultBinding().driverId ?? 'pgvector'
     for (const moduleConfig of opts.moduleConfigs) {
       const driverId = moduleConfig.defaultDriverId ?? this.defaultDriverId
       for (const entity of moduleConfig.entities ?? []) {
@@ -347,6 +349,17 @@ export class VectorIndexService {
   }
 
   private getDriver(driverId: VectorDriverId): VectorDriver {
+    if (this.opts.resolver) {
+      const resolved = this.opts.resolver.resolveByDriverId(driverId)
+      if (!resolved) {
+        throw new VectorStoreProviderError(
+          'unqualified_provider',
+          `[vector] Vector store driver ${driverId} is not qualified or registered for runtime routing`,
+          { providerId: driverId },
+        )
+      }
+      return resolved.driver
+    }
     const driver = this.driverMap.get(driverId)
     if (!driver) {
       throw new Error(`[vector] Driver ${driverId} is not registered`)
@@ -576,14 +589,16 @@ export class VectorIndexService {
     applyBuildRecordChanges(buildRecord, record, exclusion)
     applyBuildCustomFieldChanges(buildCustomFields, customFields, exclusion)
     const metadataRecord = extractSearchableFields(buildRecord, { fieldPolicy: entry.config.fieldPolicy })
-    const metadataCustomFields = extractSearchableFields(buildCustomFields, { fieldPolicy: entry.config.fieldPolicy })
+    const metadataCustomFields = extractSearchableFields(buildCustomFields, {
+      fieldPolicy: entry.config.fieldPolicy,
+      customFieldKeys: true,
+    })
     const normalizedPresenter = this.ensurePresenter(presenter, metadataRecord, metadataCustomFields, args.recordId, args.entityId)
     const normalizedLinks = Array.isArray(links) && links.length ? links : null
     const snapshot = this.deriveSnapshot(metadataRecord, metadataCustomFields)
     const rawResultTitle = this.resolveResultTitle(normalizedPresenter, metadataRecord, metadataCustomFields, args.recordId)
     const rawResultSubtitle = normalizedPresenter.subtitle ?? snapshot ?? null
     const rawResultIcon = normalizedPresenter.icon ?? this.mapDefaultIcon(args.entityId)
-    const resultBadge = normalizedPresenter.badge ?? null
     const primaryLink = this.resolvePrimaryLink(normalizedLinks, url, rawResultTitle)
 
     const encryptedResult = await this.encryptResultFields({
@@ -603,7 +618,6 @@ export class VectorIndexService {
       title: encryptedResult.resultTitle,
       subtitle: encryptedResult.resultSubtitle ?? undefined,
       icon: encryptedResult.resultIcon ?? undefined,
-      badge: resultBadge ?? undefined,
     }
 
     searchDebug('VectorIndexService', 'Storing vector index entry', {
@@ -627,7 +641,7 @@ export class VectorIndexService {
       resultTitle: encryptedResult.resultTitle,
       resultSubtitle: encryptedResult.resultSubtitle,
       resultIcon: encryptedResult.resultIcon ?? null,
-      resultBadge,
+      resultBadge: null,
       resultSnapshot: encryptedResult.resultSnapshot ?? snapshot,
       primaryLinkHref: encryptedResult.primaryLinkHref ?? primaryLink?.href ?? null,
       primaryLinkLabel: encryptedResult.primaryLinkLabel ?? null,
@@ -1300,7 +1314,6 @@ export class VectorIndexService {
         title: entry.resultTitle,
         subtitle: entry.resultSubtitle ?? undefined,
         icon: entry.resultIcon ?? undefined,
-        badge: entry.presenter?.badge ?? entry.resultBadge ?? undefined,
       }
       const links = entry.links ?? (entry.primaryLinkHref
         ? [{ href: entry.primaryLinkHref, label: entry.primaryLinkLabel ?? entry.resultTitle, kind: 'primary' as const }]
@@ -1372,7 +1385,6 @@ export class VectorIndexService {
         title: hit.resultTitle,
         subtitle: hit.resultSubtitle ?? undefined,
         icon: hit.resultIcon ?? undefined,
-        badge: hit.presenter?.badge ?? hit.resultBadge ?? undefined,
       }
       const links = hit.links ?? (hit.primaryLinkHref
         ? [{ href: hit.primaryLinkHref, label: hit.primaryLinkLabel ?? hit.resultTitle, kind: 'primary' as const }]

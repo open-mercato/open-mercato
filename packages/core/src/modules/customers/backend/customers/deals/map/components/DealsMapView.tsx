@@ -1,5 +1,6 @@
 "use client"
 
+import { pipelinesQueryOptions, pipelineStagesQueryOptions } from '../../../../../components/pipelineQueries'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -30,7 +31,7 @@ import {
   type CloseDateRange,
 } from '../../pipeline/components/CloseDateFilterPopover'
 import { SortByPopover, type SortOption } from '../../pipeline/components/SortByPopover'
-import { fetchAssignableStaffMembers } from '../../../../../components/detail/assignableStaff'
+import { fetchAssignableStaffMembers } from '@open-mercato/core/modules/customers/lib/assignableStaff'
 import { DealsLocationPanel } from './DealsLocationPanel'
 import {
   DealsMapCanvas,
@@ -272,29 +273,12 @@ export function DealsMapView({ search }: DealsMapViewProps): React.ReactElement 
     return mapped ?? { sortField: 'updatedAt' as const, sortDir: 'desc' as const }
   }, [sortBy])
 
-  const pipelinesQuery = useQuery<PipelineRecord[]>({
-    queryKey: ['customers', 'deals', 'map', 'pipelines', `scope:${scopeVersion}`],
-    staleTime: 60_000,
-    queryFn: async () => {
-      const call = await apiCall<{ items?: PipelineRecord[] }>('/api/customers/pipelines', {
-        headers: SUPPRESS_AUTH_REDIRECT_HEADERS,
-      })
-      if (!call.ok) return []
-      return Array.isArray(call.result?.items) ? call.result.items : []
-    },
-  })
-
-  const stagesQuery = useQuery<PipelineStageRecord[]>({
-    queryKey: ['customers', 'deals', 'map', 'stages', `scope:${scopeVersion}`],
-    staleTime: 60_000,
-    queryFn: async () => {
-      const call = await apiCall<{ items?: PipelineStageRecord[] }>('/api/customers/pipeline-stages', {
-        headers: SUPPRESS_AUTH_REDIRECT_HEADERS,
-      })
-      if (!call.ok) return []
-      return Array.isArray(call.result?.items) ? call.result.items : []
-    },
-  })
+  const pipelinesQuery = useQuery(pipelinesQueryOptions<PipelineRecord>(scopeVersion, {
+    headers: SUPPRESS_AUTH_REDIRECT_HEADERS,
+  }))
+  const stagesQuery = useQuery(pipelineStagesQueryOptions<PipelineStageRecord>(scopeVersion, null, {
+    headers: SUPPRESS_AUTH_REDIRECT_HEADERS,
+  }))
 
   const staffQuery = useQuery<Map<string, string>>({
     queryKey: ['customers', 'deals', 'map', 'staff', `scope:${scopeVersion}`, activeOrgId, staffEnabled],
@@ -326,7 +310,7 @@ export function DealsMapView({ search }: DealsMapViewProps): React.ReactElement 
       'deals',
       `scope:${scopeVersion}`,
       `search:${debouncedSearch}`,
-      `status:${statusFilters.slice().sort((a, b) => a.localeCompare(b)).join(',')}`,
+      `status:${JSON.stringify(statusFilters.slice().sort((a, b) => a.localeCompare(b)))}`,
       `pipeline:${selectedPipelineId ?? ''}`,
       `owners:${ownerFilters.slice().sort((a, b) => a.localeCompare(b)).join(',')}`,
       `people:${peopleFilters.slice().sort((a, b) => a.localeCompare(b)).join(',')}`,

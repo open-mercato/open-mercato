@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
+import type { DataExitProfile } from '@open-mercato/shared/modules/data-exit'
 import type { PrivacyEraseMode, PrivacyEraseReceiptTransaction, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
 import {
   DataExitPart,
@@ -12,6 +13,7 @@ import {
   type DataExitSubjectRequest,
 } from '../data/entities'
 import { resolveDataExitConfig, retentionExpiry } from './config'
+import type { DataExitGdprReturnSummary } from './gdprReturn'
 import {
   DATA_EXIT_ACTIVE_ERASURE_STATUSES,
   DATA_EXIT_ACTIVE_STATUSES,
@@ -32,6 +34,7 @@ export type CreateRunInput = {
   tenantId: string
   organizationId: string | null
   kind?: DataExitRunKind
+  profile?: DataExitProfile
   subjectRequest?: DataExitSubjectRequest | null
   originKey?: string | null
   originRef?: Record<string, unknown> | null
@@ -80,6 +83,7 @@ export async function createOrFindRunByOriginKey(
     })
     if (active > 0) throw new DataExitError('run_limit')
     const scheduled = input.scheduledFor !== null && input.scheduledFor.getTime() > now.getTime()
+    const profile: DataExitProfile = kind === 'scope' && input.profile === 'gdpr_return' ? 'gdpr_return' : 'standard'
     const run = tx.create(DataExitRun, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
@@ -87,7 +91,7 @@ export async function createOrFindRunByOriginKey(
       subjectRequest: kind === 'subject' ? (input.subjectRequest ?? null) : null,
       originKey: input.originKey ?? null,
       originRef: input.originRef ?? null,
-      mode: kind === 'subject' ? 'plain' : input.mode,
+      mode: kind === 'subject' || profile === 'gdpr_return' ? 'plain' : input.mode,
       includeFiles: input.includeFiles,
       archiveEncrypted: Boolean(input.archivePassword && input.archivePassword.length > 0),
       archivePassword: input.archivePassword && input.archivePassword.length > 0 ? input.archivePassword : null,
@@ -97,6 +101,7 @@ export async function createOrFindRunByOriginKey(
       scheduledFor: scheduled ? input.scheduledFor : null,
       requestedByUserId: input.requestedByUserId,
       totals: { records: 0, files: 0, bytes: 0, parts: 0 },
+      ...(profile === 'gdpr_return' ? { checkpoint: { failedFiles: [], profile: 'gdpr_return' } } : {}),
       resumable: false,
       attempt: 0,
       cancelRequested: false,
@@ -188,6 +193,7 @@ export async function loadCheckpoint(em: EntityManager, run: DataExitRun): Promi
   if (parts.length === 0) return null
   const items = await em.find(DataExitRunItem, { runId: run.id, deletedAt: null }, { orderBy: { position: 'asc' } })
   const files = await em.find(DataExitPartFile, { runId: run.id, deletedAt: null }, { fields: ['attachmentId'] })
+  const gdpr = run.checkpoint?.gdprReturn
   return {
     partSeq: parts[parts.length - 1].seq,
     items: items.map(toItemState),
@@ -196,6 +202,16 @@ export async function loadCheckpoint(em: EntityManager, run: DataExitRun): Promi
     failedFiles: run.checkpoint?.failedFiles ?? [],
     parts: parts.map(partRef),
     startedAt: (run.startedAt ?? run.createdAt).toISOString(),
+    ...(gdpr
+      ? {
+          writtenExternalObjectKeys: gdpr.writtenExternalObjectKeys ?? [],
+          completedExternalSources: gdpr.completedExternalSources ?? [],
+          externalObjectResults: gdpr.externalObjectResults ?? [],
+          runtimeUnresolvedSources: gdpr.runtimeUnresolvedSources ?? [],
+          runtimeOmittedColumns: gdpr.runtimeOmittedColumns,
+          runtimeOmittedNestedPaths: gdpr.runtimeOmittedNestedPaths,
+        }
+      : {}),
   }
 }
 
@@ -357,10 +373,30 @@ export async function persistSeal(
     if (run.kind === 'subject' && checkpoint.subjectRequest) {
       run.subjectRequest = checkpoint.subjectRequest
     }
+    const hasGdprCheckpoint =
+      run.checkpoint?.profile === 'gdpr_return' ||
+      checkpoint.writtenExternalObjectKeys !== undefined ||
+      checkpoint.completedExternalSources !== undefined ||
+      checkpoint.externalObjectResults !== undefined ||
+      checkpoint.runtimeUnresolvedSources !== undefined
     run.checkpoint = {
+      ...(run.checkpoint?.profile ? { profile: run.checkpoint.profile } : {}),
+      ...(run.checkpoint?.gdprReturnSummary ? { gdprReturnSummary: run.checkpoint.gdprReturnSummary } : {}),
       failedFiles: checkpoint.failedFiles,
       pendingAttachmentIds: checkpoint.pendingAttachmentIds,
       pendingPartUploads: pendingUploads(run).filter((key) => key !== storageKey),
+      ...(hasGdprCheckpoint
+        ? {
+            gdprReturn: {
+              writtenExternalObjectKeys: checkpoint.writtenExternalObjectKeys ?? [],
+              completedExternalSources: checkpoint.completedExternalSources ?? [],
+              externalObjectResults: checkpoint.externalObjectResults ?? [],
+              runtimeUnresolvedSources: checkpoint.runtimeUnresolvedSources ?? [],
+              ...(checkpoint.runtimeOmittedColumns ? { runtimeOmittedColumns: checkpoint.runtimeOmittedColumns } : {}),
+              ...(checkpoint.runtimeOmittedNestedPaths ? { runtimeOmittedNestedPaths: checkpoint.runtimeOmittedNestedPaths } : {}),
+            },
+          }
+        : {}),
     }
     run.totals = totalsOf(checkpoint.items, checkpoint.parts.length)
     run.lastHeartbeatAt = new Date()
@@ -372,9 +408,11 @@ type FinalizeRunInput = {
   status: Extract<DataExitRunStatus, 'completed' | 'incomplete' | 'cancelled' | 'failed'>
   items?: readonly ExecutorItemState[]
   parts?: number
+  files?: number
   errorCode?: string | null
   resumable?: boolean
   retentionExpiresAt?: Date | null
+  gdprReturnSummary?: DataExitGdprReturnSummary | null
   leaseId?: string | null
   now?: Date
 }
@@ -383,7 +421,19 @@ async function applyRunFinalization(tx: EntityManager, run: DataExitRun, input: 
   const now = input.now ?? new Date()
   if (input.items) {
     await writeItemStates(tx, run.id, input.items)
-    run.totals = totalsOf(input.items, input.parts ?? run.totals?.parts ?? 0)
+    const computed = totalsOf(input.items, input.parts ?? run.totals?.parts ?? 0)
+    run.totals = {
+      ...computed,
+      files: input.files !== undefined ? Math.max(computed.files, input.files) : computed.files,
+    }
+  }
+  if (input.gdprReturnSummary) {
+    run.checkpoint = {
+      failedFiles: [],
+      ...run.checkpoint,
+      profile: 'gdpr_return',
+      gdprReturnSummary: input.gdprReturnSummary,
+    }
   }
   run.status = input.status
   run.finishedAt = now
@@ -895,6 +945,10 @@ export async function approveErasureRun(
     now?: Date
   },
 ): Promise<DataExitRun> {
+  const approverUserId = typeof input.approverUserId === 'string' ? input.approverUserId.trim() : ''
+  if (!approverUserId || approverUserId.toLowerCase().startsWith('api_key:')) {
+    throw new DataExitError('api_key_approval_forbidden', 'API keys cannot approve erasure requests')
+  }
   const now = input.now ?? new Date()
   return em.fork().transactional(async (tx) => {
     const run = await tx.findOne(
@@ -915,11 +969,18 @@ export async function approveErasureRun(
       await tx.flush()
       throw new DataExitError('approval_expired', 'Approval window has expired')
     }
-    if (run.requestedByUserId && run.requestedByUserId === input.approverUserId) {
+    const requesterUserId = typeof run.requestedByUserId === 'string' ? run.requestedByUserId.trim() : ''
+    if (!requesterUserId) {
+      throw new DataExitError(
+        'approval_requester_unknown',
+        'Erasure request has no recorded requester and cannot be approved',
+      )
+    }
+    if (requesterUserId.toLowerCase() === approverUserId.toLowerCase()) {
       throw new DataExitError('self_approval_forbidden', 'Requester cannot approve their own erasure request')
     }
     run.status = 'queued'
-    run.approvedByUserId = input.approverUserId
+    run.approvedByUserId = approverUserId
     run.approvedAt = now
     run.approvalExpiresAt = null
     run.planHash = input.freshPlanDigest
@@ -951,11 +1012,18 @@ export async function rejectErasureRun(
     if (run.status !== 'pending_approval') {
       throw new DataExitError('not_pending_approval', 'Erasure run is not awaiting approval')
     }
-    if (run.requestedByUserId && run.requestedByUserId === input.rejectorUserId) {
+    const rejectorUserId = typeof input.rejectorUserId === 'string' ? input.rejectorUserId.trim() : ''
+    if (!rejectorUserId || rejectorUserId.toLowerCase().startsWith('api_key:')) {
+      throw new DataExitError('api_key_approval_forbidden', 'API keys cannot reject erasure requests')
+    }
+    // Legacy or unowned-key runs with requestedByUserId = null cannot be approved,
+    // but a human approver may still reject (cancel) them so the subject is not stranded.
+    const requesterUserId = typeof run.requestedByUserId === 'string' ? run.requestedByUserId.trim() : ''
+    if (requesterUserId && requesterUserId.toLowerCase() === rejectorUserId.toLowerCase()) {
       throw new DataExitError('self_approval_forbidden', 'Requester cannot reject their own erasure request')
     }
     run.status = 'cancelled'
-    run.rejectedByUserId = input.rejectorUserId
+    run.rejectedByUserId = rejectorUserId
     run.rejectedAt = now
     run.finishedAt = now
     run.errorCode = input.reasonCode

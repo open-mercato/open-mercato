@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'customers.people',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller reviews CRM records against active relationships, outstanding obligations and the documented CRM retention period.',
+      },
       subjectKinds: ['customers:person'],
       tables: [
         'customer_entities',
@@ -21,6 +25,8 @@ export const privacy: PrivacyModuleDeclaration = {
         'customer_email_conversation_shares',
         'customer_deal_people',
         'customer_deals',
+        'customer_deal_line_items',
+        'customer_deal_line_create_receipts',
       ],
       handler: 'customersPrivacyHandler',
       eraseMode: 'delete',
@@ -30,9 +36,24 @@ export const privacy: PrivacyModuleDeclaration = {
       capabilities: ['export', 'erase'],
       identifierKinds: ['email', 'phone', 'person_id', 'tax_id'],
     },
+    {
+      id: 'customers.email_thread_summaries',
+      retentionPolicy: {
+        mode: 'derived_cleanup',
+        reason: 'AI summaries are a cache derived from email; purged on any erasure and regenerated on demand.',
+      },
+      subjectKinds: [],
+      tables: ['customer_email_thread_summaries'],
+      handler: 'customersEmailThreadSummaryPrivacyHandler',
+      eraseMode: 'delete',
+      erasePhase: 'post_erase',
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['post_erase'],
+    },
   ],
   exemptTables: {
     customer_companies: { reason: 'Company entities; not a natural person' },
+    customer_company_identifiers: { reason: 'Identifiers belong to the company profile and are retained independently of linked people' },
     customer_company_billing: { reason: 'Company billing settings; no personal data' },
     customer_company_relationship_types: { reason: 'Company type assignments; not a natural person' },
     customer_deal_companies: { reason: 'Company-to-deal links; no personal data' },
@@ -44,6 +65,7 @@ export const privacy: PrivacyModuleDeclaration = {
     customer_settings: { reason: 'Module settings; no personal data' },
     customer_tags: { reason: 'Tag catalog; no personal data' },
     customer_labels: { reason: 'Label catalog; no personal data' },
+    customer_email_thread_summary_epochs: { reason: 'Per-tenant erasure counter for the AI email summary cache; no personal data' },
   },
 }
 

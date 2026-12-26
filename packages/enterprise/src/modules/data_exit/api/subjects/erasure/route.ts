@@ -6,6 +6,8 @@ import { localizeErasureFieldErrors } from '../../../lib/erasureFieldErrors'
 import {
   apiError,
   authorizeErasureScope,
+  isApiKeyAuth,
+  resolveApiKeyOwnerUserId,
   resolveDataExitRequest,
   runDataExitGuards,
 } from '../../../lib/apiContext'
@@ -56,11 +58,14 @@ export async function POST(req: Request) {
   if (!guarded.ok) return guarded.response
 
   const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
+  const apiKeyCaller = isApiKeyAuth(ctx.auth)
+  const apiKeyOwnerUserId = apiKeyCaller ? resolveApiKeyOwnerUserId(ctx.auth) : null
   try {
     const result = await service.submitErasure(
       {
         actorUserId: ctx.auth.sub,
-        isApiKey: ctx.auth.isApiKey,
+        isApiKey: apiKeyCaller,
+        ...(apiKeyOwnerUserId ? { apiKeyOwnerUserId } : {}),
         tenantId: authorized.scope.tenantId,
         organizationId: authorized.scope.organizationId,
         via: 'api',
@@ -97,8 +102,8 @@ export async function POST(req: Request) {
       if (error.code === 'confirmation_mismatch') {
         return apiError('confirmation_mismatch', 422, { errorCode: 'data_exit.erasure.blocked' })
       }
-      if (error.code === 'unknown_identifier_kind') {
-        return apiError('unknown_identifier_kind', 422)
+      if (error.code === 'unknown_identifier_kind' || error.code === 'unknown_subject_kind') {
+        return apiError(error.code, 422)
       }
     }
     throw error

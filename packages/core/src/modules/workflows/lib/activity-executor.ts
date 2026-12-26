@@ -26,8 +26,8 @@ import {
 } from '@open-mercato/shared/lib/url-safety'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
-import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import {
+  INVOKE_AGENT_INPUT_UNRESOLVED,
   INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
   INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
   INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
@@ -38,6 +38,7 @@ import {
   resolveWorkflowDefinitionExecutionUserId,
   WorkflowExecutionPrincipalMissingError,
 } from './definition-grant'
+import { isUnattendedWorkflowInitiator, normalizeWorkflowUserId } from './unattended-initiator'
 import {
   callWebhookConfigSchema,
   invokeAgentConfigSchema,
@@ -56,6 +57,11 @@ import {
   isDryRunRefusal,
 } from './dry-run'
 import {
+  resolveConcreteCallApiUrl,
+  resolveTemplatedCallApiUrl,
+  type CallApiEndpointResolution,
+} from './call-api-endpoint'
+import {
   applyTransforms,
   parseInterpolationToken,
   type WorkflowInterpolationMode,
@@ -72,7 +78,36 @@ import './activity-registry-bootstrap'
 import { bindActivityExecutor } from './activity-types'
 import { getActivityType } from './activity-registry'
 import { logWorkflowEvent } from './event-logger'
-import { MAX_INLINE_WAIT_MS, assertInProcessWaitDelay, calculateWaitDelayMs, parseDuration } from './duration'
+import {
+  assertInProcessWaitDelay,
+  calculateWaitDelayMs,
+  parseDuration,
+  resolveInlineWaitQueueThresholdMs,
+} from './duration'
+
+// Mirrors resolvePoolConfig().idleInTransactionTimeoutMs in @open-mercato/shared/lib/db/mikro
+// without importing mikro.ts (which runs dotenv/config and ORM setup at module load).
+const DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = 120_000
+
+function resolveConfiguredIdleInTransactionTimeoutMs(): number {
+  const parsed = parseInt(process.env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS || '', 10)
+  return Number.isFinite(parsed) ? parsed : DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS
+}
+
+function assertInProcessWaitWithinTransactionLimit(delayMs: number, elapsedWaitMs = 0): number {
+  const idleInTransactionTimeoutMs = resolveConfiguredIdleInTransactionTimeoutMs()
+  try {
+    return assertInProcessWaitDelay(delayMs, {
+      idleInTransactionTimeoutMs,
+      elapsedWaitMs,
+    })
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('cannot be slept in-process')) {
+      throw new ActivityRefusalError(error.message)
+    }
+    throw error
+  }
+}
 
 export { calculateWaitDelayMs } from './duration'
 import { resolveActivityTimeoutMs } from './activityTimeoutFields'
@@ -88,6 +123,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+import { ExternalRuntimeNotDeferrableError } from './invoke-agent-deferred-envelope'
 
 const logger = createLogger('workflows')
 
@@ -314,6 +350,10 @@ export class ActivityRefusalError extends Error {
   }
 }
 
+class InvokeAgentInputRefusalError extends ActivityRefusalError {
+  readonly code = INVOKE_AGENT_INPUT_UNRESOLVED
+}
+
 function isActivityRefusal(error: unknown): error is ActivityRefusalError {
   if (!error || typeof error !== 'object') return false
   return (error as { activityRefused?: unknown }).activityRefused === true
@@ -402,12 +442,14 @@ export async function enqueueActivity(
 
   // Interpolate config variables NOW (before queuing) — strict mode is
   // enforced here, at enqueue-time, before the job serializes frozen config.
-  const interpolatedConfig = interpolateActivityConfig(
-    activity.config,
-    context,
-    activity.activityType,
-    activity.activityName
-  )
+  const interpolatedConfig = activity.activityType === 'INVOKE_AGENT'
+    ? await interpolateInvokeAgentConfig(activity, context)
+    : interpolateActivityConfig(
+        activity.config,
+        context,
+        activity.activityType,
+        activity.activityName
+      )
 
   // Create job payload
   const job: WorkflowActivityJob = {
@@ -726,7 +768,9 @@ export async function executeActivity(
     activityType: activity.activityType,
     success: false,
     error: `Activity failed after ${retryCount} attempts: ${errorMessage}`,
-    ...(lastError instanceof InvokeAgentTriggerGrantError ? { errorCode: lastError.code } : {}),
+    ...((lastError instanceof InvokeAgentTriggerGrantError || lastError instanceof InvokeAgentInputRefusalError)
+      ? { errorCode: lastError.code }
+      : {}),
     retryCount,
     executionTimeMs: 0,
     async: activity.async || false,
@@ -735,8 +779,10 @@ export async function executeActivity(
 
 export interface ExecuteActivitiesOptions {
   /**
-   * Hand a synchronous activity with a long `enqueueDelayMs` (a WAIT over
-   * `MAX_INLINE_WAIT_MS`) to the activity queue instead of sleeping in-process.
+   * Hand a synchronous activity with a long `enqueueDelayMs` (a WAIT exceeding
+   * `resolveInlineWaitQueueThresholdMs(DB_IDLE_IN_TRANSACTION_TIMEOUT_MS)`,
+   * including combined inline WAIT duration already consumed in this batch) to
+   * the activity queue instead of sleeping in-process.
    * Only the transition's LAST activity qualifies, so nothing authored after the
    * wait can run before it elapses. Only callers that park on an `async` result
    * (the transition handler) may opt in — a caller that does not would let the
@@ -745,16 +791,50 @@ export interface ExecuteActivitiesOptions {
   queueLongInlineWaits?: boolean
 }
 
-function isLongInlineWait(activity: ActivityDefinition, context: ActivityContext): boolean {
+function isLongInlineWait(
+  activity: ActivityDefinition,
+  context: ActivityContext,
+  elapsedWaitMs = 0
+): boolean {
   const entry = getActivityType(activity.activityType)
   if (!entry?.enqueueDelayMs || entry.async.capable === false) return false
   try {
     const delayMs = entry.enqueueDelayMs(
       interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
     )
-    return delayMs !== null && delayMs > MAX_INLINE_WAIT_MS
+    if (delayMs === null || delayMs <= 0) return false
+    const thresholdMs = resolveInlineWaitQueueThresholdMs(
+      resolveConfiguredIdleInTransactionTimeoutMs()
+    )
+    return delayMs + elapsedWaitMs > thresholdMs
   } catch {
     return false
+  }
+}
+
+function resolveCumulativeWaitRefusal(
+  activity: ActivityDefinition,
+  context: ActivityContext,
+  elapsedWaitMs: number
+): string | null {
+  if (activity.activityType !== 'WAIT' || elapsedWaitMs <= 0) return null
+  try {
+    const interpolatedConfig = interpolateActivityConfig(
+      activity.config,
+      context,
+      activity.activityType,
+      activity.activityName
+    )
+    assertInProcessWaitWithinTransactionLimit(
+      calculateWaitDelayMs(interpolatedConfig),
+      elapsedWaitMs
+    )
+    return null
+  } catch (error) {
+    if (isActivityRefusal(error)) {
+      return error.message
+    }
+    return null
   }
 }
 
@@ -782,6 +862,7 @@ export async function executeActivities(
   // connection — the isolation would leak out of the request that opted in.
   // Mocks are pure and synchronous, so running them inline loses nothing.
   const forceSynchronous = isDryRunInstance(context.workflowInstance)
+  let inlineWaitUsedMs = 0
 
   for (let i = 0; i < activities.length; i++) {
     const activity = activities[i]
@@ -790,7 +871,7 @@ export async function executeActivities(
       !activity.async &&
       options.queueLongInlineWaits === true &&
       isLastActivity &&
-      isLongInlineWait(activity, context)
+      isLongInlineWait(activity, context, inlineWaitUsedMs)
 
     // Check if activity should run async
     if ((activity.async || queueAsLongWait) && !forceSynchronous) {
@@ -808,6 +889,29 @@ export async function executeActivities(
         executionTimeMs: 0,
       })
     } else {
+      if (!forceSynchronous) {
+        const refusalMessage = resolveCumulativeWaitRefusal(activity, context, inlineWaitUsedMs)
+        if (refusalMessage) {
+          logger.error('Activity refused before sleeping past idle-in-transaction limit', {
+            activityId: activity.activityId,
+            activityType: activity.activityType,
+            instanceId: context.workflowInstance.id,
+            error: refusalMessage,
+          })
+          results.push({
+            activityId: activity.activityId,
+            activityName: activity.activityName,
+            activityType: activity.activityType,
+            success: false,
+            error: `Activity failed after 1 attempts: ${refusalMessage}`,
+            retryCount: 1,
+            executionTimeMs: 0,
+            async: false,
+          })
+          break
+        }
+      }
+
       // Execute synchronously (existing logic)
       const executed = await executeActivity(em, container, activity, context)
       // `executeActivity` echoes the AUTHORED `async` flag, which is what the
@@ -825,6 +929,16 @@ export async function executeActivities(
       // Stop execution if activity fails (fail-fast)
       if (!result.success) {
         break
+      }
+
+      if (
+        !forceSynchronous &&
+        activity.activityType === 'WAIT' &&
+        result.output &&
+        typeof result.output === 'object' &&
+        typeof (result.output as { durationMs?: unknown }).durationMs === 'number'
+      ) {
+        inlineWaitUsedMs += (result.output as { durationMs: number }).durationMs
       }
 
       // Update workflow context with activity output. SET_VARIABLE outputs
@@ -864,13 +978,12 @@ async function executeActivityByType(
   context: ActivityContext,
   signal?: AbortSignal
 ): Promise<any> {
-  // Interpolate config variables from context (including workflow metadata)
-  const interpolatedConfig = interpolateActivityConfig(
-    activity.config,
-    context,
-    activity.activityType,
-    activity.activityName
-  )
+  const interpolatedConfig =
+    activity.activityType === 'INVOKE_AGENT'
+      ? await interpolateInvokeAgentConfig(activity, context)
+      : activity.activityType === 'CALL_API'
+        ? activity.config
+        : interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
 
   const entry = getActivityType(activity.activityType)
   if (!entry) {
@@ -924,6 +1037,10 @@ async function executeActivityByType(
       organizationId: context.workflowInstance.organizationId,
     })
     return simulated
+  }
+
+  if (activity.activityType === 'WAIT') {
+    assertInProcessWaitWithinTransactionLimit(calculateWaitDelayMs(interpolatedConfig))
   }
 
   // `signal` MUST reach the registry entry: CALL_API / CALL_WEBHOOK thread it
@@ -1555,7 +1672,7 @@ export async function executeFunction(
  *   this handler returns immediately when called from the worker
  */
 export async function executeWait(config: any): Promise<any> {
-  const durationMs = assertInProcessWaitDelay(calculateWaitDelayMs(config))
+  const durationMs = assertInProcessWaitWithinTransactionLimit(calculateWaitDelayMs(config))
 
   // In sync mode, actually sleep for the duration
   // In async mode (called from worker), the delay already happened via queue scheduling
@@ -1638,6 +1755,8 @@ type AgentWorkflowBridgeLike = {
       review?: AgentDispositionReview
       // Optional per-call model settings (invokeAgentConfigSchema.callSettings).
       callSettings?: InvokeAgentCallSettings
+      // Set only by the queued path, which can wait for a deferred outcome.
+      deferrable?: boolean
     }
   }) => Promise<
     | { kind: 'research'; data: unknown }
@@ -1649,6 +1768,8 @@ type AgentWorkflowBridgeLike = {
     // same governance handle as a research result: the five outcome handles are a
     // vocabulary of DECISIONS, and "it made a document" is not one of them.
     | { kind: 'artifact'; artifacts: unknown[]; summary?: string }
+    // An external runtime took the run. Only a deferrable caller may receive it.
+    | { kind: 'pending'; runId: string; expiresAt?: string }
   >
 }
 
@@ -1714,19 +1835,19 @@ export async function executeInvokeAgent(
   // Resolve the traceable principal this agent run executes as, from the
   // workflow instance (NOT the unreliable execution `context.userId`, which is
   // empty for event/sub-workflow paths). Same security model as CALL_API: the
-  // run must never exceed the permissions of the human who triggered (or
-  // authored) the workflow, and there is no anonymous "system" fallback —
+  // run must never exceed the permissions of the human who triggered the
+  // workflow, and there is no anonymous "system" fallback —
   // passing an empty user id downstream both poisons the DB transaction
   // (invalid uuid `""`) and would mint a session token attributed to no one.
   const principalEm = container.resolve<PostgreSqlEntityManager>('em')
   const effectiveUserId = await resolveWorkflowPrincipalUserId(principalEm, context.workflowInstance)
   if (!effectiveUserId) {
-    if (context.workflowInstance.metadata?.initiatedBy?.startsWith('trigger:')) {
+    if (isUnattendedWorkflowInitiator(context.workflowInstance.metadata?.initiatedBy)) {
       throw await createInvokeAgentTriggerGrantError()
     }
     throw new InvokeAgentPrincipalMissingError(
       `[INVOKE_AGENT] Refusing to execute for workflow instance ${context.workflowInstance.id}: ` +
-      `no traceable user (instance initiatedBy or definition author) could be resolved. ` +
+      `no traceable user (instance initiatedBy) could be resolved. ` +
       `Agent runs must execute under the identity of the user who triggered them.`
     )
   }
@@ -1756,6 +1877,9 @@ export async function executeInvokeAgent(
         ...(callSettings ? { callSettings } : {}),
       },
     })
+    if (outcome.kind === 'pending') {
+      throw new ExternalRuntimeNotDeferrableError()
+    }
     if (outcome.kind === 'research') {
       return { kind: 'research', agentId, data: outcome.data }
     }
@@ -1871,24 +1995,27 @@ export async function executeCallApi(
 ): Promise<any> {
   assertTrustedEventTriggerIdentity(context.workflowInstance)
 
-  // 1. Interpolate variables in config (including {{workflow.*}}, {{context.*}}, allowlisted {{env.*}}, {{now}})
-  const interpolatedConfig = interpolateActivityConfig(config, context, 'CALL_API')
+  // 1. Validate raw endpoint presence, then interpolate non-endpoint fields once
+  //    and resolve/encode the endpoint template with traversal guards (#13908).
+  const rawConfig: Record<string, unknown> =
+    config && typeof config === 'object' ? (config as Record<string, unknown>) : {}
+  const rawEndpoint = rawConfig.endpoint
+  if (typeof rawEndpoint !== 'string' || !rawEndpoint) {
+    throw new Error('CALL_API requires "endpoint" field')
+  }
+
+  const { endpoint: _ignoredRawEndpoint, ...restRawConfig } = rawConfig
+  const interpolatedConfig = interpolateActivityConfig(restRawConfig, context, 'CALL_API')
 
   const {
-    endpoint,
     method = 'GET',
     headers = {},
     body,
     validateTenantMatch = true,
   } = interpolatedConfig
 
-
-  if (!endpoint) {
-    throw new Error('CALL_API requires "endpoint" field')
-  }
-
-  // 2. Build full URL (prepend APP_URL for relative paths)
-  const requestUrl = await resolveCallApiUrl(endpoint)
+  // 2. Interpolate endpoint safely and build full URL (prepend APP_URL for relative paths)
+  const requestUrl = await resolveCallApiEndpointTemplate(rawEndpoint, context)
 
   // 3. Soft-resolve the API Keys-owned one-time credential issuer from the active container.
   //    A missing registration takes the translated API Keys-unavailable refusal; a present
@@ -1910,7 +2037,7 @@ export async function executeCallApi(
   // 5. Resolve the roles that the one-time API key will inherit.
   //
   // SECURITY: The key must never exceed the permissions of the human who
-  //   triggered (or authored) this workflow. Previously this code looked up
+  //   triggered this workflow. Previously this code looked up
   //   a role named "admin"/"superadmin" for the tenant and assigned it to
   //   the key — which allowed any non-admin workflow author with
   //   `workflows.definitions.edit` + `workflows.instances.create` to issue
@@ -1918,19 +2045,19 @@ export async function executeCallApi(
   //   SECURITY.md changelog entry for this fix.
   //
   //   The resolution strategy is:
-  //     1. Use the workflow instance's `metadata.initiatedBy` user (whoever
+  //     1. Honor the workflow definition's explicit grant. Unattended
+  //        instances with a trigger/error-handler/process marker require this grant.
+  //     2. Use the workflow instance's `metadata.initiatedBy` user (whoever
   //        manually started the instance), when available. Only this user's
   //        current active roles are used — we never fall back to the author
   //        when the initiator is known, because that would escalate the
   //        initiator's privileges.
-  //     2. Fall back to the workflow definition's `createdBy` (author) only
-  //        when the instance was started by an event trigger with no user.
   //     3. If no traceable principal exists, the activity refuses to run —
-  //        there is no "system" fallback that bypasses RBAC.
+  //        there is no author or "system" fallback that bypasses RBAC.
   const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
 
   if (resolvedRoleIds.length === 0) {
-    throw new Error(
+    throw new CallApiRefusalError(
       `[CALL_API] Refusing to execute CALL_API for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user roles could be resolved from the workflow instance or definition. ` +
       `CALL_API activities must run under the identity of the user who triggered them.`
@@ -1988,7 +2115,7 @@ export async function executeCallApi(
       // Validate tenant match (security check)
       if (validateTenantMatch && responseBody && typeof responseBody === 'object') {
         if (responseBody.tenantId && responseBody.tenantId !== context.workflowInstance.tenantId) {
-          throw new Error(
+          throw new CallApiRefusalError(
             `Tenant ID mismatch: workflow expects ${context.workflowInstance.tenantId} but API returned ${responseBody.tenantId}`
           )
         }
@@ -2025,6 +2152,7 @@ async function resolveActiveRoleIdsForUser(
   userId: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<string[]> {
+  if (userId.startsWith('api_key:')) return []
   const { findOneWithDecryption, findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   const { User, UserRole, Role } = await import('../../auth/data/entities')
 
@@ -2099,17 +2227,15 @@ export async function resolveCallApiRoleIds(
   //    CALL_API never exceeds the initiator's permissions. Refuse if the
   //    initiator has no active scoped roles — do not fall back to the
   //    definition author, which would escalate the initiator's privileges.
-  const initiatorUserId = instance.metadata?.initiatedBy ?? null
+  const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
   if (initiatorUserId) {
     return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
   }
 
-  // 2. Event-triggered instance with no human initiator: fall back to the
-  //    definition author. Soft-deleted definitions must not mint keys.
-  const authorUserId = definition?.deletedAt ? null : definition?.createdBy
-  if (!authorUserId) return []
-
-  return resolveActiveRoleIdsForUser(em, authorUserId, scope)
+  // 2. No recorded initiator: refuse. Falling back to the definition author
+  //    would let error handlers and process triggers run with the author's
+  //    roles. Soft-deleted definitions are already excluded by the grant path.
+  return []
 }
 
 /**
@@ -2119,8 +2245,8 @@ export async function resolveCallApiRoleIds(
  * runs carry the same audited identity as CALL_API:
  *   1. The instance's `metadata.initiatedBy` (whoever started it; inherited by
  *      sub-workflows from the parent instance).
- *   2. The definition's `createdBy` (author) for instances with no initiator.
- *      Event-trigger markers and soft-deleted definitions resolve to no principal.
+ *   2. Unattended markers (`trigger:`, `error-handler:`, `process:`) and a
+ *      missing initiator resolve to no principal.
  *
  * Both are outranked by the definition's own `grantedFeatures` execution
  * principal when it declares one (see `lib/definition-grant.ts`).
@@ -2143,12 +2269,10 @@ export async function resolveWorkflowPrincipalUserId(
     return resolveWorkflowDefinitionExecutionUserId(em, definition, null)
   }
 
-  const initiatorUserId = instance.metadata?.initiatedBy ?? null
-  if (initiatorUserId?.startsWith('trigger:')) return null
+  const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
   if (initiatorUserId) return initiatorUserId
 
-  if (definition?.deletedAt) return null
-  return definition?.createdBy ?? null
+  return null
 }
 
 const CALL_API_MAX_REDIRECTS = 3
@@ -2171,58 +2295,77 @@ function createAppUrlNotHttpError(appUrl: string): Promise<Error> {
   )
 }
 
+async function unwrapCallApiEndpointResolution(resolution: CallApiEndpointResolution): Promise<URL> {
+  if (resolution.ok) return resolution.url
+  switch (resolution.code) {
+    case 'appUrlNotHttp':
+      throw await createAppUrlNotHttpError(resolution.appUrl)
+    case 'endpointCredentials':
+      throw await createCallApiError(
+        'workflows.errors.callApi.endpointCredentials',
+        'SSRF Prevention: CALL_API endpoint must not contain credentials',
+      )
+    case 'originMismatch':
+      throw await createCallApiError(
+        'workflows.errors.callApi.originMismatch',
+        'SSRF Prevention: CALL_API endpoint origin ({endpointOrigin}) does not match APP_URL origin ({appUrlOrigin})',
+        { endpointOrigin: resolution.endpointOrigin, appUrlOrigin: resolution.appUrlOrigin },
+      )
+    case 'invalidUrl':
+      throw new CallApiRefusalError(`Invalid endpoint URL: ${resolution.endpoint}`)
+    case 'apiPathOnly':
+      throw new CallApiRefusalError(`CALL_API only supports /api/* paths, got: ${resolution.endpoint}`)
+    case 'endpointMustDeclareStaticPath':
+      throw await createCallApiError(
+        'workflows.errors.callApi.endpointMustDeclareStaticPath',
+        'CALL_API endpoint must declare a static /api/* route prefix before any interpolated values',
+      )
+    case 'unsafeInterpolatedSegment':
+      throw await createCallApiError(
+        'workflows.errors.callApi.unsafeInterpolatedSegment',
+        'CALL_API refused an interpolated endpoint value that could alter the request path or query',
+      )
+    case 'pathPrefixMismatch':
+      throw await createCallApiError(
+        'workflows.errors.callApi.pathPrefixMismatch',
+        'CALL_API refused an endpoint whose resolved path escaped the configured route template',
+      )
+  }
+}
+
 /**
- * Resolve a CALL_API endpoint to the URL the one-time API key may be sent to
+ * Interpolate a CALL_API endpoint template with URL-part-aware encoding and
+ * traversal guards, then validate origin and `/api/` prefix against APP_URL.
+ */
+async function resolveCallApiEndpointTemplate(
+  endpointTemplate: string,
+  context: ActivityContext,
+): Promise<URL> {
+  const appUrl = process.env.APP_URL || 'http://localhost:3000'
+  const strict = context.interpolationMode === 'strict'
+  let resolution: CallApiEndpointResolution
+  try {
+    resolution = resolveTemplatedCallApiUrl(endpointTemplate, appUrl, (rawToken) =>
+      interpolateToken(rawToken, context.workflowContext, context.workflowInstance, strict),
+    )
+  } catch (error) {
+    if (error instanceof WorkflowInterpolationError) {
+      throw new ActivityExecutionError(error.message, 'CALL_API', undefined, { token: error.token })
+    }
+    throw error
+  }
+  return unwrapCallApiEndpointResolution(resolution)
+}
+
+/**
+ * Resolve a concrete CALL_API endpoint to the URL the one-time API key may be sent to
  * (SSRF prevention). Relative paths are joined to APP_URL; relative and absolute
  * endpoints must both resolve to APP_URL's exact origin (scheme, host and port)
  * and to a path under APP_URL's `/api/`.
  */
 async function resolveCallApiUrl(endpoint: string): Promise<URL> {
   const appUrl = process.env.APP_URL || 'http://localhost:3000'
-
-  let appUrlObj: URL
-  try {
-    appUrlObj = new URL(appUrl)
-  } catch {
-    throw await createAppUrlNotHttpError(appUrl)
-  }
-
-  let target: URL
-  try {
-    target = endpoint.startsWith('/')
-      ? new URL(`${appUrl.replace(/\/+$/, '')}${endpoint}`)
-      : new URL(endpoint)
-  } catch {
-    throw new CallApiRefusalError(`Invalid endpoint URL: ${endpoint}`)
-  }
-
-  if (appUrlObj.protocol !== 'http:' && appUrlObj.protocol !== 'https:') {
-    throw await createAppUrlNotHttpError(appUrl)
-  }
-
-  target.pathname = target.pathname.replace(/\/{2,}/g, '/')
-
-  if (target.username || target.password) {
-    throw await createCallApiError(
-      'workflows.errors.callApi.endpointCredentials',
-      'SSRF Prevention: CALL_API endpoint must not contain credentials',
-    )
-  }
-
-  if (target.origin !== appUrlObj.origin) {
-    throw await createCallApiError(
-      'workflows.errors.callApi.originMismatch',
-      'SSRF Prevention: CALL_API endpoint origin ({endpointOrigin}) does not match APP_URL origin ({appUrlOrigin})',
-      { endpointOrigin: target.origin, appUrlOrigin: appUrlObj.origin },
-    )
-  }
-
-  const apiPathPrefix = `${appUrlObj.pathname.replace(/\/+$/, '')}/api/`
-  if (!target.pathname.startsWith(apiPathPrefix)) {
-    throw new CallApiRefusalError(`CALL_API only supports /api/* paths, got: ${endpoint}`)
-  }
-
-  return target
+  return unwrapCallApiEndpointResolution(resolveConcreteCallApiUrl(endpoint, appUrl))
 }
 
 /**
@@ -2336,6 +2479,12 @@ function resolveInterpolationBaseValue(
   if (path.startsWith('workflow.') && workflowInstance) {
     const workflowKey = path.substring('workflow.'.length)
     switch (workflowKey) {
+      case 'initiatedBy': {
+        const initiator = typeof workflowInstance.metadata?.initiatedBy === 'string'
+          ? workflowInstance.metadata.initiatedBy.trim()
+          : ''
+        return { status: 'resolved', value: isUnattendedWorkflowInitiator(initiator) || initiator.startsWith('api_key:') ? '' : initiator }
+      }
       case 'instanceId':
         return { status: 'resolved', value: workflowInstance.id }
       case 'tenantId':
@@ -2496,6 +2645,43 @@ function interpolateActivityConfig(
       throw new ActivityExecutionError(error.message, activityType, activityName, { token: error.token })
     }
     throw error
+  }
+}
+
+async function interpolateInvokeAgentConfig(
+  activity: ActivityDefinition,
+  context: ActivityContext,
+): Promise<unknown> {
+  const { config, activityType, activityName } = activity
+  const authoredConfig: unknown = config
+  if (
+    !authoredConfig ||
+    typeof authoredConfig !== 'object' ||
+    Array.isArray(authoredConfig) ||
+    !('input' in authoredConfig)
+  ) {
+    return interpolateActivityConfig(config, context, activityType, activityName)
+  }
+
+  const { input, ...otherConfig } = authoredConfig
+  let resolvedInput: unknown
+  try {
+    resolvedInput = interpolateVariables(input, context.workflowContext, context.workflowInstance, { mode: 'strict' })
+  } catch (error) {
+    if (!(error instanceof WorkflowInterpolationError)) throw error
+    const token = parseInterpolationToken(error.token)
+    const reference = token.ok ? token.path : 'input'
+    const { translate } = await resolveTranslations()
+    throw new InvokeAgentInputRefusalError(translate(
+      'workflows.errors.invokeAgent.unresolvedInput',
+      'INVOKE_AGENT could not resolve the input reference "{reference}". Check the workflow context and input mapping.',
+      { reference },
+    ))
+  }
+
+  return {
+    ...interpolateActivityConfig(otherConfig, context, activityType, activityName),
+    input: resolvedInput,
   }
 }
 

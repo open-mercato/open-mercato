@@ -747,8 +747,28 @@ export const workflowStepInstanceRowSchema = z.object({
   errorData: z.unknown().nullable().optional(),
   enteredAt: z.string().nullable().optional(),
   exitedAt: z.string().nullable().optional(),
-  executionTimeMs: z.number().int().nullable().optional(),
+  /**
+   * @deprecated Compatibility bridge derived in-memory from `exitedAt - enteredAt`
+   * for `COMPLETED` steps (`null` otherwise). Derive duration from `enteredAt`
+   * and `exitedAt` instead. earliest-removal=0.13.0
+   */
+  executionTimeMs: z
+    .number()
+    .int()
+    .nullable()
+    .optional()
+    .describe(
+      'Deprecated (earliest-removal=0.13.0): compatibility bridge derived from exitedAt - enteredAt for COMPLETED steps; derive duration from enteredAt and exitedAt instead.'
+    ),
   retryCount: z.number().int().nonnegative(),
+  deferredAgent: z
+    .object({
+      state: z.enum(['invoking', 'pending']),
+      runId: z.string().nullable(),
+    })
+    .nullable()
+    .optional()
+    .describe('Set while an INVOKE_AGENT step waits for an external agent runtime; null otherwise.'),
 })
 
 export const workflowStepInstanceListResponseSchema = z.object({

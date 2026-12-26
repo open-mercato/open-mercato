@@ -52,6 +52,16 @@ Evidence: `lib/__tests__/todoSummaryCache.test.ts`, `__tests__/invalidate-todo-s
 
 Rule owner: `om-module-scaffold`.
 
+## Storage
+
+| Capability | Demonstrates | Source | Status |
+|---|---|---|---|
+| `runtime.storage-providers` | DI-resolved `storageProviderService` (zero imports from `attachments` internals or cloud SDKs): inspect registered providers, probe health, store private and public objects, preview content, serve anonymous verified public links, and delete scoped objects with typed `StorageDriverError` mapping | [`../api/storage-demo/route.ts`](../api/storage-demo/route.ts), [`../backend/storage-providers/page.tsx`](../backend/storage-providers/page.tsx), [`../backend/storage-providers/page.meta.ts`](../backend/storage-providers/page.meta.ts) | readable |
+
+Evidence: `api/__tests__/storage-demo.route.test.ts`, `__integration__/TC-EXAMPLE-STORAGE-001.spec.ts`.
+
+Rule owner: `om-module-scaffold`.
+
 ## Data model
 
 | Capability | Demonstrates | Source | Status |

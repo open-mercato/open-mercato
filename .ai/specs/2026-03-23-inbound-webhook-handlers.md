@@ -693,16 +693,28 @@ Every source MUST provide a `verifier`. Sources without verification are rejecte
 
 ### 10.2 Rate Limiting
 
-Per-source, per-tenant rate limiting using `RateLimiterService`:
+The inbound route limits both registered sources and legacy adapters before reading
+the request body or verifying signatures and timestamps. The limiter namespace is
+`webhooks:inbound:<endpointId>`. It uses `<endpointId>:ip:<clientIp>` when the trusted
+proxy configuration supplies a client IP and `<endpointId>:global` otherwise.
+Tenant and organization are established later during verification.
 
-```typescript
-const rateKey = `webhook:inbound:${sourceKey}:${tenantId}`
-const rateResult = await rateLimiter.consume(rateKey, {
-  points: 120,     // 120 requests per minute per source per tenant
-  duration: 60,
-  keyPrefix: 'webhooks:inbound',
-})
-```
+The shared `readEndpointRateLimitConfig` helper reads deployment-wide overrides
+for this route. Each bucket defaults to 60 requests per 60 seconds with no extra
+block after exceeding the limit. The global `RATE_LIMIT_ENABLED` switch still
+applies.
+
+| Optional setting | Default | Meaning |
+|---|---:|---|
+| `RATE_LIMIT_WEBHOOKS_INBOUND_POINTS` | 60 | Requests allowed per bucket and window |
+| `RATE_LIMIT_WEBHOOKS_INBOUND_DURATION` | 60 | Window length in seconds |
+| `RATE_LIMIT_WEBHOOKS_INBOUND_BLOCK_DURATION` | 0 | Extra block in seconds. Zero leaves the normal window in effect. |
+
+The route unit tests (`route.test.ts`), PostgreSQL integration tests (`route.pg.integration.test.ts`),
+and live API integration spec (`TC-WEBHOOK-022.spec.ts`) cover the defaults, override values,
+configured window/block behavior, invalid-value fallback, global disable switch, both bucket forms,
+independent endpoint/IP bucket isolation, and rejection before verification. Existing source and adapter
+tests cover signatures, timestamps and receipt deduplication.
 
 ### 10.3 Deduplication
 
@@ -767,7 +779,7 @@ organizations, different tenants, same-scope repeats, and unscoped/partial-scope
 
 Timestamp-based replay protection:
 - Before either the source-first or legacy adapter flow, reject requests with Standard Webhooks/Svix timestamp headers older than 5 minutes (configurable)
-- Sources and adapters remain responsible for any provider-specific timestamp rules
+- Module-defined sources can opt into freshness checking after signature verification through `timestampExtractor` and `toleranceSeconds`. Their verifier authenticates the extracted timestamp. Legacy adapters continue to implement any additional provider-specific checks themselves. See [the source replay-window design](https://github.com/open-mercato/open-mercato/pull/12457).
 
 ---
 
@@ -1133,6 +1145,21 @@ Consumers of `ON CONFLICT ON CONSTRAINT webhook_inbound_receipts_endpoint_messag
 retain the named constraint and should include verified scope in any independent deduplication.
 Receipt-before-durable-dispatch failures are addressed by the retryable checkpoints above (#7601).
 
+### Inbound ingestion CAS claim & lease migration (#4744)
+
+`Migration20261222140000_webhooks_ingestion_claim` adds nullable `claim_token` (`uuid`) and
+`claim_expires_at` (`timestamptz`) columns to `webhook_ingestions` without rewriting historical
+rows. Deploy the migration before the updated worker code so `processInboundDispatchJob` can
+execute scoped compare-and-swap claims and fenced checkpoints/finalization against those columns.
+Pre-migration rows already left in `status = 'processing'` with `claim_expires_at IS NULL` are
+treated as live until `updated_at <= now - leaseMs` (`OM_WEBHOOKS_INBOUND_DISPATCH_LEASE_MS`,
+default 5 minutes, clamped to `[1000 ms, 24 h]`), after which they are reclaimed safely without
+requiring a data backfill. `claim_token` is denied in `data-exit.ts` and global `DENIED_COLUMNS`,
+and both claim columns are omitted from GDPR return projections. Existing queue payloads, worker
+metadata, event IDs/payloads, HTTP routes, and single-worker `QUEUE_STRATEGY=local` behavior
+remain unchanged. Rolling back `down()` drops only the two nullable claim columns while preserving
+all historical ingestion rows.
+
 ## 15. Risks & Impact Review
 
 | Risk | Severity | Mitigation |
@@ -1176,6 +1203,9 @@ Receipt-before-durable-dispatch failures are addressed by the retryable checkpoi
 | 2026-10-27 | Corrected receipt identity to include verified tenant/organization scope with null-safe unscoped deduplication (#7830). Preserve the named constraint and all existing receipts; document deployment and rollback constraints and add scope regression coverage. |
 | 2026-10-28 | Removed unrelated carried changes; implemented the user-approved #7979 durability design: committed scoped fenced claims, external publication outside transactions, stable queue IDs and bounded publication deadlines, nullable claim migration, real PostgreSQL pool/fencing and Redis outage/reconnect regressions. Delivery remains at least once; manual async QA and fresh review remain gates. |
 | 2026-10-29 | Added a committed real-service CI gate for both receipt pool sizes and queue strategies, fail-closed executed-count verification, and JSON artifacts; Redis recovery now runs at both pool sizes when enabled. |
+| 2026-12-13 | Added opt-in freshness checks for authenticated module-defined source timestamps (#10921). The standard and legacy paths retain their existing policy. |
+| 2026-12-18 | Documented the shipped inbound admission keys and added optional environment overrides with the existing defaults (#10973). |
+| 2026-12-22 | Fixed #4744: added additive nullable `claim_token` and `claim_expires_at` columns to `webhook_ingestions` (`Migration20261222140000_webhooks_ingestion_claim`), atomic tenant/org-scoped compare-and-swap claim on `processing` with stale-lease recovery, fenced mid-loop handler checkpointing and finalization, deduplicated delayed rechecks on active-lease contention, and bounded scoped opportunistic stale-ingestion reclaim (`reclaimStaleInboundIngestions` / `maybeReclaimStaleInboundIngestions`). |
 
 ---
 

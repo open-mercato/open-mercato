@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '@open-mercato/core/modules/customer_accounts/commands'
 import {
   CustomerRole,
   CustomerUserRole,
@@ -60,16 +62,18 @@ const mockEm: Record<string, unknown> = {
   transactional: (cb: (tx: unknown) => Promise<unknown>) => cb(mockEm),
 }
 
+const mockServiceFactories = new Map<string, () => unknown>([
+  ['commandBus', () => new CommandBus()],
+  ['rbacService', () => mockRbac],
+  ['em', () => mockEm],
+  ['customerUserService', () => ({
+    findByEmail: mockFindByEmail,
+    createUser: mockCreateUser,
+  })],
+])
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
-    if (token === 'rbacService') return mockRbac
-    if (token === 'em') return mockEm
-    if (token === 'customerUserService') return {
-      findByEmail: mockFindByEmail,
-      createUser: mockCreateUser,
-    }
-    return null
-  }),
+  hasRegistration: (token: string) => mockServiceFactories.has(token),
+  resolve: jest.fn((token: string) => mockServiceFactories.get(token)?.() ?? null),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -90,11 +94,21 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: jest.fn(async () => undefined),
 }))
 
-const mockResolveOrganizationScope = jest.fn()
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
+const actualI18nServer = jest.requireActual('@open-mercato/shared/lib/i18n/server')
+const mockResolveTranslations = jest.fn((...args: unknown[]) => actualI18nServer.resolveTranslations(...args))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/i18n/server'),
+  resolveTranslations: (...args: unknown[]) => mockResolveTranslations(...args),
 }))
 
+const mockResolveOrganizationScope = jest.fn()
+const mockResolveAuthorizedOrganizationId = jest.fn()
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn((args: unknown) => mockResolveAuthorizedOrganizationId(args)),
+}))
+
+import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { GET, POST } from '@open-mercato/core/modules/customer_accounts/api/admin/users'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -107,6 +121,9 @@ mockResolveOrganizationScope.mockImplementation(async () => ({
   allowedIds: null,
   tenantId,
 }))
+mockResolveAuthorizedOrganizationId.mockImplementation(async (args?: { auth?: Parameters<typeof resolveActiveOrganizationId>[0] }) =>
+  resolveActiveOrganizationId(args?.auth),
+)
 
 const roleAlpha = {
   id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -194,6 +211,18 @@ describe('admin /api/customer_accounts/admin/users — GET listing', () => {
       (call) => call[0] === CustomerUserRole,
     )
     expect(customerUserRoleCalls).toHaveLength(0)
+  })
+
+  it('exposes createdAt as updatedAt when a legacy user has updatedAt = null', async () => {
+    const createdAt = new Date('2026-01-01T00:00:00.000Z')
+    mockEmFindAndCount.mockResolvedValue([[makeUser('u-legacy', { createdAt, updatedAt: null })], 1])
+    mockEmFind.mockResolvedValue([])
+
+    const res = await GET(buildRequest())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.items[0].updatedAt).toBe(createdAt.toISOString())
   })
 
   it('returns an empty page and never queries the junction table when roleId is out of scope', async () => {
@@ -385,6 +414,35 @@ describe('admin /api/customer_accounts/admin/users — GET organization switcher
 
     expect(res.status).toBe(200)
     expect(body).toEqual({ ok: true, items: [], total: 0, totalPages: 1, page: 1 })
+    expect(mockEmFindAndCount).not.toHaveBeenCalled()
+  })
+
+  it('returns a translated 403 when the caller lacks customer_accounts.view in the selected organization (#13872)', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: selectedOrgId,
+      filterIds: [selectedOrgId],
+      allowedIds: [orgId, selectedOrgId],
+      tenantId,
+    })
+    mockRbac.userHasAllFeatures.mockImplementation(async (_sub: string, _features: string[], scope: any) => (
+      scope.organizationId !== selectedOrgId
+    ))
+    const translate = jest.fn((key: string, fallback?: string) => (
+      key === 'customer_accounts.admin.errors.insufficientPermissions'
+        ? 'Niewystarczające uprawnienia'
+        : (fallback ?? key)
+    ))
+    mockResolveTranslations.mockResolvedValueOnce({ translate })
+
+    const res = await GET(buildRequest())
+    const body = await res.json()
+
+    expect(res.status).toBe(403)
+    expect(body).toEqual({ ok: false, error: 'Niewystarczające uprawnienia' })
+    expect(translate).toHaveBeenCalledWith(
+      'customer_accounts.admin.errors.insufficientPermissions',
+      'Insufficient permissions',
+    )
     expect(mockEmFindAndCount).not.toHaveBeenCalled()
   })
 })
@@ -680,10 +738,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const res = await POST(req)
 
     expect(res.status).toBe(201)
-    const companyUpdate = mockEmNativeUpdate.mock.calls.find(
-      (call) => (call[2] as any)?.customerEntityId === ownedCompanyId,
-    )
-    expect(companyUpdate).toBeDefined()
+    expect(mockEmPersist).toHaveBeenCalledWith(expect.objectContaining({ customerEntityId: ownedCompanyId }))
   })
 })
 

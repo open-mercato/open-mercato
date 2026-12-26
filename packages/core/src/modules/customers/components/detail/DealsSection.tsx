@@ -2,15 +2,19 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { Link2, Pencil, Plus } from 'lucide-react'
+import { Link2, Pencil, Plus, ExternalLink } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { LinkEntityDialog } from '../linking/LinkEntityDialog'
+import { useDealStatusVocabulary } from '../hooks/useDealStatusVocabulary'
 import { createDealLinkAdapter } from '../linking/adapters/dealAdapter'
 import { LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { hasMoreFromPage } from '@open-mercato/shared/lib/pagination/load-more'
@@ -27,6 +31,7 @@ import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { CustomFieldValuesList } from './CustomFieldValuesList'
 import { useCustomFieldDisplay } from './hooks/useCustomFieldDisplay'
 import { normalizeCustomFieldKey } from './customFieldUtils'
+import { formatCalendarDay } from '../../lib/displayDate'
 
 const DEALS_PAGE_SIZE = 10
 
@@ -315,7 +320,7 @@ export type DealsSectionProps = {
 
 export function DealsSection({
   scope,
-  canManage = true,
+  canManage: canManageProp = true,
   addActionLabel,
   emptyLabel,
   emptyState,
@@ -326,7 +331,12 @@ export function DealsSection({
   translator,
   runGuardedMutation,
 }: DealsSectionProps) {
+  const inheritedReadOnly = useDetailReadOnly()
+  const canManage = canManageProp && !inheritedReadOnly
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const canViewDictionaries = isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'dictionaries.view'))
   const tHook = useT()
+  const { vocabulary } = useDealStatusVocabulary()
   const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
@@ -337,7 +347,9 @@ export function DealsSection({
   const statusDictionaryMap = statusDictionaryQuery.data?.map ?? null
   const stageDictionaryQuery = useCustomerDictionary('pipeline-stages', scopeVersion)
   const stageDictionaryMap = stageDictionaryQuery.data?.map ?? null
-  const customFieldResources = useCustomFieldDisplay(E.customers.customer_deal)
+  const customFieldResources = useCustomFieldDisplay(E.customers.customer_deal, {
+    includeDictionaryEntries: canViewDictionaries,
+  })
 
   const [deals, setDeals] = React.useState<NormalizedDeal[]>([])
   const [isLoading, setIsLoading] = React.useState<boolean>(() => Boolean(scope))
@@ -347,6 +359,11 @@ export function DealsSection({
   const pageRef = React.useRef(0)
   const hasMoreRef = React.useRef(true)
   const [dialogOpen, setDialogOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (!canManage && dialogOpen) {
+      setDialogOpen(false)
+    }
+  }, [canManage, dialogOpen])
   const [initialValues, setInitialValues] = React.useState<
     Partial<DealFormBaseValues & Record<string, unknown>> | undefined
   >(undefined)
@@ -605,6 +622,7 @@ export function DealsSection({
   const dealLinkAdapter = React.useMemo(
     () =>
       createDealLinkAdapter({
+        vocabulary,
         dialogTitle: t('customers.linking.deal.dialogTitle', 'Link deal'),
         dialogSubtitle: t(
           'customers.linking.deal.dialogSubtitle',
@@ -622,7 +640,7 @@ export function DealsSection({
         ),
         contextEntityId: scope?.entityId,
       }),
-    [scope?.entityId, t],
+    [scope?.entityId, t, vocabulary],
   )
 
   const handleLinkConfirm = React.useCallback(
@@ -983,7 +1001,7 @@ export function DealsSection({
           <div className="space-y-4">
             {sortedDeals.map((deal) => {
           const valueLabel = formatValueLabel(deal.valueAmount, deal.valueCurrency ?? null, emptyLabel, locale)
-          const expectedLabel = deal.expectedCloseAt ? formatDate(deal.expectedCloseAt, locale) ?? emptyLabel : emptyLabel
+          const expectedLabel = formatCalendarDay(deal.expectedCloseAt, locale) ?? emptyLabel
           const probabilityLabel =
             typeof deal.probability === 'number' ? `${deal.probability}%` : emptyLabel
           const isUnlinkPending = pendingAction?.kind === 'remove' && pendingAction.id === deal.id
@@ -1018,7 +1036,7 @@ export function DealsSection({
                         href={`/backend/customers/deals/${encodeURIComponent(deal.id)}`}
                         aria-label={t('customers.people.detail.deals.edit', 'Open deal details')}
                       >
-                        <Pencil className="size-4" />
+                        {canManage ? <Pencil className="size-4" /> : <ExternalLink className="size-4" />}
                       </Link>
                     </IconButton>
                     {canManage ? (

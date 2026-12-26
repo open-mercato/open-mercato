@@ -34,6 +34,7 @@ export const CART_LINES_BULK_PATH = '/api/cart/current/lines/bulk';
 export const CART_MERGE_PATH = '/api/cart/current/merge';
 export const CART_UNDO_MERGE_PATH = '/api/cart/current/undo-merge';
 export const CART_PROMOTIONS_PATH = '/api/cart/current/promotions';
+export const CART_REQUEST_APPROVAL_PATH = '/api/cart/current/request-approval';
 export const cartLinePath = (lineId: string): string => `/api/cart/current/lines/${encodeURIComponent(lineId)}`;
 
 const DOMAIN_MAPPINGS_PATH = '/api/customer_accounts/admin/domain-mappings';
@@ -44,7 +45,7 @@ const DOMAIN_BINDINGS_PATH = '/api/ecommerce/store-domain-bindings';
 const CATEGORIES_PATH = '/api/catalog/categories';
 const PRODUCTS_PATH = '/api/catalog/products';
 const PRICE_KINDS_PATH = '/api/catalog/price-kinds';
-const PRICES_PATH = '/api/catalog/prices';
+export const PRICES_PATH = '/api/catalog/prices';
 const VARIANTS_PATH = '/api/catalog/variants';
 
 const PRODUCT_DESCRIPTION =
@@ -237,7 +238,7 @@ export async function createSecondTenantCartActor(
   await setRoleAclFeatures(request, superadminToken, {
     roleId,
     features: ['*'],
-    organizations: [organizationId],
+    organizations: null,
   });
   const email = `qa-cart-${stamp}@test.invalid`;
   const password = 'QaValid1!Pass';
@@ -606,8 +607,11 @@ export type CartCreateResponseBody = {
  * `cart.get`/`cart.lines.*` use to resolve a presented token (`lib/token.ts`'s
  * `hashCartToken`) — rather than from the response body.
  */
-export async function createStorefrontCart(hostname: string): Promise<{ cartId: string; token: string }> {
-  const response = await cartStorefrontRequest(hostname, CART_CURRENT_PATH, { method: 'POST', body: {} });
+export async function createStorefrontCart(
+  hostname: string,
+  headers?: Record<string, string>,
+): Promise<{ cartId: string; token: string }> {
+  const response = await cartStorefrontRequest(hostname, CART_CURRENT_PATH, { method: 'POST', body: {}, headers });
   expect(response.status, `cart create should be 201 (${response.text})`).toBe(201);
   const body = response.body as CartCreateResponseBody;
   const token = body.cart.token;
@@ -645,6 +649,8 @@ export type CartRow = {
   lockExpiresAt: string | null;
   checkoutSessionId: string | null;
   resolvedAt: string | null;
+  customerUserId: string | null;
+  updatedAt: string;
 };
 
 /**
@@ -659,7 +665,8 @@ export async function readCartRow(cartId: string): Promise<CartRow | null> {
     const result = await client.query<CartRow>(
       `select id, status, channel, last_activity_at as "lastActivityAt", expires_at as "expiresAt",
               locked_at as "lockedAt", lock_expires_at as "lockExpiresAt",
-              checkout_session_id as "checkoutSessionId", resolved_at as "resolvedAt"
+              checkout_session_id as "checkoutSessionId", resolved_at as "resolvedAt",
+              customer_user_id as "customerUserId", updated_at as "updatedAt"
          from carts where id = $1`,
       [cartId],
     );

@@ -12,11 +12,15 @@ jest.mock('../workflow-executor', () => ({
   dispatchAgentOutcomeForCurrentStep: jest.fn(),
   handleTransitionFailure: jest.fn(),
 }))
+jest.mock('../parallel-handler', () => ({
+  resumeBranch: jest.fn(),
+}))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: jest.fn(),
 }))
 
 import { isRaw } from '@mikro-orm/core'
+import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import {
   findOneWithDecryption,
   findWithDecryption,
@@ -28,6 +32,7 @@ import {
   SignalError,
 } from '../signal-handler'
 import { dispatchAgentOutcomeForCurrentStep, handleTransitionFailure } from '../workflow-executor'
+import { resumeBranch } from '../parallel-handler'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { StepInstance, WorkflowDefinition, WorkflowInstance } from '../../data/entities'
 
@@ -43,6 +48,8 @@ describe('Workflow Signals - Phase 9.1', () => {
   const definitionId = 'def-123'
 
   const mockEm = {
+    find: jest.fn(),
+    findOne: jest.fn(),
     flush: jest.fn(),
     nativeUpdate: jest.fn(),
   } as any
@@ -162,6 +169,87 @@ describe('Workflow Signals - Phase 9.1', () => {
       },
     ])
     mockExecuteTransition.mockResolvedValue({ success: true })
+  })
+
+  describe('Branch-scoped signals', () => {
+    const branchInstanceId = 'branch-instance-123'
+    const options = {
+      instanceId,
+      signalName: 'approval_granted',
+      payload: { approved: true },
+      userId,
+      tenantId,
+      organizationId,
+    }
+
+    beforeEach(() => {
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce({ ...mockInstance, status: 'FORKED' } as WorkflowInstance)
+        .mockResolvedValueOnce(mockDefinition as WorkflowDefinition)
+      mockEm.find.mockResolvedValueOnce([{ id: branchInstanceId, currentStepId: 'wait_approval' }])
+      mockEm.findOne.mockResolvedValueOnce(mockStepInstance)
+    })
+
+    const transactionEm = { branchSignalTransaction: true }
+
+    beforeEach(() => {
+      mockEm.transactional = jest.fn(
+        <T,>(work: (manager: typeof transactionEm) => Promise<T>) => work(transactionEm),
+      )
+    })
+
+    it('refuses a declined resume without logging a receipt or executing the workflow', async () => {
+      jest.mocked(resumeBranch).mockResolvedValueOnce(false)
+
+      await expect(sendSignal(mockEm, mockContainer, options)).rejects.toMatchObject({
+        code: 'WORKFLOW_NOT_PAUSED',
+        message: 'This run was already resumed by another request.',
+      })
+      expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+      expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+    })
+
+    it('logs one receipt after a successful resume and before continuing execution', async () => {
+      const mockResumeBranch = jest.mocked(resumeBranch)
+      mockResumeBranch.mockResolvedValueOnce(true)
+
+      await sendSignal(mockEm, mockContainer, options)
+
+      expect(mockResumeBranch).toHaveBeenCalledWith(transactionEm, {
+        instanceId,
+        branchInstanceId,
+        tenantId,
+        organizationId,
+        contextMerge: options.payload,
+        exitStepInstanceId: mockStepInstance.id,
+        exitOutput: { signalName: options.signalName, payload: options.payload },
+      })
+      expect(mockLogWorkflowEvent).toHaveBeenCalledTimes(1)
+      expect(mockLogWorkflowEvent).toHaveBeenCalledWith(transactionEm, {
+        workflowInstanceId: instanceId,
+        stepInstanceId: mockStepInstance.id,
+        branchInstanceId,
+        eventType: 'SIGNAL_RECEIVED',
+        eventData: { signalName: options.signalName, branch: true },
+        userId,
+        tenantId,
+        organizationId,
+      })
+      expect(mockExecuteWorkflow).toHaveBeenCalledWith(mockEm, mockContainer, instanceId, { userId })
+      expect(mockResumeBranch.mock.invocationCallOrder[0]).toBeLessThan(mockLogWorkflowEvent.mock.invocationCallOrder[0])
+      expect(mockLogWorkflowEvent.mock.invocationCallOrder[0]).toBeLessThan(mockExecuteWorkflow.mock.invocationCallOrder[0])
+    })
+
+
+    it('stops execution when the receipt write fails inside the branch transaction', async () => {
+      const receiptError = new Error('test receipt write failure')
+      jest.mocked(resumeBranch).mockResolvedValueOnce(true)
+      mockLogWorkflowEvent.mockRejectedValueOnce(receiptError)
+
+      await expect(sendSignal(mockEm, mockContainer, options)).rejects.toBe(receiptError)
+      expect(mockEm.transactional).toHaveBeenCalledTimes(1)
+      expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+    })
   })
 
   describe('Basic Signal Sending', () => {
@@ -1602,6 +1690,73 @@ describe('Workflow Signals - Phase 9.1', () => {
         expect.objectContaining({ instanceId: 'instance-agent', code: 'RESERVED_SIGNAL_TARGET' }),
       ])
       expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+    })
+  })
+  describe('workflows.instance.resumed bus emission (#7186)', () => {
+    let busEmit: jest.Mock
+
+    beforeEach(() => {
+      busEmit = jest.fn(async () => {})
+      setGlobalEventBus({ emit: busEmit as never })
+    })
+
+    afterAll(() => {
+      setGlobalEventBus({ emit: async () => {} })
+    })
+
+    const resumedCalls = () => busEmit.mock.calls.filter((call) => call[0] === 'workflows.instance.resumed')
+
+    const deliver = () =>
+      sendSignal(mockEm, mockContainer, {
+        instanceId,
+        signalName: 'approval_granted',
+        payload: { approved: true },
+        userId,
+        tenantId,
+        organizationId,
+      })
+
+    it('emits resumed exactly once with an identity-only payload when the claim wins', async () => {
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce({ ...mockInstance } as any)
+        .mockResolvedValueOnce({ ...mockDefinition } as any)
+        .mockResolvedValueOnce({ ...mockStepInstance } as any)
+
+      await deliver()
+
+      expect(resumedCalls()).toHaveLength(1)
+      expect(resumedCalls()[0][1]).toEqual({
+        id: instanceId,
+        tenantId,
+        organizationId,
+        workflowId: 'signal_workflow',
+        version: 1,
+        status: 'RUNNING',
+        stepId: 'wait_approval',
+      })
+      expect(busEmit.mock.calls.filter((call) => call[0] === 'workflows.instance.paused')).toHaveLength(0)
+    })
+
+    it('emits nothing when a concurrent delivery already won the claim', async () => {
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce({ ...mockInstance } as any)
+        .mockResolvedValueOnce({ ...mockDefinition } as any)
+      mockEm.nativeUpdate.mockResolvedValueOnce(0)
+
+      await expect(deliver()).rejects.toMatchObject({ code: 'WORKFLOW_NOT_PAUSED' })
+
+      expect(resumedCalls()).toHaveLength(0)
+    })
+
+    it('emits nothing when the claimed delivery is handed back after a failure', async () => {
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce({ ...mockInstance } as any)
+        .mockResolvedValueOnce({ ...mockDefinition } as any)
+      mockLogWorkflowEvent.mockRejectedValueOnce(new Error('audit write failed'))
+
+      await expect(deliver()).rejects.toThrow('audit write failed')
+
+      expect(resumedCalls()).toHaveLength(0)
     })
   })
 })

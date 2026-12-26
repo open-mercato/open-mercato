@@ -1,5 +1,6 @@
 "use client"
 
+import { pipelinesQueryOptions, pipelineStagesQueryOptions } from '../../../../../components/pipelineQueries'
 import * as React from 'react'
 import Link from 'next/link'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -54,7 +55,7 @@ import {
   type DealTimelineBucket,
   type DealTimelineGroupBy,
 } from '../../../../../lib/dealsTimeline'
-import { isOpenDealStatus, isWonDealStatus } from '../../../../../lib/dealStatus'
+import { isOpenDealStatus, isWonDealStatus, type DealStatusVocabulary } from '../../../../../lib/dealStatus'
 import { buildDealsListHref } from '../../../../../lib/dealsListHref'
 import type {
   DealTimelineColumnResponse,
@@ -67,7 +68,7 @@ import type { DealTimelineSavedView } from '../../../../../lib/dealsTimelineSave
 import {
   fetchAssignableStaffMembers,
   type AssignableStaffMember,
-} from '../../../../../components/detail/assignableStaff'
+} from '@open-mercato/core/modules/customers/lib/assignableStaff'
 import { FilterBarRow } from '../../pipeline/components/FilterBarRow'
 import { StatusFilterPopover } from '../../pipeline/components/StatusFilterPopover'
 import { PipelineFilterPopover } from '../../pipeline/components/PipelineFilterPopover'
@@ -190,10 +191,11 @@ export function keepDismissedOnOpen(dismissedDealId: string | null, openingDealI
 export function isTimelineItemDraggable(
   item: Pick<DealTimelineItem, 'id' | 'expectedCloseAt' | 'status'>,
   context: { canManage: boolean; locked: boolean; inFlightDealIds: { has(dealId: string): boolean } },
+  vocabulary?: DealStatusVocabulary,
 ): boolean {
   if (!context.canManage || context.locked) return false
   if (context.inFlightDealIds.has(item.id)) return false
-  return !!item.expectedCloseAt && isOpenDealStatus(item.status?.toLowerCase())
+  return !!item.expectedCloseAt && isOpenDealStatus(item.status, vocabulary)
 }
 
 export type TimelineCountCaps = { columns: ReadonlyMap<number, boolean>; overdue: boolean; undated: boolean }
@@ -285,6 +287,7 @@ export type DealsTimelineBoardProps = {
   state: TimelineUrlState
   update: (change: TimelineUrlStateUpdate, options?: { history?: 'push' | 'replace' | 'back' }) => void
   permissions: TimelinePermissions
+  vocabulary?: DealStatusVocabulary
 }
 
 type PopoverState = { laneKey: string; column: number; focusDealId: string | null } | null
@@ -304,6 +307,7 @@ function ScopedDealsTimelineBoard({
   state,
   update,
   permissions,
+  vocabulary,
   scopeVersion,
 }: DealsTimelineBoardProps & { scopeVersion: number }): React.ReactElement {
   const t = useT()
@@ -318,7 +322,10 @@ function ScopedDealsTimelineBoard({
   const fromKey = resolveTimelineFrom(state, todayKey)
 
   const apiParams = React.useMemo(() => buildTimelineApiParams(state, todayKey).toString(), [state, todayKey])
-  const queryKey = React.useMemo(() => [...timelineScopeQueryKey(scopeVersion), apiParams], [apiParams, scopeVersion])
+  const queryKey = React.useMemo(
+    () => [...timelineScopeQueryKey(scopeVersion), apiParams, vocabulary],
+    [apiParams, scopeVersion, vocabulary],
+  )
   const timelineQuery = useQuery<DealTimelineResponse>({
     queryKey,
     placeholderData: keepPreviousData,
@@ -350,38 +357,27 @@ function ScopedDealsTimelineBoard({
     return map
   }, [staffQuery.data])
 
-  const pipelinesQuery = useQuery<PipelineRecord[]>({
-    queryKey: ['customers', 'pipelines', `scope:${scopeVersion}`, 'timeline'],
+  const metadataOptions = { headers: { 'x-om-forbidden-redirect': '0' } }
+  const pipelinesQuery = useQuery({
+    ...pipelinesQueryOptions<PipelineRecord>(scopeVersion, metadataOptions),
     enabled: permissions.canViewPipelines,
-    staleTime: 60_000,
-    queryFn: async () => {
-      const call = await withScopedApiRequestHeaders({ 'x-om-forbidden-redirect': '0' }, () =>
-        apiCall<{ items?: PipelineRecord[] }>('/api/customers/pipelines'),
-      )
-      return call.ok && Array.isArray(call.result?.items) ? call.result!.items! : []
-    },
   })
-  const stagesQuery = useQuery<StageRecord[]>({
-    queryKey: ['customers', 'pipeline-stages', `scope:${scopeVersion}`, 'timeline'],
+  const stagesQuery = useQuery({
+    ...pipelineStagesQueryOptions<StageRecord>(scopeVersion, null, metadataOptions),
     enabled: permissions.canViewPipelines,
-    staleTime: 60_000,
-    queryFn: async () => {
-      const call = await withScopedApiRequestHeaders({ 'x-om-forbidden-redirect': '0' }, () =>
-        apiCall<{ items?: StageRecord[] }>('/api/customers/pipeline-stages'),
-      )
-      return call.ok && Array.isArray(call.result?.items) ? call.result!.items! : []
-    },
   })
+  // Disabled observers can still read a populated cache.
+  const visibleStages = permissions.canViewPipelines ? stagesQuery.data : undefined
   const stageToneById = React.useMemo(() => {
     const map = new Map<string, string>()
-    for (const stage of stagesQuery.data ?? []) map.set(stage.id, toneAccentClass(stage.color ?? null))
+    for (const stage of visibleStages ?? []) map.set(stage.id, toneAccentClass(stage.color ?? null))
     return map
-  }, [stagesQuery.data])
+  }, [visibleStages])
   const stageLabelById = React.useMemo(() => {
     const map = new Map<string, string>()
-    for (const stage of stagesQuery.data ?? []) map.set(stage.id, stage.label)
+    for (const stage of visibleStages ?? []) map.set(stage.id, stage.label)
     return map
-  }, [stagesQuery.data])
+  }, [visibleStages])
 
   const setFilters = React.useCallback(
     (change: DealTimelineFilters | ((current: DealTimelineFilters) => DealTimelineFilters)) =>
@@ -744,20 +740,20 @@ function ScopedDealsTimelineBoard({
   const dragLocked = timelineQuery.isPlaceholderData || (!!data && data.bucket !== bucket)
   const canDragItem = React.useCallback(
     (item: DealTimelineItem) =>
-      isTimelineItemDraggable(item, { canManage: permissions.canManage, locked: dragLocked, inFlightDealIds: writeLocks }),
-    [dragLocked, permissions.canManage, writeLocks],
+      isTimelineItemDraggable(item, { canManage: permissions.canManage, locked: dragLocked, inFlightDealIds: writeLocks }, vocabulary),
+    [dragLocked, permissions.canManage, vocabulary, writeLocks],
   )
   const dragDisabledHint = React.useCallback(
     (item: DealTimelineItem) => {
       if (!permissions.canManage) {
         return translateWithFallback(t, 'customers.deals.timeline.reschedule.readOnlyHint', 'You can view deals but not change their close dates.')
       }
-      if (!isOpenDealStatus(item.status?.toLowerCase())) {
+      if (!isOpenDealStatus(item.status, vocabulary)) {
         return translateWithFallback(t, 'customers.deals.timeline.reschedule.closedHint', 'Closed deals can’t be rescheduled from the timeline.')
       }
       return null
     },
-    [permissions.canManage, t],
+    [permissions.canManage, t, vocabulary],
   )
 
   const ownerLabelFor = React.useCallback(
@@ -938,7 +934,7 @@ function ScopedDealsTimelineBoard({
     () => ({ ...filters, search: filters.search }),
     [filters],
   )
-  const undatedHref = buildDealsListHref({ ...listFilters, hasExpectedCloseAt: false })
+  const undatedHref = buildDealsListHref({ ...listFilters, hasExpectedCloseAt: false }, vocabulary)
   const truncatedColumn = data?.columns.find((column) => column.truncated) ?? null
 
   const handleKeyNavigation = React.useCallback(
@@ -981,14 +977,14 @@ function ScopedDealsTimelineBoard({
   )
 
   const statusNode = (
-    <StatusFilterPopover values={filters.status} onApply={(values) => setFilters((current) => applyStatusSelection(current, values))} />
+    <StatusFilterPopover values={filters.status} onApply={(values) => setFilters((current) => applyStatusSelection(current, values, vocabulary))} />
   )
   const closedToggle = (
     <SegmentedControl
       size="sm"
       aria-label={translateWithFallback(t, 'customers.deals.timeline.closed.label', 'Closed deals')}
       value={filters.excludeClosed ? 'hide' : 'all'}
-      onValueChange={(value) => setFilters((current) => applyClosedToggle(current, value !== 'all'))}
+      onValueChange={(value) => setFilters((current) => applyClosedToggle(current, value !== 'all', vocabulary))}
     >
       <SegmentedControlItem value="hide">
         {translateWithFallback(t, 'customers.deals.timeline.closed.hide', 'Hide closed deals')}
@@ -1122,7 +1118,7 @@ function ScopedDealsTimelineBoard({
   const noResults = !!data && data.lanes.every((lane) => lane.total === 0) && data.columns.every((column) => column.total === 0)
   const isLoadingInitial = !data
   const isRefreshing = !!data && timelineQuery.isFetching && timelineQuery.isPlaceholderData
-  const showWonAmounts = shouldShowWonAmounts(filters)
+  const showWonAmounts = shouldShowWonAmounts(filters, vocabulary)
   const noResultsActions: NoResultsAction[] = []
   if (noResults) {
     if (hasActiveTimelineFilters(filters)) {
@@ -1136,7 +1132,7 @@ function ScopedDealsTimelineBoard({
       noResultsActions.push({
         id: 'show-closed',
         label: translateWithFallback(t, 'customers.deals.timeline.empty.showClosed', 'Show closed deals'),
-        onClick: () => setFilters((current) => applyClosedToggle(current, false)),
+        onClick: () => setFilters((current) => applyClosedToggle(current, false, vocabulary)),
       })
     }
     if (data?.adjacent.next) {
@@ -1160,7 +1156,7 @@ function ScopedDealsTimelineBoard({
   return (
     <div className="mt-4 flex flex-col gap-3">
       <FilterBarRow leadingChips={leadingChips} chips={[]} sortNode={clearFiltersNode} onChipClick={() => undefined} />
-      {permissions.canUsePerspectives ? <TimelineSavedViews currentView={currentSavedView} onApply={applySavedView} /> : null}
+      {permissions.canUsePerspectives ? <TimelineSavedViews currentView={currentSavedView} onApply={applySavedView} vocabulary={vocabulary} /> : null}
       <TimelineControls
         bucket={bucket}
         groupBy={groupBy}
@@ -1270,7 +1266,7 @@ function ScopedDealsTimelineBoard({
                 href={buildDealsListHref({
                   ...listFilters,
                   closeDateRange: { from: truncatedColumn.from, to: truncatedColumn.to },
-                })}
+                }, vocabulary)}
               >
                 {translateWithFallback(t, 'customers.deals.timeline.truncatedOpenInList', 'Open in List')}
               </Link>
@@ -1408,6 +1404,7 @@ function ScopedDealsTimelineBoard({
                         gridTemplate={gridTemplate}
                         perCell={TIMELINE_PER_CELL}
                         todayKey={todayKey}
+                        vocabulary={vocabulary}
                         collapsed={collapsedLanes.includes(lane.key)}
                         showWonAmounts={showWonAmounts}
                         amountsCapped={data?.amountsCapped === true}
@@ -1435,6 +1432,7 @@ function ScopedDealsTimelineBoard({
                               columnLabel={column ? columnLabel(column, bucket) : ''}
                               baseParams={apiParams}
                               todayKey={todayKey}
+                              vocabulary={vocabulary}
                               focusDealId={isOpen ? popover?.focusDealId ?? null : null}
                               onOpenDeal={openDeal}
                             >
@@ -1462,6 +1460,7 @@ function ScopedDealsTimelineBoard({
               <TimelineDealCardPreview
                 item={activeDrag.item}
                 todayKey={todayKey}
+                vocabulary={vocabulary}
                 accentClass={accentClassForItem(activeDrag.item)}
                 hint={dragHint}
               />
@@ -1475,6 +1474,7 @@ function ScopedDealsTimelineBoard({
       </div>
 
       <TimelineDealDrawer
+        vocabulary={vocabulary}
         dealId={drawerDealId}
         onClose={closeDrawer}
         onDealChanged={handleDrawerChanged}
@@ -1492,8 +1492,8 @@ function ScopedDealsTimelineBoard({
   )
 }
 
-export function shouldShowWonAmounts(filters: Pick<DealTimelineFilters, 'excludeClosed' | 'status'>): boolean {
-  return !filters.excludeClosed || filters.status.some((status) => isWonDealStatus(status.toLowerCase()))
+export function shouldShowWonAmounts(filters: Pick<DealTimelineFilters, 'excludeClosed' | 'status'>, vocabulary?: DealStatusVocabulary): boolean {
+  return !filters.excludeClosed || filters.status.some((status) => isWonDealStatus(status, vocabulary))
 }
 
 export type NoResultsAction = { id: string; label: string; onClick: () => void }

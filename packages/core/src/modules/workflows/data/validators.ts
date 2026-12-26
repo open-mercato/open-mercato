@@ -8,6 +8,10 @@ import { hasDotSegment } from '../lib/task-completion'
 import { WORKFLOW_RUN_OUTCOMES } from '../lib/run-outcome'
 import { WORKFLOW_BUSINESS_KEY_MAX_LENGTH, WORKFLOW_BUSINESS_KEY_REUSE_POLICIES } from '../lib/business-key'
 import {
+  RESERVED_SUB_WORKFLOW_PARENT_LABELS,
+  stripReservedSubWorkflowLabels,
+} from '../lib/sub-workflow-labels'
+import {
   WORKFLOW_START_FIXTURES_MAX_CHARS,
   WORKFLOW_START_FIXTURES_MAX_COUNT,
   WORKFLOW_START_FIXTURE_NAME_MAX,
@@ -24,6 +28,8 @@ import {
   isValidIsoDateString,
 } from './activity-config-schemas'
 import {
+  TASK_DEADLINE_MESSAGES,
+  taskDeadlineAtSchema,
   taskDeadlineSchema,
   taskPrioritySchema,
   taskReminderSchema,
@@ -69,6 +75,7 @@ export type {
 export {
   taskPrioritySchema,
   taskDeadlineSchema,
+  taskDeadlineAtSchema,
   taskReminderSchema,
 } from './task-primitives'
 export type { TaskPriority, TaskDeadline, TaskReminder } from './task-primitives'
@@ -358,6 +365,10 @@ export const userTaskConfigSchema = z.object({
   // "When": priority, deadline, reminders, and what happens on breach.
   priority: taskPrioritySchema.optional(),
   deadline: taskDeadlineSchema.optional(),
+  // An ABSOLUTE deadline (#7181), the sibling of the duration `deadline` and
+  // mutually exclusive with it (refused on the step). Optional and additive: a
+  // reader that predates it ignores the key, and `deadline` stays duration-only.
+  deadlineAt: taskDeadlineAtSchema.optional(),
   reminders: z.array(taskReminderSchema).optional(),
   onBreach: taskOnBreachSchema.optional(),
   // "Decisions": buttons bound 1:1 to outgoing routes, plus the subset of form
@@ -726,6 +737,14 @@ export const workflowStepSchema = z.object({
   // configuration and a conversion back can recover it.
   metadata: z.record(z.string(), z.any()).optional(),
 }).superRefine((step, ctx) => {
+  if (step.userTaskConfig?.deadline !== undefined && step.userTaskConfig.deadlineAt !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['userTaskConfig', 'deadlineAt'],
+      message: TASK_DEADLINE_MESSAGES.bothForms.fallback,
+      params: { i18nKey: TASK_DEADLINE_MESSAGES.bothForms.key },
+    })
+  }
   if (step.stepType === 'WAIT_FOR_CONDITION') {
     refineWaitForConditionStep(step.config || {}, ctx)
     return
@@ -1392,6 +1411,12 @@ export type TestWorkflowStepApiInput = z.infer<typeof testWorkflowStepInputSchem
 // WorkflowInstance Schemas
 // ============================================================================
 
+export { RESERVED_SUB_WORKFLOW_PARENT_LABELS, stripReservedSubWorkflowLabels }
+
+// Reserved parent linkage keys (`RESERVED_SUB_WORKFLOW_PARENT_LABELS`) are
+// engine-owned: internal sub-workflow launches populate them on child rows,
+// while `POST /api/workflows/instances` strips them alongside `initiatedBy`
+// so external callers cannot forge parent-child linkage.
 export const workflowInstanceMetadataSchema = z.object({
   entityType: z.string().max(100).optional(),
   entityId: z.string().max(255).optional(),
@@ -1456,6 +1481,10 @@ export const createStepInstanceSchema = z.object({
   errorData: z.any().optional().nullable(),
   enteredAt: dateOrNull.optional(),
   exitedAt: dateOrNull.optional(),
+  /**
+   * @deprecated Compatibility bridge retained in 0.12.0 while callers migrate
+   * off `executionTimeMs` to `enteredAt` / `exitedAt`. earliest-removal=0.13.0
+   */
   executionTimeMs: z.number().int().min(0).optional().nullable(),
   retryCount: z.number().int().min(0).default(0),
   tenantId: uuid,

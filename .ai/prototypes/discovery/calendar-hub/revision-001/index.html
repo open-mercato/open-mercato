@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Calendar Hub · Open Mercato prototype</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#18181b;font:14px/1.5 system-ui;--border:#e4e4e7;--muted:#64646d;--soft:#f6f6f7}
+header,.row,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{padding:14px 4%;border-bottom:1px solid var(--border)}header strong{font-size:17px;letter-spacing:-.6px}
+small,p,aside{color:var(--muted)}small{font-size:13px}p{margin:4px 0 16px}.grow{flex:1;min-width:140px}
+main{max-width:1120px;padding:40px 4%;margin:auto;display:grid;grid-template-columns:190px 1fr;gap:44px}
+aside div{padding:9px 12px;margin:4px 0;border-radius:7px}.active{background:var(--soft);color:black;font-weight:600}
+h1,h2,h3{letter-spacing:-.035em;margin:0}h1{font-size:28px}h2{font-size:19px}h3{font-size:16px}
+article,dialog{background:white;border:1px solid var(--border);border-radius:12px;padding:22px;margin:16px 0}
+dialog{width:min(440px,94%);margin:auto;box-shadow:0 16px 60px #0002}dialog::backdrop{background:#18181b66}
+button,select{background:white;border:1px solid var(--border);padding:8px 13px;border-radius:7px;font:inherit;font-weight:500;cursor:pointer;box-shadow:0 1px 2px #0001}
+button:hover{background:var(--soft)}button.primary{background:#18181b;color:white;border-color:#18181b}button.primary:hover{background:#38383e}
+.empty{text-align:center;padding:44px 16px}.icon{display:inline-grid;place-items:center;width:42px;height:42px;border-radius:10px;background:var(--soft);font-size:21px;font-weight:650}
+.empty .icon{margin-bottom:14px}hr{border:none;border-top:1px solid var(--border);margin:18px 0}
+footer{justify-content:flex-end;margin-top:22px}mark{font-size:12px;padding:4px 9px;border-radius:16px;background:#def7ea;color:#145539}.warn{background:#fff0d6;color:#7a4009}
+label{display:block;margin:14px 0}input{accent-color:black}#note{color:var(--muted)}section{min-width:0}b{overflow-wrap:anywhere}
+@media(max-width:740px){aside{display:none}main{display:block;padding-top:20px}article{padding:16px}header small{width:100%}select{max-width:100%}}
+</style>
+<header><strong class="grow">◈ Open Mercato</strong><small>Offline prototype · Fictional accounts</small><select aria-label="Preview state" id="sample"><option value="empty">First visit</option><option value="ready">Connected</option><option value="expired">Expired access</option><option value="failed">Setup failed</option><option value="none">No providers</option></select><button id="reset">Reset</button></header>
+<main><aside>MY PROFILE<div>Personal details</div><div>Security</div><div>Communication channels</div><div class="active">▣　Calendar Hub</div></aside>
+<section><small>My profile　/　Calendar Hub</small><h1>Calendar Hub</h1><p>Manage the calendars you sync with Open Mercato.</p>
+<div id="note" role="status"></div><div id="view"></div></section></main>
+<dialog aria-labelledby="heading"><h2 id="heading"></h2><div id="content"></div><footer><button id="cancel">Cancel</button><button class="primary" id="confirm"></button></footer></dialog>
+<script>
+const get=id=>document.getElementById(id)
+const dialog=document.querySelector('dialog')
+const sample=get('sample')
+let shared=false
+function modal(title,body,action,accept,cancel=()=>{}){
+ get('heading').textContent=title
+ get('content').innerHTML=body
+ get('confirm').textContent=action
+ get('confirm').onclick=()=>{dialog.close();accept()}
+ dialog.oncancel=cancel
+ get('cancel').onclick=()=>{dialog.close();cancel()}
+ dialog.showModal()
+}
+dialog.onkeydown=event=>{
+ if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();get('confirm').click()}
+}
+function consent(){
+ modal('Connect Google Workspace','<p>Google Calendar · Primary calendar</p>Open Mercato can read events and write meetings you choose to sync. Teammates see Busy for non-customer events by default. Gmail access is separate.','Continue with Google',()=>{
+ modal('Allow calendar access?','<p>Simulated Google consent</p><b>alex@example.org</b><p>Read and update your primary calendar.</p>','Allow',()=>render('ready','Calendar connected.'),()=>render(sample.value,'Access canceled. Try again when ready.'))
+ })
+}
+function render(state,message=''){
+ sample.value=state
+ get('note').textContent=message
+ const view=get('view')
+ if(state==='none'){view.innerHTML='<article><h2>No calendar providers available</h2>Ask your administrator to enable a calendar integration.</article>';return}
+ if(state==='empty'){
+ view.innerHTML='<article class="empty"><span class="icon">▦</span><h2>Connect your first calendar</h2><p>See your meetings alongside CRM activities.</p><button class="primary" id="add">＋ Connect calendar</button></article>'
+ get('add').onclick=()=>modal('Choose a provider','<p>Available in your organization</p><article class="row"><span class="icon">G</span><div><b>Google Workspace</b><br><small>Google Calendar</small></div></article>','Select Google Workspace',consent)
+ return
+ }
+ const ready=state==='ready'
+ const failed=state==='failed'
+ view.innerHTML='<article><div class="row"><span class="icon">G</span><div class="grow"><h3>Google Workspace</h3><small>Google Calendar</small></div><mark class="'+(ready?'':'warn')+'">'+(ready?'● Connected':failed?'Setup failed':'Reconnect required')+'</mark></div><hr><b>alex@example.org</b><p>Primary calendar · '+(ready?'Last synced just now · Notifications active':failed?'Calendar setup was interrupted.':'Access expired. Sync is paused.')+'</p>'+(ready?'<label><input id="share" type="checkbox"> Share event details</label>':'')+'<div class="row"><button id="run" class="primary">'+(ready?'Sync now':failed?'Retry setup':'Reconnect')+'</button><button id="remove">Disconnect</button></div></article><button id="another">＋ Connect calendar</button>'
+ if(ready){get('share').checked=shared;get('share').onchange=event=>{shared=event.target.checked;get('note').textContent='Sharing preference saved.'}}
+ get('run').onclick=ready?()=>render('ready','Sync complete.'):failed?()=>render('ready','Setup complete.'):consent
+ get('another').onclick=()=>modal('Choose a provider','<p>Google Workspace · Google Calendar</p>','Select Google Workspace',consent)
+ get('remove').onclick=()=>modal('Disconnect Google Calendar?','<p>Sync for alex@example.org will stop. Saved CRM interactions and Gmail remain available.</p>','Disconnect',()=>{shared=false;render('empty','Calendar disconnected.')})
+}
+sample.onchange=()=>{shared=false;render(sample.value)}
+get('reset').onclick=()=>{shared=false;render('empty','Prototype reset.')}
+render('empty')
+</script></html>

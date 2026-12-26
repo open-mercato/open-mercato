@@ -498,6 +498,66 @@ describe('feature_toggles.global commands', () => {
 
             await expect(updateCommand.execute({ id: '123e4567-e89b-12d3-a456-426614174000' }, ctx)).rejects.toThrow('Toggle not found')
         })
+
+        const runUpdate = async (input: Record<string, unknown>) => {
+            let updateCommand!: CommandHandler<unknown, { toggleId: string }>
+            jest.isolateModules(() => {
+                require('../global')
+                updateCommand = registerCommand.mock.calls.find(([cmd]) => cmd.id === 'feature_toggles.global.update')?.[0]
+            })
+            const existingToggle = {
+                id: '123e4567-e89b-12d3-a456-426614174000',
+                identifier: 'test_feature',
+                name: 'Test Feature',
+                description: 'Stale description' as string | null,
+                category: 'stale-category' as string | null,
+                type: 'boolean',
+                defaultValue: true,
+            }
+            const em = {
+                fork: jest.fn().mockReturnThis(),
+                findOne: jest.fn().mockResolvedValue(existingToggle),
+                flush: jest.fn().mockResolvedValue(undefined),
+            }
+            const dataEngine = { markOrmEntityChange: jest.fn() }
+            const container = {
+                resolve: jest.fn((token: string) => {
+                    if (token === 'em') return em
+                    if (token === 'dataEngine') return dataEngine
+                    if (token === 'featureTogglesService') return { invalidateIsEnabledCacheByIdentifierTag }
+                    return undefined
+                }),
+            }
+            const ctx = { container, auth: { isSuperAdmin: true, tenantId: 'actor-tenant-id' } } as unknown as CommandRuntimeContext
+            await updateCommand.execute({ id: existingToggle.id, ...input }, ctx)
+            return existingToggle
+        }
+
+        it('clears description and category when the caller sends null', async () => {
+            const toggle = await runUpdate({ description: null, category: null })
+
+            expect(toggle.description).toBeNull()
+            expect(toggle.category).toBeNull()
+            expect(toggle.defaultValue).toBe(true)
+        })
+
+        it('clears only the field set to null when the other nullable field is omitted', async () => {
+            const descriptionCleared = await runUpdate({ description: null })
+            expect(descriptionCleared.description).toBeNull()
+            expect(descriptionCleared.category).toBe('stale-category')
+
+            const categoryCleared = await runUpdate({ category: null })
+            expect(categoryCleared.description).toBe('Stale description')
+            expect(categoryCleared.category).toBeNull()
+        })
+
+        it('keeps description and category when the caller omits them', async () => {
+            const toggle = await runUpdate({ name: 'Renamed' })
+
+            expect(toggle.name).toBe('Renamed')
+            expect(toggle.description).toBe('Stale description')
+            expect(toggle.category).toBe('stale-category')
+        })
     })
 
     describe('deleteToggleCommand', () => {
@@ -718,6 +778,83 @@ describe('feature_toggles.global commands', () => {
             const result = await deleteCommand.execute({ id: '123e4567-e89b-12d3-a456-426614174000' }, ctx)
             expect(result).toEqual({ toggleId: '123e4567-e89b-12d3-a456-426614174000' })
             expect(em.flush).toHaveBeenCalled()
+        })
+    })
+
+    describe('replay authorization (issue #13903)', () => {
+        const commandCases = [
+            { id: 'feature_toggles.global.create', hasDirectRedo: true },
+            { id: 'feature_toggles.global.update', hasDirectRedo: false },
+            { id: 'feature_toggles.global.delete', hasDirectRedo: false },
+        ] as const
+
+        it.each(commandCases)('$id rejects non-super-admin on undo and redo via authorizeReplay and direct handlers', async ({ id, hasDirectRedo }) => {
+            let cmd: CommandHandler<unknown, unknown> | undefined
+            jest.isolateModules(() => {
+                require('../global')
+                cmd = registerCommand.mock.calls.find(([registered]) => registered.id === id)?.[0]
+            })
+            expect(cmd).toBeDefined()
+            expect(cmd?.authorizeReplay).toBeDefined()
+            const command = cmd as CommandHandler<unknown, unknown>
+
+            const toggleId = '123e4567-e89b-12d3-a456-426614174000'
+            const snapshot = {
+                id: toggleId,
+                identifier: 'global_flag',
+                name: 'Global Flag',
+                description: null,
+                category: null,
+                type: 'boolean',
+                defaultValue: true,
+            }
+            const logEntry = {
+                resourceId: toggleId,
+                tenantId: 'tenant-a',
+                organizationId: 'org-a',
+                snapshotBefore: snapshot,
+                snapshotAfter: snapshot,
+                payload: { undo: { before: snapshot, after: snapshot } },
+            }
+            const em = {
+                fork: jest.fn().mockReturnThis(),
+                findOne: jest.fn().mockResolvedValue({ ...snapshot }),
+                create: jest.fn(),
+                persist: jest.fn(),
+                remove: jest.fn(),
+                flush: jest.fn().mockResolvedValue(undefined),
+            }
+            const container = { resolve: jest.fn(() => em) }
+            const tenantAdminCtx = {
+                container,
+                auth: { isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a', roles: ['superadmin'] },
+            } as unknown as CommandRuntimeContext
+
+            await expect(
+                Promise.resolve().then(() => command.authorizeReplay!({ operation: 'undo', input: {}, ctx: tenantAdminCtx, logEntry })),
+            ).rejects.toMatchObject({ status: 403 })
+            await expect(
+                Promise.resolve().then(() => command.authorizeReplay!({ operation: 'redo', input: {}, ctx: tenantAdminCtx, logEntry })),
+            ).rejects.toMatchObject({ status: 403 })
+            await expect(command.undo!({ input: {}, ctx: tenantAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+            if (hasDirectRedo) {
+                await expect(command.redo!({ input: {}, ctx: tenantAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+            }
+
+            expect(em.flush).not.toHaveBeenCalled()
+            expect(em.persist).not.toHaveBeenCalled()
+            expect(em.remove).not.toHaveBeenCalled()
+
+            const superAdminCtx = {
+                container,
+                auth: { isSuperAdmin: true, tenantId: 'tenant-a', orgId: 'org-a' },
+            } as unknown as CommandRuntimeContext
+            expect(() => command.authorizeReplay!({ operation: 'undo', input: {}, ctx: superAdminCtx, logEntry })).not.toThrow()
+            expect(() => command.authorizeReplay!({ operation: 'redo', input: {}, ctx: superAdminCtx, logEntry })).not.toThrow()
+
+            const systemActorCtx = { container, auth: null, systemActor: true } as unknown as CommandRuntimeContext
+            expect(() => command.authorizeReplay!({ operation: 'undo', input: {}, ctx: systemActorCtx, logEntry })).not.toThrow()
+            expect(() => command.authorizeReplay!({ operation: 'redo', input: {}, ctx: systemActorCtx, logEntry })).not.toThrow()
         })
     })
 })

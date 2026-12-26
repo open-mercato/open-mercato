@@ -53,7 +53,9 @@ AI_RUNTIME_BASEURL_ALLOWLIST=openrouter.ai,*.myproxy.io,http://localhost:11434,h
 
 For strict provider-specific access, replace all unscoped entries with scoped entries. A matching unscoped entry, including a wildcard, still grants access to that origin across providers.
 
-Saved base URLs are re-checked against the effective provider and current allowlist on every agent turn. If a saved override is denied, URL resolution continues through the configured module, agent, and provider defaults. The server logs `Stored AI runtime baseURL is not allowed by AI_RUNTIME_BASEURL_ALLOWLIST; ignoring it`. `GET /api/ai_assistant/settings` returns the saved value in `tenantOverride.baseURL` and `agents[].override.baseURL`. Resolved `baseURL` fields (also shown in the playground) reflect what the runtime actually uses. Update or clear the saved override to stop the warning.
+Saved base URLs are checked against the effective provider and current allowlist on every agent turn. If the selected saved endpoint is no longer permitted, chat and structured-object requests return HTTP 400 with code `baseurl_not_allowlisted` before sending input to a provider. An allowed explicit endpoint override can still take precedence. Agents that disable runtime overrides ignore saved endpoints.
+
+`GET /api/ai_assistant/settings` retains the saved URLs in `tenantOverride.baseURL` and `agents[].override.baseURL`. When the selected endpoint is blocked, the corresponding `resolvedDefault` or agent entry has `baseURLBlocked: true` and `baseURL: null`. The Settings page shows which overrides need attention. Restore the intended allowlist entry, replace the endpoint with a permitted URL, or clear the override if the provider default is intended.
 
 ### Tenant allowlist editor (Phase 1780-6)
 
@@ -189,10 +191,12 @@ The runtime uses `POLICY_RESTRICTIVENESS` in `lib/agent-policy.ts`:
 | Policy | Rank | Meaning |
 |--------|------|---------|
 | `read-only` | 0 | Most restrictive — blocks every mutation tool. |
-| `destructive-confirm-required` | 1 | Confirm required for destructive writes. |
-| `confirm-required` | 2 | Confirm required for all writes. |
+| `confirm-required` | 1 | Confirm required for all writes. |
+| `destructive-confirm-required` | 2 | Confirm required for destructive and unmarked writes; writes explicitly marked `isDestructive: false` (or via a predicate returning `false`) execute directly in chat. |
 
-Effective policy = most restrictive of `{ code-declared, override }`. A corrupt override value (schema drift) is logged and silently falls back to the code-declared policy.
+Effective policy = most restrictive of `{ code-declared, override }`. Any stored override that is more permissive than the code-declared policy (for example, a previously saved `destructive-confirm-required` override on a `confirm-required` agent) is clamped to the code-declared policy at runtime, reported by `GET /api/ai_assistant/ai/agents/:agentId/mutation-policy` via `effectivePolicy` and `overrideIgnored: true`, and flagged in the Agent Settings UI so operators can clear it. A corrupt override value (schema drift) is logged and falls back to the code-declared policy.
+
+Under `destructive-confirm-required`, mutating tools (`isMutation: true`) that omit `isDestructive` fail safe and require confirmation. Only tools that explicitly opt in with `isDestructive: false` (or a predicate returning `false` for the specific call arguments) run directly in chat.
 
 ### Escalation guard in the UI
 
@@ -261,7 +265,7 @@ Removing this feature from a role hides the page and returns 403 on the API. The
 2. Pick an agent from the top dropdown.
 3. Edit a prompt section (for example, add a company-specific "respond in formal tone" rule under `responseStyle`).
 4. Save — the UI toasts the new version number.
-5. Optionally tighten the mutation policy (for example, flip `catalog.merchandising_assistant` from `confirm-required` to `destructive-confirm-required`).
+5. Optionally tighten the mutation policy (for example, flip `catalog.merchandising_assistant` from `confirm-required` to `read-only`, or flip a `destructive-confirm-required` agent to `confirm-required`).
 
 New chats pick up all changes on the next agent dispatch — no server restart, no cache flush.
 

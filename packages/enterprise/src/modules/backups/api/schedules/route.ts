@@ -9,7 +9,7 @@ import {
   backupsJsonResponse,
   runBackupsMutationGuards,
 } from '../../lib/authorization'
-import { resolveBackupConfig } from '../../lib/config'
+import { closeBackupConfigDrivers, resolveBackupConfig } from '../../lib/config'
 import { listBackupSchedules, saveBackupSchedules } from '../../lib/scheduleService'
 
 export const metadata = {
@@ -22,9 +22,13 @@ export async function GET(req: Request) {
   if (!authorized.ok) return authorized.response
   const { ctx } = authorized
 
-  const config = await resolveBackupConfig()
-  const result = await listBackupSchedules(ctx.container, config)
-  return backupsJsonResponse(result)
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
+  try {
+    const result = await listBackupSchedules(ctx.container, config)
+    return backupsJsonResponse(result)
+  } finally {
+    await closeBackupConfigDrivers(config)
+  }
 }
 
 export async function PUT(req: Request) {
@@ -58,21 +62,30 @@ export async function PUT(req: Request) {
     })
   }
 
-  const config = await resolveBackupConfig()
-  const saved = await saveBackupSchedules(ctx.container, effective.data.schedules, config, effective.data.expectedVersions)
-  if (!saved.ok) {
-    if (saved.conflict) return backupsJsonResponse(saved.conflict, { status: 409 })
-    return backupsApiError(saved.code, saved.status, {
-      ...(saved.missing ? { missing: saved.missing } : {}),
+  const config = await resolveBackupConfig(process.env, { describeOnly: true })
+  try {
+    const saved = await saveBackupSchedules(
+      ctx.container,
+      effective.data.schedules,
+      config,
+      effective.data.expectedVersions,
+    )
+    if (!saved.ok) {
+      if (saved.conflict) return backupsJsonResponse(saved.conflict, { status: 409 })
+      return backupsApiError(saved.code, saved.status, {
+        ...(saved.missing ? { missing: saved.missing } : {}),
+      })
+    }
+
+    await guarded.afterSuccess()
+
+    return backupsJsonResponse({
+      schedulerAvailable: true,
+      schedules: saved.schedules,
     })
+  } finally {
+    await closeBackupConfigDrivers(config)
   }
-
-  await guarded.afterSuccess()
-
-  return backupsJsonResponse({
-    schedulerAvailable: true,
-    schedules: saved.schedules,
-  })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -92,9 +105,9 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: backupPutSchedulesSchema },
       responses: [
         { status: 200, description: 'Updated backup schedules', schema: backupSchedulesResponseSchema },
-        { status: 400, description: 'Invalid cron or minimum interval violation', schema: backupsErrorSchema },
+        { status: 400, description: 'Invalid cron, unknown destination, or minimum interval violation', schema: backupsErrorSchema },
         { status: 409, description: 'The schedule set changed since it was loaded', schema: backupsErrorSchema },
-        { status: 412, description: 'Cannot enable schedule when backups are unconfigured', schema: backupsErrorSchema },
+        { status: 412, description: 'Cannot enable schedule when destination is unconfigured', schema: backupsErrorSchema },
         { status: 503, description: 'Scheduler module unavailable', schema: backupsErrorSchema },
       ],
     },

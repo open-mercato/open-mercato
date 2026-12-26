@@ -5,6 +5,7 @@ import type {
   SearchStrategyId,
   SearchOptions,
   SearchResult,
+  SearchResultPresenter,
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -13,6 +14,7 @@ import { searchDebugWarn } from '../lib/debug'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { decryptVectorResultFields } from '../vector/lib/result-decryption'
+import { STRATEGY_AVAILABILITY_CACHE_KEY, type StrategyAvailabilityCacheKey } from '../service'
 
 /** @internal Marks an explicit vector opt-out returned by a configured source. */
 export const VECTOR_SOURCE_EXCLUDED = Symbol('vectorSourceExcluded')
@@ -32,6 +34,17 @@ export type VectorStrategyConfig = {
   /** Default limit for search results */
   defaultLimit?: number
   encryptionService?: TenantDataEncryptionService | null
+}
+
+function projectPresenter(
+  presenter: SearchResultPresenter | null | undefined,
+): SearchResultPresenter | undefined {
+  if (!presenter) return undefined
+  return {
+    title: presenter.title,
+    ...(presenter.subtitle != null ? { subtitle: presenter.subtitle } : {}),
+    ...(presenter.icon != null ? { icon: presenter.icon } : {}),
+  }
 }
 
 function normalizeOrganizationIds(options: SearchOptions): string[] | null {
@@ -74,6 +87,14 @@ export class VectorSearchStrategy implements SearchStrategy {
   ) {
     this.defaultLimit = config?.defaultLimit ?? 20
     this.encryptionService = config?.encryptionService ?? null
+  }
+
+  /** @internal */
+  [STRATEGY_AVAILABILITY_CACHE_KEY](): StrategyAvailabilityCacheKey {
+    return {
+      target: this.vectorDriver,
+      variant: this.embeddingService.available ? 'embedding-ready' : 'embedding-unavailable',
+    }
   }
 
   async isAvailable(): Promise<boolean> {
@@ -131,10 +152,34 @@ export class VectorSearchStrategy implements SearchStrategy {
       }
     }
 
-    const results = await this.vectorDriver.query({
+    const rawResults = await this.vectorDriver.query({
       vector: embedding,
       limit: options.limit ?? this.defaultLimit,
       filter,
+    })
+
+    // Host-side identity verification: never trust an external vector store blindly.
+    // Drop hits with missing identity, mismatched tenantId (when echoed), disallowed
+    // entityId, or non-null organizationId outside the requested organization scope.
+    const allowedEntityTypes = Array.isArray(options.entityTypes) && options.entityTypes.length > 0
+      ? new Set(options.entityTypes)
+      : null
+    const allowedOrganizationIds = organizationIds ? new Set(organizationIds) : null
+    const results = rawResults.filter((hit) => {
+      if (!hit || typeof hit.entityId !== 'string' || !hit.entityId.trim()) return false
+      if (typeof hit.recordId !== 'string' || !hit.recordId.trim()) return false
+      const hitTenantId = (hit as { tenantId?: unknown }).tenantId
+      if (typeof hitTenantId === 'string' && hitTenantId !== options.tenantId) return false
+      if (allowedEntityTypes && !allowedEntityTypes.has(hit.entityId)) return false
+      if (
+        allowedOrganizationIds
+        && hit.organizationId !== null
+        && hit.organizationId !== undefined
+        && !allowedOrganizationIds.has(hit.organizationId)
+      ) {
+        return false
+      }
+      return true
     })
 
     return Promise.all(results.map(async (hit) => {
@@ -151,13 +196,12 @@ export class VectorSearchStrategy implements SearchStrategy {
         payload: hit.payload ?? null,
       }, this.encryptionService)
       const presenter = isEncryptedReadEnabled(this.encryptionService)
-        ? {
+        ? projectPresenter({
           title: fields.resultTitle,
           subtitle: fields.resultSubtitle ?? undefined,
           icon: fields.resultIcon ?? undefined,
-          badge: hit.presenter?.badge ?? hit.resultBadge ?? undefined,
-        }
-        : hit.presenter ?? undefined
+        })
+        : projectPresenter(hit.presenter)
       return {
         entityId: hit.entityId,
         recordId: hit.recordId,
@@ -205,7 +249,6 @@ export class VectorSearchStrategy implements SearchStrategy {
       resultTitle: record.presenter?.title ?? record.recordId,
       resultSubtitle: record.presenter?.subtitle,
       resultIcon: record.presenter?.icon,
-      resultBadge: record.presenter?.badge,
     }
 
     await this.vectorDriver.upsert(doc)

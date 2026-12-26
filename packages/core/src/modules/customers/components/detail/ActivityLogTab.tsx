@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { SectionAction, TabEmptyStateConfig } from '@open-mercato/ui/backend/detail'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import type { ActivityKind } from './ActivitiesAddNewMenu'
 import { ActivitiesSection } from './ActivitiesSection'
 import { InlineActivityComposer } from './InlineActivityComposer'
@@ -40,6 +41,8 @@ type ActivityLogTabProps = {
   runGuardedMutation?: GuardedMutationRunner
   refreshKey?: number
   useCanonicalInteractions?: boolean
+  canManage?: boolean
+  canViewInteractions?: boolean
   canViewLegacyActivities?: boolean
   /** @deprecated Planned rows no longer render a company subtitle (#7494); the prop is ignored. Remove after one minor cycle. */
   entityCompanyName?: string | null
@@ -67,15 +70,19 @@ export function ActivityLogTab({
   onEditActivity,
   onCancelActivity,
   runGuardedMutation,
-  refreshKey = 0,
+  refreshKey,
   useCanonicalInteractions = false,
+  canManage: canManageProp,
+  canViewInteractions,
   canViewLegacyActivities,
   addActionLabel,
   emptyState,
   onActionChange,
 }: ActivityLogTabProps) {
   const t = useT()
-  const canManage = useCanManageInteractions()
+  const inheritedReadOnly = useDetailReadOnly()
+  const fetchedCanManage = useCanManageInteractions({ enabled: canManageProp === undefined && !inheritedReadOnly })
+  const canManage = !inheritedReadOnly && (canManageProp !== undefined ? canManageProp : fetchedCanManage)
   const [selectedDay, setSelectedDay] = React.useState<Date | null>(null)
   const defaultAddActionLabel = entityType === 'person'
     ? t('customers.people.detail.activities.add', 'Log activity')
@@ -116,6 +123,7 @@ export function ActivityLogTab({
         entityId={entityId}
         entityName={entityName}
         useCanonicalInteractions={useCanonicalInteractions}
+        canViewInteractions={canViewInteractions}
         canViewLegacyActivities={canViewLegacyActivities}
         runGuardedMutation={runGuardedMutation}
         onDataRefresh={onActivityCreated}
@@ -126,6 +134,7 @@ export function ActivityLogTab({
         onEditActivity={canManage ? onEditActivity : undefined}
         readOnly={!canManage}
         serverHistoryControls
+        includeLinked={entityType === 'person'}
       />
     </div>
   )

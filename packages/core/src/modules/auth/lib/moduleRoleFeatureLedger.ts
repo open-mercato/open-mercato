@@ -8,6 +8,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Role, RoleAcl } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { ensureRoleAclFor } from './setup-app'
+import { normalizeSeededRoleKey } from './reservedRoles'
 
 const logger = createLogger('auth').child({ component: 'module-role-feature-ledger' })
 
@@ -154,18 +155,36 @@ export async function applyNewModuleDefaultRoleFeatures(
 ): Promise<ModuleRoleFeatureGrant[]> {
   const roleNames = collectDeclaredRoleNames(modules)
   if (roleNames.length === 0) return []
+  const declaredKeys = Array.from(
+    new Set(
+      roleNames
+        .map((roleName) => normalizeSeededRoleKey(roleName))
+        .filter((key): key is string => Boolean(key)),
+    ),
+  )
+  if (declaredKeys.length === 0) return []
+  const declaredKeySet = new Set(declaredKeys)
   const roles = await findWithDecryption(
     em,
     Role,
-    { tenantId, name: { $in: roleNames }, deletedAt: null },
+    { tenantId, seededKey: { $in: declaredKeys }, deletedAt: null },
     {},
     { tenantId, organizationId: null },
   )
-  const rolesByName = new Map<string, Role>()
+  const rolesByKey = new Map<string, Role>()
   for (const role of roles) {
-    if (!rolesByName.has(role.name)) rolesByName.set(role.name, role)
+    const key = normalizeSeededRoleKey(role.seededKey)
+    if (key && declaredKeySet.has(key) && !rolesByKey.has(key)) {
+      rolesByKey.set(key, role)
+    }
   }
-  const roleList = Array.from(rolesByName.values())
+  const rolesByName = new Map<string, Role>()
+  for (const roleName of roleNames) {
+    const key = normalizeSeededRoleKey(roleName)
+    const matched = key ? rolesByKey.get(key) : undefined
+    if (matched && !rolesByName.has(roleName)) rolesByName.set(roleName, matched)
+  }
+  const roleList = Array.from(new Set(rolesByName.values()))
   const acls = roleList.length > 0
     ? await findWithDecryption(
         em,
@@ -205,7 +224,7 @@ export async function applyNewModuleDefaultRoleFeatures(
     })
   }
   if (plan.baselined.length > 0) {
-    logger.info('Recorded modules already in use without granting', { tenantId, modules: plan.baselined })
+    logger.debug('Recorded modules already in use without granting', { tenantId, modules: plan.baselined })
   }
 
   if (plan.changed) {
@@ -292,6 +311,13 @@ export async function applyNewModuleDefaultRoleFeaturesForAllTenants(input: {
         attributes: { tenantId },
       })
     }
+  }
+  if (result.tenants > 0) {
+    logger.info('Processed module default role feature ledger', {
+      tenants: result.tenants,
+      grants: result.grants,
+      failed: result.failedTenants.length,
+    })
   }
   return result
 }

@@ -16,12 +16,15 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
+import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { collectPaginatedPages } from '@open-mercato/shared/lib/crud/pagination'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { normalizeCustomFieldResponse, normalizeCustomFieldValues } from '@open-mercato/shared/lib/custom-fields/normalize'
 import { DictionaryEntrySelect, type DictionaryOption } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { parseLocaleNumber, parseLocaleDecimal, formatLocaleNumberInput, formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
 import type { SalesAdjustmentKind } from '../../data/entities'
 import { E } from '#generated/entities.ids.generated'
 import { Settings } from 'lucide-react'
@@ -100,6 +103,7 @@ type AdjustmentDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   kind: 'order' | 'quote'
+  documentId?: string | null
   currencyCode: string | null | undefined
   kindOptions: DictionaryOption[]
   loadKindOptions: () => Promise<DictionaryOption[]>
@@ -111,6 +115,7 @@ type AdjustmentDialogProps = {
   }
   initialAdjustment?: AdjustmentRowData | null
   onSubmit: (payload: AdjustmentSubmitPayload) => Promise<void>
+  onSubmitSuccess?: () => Promise<void> | void
 }
 
 const normalizeNumber = (value: unknown): number | null => {
@@ -183,14 +188,33 @@ export function AdjustmentDialog({
   open,
   onOpenChange,
   kind,
+  documentId,
   currencyCode,
   kindOptions,
   loadKindOptions,
   labels,
   initialAdjustment,
   onSubmit,
+  onSubmitSuccess,
 }: AdjustmentDialogProps) {
   const t = useT()
+  const locale = useLocale()
+  const parseUserNumber = React.useCallback((value: unknown): number | null => {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null
+    return typeof value === 'string' ? parseLocaleNumber(value, locale) : null
+  }, [locale])
+  const parseUserAmount = React.useCallback((value: unknown): string | null => {
+    if (typeof value === 'string') {
+      const canonical = parseLocaleDecimal(value, locale)
+      return canonical === null ? null : toExactAmount(canonical)
+    }
+    return toExactAmount(value)
+  }, [locale])
+  const formatStoredAmount = React.useCallback((exact: unknown, fallback: unknown): string | number => {
+    const canonical = toExactAmount(exact)
+    if (canonical !== null) return formatLocaleDecimalInput(canonical, locale)
+    return typeof fallback === 'number' || typeof fallback === 'string' ? fallback : ''
+  }, [locale])
   const currencyDecimalPlaces = useCurrencyDecimalPlaces(currencyCode)
   const currencyPrecision = React.useMemo<CurrencyPrecision>(
     () => ({ code: currencyCode, decimalPlaces: currencyDecimalPlaces }),
@@ -201,6 +225,9 @@ export function AdjustmentDialog({
   const initialMode: 'rate' | 'amount' = resolveModeFromAdjustment(initialAdjustment)
   const [mode, setMode] = React.useState<'rate' | 'amount'>(initialMode)
   const [formResetKey, setFormResetKey] = React.useState(0)
+  const [isPreparing, setIsPreparing] = React.useState(true)
+  const preparedSourceRef = React.useRef<string | null>(null)
+  const adjustmentSourceKey = `${kind}:${initialAdjustment?.id ?? 'new'}`
   const [taxRates, setTaxRates] = React.useState<TaxRateOption[]>([])
   const taxRatesRef = React.useRef<TaxRateOption[]>([])
   const taxRatesLoadedRef = React.useRef(false)
@@ -251,12 +278,31 @@ export function AdjustmentDialog({
   const loadTaxRates = React.useCallback(async (): Promise<TaxRateOption[]> => {
     if (taxRatesLoadedRef.current && taxRatesRef.current.length) return taxRatesRef.current
     try {
-      const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
-        '/api/sales/tax-rates?pageSize=200',
-        undefined,
-        { fallback: { items: [] } }
+      const collected = await collectPaginatedPages<Record<string, unknown>>(
+        async (page) => {
+          const response = await apiCall<{
+            items?: Array<Record<string, unknown>>
+            pageSize?: number
+            totalPages?: number
+            totalIsCapped?: boolean
+          }>(
+            `/api/sales/tax-rates?page=${page}&pageSize=100`,
+            undefined,
+            { fallback: { items: [] } },
+          )
+          if (!response.ok) {
+            throw new Error('Failed to load tax rates')
+          }
+          return {
+            items: Array.isArray(response.result?.items) ? response.result.items : [],
+            pageSize: typeof response.result?.pageSize === 'number' ? response.result.pageSize : null,
+            totalPages: typeof response.result?.totalPages === 'number' ? response.result.totalPages : null,
+            totalIsCapped: response.result?.totalIsCapped === true,
+          }
+        },
+        { pageSize: 100, maxPages: 50 },
       )
-      const items = Array.isArray(response.result?.items) ? response.result.items : []
+      const items = collected.items
       const parsed = items
         .map<TaxRateOption | null>((item) => mapTaxRateOption(item))
         .filter((entry): entry is TaxRateOption => Boolean(entry))
@@ -316,20 +362,26 @@ export function AdjustmentDialog({
       }
       const rateValue = resolveTaxRateValue(values)
       if (!Number.isFinite(rateValue)) return
-      const exact = toExactAmount(rawValue)
+      const exact = parseUserAmount(rawValue)
       if (exact === null) return
       if (!setFormValue) return
       if (source === 'net') {
-        setFormValue('amountGross', autoFillOppositeAmount('net', exact, rateValue, currencyPrecision))
+        setFormValue('amountGross', formatLocaleDecimalInput(autoFillOppositeAmount('net', exact, rateValue, currencyPrecision), locale))
       } else {
-        setFormValue('amountNet', autoFillOppositeAmount('gross', exact, rateValue, currencyPrecision))
+        setFormValue('amountNet', formatLocaleDecimalInput(autoFillOppositeAmount('gross', exact, rateValue, currencyPrecision), locale))
       }
     },
-    [currencyPrecision, mode, resolveTaxRateValue]
+    [currencyPrecision, locale, mode, parseUserAmount, resolveTaxRateValue]
   )
 
   React.useEffect(() => {
-    if (!open) return
+    if (!open) {
+      preparedSourceRef.current = null
+      setIsPreparing(true)
+      return
+    }
+    if (preparedSourceRef.current === adjustmentSourceKey) return
+    setIsPreparing(true)
     let mounted = true
     if (!kindOptions.length) {
       void loadKindOptions()
@@ -359,8 +411,8 @@ export function AdjustmentDialog({
         mode: resolvedMode,
         calculatorKey: initialAdjustment?.calculatorKey ?? '',
         rate: initialAdjustment?.rate ?? '',
-        amountNet: initialAdjustment?.amountNetExact ?? initialAdjustment?.amountNet ?? '',
-        amountGross: initialAdjustment?.amountGrossExact ?? initialAdjustment?.amountGross ?? '',
+        amountNet: formatStoredAmount(initialAdjustment?.amountNetExact, initialAdjustment?.amountNet),
+        amountGross: formatStoredAmount(initialAdjustment?.amountGrossExact, initialAdjustment?.amountGross),
         position: initialAdjustment?.position ?? '',
         customFieldSetId: initialAdjustment?.customFieldSetId ?? null,
         taxRateId: metaTaxRateId ?? defaultRate?.id ?? null,
@@ -372,12 +424,14 @@ export function AdjustmentDialog({
       setInitialValues({ ...next, ...customValues })
       setMode(resolvedMode)
       setFormResetKey((prev) => prev + 1)
+      preparedSourceRef.current = adjustmentSourceKey
+      setIsPreparing(false)
     }
     prepare().catch(() => {})
     return () => {
       mounted = false
     }
-  }, [initialAdjustment, kindOptions, loadKindOptions, loadTaxRates, open])
+  }, [adjustmentSourceKey, formatStoredAmount, initialAdjustment, kindOptions, loadKindOptions, loadTaxRates, open])
 
   const fields = React.useMemo<CrudField<AdjustmentFormState>[]>(() => {
     const percentSuffix = (
@@ -488,7 +542,7 @@ export function AdjustmentDialog({
         component: ({ value, setValue }) => (
           <div className="flex items-center">
             <Input
-              value={typeof value === 'string' ? value : value == null ? '' : String(value)}
+              value={typeof value === 'string' ? value : typeof value === 'number' ? formatLocaleNumberInput(value, locale) : ''}
               onChange={(event) => setValue(event.target.value)}
               placeholder="0.00"
               disabled={mode !== 'rate'}
@@ -508,7 +562,7 @@ export function AdjustmentDialog({
         layout: 'half',
         component: ({ value, setValue, setFormValue, values }) => (
           <Input
-            value={typeof value === 'string' ? value : value == null ? '' : String(value)}
+            value={typeof value === 'string' ? value : typeof value === 'number' ? formatLocaleNumberInput(value, locale) : ''}
             onChange={(event) => {
               setValue(event.target.value)
               lastAmountChangedRef.current = 'net'
@@ -528,7 +582,7 @@ export function AdjustmentDialog({
         layout: 'half',
         component: ({ value, setValue, setFormValue, values }) => (
           <Input
-            value={typeof value === 'string' ? value : value == null ? '' : String(value)}
+            value={typeof value === 'string' ? value : typeof value === 'number' ? formatLocaleNumberInput(value, locale) : ''}
             onChange={(event) => {
               setValue(event.target.value)
               lastAmountChangedRef.current = 'gross'
@@ -573,15 +627,15 @@ export function AdjustmentDialog({
             const lastChanged = lastAmountChangedRef.current
             if (mode !== 'amount') return
             if (lastChanged === 'gross') {
-              const gross = toExactAmount((values as any)?.amountGross)
+              const gross = parseUserAmount(values?.amountGross)
               if (gross !== null) {
-                setFormValue?.('amountNet', autoFillOppositeAmount('gross', gross, rateNumeric, currencyPrecision))
+                setFormValue?.('amountNet', formatLocaleDecimalInput(autoFillOppositeAmount('gross', gross, rateNumeric, currencyPrecision), locale))
               }
               return
             }
-            const net = toExactAmount((values as any)?.amountNet)
+            const net = parseUserAmount(values?.amountNet)
             if (net !== null) {
-              setFormValue?.('amountGross', autoFillOppositeAmount('net', net, rateNumeric, currencyPrecision))
+              setFormValue?.('amountGross', formatLocaleDecimalInput(autoFillOppositeAmount('net', net, rateNumeric, currencyPrecision), locale))
             }
           }
           return (
@@ -653,7 +707,7 @@ export function AdjustmentDialog({
         ),
       },
     ]
-  }, [applyOppositeAmount, currencyCode, currencyPrecision, loadKindOptions, mode, t, taxRates.length, taxRateMap])
+  }, [applyOppositeAmount, currencyCode, currencyPrecision, loadKindOptions, locale, mode, parseUserAmount, t, taxRates.length, taxRateMap])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     return [
@@ -693,9 +747,9 @@ export function AdjustmentDialog({
           { label: t('sales.documents.adjustments.labelRequired', 'Label is required.') }
         )
       }
-      const percentageRate = normalizeNumber(values.rate)
-      const amountNet = toExactAmount(values.amountNet)
-      const amountGross = toExactAmount(values.amountGross)
+      const percentageRate = parseUserNumber(values.rate)
+      const amountNet = parseUserAmount(values.amountNet)
+      const amountGross = parseUserAmount(values.amountGross)
       if (calculationMode === 'rate') {
         if (!Number.isFinite(percentageRate)) {
           throw createCrudFormError(
@@ -776,15 +830,21 @@ export function AdjustmentDialog({
         metadata: Object.keys(metadata).length ? metadata : null,
       }
       await onSubmit(payload)
-      onOpenChange(false)
+      if (!documentId && !onSubmitSuccess) {
+        onOpenChange(false)
+      }
     },
     [
       currencyCode,
+      documentId,
       initialAdjustment?.calculatorKey,
       initialAdjustment?.id,
       initialAdjustment?.metadata,
       onOpenChange,
       onSubmit,
+      onSubmitSuccess,
+      parseUserAmount,
+      parseUserNumber,
       resolveFormMode,
       resolveTaxRateValue,
       t,
@@ -810,18 +870,31 @@ export function AdjustmentDialog({
         <DialogHeader>
           <DialogTitle>{initialAdjustment ? labels.editTitle : labels.addTitle}</DialogTitle>
         </DialogHeader>
-        <CrudForm<AdjustmentFormState>
-          key={formResetKey}
-          embedded
-          fields={fields}
-          groups={groups}
-          entityId={entityId}
-          initialValues={initialValues}
-          submitLabel={initialAdjustment ? labels.submitUpdate : labels.submitCreate}
-          onSubmit={handleSubmit}
-          loadingMessage={t('sales.documents.adjustments.loading', 'Loading adjustments…')}
-          customFieldsLoadingMessage={t('ui.forms.loading', 'Loading data...')}
-        />
+        {isPreparing || preparedSourceRef.current !== adjustmentSourceKey ? (
+          <LoadingMessage label={t('sales.documents.adjustments.loading', 'Loading adjustments…')} />
+        ) : (
+          <CrudForm<AdjustmentFormState>
+            key={formResetKey}
+            formId={documentId ? `record-lock:sales.${kind}:${documentId}` : undefined}
+            resourceKind={documentId ? `sales.${kind}` : undefined}
+            resourceId={documentId ?? undefined}
+            embedded
+            fields={fields}
+            groups={groups}
+            entityId={entityId}
+            initialValues={initialValues}
+            submitLabel={initialAdjustment ? labels.submitUpdate : labels.submitCreate}
+            onSubmit={handleSubmit}
+            onSubmitSuccess={async () => {
+              if (onSubmitSuccess) {
+                await onSubmitSuccess()
+              }
+              onOpenChange(false)
+            }}
+            loadingMessage={t('sales.documents.adjustments.loading', 'Loading adjustments…')}
+            customFieldsLoadingMessage={t('ui.forms.loading', 'Loading data...')}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )

@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
-import { getCustomerAuthFromRequest, readCookieFromHeader } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import {
+  CUSTOMER_SESSION_COOKIE_NAME,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
@@ -10,7 +14,7 @@ import { hashToken } from '@open-mercato/core/modules/customer_accounts/lib/toke
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }
@@ -32,15 +36,11 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 
   // Prevent revoking current session
   const cookieHeader = req.headers.get('cookie') || ''
-  const sessionToken = readCookieFromHeader(cookieHeader, 'customer_session_token')
-  if (sessionToken) {
-    try {
-      const currentHash = hashToken(decodeURIComponent(sessionToken))
-      if (session.tokenHash === currentHash) {
-        return NextResponse.json({ ok: false, error: 'Cannot revoke current session. Use logout instead.' }, { status: 400 })
-      }
-    } catch {
-      // Malformed cookie value — proceed with revocation since we can't confirm it's the current session
+  const sessionRead = readUniqueSessionCookieFromHeader(cookieHeader, CUSTOMER_SESSION_COOKIE_NAME, { decodeFallback: 'null' })
+  if (sessionRead.status === 'present') {
+    const currentHash = hashToken(sessionRead.value)
+    if (session.tokenHash === currentHash) {
+      return NextResponse.json({ ok: false, error: 'Cannot revoke current session. Use logout instead.' }, { status: 400 })
     }
   }
 

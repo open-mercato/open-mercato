@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -11,6 +16,7 @@ import { issueCustomerSessionResponse } from '../../lib/sessionIssuance'
 import { consultCustomerSecondFactorGate } from '../../lib/secondFactorGateConsult'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
@@ -21,8 +27,9 @@ export async function POST(req: Request) {
   }
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -38,7 +45,10 @@ export async function POST(req: Request) {
     const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
     const result = await em.transactional(async (tx) => {
-      const identity = await customerTokenService.verifyEmailToken(parsed.data.token, 'magic_link', tenantId, tx)
+      const identity = await customerTokenService.verifyEmailToken(
+        parsed.data.token, 'magic_link', tenantId, tx,
+        (resolvedTenantId) => requireCustomerPortalEnabled(container, resolvedTenantId),
+      )
       if (!identity) return null
       return { account: await verifyCustomerEmail(tx, identity, customerSessionService) }
     })
@@ -69,6 +79,7 @@ export async function POST(req: Request) {
       tenantId: user.tenantId,
       container,
       emailVerified: true,
+      sessionUnavailableRetry: 'fresh-sign-in',
     })
   })
   return response ?? NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
@@ -99,10 +110,11 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Login successful, or second factor required (enterprise security module enabled and user enrolled/enforced)', schema: z.union([loginSuccessSchema, mfaRequiredResponseSchema]) },
   ],
   errors: [
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
     { status: 401, description: 'Account not found', schema: errorSchema },
-    { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
-    { status: 503, description: 'Second-factor check is temporarily unavailable', schema: errorSchema },
+    { status: 403, description: 'Customer portal is disabled or request was submitted cross-site', schema: errorSchema },
+    { status: 503, description: 'Second-factor check or session issuance is temporarily unavailable', schema: errorSchema },
   ],
 }
 

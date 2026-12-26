@@ -1,8 +1,10 @@
 import { NextRequest } from 'next/server'
 
 const mockFindOne = jest.fn()
+const mockHistoryQuery = jest.fn()
 const mockGetJob = jest.fn()
 const mockGetJobLogs = jest.fn()
+const mockGetFailed = jest.fn()
 const mockClose = jest.fn()
 const mockLogError = jest.fn()
 const mockLogWarning = jest.fn()
@@ -15,11 +17,24 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => ({ findOne: mockFindOne }) }),
+  createRequestContainer: async () => ({ resolve: () => ({ findOne: mockFindOne, getConnection: () => ({ execute: mockHistoryQuery }) }) }),
 }))
 
 jest.mock('../../../data/entities.js', () => ({ ScheduledJob: class ScheduledJob {} }))
-jest.mock('../../../lib/scheduleAccess.js', () => ({ resolveScheduleAccess: () => 'allowed' }))
+jest.mock('../../../lib/scheduleAccess.js', () => ({
+  resolveScheduleAccess: () => 'allowed',
+  resolveScheduleRequestScope: async ({ auth }: { auth: Record<string, unknown> }) => ({
+    auth,
+    organizationScope: {
+      tenantId: (auth.tenantId as string | null | undefined) ?? null,
+      selectedId: (auth.orgId as string | null | undefined) ?? null,
+      filterIds: auth.orgId ? [String(auth.orgId)] : [],
+      allowedIds: auth.orgId ? [String(auth.orgId)] : [],
+    },
+    selectedOrganizationId: (auth.orgId as string | null | undefined) ?? null,
+    organizationIds: auth.orgId ? [String(auth.orgId)] : [],
+  }),
+}))
 
 jest.mock('@open-mercato/shared/lib/redis/connection', () => ({
   getRedisUrlOrThrow: () => 'redis://localhost:6379',
@@ -48,7 +63,7 @@ jest.mock('bullmq', () => ({
     getJobLogs: mockGetJobLogs,
     close: mockClose,
     getCompleted: async () => [],
-    getFailed: async () => [],
+    getFailed: mockGetFailed,
     getActive: async () => [],
     getWaiting: async () => [],
     getDelayed: async () => [],
@@ -63,10 +78,24 @@ const scheduleId = '11111111-1111-4111-8111-111111111111'
 const routes = [
   {
     name: 'execution history',
+    closeCount: 0,
     errorKey: 'scheduler.error.fetch_executions_failed',
     reportCode: 'scheduler.fetch_executions_failed',
-    fail: (error: unknown) => mockFindOne.mockRejectedValue(error),
-    succeed: () => mockFindOne.mockResolvedValue({ id: scheduleId }),
+    fail: (error: unknown) => mockHistoryQuery.mockRejectedValue(error),
+    succeed: () => mockHistoryQuery.mockResolvedValue([{ items: [], total: '0' }]),
+    successBody: { items: [], total: 0, page: 1, pageSize: 20 },
+    call: () => getExecutions(
+      new NextRequest(`http://localhost/api/scheduler/jobs/${scheduleId}/executions?view=durable`),
+      { params: { id: scheduleId } },
+    ),
+  },
+  {
+    name: 'legacy execution inspection',
+    closeCount: 1,
+    errorKey: 'scheduler.error.fetch_executions_failed',
+    reportCode: 'scheduler.fetch_executions_failed',
+    fail: (error: unknown) => mockGetFailed.mockRejectedValue(error),
+    succeed: () => mockGetFailed.mockResolvedValue([]),
     successBody: { items: [], total: 0, page: 1, pageSize: 20 },
     call: () => getExecutions(
       new NextRequest(`http://localhost/api/scheduler/jobs/${scheduleId}/executions`),
@@ -75,6 +104,7 @@ const routes = [
   },
   {
     name: 'queue job details',
+    closeCount: 1,
     errorKey: 'scheduler.error.fetch_job_failed',
     reportCode: 'scheduler.fetch_job_failed',
     fail: (error: unknown) => mockGetJob.mockRejectedValue(error),
@@ -109,6 +139,7 @@ describe.each(routes)('scheduler $name error responses', (route) => {
     mockGetAuth.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
     mockFindOne.mockResolvedValue({ id: scheduleId })
     mockGetJob.mockResolvedValue(null)
+    mockGetFailed.mockResolvedValue([])
     mockGetJobLogs.mockResolvedValue({ logs: ['completed successfully'] })
     mockClose.mockResolvedValue(undefined)
     mockGetTelemetryRuntime.mockReturnValue({ reportError: mockReportError })
@@ -178,7 +209,7 @@ describe.each(routes)('scheduler $name error responses', (route) => {
 
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual(expect.objectContaining(route.successBody))
-    expect(mockClose).toHaveBeenCalledTimes(1)
+    expect(mockClose).toHaveBeenCalledTimes(route.closeCount)
     expect(mockReportError).not.toHaveBeenCalled()
   })
 

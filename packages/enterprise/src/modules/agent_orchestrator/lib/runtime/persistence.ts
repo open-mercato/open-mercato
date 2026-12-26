@@ -8,10 +8,15 @@ import {
   type GuardResults,
 } from '../../data/validators'
 import type { AgentResultKind } from '../sdk/defineAgent'
-import { normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { hasProposalOptions, normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { AgentOutputInvalidError } from './errors'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
+import type { DispositionOnResult } from '../disposition/autoApprovalPolicy'
+import type { AgentDispositionReview } from '@open-mercato/core/modules/workflows/lib/agent-disposition-task'
+import type { AgentRunInvokerKind } from '../../data/entities'
+import type { IntegrityOutcome } from '../guardrails/integrity/summary'
 import type {
   AiAgentCallSettings,
   AiAgentRunChannel,
@@ -101,6 +106,30 @@ export type AgentRunCtx = {
   correlationId?: string
   /** Per-call model settings, forwarded to `runAiAgentObject` by the native runner. */
   callSettings?: AiAgentCallSettings
+  /**
+   * Optional caller cancellation signal (e.g. MCP timeout or client disconnect).
+   * Propagated through admission, provider budget waits, and AI SDK calls so an
+   * aborted run stops burning tokens and settles cleanly as `'cancelled'`.
+   */
+  abortSignal?: AbortSignal
+  /**
+   * Set by a workflow caller that can wait for a deferred outcome (the queued
+   * INVOKE_AGENT path). Without it an external-runtime agent invoked from a
+   * workflow is refused with `external_runtime_not_deferrable` before its runner
+   * starts. Ignored by the native and OpenCode runtimes.
+   */
+  deferrable?: boolean
+  /**
+   * The INVOKE_AGENT disposition config an external proposal run needs when it
+   * settles later (`agentExternalRunService.complete()` disposes the proposal
+   * it creates). Stored on the waiting run; ignored by the other runtimes.
+   */
+  deferredDisposition?: AgentDeferredDisposition
+}
+
+export type AgentDeferredDisposition = {
+  onResult: DispositionOnResult
+  review?: AgentDispositionReview
 }
 
 export type AgentInvoker =
@@ -112,10 +141,80 @@ export type AgentInvoker =
 export type AgentEntryPoint = RunManifestEntryPoint
 
 export type AgentRunAs = {
+  /** The provisioned `agent_principals` row id, when the runner resolved one. */
+  agentPrincipalId?: string | null
   /** The provisioned agent principal's `auth.User` id — actor on every write. */
   agentUserId: string
   /** The invoking human's `auth.User` id, or null for system-invoked agent runs. */
   onBehalfOfUserId?: string | null
+}
+
+/**
+ * The invocation facts stamped on `agent_runs` at creation — who invoked the run,
+ * under which principal, through which door — independent of trace capture, so
+ * they survive `OM_AGENT_TRACE_CAPTURE=off` and are filterable in SQL.
+ */
+export type RunInvocationStamp = {
+  invokerKind: AgentRunInvokerKind
+  invokerUserId: string | null
+  invokerApiKeyId: string | null
+  invokerOwnerUserId: string | null
+  principalId: string | null
+  principalUserId: string | null
+  onBehalfOfUserId: string | null
+  entryPoint: AgentEntryPoint | null
+  channel: string | null
+  correlationId: string | null
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CORRELATION_ID_MAX_LENGTH = 128
+const CHANNEL_ENTRY_POINTS: ReadonlySet<AgentEntryPoint> = new Set<AgentEntryPoint>(['ai_assistant', 'tool'])
+
+function uuidOrNull(value: string | null | undefined): string | null {
+  return typeof value === 'string' && UUID_PATTERN.test(value) ? value : null
+}
+
+function resolveInvokerColumns(ctx: AgentRunCtx): Pick<
+  RunInvocationStamp,
+  'invokerKind' | 'invokerUserId' | 'invokerApiKeyId' | 'invokerOwnerUserId'
+> {
+  const invoker = ctx.invoker ?? { kind: 'user' as const, userId: ctx.userId }
+  switch (invoker.kind) {
+    case 'user':
+      return { invokerKind: 'user', invokerUserId: uuidOrNull(invoker.userId), invokerApiKeyId: null, invokerOwnerUserId: null }
+    case 'api_key':
+      return {
+        invokerKind: 'api_key',
+        invokerUserId: null,
+        invokerApiKeyId: uuidOrNull(invoker.apiKeyId),
+        invokerOwnerUserId: uuidOrNull(invoker.ownerUserId),
+      }
+    case 'workflow':
+      return { invokerKind: 'workflow', invokerUserId: uuidOrNull(invoker.actingUserId), invokerApiKeyId: null, invokerOwnerUserId: null }
+    case 'agent_token':
+      return {
+        invokerKind: 'agent_token',
+        invokerUserId: uuidOrNull(invoker.agentUserId),
+        invokerApiKeyId: null,
+        invokerOwnerUserId: uuidOrNull(invoker.onBehalfOfUserId),
+      }
+  }
+}
+
+export function buildRunInvocationStamp(ctx: AgentRunCtx): RunInvocationStamp {
+  const entryPoint = ctx.entryPoint ?? null
+  const correlationId =
+    ctx.correlationId && ctx.correlationId.length <= CORRELATION_ID_MAX_LENGTH ? ctx.correlationId : null
+  return {
+    ...resolveInvokerColumns(ctx),
+    principalId: uuidOrNull(ctx.runAs?.agentPrincipalId),
+    principalUserId: uuidOrNull(ctx.runAs?.agentUserId),
+    onBehalfOfUserId: uuidOrNull(ctx.runAs?.onBehalfOfUserId),
+    entryPoint,
+    channel: entryPoint && ctx.channel && CHANNEL_ENTRY_POINTS.has(entryPoint) ? ctx.channel : null,
+    correlationId,
+  }
 }
 
 export function buildCommandContext(
@@ -240,13 +339,22 @@ export async function createRun(
     agentType?: AgentType | null
     /** Explicit published agent version; wins over the definition-hash short version. */
     agentVersion?: string | null
-    /** `sha256:<hex>` definition hash; stamped as `sha256:<first 16 hex>` when no explicit version is set. */
+    /** `sha256:<hex>` definition hash; stamped on the run and as `sha256:<first 16 hex>` when no explicit version is set. */
     definitionHash?: string | null
+    /** External runtime: the runner key and a provisional deadline, stamped at creation. */
+    externalRunner?: string | null
+    externalExpiresAt?: Date | null
+    /** Invoker / principal / entry-point facts (`buildRunInvocationStamp`). */
+    invocation?: RunInvocationStamp | null
+    /** Resolved trace content capture level; null when trace capture is disabled. */
+    captureLevel?: 'off' | 'metadata' | 'full' | null
   },
 ): Promise<string> {
-  const { definitionHash, agentVersion, ...runInput } = input
+  const { definitionHash, agentVersion, invocation, ...runInput } = input
   const commandInput = {
     ...runInput,
+    ...(invocation ?? {}),
+    definitionHash: definitionHash ?? null,
     agentVersion: resolveRunAgentVersion({ agentVersion, definitionHash }),
   }
   // Audited-command scope (Phase 3, layer B-b): the agent's own AgentRun write
@@ -272,6 +380,21 @@ export type RunUsageStamp = {
   outputTokens?: number | null
   costMinor?: number | null
   currency?: string | null
+  /** Sub-cent precise cost (micros), per-meter breakdown, usage split and pricing version (cost accounting spec). */
+  costMicros?: number | null
+  pricingVersionId?: string | null
+  usageDetail?: Record<string, unknown> | null
+  costBreakdown?: Record<string, unknown> | null
+}
+
+/**
+ * Run-level integrity facts stamped at the terminal transition: the summary
+ * outcome of the output integrity checks and the raw-output artifact key.
+ * Absent fields leave the run columns untouched.
+ */
+export type RunIntegrityStamp = {
+  integrityOutcome?: IntegrityOutcome | null
+  rawOutputKey?: string | null
 }
 
 export async function completeRun(
@@ -283,9 +406,14 @@ export async function completeRun(
     resultKind: AgentResultKind
     /** Proposal confidence for proposal results; researcher runs have no confidence semantics. */
     confidence?: number | null
-  } & RunUsageStamp,
-): Promise<void> {
-  await withAuditedCommand(() =>
+    /** External runs: the settlement claim token (`runs.claim_external`); null for an unclaimed run settled by its starter. */
+    externalClaimToken?: string | null
+    /** The run's proposal, committed in the same write as the terminal transition. */
+    proposal?: CreateProposalInput
+  } & RunUsageStamp &
+    RunIntegrityStamp,
+): Promise<boolean> {
+  const { result } = await withAuditedCommand(() =>
     commandBus.execute<
       {
         runId: string
@@ -293,8 +421,11 @@ export async function completeRun(
         output: AgentResult
         resultKind: AgentResultKind
         confidence?: number | null
-      } & RunUsageStamp,
-      { runId: string }
+        externalClaimToken?: string | null
+        proposal?: CreateProposalInput
+      } & RunUsageStamp &
+        RunIntegrityStamp,
+      { runId: string; applied?: boolean }
     >('agent_orchestrator.runs.complete', {
       input: {
         runId: input.runId,
@@ -302,23 +433,64 @@ export async function completeRun(
         output: input.output,
         resultKind: input.resultKind,
         ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+        ...(input.externalClaimToken !== undefined ? { externalClaimToken: input.externalClaimToken } : {}),
+        ...(input.proposal ? { proposal: input.proposal } : {}),
         ...pickUsageStamp(input),
+        ...pickIntegrityStamp(input),
       },
       ctx: commandCtx,
     }),
   )
+  return result?.applied !== false
 }
 
 export async function failRun(
   commandBus: CommandBus,
   commandCtx: CommandRuntimeContext,
-  input: { runId: string; errorMessage: string } & RunUsageStamp,
-): Promise<void> {
-  await withAuditedCommand(() =>
-    commandBus.execute<{ runId: string; errorMessage: string } & RunUsageStamp, { runId: string }>(
+  input: { runId: string; errorMessage: string; externalClaimToken?: string | null } & RunUsageStamp & RunIntegrityStamp,
+): Promise<boolean> {
+  const { result } = await withAuditedCommand(() =>
+    commandBus.execute<
+      { runId: string; errorMessage: string; externalClaimToken?: string | null } & RunUsageStamp & RunIntegrityStamp,
+      { runId: string; applied?: boolean }
+    >(
       'agent_orchestrator.runs.fail',
       {
-        input: { runId: input.runId, errorMessage: input.errorMessage, ...pickUsageStamp(input) },
+        input: {
+          runId: input.runId,
+          errorMessage: input.errorMessage,
+          ...(input.externalClaimToken !== undefined ? { externalClaimToken: input.externalClaimToken } : {}),
+          ...pickUsageStamp(input),
+          ...pickIntegrityStamp(input),
+        },
+        ctx: commandCtx,
+      },
+    ),
+  )
+  return result?.applied !== false
+}
+
+function pickIntegrityStamp(input: RunIntegrityStamp): RunIntegrityStamp {
+  const stamp: RunIntegrityStamp = {}
+  if (input.integrityOutcome !== undefined) stamp.integrityOutcome = input.integrityOutcome
+  if (input.rawOutputKey !== undefined) stamp.rawOutputKey = input.rawOutputKey
+  return stamp
+}
+
+export async function cancelRun(
+  commandBus: CommandBus,
+  commandCtx: CommandRuntimeContext,
+  input: { runId: string; reason?: string } & RunUsageStamp,
+): Promise<void> {
+  await withAuditedCommand(() =>
+    commandBus.execute<{ runId: string; reason?: string } & RunUsageStamp, { runId: string }>(
+      'agent_orchestrator.runs.cancel',
+      {
+        input: {
+          runId: input.runId,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          ...pickUsageStamp(input),
+        },
         ctx: commandCtx,
       },
     ),
@@ -331,26 +503,32 @@ function pickUsageStamp(input: RunUsageStamp): RunUsageStamp {
   if (input.outputTokens !== undefined) stamp.outputTokens = input.outputTokens
   if (input.costMinor !== undefined) stamp.costMinor = input.costMinor
   if (input.currency !== undefined) stamp.currency = input.currency
+  if (input.costMicros !== undefined) stamp.costMicros = input.costMicros
+  if (input.pricingVersionId !== undefined) stamp.pricingVersionId = input.pricingVersionId
+  if (input.usageDetail !== undefined) stamp.usageDetail = input.usageDetail
+  if (input.costBreakdown !== undefined) stamp.costBreakdown = input.costBreakdown
   return stamp
+}
+
+export type CreateProposalInput = {
+  tenantId: string
+  organizationId: string
+  agentId: string
+  runId: string
+  payload: AgentProposalPayload
+  confidence: number | null
+  workflowInstanceId: string | null
+  stepId: string | null
+  /** Output-phase guardrail verdict checks attached at creation (Phase 1). */
+  guardResults?: GuardResults | null
+  /** `eval` keeps a replay proposal out of the operator caseload permanently. */
+  source?: 'runtime' | 'eval'
 }
 
 export async function createProposal(
   commandBus: CommandBus,
   commandCtx: CommandRuntimeContext,
-  input: {
-    tenantId: string
-    organizationId: string
-    agentId: string
-    runId: string
-    payload: AgentProposalPayload
-    confidence: number | null
-    workflowInstanceId: string | null
-    stepId: string | null
-    /** Output-phase guardrail verdict checks attached at creation (Phase 1). */
-    guardResults?: GuardResults | null
-    /** `eval` keeps a replay proposal out of the operator caseload permanently. */
-    source?: 'runtime' | 'eval'
-  },
+  input: CreateProposalInput,
 ): Promise<void> {
   await withAuditedCommand(() =>
     commandBus.execute('agent_orchestrator.proposals.create', { input, ctx: commandCtx }),
@@ -382,10 +560,15 @@ export function shapeResult(
       ? { kind: 'artifact', artifacts: parsed.data.artifacts, ...(parsed.data.summary ? { summary: parsed.data.summary } : {}) }
       : { kind: 'artifact', artifacts: [] }
   }
-  // An agent's OUTCOME schema is authored per agent and may still declare the
-  // pre-envelope `{ actions, confidence, rationale }` shape. Lifting it here — by the
-  // SAME rule the backfill migration applies — is what makes the option envelope the
-  // one persisted contract without rewriting every agent's declared OUTCOME.
-  const proposal = normalizeProposalEnvelope(record.proposal ?? data, agentId)
-  return { kind: 'proposal', proposal }
+  // The option envelope is the one proposal contract. An OUTCOME that still declares
+  // the retired `{ actions, confidence, rationale }` shape fails the run loudly rather
+  // than persisting as an empty option set the operator would read as "nothing proposed".
+  const raw = record.proposal ?? data
+  if (!hasProposalOptions(raw)) {
+    throw new AgentOutputInvalidError(
+      agentId ?? 'unknown',
+      'a proposal must be the { options[], rationale? } envelope; top-level `actions` is no longer accepted',
+    )
+  }
+  return { kind: 'proposal', proposal: normalizeProposalEnvelope(raw, agentId) }
 }

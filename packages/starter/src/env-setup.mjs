@@ -101,13 +101,13 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
   const meiliKey = readEnvValue(rootEnv, 'MEILISEARCH_MASTER_KEY')?.trim() || secretHex(16)
   setSecret('MEILISEARCH_MASTER_KEY', meiliKey)
   setValue('APP_URL', `http://localhost:${readEnvValue(rootEnv, 'APP_PORT')?.trim() || '3000'}`)
-  setValue('OM_INIT_SUPERADMIN_EMAIL', 'superadmin@acme.com')
   for (const [key, value] of Object.entries(extraDefaults)) {
     setSecret(key, String(value))
   }
   // Dev-default credentials, not secrets (see header). Set after extraDefaults
   // so a company preset — like anything already in .env — wins.
-  setValue('OM_INIT_SUPERADMIN_PASSWORD', 'secret')
+  setValue('OM_INIT_DEV_FALLBACK_EMAIL', 'superadmin@acme.com')
+  setValue('OM_INIT_DEV_FALLBACK_PASSWORD', 'secret')
   const postgresPassword = readEnvValue(rootEnv, 'POSTGRES_PASSWORD')?.trim() || 'postgres'
   setValue('POSTGRES_PASSWORD', postgresPassword)
   // NOTE: MCP_SERVER_API_KEY is intentionally NOT generated here. `yarn dev`
@@ -154,13 +154,9 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
   // not found", and OpenCode never gets a key. Propagate the same values
   // (fill-missing-only, so a user's own app .env is never clobbered).
   if (fs.existsSync(appEnv)) {
-    const superEmail = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_EMAIL')?.trim()
-    const superPassword = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_PASSWORD')?.trim()
-    if (superEmail && addEnvValue(appEnv, 'OM_INIT_SUPERADMIN_EMAIL', superEmail)) {
-      log('  set OM_INIT_SUPERADMIN_EMAIL in apps/mercato/.env')
-    }
-    if (superPassword && addEnvValue(appEnv, 'OM_INIT_SUPERADMIN_PASSWORD', superPassword)) {
-      log('  set OM_INIT_SUPERADMIN_PASSWORD in apps/mercato/.env')
+    for (const key of ['OM_INIT_SUPERADMIN_EMAIL', 'OM_INIT_SUPERADMIN_PASSWORD', 'OM_INIT_DEV_FALLBACK_EMAIL', 'OM_INIT_DEV_FALLBACK_PASSWORD']) {
+      const value = readEnvValue(rootEnv, key)?.trim()
+      if (value && addEnvValue(appEnv, key, value)) log(`  set ${key} in apps/mercato/.env`)
     }
   }
 

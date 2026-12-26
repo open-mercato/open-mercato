@@ -83,6 +83,19 @@ export function canResolveWithLineStatuses(lines: readonly ClaimLineRollupInput[
   })
 }
 
+export function approvedLineAmount(
+  line: ClaimLineRollupInput,
+  claimType?: string | null,
+  fallback = toDecimal(0),
+): DecimalValue {
+  const credit = parseDecimal(line.creditAmount ?? line.credit_amount) ?? fallback
+  // Callers without a discriminator retain the original return-family calculation.
+  const adjusted = claimType === undefined || claimTypeAllowsLineFinancialAdjustments(claimType)
+    ? credit.minus(lineRestockingFee(line)).plus(lineCoreCreditAmount(line))
+    : credit
+  return adjusted.lt(0) ? toDecimal(0) : adjusted
+}
+
 export function computeHeaderRollups(
   lines: readonly ClaimLineRollupInput[],
   options?: { claimType?: string | null },
@@ -92,14 +105,7 @@ export function computeHeaderRollups(
   totalApprovedAmount: number
   totalApprovedAmountExact: string
 } {
-  // Restocking / core adjustments only belong to return-family claims. When a claimType is
-  // supplied, warranty and vendor-recovery claims roll up the credit amount alone so they can
-  // never inherit a return's restock/core math (LINE-05). When omitted, behavior is unchanged.
-  const applyFinancialAdjustments = options?.claimType === undefined
-    ? true
-    : claimTypeAllowsLineFinancialAdjustments(options.claimType)
   const zero = toDecimal(0)
-  const atLeastZero = (value: DecimalValue) => (value.lt(0) ? zero : value)
   let totalClaimedAmount = zero
   let totalApprovedAmount = zero
 
@@ -110,13 +116,7 @@ export function computeHeaderRollups(
 
     const status = lineStatus(line)
     if (status && approvedRollupStatuses.has(status)) {
-      // A restocking fee larger than the line's credit must not drag the
-      // approved header total negative — clamp the line contribution at zero.
-      totalApprovedAmount = totalApprovedAmount.plus(
-        applyFinancialAdjustments
-          ? atLeastZero(creditAmount.minus(lineRestockingFee(line)).plus(lineCoreCreditAmount(line)))
-          : atLeastZero(creditAmount),
-      )
+      totalApprovedAmount = totalApprovedAmount.plus(approvedLineAmount(line, options?.claimType))
     }
   }
 

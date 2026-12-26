@@ -100,7 +100,7 @@ Definition → startWorkflow() → Instance → executeWorkflow() loop
 | `UPDATE_ENTITY` | Mutate an entity via the command bus. `CommandBus.execute` does not declare a signal; a write that has already begun cannot be cancelled on timeout. |
 | `EMIT_EVENT` | Emit a domain event to the event bus. `eventBus.emitEvent` does not declare a signal; an emit that has already begun cannot be cancelled on timeout. |
 | `EXECUTE_FUNCTION` | Run a registered custom function. Functions receive `(args, context, signal?: AbortSignal)` — the third arg is additive; existing two-arg functions are unaffected. |
-| `WAIT` | Delay execution for a configured duration. A sync WAIT over `MAX_INLINE_WAIT_MS` (60 s) that ENDS its transition is queued like an async one (`executeActivities` `queueLongInlineWaits`, opted into by the transition handler only — the AUTOMATED-step caller does not park on a queued result). An in-process WAIT never hands `setTimeout` more than `MAX_TIMER_DELAY_MS` (2^31−1 ms): Node would fire it after 1 ms. |
+| `WAIT` | Delay execution for a configured duration. A sync WAIT ending its transition is queued like an async one (`executeActivities` `queueLongInlineWaits`, opted into by the transition handler only — the AUTOMATED-step caller does not park on a queued result) once it exceeds `resolveInlineWaitQueueThresholdMs(DB_IDLE_IN_TRANSACTION_TIMEOUT_MS)` (`min(MAX_INLINE_WAIT_MS, safeIdleTxLimit)`, i.e. 60 s under the 120 s default and 22.5 s under CI's 30 s). An unqueueable in-process WAIT refuses immediately via `ActivityRefusalError` past `resolveSafeInlineWaitLimitMs(DB_IDLE_IN_TRANSACTION_TIMEOUT_MS)` or `MAX_TIMER_DELAY_MS` (2^31−1 ms), including cumulative waits within one `executeActivities` batch. |
 | `SET_VARIABLE` | Write values into workflow context at dot paths (assignments land at top-level context, not namespaced under the activity) |
 
 ## Context Backbone (contextSchema · ledger · picker · samples · test step)
@@ -224,6 +224,8 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
 - **`workflows.task.detail:context`** (`lib/work-inbox/navigation.ts`) is the task-detail injection
   spot — FROZEN once mounted. It exists because this page can only walk a `formSchema` generically;
   the module that owns a proposal renders it in its own vocabulary (the §7.6 draft card).
+- **`workflows.instance.step:deferred-agent`** (`lib/deferred-agent-spot.ts`): spot beside a step waiting
+  for an external agent runtime; the runtime's owner injects its live status there.
 
 - **Work Inbox sources page through `bounded` (#8165).** Implement `prepare` (key relation: entity,
   the source's scoped `where`, `id`/`priority`/`dueAt`/`createdAt` properties) and `hydrate(ids)`
@@ -379,6 +381,12 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
 - **HTTP signals are untrusted** (#10609): the signal routes call `sendSignal({ origin: 'external' })`,
   which refuses reserved payload keys, engine-internal signal names and INVOKE_AGENT/SUB_WORKFLOW
   waits (`lib/signal-input-guard.ts`). Engine senders keep the default `origin`.
+- **Sub-workflow parent linkage labels are engine-owned** (#13906): `POST /api/workflows/instances`
+  strips `parentInstanceId`, `parentStepId`, and `parentStepInstanceId` from client `metadata.labels`
+  (`lib/sub-workflow-labels.ts`), `enqueueSubWorkflowParentResume` verifies `SUB_WORKFLOW_STARTED`
+  child ownership before enqueueing, and `resumeParentAfterSubWorkflow` verifies both the parent's
+  active `SUB_WORKFLOW` `StepInstance` and its `SUB_WORKFLOW_STARTED` event before resuming or failing
+  the parent.
 
 ## Task Entity Registration (app-owned bindings)
 
@@ -592,7 +600,7 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   detail page, the run Gantt and the Studio's "Show last run" overlay all derive from it, so they
   cannot disagree about which steps ran or which routes were taken. Two inputs, deliberately ranked:
   `StepInstance` rows are AUTHORITATIVE for step state (one row per execution, carrying the status,
-  both timestamps, the measured duration and the attempt count), and `WorkflowEvent` rows are the
+  both timestamps and the attempt count; duration is derived from `exitedAt - enteredAt`), and `WorkflowEvent` rows are the
   fallback plus the ONLY source for the taken path — a transition leaves no row of its own. That
   ranking is a bug fix: the detail page reads the newest 100 events, so on a long run an early
   step's `STEP_ENTERED` has fallen off the page and an event-only derivation painted a completed
@@ -601,8 +609,12 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   pass them.
 - **`StepInstance` finally has a read surface.** `GET api/instances/[id]/steps` (feature
   `workflows.instances.view`, page size capped at 100) serves the per-step input/output/error/
-  duration/attempts the §8.3 inspector and the Gantt need. Before it, `inputData`, `outputData`,
-  `executionTimeMs` and `retryCount` were written by the engine and read by nothing.
+  timestamps/attempts the §8.3 inspector and the Gantt need. Before it, `inputData`, `outputData`,
+  and `retryCount` were written by the engine and read by nothing (the deprecated
+  `StepInstance.executionTimeMs` column is no longer written or selected as of 0.12.0 and remains
+  `lazy: true` until `DROP COLUMN` in 0.13.0; `GET api/instances/[id]/steps` retains a deprecated
+  in-memory `executionTimeMs` compatibility bridge derived from `exitedAt - enteredAt` for
+  `COMPLETED` steps until 0.13.0).
 - **The run detail is Flow / Timeline / Context / Raw.** Selecting a node inspects it (spec §8.3)
   instead of navigating away; sub-workflow navigation moved INTO the inspector, which lists every
   child a step spawned. The failure banner stays ABOVE the tabs — it is the reason an operator
@@ -619,7 +631,10 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   advance produces, and refreshes on `om:bridge:reconnected`. The broadcast payload is instance
   identity and state only — the bridge forwards it to every backoffice connection in the tenant +
   organization WITHOUT evaluating ACL features, which is why the task events stay off it.
-  `workflows.instance.paused`/`resumed` are declared but have never had an emit site.
+  Call `emitInstanceParkTransition` with the writing entity manager and previous status so park
+  events publish after commit. Use `resumeObservedInstanceWait` for scoped instance resumes and
+  perform related writes in its transaction. Condition waits and signals publish from their own
+  winning claims. A lost resume surfaces as a no-op or a translated `WORKFLOW_NOT_PAUSED` conflict.
 - **The failure queue is a UNION**, not a filter: attention-parked plus FAILED. The list route ANDs
   its `attention` and `status` filters and cannot express it, hence
   `GET api/instances/failure-queue`. Error grouping (`lib/failure-grouping.ts`, PURE) normalizes
@@ -668,8 +683,8 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   passes in one bucket therefore produce byte-identical rows; a pass after the bucket rolls over
   adds a row rather than mutating history. MUST NOT convert this to an incremental counter.
 - **Only metrics the engine actually populates ship.** `StepInstance.executionTimeMs` is
-  deliberately NOT used: `exitStep` writes it on the COMPLETED path only, and every FAILED path
-  leaves it null, so a "step p95" would be a success-only latency wearing the wrong name. Run
+  deprecated and no longer written or selected (removed from application usage in 0.12.0; physical
+  `DROP COLUMN` deferred to 0.13.0). Run
   duration is `startedAt` → the terminal timestamp instead. `successRate` counts the run's VERDICT
   (`outcome`), never its status: `partial_failure` and `compensated` are their own numbers.
   Mechanism: `apps/docs/docs/framework/workflows/run-outcomes.mdx`.
@@ -1025,6 +1040,7 @@ Treat a regression here as a broken feature, not a nit.
 | `conditionHandler` | Evaluate and wake WAIT_FOR_CONDITION waiters (`evaluateWaitCondition` from the queue backstop, `wakeConditionWaiters` from a context write) |
 | `eventLogger` | Log workflow events for audit trail |
 | `taskCompletionGuards` | Register / evaluate host vetoes on user-task completion (`lib/task-completion-guards.ts`) |
+| `workflowDeferredAgentCompletion` | `{ complete }` — apply a deferred (`pending`) INVOKE_AGENT outcome from an external runtime; claim is atomic, outcome runs the worker's shared tail (`lib/invoke-agent-deferred-completion.ts`). The `output_data.deferredInvokeAgent` envelope is server-only — never return it from an API |
 
 ## Adding a New Activity Type
 

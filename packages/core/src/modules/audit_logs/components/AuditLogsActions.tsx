@@ -1,19 +1,21 @@
 'use client'
 
-import { formatResource } from '../lib/display-helpers'
+import { formatActionLabel, formatResource } from '../lib/display-helpers'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/audit_logs/extension-points'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { DataTable, type PaginationProps } from '@open-mercato/ui/backend/DataTable'
+import { DataTable, type DataTableExportConfig, type PaginationProps } from '@open-mercato/ui/backend/DataTable'
 import type { RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { auditRecordName, auditChangeSummary, auditExecutionState } from '../lib/rowPresentation'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { ActionLogDetailsDialog } from './ActionLogDetailsDialog'
 import { Undo2, RotateCcw } from 'lucide-react'
-import { markRedoConsumed, markUndoSuccess } from '@open-mercato/ui/backend/operations/store'
+import { getOperationStorageKey, markRedoConsumed, markUndoSuccess, markUndoRefused, useOperationStorageKey, useRefusedUndoTokens } from '@open-mercato/ui/backend/operations/store'
 import { useAuditPermissions, canUndoEntry, canRedoEntry } from '@open-mercato/ui/backend/version-history'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -70,6 +72,7 @@ export function AuditLogsActions({
   onUndoError,
   onRedoError,
   pagination,
+  exporter,
 }: {
   items: ActionLogItem[] | undefined
   onRefresh: () => Promise<void>
@@ -79,15 +82,22 @@ export function AuditLogsActions({
   onUndoError?: (reason?: string) => void
   onRedoError?: (reason?: string) => void
   pagination?: PaginationProps
+  exporter?: DataTableExportConfig
 }) {
   const t = useT()
+  const locale = useLocale()
+  const operationStorageKey = useOperationStorageKey()
+  const refusedUndoTokens = useRefusedUndoTokens()
   const permissions = useAuditPermissions(true)
   const [undoingToken, setUndoingToken] = React.useState<string | null>(null)
   const [redoingId, setRedoingId] = React.useState<string | null>(null)
   const [selected, setSelected] = React.useState<ActionLogItem | null>(null)
   const actionItems = Array.isArray(items) ? items : []
-  const latestUndoable = React.useMemo(() => actionItems.find((item) => !!item.undoToken && !item.strippedAt && item.executionState === 'done'), [actionItems])
   const noneLabel = t('audit_logs.common.none')
+  const describeAction = React.useCallback((item: ActionLogItem) => ({
+    action: formatActionLabel(item, t),
+    record: auditRecordName(item) || formatResource(item, noneLabel, t),
+  }), [t, noneLabel])
   const latestPerResource = React.useMemo(() => {
     const map = new Map<string, string>()
     let fallback: string | null = null
@@ -119,10 +129,21 @@ export function AuditLogsActions({
     return latestPerResource.fallback === item.id
   }, [latestPerResource])
 
+  const canUndoItem = React.useCallback((item: ActionLogItem) => Boolean(
+    item.undoToken && !item.strippedAt && item.executionState === 'done'
+    && (!item.tenantId || operationStorageKey)
+    && !refusedUndoTokens.includes(item.undoToken) && isLatestUndoableForItem(item)
+    && canUndoEntry(permissions, item.actorUserId),
+  ), [isLatestUndoableForItem, operationStorageKey, permissions, refusedUndoTokens])
+  const latestUndoable = actionItems.find(canUndoItem)
+
   const isRedoCandidate = React.useCallback((item: ActionLogItem) => item.executionState === 'undone' && latestUndoneId === item.id, [latestUndoneId])
 
-  const handleUndo = React.useCallback(async (token: string | null) => {
+  const handleUndo = React.useCallback(async (item: ActionLogItem) => {
+    const token = item.undoToken
     if (!token) return
+    const operationOwner = getOperationStorageKey()
+    if (item.tenantId && !operationOwner) return
     setUndoingToken(token)
     try {
       await apiCallOrThrow('/api/audit_logs/audit-logs/actions/undo', {
@@ -132,15 +153,21 @@ export function AuditLogsActions({
       }, { errorMessage: t('audit_logs.error.undo') })
       markUndoSuccess(token)
       await onRefresh()
+      flash(t('audit_logs.actions.undo_success', describeAction(item)), 'success')
     } catch (err) {
+      if (err instanceof Error && 'status' in err && err.status === 409
+        && 'code' in err && err.code === 'eudr.errors.undoConflict') {
+        markUndoRefused(token, operationOwner)
+      }
       logger.error('Undo action failed', { err })
       onUndoError?.(resolveServerReason(err))
     } finally {
       setUndoingToken(null)
     }
-  }, [onRefresh, onUndoError, t])
+  }, [onRefresh, onUndoError, t, describeAction])
 
-  const handleRedo = React.useCallback(async (logId: string | null) => {
+  const handleRedo = React.useCallback(async (item: ActionLogItem) => {
+    const logId = item.id
     if (!logId) return
     setRedoingId(logId)
     try {
@@ -151,13 +178,14 @@ export function AuditLogsActions({
       }, { errorMessage: t('audit_logs.error.redo') })
       markRedoConsumed(logId)
       await onRefresh()
+      flash(t('audit_logs.actions.redo_success', describeAction(item)), 'success')
     } catch (err) {
       logger.error('Redo action failed', { err })
       onRedoError?.(resolveServerReason(err))
     } finally {
       setRedoingId(null)
     }
-  }, [onRefresh, onRedoError, t])
+  }, [onRefresh, onRedoError, t, describeAction])
 
   const columns = React.useMemo<ColumnDef<ActionLogItem, unknown>[]>(() => [
     {
@@ -168,7 +196,7 @@ export function AuditLogsActions({
         const summary = auditChangeSummary(item, t)
         return (
           <div className="max-w-72">
-            <div>{item.actionLabel || item.commandId}</div>
+            <div>{formatActionLabel(item, t)}</div>
             <div className="truncate text-xs text-muted-foreground" title={summary}>{summary}</div>
           </div>
         )
@@ -210,14 +238,14 @@ export function AuditLogsActions({
     {
       accessorKey: 'createdAt',
       header: t('audit_logs.actions.columns.when'),
-      cell: (info) => formatDate(info.getValue() as string),
+      cell: (info) => formatDate(info.getValue() as string, locale),
     },
     {
       accessorKey: 'executionState',
       header: t('audit_logs.actions.columns.status'),
       cell: (info) => auditExecutionState(info.row.original.executionState, t),
     },
-  ], [t, noneLabel])
+  ], [t, locale, noneLabel])
 
   const rowActions = React.useCallback((item: ActionLogItem) => {
     if (item.strippedAt) {
@@ -227,18 +255,17 @@ export function AuditLogsActions({
         </span>
       )
     }
-    const itemCanUndo = canUndoEntry(permissions, item.actorUserId)
     const itemCanRedo = canRedoEntry(permissions, item.actorUserId)
-    const canUndo = itemCanUndo && Boolean(item.undoToken) && item.executionState === 'done' && isLatestUndoableForItem(item)
+    const canUndo = canUndoItem(item)
     const showRedo = itemCanRedo && item.executionState === 'undone'
     const canRedo = showRedo && isRedoCandidate(item)
     if (!canUndo && !showRedo) return null
     const undoDisabled = undoingToken === item.undoToken || Boolean(redoingId)
     const redoDisabled = !canRedo || redoingId === item.id || Boolean(undoingToken)
-    const undoLabel = t('audit_logs.actions.undo_this')
-    const redoLabel = t('audit_logs.actions.redo_this')
-    const onUndo = () => { void handleUndo(item.undoToken) }
-    const onRedo = () => { void handleRedo(item.id) }
+    const undoLabel = t('audit_logs.actions.undo_record', describeAction(item))
+    const redoLabel = t('audit_logs.actions.redo_record', describeAction(item))
+    const onUndo = () => { void handleUndo(item) }
+    const onRedo = () => { void handleRedo(item) }
     const items: RowActionItem[] = []
     if (canUndo && !undoDisabled) items.push({ id: 'undo', label: undoLabel, onSelect: onUndo })
     if (canRedo && !redoDisabled) items.push({ id: 'redo', label: redoLabel, onSelect: onRedo })
@@ -272,14 +299,14 @@ export function AuditLogsActions({
         ) : null}
       </AuditLogRowActions>
     )
-  }, [t, handleUndo, handleRedo, isLatestUndoableForItem, isRedoCandidate, undoingToken, redoingId, permissions])
+  }, [t, handleUndo, handleRedo, canUndoItem, isRedoCandidate, undoingToken, redoingId, permissions, describeAction])
 
-  const undoButton = latestUndoable?.undoToken && canUndoEntry(permissions, latestUndoable.actorUserId) ? (
+  const undoButton = latestUndoable ? (
     <Button
       type="button"
       variant="secondary"
       size="sm"
-      onClick={() => { void handleUndo(latestUndoable.undoToken) }}
+      onClick={() => { void handleUndo(latestUndoable) }}
       disabled={Boolean(undoingToken) || Boolean(redoingId)}
     >
       {undoingToken ? t('audit_logs.actions.undoing') : t('audit_logs.actions.undo')}
@@ -313,6 +340,7 @@ export function AuditLogsActions({
         isLoading={Boolean(isLoading) || Boolean(undoingToken) || Boolean(redoingId)}
         onRowClick={(item) => setSelected(item)}
         pagination={pagination}
+        exporter={exporter}
       />
       {selected ? (
         <ActionLogDetailsDialog
@@ -331,11 +359,6 @@ function buildResourceKey(item: { resourceKind?: string | null; resourceId?: str
   return `${kind}::${id}`
 }
 
-function formatDate(value: string) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(date)
+function formatDate(value: string, locale?: string) {
+  return formatDisplayDateTime(value, locale) ?? value
 }

@@ -90,6 +90,11 @@ export class WebhookEntity {
 @Index({ properties: ['organizationId', 'tenantId', 'createdAt'] })
 @Index({ properties: ['webhookId', 'createdAt'] })
 @Index({ properties: ['eventType', 'organizationId'] })
+@Index({
+  name: 'webhook_deliveries_terminal_updated_at_idx',
+  expression: (columns, table, indexName) =>
+    quote`create index ${indexName} on ${table} (${columns.updatedAt}) where ${columns.status} in ('delivered', 'failed', 'expired')`,
+})
 export class WebhookDeliveryEntity {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -213,6 +218,11 @@ export class WebhookInboundReceiptEntity {
 @Index({ properties: ['sourceKey', 'status', 'createdAt'] })
 @Index({ properties: ['organizationId', 'tenantId', 'createdAt'] })
 @Index({ properties: ['externalMessageId'] })
+@Index({
+  name: 'webhook_ingestions_terminal_updated_at_idx',
+  expression: (columns, table, indexName) =>
+    quote`create index ${indexName} on ${table} (${columns.updatedAt}) where ${columns.status} in ('processed', 'failed', 'duplicate')`,
+})
 export class WebhookIngestionEntity {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -249,6 +259,12 @@ export class WebhookIngestionEntity {
 
   @Property({ name: 'duration_ms', type: 'int', nullable: true })
   durationMs?: number | null
+
+  @Property({ name: 'claim_token', type: 'uuid', nullable: true })
+  claimToken?: string | null
+
+  @Property({ name: 'claim_expires_at', type: Date, nullable: true })
+  claimExpiresAt?: Date | null
 
   @Property({ name: 'organization_id', type: 'uuid' })
   organizationId!: string

@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { Users, GitBranch, Handshake, Clock, History, Paperclip, MapPin } from 'lucide-react'
+import { Users, GitBranch, Handshake, Clock, History, Paperclip, MapPin, IdCard } from 'lucide-react'
 import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
@@ -11,7 +11,7 @@ import { useDealsAccess } from './useDealsAccess'
 import { usePeopleAccess } from './usePeopleAccess'
 import { DetailTabRail } from './DetailTabRail'
 
-export const COMPANY_DETAIL_TAB_IDS = ['people', 'hierarchy', 'deals', 'activity-log', 'changelog', 'files', 'addresses'] as const
+export const COMPANY_DETAIL_TAB_IDS = ['people', 'hierarchy', 'deals', 'activity-log', 'changelog', 'files', 'addresses', 'identifiers'] as const
 
 export type CompanyTabId =
   | 'people'
@@ -21,6 +21,7 @@ export type CompanyTabId =
   | 'changelog'
   | 'files'
   | 'addresses'
+  | 'identifiers'
   | string
 
 type TabDef = {
@@ -38,6 +39,7 @@ export type CompanyDetailTabsProps = {
   onTabChange: (tab: CompanyTabId) => void
   injectedTabs?: Array<{ id: string; label: string; icon?: string; priority?: number }>
   isLoadingInjectedTabs?: boolean
+  isAccessReady?: boolean
   hiddenTabIds?: string[]
   peopleCount?: number
   dealsCount?: number
@@ -73,6 +75,7 @@ function DefaultCompanyDetailTabs({
   onTabChange,
   injectedTabs = [],
   isLoadingInjectedTabs = false,
+  isAccessReady = true,
   hiddenTabIds = [],
   peopleCount = 0,
   dealsCount = 0,
@@ -82,8 +85,8 @@ function DefaultCompanyDetailTabs({
   children,
 }: CompanyDetailTabsProps) {
   const t = useT()
-  const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
-  const { canViewPeople } = usePeopleAccess()
+  const { canViewDeals, isReady: isDealsAccessReady = true } = useDealsAccess()
+  const { canViewPeople, isReady: isPeopleAccessReady = true } = usePeopleAccess()
 
   const builtInTabs: TabDef[] = React.useMemo(
     () => [
@@ -135,6 +138,11 @@ function DefaultCompanyDetailTabs({
         label: t('customers.companies.detail.tabs.addresses', 'Addresses'),
         icon: <MapPin className="size-4" />,
       },
+      {
+        id: 'identifiers',
+        label: t('customers.companies.detail.tabs.identifiers'),
+        icon: <IdCard className="size-4" aria-hidden />,
+      },
     ],
     [t, canViewPeople, canViewDeals, peopleCount, dealsCount, activitiesCount, filesCount],
   )
@@ -155,10 +163,10 @@ function DefaultCompanyDetailTabs({
   }, [builtInTabs, hiddenTabIds, injectedTabs])
 
   React.useEffect(() => {
-    if (isLoadingInjectedTabs || !isDealsAccessReady || allTabs.some((tab) => tab.id === activeTab)) return
+    if (isLoadingInjectedTabs || !isAccessReady || !isDealsAccessReady || !isPeopleAccessReady || allTabs.some((tab) => tab.id === activeTab)) return
     const fallback = allTabs[0]?.id
     if (fallback) onTabChange(fallback)
-  }, [activeTab, allTabs, isLoadingInjectedTabs, onTabChange, isDealsAccessReady])
+  }, [activeTab, allTabs, isAccessReady, isLoadingInjectedTabs, onTabChange, isDealsAccessReady, isPeopleAccessReady])
 
   return (
     <DetailTabRail

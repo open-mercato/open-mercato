@@ -15,6 +15,8 @@ import { POST as retryInstance } from '../instances/[id]/retry/route'
 import { GET as getInstanceEvents } from '../instances/[id]/events/route'
 import { WorkflowInstance, WorkflowDefinition, WorkflowEvent } from '../../data/entities'
 import * as workflowExecutor from '../../lib/workflow-executor'
+import { interpolateVariables } from '../../lib/activity-executor'
+import { resolveTaskAssignment } from '../../lib/task-resolution'
 import {
   expectListHandlerOmitsOrganizationForWildcardScope,
   expectListHandlerScopesToFilterIds,
@@ -805,6 +807,12 @@ describe('Workflow Instances API', () => {
         }),
         mockContainer,
       )
+      const startedOptions = (workflowExecutor.startWorkflow as jest.Mock).mock.calls[0][1]
+      const instance = { ...mockInstance, metadata: startedOptions.metadata }
+      const assignment = resolveTaskAssignment({
+        assignedTo: '{{workflow.initiatedBy}}', assignedToRoles: ['reviewers'],
+      }, (value) => interpolateVariables(value, { initiatedBy: 'spoofed-user' }, instance))
+      expect(assignment).toMatchObject({ assignedTo: testUserId, assignedToRoles: ['reviewers'], fellBackToRoles: false })
     })
 
     test('should ignore client-supplied initiatedBy metadata', async () => {
@@ -844,6 +852,67 @@ describe('Workflow Instances API', () => {
         testInstanceId,
         { userId: testUserId }
       )
+    })
+
+    test('should strip reserved sub-workflow parent labels from client metadata while keeping custom labels (#13906)', async () => {
+      (workflowExecutor.startWorkflow as jest.Mock).mockResolvedValue(mockInstance);
+      (workflowExecutor.executeWorkflow as jest.Mock).mockResolvedValue(mockExecutionResult)
+
+      const request = new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({
+          workflowId: 'checkout',
+          initialContext: { approved: true },
+          metadata: {
+            entityType: 'order',
+            labels: {
+              parentInstanceId: '00000000-0000-4000-8000-000000000010',
+              parentStepId: 'approval',
+              parentStepInstanceId: '00000000-0000-4000-8000-000000000011',
+              customTag: 'keep-me',
+            },
+          },
+        }),
+      })
+
+      const response = await startInstance(request)
+      expect(response.status).toBe(201)
+
+      const startedOptions = (workflowExecutor.startWorkflow as jest.Mock).mock.calls[0][1]
+      expect(startedOptions.metadata).toEqual({
+        entityType: 'order',
+        labels: { customTag: 'keep-me' },
+        initiatedBy: testUserId,
+      })
+    })
+
+    test('should omit metadata.labels when client only sends reserved sub-workflow parent labels (#13906)', async () => {
+      (workflowExecutor.startWorkflow as jest.Mock).mockResolvedValue(mockInstance);
+      (workflowExecutor.executeWorkflow as jest.Mock).mockResolvedValue(mockExecutionResult)
+
+      const request = new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({
+          workflowId: 'checkout',
+          initialContext: { approved: true },
+          metadata: {
+            labels: {
+              parentInstanceId: '00000000-0000-4000-8000-000000000010',
+              parentStepId: 'approval',
+              parentStepInstanceId: '00000000-0000-4000-8000-000000000011',
+            },
+          },
+        }),
+      })
+
+      const response = await startInstance(request)
+      expect(response.status).toBe(201)
+
+      const startedOptions = (workflowExecutor.startWorkflow as jest.Mock).mock.calls[0][1]
+      expect(startedOptions.metadata).toEqual({
+        initiatedBy: testUserId,
+      })
+      expect(startedOptions.metadata).not.toHaveProperty('labels')
     })
 
     test('should require create permission', async () => {

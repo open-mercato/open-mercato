@@ -1,6 +1,11 @@
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
-import { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server.js'
+import { isCustomerPortalAccessError, requireCustomerPortalEnabled } from './portalAccess'
 import { verifyAudienceJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
+import {
+  CUSTOMER_AUTH_COOKIE_NAME,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CUSTOMER_JWT_AUDIENCE } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
@@ -114,6 +119,8 @@ export async function validateUserState(
     return { valid: false }
   }
 
+  await requireCustomerPortalEnabled(container, currentTenantId)
+
   const { CustomerRbacService } = await import(
     '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
   )
@@ -143,14 +150,10 @@ async function readCustomerAuthFromRequest(req: Request): Promise<CustomerAuthCo
     token = authHeader.slice(7).trim()
   }
   if (!token) {
-    const cookieValue = readCookieFromHeader(cookieHeader, 'customer_auth_token')
-    if (cookieValue) {
-      try {
-        token = decodeURIComponent(cookieValue)
-      } catch {
-        // Malformed percent-encoding; use raw value
-        token = cookieValue
-      }
+    const cookieRead = readUniqueSessionCookieFromHeader(cookieHeader, CUSTOMER_AUTH_COOKIE_NAME)
+    if (cookieRead.status === 'duplicate') return null
+    if (cookieRead.status === 'present') {
+      token = cookieRead.value
     }
   }
   if (!token) return null
@@ -215,12 +218,13 @@ async function readCustomerAuthFromRequest(req: Request): Promise<CustomerAuthCo
             isPortalAdmin: userState.isPortalAdmin,
           }
         } catch (error) {
+          if (isCustomerPortalAccessError(error)) throw error
           throw new CustomerAuthUnavailableError(error)
         }
       },
     )
   } catch (error) {
-    if (error instanceof CustomerAuthUnavailableError) throw error
+    if (isCustomerPortalAccessError(error) || error instanceof CustomerAuthUnavailableError) throw error
     // Invalid or expired JWT — treat as unauthenticated
     return null
   }
@@ -238,21 +242,33 @@ export class CustomerAuthUnavailableError extends Error {
   }
 }
 
-export async function resolveCustomerAuthFromRequestDetailed(req: Request): Promise<CustomerAuthResolution> {
+type CustomerAuthRequestOptions = { throwOnPortalUnavailable?: boolean }
+
+export async function resolveCustomerAuthFromRequestDetailed(
+  req: Request,
+  options?: CustomerAuthRequestOptions,
+): Promise<CustomerAuthResolution> {
   try {
     const auth = await readCustomerAuthFromRequest(req)
     return { auth, status: auth ? 'authenticated' : 'unauthenticated' }
-  } catch {
+  } catch (error) {
+    if (isCustomerPortalAccessError(error)) {
+      if (options?.throwOnPortalUnavailable) throw error
+      if (error.status === 403) return { auth: null, status: 'unauthenticated' }
+    }
     return { auth: null, status: 'error' }
   }
 }
 
-export async function getCustomerAuthFromRequest(req: Request): Promise<CustomerAuthContext | null> {
-  return (await resolveCustomerAuthFromRequestDetailed(req)).auth
+export async function getCustomerAuthFromRequest(
+  req: Request,
+  options?: CustomerAuthRequestOptions,
+): Promise<CustomerAuthContext | null> {
+  return (await resolveCustomerAuthFromRequestDetailed(req, options)).auth
 }
 
 export async function requireCustomerAuth(req: Request): Promise<CustomerAuthContext> {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     throw NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }

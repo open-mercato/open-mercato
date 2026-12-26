@@ -40,6 +40,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { asAddressValues, selectAddressValuesForCopy } from './addressCustomValueClient'
 import { handleSectionMutationError, salesDocumentMutationVersion } from './optimisticLock'
+import { useSalesDocumentMutation } from './useSalesDocumentMutation'
 
 const logger = createLogger('sales')
 
@@ -211,6 +212,28 @@ function readStringField(item: Record<string, unknown>, keys: string[]): string 
   return null
 }
 
+const ADDRESS_NOT_FOUND_KEY = 'sales.document.address.not_found'
+const ADDRESS_NOT_FOUND_FALLBACK = 'This address was removed or is no longer available. Refreshing the list.'
+
+function isAddressNotFoundError(err: unknown, translatedMessage: string): boolean {
+  if (!err || typeof err !== 'object') return false
+  const record = err as { code?: unknown; error?: unknown; message?: unknown }
+  return (
+    record.code === ADDRESS_NOT_FOUND_KEY ||
+    record.error === ADDRESS_NOT_FOUND_KEY ||
+    record.message === ADDRESS_NOT_FOUND_KEY ||
+    record.error === translatedMessage ||
+    record.message === translatedMessage
+  )
+}
+
+function focusFirstEditableAdditionalControl(container: HTMLElement): void {
+  const firstControl = container.querySelector<HTMLElement>(
+    'input:not([disabled]):not([type="hidden"]):not([aria-hidden="true"]):not([tabindex="-1"]), textarea:not([disabled]):not([aria-hidden="true"]):not([tabindex="-1"]), select:not([disabled]):not([aria-hidden="true"]):not([tabindex="-1"]), [role="combobox"]:not([disabled]):not([aria-hidden="true"]):not([tabindex="-1"])',
+  )
+  ;(firstControl ?? container).focus()
+}
+
 function mapApiAddress(item: Record<string, unknown>, format: AddressFormatStrategy): AddressOption | null {
   const id = typeof item.id === 'string' ? item.id : null
   if (!id) return null
@@ -345,60 +368,147 @@ export function SalesDocumentAddressesSection({
   const editingAddressId = editingAddress?.id
   const [editingDraft, setEditingDraft] = React.useState<AddressEditorDraft>(emptyDraft)
   const [editingSaving, setEditingSaving] = React.useState(false)
+  const runDocumentMutation = useSalesDocumentMutation(kind, documentId)
   const mutationContextId = React.useMemo(
     () => `sales-document-addresses:${kind}:${documentId}`,
     [documentId, kind],
   )
-  const resourceKind = React.useMemo(() => (kind === 'order' ? 'sales.order' : 'sales.quote'), [kind])
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
     resourceKind: string
-    resourceId: string
+    resourceId?: string
     kind: 'order' | 'quote'
     retryLastMutation: () => Promise<boolean>
   }>({
     contextId: mutationContextId,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
-  const mutationContext = React.useMemo(
-    () => ({
-      formId: mutationContextId,
-      resourceKind,
-      resourceId: documentId,
-      kind,
-      retryLastMutation,
-    }),
-    [documentId, kind, mutationContextId, resourceKind, retryLastMutation],
-  )
   const runGuardedMutation = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload: Record<string, unknown>) =>
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload: Record<string, unknown>,
+      options?: { resourceId?: string; onSuccess?: () => void | Promise<void> },
+    ) =>
       runMutation({
         operation,
         mutationPayload,
-        context: mutationContext,
+        ...(options?.onSuccess ? { onSuccess: options.onSuccess } : {}),
+        context: {
+          formId: mutationContextId,
+          resourceKind: 'sales.document_address',
+          ...(options?.resourceId ? { resourceId: options.resourceId } : {}),
+          kind,
+          retryLastMutation,
+        },
       }),
-    [mutationContext, runMutation],
+    [kind, mutationContextId, retryLastMutation, runMutation],
   )
 
   const customerRequired = !customersEnabled || !customerId
-  const hasSavedAddresses = addressOptions.length > 0
-  // With no saved addresses the only thing the form can do is define a new one, so it
+  const assignedCustomerAddressIds = React.useMemo(() => {
+    const ids = new Set<string>()
+    for (const entry of documentAddresses) {
+      if (entry.customerAddressId) ids.add(entry.customerAddressId)
+    }
+    return ids
+  }, [documentAddresses])
+  const availableAdditionalAddressOptions = React.useMemo(
+    () => addressOptions.filter((option) => !assignedCustomerAddressIds.has(option.id)),
+    [addressOptions, assignedCustomerAddressIds],
+  )
+  const hasAvailableAdditionalAddresses = availableAdditionalAddressOptions.length > 0
+  // With no available saved addresses the only thing the form can do is define a new one, so it
   // opens straight on the address fields instead of an empty select (#6194). The choice
-  // follows the saved addresses as they load, until the user picks a side themselves.
+  // follows the saved addresses as they load, until the user picks a side or starts editing (#8881).
   const additionalModeTouchedRef = React.useRef(false)
+  const additionalFormRef = React.useRef<HTMLDivElement | null>(null)
+  const additionalAddButtonRef = React.useRef<HTMLButtonElement | null>(null)
+  const additionalEmptyStateRef = React.useRef<HTMLDivElement | null>(null)
+  const wasAdditionalFormOpenRef = React.useRef(false)
+  const restoreAdditionalFocusRef = React.useRef(false)
+  const wasAdditionalUseCustomRef = React.useRef(false)
+  const additionalUseCustomRef = React.useRef(additionalUseCustom)
+  additionalUseCustomRef.current = additionalUseCustom
+  const additionalFieldsReset = additionalFields.reset
   const openAdditionalForm = React.useCallback(() => {
+    const nextUseCustom = !hasAvailableAdditionalAddresses
     additionalModeTouchedRef.current = false
-    setAdditionalUseCustom(!hasSavedAddresses)
+    additionalUseCustomRef.current = nextUseCustom
+    setAdditionalUseCustom(nextUseCustom)
     setAdditionalSelectedId('')
-    additionalFields.reset()
+    additionalFieldsReset()
     setAdditionalCopySource(null)
     setAdditionalFormOpen(true)
-  }, [additionalFields.reset, hasSavedAddresses])
+  }, [additionalFieldsReset, hasAvailableAdditionalAddresses])
+  const closeAdditionalForm = React.useCallback((restoreFocus = true) => {
+    additionalModeTouchedRef.current = false
+    additionalUseCustomRef.current = false
+    setAdditionalFormOpen(false)
+    setAdditionalUseCustom(false)
+    setAdditionalSelectedId('')
+    setAdditionalDraft(emptyDraft)
+    additionalFieldsReset()
+    setAdditionalCopySource(null)
+    if (restoreFocus) restoreAdditionalFocusRef.current = true
+  }, [additionalFieldsReset])
   React.useEffect(() => {
     if (!additionalFormOpen || addressesLoading) return
-    if (!hasSavedAddresses) setAdditionalUseCustom(true)
-    else if (!additionalModeTouchedRef.current) setAdditionalUseCustom(false)
-  }, [additionalFormOpen, addressesLoading, hasSavedAddresses])
+    if (!hasAvailableAdditionalAddresses) {
+      additionalUseCustomRef.current = true
+      setAdditionalUseCustom(true)
+    } else if (!additionalModeTouchedRef.current) {
+      additionalUseCustomRef.current = false
+      setAdditionalUseCustom(false)
+    }
+  }, [additionalFormOpen, addressesLoading, hasAvailableAdditionalAddresses])
+  React.useEffect(() => {
+    if (!additionalSelectedId || !assignedCustomerAddressIds.has(additionalSelectedId)) return
+    setAdditionalSelectedId('')
+    if (!additionalUseCustom) {
+      additionalFieldsReset()
+      setAdditionalCopySource(null)
+    }
+  }, [additionalFieldsReset, additionalSelectedId, additionalUseCustom, assignedCustomerAddressIds])
+  React.useEffect(() => {
+    const wasOpen = wasAdditionalFormOpenRef.current
+    const wasCustom = wasAdditionalUseCustomRef.current
+    wasAdditionalFormOpenRef.current = additionalFormOpen
+    wasAdditionalUseCustomRef.current = additionalUseCustom
+    if (additionalFormOpen && !wasOpen) {
+      const container = additionalFormRef.current
+      if (!container) return
+      const checkedRadio = container.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([disabled])')
+      if (checkedRadio) {
+        checkedRadio.focus()
+        return
+      }
+      focusFirstEditableAdditionalControl(container)
+      return
+    }
+    if (additionalFormOpen && wasOpen && wasCustom !== additionalUseCustom) {
+      const active = document.activeElement
+      if (!active || active === document.body) {
+        const container = additionalFormRef.current
+        if (!container) return
+        if (!additionalUseCustom && !additionalModeTouchedRef.current) {
+          container.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([disabled])')?.focus()
+        } else if (additionalUseCustom) {
+          focusFirstEditableAdditionalControl(container)
+        }
+      }
+      return
+    }
+    if (!additionalFormOpen && wasOpen && restoreAdditionalFocusRef.current) {
+      restoreAdditionalFocusRef.current = false
+      const headerButton = additionalAddButtonRef.current
+      if (headerButton && !headerButton.disabled) {
+        headerButton.focus()
+        return
+      }
+      const emptyButton = additionalEmptyStateRef.current?.querySelector<HTMLButtonElement>('button:not([disabled])')
+      emptyButton?.focus()
+    }
+  }, [additionalFormOpen, additionalUseCustom])
   const addressOptionsMap = React.useMemo(() => {
     const map = new Map<string, AddressOption>()
     addressOptions.forEach((entry) => map.set(entry.id, entry))
@@ -763,10 +873,14 @@ export function SalesDocumentAddressesSection({
 
       if (additionalUseCustom) {
         const normalized = normalizeAddressDraft(additionalDraft)
+        if (!normalized?.addressLine1) {
+          flash(t('sales.documents.detail.addresses.line1Required', 'Add address line 1 to continue.'), 'error')
+          return
+        }
         name = normalized?.name ?? undefined
         purpose = normalized?.purpose ?? undefined
         resolvedValue = {
-          addressLine1: normalized?.addressLine1 ?? normalized?.name ?? 'Address',
+          addressLine1: normalized.addressLine1,
           addressLine2: normalized?.addressLine2 ?? null,
           buildingNumber: normalized?.buildingNumber ?? null,
           flatNumber: normalized?.flatNumber ?? null,
@@ -808,39 +922,42 @@ export function SalesDocumentAddressesSection({
         country: resolvedValue.country ?? undefined,
         companyName: resolvedValue.companyName ?? undefined,
       }
-      const call = await runGuardedMutation(
-        () => apiCallOrThrow<Record<string, unknown>>('/api/sales/document-addresses', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }, { errorMessage: t('sales.documents.detail.addresses.saveError', 'Failed to update addresses.') }),
-        payload,
-      )
-
-      const savedId = typeof call.result?.id === 'string' ? call.result.id : null
+      let savedId: string | null = null
       const assignedValue = resolvedValue
-
-      setDocumentAddresses((prev) => [
-        {
-          id: savedId ?? `temp-${Date.now()}`,
-          value: assignedValue,
-          summary: resolveAddressSummary(assignedValue),
-          customerAddressId: customerAddressId ?? null,
-          name: name ?? null,
-          purpose: purpose ?? null,
-          companyName: assignedValue.companyName ?? null,
+      await runGuardedMutation(
+        async () => {
+          const call = await apiCallOrThrow<Record<string, unknown>>('/api/sales/document-addresses', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }, { errorMessage: t('sales.documents.detail.addresses.saveError', 'Failed to update addresses.') })
+          savedId = typeof call.result?.id === 'string' ? call.result.id : null
+          return call
         },
-        ...prev.filter((entry) => !savedId || entry.id !== savedId),
-      ])
-      if (additionalUseCustom || (customerAddressId && !addressOptionsMap.has(customerAddressId))) {
-        loadAddresses(customerId).catch(() => {})
-      }
-      setAdditionalFormOpen(false)
-      setAdditionalUseCustom(false)
-      setAdditionalSelectedId('')
-      setAdditionalDraft(emptyDraft)
-      await loadDocumentAddresses()
-      flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
+        payload,
+        {
+          onSuccess: async () => {
+            setDocumentAddresses((prev) => [
+              {
+                id: savedId ?? `temp-${Date.now()}`,
+                value: assignedValue,
+                summary: resolveAddressSummary(assignedValue),
+                customerAddressId: customerAddressId ?? null,
+                name: name ?? null,
+                purpose: purpose ?? null,
+                companyName: assignedValue.companyName ?? null,
+              },
+              ...prev.filter((entry) => !savedId || entry.id !== savedId),
+            ])
+            if (additionalUseCustom || (customerAddressId && !addressOptionsMap.has(customerAddressId))) {
+              loadAddresses(customerId).catch(() => {})
+            }
+            closeAdditionalForm(true)
+            await loadDocumentAddresses()
+            flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
+          },
+        },
+      )
     } catch (err) {
       if (additionalFields.showErrors(err)) return
       const message =
@@ -858,6 +975,7 @@ export function SalesDocumentAddressesSection({
     additionalFields,
     additionalFieldsBlocked,
     addressOptionsMap,
+    closeAdditionalForm,
     copyAdditionalFields,
     customerId,
     customerRequired,
@@ -942,29 +1060,41 @@ export function SalesDocumentAddressesSection({
             ),
           ),
         payload,
+        {
+          resourceId: editingAddress.id,
+          onSuccess: async () => {
+            setDocumentAddresses((prev) =>
+              prev.map((entry) =>
+                entry.id === editingAddressId
+                  ? {
+                      ...entry,
+                      value: updatedValue,
+                      summary: resolveAddressSummary(updatedValue),
+                      name: nameValue,
+                      purpose: purposeValue,
+                      companyName: updatedValue.companyName ?? null,
+                    }
+                  : entry
+              )
+            )
+            await loadDocumentAddresses()
+            flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
+            handleCancelEdit()
+          },
+        },
       )
-      setDocumentAddresses((prev) =>
-        prev.map((entry) =>
-          entry.id === editingAddressId
-            ? {
-                ...entry,
-                value: updatedValue,
-                summary: resolveAddressSummary(updatedValue),
-                name: nameValue,
-                purpose: purposeValue,
-                companyName: updatedValue.companyName ?? null,
-              }
-            : entry
-        )
-      )
-      await loadDocumentAddresses()
-      flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
-      handleCancelEdit()
     } catch (err) {
       if (surfaceRecordConflict(err, t, { onRefresh: () => {
         handleCancelEdit()
         void loadDocumentAddresses()
       } }) || editingFields.showErrors(err)) return
+      const addressNotFoundMessage = t(ADDRESS_NOT_FOUND_KEY, ADDRESS_NOT_FOUND_FALLBACK)
+      if (isAddressNotFoundError(err, addressNotFoundMessage)) {
+        flash(addressNotFoundMessage, 'error')
+        handleCancelEdit()
+        void loadDocumentAddresses()
+        return
+      }
       const message =
         err instanceof Error && err.message
           ? err.message
@@ -981,7 +1111,7 @@ export function SalesDocumentAddressesSection({
       const entry = documentAddresses.find((address) => address.id === id)
       const confirmMessage = t(
         'sales.documents.detail.addresses.deleteConfirm',
-        'This will permanently remove this address from the document. Continue?'
+        'Remove this address from the document? You can restore it from Audit Logs.'
       )
       const confirmed = await confirm({
         title: confirmMessage,
@@ -1009,14 +1139,28 @@ export function SalesDocumentAddressesSection({
               ),
             ),
           payload,
+          {
+            resourceId: id,
+            onSuccess: () => {
+              setDocumentAddresses((prev) => prev.filter((item) => item.id !== id))
+              if (editingAddressId === id) {
+                handleCancelEdit()
+              }
+              flash(t('sales.documents.detail.addresses.removed', 'Address unassigned.'), 'success')
+            },
+          },
         )
-        setDocumentAddresses((prev) => prev.filter((entry) => entry.id !== id))
-        if (editingAddressId === id) {
-          handleCancelEdit()
-        }
-        flash(t('sales.documents.detail.addresses.removed', 'Address unassigned.'), 'success')
       } catch (err) {
         if (surfaceRecordConflict(err, t, { onRefresh: loadDocumentAddresses })) return
+        const addressNotFoundMessage = t(ADDRESS_NOT_FOUND_KEY, ADDRESS_NOT_FOUND_FALLBACK)
+        if (isAddressNotFoundError(err, addressNotFoundMessage)) {
+          flash(addressNotFoundMessage, 'error')
+          if (editingAddressId === id) {
+            handleCancelEdit()
+          }
+          void loadDocumentAddresses()
+          return
+        }
         const message =
           err instanceof Error && err.message
             ? err.message
@@ -1097,10 +1241,7 @@ export function SalesDocumentAddressesSection({
           purpose: shippingSnapshot.purpose ?? undefined,
           isPrimary: shippingSnapshot.isPrimary ?? undefined,
         }
-        const res = await runGuardedMutation(
-          () => createCrud<{ id?: string }>('customers/addresses', customerAddress),
-          customerAddress,
-        )
+        const res = await createCrud<{ id?: string }>('customers/addresses', customerAddress)
         if (res?.result?.id) shippingId = res.result.id
       }
 
@@ -1119,10 +1260,7 @@ export function SalesDocumentAddressesSection({
           purpose: billingSnapshot.purpose ?? undefined,
           isPrimary: billingSnapshot.isPrimary ?? undefined,
         }
-        const res = await runGuardedMutation(
-          () => createCrud<{ id?: string }>('customers/addresses', customerAddress),
-          customerAddress,
-        )
+        const res = await createCrud<{ id?: string }>('customers/addresses', customerAddress)
         if (res?.result?.id) billingId = res.result.id
       }
 
@@ -1136,40 +1274,49 @@ export function SalesDocumentAddressesSection({
       payload.billingAddressId = billingSnapshot ? null : billingId
 
       const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
-      const call = await runGuardedMutation(
-        () =>
-          withScopedApiRequestHeaders(buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt ?? updatedAt }, t)), () =>
-            apiCallOrThrow<Record<string, unknown>>(
-              endpoint,
-              {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-              },
-              { errorMessage: t('sales.documents.detail.updateError', 'Failed to update document.') },
-            ),
-          ),
+      let savedResult: Record<string, unknown> = {}
+      await runDocumentMutation(
+        async () => {
+          const call = await withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt ?? updatedAt }, t)),
+            () =>
+              apiCallOrThrow<Record<string, unknown>>(
+                endpoint,
+                {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                },
+                { errorMessage: t('sales.documents.detail.updateError', 'Failed to update document.') },
+              ),
+          )
+          savedResult = call.result ?? {}
+          return call
+        },
         payload,
+        {
+          onSuccess: async () => {
+            onUpdated?.({
+              shippingAddressId: (savedResult.shippingAddressId as string | null | undefined) ?? (payload.shippingAddressId as string | null | undefined) ?? null,
+              billingAddressId: (savedResult.billingAddressId as string | null | undefined) ?? (payload.billingAddressId as string | null | undefined) ?? null,
+              shippingAddressSnapshot:
+                (savedResult.shippingAddressSnapshot as Record<string, unknown> | null | undefined) ??
+                (payload.shippingAddressSnapshot as Record<string, unknown> | null | undefined) ??
+                null,
+              billingAddressSnapshot:
+                (savedResult.billingAddressSnapshot as Record<string, unknown> | null | undefined) ??
+                (payload.billingAddressSnapshot as Record<string, unknown> | null | undefined) ??
+                null,
+              ...(typeof savedResult.updatedAt === 'string' && savedResult.updatedAt.length > 0 ? { updatedAt: savedResult.updatedAt } : {}),
+            })
+            if (onReload) await onReload()
+            if (customerId) {
+              loadAddresses(customerId).catch(() => {})
+            }
+            flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
+          },
+        },
       )
-      const result = call.result ?? {}
-      if (onReload) await onReload()
-      else onUpdated?.({
-        shippingAddressId: (result.shippingAddressId as string | null | undefined) ?? (payload.shippingAddressId as string | null | undefined) ?? null,
-        billingAddressId: (result.billingAddressId as string | null | undefined) ?? (payload.billingAddressId as string | null | undefined) ?? null,
-        shippingAddressSnapshot:
-          (result.shippingAddressSnapshot as Record<string, unknown> | null | undefined) ??
-          (payload.shippingAddressSnapshot as Record<string, unknown> | null | undefined) ??
-          null,
-        billingAddressSnapshot:
-          (result.billingAddressSnapshot as Record<string, unknown> | null | undefined) ??
-          (payload.billingAddressSnapshot as Record<string, unknown> | null | undefined) ??
-          null,
-        ...(typeof result.updatedAt === 'string' && result.updatedAt.length > 0 ? { updatedAt: result.updatedAt } : {}),
-      })
-      if (customerId) {
-        loadAddresses(customerId).catch(() => {})
-      }
-      flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
     } catch (err) {
       if (handleSectionMutationError(err, t, () => {
         void Promise.resolve(onReload?.()).catch((reloadError) => {
@@ -1220,7 +1367,7 @@ export function SalesDocumentAddressesSection({
     shippingFields,
     t,
     loadAddresses,
-    runGuardedMutation,
+    runDocumentMutation,
     useCustomBilling,
     useCustomShipping,
     updatedAt,
@@ -1231,12 +1378,48 @@ export function SalesDocumentAddressesSection({
     setSource(id)
   }
 
-  const renderCustomFields = (fields: typeof shippingFields, busy: boolean, structure = fieldStructure, recordId?: string) => (
+  const handleAdditionalModeChange = (next: string) => {
+    const nextIsCustom = next === 'new'
+    additionalModeTouchedRef.current = true
+    additionalUseCustomRef.current = nextIsCustom
+    setAdditionalUseCustom(nextIsCustom)
+    if (next === 'saved') previewSelectedAddress(additionalSelectedId, additionalFields, setAdditionalCopySource)
+    else {
+      additionalFieldsReset()
+      setAdditionalCopySource(null)
+    }
+  }
+
+  const handleAdditionalModeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (customerRequired || locked) return
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'ArrowDown'
+    ) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    const next = additionalUseCustomRef.current ? 'saved' : 'new'
+    handleAdditionalModeChange(next)
+    event.currentTarget.querySelector<HTMLElement>(`[role="radio"][value="${next}"]`)?.focus()
+  }
+
+  const renderCustomFields = (
+    fields: typeof shippingFields,
+    busy: boolean,
+    structure = fieldStructure,
+    recordId?: string,
+    onValueChange?: (key: string, value: unknown) => void,
+  ) => (
     <AddressCustomFieldEditor
       structure={structure}
       labels={fieldLabels}
       values={fields.values}
-      onChange={fields.onChange}
+      onChange={onValueChange ?? fields.onChange}
       errors={fields.errors}
       disabled={locked || busy}
       recordId={recordId}
@@ -1247,7 +1430,8 @@ export function SalesDocumentAddressesSection({
     value: string,
     options: AddressOption[],
     onChange: (next: string | null) => void,
-    disabled: boolean
+    disabled: boolean,
+    ariaLabel?: string,
   ) => {
     const selectedOption = options.find((addr) => addr.id === value) ?? null
     const selectedLabel = selectedOption
@@ -1266,7 +1450,7 @@ export function SalesDocumentAddressesSection({
         onValueChange={(next) => onChange(next || null)}
         disabled={disabled}
       >
-        <SelectTrigger>
+        <SelectTrigger aria-label={ariaLabel}>
           <SelectValue
             placeholder={
               addressesLoading
@@ -1299,7 +1483,7 @@ export function SalesDocumentAddressesSection({
             label={lockedReason}
             className="md:col-span-2"
             action={
-              <Button size="sm" variant="outline" disabled>
+              <Button type="button" size="sm" variant="outline" className="h-auto whitespace-normal text-left" disabled>
                 {t('sales.documents.detail.addresses.blocked', 'Addresses cannot be changed for the current status.')}
               </Button>
             }
@@ -1348,7 +1532,8 @@ export function SalesDocumentAddressesSection({
                   setShippingAddressId(id)
                   previewSelectedAddress(id, shippingFields, setShippingCopySource)
                 },
-                addressesLoading || customerRequired || locked || customerFieldStructure.status === 'loading'
+                addressesLoading || customerRequired || locked || customerFieldStructure.status === 'loading',
+                t('sales.documents.form.shipping.title', 'Shipping address'),
               )
             : null}
           {useCustomShipping ? (
@@ -1416,7 +1601,8 @@ export function SalesDocumentAddressesSection({
                       setBillingAddressId(id)
                       previewSelectedAddress(id, billingFields, setBillingCopySource)
                     },
-                    addressesLoading || customerRequired || locked || customerFieldStructure.status === 'loading'
+                    addressesLoading || customerRequired || locked || customerFieldStructure.status === 'loading',
+                    t('sales.documents.form.billing.title', 'Billing address'),
                   )
                 : null}
               <SwitchField
@@ -1484,6 +1670,7 @@ export function SalesDocumentAddressesSection({
           </div>
           {documentAddressesLoading || documentAddresses.length > 0 || additionalFormOpen ? (
             <Button
+              ref={additionalAddButtonRef}
               type="button"
               variant="outline"
               size="sm"
@@ -1504,18 +1691,20 @@ export function SalesDocumentAddressesSection({
         ) : null}
 
         {!documentAddressesLoading && documentAddresses.length === 0 && !additionalFormOpen ? (
-          <TabEmptyState
-            title={t('sales.documents.detail.addresses.empty', 'No additional addresses yet.')}
-            description={t(
-              'sales.documents.detail.addresses.additionalHint',
-              'Assign extra customer addresses to this document.'
-            )}
-            action={{
-              label: t('sales.documents.detail.addresses.add', 'Add address'),
-              onClick: openAdditionalForm,
-              disabled: locked,
-            }}
-          />
+          <div ref={additionalEmptyStateRef}>
+            <TabEmptyState
+              title={t('sales.documents.detail.addresses.empty', 'No additional addresses yet.')}
+              description={t(
+                'sales.documents.detail.addresses.additionalHint',
+                'Assign extra customer addresses to this document.'
+              )}
+              action={{
+                label: t('sales.documents.detail.addresses.add', 'Add address'),
+                onClick: openAdditionalForm,
+                disabled: locked,
+              }}
+            />
+          </div>
         ) : null}
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -1625,7 +1814,12 @@ export function SalesDocumentAddressesSection({
         </div>
 
         {additionalFormOpen ? (
-          <div className="space-y-3 rounded border border-dashed p-3" data-testid="additional-address-form">
+          <div
+            ref={additionalFormRef}
+            tabIndex={-1}
+            className="space-y-3 rounded border border-dashed p-3 focus:outline-none"
+            data-testid="additional-address-form"
+          >
             <div className="flex flex-col gap-1 md:flex-row md:items-center md:justify-between">
               <p className="text-sm font-semibold">
                 {t('sales.documents.detail.addresses.new', 'Add a new address')}
@@ -1634,29 +1828,17 @@ export function SalesDocumentAddressesSection({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={() => {
-                  setAdditionalFormOpen(false)
-                  setAdditionalUseCustom(false)
-                  setAdditionalSelectedId('')
-                  setAdditionalDraft(emptyDraft)
-                }}
+                onClick={() => closeAdditionalForm(true)}
               >
                 {t('ui.detail.inline.cancel', 'Cancel')}
               </Button>
             </div>
 
-            {hasSavedAddresses ? (
+            {hasAvailableAdditionalAddresses ? (
               <SegmentedControl
                 value={additionalUseCustom ? 'new' : 'saved'}
-                onValueChange={(next) => {
-                  additionalModeTouchedRef.current = true
-                  setAdditionalUseCustom(next === 'new')
-                  if (next === 'saved') previewSelectedAddress(additionalSelectedId, additionalFields, setAdditionalCopySource)
-                  else {
-                    additionalFields.reset()
-                    setAdditionalCopySource(null)
-                  }
-                }}
+                onValueChange={handleAdditionalModeChange}
+                onKeyDownCapture={handleAdditionalModeKeyDown}
                 size="sm"
                 disabled={customerRequired || locked}
                 aria-label={t('sales.documents.detail.addresses.mode.label', 'Address source')}
@@ -1673,12 +1855,14 @@ export function SalesDocumentAddressesSection({
             {!additionalUseCustom
               ? renderAddressSelect(
                   additionalSelectedId,
-                  addressOptions,
+                  availableAdditionalAddressOptions,
                   (next) => {
+                    additionalModeTouchedRef.current = true
                     setAdditionalSelectedId(next ?? '')
                     previewSelectedAddress(next, additionalFields, setAdditionalCopySource)
                   },
-                  addressesLoading || customerRequired || locked || customerFieldStructure.status === 'loading'
+                  addressesLoading || customerRequired || locked || customerFieldStructure.status === 'loading',
+                  t('sales.documents.detail.addresses.mode.saved', 'Saved address'),
                 )
               : null}
 
@@ -1688,12 +1872,26 @@ export function SalesDocumentAddressesSection({
                 format={addressFormat}
                 addressTypesEnabled={customersEnabled}
                 t={t as Translator}
-                onChange={(next) => setAdditionalDraft(next)}
+                onChange={(next) => {
+                  additionalModeTouchedRef.current = true
+                  setAdditionalDraft(next)
+                }}
                 hidePrimaryToggle
                 disabled={locked || additionalSaving}
               />
             ) : null}
-            {additionalUseCustom || additionalSelectedId ? renderCustomFields(additionalFields, additionalSaving, additionalStructure) : null}
+            {additionalUseCustom || additionalSelectedId
+              ? renderCustomFields(
+                  additionalFields,
+                  additionalSaving,
+                  additionalStructure,
+                  undefined,
+                  (key, value) => {
+                    additionalModeTouchedRef.current = true
+                    additionalFields.onChange(key, value)
+                  },
+                )
+              : null}
 
             <div className="flex justify-end gap-2">
               <Button

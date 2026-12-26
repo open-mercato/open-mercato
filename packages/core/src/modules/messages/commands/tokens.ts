@@ -34,6 +34,7 @@ const consumeTokenCommand: CommandHandler<unknown, { messageId: string; recipien
     const message = await em.findOne(Message, {
       id: accessToken.messageId,
       deletedAt: null,
+      isDraft: false,
     })
     if (!message) {
       throw new Error('Message not found')
@@ -66,7 +67,11 @@ const consumeTokenCommand: CommandHandler<unknown, { messageId: string; recipien
           tenantId: message.tenantId,
           organizationId: message.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: message.tenantId,
+          organizationId: message.organizationId ?? null,
+        },
       )
     }
 

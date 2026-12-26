@@ -14,11 +14,17 @@ import {
 } from './data/entities'
 import { getChannelAdapterRegistry } from './lib/adapter-registry-singleton'
 import { ensureTestSeedAdapterRegistered } from './lib/test-seed'
-import { sendAsUser } from './lib/send-as-user'
+import { sendAsUser, validateSenderChannel } from './lib/send-as-user'
 import { isSystemEmailTransportConfigured, sendSystemEmail } from './lib/system-email'
 import { resolveChannelTypeSafely } from './lib/resolve-channel-type'
+import { enqueueOutboundDelivery } from './lib/queue'
 import { resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
 import { createChannelFolderCursorStore } from './lib/channel-folder-cursor-store'
+import { buildChannelInboxPredicate } from './lib/channel-inbox-predicate'
+import {
+  buildInboundMessagePredicate,
+  findInboundChannelMessageIds,
+} from './lib/inbound-message-predicate'
 import {
   createCommunicationChannelsPrivacyHandler,
   type IntegrationCredentialsDeleter,
@@ -32,8 +38,12 @@ function registerLegacy(container: AppContainer) {
   ensureTestSeedAdapterRegistered()
   registerEmailTransport({
     id: 'communication_channels',
-    send: (payload) => sendSystemEmail(container, payload),
+    send: async (payload) => {
+      await sendSystemEmail(container, payload)
+    },
+    sendWithResult: (payload) => sendSystemEmail(container, payload),
     isConfigured: isSystemEmailTransportConfigured,
+    supportsMultipleRecipients: true,
   })
 
   registerServices(container)
@@ -58,6 +68,9 @@ function registerServices(container: AppContainer) {
     // In-process send-as-user facade. Cross-module callers (e.g. the customers
     // compose route) resolve this instead of making an HTTP self-call.
     communicationChannelsSendAsUser: asValue(sendAsUser),
+    // Up-front ownership + deliverability check for a mailbox the messages
+    // module will only hand a message to later (scheduled send).
+    communicationChannelsValidateSenderChannel: asValue(validateSenderChannel),
     communicationChannelsSendSystemEmail: asValue(sendSystemEmail),
 
     // Cross-module channel-type lookup. The messages compose route resolves this
@@ -73,6 +86,20 @@ function registerServices(container: AppContainer) {
     // module owns. Absent module or failed lookup reads as "internal thread",
     // which leaves the participant rule in force.
     communicationChannelsResolveChannelThreadAccess: asValue(resolveChannelThreadAccessSafely),
+    // Inbox-list counterpart (#6106): a SQL predicate over `messages as m` selecting
+    // inbound messages on unassigned conversations of channels the actor may work.
+    // Same optional-module, fail-closed contract: absent module = no widening.
+    communicationChannelsBuildChannelInboxPredicate: asValue(buildChannelInboxPredicate),
+    // Inbound technical-sender predicates (#13873): identify messages linked as
+    // inbound channel deliveries so `messages` never grants author-side rights
+    // to their technical sender (including legacy rows without `cc:` keys).
+    communicationChannelsBuildInboundMessagePredicate: asValue(buildInboundMessagePredicate),
+    communicationChannelsIsInboundMessage: asValue(findInboundChannelMessageIds),
+
+    // Cross-module outbound re-enqueue. The messages email retry tick resolves
+    // this to recover a mailbox delivery whose queue job was lost; absent module
+    // means there is no mailbox path to recover.
+    communicationChannelsEnqueueOutboundDelivery: asValue(enqueueOutboundDelivery),
     communicationChannelsPrivacyHandler: asScopedService((scope) =>
       createCommunicationChannelsPrivacyHandler(
         scope.resolve<EntityManager>('em'),
@@ -83,14 +110,14 @@ function registerServices(container: AppContainer) {
 }
 
 
-async function sendFromCurrentCaller(payload: Parameters<typeof sendSystemEmail>[1]): Promise<void> {
+async function sendFromCurrentCaller(payload: Parameters<typeof sendSystemEmail>[1]): ReturnType<typeof sendSystemEmail> {
   const active = getRequestScopeContainer()
   if (active) return sendSystemEmail(active as AppContainer, payload)
   return runInRequestScope(async () => {
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
     const caller = await createRequestContainer()
     try {
-      await sendSystemEmail(caller, payload)
+      return await sendSystemEmail(caller, payload)
     } finally {
       await caller.dispose()
     }
@@ -103,8 +130,12 @@ export const register = defineProcessDiRegistrar((container: AppContainer) => {
     ensureTestSeedAdapterRegistered()
     registerEmailTransport({
       id: 'communication_channels',
-      send: sendFromCurrentCaller,
+      send: async (payload) => {
+        await sendFromCurrentCaller(payload)
+      },
+      sendWithResult: sendFromCurrentCaller,
       isConfigured: isSystemEmailTransportConfigured,
+      supportsMultipleRecipients: true,
     })
   })
 }, { legacy: registerLegacy })

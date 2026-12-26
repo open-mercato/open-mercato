@@ -1,3 +1,5 @@
+import type { CommandRecoveryPurposeKeys } from '../commands/safe-recovery-ledger'
+import { assertEncryptionKeyPolicy } from './keyPolicy'
 import crypto from 'node:crypto'
 import { writeKmsWarning } from './kms-warning-presentation'
 import { hashForLookup } from './aes'
@@ -15,6 +17,7 @@ import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-dri
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
 import { notifyDekInvalidated, registerDekInvalidationListener } from './dekInvalidation'
 import { recordDekCacheMetric } from './metrics'
+import { refuseNoopKmsInProduction } from './keyRequirement'
 
 export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
 
@@ -71,6 +74,8 @@ export type TenantDek = {
 }
 
 export interface KmsService {
+  readonly commandRecoveryPurposeKeys?: CommandRecoveryPurposeKeys
+
   /**
    * The legacy key lookup. Do not call directly: decrypt with {@link resolveReadDeks}, write with
    * {@link resolveWriteDek}, or use `TenantDataEncryptionService.getReadDeks()`/`getWriteDek()`.
@@ -384,9 +389,9 @@ function normalizeEnv(value: string | undefined): string {
   return value.trim().replace(/(?:^['"]|['"]$)/g, '')
 }
 
-type DerivedSecret = { secret: string; source: 'explicit' | 'dev-default'; envName: string }
+export type DerivedSecret = { secret: string; source: 'explicit' | 'dev-default'; envName: string }
 
-function resolveDerivedKeySecret(): DerivedSecret | null {
+export function resolveDerivedKeySecret(): DerivedSecret | null {
   const candidates: Array<{ value: string | null; envName: string }> = [
     { value: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? null, envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' },
     { value: process.env.TENANT_DATA_ENCRYPTION_KEY ?? null, envName: 'TENANT_DATA_ENCRYPTION_KEY' },
@@ -795,6 +800,28 @@ export function resetVaultCapabilityCheckForTests(): void {
   delete state[VAULT_CAPABILITY_CHECK_KEY]
 }
 
+/**
+ * Read-only derived-key KMS reader backed by `DerivedKmsService`'s bounded TTL memo
+ * (default 1,000 entries, 15 min TTL), avoiding `createDerivedKeyKmsService`'s 10,000-key
+ * throw cap. Pass `{ alreadyNormalized: true }` when the caller obtained `secret` from
+ * {@link resolveDerivedKeySecret} so inner quotes or whitespace are not stripped twice.
+ */
+export function createDerivedKeyReader(
+  secret: string,
+  options: { alreadyNormalized?: boolean } = {},
+): KmsService {
+  const effectiveSecret = options.alreadyNormalized ? secret : normalizeEnv(secret)
+  if (!effectiveSecret) throw new Error('[internal] ROTATION_KEY_UNAVAILABLE')
+  const provider = new DerivedKmsService(effectiveSecret)
+  return {
+    isHealthy: () => provider.isHealthy(),
+    describeMode: () => provider.describeMode(),
+    getTenantDek: (tenantId: string) => provider.getTenantDek(tenantId),
+    createTenantDek: async () => null,
+    invalidateDek: (tenantId: string) => provider.invalidateDek(tenantId),
+  }
+}
+
 export function createDerivedKeyKmsService(secret: string): KmsService {
   const normalized = normalizeEnv(secret)
   if (!normalized) throw new Error('[internal] ROTATION_KEY_UNAVAILABLE')
@@ -877,12 +904,17 @@ function fingerprintImplicitKmsConfiguration(memo: KmsServiceMemo): string {
  * unchanged settings call {@link resetKmsServiceForTests}.
  */
 export function createKmsService(): KmsService {
+  const encryptionEnabled = isTenantDataEncryptionEnabled()
+  if (encryptionEnabled) assertEncryptionKeyPolicy()
   const selected = getSelectedKmsDriverService()
   if (selected) return selected
   const memo = readKmsServiceMemo()
   const fingerprint = fingerprintImplicitKmsConfiguration(memo)
   const entry = memo.entry
-  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) return entry.service
+  if (entry?.fingerprint === fingerprint && entry.vault?.isConfigured() !== false) {
+    if (encryptionEnabled && entry.service instanceof NoopKmsService) refuseNoopKmsInProduction()
+    return entry.service
+  }
   const built = buildImplicitKmsService()
   memo.entry = { fingerprint, ...built }
   return built.service
@@ -913,6 +945,7 @@ function buildImplicitKmsService(): ImplicitKmsService {
       }
     }
     if (primary.isConfigured()) return { service: primary, vault: primary }
+    refuseNoopKmsInProduction()
     warnMissingVaultTokenOnce('VAULT_ADDR is set but VAULT_TOKEN is empty and no fallback secret is provided; falling back to noop KMS')
     return { service: new NoopKmsService(), vault: null }
   }
@@ -921,6 +954,7 @@ function buildImplicitKmsService(): ImplicitKmsService {
     logDerivedKeyFallbackBanner(derived, 'env-key')
     return { service: fallback, vault: null }
   }
+  refuseNoopKmsInProduction()
   logger.warn('Vault not configured (missing VAULT_ADDR) and no fallback secret provided; falling back to noop KMS')
   return { service: new NoopKmsService(), vault: null }
 }

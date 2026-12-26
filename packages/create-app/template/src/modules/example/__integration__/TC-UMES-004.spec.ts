@@ -233,7 +233,7 @@ test.describe('TC-UMES-004: Phase E-H completion', () => {
       await page.getByPlaceholder(/search/i).first().fill(displayName)
       const targetRow = page.locator('tbody tr', { hasText: displayName }).first()
       await expect(targetRow).toBeVisible({ timeout: 10_000 })
-      await targetRow.getByRole('checkbox', { name: 'Select row' }).check()
+      await targetRow.getByRole('checkbox', { name: `Select: ${displayName}`, exact: true }).check()
       await bulkActionButton.click()
 
       await expect
@@ -261,7 +261,7 @@ test.describe('TC-UMES-004: Phase E-H completion', () => {
     await page.waitForLoadState('domcontentloaded')
 
     await requireCustomerDataTableInjections(page)
-    await page.getByRole('button', { name: 'Customize columns' }).click()
+    await page.getByTestId('data-table-open-views-sidebar').first().click()
     await expect(page.getByText(/Example priority|example\.priority\.column/).first()).toBeVisible({ timeout: 10_000 })
   })
 

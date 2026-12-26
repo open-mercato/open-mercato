@@ -1,6 +1,6 @@
 {
   "name": "open-mercato",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "private": true,
   "packageManager": "yarn@4.17.1+sha512.ccbfabf7d7b6b32075088be9386fb9a2e00bb6887ef07fa56effabc890a56d53da1ccc4128d62db245fcbd3961b236d75335bdf7d5320ed6eafb7588b7ad4697",
   "engines": {
@@ -39,6 +39,7 @@
     "test": "cross-env NODE_OPTIONS=--max-old-space-size=1024 turbo run test --concurrency=2",
     "start": "turbo run start --filter=@open-mercato/app",
     "documents:collab": "node ./packages/documents/dist/server/documents-collab-server.js",
+    "audit:auth-routes": "yarn workspace @open-mercato/app mercato generate audit-auth-routes",
     "generate": "turbo run generate --filter=@open-mercato/app --env-mode=loose",
     "reinstall": "turbo run reinstall --filter=@open-mercato/app",
     "db:generate": "yarn workspace @open-mercato/app db:generate",
@@ -132,6 +133,7 @@
     "check:time-bombs:fail": "node scripts/time-bomb-scanner.mjs --fail",
     "deprecations:check": "node scripts/check-deprecations.mts",
     "agents:check-budget": "node scripts/check-agents-md-budget.mjs",
+    "agents:check-budget:ci": "node scripts/check-agents-md-budget.mjs --strict",
     "packages:check-peer-deps": "node scripts/check-package-peer-deps.mjs",
     "documents:check-bundles": "node scripts/check-documents-bundle-budgets.mjs",
     "lessons:check": "node packages/create-app/agentic/shared/scripts/check-lessons.mjs --root .",
@@ -141,10 +143,16 @@
     "storybook": "yarn storybook:generate && storybook dev -c packages/ui/.storybook --host 127.0.0.1 -p 6006 --no-open --disable-telemetry",
     "build-storybook": "yarn storybook:generate && storybook build -c packages/ui/.storybook -o packages/ui/storybook-static --disable-telemetry",
     "test:storybook": "node scripts/storybook-smoke.mjs",
+    "design:dev": "yarn workspace @open-mercato/design dev",
+    "design:build": "yarn workspace @open-mercato/design build",
     "experiments:dashboard": "node scripts/experiment-dashboard/cli.mjs",
     "test:experiments-dashboard": "node --test scripts/experiment-dashboard/__tests__/*.test.mjs",
     "test:experiments-dashboard:browser": "node --test scripts/experiment-dashboard/__integration__/*.test.mjs",
-    "test:experiments-dashboard:typecheck": "tsc --project scripts/experiment-dashboard/tsconfig.json"
+    "test:experiments-dashboard:typecheck": "tsc --project scripts/experiment-dashboard/tsconfig.json",
+    "storybook:storefront": "storybook dev -c packages/storefront-ui/.storybook --host 127.0.0.1 -p 6007 --no-open --disable-telemetry",
+    "build-storybook:storefront": "storybook build -c packages/storefront-ui/.storybook -o packages/storefront-ui/storybook-static --disable-telemetry",
+    "test:storybook:storefront": "node scripts/storybook-storefront-smoke.mjs",
+    "storefront-ui:budget": "node scripts/check-storefront-ui-budget.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.50",
@@ -171,7 +179,6 @@
     "date-fns-tz": "^3.2.0",
     "dotenv": "^17.4.2",
     "lucide-react": "^1.34.0",
-    "newrelic": "^14.3.9",
     "next": "16.4.5",
     "pdfjs-dist": "^6.2.108",
     "pg": "8.23.0",
@@ -180,7 +187,7 @@
     "react-email": "^6.9.3",
     "remark-gfm": "^4.0.1",
     "resend": "^6.24.0",
-    "semver": "^7.8.5",
+    "semver": "^7.8.6",
     "tailwind-merge": "^3.6.0",
     "ts-pattern": "^5.9.0",
     "zod": "^4.6.6"
@@ -227,14 +234,18 @@
     "turbo": "^2.10.12",
     "typescript": "7.0.2",
     "typescript-js": "npm:typescript@6.0.3",
-    "vite": "8.2.4",
+    "vite": "8.2.6",
     "yaml": "2.9.0"
   },
   "resolutions": {
+    "semver@npm:7.8.5": "7.8.6",
+    "semver@npm:~7.7.0": "7.8.6",
+    "semver@npm:^6.3.1": "6.3.2",
+    "css-what": "8.1.0",
     "@xmldom/xmldom": "0.8.15",
     "tmp": "0.2.7",
     "@hono/node-server": "2.1.6",
-    "hono": "4.13.16",
+    "hono": "4.13.26",
     "pg": "8.23.0",
     "zod": "4.6.6",
     "lodash": "4.18.1",
@@ -258,7 +269,6 @@
     "joi": "17.13.9",
     "tar": "8.0.2",
     "undici@npm:^7.12.0": "7.30.1",
-    "undici@npm:^7.16.0": "7.30.1",
     "undici@npm:^7.19.1": "7.30.1",
     "undici@npm:^7.28.0": "7.30.1",
     "undici@npm:^7.29.0": "7.30.1",
@@ -281,8 +291,6 @@
     "follow-redirects": "1.16.2",
     "launch-editor": "2.14.2",
     "tinypool": "2.1.2",
-    "@opentelemetry/core@npm:2.5.0": "2.8.0",
-    "@opentelemetry/core@npm:2.7.0": "2.8.0",
     "@opentelemetry/core@npm:^2.0.0": "2.8.0",
     "ip-address": "10.7.5",
     "js-yaml@npm:^3.13.1": "3.15.2",
@@ -303,7 +311,6 @@
     "esbuild": "0.28.2",
     "playwright": "1.61.1",
     "ws@npm:^7.3.1": "7.5.14",
-    "ws@npm:^8.17.1": "8.23.0",
     "ws@npm:^8.18.0": "8.23.0",
     "ws@npm:~8.18.3": "8.23.0",
     "ws@npm:^8.21.0": "8.23.0",
@@ -315,18 +322,12 @@
     "fast-xml-parser": "5.12.1",
     "sharp": "0.35.5",
     "apache-ignite-client/long": "5.3.2",
-    "apache-ignite-client/decimal.js": "10.6.0"
+    "apache-ignite-client/decimal.js": "10.6.0",
+    "parse5": "8.1.1",
+    "es-toolkit": "1.53.1",
+    "cron-parser": "5.10.1"
   },
   "dependenciesMeta": {
-    "@datadog/pprof": {
-      "built": true
-    },
-    "@newrelic/fn-inspect": {
-      "built": true
-    },
-    "@newrelic/native-metrics": {
-      "built": true
-    },
     "better-sqlite3": {
       "built": true
     },

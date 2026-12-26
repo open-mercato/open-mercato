@@ -101,7 +101,8 @@ export async function inspectTenantPresence(options: {
       client = options.createClient(databaseUrl)
     } else {
       const { Client } = await import('pg')
-      client = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 5000, query_timeout: 15_000 })
+      const { getPgSessionConfig } = await import('@open-mercato/shared/lib/db/session')
+      client = new Client({ connectionString: databaseUrl, ...getPgSessionConfig(), connectionTimeoutMillis: 5000, query_timeout: 15_000 })
     }
     await client.connect()
     const table = await client.query(`SELECT to_regclass('tenants') AS regclass`)

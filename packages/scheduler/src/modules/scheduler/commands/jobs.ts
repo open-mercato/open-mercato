@@ -1,9 +1,9 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
-import { ensureOrganizationScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { CrudHttpError, conflict, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/core'
@@ -221,15 +221,6 @@ async function syncBullMQAfterUndo(
   }
 }
 
-/**
- * Ensure tenant/org scope for security
- */
-function ensureTenantScope(ctx: CommandRuntimeContext, tenantId: string | null | undefined) {
-  if (tenantId && ctx.auth?.tenantId && ctx.auth.tenantId !== tenantId) {
-    throw new Error('Tenant mismatch')
-  }
-}
-
 // Super-admin status is the immutable `isSuperAdmin` flag derived from
 // RoleAcl/UserAcl at session resolution. Never compare role names to a string
 // like 'superadmin' — role names are tenant-mutable and trivially spoofable.
@@ -237,10 +228,7 @@ function isSuperAdminActor(ctx: CommandRuntimeContext): boolean {
   return ctx.auth?.isSuperAdmin === true
 }
 
-// `ensureTenantScope` is a no-op for system-scoped jobs (tenantId === null), so a
-// `scheduler.jobs.manage` holder could otherwise update/delete a system schedule
-// belonging to the whole deployment. System-scoped jobs MUST be super-admin only,
-// mirroring the create route's system-scope gate.
+// System-scoped jobs require a super administrator even without a tenant ID.
 function ensureCanManageSystemScopedJob(
   ctx: CommandRuntimeContext,
   job: { scopeType?: string | null; tenantId?: string | null },
@@ -253,14 +241,148 @@ function ensureCanManageSystemScopedJob(
   })
 }
 
+type ScheduleReplayCommandKind = 'create' | 'update' | 'delete'
+
+type ScheduleAuthorizationTarget = {
+  scopeType?: string | null
+  tenantId?: string | null
+  organizationId?: string | null
+  targetType?: string | null
+  targetQueue?: string | null
+  targetPayload?: Record<string, unknown> | null
+  sourceType?: string | null
+}
+
+async function authorizeScheduleTargets(
+  ctx: CommandRuntimeContext,
+  targets: readonly ScheduleAuthorizationTarget[],
+  options: { payloadTargets?: readonly ScheduleAuthorizationTarget[] } = {},
+): Promise<void> {
+  if (targets.length === 0) {
+    ensureCanManageSystemScopedJob(ctx, { scopeType: 'system', tenantId: null })
+    return
+  }
+
+  const queuesToAuthorize = new Set<string>()
+  for (const target of targets) {
+    if (target.tenantId) ensureTenantScope(ctx, target.tenantId)
+    if (target.organizationId) ensureOrganizationScope(ctx, target.organizationId)
+    ensureCanManageSystemScopedJob(ctx, target)
+    if (
+      target.targetType === 'queue'
+      && typeof target.targetQueue === 'string'
+      && target.targetQueue.trim().length > 0
+    ) {
+      queuesToAuthorize.add(target.targetQueue.trim())
+    }
+  }
+
+  for (const queue of queuesToAuthorize) {
+    await assertQueueTargetAuthorizedForActor(ctx, queue)
+  }
+
+  for (const payloadTarget of options.payloadTargets ?? []) {
+    if (
+      payloadTarget.sourceType !== 'module'
+      && payloadTarget.targetType === 'queue'
+      && typeof payloadTarget.targetQueue === 'string'
+      && payloadTarget.targetQueue.trim().length > 0
+    ) {
+      await assertQueueTargetPayloadAllowed(payloadTarget.targetQueue.trim(), payloadTarget.targetPayload)
+    }
+  }
+}
+
+async function authorizeScheduleReplay(
+  commandKind: ScheduleReplayCommandKind,
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  const undoPayload = extractUndoPayload<UndoPayload<ScheduleSnapshot>>(logEntry)
+  const before = undoPayload?.before ?? null
+  const after = undoPayload?.after ?? (operation === 'redo' && commandKind === 'create'
+    ? resolveRedoSnapshot<ScheduleSnapshot>(logEntry)
+    : null)
+  const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : null
+  const inputId = typeof inputRecord?.id === 'string' && inputRecord.id.trim().length > 0 ? inputRecord.id : null
+  const primarySnapshot = commandKind === 'create' ? after : before
+  const scheduleId = primarySnapshot?.id ?? before?.id ?? after?.id ?? inputId ?? logEntry?.resourceId ?? null
+
+  const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
+  const existing = scheduleId ? await em.findOne(ScheduledJob, { id: scheduleId }) : null
+
+  const targets: ScheduleAuthorizationTarget[] = []
+  if (existing) targets.push(existing)
+  if (before) targets.push(before)
+  if (after) targets.push(after)
+
+  let createInputTarget: ScheduleAuthorizationTarget | null = null
+  let effectiveRedoUpdateTarget: ScheduleAuthorizationTarget | null = null
+  if (operation === 'redo' && inputRecord) {
+    if (commandKind === 'create') {
+      const base = after ?? existing
+      createInputTarget = {
+        scopeType: typeof inputRecord.scopeType === 'string' ? inputRecord.scopeType : (base?.scopeType ?? null),
+        tenantId: inputRecord.tenantId !== undefined
+          ? (typeof inputRecord.tenantId === 'string' ? inputRecord.tenantId : null)
+          : (base?.tenantId ?? null),
+        organizationId: inputRecord.organizationId !== undefined
+          ? (typeof inputRecord.organizationId === 'string' ? inputRecord.organizationId : null)
+          : (base?.organizationId ?? null),
+        targetType: typeof inputRecord.targetType === 'string' ? inputRecord.targetType : (base?.targetType ?? null),
+        targetQueue: inputRecord.targetQueue !== undefined
+          ? (typeof inputRecord.targetQueue === 'string' ? inputRecord.targetQueue : null)
+          : (base?.targetQueue ?? null),
+        targetPayload: inputRecord.targetPayload !== undefined
+          ? (inputRecord.targetPayload as Record<string, unknown> | null)
+          : (base?.targetPayload ?? null),
+        sourceType: base?.sourceType ?? 'user',
+      }
+      targets.push(createInputTarget)
+    } else if (commandKind === 'update') {
+      const base = existing ?? after ?? before
+      effectiveRedoUpdateTarget = {
+        scopeType: base?.scopeType ?? null,
+        tenantId: base?.tenantId ?? null,
+        organizationId: base?.organizationId ?? null,
+        targetType: typeof inputRecord.targetType === 'string' ? inputRecord.targetType : (base?.targetType ?? null),
+        targetQueue: inputRecord.targetQueue !== undefined
+          ? (typeof inputRecord.targetQueue === 'string' ? inputRecord.targetQueue : null)
+          : (base?.targetQueue ?? null),
+        targetPayload: inputRecord.targetPayload !== undefined
+          ? (inputRecord.targetPayload as Record<string, unknown> | null)
+          : (base?.targetPayload ?? null),
+        sourceType: base?.sourceType ?? null,
+      }
+      targets.push(effectiveRedoUpdateTarget)
+    }
+  }
+
+  const payloadTargets: ScheduleAuthorizationTarget[] = []
+  if (operation === 'redo' && commandKind === 'create') {
+    const createTarget = after ?? createInputTarget
+    if (createTarget) payloadTargets.push(createTarget)
+  } else if (operation === 'undo' && commandKind === 'update') {
+    if (before) payloadTargets.push(before)
+  } else if (operation === 'redo' && commandKind === 'update') {
+    if (effectiveRedoUpdateTarget) payloadTargets.push(effectiveRedoUpdateTarget)
+  } else if (operation === 'undo' && commandKind === 'delete') {
+    if (existing ?? before) payloadTargets.push((existing ?? before)!)
+  }
+
+  await authorizeScheduleTargets(ctx, targets, { payloadTargets })
+}
+
 /**
  * CREATE SCHEDULE COMMAND
  */
 const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }> = {
   id: 'scheduler.jobs.create',
+  authorizeReplay: (params) => authorizeScheduleReplay('create', params),
 
   async execute(input, ctx) {
-    ensureTenantScope(ctx, input.tenantId)
+    if (input.tenantId) ensureTenantScope(ctx, input.tenantId)
     if (input.organizationId) ensureOrganizationScope(ctx, input.organizationId)
     ensureCanManageSystemScopedJob(ctx, { scopeType: input.scopeType, tenantId: input.tenantId })
 
@@ -339,6 +461,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
 
     const em = ctx.container.resolve<EntityManager>('em').fork()
     const schedule = await em.findOne(ScheduledJob, { id: after.id })
+    await authorizeScheduleTargets(ctx, schedule ? [after, schedule] : [after])
 
     if (schedule) {
       await em.remove(schedule).flush()
@@ -354,6 +477,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
 
     const em = ctx.container.resolve<EntityManager>('em').fork()
     const existing = await em.findOne(ScheduledJob, { id: after.id })
+    await authorizeScheduleTargets(ctx, existing ? [after, existing] : [after], { payloadTargets: [after] })
     const alreadyActive = Boolean(existing && existing.isEnabled && !existing.deletedAt)
     let schedule: ScheduledJob
     try {
@@ -390,6 +514,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { id: string }>
  */
 const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }> = {
   id: 'scheduler.jobs.update',
+  authorizeReplay: (params) => authorizeScheduleReplay('update', params),
 
   async prepare(input, ctx) {
     const em = ctx.container.resolve<EntityManager>('em')
@@ -405,7 +530,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
       throw new Error('Schedule not found')
     }
 
-    ensureTenantScope(ctx, schedule.tenantId)
+    if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
 
@@ -576,6 +701,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
 
     const em = ctx.container.resolve<EntityManager>('em').fork()
     const schedule = await em.findOne(ScheduledJob, { id: before.id })
+    await authorizeScheduleTargets(ctx, schedule ? [before, schedule] : [before], { payloadTargets: [before] })
 
     if (schedule) {
       const activatesSchedule = before.sourceType === 'user' && before.isEnabled && !schedule.isEnabled && !schedule.deletedAt
@@ -636,6 +762,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
  */
 const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
   id: 'scheduler.jobs.delete',
+  authorizeReplay: (params) => authorizeScheduleReplay('delete', params),
 
   async prepare(input, ctx) {
     const em = ctx.container.resolve<EntityManager>('em')
@@ -651,7 +778,7 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
       throw new Error('Schedule not found')
     }
 
-    ensureTenantScope(ctx, schedule.tenantId)
+    if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
 
@@ -687,6 +814,9 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
 
     const em = ctx.container.resolve<EntityManager>('em').fork()
     const existing = await em.findOne(ScheduledJob, { id: before.id })
+    await authorizeScheduleTargets(ctx, existing ? [before, existing] : [before], {
+      payloadTargets: [existing ?? before],
+    })
     const restoresActiveSchedule = existing
       ? existing.sourceType === 'user' && existing.isEnabled && Boolean(existing.deletedAt)
       : before.sourceType === 'user' && before.isEnabled

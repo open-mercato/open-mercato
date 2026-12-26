@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { mapAgent } from './types'
 import type { AgentIconName } from '../data/agentIcons'
 
@@ -18,6 +19,7 @@ export type AgentIconInfo = { icon: AgentIconName | null; resultKind: 'research'
  * type glyph / initials, so a registry hiccup never blanks a list.
  */
 export function useAgentIconMap(): Map<string, AgentIconInfo> {
+  const scopeVersion = useOrganizationScopeVersion()
   const [map, setMap] = React.useState<Map<string, AgentIconInfo>>(new Map())
   React.useEffect(() => {
     let cancelled = false
@@ -26,17 +28,23 @@ export function useAgentIconMap(): Map<string, AgentIconInfo> {
       undefined,
       { fallback: { items: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok || !Array.isArray(call.result?.items)) return
+      if (cancelled) return
+      if (!call.ok || !Array.isArray(call.result?.items)) {
+        setMap((prev) => (prev.size === 0 ? prev : new Map()))
+        return
+      }
       const next = new Map<string, AgentIconInfo>()
       for (const item of call.result.items) {
         const agent = mapAgent(item)
         if (agent) next.set(agent.id, { icon: agent.icon, resultKind: agent.resultKind })
       }
       setMap(next)
+    }).catch(() => {
+      if (!cancelled) setMap((prev) => (prev.size === 0 ? prev : new Map()))
     })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [scopeVersion])
   return map
 }

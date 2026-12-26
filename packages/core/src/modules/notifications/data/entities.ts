@@ -11,6 +11,11 @@ export type NotificationSeverity = 'info' | 'warning' | 'success' | 'error'
 @Index({ name: 'notifications_tenant_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'notifications_expires_idx', properties: ['expiresAt'] })
 @Index({ name: 'notifications_group_idx', properties: ['groupKey', 'recipientUserId'] })
+@Index({
+  name: 'notifications_resolved_created_at_idx',
+  expression:
+    'create index "notifications_resolved_created_at_idx" on "notifications" ("created_at") where "status" in (\'read\', \'actioned\', \'dismissed\')',
+})
 export class Notification {
   [OptionalProps]?: 'status' | 'severity' | 'createdAt'
 

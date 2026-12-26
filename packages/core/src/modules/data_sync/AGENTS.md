@@ -9,7 +9,7 @@ The `data_sync` module provides a streaming data synchronization hub for import/
 ## Always
 
 - **Always scope by organizationId + tenantId** — every entity query
-- **Resolve the organization in API routes with `resolveActiveOrganizationId(auth)`** from `@open-mercato/shared/lib/auth/organizationScope`, never with raw `auth.orgId` — a super-admin viewing "all organizations" has `auth.orgId === null`. The fallback is tenant-aware: it never pairs the actor organization with a foreign selected tenant. When it returns `null` for an authenticated caller, answer with `organizationScopeRequiredResponse()` (400) — never 401, which sends `apiFetch` into a session-refresh loop
+- **Resolve the organization in API routes with `resolveAuthorizedOrganizationIdForRequest({ container, auth, request })`** from `@open-mercato/core/modules/directory/utils/organizationScope`, never with raw `auth.orgId` or `resolveActiveOrganizationId(auth)` — for a non-superadmin both return the home organization, not the one selected in the top bar. When it returns `null` for an authenticated caller, answer with `organizationScopeRequiredResponse()` (400) — never 401, which sends `apiFetch` into a session-refresh loop
 - **Use the queue system** — never run syncs inline in API handlers
 - **New sync providers MUST support provider-owned env preconfiguration** when fresh installs need credentials or default mappings/locales/channels from deployment env
 - **Persist cursor after each batch** — enables resume on failure
@@ -261,10 +261,9 @@ reason `supportsStartControl`'s is treated as *applies*.
 **A default, not a ceiling.** `batchSize` on the run request still wins, so this
 sets what an operator gets when they choose nothing — never what they may choose.
 The run route therefore parses `runSyncRequestSchema`, whose `batchSize` is
-`.optional()`, and not the deprecated `runSyncSchema`, whose `.default(100)`
-cannot tell "the operator asked for 100" from "nobody named a page size" — only
-the second may be answered here. Any future start path MUST leave it undefined
-rather than pass a number of its own.
+`.optional()`, so the server can distinguish "the operator asked for 100" from
+"nobody named a page size" — only the second may be answered here. Any future
+start path MUST leave it undefined rather than pass a number of its own.
 
 Retry is the known gap: the run row does not record the page size a run used, so
 a retry re-resolves the adapter's default instead of replaying an explicit value.

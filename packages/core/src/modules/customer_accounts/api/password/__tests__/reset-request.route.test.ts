@@ -2,6 +2,10 @@
 
 const mockEnqueue = jest.fn()
 
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: async () => ({ resolve: () => undefined }),
+}))
+
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/authLinkQueue', () => ({
   getPasswordResetDeliveryQueue: () => ({ enqueue: (...args: unknown[]) => mockEnqueue(...args) }),
 }))
@@ -10,10 +14,6 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
   checkAuthRateLimit: jest.fn(async () => ({ error: null })),
   customerPasswordResetRateLimitConfig: {},
   customerPasswordResetIpRateLimitConfig: {},
-}))
-
-jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier', () => ({
-  readNormalizedEmailFromJsonRequest: jest.fn(async () => 'buyer@example.com'),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext', () => {
@@ -28,6 +28,13 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   detectLocale: jest.fn(async () => 'en'),
 }))
 
+jest.mock('@open-mercato/shared/lib/webhooks/body', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/webhooks/body'),
+  readBoundedRequestBytes: jest.fn(jest.requireActual('@open-mercato/shared/lib/webhooks/body').readBoundedRequestBytes),
+}))
+
+import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
+import { checkAuthRateLimit } from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/password/reset-request'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -46,11 +53,25 @@ describe('customer /api/customer_accounts/password/reset-request — account-ind
     mockEnqueue.mockResolvedValue('job-1')
   })
 
+  it('rejects a body limit failure before looking up the limiter key or delivering mail', async () => {
+    jest.mocked(readBoundedRequestBytes).mockRejectedValueOnce(new WebhookBodyTooLargeError(16))
+
+    const response = await POST(makeRequest({ email: 'buyer@example.com', tenantId }))
+
+    expect(response.status).toBe(413)
+    expect(checkAuthRateLimit).not.toHaveBeenCalled()
+    expect(mockEnqueue).not.toHaveBeenCalled()
+  })
+
   it('enqueues durable delivery work for a known email and answers 200', async () => {
     const res = await POST(makeRequest({ email: 'buyer@example.com', tenantId }))
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
+      compoundIdentifier: 'buyer@example.com',
+    }))
+    expect(readBoundedRequestBytes).toHaveBeenCalledTimes(1)
     expect(mockEnqueue).toHaveBeenCalledTimes(1)
     expect(mockEnqueue).toHaveBeenCalledWith({ email: 'buyer@example.com', tenantId, locale: 'en' })
   })

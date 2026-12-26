@@ -6,7 +6,7 @@
  * selected type's own label, filtering the suggestion list down to one match. A
  * benefit meant to be `cart_discount` could silently stay `product_discount` because
  * the tester never saw the other options. This pins the `Select` swap: opening the
- * picker lists all five Release 4 shipped benefit types, and choosing one calls
+ * picker lists every shipped benefit type, and choosing one calls
  * `onTypeChange` with the right value.
  *
  * It also covers the `LabelsEditor` locale picker (QA F4): the free-text locale
@@ -21,7 +21,14 @@ import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { BenefitCard } from '../BenefitCard'
 import polish from '../../i18n/pl.json'
-import { createEmptyBenefit, BENEFIT_TYPE_OPTIONS, type BenefitTypeId, type LocalBenefitNode } from '../ruleTreeTypes'
+import {
+  createEmptyBenefit,
+  createEmptyGroup,
+  toServerTree,
+  BENEFIT_TYPE_OPTIONS,
+  type BenefitTypeId,
+  type LocalBenefitNode,
+} from '../ruleTreeTypes'
 
 const SERVED_LOCALES = ['en', 'pl', 'es']
 
@@ -75,7 +82,7 @@ function openBenefitTypePicker() {
 }
 
 describe('BenefitCard benefit-type picker', () => {
-  it('lists all five Release 4 shipped benefit types when opened', async () => {
+  it('lists every shipped benefit type when opened', async () => {
     renderWithProviders(<Harness />)
     openBenefitTypePicker()
 
@@ -84,6 +91,7 @@ describe('BenefitCard benefit-type picker', () => {
     })
     expect(screen.getByRole('option', { name: 'Cart discount' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Tiered discount' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Delivery discount' })).toBeInTheDocument()
   })
 
   it('calls onTypeChange with the selected benefit type', async () => {
@@ -98,37 +106,109 @@ describe('BenefitCard benefit-type picker', () => {
   })
 })
 
-describe('BenefitCard labels editor locale picker', () => {
-  it('offers only the served locales, not free text', async () => {
-    renderWithProviders(<Harness />, { supportedLocales: SERVED_LOCALES })
+describe('BenefitCard delivery discount', () => {
+  it('offers only the whole order as target, shows no limits row, and echoes the delivery charge', () => {
+    const benefit = createEmptyBenefit(0, 'delivery_discount')
+    benefit.config = { ...benefit.config, deliveryMethodCode: 'standard', discountType: 'percentage', value: '10' }
+    renderWithProviders(<Harness initialBenefit={benefit} />)
 
-    // A new benefit starts with no labels, so the Labels section auto-expands.
+    expect(screen.getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Whole order'])
+    expect(screen.queryByText('Limits')).not.toBeInTheDocument()
+    expect(screen.getByText('Delivery method code')).toBeInTheDocument()
+    expect(screen.getByText('The code of a sales shipping method, as checkout sends it.')).toBeInTheDocument()
+    expect(screen.getByText('10% off — the delivery charge')).toBeInTheDocument()
+  })
+})
+
+describe('BenefitCard labels editor locale picker', () => {
+  it('immediately shows a buyer-facing label input in the current supported locale without mutating on mount', async () => {
+    const onLabelsChange = jest.fn()
+    renderWithProviders(<Harness onLabelsChange={onLabelsChange} />, {
+      locale: 'en',
+      supportedLocales: SERVED_LOCALES,
+    })
+
+    // A new benefit starts with no labels, so the Labels section auto-expands with a
+    // virtual row in the active interface locale and does not dirty state on render.
+    expect(onLabelsChange).not.toHaveBeenCalled()
+    const input = screen.getByRole('textbox', { name: 'Promotion name shown to the buyer' })
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('aria-required', 'true')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input).toHaveAttribute('placeholder', 'e.g. 10% off your order')
+    expect(screen.getByText('Shown to buyers in the cart and checkout, e.g. 10% off your order.')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'At least one label is required before this benefit can be saved.',
+    )
+
+    // Typing into the immediately visible row writes the default locale entry and clears the error.
+    fireEvent.change(input, { target: { value: '10% off your order' } })
+    expect(onLabelsChange).toHaveBeenCalledWith({ en: '10% off your order' })
+    expect(input).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('preselects the Polish interface locale with localized field name and hint', () => {
+    const onLabelsChange = jest.fn()
+    renderWithProviders(<Harness onLabelsChange={onLabelsChange} />, {
+      locale: 'pl',
+      dict: polish,
+      supportedLocales: SERVED_LOCALES,
+    })
+
+    expect(onLabelsChange).not.toHaveBeenCalled()
+    const input = screen.getByRole('textbox', { name: 'Nazwa promocji widoczna dla klienta' })
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('placeholder', 'np. 10% rabatu na zamówienie')
+    expect(
+      screen.getByText('Wyświetlana kupującym w koszyku i przy kasie, np. 10% rabatu na zamówienie.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('pl')).toBeInTheDocument()
+  })
+
+  it('offers only remaining served locales for additional translations, not free text', async () => {
+    renderWithProviders(<Harness />, { locale: 'en', supportedLocales: SERVED_LOCALES })
+
+    // `en` is already shown in the initial virtual row, so the picker only lists additional locales.
     const localeLabel = screen.getByText('Locale code (e.g. en)')
     fireEvent.click(localeLabel)
 
     await waitFor(() => {
       const options = screen.getAllByRole('option').map((option) => option.textContent)
-      expect(options).toEqual(['en', 'pl', 'es'])
+      expect(options).toEqual(['pl', 'es'])
     })
     expect(screen.queryByPlaceholderText('Locale code (e.g. en)')).not.toBeInTheDocument()
   })
 
-  it('adds a locale row and excludes that locale from the picker afterwards', async () => {
+  it('adds an additional locale row while preserving the initial row and excludes it afterwards', async () => {
     const onLabelsChange = jest.fn()
-    renderWithProviders(<Harness onLabelsChange={onLabelsChange} />, { supportedLocales: SERVED_LOCALES })
+    renderWithProviders(<Harness onLabelsChange={onLabelsChange} />, {
+      locale: 'en',
+      supportedLocales: SERVED_LOCALES,
+    })
 
     fireEvent.click(screen.getByText('Locale code (e.g. en)'))
     await waitFor(() => expect(screen.getByRole('option', { name: 'pl' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('option', { name: 'pl' }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Add locale' }))
-    expect(onLabelsChange).toHaveBeenCalledWith({ pl: '' })
+    expect(onLabelsChange).toHaveBeenCalledWith({ en: '', pl: '' })
 
     fireEvent.click(screen.getByText('Locale code (e.g. en)'))
     await waitFor(() => {
       const options = screen.getAllByRole('option').map((option) => option.textContent)
-      expect(options).toEqual(['en', 'es'])
+      expect(options).toEqual(['es'])
     })
+  })
+
+  it('omits blank-only secondary locale entries when serializing the rule tree', () => {
+    const group = createEmptyGroup(0)
+    const benefit = createEmptyBenefit(0)
+    benefit.labels = { en: '   ', pl: '10% rabatu' }
+    group.benefits = [benefit]
+
+    const serialized = toServerTree(group)
+    expect(serialized.benefits[0]?.config.labels).toEqual({ pl: '10% rabatu' })
   })
 })
 

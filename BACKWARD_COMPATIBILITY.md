@@ -27,6 +27,14 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 The upgrade note MUST plainly state what stops working, for whom, and how to migrate, including stored credentials or data becoming unusable or newly suspect. Disclosure compensates downstream authors for the absent bridge.
 
+### Pre-GA Modules Exemption
+
+Modules listed below as **Pre-GA** are temporarily exempt from deprecation protocol steps 1–3 and 5, backward-compatibility bridges, and named human waivers until GA is explicitly announced. Step 4 still applies: every change or removal of a contract surface MUST ship an `upgrade-notes/unreleased/` fragment.
+
+- **`agent_orchestrator`** (`packages/enterprise/src/modules/agent_orchestrator/`, gated behind `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`): shipped since 0.8.0. Maintainer decision of 2026-12-13: no backward-compatibility guarantee until GA. Every contract surface this module owns, including its `@open-mercato/enterprise/modules/agent_orchestrator/**` import paths, may be changed or removed directly, without `@deprecated` bridges or waivers, but each such change MUST be recorded in an `upgrade-notes/unreleased/` fragment.
+- **Boundaries that still apply:** other `packages/enterprise/package.json` entry points and shared/core OSS contract surfaces touched outside `agent_orchestrator` remain governed by this contract.
+- **Ending the exemption:** promoting a module to GA removes its entry here and subjects subsequent changes to the standard deprecation protocol.
+
 ---
 
 ## Contract Surface Categories
@@ -120,6 +128,8 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `KmsService.resolveTenantWriteDek?` never returns the env-derived key; throws on failure; `null` = no key. `VaultKmsErrorCode`: additive-only.
 - `SearchTokenProvider` (contract version `1`) and `SearchTokenPostgresSupport` (`@open-mercato/shared/lib/search/tokenProvider`): additive STABLE logical server contract for runtime search-token operations; `SearchTokenProviderErrorCode` is additive-only. Existing `shared/lib/search/{tokenLookup,availability,dictionary,storageMode}` facades keep all required exports, `<DB = SearchTokenDictionaryDatabase>` generics, and `SearchTokenDictionaryOverflowError` identity.
 - `SchedulerTriggerProvider` (contract version `1`, `@open-mercato/scheduler/trigger-provider`), `src/providers/scheduler.ts` (`schedulerProviders` → `.mercato/generated/scheduler-providers.generated.ts`), `OM_SCHEDULER_TRIGGER_PROVIDER`, and `InstallationSuperAdminChecker` / `INSTALLATION_SUPER_ADMIN_CHECKER_DI_KEY` (`@open-mercato/shared/lib/auth/installationSuperAdmin`): additive STABLE contracts (see [spec](.ai/specs/2026-12-07-scheduler-trigger-providers.md)). `SchedulerTriggerProviderErrorCode` is additive-only. Existing `schedulerService`, `bullmqSchedulerService`, and `localSchedulerService` DI registration keys and public exports (including `@open-mercato/scheduler/modules/scheduler/services/bullmqSchedulerService`) remain preserved; unset `OM_SCHEDULER_TRIGGER_PROVIDER` keeps stock BullMQ/local scheduling semantics.
+- `EventTransportDefinition` / `EventTransportRuntime` (contract version `1`, `@open-mercato/events/transport`), `package.json` `openMercato.eventTransport`, `src/providers/event-transport.ts` (`eventTransportProviders` → `.mercato/generated/event-transport-providers.generated.ts`), `OM_BROWSER_EVENT_TRANSPORT`, `OM_EVENT_TRANSPORT_NAMESPACE`, and `registerCrossProcessEventListener(listener, { lane? })`: additive STABLE contracts (see [spec](.ai/specs/2026-12-07-cross-process-event-transport-providers.md)). `EventTransportErrorCode` is additive-only. `@open-mercato/event-transport-provider-postgres` (`open-mercato/postgres`) is enabled by default when `OM_BROWSER_EVENT_TRANSPORT` is unset or set to `open-mercato/postgres`; `@open-mercato/event-transport-provider-nats` (`open-mercato/nats`) is optional. Existing `publishCrossProcessEvent`, `registerCrossProcessEventListener`, `CROSS_PROCESS_EVENT_INSTANCE_ID`, SSE paths, and private PostgreSQL coordination (`crossProcessBroadcast`) remain preserved.
+- `FulltextProviderDefinition` / `FulltextProviderRegistration` (v1, `@open-mercato/search/fulltext/provider`), `openMercato.fulltextDriver`, `src/providers/fulltext.ts`, `FULLTEXT_DRIVER`, `listDocumentIdsPage?`: additive STABLE contracts (stock `@open-mercato/fulltext-meilisearch` preserves legacy `MEILISEARCH_*` bridge).
 
 **STABLE field shape, changed value semantics in 0.6.8:** each entry in `BackendChromePayload.settingsSections` keeps its `id`, `label`, `labelKey`, `order`, and `items` fields, but `id` is now the section's **untranslated group id** (the page's `pageGroupKey`, e.g. `settings.sections.moduleConfigs`) instead of a slug of the rendered group label. The old value was locale-dependent, so it could not be targeted reliably (see [#4843](https://github.com/open-mercato/open-mercato/issues/4843)). Consumers matching a settings section — notably injected `menuItems[].groupId` — MUST use the group id, which is the form the widget-injection documentation already prescribes. `buildSettingsSections`' `sectionOrder` parameter keeps a deprecated fallback lookup on the old label slug for at least one minor release.
 
@@ -175,8 +185,6 @@ Signatures MUST NOT change incompatibly. New optional parameters may be added.
 |`DataTable` component props|`@open-mercato/ui/backend`|MUST NOT remove existing props|
 |`parseBooleanToken` / `parseBooleanWithDefault`|`@open-mercato/shared/lib/boolean`|MUST NOT change|
 
-Payment gateway `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinRemaining`, `reserveCaptureAmount`, `settleCapturedAmount`, `releaseCaptureAmount`, `parseAmountUnits` and `formatAmountUnits` keep their four-decimal bigint contracts as deprecated bridges until no earlier than 0.11.0.
-
 `createKmsService()`: a non-empty `VAULT_ADDR` is Vault mode, token or not; writes then never use the env-derived key ([p3]).
 
 `isEncryptedPayloadShape` is a structural check, not an "is this encrypted" oracle: when the encrypt path runs with a DEK, a forged envelope in a mapped field is encrypted or rejected, never stored verbatim.
@@ -186,6 +194,7 @@ Payment gateway `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinR
 All documented import paths in the "When You Need an Import" table and in package AGENTS.md files are public API. If a module is moved internally, the old import path MUST be re-exported for backward compatibility with a `@deprecated` annotation.
 
 - `@open-mercato/shared/lib/search/tokenProvider` and `@open-mercato/search-token-provider-postgres` are STABLE additive server-only import paths (`@open-mercato/shared/lib/search/config` remains browser-safe and `@open-mercato/shared/src/index.ts` remains empty).
+- `@open-mercato/search/fulltext/provider`, `@open-mercato/shared/lib/search/fulltext-provider`, and `@open-mercato/fulltext-meilisearch` are STABLE additive server-only paths; existing `@open-mercato/search` fulltext exports stay compatible.
 
 ### 5. Event IDs (FROZEN)
 
@@ -212,6 +221,7 @@ Spot IDs are the addresses where external modules inject UI. Renaming or removin
 
 ### 7. API Route URLs (STABLE)
 
+- Built-in Documents link owner list routes (Customers people/companies/deals, Catalog products/offers, Sales quotes/orders, and Documents) accept optional UUID query parameters `exactOrganizationId` and `exactTenantId` (#7780). They narrow the existing authenticated scope; they never grant access to another scope. Omitting them preserves ordinary list behavior.
 - MUST NOT rename or remove an existing API route URL
 - MUST NOT change the HTTP method for an existing operation
 - MUST NOT remove fields from existing response schemas
@@ -247,6 +257,7 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 - MAY add optional methods to existing service interfaces
 - `calendarEventTypeRegistry` (Customers): the registration key and the `upsert`, `replace`, `patch`, `remove`, `removeSource`, and `snapshot` operations are STABLE additive contracts. Contributor modules may resolve it softly when Customers is optional.
 - `databaseUsageRetentionProvider:<moduleId>` (`shared/lib/db/retentionProvider`): STABLE, additive.
+- `kmsReadinessSource:<id>`: STABLE, additive.
 - `tenantEncryptionService` ([record][p2]): with encryption on and no usable key, encrypt/decrypt throw `EncryptionUnavailableError` (503), never write plaintext or return ciphertext, unless `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` allows the write. A `getDek`/`createDek`- or `getWriteDek`-only replacement, or a `getDek` override, keeps legacy key selection via the `serviceKeys.ts` bridge until `getDek` is removed; callers MUST use it, not require Phase 2 methods.
 
 **OAuth2 grant core** ([full record](upgrade-notes/compatibility-records/0000-legacy-records.md#oauth2-grant-lifecycle-core-2026-10-12)):
@@ -333,6 +344,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 - Generated `.ai/guides/module-facts.v2.json` is the additive corrected projection and keeps the same `Record<moduleId, ModuleFactsJsonEntry>` top-level shape. New harness consumers prefer v2 and fall back to v1. Once published, v2 values follow the same generated-facts stability rules; future incompatible corrections require another explicit version boundary.
 - Generated `.ai/guides/framework-extension-points.md` is a sibling framework-owned catalog, not a synthetic module-facts key. Existing module Markdown headings, including `Host extension points`, MUST remain available; additive `UMES hosts`/`UMES contributions` sections may not redefine existing IDs.
 - Generated `.mercato/generated/search-token-providers.generated.ts` exports `searchTokenProviders: ReadonlyArray<SearchTokenProviderRegistration>` from optional `<app root>/src/providers/search-token.ts` (or `[]` when absent); export name and registration shape are STABLE.
+- Generated `.mercato/generated/fulltext-providers.generated.ts` exports STABLE `fulltextProviders` from optional `<app root>/src/providers/fulltext.ts` (or `[]`).
 
 ---
 

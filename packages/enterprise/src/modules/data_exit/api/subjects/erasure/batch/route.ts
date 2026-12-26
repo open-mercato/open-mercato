@@ -7,11 +7,13 @@ import { localizeErasureFieldErrors } from '../../../../lib/erasureFieldErrors'
 import {
   apiError,
   authorizeErasureScope,
+  isApiKeyAuth,
+  resolveApiKeyOwnerUserId,
   resolveDataExitRequest,
   runDataExitGuards,
 } from '../../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../../lib/apiSchemas'
-import { createDataExitSubjectErasureService } from '../../../../lib/subjectErasureService'
+import { createDataExitSubjectErasureService, ErasureBlockedError } from '../../../../lib/subjectErasureService'
 import { DataExitError } from '../../../../lib/tableJsonExporter'
 
 export const metadata = {
@@ -51,11 +53,14 @@ export async function POST(req: Request) {
   if (!guarded.ok) return guarded.response
 
   const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
+  const apiKeyCaller = isApiKeyAuth(ctx.auth)
+  const apiKeyOwnerUserId = apiKeyCaller ? resolveApiKeyOwnerUserId(ctx.auth) : null
   try {
     const result = await service.submitBatchErasure(
       {
         actorUserId: ctx.auth.sub,
-        isApiKey: ctx.auth.isApiKey,
+        isApiKey: apiKeyCaller,
+        ...(apiKeyOwnerUserId ? { apiKeyOwnerUserId } : {}),
         tenantId: authorized.scope.tenantId,
         organizationId: authorized.scope.organizationId,
         via: 'api',
@@ -73,6 +78,12 @@ export async function POST(req: Request) {
     await guarded.afterSuccess()
     return NextResponse.json(result, { status: 202 })
   } catch (error) {
+    if (error instanceof ErasureBlockedError) {
+      return apiError('blocked', 422, {
+        errorCode: 'data_exit.erasure.blocked',
+        blockers: error.blockers,
+      })
+    }
     if (error instanceof DataExitError) {
       if (error.code === 'erasure_policy_unavailable') {
         return apiError(error.code, 503)
@@ -82,6 +93,9 @@ export async function POST(req: Request) {
       }
       if (error.code === 'confirmation_mismatch') {
         return apiError('confirmation_mismatch', 422, { errorCode: 'data_exit.erasure.blocked' })
+      }
+      if (error.code === 'unknown_subject_kind') {
+        return apiError('unknown_subject_kind', 422)
       }
     }
     throw error
