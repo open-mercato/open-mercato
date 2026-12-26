@@ -18,12 +18,16 @@ describe('hasDangerousExecutableExtension', () => {
     expect(hasDangerousExecutableExtension('script.BAT')).toBe(true)
     expect(hasDangerousExecutableExtension('setup.msi')).toBe(true)
     expect(hasDangerousExecutableExtension('macro.vbs')).toBe(true)
+    expect(hasDangerousExecutableExtension('lib.mjs')).toBe(true)
+    expect(hasDangerousExecutableExtension('mod.CJS')).toBe(true)
   })
 
   it('flags double-extension payloads where the final extension is executable', () => {
     expect(hasDangerousExecutableExtension('faktura.pdf.exe')).toBe(true)
     expect(hasDangerousExecutableExtension('invoice.PDF.EXE')).toBe(true)
     expect(hasDangerousExecutableExtension('contract.docx.js')).toBe(true)
+    expect(hasDangerousExecutableExtension('bundle.txt.mjs')).toBe(true)
+    expect(hasDangerousExecutableExtension('helper.txt.cjs')).toBe(true)
   })
 
   it('flags files that hide an executable segment before a seemingly safe extension', () => {
