@@ -18,8 +18,6 @@ import {
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
-  activateConfigFixture,
-  addDomainFixture,
   createScimTokenFixture,
   createSsoConfigFixture,
   scimRequest,
@@ -52,16 +50,18 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
     const keyIdsToCleanup: string[] = []
 
     const createMcpKey = async (userToken: string, name: string) => {
-      const response = await apiRequest(request, 'POST', '/api/ai_assistant/mcp-key', {
-        token: userToken,
-        data: { name },
+      return withCredentialIsolatedRequest(async (isolated) => {
+        const response = await apiRequest(isolated, 'POST', '/api/ai_assistant/mcp-key', {
+          token: userToken,
+          data: { name },
+        })
+        expect(response.status(), `MCP key "${name}" creation should succeed`).toBe(200)
+        const body = await readJsonSafe<{ id?: string; secret?: string }>(response)
+        const id = expectId(body?.id, `MCP key id (${name})`)
+        const secret = expectId(body?.secret, `MCP key secret (${name})`)
+        keyIdsToCleanup.push(id)
+        return { id, secret }
       })
-      expect(response.status(), `MCP key "${name}" creation should succeed`).toBe(200)
-      const body = await readJsonSafe<{ id?: string; secret?: string }>(response)
-      const id = expectId(body?.id, `MCP key id (${name})`)
-      const secret = expectId(body?.secret, `MCP key secret (${name})`)
-      keyIdsToCleanup.push(id)
-      return { id, secret }
     }
 
     try {
@@ -98,15 +98,21 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
         organizationId,
         tenantId,
         jitEnabled: false,
-        issuer: `https://idp-${stamp}.example.com`,
+        issuer: 'https://idp.example.com',
+        allowedDomains: [domain],
       })
       cleanupConfig = config.cleanup
-      await addDomainFixture(request, adminToken, config.configId, domain)
-      await activateConfigFixture(request, adminToken, config.configId)
 
       const scimToken = await createScimTokenFixture(request, adminToken, config.configId)
       rawScimToken = scimToken.rawToken
       cleanupScimToken = scimToken.cleanup
+
+      await withClient(async (client) => {
+        await client.query(
+          'update sso_configs set is_active = true where id = $1 and organization_id = $2 and tenant_id = $3',
+          [config.configId, organizationId, tenantId],
+        )
+      })
 
       // Link SCIM-managed users
       for (const [email, extId, assign] of [
@@ -125,10 +131,10 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
         assign(expectId(body?.id, `SCIM identity id for ${email}`))
       }
 
-      const patchUserToken = await getAuthToken(request, patchEmail, password)
-      const deleteUserToken = await getAuthToken(request, deleteEmail, password)
-      const activeControlToken = await getAuthToken(request, activeControlEmail, password)
-      const adminControlToken = await getAuthToken(request, adminControlEmail, password)
+      const patchUserToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, patchEmail, password))
+      const deleteUserToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, deleteEmail, password))
+      const activeControlToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, activeControlEmail, password))
+      const adminControlToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, adminControlEmail, password))
 
       // Mint MCP keys (session-bound, no expiry)
       const patchWarmKey = await createMcpKey(patchUserToken, `Patch warm ${stamp}`)
@@ -139,35 +145,48 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
       const adminControlKey = await createMcpKey(adminControlToken, `Admin control ${stamp}`)
 
       // Mint a regular (non-session-bound) API key control owned by patchUser
-      const regularKeyRes = await apiRequest(request, 'POST', '/api/api_keys/keys', {
-        token: patchUserToken,
-        data: { name: `Regular control ${stamp}`, tenantId, organizationId, roles: [roleId] },
+      const regularKey = await withCredentialIsolatedRequest(async (isolated) => {
+        const res = await apiRequest(isolated, 'POST', '/api/api_keys/keys', {
+          token: patchUserToken,
+          data: { name: `Regular control ${stamp}`, tenantId, organizationId, roles: [roleId] },
+        })
+        expect(res.status()).toBe(201)
+        const body = await readJsonSafe<{ id?: string; secret?: string }>(res)
+        return {
+          id: expectId(body?.id, 'Regular API key id'),
+          secret: expectId(body?.secret, 'Regular API key secret'),
+        }
       })
-      expect(regularKeyRes.status()).toBe(201)
-      const regularKeyBody = await readJsonSafe<{ id?: string; secret?: string }>(regularKeyRes)
-      const regularKeyId = expectId(regularKeyBody?.id, 'Regular API key id')
-      const regularKeySecret = expectId(regularKeyBody?.secret, 'Regular API key secret')
-      keyIdsToCleanup.push(regularKeyId)
+      const regularKeySecret = regularKey.secret
+      keyIdsToCleanup.push(regularKey.id)
 
       // Mint an extra key for deleteUser to verify live SSO deactivation lookup even if a row survives a race
-      const survivingKeyRes = await apiRequest(request, 'POST', '/api/api_keys/keys', {
-        token: deleteUserToken,
-        data: { name: `Surviving session key ${stamp}`, tenantId, organizationId, roles: [roleId] },
+      const survivingKey = await withCredentialIsolatedRequest(async (isolated) => {
+        const res = await apiRequest(isolated, 'POST', '/api/api_keys/keys', {
+          token: deleteUserToken,
+          data: { name: `Surviving session key ${stamp}`, tenantId, organizationId, roles: [roleId] },
+        })
+        expect(res.status()).toBe(201)
+        const body = await readJsonSafe<{ id?: string; secret?: string }>(res)
+        return {
+          id: expectId(body?.id, 'Surviving API key id'),
+          secret: expectId(body?.secret, 'Surviving API key secret'),
+        }
       })
-      expect(survivingKeyRes.status()).toBe(201)
-      const survivingKeyBody = await readJsonSafe<{ id?: string; secret?: string }>(survivingKeyRes)
-      const survivingKeyId = expectId(survivingKeyBody?.id, 'Surviving API key id')
-      const survivingKeySecret = expectId(survivingKeyBody?.secret, 'Surviving API key secret')
+      const survivingKeyId = survivingKey.id
+      const survivingKeySecret = survivingKey.secret
       keyIdsToCleanup.push(survivingKeyId)
 
       await withCredentialIsolatedRequest(async (isolated) => {
         const callWithKey = (secret: string) =>
           isolated.get('/api/customers/people?pageSize=1', { headers: { 'x-api-key': secret } })
+        const callWithBearer = (token: string) =>
+          apiRequest(isolated, 'GET', '/api/customers/people?pageSize=1', { token })
 
         // Baseline: sessions and keys authenticate (200), warming the API-key cache
-        expect((await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token: patchUserToken })).status()).toBe(200)
+        expect((await callWithBearer(patchUserToken)).status()).toBe(200)
         expect((await retryApiKeyVerification(() => callWithKey(patchWarmKey.secret))).status()).toBe(200)
-        expect((await callWithKey(patchWarmKey.secret)).status()).toBe(200)
+        expect((await retryApiKeyVerification(() => callWithKey(patchWarmKey.secret))).status()).toBe(200)
         expect((await retryApiKeyVerification(() => callWithKey(deleteWarmKey.secret))).status()).toBe(200)
         expect((await retryApiKeyVerification(() => callWithKey(activeControlKey.secret))).status()).toBe(200)
         expect((await retryApiKeyVerification(() => callWithKey(adminControlKey.secret))).status()).toBe(200)
@@ -186,7 +205,7 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
         )
         expect(patchDeactivate.status()).toBe(200)
 
-        expect((await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token: patchUserToken })).status()).toBe(401)
+        expect((await callWithBearer(patchUserToken)).status()).toBe(401)
         expect((await retryApiKeyVerification(() => callWithKey(patchWarmKey.secret))).status(), 'warm MCP key must fail immediately after SCIM PATCH').toBe(401)
         expect((await retryApiKeyVerification(() => callWithKey(patchColdKey.secret))).status(), 'cold MCP key must fail after SCIM PATCH').toBe(401)
 
@@ -217,7 +236,7 @@ test.describe('TC-SSO-014: SCIM deactivation revokes session-bound API keys', ()
         )
         expect(scimDelete.status()).toBe(204)
 
-        expect((await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', { token: deleteUserToken })).status()).toBe(401)
+        expect((await callWithBearer(deleteUserToken)).status()).toBe(401)
         expect((await retryApiKeyVerification(() => callWithKey(deleteWarmKey.secret))).status(), 'warm MCP key must fail immediately after SCIM DELETE').toBe(401)
         expect((await retryApiKeyVerification(() => callWithKey(deleteColdKey.secret))).status(), 'cold MCP key must fail after SCIM DELETE').toBe(401)
         expect((await retryApiKeyVerification(() => callWithKey(activeControlKey.secret))).status(), 'active SCIM user key must still work after sibling DELETE').toBe(200)
