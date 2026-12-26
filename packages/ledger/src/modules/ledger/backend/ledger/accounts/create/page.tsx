@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 import { workspaceStorageKey } from '@open-mercato/ui/backend/utils/workspaceStorage'
@@ -14,7 +13,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { loadLedgerAccountTypeOptions } from '../../../lib/optionLoaders'
 import { AccountNumberField } from '../../../lib/prefixedNumberFields'
-import { accountIntentKey, submitAccountIntent } from '../../../lib/accountWriteIntent'
+import { accountIntentKey, reconcileExpiredAccount, submitAccountIntent } from '../../../lib/accountWriteIntent'
 
 export default function CreateLedgerAccountPage() {
   const t = useT()
@@ -92,14 +91,7 @@ export default function CreateLedgerAccountPage() {
                     'The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.',
                   ))
                 } catch (error) {
-                  const failure = error as { error?: string; outcome?: { status?: number; reference?: string } }
-                  const id = failure?.outcome?.reference
-                  if (failure?.error !== 'idempotency_key_expired' || failure.outcome?.status !== 201 || !id) throw error
-                  const lookup = await apiCall<{ items: { id: string; organizationId: string; tenantId: string }[] }>(
-                    `/api/ledger/accounts?id=${encodeURIComponent(id)}`, { cache: 'no-store' },
-                  )
-                  const account = lookup.result?.items?.[0]
-                  if (!lookup.ok || account?.id !== id || account.organizationId !== organizationId || account.tenantId !== tenantId) throw error
+                  await reconcileExpiredAccount(error, organizationId, tenantId)
                 }
               },
             )

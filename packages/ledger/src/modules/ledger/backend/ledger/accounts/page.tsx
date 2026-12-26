@@ -8,6 +8,7 @@ import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Plus, Upload } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -24,7 +25,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import type { FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { loadLedgerAccountTypeLabelsByIds } from '../../lib/optionLoaders'
 import { DEFAULT_CHART_OF_ACCOUNTS_PL_COUNTS } from '../../../lib/defaultChartOfAccountsCounts'
-import { readPendingKey, submitAccountIntent } from '../../lib/accountWriteIntent'
+import { readPendingKey, useChartImport } from '../../lib/accountWriteIntent'
 
 type LedgerAccountRow = {
   id: string
@@ -81,6 +82,11 @@ export default function LedgerAccountsPage() {
   const scope = useOrganizationScopeDetail()
   const importSlot = workspaceStorageKey('ledger.accounts.import_default_chart', useCurrentUserId(), scope)
   const pendingImport = Boolean(readPendingKey(importSlot))
+  const { loading: importing, submit: submitChartImport } = useChartImport(
+    importSlot,
+    scope.organizationId,
+    t('ledger.idempotency.errors.storageUnavailable', 'Could not save this request for retry. Check your connection and browser storage.'),
+  )
   const [search, setSearch] = React.useState('')
   const [filters] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
@@ -237,27 +243,7 @@ export default function LedgerAccountsPage() {
 
     try {
       const result = await runMutation({
-        operation: () => submitAccountIntent(importSlot, t(
-          'ledger.idempotency.errors.storageUnavailable',
-          'Could not save this request for retry. Check your connection and browser storage.',
-        ), async (headers) => {
-          const call = await apiCall<{ ok: true; createdAccountTypeCount: number; createdAccountCount: number }>(
-            '/api/ledger/accounts/import-default-chart-of-accounts',
-            { method: 'POST', headers },
-          )
-          if (!call.ok || !call.result?.ok) {
-            const failure = call.result as { error?: string; outcome?: { status?: number; reference?: string } } | null
-            if (call.status === 409 && failure?.error === 'idempotency_key_expired' &&
-                failure.outcome?.status === 200 && scope.organizationId && failure.outcome.reference === scope.organizationId) {
-              return null
-            }
-            throw Object.assign(new Error('[internal] ledger.accounts.importDefaultChartOfAccounts failed'), {
-              status: call.status,
-              ...((call.result as Record<string, unknown> | null) ?? {}),
-            })
-          }
-          return call.result
-        }),
+        operation: () => submitChartImport(),
         context: {
           formId: mutationContextId,
           resourceKind: 'ledger.chart_of_accounts_import',
@@ -292,7 +278,7 @@ export default function LedgerAccountsPage() {
       }
       flash(t('ledger.accounts.flash.importError', 'Could not import the default chart of accounts'), 'error')
     }
-  }, [t, confirmDialog, mutationContextId, retryLastMutation, runMutation, importSlot, scope.organizationId])
+  }, [t, confirmDialog, mutationContextId, retryLastMutation, runMutation, importSlot, submitChartImport])
 
   const columns = React.useMemo<ColumnDef<LedgerAccountRow>[]>(
     () => [
@@ -347,8 +333,8 @@ export default function LedgerAccountsPage() {
             canManage ? (
               <div className="flex items-center gap-2">
                 {chartIsEmpty || pendingImport ? (
-                  <Button type="button" variant="outline" onClick={handleImportDefaultChartOfAccounts}>
-                    <Upload className="mr-2 h-4 w-4" />
+                  <Button type="button" variant="outline" onClick={handleImportDefaultChartOfAccounts} disabled={importing} aria-busy={importing}>
+                    {importing ? <Spinner size="sm" /> : <Upload className="size-4" />}
                     {pendingImport
                       ? t('ledger.accounts.list.actions.retryImport', 'Retry chart import')
                       : t('ledger.accounts.list.actions.importDefault', 'Import default chart of accounts')}

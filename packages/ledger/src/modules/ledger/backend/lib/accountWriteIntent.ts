@@ -1,3 +1,4 @@
+import { useCallback, useState } from 'react'
 import { clearVersionedPreference, readVersionedPreference, writeVersionedPreference } from '@open-mercato/shared/lib/browser/versionedPreference'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -58,4 +59,46 @@ export async function submitAccountIntent<Result>(
     if (refused || rejectedReceipt) clear()
     throw error
   }
+}
+
+export async function reconcileExpiredAccount(error: unknown, organizationId?: string | null, tenantId?: string | null) {
+  const failure = error as { error?: string; outcome?: { status?: number; reference?: string } }
+  const id = failure?.outcome?.reference
+  if (failure?.error !== 'idempotency_key_expired' || failure.outcome?.status !== 201 || !id) throw error
+  const lookup = await apiCall<{ items: { id: string; organizationId: string; tenantId: string }[] }>(
+    `/api/ledger/accounts?id=${encodeURIComponent(id)}`, { cache: 'no-store' },
+  )
+  const account = lookup.result?.items?.[0]
+  if (!lookup.ok || account?.id !== id || account.organizationId !== organizationId || account.tenantId !== tenantId) throw error
+}
+
+type ChartImportResult = { ok: true; createdAccountTypeCount: number; createdAccountCount: number }
+type ChartImportFailure = { ok?: false; error?: string; outcome?: { status?: number; reference?: string } }
+
+export function useChartImport(slot: string | null, organizationId: string | null | undefined, unavailable: string) {
+  const [loading, setLoading] = useState(false)
+  const submit = useCallback(async () => {
+    setLoading(true)
+    try {
+      return await submitAccountIntent(slot, unavailable, async (headers) => {
+        const call = await apiCall<ChartImportResult | ChartImportFailure>(
+          '/api/ledger/accounts/import-default-chart-of-accounts',
+          { method: 'POST', headers },
+        )
+        const result = call.result
+        if (call.ok && result?.ok) return result
+        if (call.status === 409 && !result?.ok && result?.error === 'idempotency_key_expired' &&
+            result.outcome?.status === 200 && organizationId && result.outcome.reference === organizationId) {
+          return null
+        }
+        throw Object.assign(new Error('[internal] ledger.accounts.importDefaultChartOfAccounts failed'), {
+          ...result,
+          status: call.status,
+        })
+      })
+    } finally {
+      setLoading(false)
+    }
+  }, [slot, organizationId, unavailable])
+  return { loading, submit }
 }

@@ -164,6 +164,29 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     expect(localStorage.length).toBe(0)
   })
 
+  it('shows progress and blocks another import until the request finishes', async () => {
+    const response = deferred()
+    const post = jest.fn(() => response.promise)
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ledger/idempotency') {
+        return { ok: true, result: { keyRequired: true, issueDate: '2026-03-01', epoch: '7' } }
+      }
+      if (url === '/api/ledger/accounts/import-default-chart-of-accounts') return post()
+      return totalsResponse(0)
+    })
+    renderWithProviders(<LedgerAccountsPage />)
+    const button = await screen.findByRole('button', { name: IMPORT_LABEL })
+    fireEvent.click(button)
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByRole('status')).toBeVisible()
+    fireEvent.click(button)
+    response.resolve({ ok: false, status: 429, result: { error: 'Try again later' } })
+    expect(await screen.findByRole('button', { name: 'Retry chart import' })).toBeEnabled()
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
   it('is not offered when account types exist but there are no accounts (R3)', async () => {
     mockTotals(0, 1)
     renderWithProviders(<LedgerAccountsPage />)
