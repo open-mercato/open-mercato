@@ -490,10 +490,22 @@ describe('Built-in customer search eligibility (issue #8135)', () => {
       { entityId: 'customer_accounts:customer_role', record: { id: 'role', name: 'Warehouse access' } },
     ].map(({ entityId, record }) => ({ entityId, record, recordId: record.id, tenantId, organizationId }))
     const query: QueryEngine['query'] = async <RecordType>(entityId: string, options?: QueryOptions) => {
-      const record = entityId === 'customers:customer_entity'
-        ? { id: 'related-customer', status: 'active', display_name: 'Existing customer' }
-        : records.find((entry) => entry.entityId === entityId && entry.recordId === options?.filters?.id)?.record
-      return { items: record ? [record as RecordType] : [], total: record ? 1 : 0 }
+      if (entityId === 'customers:customer_entity') {
+        return {
+          items: [{ id: 'related-customer', status: 'active', display_name: 'Existing customer' } as RecordType],
+          total: 1,
+        }
+      }
+      const idFilter = (options?.filters as { id?: string | { $in?: string[] } } | undefined)?.id
+      const matched = records
+        .filter((entry) => {
+          if (entry.entityId !== entityId) return false
+          if (typeof idFilter === 'string') return entry.recordId === idFilter
+          if (Array.isArray(idFilter?.$in)) return idFilter.$in.includes(entry.recordId)
+          return false
+        })
+        .map((entry) => entry.record as RecordType)
+      return { items: matched, total: matched.length }
     }
     const indexer = createCustomerIndexer({
       driver, embeddingService, queryEngine: { query }, otherStrategy: fulltext,

@@ -12,7 +12,8 @@ import type {
 import type { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { VECTOR_SOURCE_EXCLUDED } from '../strategies/vector.strategy'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
-import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { SortDir, type QueryEngine, type QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import { searchIndexAccessSubject } from '../lib/search-access'
 import type { Queue } from '@open-mercato/queue'
 import type { FulltextIndexJobPayload } from '../queue/fulltext-indexing'
@@ -680,42 +681,67 @@ export class SearchIndexer {
         continue
       }
 
-      for (const recordId of recordIds) {
-        try {
-          const result = await this.queryEngine.query(entityId, {
+      const uniqueRecordIds = Array.from(new Set(recordIds))
+      try {
+        const result = await queryExportContinuation<Record<string, unknown>>(
+          this.queryEngine,
+          entityId,
+          {
             tenantId,
             organizationId: organizationId ?? undefined,
-            filters: { id: recordId },
+            filters: { id: { $in: uniqueRecordIds } },
             includeCustomFields: true,
-            page: { page: 1, pageSize: 1 },
+            page: { page: 1, pageSize: uniqueRecordIds.length },
             skipAutoReindex: true,
             accessSubject: searchIndexAccessSubject(tenantId),
-          })
+          },
+          { allowPageOne: true },
+        )
 
-          const record = result.items[0] as Record<string, unknown> | undefined
-          if (!record) {
-            skipped++
-            continue
+        const recordsById = new Map<string, Record<string, unknown>>()
+        const unnamedRecords: Record<string, unknown>[] = []
+        for (const row of result.items) {
+          const rowId = row && typeof row === 'object' && row.id != null ? String(row.id) : ''
+          if (rowId) {
+            recordsById.set(rowId, row)
+          } else if (row && typeof row === 'object') {
+            unnamedRecords.push(row)
           }
-
-          const { records: built, dropped, excluded } = await this.buildIndexableRecords(
-            entityId,
-            tenantId,
-            organizationId ?? null,
-            [record],
-            config,
-            exclusions,
-          )
-          skipped += dropped + excluded
-          allRecords.push(...built)
-        } catch (error) {
-          skipped++
-          searchError('SearchIndexer', 'Failed to load record for batch indexing', {
-            entityId,
-            recordId,
-            error: error instanceof Error ? error.message : error,
-          })
         }
+
+        const orderedRecords: Record<string, unknown>[] = []
+        for (const recordId of uniqueRecordIds) {
+          const matched = recordsById.get(recordId)
+          if (matched) orderedRecords.push(matched)
+        }
+        orderedRecords.push(...unnamedRecords)
+
+        if (orderedRecords.length === 0) {
+          skipped += recordIds.length
+          continue
+        }
+
+        const { records: built } = await this.buildIndexableRecords(
+          entityId,
+          tenantId,
+          organizationId ?? null,
+          orderedRecords,
+          config,
+          exclusions,
+        )
+        skipped += recordIds.length - built.length
+        allRecords.push(...built)
+      } catch (error) {
+        skipped += recordIds.length
+        searchError('SearchIndexer', 'Failed to load records for batch indexing', {
+          entityId,
+          recordCount: recordIds.length,
+          error: error instanceof Error ? error.message : error,
+        })
+        reportSearchError('SearchIndexer', error, 'search.batch_index_load_failed', {
+          entityId,
+          recordCount: recordIds.length,
+        })
       }
     }
 
@@ -1010,10 +1036,13 @@ export class SearchIndexer {
         await fulltext.purge(params.entityId, params.tenantId, params.organizationId ?? null)
       }
 
-      // Fetch and index records with pagination
-      const exclusions = this.createCustomFieldExclusionLookup()
+      // Fetch and index records with keyset pagination
+      const queue = this.fulltextQueue
+      const useQueue = Boolean(params.useQueue && queue)
+      const exclusions = useQueue ? null : this.createCustomFieldExclusionLookup()
       const pageSize = 200
-      let page = 1
+      let lastId: string | null = null
+      let batchNumber = 1
       let totalProcessed = 0
       let jobsEnqueued = 0
 
@@ -1025,48 +1054,76 @@ export class SearchIndexer {
         })
 
         try {
-          const queryResult = await this.queryEngine.query(params.entityId, {
+          const queryOptions: QueryOptions = {
             tenantId: params.tenantId,
             organizationId: params.organizationId ?? undefined,
+            ...(useQueue ? { fields: ['id'], decryptEncryptedFields: false } : {}),
+            ...(lastId !== null ? { filters: { id: { $gt: lastId } } } : {}),
             sort: [{ field: 'id', dir: SortDir.Asc }],
-            page: { page, pageSize },
+            page: { page: 1, pageSize },
             skipAutoReindex: true,
             accessSubject: searchIndexAccessSubject(params.tenantId),
-          })
+          }
+          const queryResult = await queryExportContinuation<Record<string, unknown>>(
+            this.queryEngine,
+            params.entityId,
+            queryOptions,
+            { allowPageOne: true },
+          )
 
           if (!queryResult.items.length) {
             break
           }
 
-        params.onProgress?.({
-          entityId: params.entityId,
-          phase: 'indexing',
-          processed: totalProcessed,
-          total: queryResult.total,
-        })
+          let pageLastId: string | null = null
+          for (const item of queryResult.items) {
+            const rawId = item && typeof item === 'object' ? item.id : undefined
+            const recordId = rawId != null ? String(rawId) : ''
+            if (recordId) {
+              pageLastId = recordId
+            }
+          }
 
-        // Build IndexableRecords for this batch
-          const { records: indexableRecords, dropped } = await this.buildIndexableRecords(
-            params.entityId,
-            params.tenantId,
-            params.organizationId ?? null,
-            queryResult.items,
-            config,
-            exclusions,
-          )
-          result.recordsDropped = (result.recordsDropped ?? 0) + dropped
+          if (lastId !== null && (!pageLastId || pageLastId === lastId)) {
+            searchWarn('SearchIndexer', 'Fulltext reindex keyset cursor did not advance; stopping pagination', {
+              entityId: params.entityId,
+              batchNumber,
+              lastId,
+              pageLastId,
+            })
+            break
+          }
 
-          // Index to fulltext - either via queue or directly
-          if (indexableRecords.length > 0) {
-            const queue = this.fulltextQueue
-            if (params.useQueue && queue) {
-              // Enqueue batch for background processing - only pass minimal references
-              // Worker will load fresh data from entity_indexes table
+          params.onProgress?.({
+            entityId: params.entityId,
+            phase: 'indexing',
+            processed: totalProcessed,
+          })
+
+          if (useQueue && queue) {
+            // Enqueue batch for background processing - only pass minimal references.
+            // Worker will load fresh data from the database and evaluate callbacks/gates.
+            const batchRecords: Array<{ entityId: EntityId; recordId: string }> = []
+            for (const item of queryResult.items) {
+              const rawId = item && typeof item === 'object' ? item.id : undefined
+              const recordId = rawId != null ? String(rawId) : ''
+              if (!recordId) {
+                searchDebugWarn('SearchIndexer', 'Skipping item without id', {
+                  entityId: params.entityId,
+                  itemKeys: item && typeof item === 'object' ? Object.keys(item) : [],
+                })
+                result.recordsDropped = (result.recordsDropped ?? 0) + 1
+                continue
+              }
+              batchRecords.push({ entityId: params.entityId, recordId })
+            }
+
+            if (batchRecords.length > 0) {
               const publish = () => queue.enqueue({
                 jobType: 'batch-index',
                 tenantId: params.tenantId,
                 organizationId: params.organizationId,
-                records: indexableRecords.map((r) => ({ entityId: r.entityId, recordId: r.recordId })),
+                records: batchRecords,
                 reindexGeneration: params.run?.generation ?? null,
               })
               if (params.run) {
@@ -1075,10 +1132,22 @@ export class SearchIndexer {
                 await publish()
               }
               jobsEnqueued += 1
-              totalProcessed += indexableRecords.length
-            } else {
+              totalProcessed += batchRecords.length
+            }
+          } else {
+            // Direct indexing (blocking)
+            const { records: indexableRecords, dropped } = await this.buildIndexableRecords(
+              params.entityId,
+              params.tenantId,
+              params.organizationId ?? null,
+              queryResult.items,
+              config,
+              exclusions ?? undefined,
+            )
+            result.recordsDropped = (result.recordsDropped ?? 0) + dropped
+
+            if (indexableRecords.length > 0) {
               if (params.run && !await params.run.isActive()) break
-              // Direct indexing (blocking)
               try {
                 await fulltext.bulkIndex(indexableRecords)
                 totalProcessed += indexableRecords.length
@@ -1087,21 +1156,17 @@ export class SearchIndexer {
                 const errorMsg = indexError instanceof Error ? indexError.message : String(indexError)
                 result.errors.push({
                   entityId: params.entityId,
-                  error: `Batch ${page} failed: ${errorMsg}`,
+                  error: `Batch ${batchNumber} failed: ${errorMsg}`,
                 })
               }
             }
           }
 
-          if (queryResult.items.length < pageSize || (params.run && !await params.run.isActive())) {
+          if (queryResult.items.length < pageSize || !pageLastId || (params.run && !await params.run.isActive())) {
             break
           }
-          page += 1
-
-          // Safety check to prevent infinite loops
-          if (page > MAX_PAGES) {
-            break
-          }
+          lastId = pageLastId
+          batchNumber += 1
         } catch (queryError) {
           const errorMsg = queryError instanceof Error ? queryError.message : String(queryError)
           result.errors.push({
