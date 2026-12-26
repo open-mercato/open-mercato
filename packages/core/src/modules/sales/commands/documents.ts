@@ -1026,6 +1026,19 @@ const dateOnlySchema = z
     message: "invalid_date",
   });
 
+const dateTimeWithOffsetSchema = z.string().datetime({ offset: true });
+
+const documentDateSchema = z
+  .string()
+  .trim()
+  .refine(
+    (value) =>
+      dateOnlySchema.safeParse(value).success ||
+      dateTimeWithOffsetSchema.safeParse(value).success,
+    { message: "invalid_date" },
+  )
+  .describe('A date (YYYY-MM-DD) or an ISO 8601 date-time with a UTC offset.');
+
 const addressSnapshotSchema = z
   .record(z.string(), z.unknown())
   .nullable()
@@ -1069,8 +1082,8 @@ const documentUpdateFieldsSchema = z
       .uuid()
       .optional()
       .describe('Orders only. The status entry the caller expects the order to be in; checked under the order row lock and answered 409 order_status_conflict when the order has moved. Not an edit on its own.'),
-    placedAt: z.union([dateOnlySchema, z.null()]).optional(),
-    expectedDeliveryAt: z.union([dateOnlySchema, z.null()]).optional(),
+    placedAt: z.union([documentDateSchema, z.null()]).optional(),
+    expectedDeliveryAt: z.union([documentDateSchema, z.null()]).optional(),
     shippingAddressId: z.string().uuid().nullable().optional(),
     billingAddressId: z.string().uuid().nullable().optional(),
     shippingAddressSnapshot: addressSnapshotSchema,
