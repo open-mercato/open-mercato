@@ -18,6 +18,10 @@ Implement independent workflows together, with tests beside the code. Preserve o
 
 The highest risks are replacing unseen associations, restoring stale snapshots, misaddressing documents, changing the reporting period, and sending stale participants or duplicate messages. Validate scoped writes, stale edits, partial failures, mixed currencies, empty values, and provider replays.
 
+## Verification
+
+The local Node 24 validation sequence passed on `ad9bd9a4b1`. All 137 typecheck tasks and 136 workspace test tasks passed, followed by the production build, template sync and client boundary check. The managed integration run covered 168 cases in 58 specs. One stale-address case passed on its first retry after a timeout. The mobile pipeline check also exercises scrolling the close-date filter trigger out of view. Delivery and calendar sync use controlled test providers.
+
 ## Progress
 PR: #14379
 
@@ -32,5 +36,4 @@ PR: #14379
 
 ### Phase 2: Verify the grouped change
 
-- [ ] 2.1 Exercise the cross-module paths and run the repository validation gate
-
+- [x] 2.1 Exercise the cross-module paths and run the repository validation gate — ad9bd9a4b1
