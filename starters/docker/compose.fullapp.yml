@@ -190,7 +190,7 @@ services:
       CACHE_TTL: ${CACHE_TTL:-300000}
       AUTO_SPAWN_WORKERS: "false"
       AUTO_SPAWN_SCHEDULER: "false"
-      MEILISEARCH_HOST: http://mercato-meilisearch-${DEPLOY_ENV:-local}:7700
+      MEILISEARCH_HOST: ${MEILISEARCH_HOST-http://mercato-meilisearch-${DEPLOY_ENV:-local}:7700}
       MEILISEARCH_API_KEY: ${MEILISEARCH_MASTER_KEY:?Set MEILISEARCH_MASTER_KEY to a secret of at least 16 bytes}
       # No default: a published fallback secret lets anyone forge tokens for this deployment.
       # Set JWT_SECRET in the .env file next to this compose file (`openssl rand -hex 32`).
@@ -405,7 +405,7 @@ services:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
       LM_STUDIO_API_KEY: ${LM_STUDIO_API_KEY:-}
       LM_STUDIO_BASE_URL: ${LM_STUDIO_BASE_URL:-}
-      MEILISEARCH_HOST: http://mercato-meilisearch-${DEPLOY_ENV:-local}:7700
+      MEILISEARCH_HOST: ${MEILISEARCH_HOST-http://mercato-meilisearch-${DEPLOY_ENV:-local}:7700}
       MEILISEARCH_API_KEY: ${MEILISEARCH_MASTER_KEY:?Set MEILISEARCH_MASTER_KEY to a secret of at least 16 bytes}
       NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED: ${NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED:-true}
       UPGRADE_ACTIONS_ENABLED: ${UPGRADE_ACTIONS_ENABLED:-true}
@@ -553,6 +553,9 @@ services:
     networks:
       - mercato-network-fullapp
 
+  # Meilisearch stays enabled by default. For low-RAM hosts (4-8 GB VPS) that
+  # rely on PostgreSQL search_tokens + SQL ILIKE instead of fuzzy global search,
+  # layer `-f starters/docker/compose.fullapp.no-meilisearch.yml` on top.
   meilisearch:
     image: getmeili/meilisearch:v1.11
     container_name: mercato-meilisearch-${DEPLOY_ENV:-local}
