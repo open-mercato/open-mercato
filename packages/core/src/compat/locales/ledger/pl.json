@@ -188,6 +188,7 @@
   "ledger.idempotency.errors.keyRequired": "Ta organizacja wymaga nagłówka Idempotency-Key dla tego żądania.",
   "ledger.idempotency.errors.keyUnverifiable": "Nie można zweryfikować tego Idempotency-Key (stara epoka albo data wystawienia poza dozwolonym zakresem). Niczego nie zarezerwowano.",
   "ledger.idempotency.errors.outcomeUnknown": "Wynik pierwotnego żądania nie jest jeszcze znany. Ponów później z tym samym Idempotency-Key.",
+  "ledger.idempotency.errors.requestRejected": "Poprzednie żądanie zostało odrzucone. Możesz wysłać nowe.",
   "ledger.idempotency.errors.storageUnavailable": "Nie udało się zapisać żądania do ponowienia. Sprawdź połączenie i pamięć przeglądarki.",
   "ledger.journal_entries.detail.backToList": "Wróć do zapisów księgowych",
   "ledger.journal_entries.detail.errors.load": "Nie udało się wczytać tego zapisu księgowego",

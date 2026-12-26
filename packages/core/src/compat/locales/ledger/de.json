@@ -188,6 +188,7 @@
   "ledger.idempotency.errors.keyRequired": "Diese Organisation verlangt für diese Anfrage einen Idempotency-Key-Header.",
   "ledger.idempotency.errors.keyUnverifiable": "Dieser Idempotency-Key kann nicht überprüft werden (alte Epoche oder Ausstellungsdatum außerhalb des zulässigen Zeitraums). Es wurde nichts reserviert.",
   "ledger.idempotency.errors.outcomeUnknown": "Das Ergebnis der ursprünglichen Anfrage ist noch nicht bekannt. Wiederholen Sie die Anfrage später mit demselben Idempotency-Key.",
+  "ledger.idempotency.errors.requestRejected": "Die vorherige Anfrage wurde abgelehnt. Sie können eine neue Anfrage stellen.",
   "ledger.idempotency.errors.storageUnavailable": "Die Anfrage konnte nicht für einen erneuten Versuch gespeichert werden. Prüfen Sie die Verbindung und den Browserspeicher.",
   "ledger.journal_entries.detail.backToList": "Zurück zu den Buchungen",
   "ledger.journal_entries.detail.errors.load": "Diese Buchung konnte nicht geladen werden",

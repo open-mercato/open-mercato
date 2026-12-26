@@ -188,6 +188,7 @@
   "ledger.idempotency.errors.keyRequired": "This organization requires an Idempotency-Key header for this request.",
   "ledger.idempotency.errors.keyUnverifiable": "This Idempotency-Key cannot be verified (old epoch or issue date outside the allowed horizon). Nothing was reserved.",
   "ledger.idempotency.errors.outcomeUnknown": "The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.",
+  "ledger.idempotency.errors.requestRejected": "The previous request was rejected. You can start a new one.",
   "ledger.idempotency.errors.storageUnavailable": "Could not save this request for retry. Check your connection and browser storage.",
   "ledger.journal_entries.detail.backToList": "Back to journal entries",
   "ledger.journal_entries.detail.errors.load": "Failed to load this journal entry",

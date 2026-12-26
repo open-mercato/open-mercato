@@ -46,9 +46,16 @@ export async function submitAccountIntent<Result>(
     clear()
     return result
   } catch (error) {
-    const { status, error: code } = (error ?? {}) as { status?: number; error?: string }
-    const refused = status === 400 || status === 409 || status === 422
-    if (refused && typeof code === 'string' && code !== 'organization_required' && !code.startsWith('idempotency_')) clear()
+    const { status, error: code, outcome } = (error ?? {}) as {
+      status?: number
+      error?: string
+      outcome?: { status?: number; reference?: string }
+    }
+    const refused = (status === 400 || status === 409 || status === 422) &&
+      typeof code === 'string' && code !== 'organization_required' && !code.startsWith('idempotency_')
+    const rejectedReceipt = status === 409 && code === 'idempotency_key_expired' &&
+      typeof outcome?.status === 'number' && outcome.status >= 400 && outcome.status < 500 && outcome.reference
+    if (refused || rejectedReceipt) clear()
     throw error
   }
 }

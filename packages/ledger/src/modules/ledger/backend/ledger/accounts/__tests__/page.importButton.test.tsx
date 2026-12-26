@@ -141,6 +141,29 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     expect(apiCallMock.mock.calls.filter(([url]) => url === '/api/ledger/idempotency')).toHaveLength(1)
   })
 
+  it('requires a new confirmation after a lost rejection is verified outside the replay window', async () => {
+    const keys: string[] = []
+    apiCallMock.mockImplementation(async (url: string, options?: { headers: Record<string, string> }) => {
+      if (url === '/api/ledger/idempotency') {
+        return { ok: true, result: { keyRequired: true, issueDate: '2026-03-01', epoch: '7' } }
+      }
+      if (url === '/api/ledger/accounts/import-default-chart-of-accounts') {
+        keys.push(options!.headers['Idempotency-Key'])
+        if (keys.length === 1) throw new Error('lost response')
+        return { ok: false, status: 409, result: {
+          error: 'idempotency_key_expired', outcome: { status: 409, reference: 'http_409' }, message: 'Previous request rejected',
+        } }
+      }
+      return totalsResponse(0)
+    })
+    renderWithProviders(<LedgerAccountsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: IMPORT_LABEL }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry chart import' }))
+    expect(await screen.findByRole('button', { name: IMPORT_LABEL })).toBeVisible()
+    expect(keys).toEqual([keys[0], keys[0]])
+    expect(localStorage.length).toBe(0)
+  })
+
   it('is not offered when account types exist but there are no accounts (R3)', async () => {
     mockTotals(0, 1)
     renderWithProviders(<LedgerAccountsPage />)

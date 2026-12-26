@@ -188,6 +188,7 @@
   "ledger.idempotency.errors.keyRequired": "Esta organización requiere el encabezado Idempotency-Key para esta solicitud.",
   "ledger.idempotency.errors.keyUnverifiable": "No se puede verificar esta Idempotency-Key (época antigua o fecha de emisión fuera del plazo permitido). No se reservó nada.",
   "ledger.idempotency.errors.outcomeUnknown": "El resultado de la solicitud original aún no se conoce. Reinténtalo más tarde con la misma Idempotency-Key.",
+  "ledger.idempotency.errors.requestRejected": "Se rechazó la solicitud anterior. Puedes iniciar una nueva.",
   "ledger.idempotency.errors.storageUnavailable": "No se pudo guardar la solicitud para reintentarla. Compruebe la conexión y el almacenamiento del navegador.",
   "ledger.journal_entries.detail.backToList": "Volver a los asientos contables",
   "ledger.journal_entries.detail.errors.load": "No se pudo cargar este asiento contable",
