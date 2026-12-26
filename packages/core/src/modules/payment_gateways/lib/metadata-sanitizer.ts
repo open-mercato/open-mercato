@@ -86,6 +86,8 @@ const INTERNAL_SESSION_METADATA_KEYS: ReadonlySet<string> = new Set([
   'launch',
   'formPost',
   'returnTargets',
+  'pendingStatusEvents',
+  'finalCapture',
 ])
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

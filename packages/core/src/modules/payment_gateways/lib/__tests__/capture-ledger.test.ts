@@ -102,6 +102,7 @@ describe('reserveCaptureAmountExact', () => {
     const transaction = makeTransaction('100.0000', '60.0000')
     const operation = makeOperation(null)
     const { em, nativeUpdate } = makeEm([1, 1])
+    findOneMock.mockResolvedValueOnce(transaction as never)
 
     const reserved = await reserveCaptureAmountExact(em as never, { transaction, operation, amount: 40, scope })
 
@@ -118,6 +119,7 @@ describe('reserveCaptureAmountExact', () => {
 
   it('rejects a capture that lost the compare-and-swap to a concurrent capture', async () => {
     const { em } = makeEm([0])
+    findOneMock.mockResolvedValueOnce(makeTransaction('100.0000', '0.0000') as never)
 
     await expect(reserveCaptureAmountExact(em as never, {
       transaction: makeTransaction('100.0000', '0.0000'),
@@ -207,6 +209,7 @@ describe('exact decimal captures', () => {
     const transaction = makeTransaction('1.000000000000000009', '0.500000000000000005')
     const operation = makeOperation(null)
     const { em, nativeUpdate } = makeEm([1, 1, 1, 1])
+    findOneMock.mockResolvedValueOnce(transaction as never)
 
     const reserved = await reserveCaptureAmountExact(em as never, {
       transaction,

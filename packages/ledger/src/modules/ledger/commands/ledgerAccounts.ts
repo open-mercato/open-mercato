@@ -13,7 +13,7 @@ import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
 import { JournalEntryLine, LedgerAccount, LedgerAccountGroup, LedgerAccountType } from '../data/entities'
 import { accountNumberFitsType } from '../lib/accountNumbering'
 import { completeIdempotencyReceiptInTransaction } from '../lib/idempotency'
-import { LEDGER_ACCOUNT_ENTITY_ID, ledgerAccountCrudEvents, ledgerAccountCrudIndexer } from '../lib/ledgerAccountCrud'
+import { checkAccountDeletion, LEDGER_ACCOUNT_ENTITY_ID, ledgerAccountCrudEvents, ledgerAccountCrudIndexer } from '../lib/ledgerAccountCrud'
 import {
   ledgerAccountCreateSchema,
   ledgerAccountUpdateSchema,
@@ -395,6 +395,7 @@ const deleteLedgerAccountCommand: CommandHandler<LedgerAccountDeleteInput, { led
           translate('ledger.errors.accountHasPostedEntriesCannotDelete', 'This account cannot be deleted because it has posted journal entries.'),
         )
       }
+      await checkAccountDeletion(ctx.container, trx, scope, [account.id])
 
       await runCrudCommandWrite({
         ctx,

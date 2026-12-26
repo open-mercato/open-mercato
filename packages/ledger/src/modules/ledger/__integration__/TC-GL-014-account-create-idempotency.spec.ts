@@ -32,6 +32,44 @@ async function createTenant(request: APIRequestContext, token: string, name: str
 const random = () => randomBytes(16).toString('base64url');
 
 test.describe('TC-GL-014: account-create idempotency', () => {
+  test('requires a key after cutover and replays one committed chart import', async ({ request }) => {
+    test.setTimeout(120_000);
+    const token = await getAuthToken(request, 'superadmin');
+    const stamp = randomUUID();
+    const tenantId = await createTenant(request, token, `QA TC-GL-014 Import Tenant ${stamp}`);
+    let organizationId: string | null = null;
+    try {
+      organizationId = await createOrganizationFixture(request, token, { name: `QA TC-GL-014 Import ${stamp}`, tenantId });
+      const headers = { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}` };
+      await setLedgerScopeStateInDb({ tenantId, organizationId, idempotencyKeyRequired: true });
+      const params = await readJsonSafe<Body>(await apiRequest(request, 'GET', '/api/ledger/idempotency', { token, headers }));
+      expect(params?.keyRequired).toBe(true);
+      const key = `${params?.epoch}.${params?.issueDate}.${random()}`;
+      const path = '/api/ledger/accounts/import-default-chart-of-accounts';
+      expect((await apiRequest(request, 'POST', path, { token, headers })).status()).toBe(428);
+
+      const submit = () => apiRequest(request, 'POST', path, { token, headers: { ...headers, 'Idempotency-Key': key } });
+      const first = await submit();
+      expect(first.status()).toBe(200);
+      const retry = await submit();
+      expect(retry.status()).toBe(200);
+      expect(retry.headers()['idempotency-replayed']).toBe('true');
+      const result = await readJsonSafe<{ ok: boolean; createdAccountCount: number }>(first);
+      expect(result?.ok).toBe(true);
+      expect(result?.createdAccountCount).toBeGreaterThan(0);
+      expect(await readJsonSafe(retry)).toEqual(result);
+      const counts = await withClient((client) => client.query(
+        `select (select count(*)::int from ledger_accounts where tenant_id = $1 and organization_id = $2) as accounts,
+                (select count(*)::int from ledger_idempotency_receipts where tenant_id = $1 and organization_id = $2) as receipts`,
+        [tenantId, organizationId],
+      ));
+      expect(counts.rows[0]).toEqual({ accounts: result?.createdAccountCount, receipts: 1 });
+    } finally {
+      await deleteOrganizationIfExists(request, token, organizationId);
+      await deleteGeneralEntityIfExists(request, token, '/api/directory/tenants', tenantId);
+    }
+  });
+
   test('replays, rejects and gates account creates by Idempotency-Key', async ({ request }) => {
     test.setTimeout(120_000);
     const token = await getAuthToken(request, 'superadmin');

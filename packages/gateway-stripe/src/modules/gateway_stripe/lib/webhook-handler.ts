@@ -1,4 +1,5 @@
 import Stripe from 'stripe'
+import { fromCentsExact } from './shared'
 import type { VerifyWebhookInput, WebhookEvent } from '@open-mercato/shared/modules/payment_gateways/types'
 
 /**
@@ -37,6 +38,16 @@ export function sanitizeStripeWebhookData(raw: unknown): Record<string, unknown>
     if (!STRIPE_SAFE_WEBHOOK_FIELDS.has(key)) continue
     if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
       result[key] = value
+    }
+  }
+  const received = result.amount_received ?? result.amount_captured
+  if (result.amount_received !== undefined && result.status === 'succeeded' && received !== result.amount && typeof result.currency !== 'string') {
+    result.anomaly = 'settlement_mismatch'
+  } else if (received !== undefined && typeof result.currency === 'string') {
+    if (typeof received === 'number' && Number.isSafeInteger(received) && received >= 0) {
+      result.amountReceived = fromCentsExact(received, result.currency)
+    } else {
+      result.anomaly = 'settlement_mismatch'
     }
   }
   return result

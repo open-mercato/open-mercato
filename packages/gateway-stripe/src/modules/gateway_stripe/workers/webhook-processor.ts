@@ -4,6 +4,7 @@ import type { WebhookEvent } from '@open-mercato/shared/modules/payment_gateways
 import { isTrustedWebhookDispatch } from '@open-mercato/shared/lib/queue/dispatchOrigin'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
+import { deliverPaymentStatusEvents } from '@open-mercato/core/modules/payment_gateways/lib/status-events'
 import { claimWebhookProcessing, releaseWebhookClaim } from '@open-mercato/core/modules/payment_gateways/lib/webhook-utils'
 import { resolveStripeWebhookStatus } from '../lib/status-map'
 import { sanitizeStripeWebhookData } from '../lib/webhook-handler'
@@ -74,6 +75,7 @@ export default async function handle(job: QueuedJob<WebhookJobPayload>, ctx: Han
     const log = integrationLogService.scoped('gateway_stripe', transactionScope)
     const claimed = await claimWebhookProcessing(em, event.idempotencyKey, 'stripe', transactionScope, event.eventType)
     if (!claimed) {
+      await deliverPaymentStatusEvents(em, transaction)
       await log.info('Duplicate Stripe webhook skipped', {
         eventType: event.eventType,
         idempotencyKey: event.idempotencyKey,

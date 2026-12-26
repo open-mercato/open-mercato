@@ -2,8 +2,9 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 
 // When the "Import default chart of accounts" action is offered (spec,
 // Backend Pages; R3): only after both the accounts total and the
@@ -19,7 +20,19 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
-  useGuardedMutation: () => ({ runMutation: jest.fn(), retryLastMutation: jest.fn() }),
+  useGuardedMutation: () => ({
+    runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
+}))
+
+jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => 'user' }))
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeDetail: () => ({ tenantId: 'tenant', organizationId: 'org' }),
+  useOrganizationScopeVersion: () => 1,
+}))
+jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
+  useConfirmDialog: () => ({ confirm: async () => true, ConfirmDialogElement: null }),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -81,6 +94,7 @@ async function waitForAccountsLoaded() {
 describe('ledger accounts page: import default chart of accounts action', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    localStorage.clear()
     grantedFeatures = ['ledger.accounts.view', 'ledger.accounts.manage']
   })
 
@@ -89,6 +103,106 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     renderWithProviders(<LedgerAccountsPage />)
     expect(await screen.findByRole('button', { name: IMPORT_LABEL })).toBeInTheDocument()
     expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/account-types?pageSize=1')
+  })
+
+  it('does not offer a retry when the key lookup failed before submission', async () => {
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ledger/idempotency') throw new TypeError('Failed to fetch')
+      return totalsResponse(0)
+    })
+    renderWithProviders(<LedgerAccountsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: IMPORT_LABEL }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Could not import the default chart of accounts', 'error'))
+    expect(apiCallMock.mock.calls.some(([url]) => url.endsWith('import-default-chart-of-accounts'))).toBe(false)
+    expect(await screen.findByRole('button', { name: IMPORT_LABEL })).toBeVisible()
+  })
+
+  it.each(['replayed', 'expired', 'truncated'])('retries a lost import after throttling and reconciles the %s receipt', async (outcome) => {
+    const keys: string[] = []
+    apiCallMock.mockImplementation(async (url: string, options?: { headers: Record<string, string> }) => {
+      if (url === '/api/ledger/idempotency') {
+        return { ok: true, result: { keyRequired: true, issueDate: '2026-03-01', epoch: '7' } }
+      }
+      if (url === '/api/ledger/accounts/import-default-chart-of-accounts') {
+        keys.push(options!.headers['Idempotency-Key'])
+        if (keys.length === 1 && outcome === 'truncated') return { ok: true, status: 200, result: null }
+        if (keys.length === 1) throw new TypeError('Failed to fetch')
+        if (keys.length === 2) return { ok: false, status: 429, result: { error: 'Too many requests' } }
+        if (outcome === 'expired') {
+          return { ok: false, status: 409, result: { error: 'idempotency_key_expired', outcome: { status: 200, reference: 'org' } } }
+        }
+        return { ok: true, result: { ok: true, createdAccountTypeCount: 1, createdAccountCount: 1 } }
+      }
+      return totalsResponse(keys.length ? 1 : 0)
+    })
+    const first = renderWithProviders(<LedgerAccountsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: IMPORT_LABEL }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(
+      'The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.',
+      'error',
+    ))
+    expect(keys).toHaveLength(1)
+    first.unmount()
+
+    const second = renderWithProviders(<LedgerAccountsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry chart import' }))
+    await waitFor(() => expect(keys).toHaveLength(2))
+    second.unmount()
+
+    renderWithProviders(<LedgerAccountsPage />)
+    await waitForAccountsLoaded()
+    const retry = await screen.findByRole('button', { name: 'Retry chart import' })
+    fireEvent.click(retry)
+    await waitFor(() => expect(retry).not.toBeInTheDocument())
+    expect(keys[0]).toMatch(/^7\.2026-03-01\.[a-f0-9]{32}$/)
+    expect(keys).toEqual([keys[0], keys[0], keys[0]])
+    expect(apiCallMock.mock.calls.filter(([url]) => url === '/api/ledger/idempotency')).toHaveLength(1)
+  })
+
+  it('requires a new confirmation after a lost rejection is verified outside the replay window', async () => {
+    const keys: string[] = []
+    apiCallMock.mockImplementation(async (url: string, options?: { headers: Record<string, string> }) => {
+      if (url === '/api/ledger/idempotency') {
+        return { ok: true, result: { keyRequired: true, issueDate: '2026-03-01', epoch: '7' } }
+      }
+      if (url === '/api/ledger/accounts/import-default-chart-of-accounts') {
+        keys.push(options!.headers['Idempotency-Key'])
+        if (keys.length === 1) throw new Error('lost response')
+        return { ok: false, status: 409, result: {
+          error: 'idempotency_key_expired', outcome: { status: 409, reference: 'http_409' }, message: 'Previous request rejected',
+        } }
+      }
+      return totalsResponse(0)
+    })
+    renderWithProviders(<LedgerAccountsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: IMPORT_LABEL }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry chart import' }))
+    expect(await screen.findByRole('button', { name: IMPORT_LABEL })).toBeVisible()
+    expect(keys).toEqual([keys[0], keys[0]])
+    expect(localStorage.length).toBe(0)
+  })
+
+  it('shows progress and blocks another import until the request finishes', async () => {
+    const response = deferred()
+    const post = jest.fn(() => response.promise)
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ledger/idempotency') {
+        return { ok: true, result: { keyRequired: true, issueDate: '2026-03-01', epoch: '7' } }
+      }
+      if (url === '/api/ledger/accounts/import-default-chart-of-accounts') return post()
+      return totalsResponse(0)
+    })
+    renderWithProviders(<LedgerAccountsPage />)
+    const button = await screen.findByRole('button', { name: IMPORT_LABEL })
+    fireEvent.click(button)
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByRole('status')).toBeVisible()
+    fireEvent.click(button)
+    response.resolve({ ok: false, status: 429, result: { error: 'Try again later' } })
+    expect(await screen.findByRole('button', { name: 'Retry chart import' })).toBeEnabled()
+    expect(post).toHaveBeenCalledTimes(1)
   })
 
   it('is not offered when account types exist but there are no accounts (R3)', async () => {

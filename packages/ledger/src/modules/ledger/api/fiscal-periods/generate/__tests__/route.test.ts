@@ -112,10 +112,17 @@ describe('ledger fiscal-periods/generate route — mutation guard payload', () =
     )
   })
 
-  it('revalidates a rewritten start date and refuses one that is not the first of a month', async () => {
+  it('rejects a nonexistent leap day before it rolls over into March', async () => {
+    const response = await postHandler(buildRequest('2026-02-29'))
+    expect(response.status).toBe(400)
+    expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it.each(['2026-04-15', '2026-02-29'])('refuses invalid rewritten start date %s', async (startDate) => {
     mockRunRouteMutationGuards.mockResolvedValue({
       ok: true,
-      modifiedPayload: { startDate: '2026-04-15' },
+      modifiedPayload: { startDate },
       runAfterSuccess: mockRunAfterSuccess,
     })
 

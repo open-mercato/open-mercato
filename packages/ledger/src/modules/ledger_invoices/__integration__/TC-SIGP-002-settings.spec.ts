@@ -149,6 +149,12 @@ test.describe('TC-SIGP-002: sales invoice GL posting settings per organization',
       expect(firstPut.status(), `First PUT should return 200: ${JSON.stringify(firstSaved)}`).toBe(200);
       expect(typeof firstSaved?.updatedAt === 'string').toBeTruthy();
 
+      const deleteConfigured = await apiRequest(request, 'DELETE', `/api/ledger/accounts?id=${encodeURIComponent(receivableId)}`, {
+        token: superadminToken,
+        headers: headersA,
+      });
+      expect(deleteConfigured.status(), 'an enabled posting account cannot be deleted').toBe(409);
+
       const readBack = await readJsonSafe<SettingsBody>(
         await apiRequest(request, 'GET', SETTINGS_PATH, { token: superadminToken, headers: headersA }),
       );
@@ -303,6 +309,28 @@ test.describe('TC-SIGP-002: sales invoice GL posting settings per organization',
         (managerOptions?.items ?? []).map((item) => item.id).sort(),
         'a role with only the settings feature sees the full account list of its organization',
       ).toEqual(expectedOptionIds);
+
+      const [enable, remove] = await Promise.all([
+        apiRequest(request, 'PUT', SETTINGS_PATH, {
+          token: superadminToken,
+          headers: headersA,
+          data: { ...secondSaved, postingEnabled: true },
+        }),
+        apiRequest(request, 'DELETE', `/api/ledger/accounts?id=${encodeURIComponent(receivableId)}`, {
+          token: superadminToken,
+          headers: headersA,
+        }),
+      ]);
+      if (enable.ok()) {
+        expect(remove.status()).toBe(409);
+      } else {
+        expect(remove.ok()).toBe(true);
+        expect(enable.status()).toBe(422);
+      }
+      const afterRace = await readJsonSafe<SettingsBody>(
+        await apiRequest(request, 'GET', SETTINGS_PATH, { token: superadminToken, headers: headersA }),
+      );
+      expect(afterRace?.postingEnabled).toBe(enable.ok());
     } finally {
       await deleteUserIfExists(request, superadminToken, managerUserId);
       await deleteRoleIfExists(request, superadminToken, managerRoleId);

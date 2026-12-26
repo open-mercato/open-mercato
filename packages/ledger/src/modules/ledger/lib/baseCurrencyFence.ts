@@ -48,19 +48,40 @@ async function readFence(em: EntityManager, scope: BalanceScope): Promise<{ fenc
   return { fenced: rows[0]?.fenced ?? null, posted: Boolean(rows[0]?.posted) }
 }
 
+async function checkBaseChange(em: EntityManager, scope: BalanceScope) {
+  const { fenced, posted } = await readFence(em, scope)
+  if (!fenced && !posted) return null
+  await bumpReportRevision(em, scope)
+  return {
+    status: 409,
+    code: 'base_currency_locked',
+    messageKey: 'ledger.errors.baseCurrencyLocked',
+    messageFallback:
+      'The base currency cannot be changed because this organization already has posted journal entries in it.',
+  }
+}
+
 export const ledgerPostingsBaseCurrencyGuard: BaseCurrencyChangeGuard = {
   id: LEDGER_BASE_CURRENCY_GUARD_ID,
-  async check(em, change) {
-    const scope = { tenantId: change.tenantId, organizationId: change.organizationId }
-    const { fenced, posted } = await readFence(em, scope)
-    if (!fenced && !posted) return null
-    await bumpReportRevision(em, scope)
+  check(em, { tenantId, organizationId }) {
+    return checkBaseChange(em, { tenantId, organizationId })
+  },
+  async checkReference(em, { tenantId, organizationId, id, isBase }) {
+    if (isBase) return checkBaseChange(em, { tenantId, organizationId })
+    const params = [tenantId, organizationId, id]
+    const [row] = await em.execute<Array<{ referenced: boolean }>>(
+      `select exists(select 1 from journal_entries where tenant_id = ? and organization_id = ? and currency_id = ?)
+           or exists(select 1 from journal_entry_lines where tenant_id = ? and organization_id = ? and currency_id = ?)
+           or exists(select 1 from ledger_scope_states where tenant_id = ? and organization_id = ? and posting_base_currency_id = ?)
+           as referenced`,
+      [...params, ...params, ...params],
+    )
+    if (!row.referenced) return null
     return {
       status: 409,
-      code: 'base_currency_locked',
-      messageKey: 'ledger.errors.baseCurrencyLocked',
-      messageFallback:
-        'The base currency cannot be changed because this organization already has posted journal entries in it.',
+      code: 'currency_in_use',
+      messageKey: 'ledger.errors.currencyInUse',
+      messageFallback: 'A currency used in journal entries cannot be deleted or have its code or precision changed.',
     }
   },
 }

@@ -4,6 +4,7 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 const orgId = '22222222-2222-4222-8222-222222222222'
 
 const fetchRatesForDate = jest.fn()
+const resolveForRequest = jest.fn()
 const find = jest.fn()
 const flush = jest.fn()
 const dispose = jest.fn()
@@ -13,7 +14,8 @@ const reportError = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
-    if (name === 'em') return { find, flush }
+    if (name === 'organizationScopeService') return { resolveForRequest }
+    if (name === 'em') return { find, flush, persist: jest.fn() }
     if (name === 'rateFetchingService') return { fetchRatesForDate }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
@@ -72,6 +74,7 @@ function request(body: unknown): Request {
 describe('POST /api/currencies/fetch-rates', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    resolveForRequest.mockResolvedValue({ selectedId: orgId, tenantId })
     find.mockResolvedValue([])
     flush.mockResolvedValue(undefined)
     fetchRatesForDate.mockResolvedValue({
@@ -84,6 +87,41 @@ describe('POST /api/currencies/fetch-rates', () => {
       ok: true,
       runAfterSuccess,
     })
+  })
+
+  it.each([
+    [{ count: 0, errors: ['Provider unavailable'] }, 'error', 'Provider unavailable'],
+    [{ count: 0 }, 'success', 'currencies.fetch.sync_no_rates'],
+    [{ count: 0, reason: 'no_pairs' }, 'partial', 'currencies.fetch.sync_no_pairs'],
+    [{ count: 0, reason: 'deleted' }, 'partial', 'currencies.fetch.sync_deleted'],
+    [undefined, 'error', 'Failed to fetch rates'],
+  ] as const)('saves the correct sync outcome for %j', async (outcome, status, message) => {
+    const config = { provider: 'NBP' }
+    find.mockResolvedValueOnce([config])
+    fetchRatesForDate.mockResolvedValueOnce({ totalFetched: 0, byProvider: { NBP: outcome }, errors: [] })
+    const response = await POST(request({ providers: ['NBP'] }) as never)
+    expect(response.status).toBe(200)
+    expect(config).toMatchObject({ lastSyncStatus: status, lastSyncCount: 0, lastSyncMessage: message })
+  })
+
+  it('uses the selected organization for the guard, provider call and status update', async () => {
+    const selectedId = '33333333-3333-4333-8333-333333333333'
+    resolveForRequest.mockResolvedValue({ selectedId, filterIds: [selectedId], tenantId })
+    const scope = { tenantId, organizationId: selectedId }
+    const response = await POST(request({ providers: ['NBP'] }) as never)
+    expect(response.status).toBe(200)
+    expect(runRouteMutationGuards).toHaveBeenCalledWith(expect.objectContaining({ auth: expect.objectContaining(scope) }))
+    expect(fetchRatesForDate).toHaveBeenCalledWith(expect.any(Date), scope, expect.anything())
+    expect(find).toHaveBeenCalledWith(expect.anything(), { ...scope, provider: { $in: ['NBP'] } }, undefined)
+  })
+
+  it('does not contact providers with All selected', async () => {
+    const req = request({ providers: ['NBP'] })
+    req.headers.set('cookie', 'om_selected_org=__all__')
+    expect((await POST(req as never)).status).toBe(400)
+    expect(runRouteMutationGuards).not.toHaveBeenCalled()
+    expect(fetchRatesForDate).not.toHaveBeenCalled()
+    expect(find).not.toHaveBeenCalled()
   })
 
   it('reports an unexpected fetch failure while preserving the error response', async () => {
@@ -163,7 +201,7 @@ describe('POST /api/currencies/fetch-rates', () => {
     expect(runRouteMutationGuards).toHaveBeenCalledWith({
       container,
       req: expect.any(Request),
-      auth: { userId: 'user-1', tenantId, organizationId: orgId },
+      auth: expect.objectContaining({ userId: 'user-1', tenantId, organizationId: orgId }),
       input: expect.objectContaining({
         operation: 'custom',
         resourceKind: 'currencies.fetch_rates',

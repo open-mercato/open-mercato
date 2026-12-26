@@ -1,4 +1,5 @@
 {
+  "ledger_invoices.errors.accountInUse": "Change the sales invoice posting settings or disable posting before deleting this account.",
   "ledger_invoices.errors.accountOutOfScope": "Each account must be an active ledger account of the selected organization.",
   "ledger_invoices.errors.forbidden": "Forbidden",
   "ledger_invoices.errors.invalidJson": "The request body is not valid JSON.",
@@ -12,8 +13,8 @@
   "ledger_invoices.settings.errors.load": "Failed to load the settings",
   "ledger_invoices.settings.flash.saved": "Settings saved",
   "ledger_invoices.settings.form.action.save": "Save settings",
-  "ledger_invoices.settings.form.field.postingEnabled": "Post sales invoices of this organization to the ledger",
-  "ledger_invoices.settings.form.field.postingEnabledHelp": "Leave this off for an organization whose invoices are issued and booked in another system and imported here.",
+  "ledger_invoices.settings.form.field.postingEnabled": "Prepare this organization for sales invoice posting",
+  "ledger_invoices.settings.form.field.postingEnabledHelp": "Invoice posting is not available yet. Saving these settings does not create journal entries.",
   "ledger_invoices.settings.form.field.receivableAccount": "Receivable account",
   "ledger_invoices.settings.form.field.roundingAccount": "Rounding account",
   "ledger_invoices.settings.form.field.roundingAccountHelp": "Needed only for foreign-currency invoices that leave a rounding difference.",

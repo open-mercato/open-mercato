@@ -1555,6 +1555,7 @@ describe('reconcileInventoryForUpdatedOrder', () => {
         input: expect.objectContaining({
           reservationId: 'reservation-10',
           quantity: 8,
+          metadata: expect.objectContaining({ idempotencyKey: 'order-trim:reservation-10:10:8' }),
           rejectIfAllocated: true,
           tenantId: 'tenant-1',
           organizationId: 'org-1',

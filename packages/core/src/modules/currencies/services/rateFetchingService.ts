@@ -7,7 +7,7 @@ import { lockBaseCurrencyScope } from '../lib/baseCurrencyFence'
 
 export interface FetchResult {
   totalFetched: number
-  byProvider: Record<string, { count: number; errors?: string[] }>
+  byProvider: Record<string, { count: number; errors?: string[]; reason?: 'no_pairs' | 'deleted' }>
   errors: string[]
 }
 
@@ -28,7 +28,7 @@ const fallbackTranslate: FetchErrorTranslator = (_key, fallback) => fallback ?? 
 type ProviderFetchOutcome =
   | { kind: 'skipped'; providerSource: string; error: string }
   | { kind: 'failed'; providerSource: string; error: string }
-  | { kind: 'fetched'; providerSource: string; rates: RateProviderResult[] }
+  | { kind: 'fetched'; providerSource: string; rates: RateProviderResult[]; missingPairs: boolean }
 
 const exchangeRateKey = (
   fromCurrencyCode: string,
@@ -68,7 +68,7 @@ export class RateFetchingService {
   ): Promise<FetchResult> {
     const result: FetchResult = {
       totalFetched: 0,
-      byProvider: {},
+      byProvider: Object.create(null),
       errors: [],
     }
 
@@ -97,20 +97,17 @@ export class RateFetchingService {
     // concurrent transactions, and stable ordering keeps DB writes and the byProvider
     // response shape deterministic regardless of which fetch resolved first.
     for (const outcome of outcomes) {
-      if (outcome.kind === 'skipped') {
-        result.errors.push(outcome.error)
-        continue
-      }
-
-      if (outcome.kind === 'failed') {
-        result.errors.push(`${outcome.providerSource}: ${outcome.error}`)
+      if (outcome.kind !== 'fetched') {
+        result.errors.push(outcome.kind === 'skipped' ? outcome.error : `${outcome.providerSource}: ${outcome.error}`)
         result.byProvider[outcome.providerSource] = { count: 0, errors: [outcome.error] }
         continue
       }
 
       try {
-        const stored = await this.storeRates(this.validateBatch(outcome.rates), scope)
-        result.byProvider[outcome.providerSource] = { count: stored }
+        const { stored, deleted } = await this.storeRates(this.validateBatch(outcome.rates), scope)
+        const noPairs = outcome.missingPairs || (outcome.rates.length > 0 && stored === 0)
+        const reason = deleted ? 'deleted' : noPairs ? 'no_pairs' : undefined
+        result.byProvider[outcome.providerSource] = { count: stored, ...(reason ? { reason } : {}) }
         result.totalFetched += stored
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
@@ -165,7 +162,11 @@ export class RateFetchingService {
           currencyCodeSet.has(r.toCurrencyCode)
       )
 
-      return { kind: 'fetched', providerSource, rates: validRates }
+      const missingPairs = !validRates.length && (
+        rates.length > 0 || currencyCodeSet.size < 2 ||
+        (provider.providerBaseCurrency !== undefined && !currencyCodeSet.has(provider.providerBaseCurrency))
+      )
+      return { kind: 'fetched', providerSource, rates: validRates, missingPairs }
     } catch (err) {
       if (err instanceof RateProviderError) {
         return {
@@ -227,10 +228,9 @@ export class RateFetchingService {
   private async storeRates(
     rates: RateProviderResult[],
     scope: { tenantId: string; organizationId: string }
-  ): Promise<number> {
-    if (rates.length === 0) return 0
-
-    let stored = 0
+  ): Promise<{ stored: number; deleted: number }> {
+    const counts = { stored: 0, deleted: 0 }
+    if (rates.length === 0) return counts
 
     await this.em.transactional(async (em) => {
       // Acquire the scope advisory lock before any ExchangeRate row lock to
@@ -273,7 +273,7 @@ export class RateFetchingService {
         toCurrencyCode: { $in: toCurrencyCodes },
         date: { $in: dates },
         source: { $in: sources },
-      }, { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } })
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } })
 
       const existingByKey = new Map<string, ExchangeRate>()
       for (const existing of existingRates) {
@@ -288,6 +288,10 @@ export class RateFetchingService {
         const key = exchangeRateKey(rate.fromCurrencyCode, rate.toCurrencyCode, rate.date, rate.source)
         const existing = existingByKey.get(key)
 
+        if (existing?.deletedAt) {
+          counts.deleted++
+          continue
+        }
         if (existing) {
           // Update existing rate
           existing.rate = rate.rate
@@ -319,13 +323,13 @@ export class RateFetchingService {
           existingByKey.set(key, newRate)
         }
 
-        stored++
+        counts.stored++
       }
 
       // Flush all changes at once
       await em.flush()
     })
 
-    return stored
+    return counts
   }
 }

@@ -388,6 +388,34 @@ describe('ledger.postJournalEntry — currency, rate and original amount on the 
     jest.resetModules()
   })
 
+  it('does not roll an impossible February operation date into an open March period', async () => {
+    const command = loadPostJournalEntry()
+    const em = buildFakeEm()
+    seedOpenPeriod(em, '2026-03-01', '2026-03-31')
+    seedCurrencyAndAccounts(em)
+    const { ctx } = buildFakeCtx(em, { organizationId: ORG, tenantId: TENANT })
+    await expect(command.execute(balancedInput({ operationDate: '2026-02-31' }), ctx))
+      .rejects.toMatchObject({ issues: [expect.objectContaining({ path: ['operationDate'] })] })
+    expect(em.tables.get('JournalEntry') ?? []).toHaveLength(0)
+  })
+
+  it('requires an exact original amount for base lines and allows conversion rounding on foreign lines', async () => {
+    const command = loadPostJournalEntry()
+    const em = buildFakeEm()
+    seedMultiCurrency(em)
+    const { ctx } = buildFakeCtx(em, { organizationId: ORG, tenantId: TENANT })
+    const posting = (amountCurrency: string) => balancedInput({
+      lines: [
+        { accountId: CASH_ACCOUNT, debit: '2', amountCurrency },
+        { accountId: PAYABLE, currencyId: EUR, credit: '2', exchangeRate: '2.0049', amountCurrency: '1' },
+      ],
+    })
+    await expect(command.execute(posting('2.0049'), ctx)).rejects.toMatchObject({ status: 422 })
+    await expect(command.execute(posting('0'), ctx)).rejects.toMatchObject({ status: 422 })
+    expect(em.tables.get('JournalEntry') ?? []).toHaveLength(0)
+    await expect(command.execute(posting('2.0000'), ctx)).resolves.toMatchObject({ sequenceNumber: 1 })
+  })
+
   it('stores header currency/rate on a line that omits its own, and rate 1 on a base-currency line', async () => {
     const command = loadPostJournalEntry()
     const em = buildFakeEm()
