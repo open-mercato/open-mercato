@@ -54,7 +54,7 @@ type PendingRequestAtRest = {
   first_name: string;
   last_name: string;
   organization_name: string;
-  password_hash: string;
+  password_hash: string | null;
 };
 
 const ONBOARDING_PASSWORD = 'IntegrationPass123!';
@@ -202,10 +202,39 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     await page.getByLabel('First name').fill('QA');
     await page.getByLabel('Last name').fill('Onboarding');
     await page.getByLabel('Organization name').fill(organizationName);
-    await page.locator('input[name="password"]').fill(ONBOARDING_PASSWORD);
-    await page.locator('input[name="confirmPassword"]').fill(ONBOARDING_PASSWORD);
+    await expect(page.locator('input[name="password"]')).toHaveCount(0);
+    await expect(page.locator('input[name="confirmPassword"]')).toHaveCount(0);
     await page.locator('#terms').click();
     await page.locator('#marketingConsent').click();
+<<<<<<< HEAD
+=======
+    const marketingLabelText = await page.locator('label:has(#marketingConsent) > span').last().textContent();
+    expect(marketingLabelText).toBeTruthy();
+    const forged = await page.request.post('/api/onboarding/onboarding', {
+      data: {
+        email,
+        firstName: 'QA',
+        lastName: 'Onboarding',
+        organizationName,
+        termsAccepted: true,
+        marketingConsent: true,
+        marketingLabelText: 'A different consent label',
+        locale: 'en',
+      },
+    });
+    expect(forged.status()).toBe(400);
+    expect(await forged.json()).toMatchObject({
+      ok: false,
+      fieldErrors: { marketingConsent: expect.any(String) },
+    });
+    await withClient(async (client) => {
+      const result = await client.query(
+        'select id from onboarding_requests where email_hash = any($1::text[])',
+        [lookupHashCandidates(email)],
+      );
+      expect(result.rowCount).toBe(0);
+    });
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
     await page.getByRole('button', { name: 'Send verification email' }).click();
 
     await expect(page.getByRole('status')).toContainText('Check your inbox');
@@ -217,14 +246,19 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     expectEncryptedPayload(pendingAtRest.first_name);
     expectEncryptedPayload(pendingAtRest.last_name);
     expectEncryptedPayload(pendingAtRest.organization_name);
-    expectEncryptedPayload(pendingAtRest.password_hash);
+    expect(pendingAtRest.password_hash).toBeNull();
 
     const requestId = await replaceVerificationToken(email, token);
     const verifyUrl = `${BASE_URL}/api/onboarding/onboarding/verify?token=${encodeURIComponent(token)}`;
 
     await page.setContent(`<a href="${verifyUrl}">Verify workspace</a>`);
     await page.getByRole('link', { name: 'Verify workspace' }).click();
-    await expect(page).toHaveURL(/\/onboarding\/preparing\?tenant=[0-9a-f-]+/);
+    await expect(page).toHaveURL(/\/onboarding\/verify\?token=/);
+    await expect(page.locator('form[data-verify-ready="1"]')).toBeVisible();
+    await page.locator('input[name="password"]').fill(ONBOARDING_PASSWORD);
+    await page.locator('input[name="confirmPassword"]').fill(ONBOARDING_PASSWORD);
+    await page.getByRole('button', { name: 'Activate workspace' }).click();
+    await expect(page).toHaveURL(/\/onboarding\/preparing\?tenant=[0-9a-f-]+/, { timeout: 60_000 });
     await expect(page.getByText('We are preparing your workspace')).toBeVisible();
 
     const completed = await readCompletedRequest(requestId);

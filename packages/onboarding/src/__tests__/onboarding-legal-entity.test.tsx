@@ -36,7 +36,16 @@ describe('onboarding legal entity resolution and rendering', () => {
         }}
       />,
     )
+<<<<<<< HEAD
     expect(configuredHtml).toContain('direct marketing from Contoso Corp')
     expect(configuredHtml).toContain('Data controller: Contoso Corp, 42 Harbor Way, Reg 99999')
+=======
+    const configured = parser.parseFromString(configuredHtml, 'text/html')
+    expect(configured.getElementById('marketingConsent')?.closest('label')?.textContent)
+      .toContain('direct marketing from Contoso Corp')
+    expect(configured.body.textContent).toContain('Data controller: Contoso Corp, 42 Harbor Way, Reg 99999')
+    expect(configured.querySelector('input[name="password"]')).toBeNull()
+    expect(configured.querySelector('input[name="confirmPassword"]')).toBeNull()
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
   })
 })
