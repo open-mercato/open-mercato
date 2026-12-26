@@ -1,13 +1,11 @@
-import { createHash } from 'node:crypto'
-import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { SEED_PERF_EXIT, type RowEncryptor } from '@open-mercato/shared/lib/perfSeed'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { buildCatalog, buildManifest, canonicalJson } from './catalog'
-import { createRowEncryptor, type RowEncryptor } from './encryption'
+import { buildCatalog, buildManifest } from './catalog'
+import { createRowEncryptor, resolveSalesEncryptionService } from './encryption'
 import {
   buildOrderBatch,
   buildQuoteBatch,
@@ -32,6 +30,7 @@ import {
   type PerfSeedDatabase,
   type PerfSeedDb,
 } from './insert'
+import { loadSalesLinkedPools, sanitizeLinkedReferences } from './links'
 import { parseSeedPerfOptions, readOwnersFile, SEED_PERF_USAGE, type SeedPerfOptions } from './options'
 import { PERF_PROFILES, type PerfProfile } from './profile'
 import {
@@ -43,11 +42,17 @@ import {
 import {
   advanceOrderState,
   advanceQuoteState,
+  checkInputsChecksumGuard,
+  checkNonEmptyGuard,
+  computeSalesInputsChecksum,
   createInitialState,
   decideResume,
+  markInsertFinished,
   pendingBatchRanges,
   readSeedState,
-  writeJsonAtomic,
+  resolveResumeAnchor,
+  writeCatalog,
+  writeManifest,
   writeSeedState,
   type SeedIdentity,
   type SeedState,
@@ -58,17 +63,16 @@ import {
   ORDER_BATCH_TABLES,
   QUOTE_BATCH_TABLES,
   type GeneratorContext,
+  type LinkedReferenceSummary,
   type ManifestCounts,
+  type SalesCatalogInputFlags,
+  type SalesLinkedPools,
+  type SalesReferenceMode,
   type SeedScope,
 } from './types'
 import { captureTableCounts, verifySeed } from './verify'
 
-export const SEED_PERF_EXIT = {
-  ok: 0,
-  usage: 2,
-  verifyFailed: 3,
-  resumable: 4,
-} as const
+export { SEED_PERF_EXIT }
 
 export type PerfSeedDeps = {
   createContainer: () => Promise<AppContainer>
@@ -143,7 +147,12 @@ export function formatProgressLine(input: {
   ].join(' | ')
 }
 
-function identityFor(options: SeedPerfOptions, orderCount: number, quoteCount: number): SeedIdentity {
+function identityFor(
+  options: SeedPerfOptions,
+  orderCount: number,
+  quoteCount: number,
+  referenceMode: SalesReferenceMode,
+): SeedIdentity {
   return {
     suite: 'sales',
     profile: options.profile,
@@ -155,6 +164,7 @@ function identityFor(options: SeedPerfOptions, orderCount: number, quoteCount: n
     organizationId: options.organizationId,
     orderCount,
     quoteCount,
+    referenceMode,
   }
 }
 
@@ -202,21 +212,13 @@ async function runDryRun(options: SeedPerfOptions, profile: PerfProfile, deps: P
     counts = mergeCounts(counts, quoteBatchCounts(buildQuoteBatch(ctx, start, start + options.batch)))
   }
   deps.writeLine(
-    `[sales:seed-perf] dry run: profile=${options.profile} tier=${options.tier} scale=${options.scale} seed=${options.seed} anchor=${options.anchor}`,
+    `[sales:seed-perf] dry run: profile=${options.profile} tier=${options.tier} scale=${options.scale} seed=${options.seed} anchor=${options.anchor} mode=${options.linkExisting ? 'linked' : 'standalone'}`,
   )
+  if (options.linkExisting) {
+    deps.writeLine('[sales:seed-perf] note: --dry-run does not query existing database rows for --link-existing')
+  }
   for (const [key, value] of Object.entries(counts)) deps.writeLine(`[sales:seed-perf]   ${key}: ${value}`)
   return SEED_PERF_EXIT.ok
-}
-
-function resolveEncryptionService(container: AppContainer, em: EntityManager): TenantDataEncryptionService | null {
-  try {
-    if (container.hasRegistration('tenantEncryptionService')) {
-      return container.resolve('tenantEncryptionService') as TenantDataEncryptionService
-    }
-  } catch {
-    return resolveTenantEncryptionService(em)
-  }
-  return resolveTenantEncryptionService(em)
 }
 
 async function insertOrderBatch(db: PerfSeedDb, encryptor: RowEncryptor, batch: GeneratedOrderBatch): Promise<void> {
@@ -304,7 +306,7 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
         owners,
         em,
         db,
-        encryptionService: resolveEncryptionService(container, em),
+        encryptionService: resolveSalesEncryptionService(container, em),
         deps,
         now,
       }),
@@ -332,6 +334,12 @@ async function runDatabaseSeed(input: {
   const orderCount = resolveOrderCount(profile, options.tier, options.scale)
   const quoteCount = resolveQuoteCount(profile, orderCount)
 
+  const referenceMode: SalesReferenceMode = options.linkExisting ? 'linked' : 'standalone'
+  const catalogInputs: SalesCatalogInputFlags = {
+    customers: Boolean(options.customersCatalog),
+    catalog: Boolean(options.catalogCatalog),
+  }
+
   let existing: SeedState | null
   try {
     existing = await readSeedState(options.outDir)
@@ -339,10 +347,8 @@ async function runDatabaseSeed(input: {
     deps.writeError(`[sales:seed-perf] cannot read seed state: ${errorMessage(error)}`)
     return SEED_PERF_EXIT.usage
   }
-  if (existing && options.resume && !options.anchorProvided) {
-    options = { ...options, anchor: existing.identity.anchor }
-  }
-  const identity = identityFor(options, orderCount, quoteCount)
+  options = { ...options, anchor: resolveResumeAnchor(existing, options) }
+  const identity = identityFor(options, orderCount, quoteCount, referenceMode)
   const decision = decideResume(existing, identity, options.resume)
   if (decision.kind === 'error') {
     deps.writeError(`[sales:seed-perf] ${decision.message}`)
@@ -353,24 +359,31 @@ async function runDatabaseSeed(input: {
   const scope: SeedScope = { tenantId: options.tenantId, organizationId: options.organizationId }
   const encryptionEnabled = isTenantDataEncryptionEnabled()
   deps.writeLine(
-    `[sales:seed-perf] profile=${options.profile} tier=${options.tier} scale=${options.scale} orders=${orderCount} quotes=${quoteCount} seed=${options.seed} anchor=${options.anchor} encryption=${encryptionEnabled ? 'on' : 'off'} out=${options.outDir}`,
+    `[sales:seed-perf] profile=${options.profile} tier=${options.tier} scale=${options.scale} orders=${orderCount} quotes=${quoteCount} seed=${options.seed} anchor=${options.anchor} mode=${referenceMode} encryption=${encryptionEnabled ? 'on' : 'off'} out=${options.outDir}`,
   )
 
   let state: SeedState
   let ctx: GeneratorContext
   let encryptor: RowEncryptor
+  let linkedPools: SalesLinkedPools | null = null
+  let linkedReferences: Record<string, LinkedReferenceSummary> | undefined
+  let linkErrorMessage: string | null = null
   const changedInputs = new Error(
-    'Checkpoint channels, methods, tax rates, tags, statuses, owners or encryption settings changed. Restore the original inputs to resume.',
+    'Checkpoint channels, methods, tax rates, tags, statuses, owners, linked references or encryption settings changed. Restore the original inputs to resume.',
   )
   try {
     if (encryptionEnabled && !encryptionService) {
       throw new Error('tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
     }
     const baseline = decision.kind === 'resume' ? decision.state.baseline : await captureTableCounts(db, { scope })
-    if (decision.kind !== 'resume' && (baseline.orders > 0 || baseline.quotes > 0) && !options.allowNonEmpty) {
-      deps.writeError(
-        `[sales:seed-perf] target tenant/org already contains ${baseline.orders} sales_orders and ${baseline.quotes} sales_quotes; seed-perf is intended for dedicated test tenants. Pass --allow-non-empty to seed into a non-empty tenant or --resume to continue an interrupted run.`,
-      )
+    const nonEmptyGuard = checkNonEmptyGuard({
+      decisionKind: decision.kind,
+      existingCount: baseline.orders + baseline.quotes,
+      allowNonEmpty: options.allowNonEmpty,
+      tableLabel: `sales records (${baseline.orders} sales_orders, ${baseline.quotes} sales_quotes)`,
+    })
+    if (!nonEmptyGuard.ok) {
+      deps.writeError(`[sales:seed-perf] ${nonEmptyGuard.message}`)
       return SEED_PERF_EXIT.usage
     }
     if (decision.kind === 'fresh' && (baseline.orders > 0 || baseline.quotes > 0)) {
@@ -400,12 +413,38 @@ async function runDatabaseSeed(input: {
       }
     }
 
+    if (options.linkExisting) {
+      try {
+        linkedPools = await loadSalesLinkedPools({
+          db,
+          scope,
+          customersCatalog: options.customersCatalog,
+          catalogCatalog: options.catalogCatalog,
+          encryptionService,
+          em,
+        })
+        linkedReferences = sanitizeLinkedReferences([linkedPools.customers, linkedPools.products])
+      } catch (error) {
+        linkErrorMessage = errorMessage(error)
+        throw error
+      }
+    }
+
     const setupResult = await em.transactional(async (setupEm) => {
       const setup = await ensurePerfSetup(setupEm, scope, profile, owners, now())
-      const inputsChecksum = createHash('sha256')
-        .update(canonicalJson({ refs: setup.refs, encryptionEnabled }))
-        .digest('hex')
-      if (decision.kind === 'resume' && decision.state.inputsChecksum !== inputsChecksum) {
+      const inputsChecksum = computeSalesInputsChecksum({
+        refs: setup.refs,
+        encryptionEnabled,
+        referenceMode,
+        catalogInputs,
+        linkedPools: linkedPools ? [linkedPools.customers, linkedPools.products] : null,
+      })
+      const checksumGuard = checkInputsChecksumGuard({
+        decisionKind: decision.kind,
+        savedChecksum: decision.kind === 'resume' ? decision.state.inputsChecksum : undefined,
+        currentChecksum: inputsChecksum,
+      })
+      if (!checksumGuard.ok) {
         throw changedInputs
       }
       return { ...setup, inputsChecksum }
@@ -423,19 +462,24 @@ async function runDatabaseSeed(input: {
       orderCount,
       quoteCount,
       refs: setupResult.refs,
+      referenceMode,
+      ...(linkedPools ? {
+        linkedCustomers: linkedPools.customers.rows,
+        linkedProducts: linkedPools.products.rows,
+      } : {}),
+      ...(linkedReferences ? { linkedReferences } : {}),
     }
     encryptor = createRowEncryptor({
       service: encryptionService,
       em,
       scope,
-      tableColumns: schema.columns,
-      jsonbColumns: schema.jsonbColumns,
+      schema,
     })
 
     if (decision.kind === 'resume') {
       state = decision.state
       deps.writeLine(
-        `[sales:seed-perf] resuming at orders=${state.nextOrderIndex}/${orderCount} quotes=${state.nextQuoteIndex}/${quoteCount}`,
+        `[sales:seed-perf] resuming at orders=${state.progress.orders}/${orderCount} quotes=${state.progress.quotes}/${quoteCount}`,
       )
     } else {
       state = createInitialState(identity, baseline, setupResult.inputsChecksum, now())
@@ -452,6 +496,10 @@ async function runDatabaseSeed(input: {
       deps.writeError(`[sales:seed-perf] ${changedInputs.message}`)
       return SEED_PERF_EXIT.usage
     }
+    if (linkErrorMessage !== null) {
+      deps.writeError(`[sales:seed-perf] ${linkErrorMessage}`)
+      return SEED_PERF_EXIT.usage
+    }
     reportTelemetryError(error, { module: 'sales', code: 'sales.perf_seed_setup_failed' })
     deps.writeError(`[sales:seed-perf] setup failed: ${errorMessage(error)}`)
     return SEED_PERF_EXIT.resumable
@@ -460,7 +508,7 @@ async function runDatabaseSeed(input: {
   const orderStartedAtMs = now().getTime()
   let processedOrders = 0
   try {
-    for (const { start, end } of pendingBatchRanges(state.nextOrderIndex, orderCount, options.batch)) {
+    for (const { start, end } of pendingBatchRanges(state.progress.orders, orderCount, options.batch)) {
       const batch = buildOrderBatch(ctx, start, end)
       await insertOrderBatch(db, encryptor, batch)
       state = advanceOrderState(state, end, orderBatchCounts(batch), now())
@@ -479,7 +527,7 @@ async function runDatabaseSeed(input: {
     }
   } catch (error) {
     reportTelemetryError(error, { module: 'sales', code: 'sales.perf_seed_order_insert_failed' })
-    deps.writeError(`[sales:seed-perf] order insert failed at index ${state.nextOrderIndex}: ${errorMessage(error)}`)
+    deps.writeError(`[sales:seed-perf] order insert failed at index ${state.progress.orders}: ${errorMessage(error)}`)
     deps.writeError('[sales:seed-perf] re-run the same command with --resume to continue from the checkpoint')
     return SEED_PERF_EXIT.resumable
   }
@@ -487,7 +535,7 @@ async function runDatabaseSeed(input: {
   const quoteStartedAtMs = now().getTime()
   let processedQuotes = 0
   try {
-    for (const { start, end } of pendingBatchRanges(state.nextQuoteIndex, quoteCount, options.batch)) {
+    for (const { start, end } of pendingBatchRanges(state.progress.quotes, quoteCount, options.batch)) {
       const batch = buildQuoteBatch(ctx, start, end)
       await insertQuoteBatch(db, encryptor, batch)
       state = advanceQuoteState(state, end, quoteBatchCounts(batch), now())
@@ -505,12 +553,12 @@ async function runDatabaseSeed(input: {
       )
     }
     if (!state.insertFinishedAt) {
-      state = { ...state, insertFinishedAt: now().toISOString() }
+      state = markInsertFinished(state, now())
       await writeSeedState(options.outDir, state)
     }
   } catch (error) {
     reportTelemetryError(error, { module: 'sales', code: 'sales.perf_seed_quote_insert_failed' })
-    deps.writeError(`[sales:seed-perf] quote insert failed at index ${state.nextQuoteIndex}: ${errorMessage(error)}`)
+    deps.writeError(`[sales:seed-perf] quote insert failed at index ${state.progress.quotes}: ${errorMessage(error)}`)
     deps.writeError('[sales:seed-perf] re-run the same command with --resume to continue from the checkpoint')
     return SEED_PERF_EXIT.resumable
   }
@@ -523,8 +571,8 @@ async function runDatabaseSeed(input: {
 
   try {
     const manifest = buildManifest(ctx, state.counts, { startedAt: state.startedAt, finishedAt: now() })
-    await writeJsonAtomic(path.join(options.outDir, 'manifest.json'), manifest)
-    await writeJsonAtomic(path.join(options.outDir, 'catalog.json'), buildCatalog(ctx))
+    await writeManifest(options.outDir, manifest)
+    await writeCatalog(options.outDir, buildCatalog(ctx))
     deps.writeLine(`[sales:seed-perf] wrote manifest.json and catalog.json to ${options.outDir}`)
   } catch (error) {
     reportTelemetryError(error, { module: 'sales', code: 'sales.perf_seed_output_failed' })

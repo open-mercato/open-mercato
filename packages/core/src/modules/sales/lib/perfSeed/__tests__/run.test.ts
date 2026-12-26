@@ -54,7 +54,7 @@ describe('sales perfSeed runPerfSeed', () => {
         deps,
       ),
     ).toBe(SEED_PERF_EXIT.usage)
-    expect(errors.some((line) => line.includes('invalid date'))).toBe(true)
+    expect(errors.some((line) => /invalid (calendar )?date/i.test(line))).toBe(true)
   })
 
   it('completes --dry-run without touching the database', async () => {
@@ -115,7 +115,7 @@ describe('sales perfSeed runPerfSeed', () => {
       jest.spyOn(setupModule, 'ensurePerfSetup').mockResolvedValue({ refs: ctx.refs, sequenceIdsToCreate: [] })
       jest.spyOn(setupModule, 'ensureBackingDocumentSequences').mockResolvedValue(undefined)
       jest.spyOn(insertModule, 'withPerfSeedLock').mockImplementation(async (_db, _scope, _outDir, fn) => fn())
-      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map() })
+      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map(), softDeleteTables: new Set() })
       jest.spyOn(insertModule, 'insertRows').mockImplementation(async (_db, _table, rows) => rows.length)
       jest.spyOn(verifyModule, 'captureTableCounts').mockResolvedValue(emptyManifestCounts())
       jest.spyOn(verifyModule, 'verifySeed').mockResolvedValue({ ok: true, failures: [], checked: { counts: 25, rows: 100 } })
@@ -226,7 +226,7 @@ describe('sales perfSeed runPerfSeed', () => {
       jest.spyOn(setupModule, 'ensurePerfSetup').mockResolvedValue({ refs: ctx.refs, sequenceIdsToCreate: [] })
       jest.spyOn(setupModule, 'ensureBackingDocumentSequences').mockResolvedValue(undefined)
       jest.spyOn(insertModule, 'withPerfSeedLock').mockImplementation(async (_db, _scope, _outDir, fn) => fn())
-      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map() })
+      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map(), softDeleteTables: new Set() })
       jest.spyOn(verifyModule, 'captureTableCounts').mockResolvedValue(emptyManifestCounts())
 
       // Fail on the second order batch to exercise interruption + --resume

@@ -11,8 +11,14 @@ import {
   type Currency,
   type Money,
 } from '@open-mercato/shared/lib/money'
+import {
+  createRng,
+  formatAnchorDate,
+  parseAnchorDate as parseSharedAnchorDate,
+  uuidV5,
+  type Rng,
+} from '@open-mercato/shared/lib/perfSeed'
 import type { ShipmentItemSnapshot } from '../shipments/types'
-import { createRng, uuidV5, type Rng } from './prng'
 import {
   CARRIER_NAMES,
   CITIES,
@@ -37,6 +43,8 @@ import type {
   ChannelRef,
   DeliveryWindowRef,
   GeneratorContext,
+  LinkedCustomerRef,
+  LinkedProductRef,
   OrderBatchTable,
   PaymentMethodRef,
   QuoteBatchTable,
@@ -87,51 +95,9 @@ export type GeneratedQuoteBatch = {
   rows: Record<QuoteBatchTable, SqlRow[]>
 }
 
-export type SyntheticCustomer = {
-  id: string
-  contactId: string
-  kind: 'company' | 'person'
-  displayName: string
-  companyName: string | null
-  firstName: string
-  lastName: string
-  primaryEmail: string
-  primaryPhone: string
-  billingAddress: {
-    name: string
-    companyName: string | null
-    addressLine1: string
-    addressLine2: string | null
-    city: string
-    region: string
-    postalCode: string
-    country: string
-    latitude: number
-    longitude: number
-  }
-  shippingAddress: {
-    name: string
-    companyName: string | null
-    addressLine1: string
-    addressLine2: string | null
-    city: string
-    region: string
-    postalCode: string
-    country: string
-    latitude: number
-    longitude: number
-  }
-}
+export type SyntheticCustomer = LinkedCustomerRef
 
-export type SyntheticProduct = {
-  productId: string
-  variantId: string
-  sku: string
-  name: string
-  description: string
-  unitPriceMinor: number
-  quantityUnit: string
-}
+export type SyntheticProduct = Omit<LinkedProductRef, 'pricesByCurrency'>
 
 export type OrderPlan = {
   index: number
@@ -174,25 +140,10 @@ export function resolveQuoteCount(profile: PerfProfile, orderCount: number): num
   return Math.max(1, Math.round(orderCount * profile.quoteRatio))
 }
 
-export function parseAnchorDate(anchor: string): Date {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(anchor)
-  if (!match) throw new Error(`[sales:seed-perf] invalid anchor date: ${anchor}`)
-  const year = Number(match[1])
-  const month = Number(match[2])
-  const day = Number(match[3])
-  const parsed = new Date(Date.UTC(year, month - 1, day, 12, 0, 0, 0))
-  if (
-    parsed.getUTCFullYear() !== year
-    || parsed.getUTCMonth() !== month - 1
-    || parsed.getUTCDate() !== day
-  ) {
-    throw new Error(`[sales:seed-perf] invalid calendar date: ${anchor}`)
-  }
-  return parsed
-}
+export { formatAnchorDate }
 
-export function formatAnchorDate(date: Date): string {
-  return date.toISOString().slice(0, 10)
+export function parseAnchorDate(anchor: string): Date {
+  return parseSharedAnchorDate(anchor, { utcHour: 12 })
 }
 
 export function idNamespace(ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>): string {
@@ -478,14 +429,51 @@ function resolveLineStatusForOrder(orderStatus: string, isFulfilled: boolean, ha
   return 'pending'
 }
 
+function customerCount(ctx: GeneratorContext): number {
+  return ctx.linkedCustomers && ctx.linkedCustomers.length > 0
+    ? ctx.linkedCustomers.length
+    : ctx.profile.syntheticCustomerCount
+}
+
+function customerForIndex(ctx: GeneratorContext, customerIndex: number): SyntheticCustomer {
+  if (ctx.linkedCustomers && ctx.linkedCustomers.length > 0) {
+    return ctx.linkedCustomers[customerIndex % ctx.linkedCustomers.length]
+  }
+  return syntheticCustomerForIndex(ctx, customerIndex)
+}
+
+function productCount(ctx: GeneratorContext): number {
+  return ctx.linkedProducts && ctx.linkedProducts.length > 0
+    ? ctx.linkedProducts.length
+    : ctx.profile.syntheticProductCount
+}
+
+function productForIndex(ctx: GeneratorContext, productIndex: number, currencyCode?: string): SyntheticProduct {
+  if (ctx.linkedProducts && ctx.linkedProducts.length > 0) {
+    const linked = ctx.linkedProducts[productIndex % ctx.linkedProducts.length]
+    const upperCurrency = currencyCode?.toUpperCase()
+    const currencyPrice = upperCurrency ? linked.pricesByCurrency?.[upperCurrency] : undefined
+    return {
+      productId: linked.productId,
+      variantId: linked.variantId,
+      sku: linked.sku,
+      name: linked.name,
+      description: linked.description,
+      unitPriceMinor: currencyPrice ?? linked.unitPriceMinor,
+      quantityUnit: linked.quantityUnit,
+    }
+  }
+  return syntheticProductForIndex(ctx, productIndex)
+}
+
 export function planOrder(ctx: GeneratorContext, orderIndex: number): OrderPlan {
   const rng = createRng(`${idNamespace(ctx)}|order-plan|${orderIndex}`)
   const bucket = pickBucket(rng, ctx.profile.orderBuckets).name
   const statusIdx = rng.weighted(ORDER_STATUS_WEIGHTS.map((entry) => entry.weight))
   const status = ORDER_STATUS_WEIGHTS[statusIdx].status
   const channel: ChannelRef = ctx.refs.channels[orderIndex % ctx.refs.channels.length]
-  const customerIndex = rng.zipf(ctx.profile.syntheticCustomerCount, 1.15)
-  const customer = syntheticCustomerForIndex(ctx, customerIndex)
+  const customerIndex = rng.zipf(customerCount(ctx), 1.15)
+  const customer = customerForIndex(ctx, customerIndex)
   const isHot = orderIndex < Math.min(ctx.profile.hotOrderCount, ctx.orderCount)
   const isRecent = isHot || rng.chance(0.12)
   const ageDays = isRecent
@@ -516,8 +504,8 @@ export function planQuote(ctx: GeneratorContext, quoteIndex: number): QuotePlan 
   const statusIdx = rng.weighted(QUOTE_STATUS_WEIGHTS.map((entry) => entry.weight))
   const status = QUOTE_STATUS_WEIGHTS[statusIdx].status
   const channel: ChannelRef = ctx.refs.channels[quoteIndex % ctx.refs.channels.length]
-  const customerIndex = rng.zipf(ctx.profile.syntheticCustomerCount, 1.15)
-  const customer = syntheticCustomerForIndex(ctx, customerIndex)
+  const customerIndex = rng.zipf(customerCount(ctx), 1.15)
+  const customer = customerForIndex(ctx, customerIndex)
   const id = quoteIdForIndex(ctx, quoteIndex)
   const isHot = quoteIndex < Math.min(ctx.profile.hotQuoteCount, ctx.quoteCount)
   const isRecent = isHot || rng.chance(0.15)
@@ -653,16 +641,17 @@ export function buildOrderBatch(ctx: GeneratorContext, start: number, end: numbe
     const shippingMethod = resolveShippingMethodForCurrency(rng, ctx.refs.shippingMethods, currencySpec)
     const deliveryWindow = rng.pick(ctx.refs.deliveryWindows)
     const paymentMethod = rng.pick(ctx.refs.paymentMethods)
-    const customer = syntheticCustomerForIndex(ctx, plan.customerIndex)
+    const customer = customerForIndex(ctx, plan.customerIndex)
 
     const lineCount = rng.int(bucketSpec.minLines, bucketSpec.maxLines)
-    const productIndices = rng.distinctIndices(ctx.profile.syntheticProductCount, lineCount, () =>
-      rng.zipf(ctx.profile.syntheticProductCount, 1.05),
+    const availableProducts = productCount(ctx)
+    const productIndices = rng.distinctIndices(availableProducts, lineCount, () =>
+      rng.zipf(availableProducts, 1.05),
     )
 
     const computedLines: ComputedLine[] = []
     for (let idx = 0; idx < lineCount; idx += 1) {
-      const product = syntheticProductForIndex(ctx, productIndices[idx % productIndices.length])
+      const product = productForIndex(ctx, productIndices[idx % productIndices.length], currencySpec.code)
       const quantity = rng.int(1, 12)
       const discountPercent = rng.chance(0.25) ? rng.pick([5, 10, 15] as const) : 0
       const lineId = seedRecordId(ctx, 'order-line', orderIndex, idx)
@@ -1427,16 +1416,17 @@ export function buildQuoteBatch(ctx: GeneratorContext, start: number, end: numbe
     const deliveryWindow = rng.pick(ctx.refs.deliveryWindows)
     const paymentMethod = rng.pick(ctx.refs.paymentMethods)
 
-    const customer = syntheticCustomerForIndex(ctx, plan.customerIndex)
+    const customer = customerForIndex(ctx, plan.customerIndex)
 
     const lineCount = rng.int(bucketSpec.minLines, bucketSpec.maxLines)
-    const productIndices = rng.distinctIndices(ctx.profile.syntheticProductCount, lineCount, () =>
-      rng.zipf(ctx.profile.syntheticProductCount, 1.05),
+    const availableProducts = productCount(ctx)
+    const productIndices = rng.distinctIndices(availableProducts, lineCount, () =>
+      rng.zipf(availableProducts, 1.05),
     )
 
     const computedLines: ComputedLine[] = []
     for (let idx = 0; idx < lineCount; idx += 1) {
-      const product = syntheticProductForIndex(ctx, productIndices[idx % productIndices.length])
+      const product = productForIndex(ctx, productIndices[idx % productIndices.length], currencySpec.code)
       const quantity = rng.int(1, 10)
       const discountPercent = rng.chance(0.3) ? rng.pick([5, 10, 15] as const) : 0
       const lineId = seedRecordId(ctx, 'quote-line', quoteIndex, idx)

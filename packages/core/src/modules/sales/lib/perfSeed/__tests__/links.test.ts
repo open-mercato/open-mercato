@@ -1,0 +1,471 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { createSalesCalculationRegistry } from '../../calculations'
+import { buildCatalog, buildManifest } from '../catalog'
+import { buildOrderBatch, buildQuoteBatch } from '../generator'
+import {
+  extractCatalogVariantCandidateIds,
+  extractCustomersCandidateIds,
+  fallbackSkuForVariant,
+  loadSalesLinkedPools,
+  sanitizeLinkedReferences,
+} from '../links'
+import { computeSalesInputsChecksum } from '../state'
+import { emptyManifestCounts, type LinkedCustomerRef, type LinkedProductRef, type PerfSeedDb } from '../types'
+import { makeTestContext, TEST_ANCHOR, TEST_SCOPE } from './fixtures'
+
+const ORIGINAL_ENCRYPTION = process.env.TENANT_DATA_ENCRYPTION
+
+afterEach(() => {
+  jest.restoreAllMocks()
+  if (ORIGINAL_ENCRYPTION === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+  else process.env.TENANT_DATA_ENCRYPTION = ORIGINAL_ENCRYPTION
+})
+
+const CUSTOMER_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const CUSTOMER_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const PRODUCT_1 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const VARIANT_1 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const VARIANT_2 = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+
+function makeMockDb(rowsByTable: Record<string, Array<Record<string, unknown>>>): PerfSeedDb {
+  const executeQuery = jest.fn(async (compiled: { sql: string }) => {
+    const sqlText = compiled.sql.toLowerCase().replace(/\s+/g, ' ')
+    if (sqlText.includes('from customer_entities')) return { rows: rowsByTable.customer_entities ?? [] }
+    if (sqlText.includes('from customer_people')) return { rows: rowsByTable.customer_people ?? [] }
+    if (sqlText.includes('from customer_companies')) return { rows: rowsByTable.customer_companies ?? [] }
+    if (sqlText.includes('from customer_addresses')) return { rows: rowsByTable.customer_addresses ?? [] }
+    if (sqlText.includes('from catalog_product_variants')) return { rows: rowsByTable.catalog_product_variants ?? [] }
+    if (sqlText.includes('from catalog_product_variant_prices')) return { rows: rowsByTable.catalog_product_variant_prices ?? [] }
+    return { rows: [] }
+  })
+
+  return {
+    getExecutor: () => ({
+      transformQuery: (node: unknown) => node,
+      compileQuery: (node: unknown) => {
+        const sqlParts: string[] = []
+        const walk = (value: unknown): void => {
+          if (!value) return
+          if (typeof value === 'string') return
+          if (typeof value !== 'object') return
+          const rec = value as Record<string, unknown>
+          if (rec.kind === 'RawNode') {
+            const fragments = Array.isArray(rec.sqlFragments) ? rec.sqlFragments : []
+            const params = Array.isArray(rec.parameters) ? rec.parameters : []
+            for (let i = 0; i < fragments.length; i += 1) {
+              sqlParts.push(String(fragments[i]))
+              if (i < params.length) walk(params[i])
+            }
+            return
+          }
+          if (rec.kind === 'IdentifierNode' && typeof rec.name === 'string') {
+            sqlParts.push(rec.name)
+            return
+          }
+          if (rec.kind === 'TableNode') {
+            walk(rec.table)
+            return
+          }
+          if (rec.kind === 'SchemableIdentifierNode') {
+            walk(rec.identifier)
+            return
+          }
+          for (const child of Object.values(rec)) {
+            if (Array.isArray(child)) child.forEach(walk)
+            else if (child && typeof child === 'object') walk(child)
+          }
+        }
+        walk(node)
+        return { sql: sqlParts.join(' '), parameters: [], query: node }
+      },
+      executeQuery,
+      provideConnection: async (fn: (conn: unknown) => Promise<unknown>) => fn({ executeQuery }),
+    }),
+  } as unknown as PerfSeedDb
+}
+
+const SAMPLE_CUSTOMER: LinkedCustomerRef = {
+  id: CUSTOMER_1,
+  contactId: '12121212-1212-4121-8121-121212121212',
+  kind: 'company',
+  displayName: 'Northwind Industrial',
+  companyName: 'Northwind Industrial',
+  firstName: 'Ada',
+  lastName: 'Lovelace',
+  primaryEmail: 'ada@northwind.example',
+  primaryPhone: '+1-555-0101',
+  billingAddress: {
+    name: 'Accounts Payable',
+    companyName: 'Northwind Industrial',
+    addressLine1: '100 Market St',
+    addressLine2: 'Floor 4',
+    city: 'Austin',
+    region: 'TX',
+    postalCode: '78701',
+    country: 'US',
+    latitude: 30.2672,
+    longitude: -97.7431,
+  },
+  shippingAddress: {
+    name: 'Receiving Dock',
+    companyName: 'Northwind Industrial',
+    addressLine1: '200 Depot Rd',
+    addressLine2: null,
+    city: 'Dallas',
+    region: 'TX',
+    postalCode: '75201',
+    country: 'US',
+    latitude: null,
+    longitude: null,
+  },
+}
+
+const SAMPLE_PRODUCT: LinkedProductRef = {
+  productId: PRODUCT_1,
+  variantId: VARIANT_1,
+  sku: 'SKU-REAL-001',
+  name: 'Precision Sensor - Standard',
+  description: 'Linked catalog product for integration benchmarking.',
+  unitPriceMinor: 12_500,
+  pricesByCurrency: { USD: 12_500, EUR: 11_200, PLN: 49_900 },
+  quantityUnit: 'box',
+}
+
+describe('sales perfSeed --link-existing helpers', () => {
+  it('extracts deduplicated sorted UUIDs from upstream customers and catalog catalogs', () => {
+    expect(
+      extractCustomersCandidateIds({
+        tenantId: TEST_SCOPE.tenantId,
+        organizationId: TEST_SCOPE.organizationId,
+        companies: { hot: [CUSTOMER_2.toUpperCase(), 'not-a-uuid'] },
+        people: { light: [CUSTOMER_1, CUSTOMER_2] },
+      }),
+    ).toEqual([CUSTOMER_1, CUSTOMER_2])
+
+    expect(
+      extractCatalogVariantCandidateIds({
+        tenantId: TEST_SCOPE.tenantId,
+        organizationId: TEST_SCOPE.organizationId,
+        suite: 'catalog',
+        variants: {
+          ids: [VARIANT_2.toUpperCase(), 'bad'],
+          byProduct: { [PRODUCT_1]: [VARIANT_1, VARIANT_2] },
+        },
+      }),
+    ).toEqual([VARIANT_1, VARIANT_2])
+
+    expect(fallbackSkuForVariant(VARIANT_1, '  REAL-SKU  ')).toBe('REAL-SKU')
+    expect(fallbackSkuForVariant(VARIANT_1, null)).toBe(`SKU-${VARIANT_1.slice(0, 8)}`)
+  })
+
+  it('loads real scoped customers and products/variants and decrypts encrypted customer payloads', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sales-perf-links-'))
+    try {
+      const customersCatalog = path.join(dir, 'customers-catalog.json')
+      const catalogCatalog = path.join(dir, 'catalog-catalog.json')
+      await writeFile(
+        customersCatalog,
+        JSON.stringify({
+          tenantId: TEST_SCOPE.tenantId,
+          organizationId: TEST_SCOPE.organizationId,
+          companies: { hot: [CUSTOMER_1] },
+        }),
+        'utf8',
+      )
+      await writeFile(
+        catalogCatalog,
+        JSON.stringify({
+          tenantId: TEST_SCOPE.tenantId,
+          organizationId: TEST_SCOPE.organizationId,
+          suite: 'catalog',
+          variants: { ids: [VARIANT_1] },
+        }),
+        'utf8',
+      )
+
+      const db = makeMockDb({
+        customer_entities: [
+          {
+            id: CUSTOMER_1,
+            kind: 'company',
+            display_name: 'enc:company-name',
+            primary_email: 'enc:email',
+            primary_phone: 'enc:phone',
+          },
+        ],
+        customer_people: [],
+        customer_companies: [
+          { id: 'c1', entity_id: CUSTOMER_1, legal_name: 'enc:legal-name', brand_name: null },
+        ],
+        customer_addresses: [
+          {
+            id: 'a1',
+            entity_id: CUSTOMER_1,
+            name: 'enc:addr-name',
+            recipient_name: null,
+            company_name: 'enc:company-name',
+            purpose: 'billing',
+            address_line1: 'enc:line1',
+            address_line2: null,
+            city: 'Austin',
+            region: 'TX',
+            postal_code: '78701',
+            country: 'US',
+            latitude: 30.26,
+            longitude: -97.74,
+            is_primary: true,
+          },
+        ],
+        catalog_product_variants: [
+          {
+            variant_id: VARIANT_1,
+            product_id: PRODUCT_1,
+            variant_sku: 'SKU-REAL-001',
+            variant_name: 'Standard',
+            product_sku: 'PROD-001',
+            product_title: 'Precision Sensor',
+            product_description: 'Sensor desc',
+            default_sales_unit: 'box',
+            default_unit: 'pcs',
+          },
+        ],
+        catalog_product_variant_prices: [
+          { variant_id: VARIANT_1, product_id: PRODUCT_1, currency_code: 'USD', unit_price_net: '125.00', unit_price_gross: '153.75' },
+          { variant_id: VARIANT_1, product_id: PRODUCT_1, currency_code: 'EUR', unit_price_net: '112.00', unit_price_gross: '137.76' },
+        ],
+      })
+
+      const decryptEntityPayload = jest.fn(async (_entityId: string, payload: Record<string, unknown>) => {
+        const next: Record<string, unknown> = { ...payload }
+        for (const [key, value] of Object.entries(next)) {
+          if (typeof value === 'string' && value.startsWith('enc:')) {
+            next[key] = `dec:${value.slice(4)}`
+          }
+        }
+        return next
+      })
+      const service = { decryptEntityPayload } as unknown as TenantDataEncryptionService
+
+      const pools = await loadSalesLinkedPools({
+        db,
+        scope: TEST_SCOPE,
+        customersCatalog,
+        catalogCatalog,
+        encryptionService: service,
+      })
+
+      expect(decryptEntityPayload).toHaveBeenCalledTimes(3)
+      expect(pools.customers.rows[0].displayName).toBe('dec:company-name')
+      expect(pools.customers.rows[0].primaryEmail).toBe('dec:email')
+      expect(pools.customers.rows[0].billingAddress.addressLine1).toBe('dec:line1')
+      expect(pools.products.rows[0]).toMatchObject({
+        productId: PRODUCT_1,
+        variantId: VARIANT_1,
+        sku: 'SKU-REAL-001',
+        name: 'Precision Sensor - Standard',
+        unitPriceMinor: 12_500,
+        quantityUnit: 'box',
+        pricesByCurrency: { USD: 12_500, EUR: 11_200 },
+      })
+
+      const sanitized = sanitizeLinkedReferences([pools.customers, pools.products])
+      expect(sanitized.customers.catalogPath).toBeUndefined()
+      expect(sanitized.catalogProducts.catalogPath).toBeUndefined()
+      expect(sanitized.customers.count).toBe(1)
+      expect(sanitized.catalogProducts.count).toBe(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed when encryption is enabled without TenantDataEncryptionService', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const db = makeMockDb({
+      customer_entities: [{ id: CUSTOMER_1, kind: 'company', display_name: 'enc:name', primary_email: null, primary_phone: null }],
+      catalog_product_variants: [
+        {
+          variant_id: VARIANT_1,
+          product_id: PRODUCT_1,
+          variant_sku: 'SKU-1',
+          variant_name: null,
+          product_sku: null,
+          product_title: 'Widget',
+          product_description: null,
+          default_sales_unit: null,
+          default_unit: 'pcs',
+        },
+      ],
+    })
+
+    await expect(
+      loadSalesLinkedPools({
+        db,
+        scope: TEST_SCOPE,
+        customersCatalog: null,
+        catalogCatalog: null,
+        encryptionService: null,
+      }),
+    ).rejects.toThrow(/TenantDataEncryptionService is unavailable/)
+  })
+
+  it('fails clearly when target scope has no eligible customers or products', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const emptyCustomersDb = makeMockDb({
+      customer_entities: [],
+      catalog_product_variants: [{ variant_id: VARIANT_1, product_id: PRODUCT_1, product_title: 'Widget' }],
+    })
+    await expect(
+      loadSalesLinkedPools({
+        db: emptyCustomersDb,
+        scope: TEST_SCOPE,
+        customersCatalog: null,
+        catalogCatalog: null,
+        encryptionService: null,
+      }),
+    ).rejects.toThrow(/at least one active customer/i)
+
+    const emptyProductsDb = makeMockDb({
+      customer_entities: [{ id: CUSTOMER_1, kind: 'company', display_name: 'Acme' }],
+      catalog_product_variants: [],
+    })
+    await expect(
+      loadSalesLinkedPools({
+        db: emptyProductsDb,
+        scope: TEST_SCOPE,
+        customersCatalog: null,
+        catalogCatalog: null,
+        encryptionService: null,
+      }),
+    ).rejects.toThrow(/at least one active catalog product variant/i)
+  })
+
+  it('uses linked customer and product pools across orders, quotes, catalog.json, manifest.json, and keeps salesCalculationService parity', async () => {
+    const baseCtx = makeTestContext({ orderCount: 5, quoteCount: 3 })
+    const linkedReferences = {
+      customers: { source: 'database' as const, table: 'customer_entities', count: 1, fingerprint: '1'.repeat(64) },
+      catalogProducts: { source: 'database' as const, table: 'catalog_product_variants', count: 1, fingerprint: '2'.repeat(64) },
+    }
+    const ctx = {
+      ...baseCtx,
+      referenceMode: 'linked' as const,
+      linkedCustomers: [SAMPLE_CUSTOMER],
+      linkedProducts: [SAMPLE_PRODUCT],
+      linkedReferences,
+    }
+
+    const orderBatch = buildOrderBatch(ctx, 0, 5)
+    expect(orderBatch.rows.sales_orders.every((row) => row.customer_entity_id === CUSTOMER_1)).toBe(true)
+    expect(orderBatch.rows.sales_order_lines.every((row) => row.product_id === PRODUCT_1)).toBe(true)
+    expect(orderBatch.rows.sales_order_lines.every((row) => row.product_variant_id === VARIANT_1)).toBe(true)
+    expect(orderBatch.rows.sales_order_lines.every((row) => row.quantity_unit === 'box')).toBe(true)
+    expect(orderBatch.rows.sales_order_lines.every((row) => row.name === SAMPLE_PRODUCT.name)).toBe(true)
+    expect(orderBatch.rows.sales_order_lines.every((row) => row.catalog_snapshot !== null)).toBe(true)
+
+    const quoteBatch = buildQuoteBatch(ctx, 0, 3)
+    expect(quoteBatch.rows.sales_quotes.every((row) => row.customer_entity_id === CUSTOMER_1)).toBe(true)
+    expect(quoteBatch.rows.sales_quote_lines.every((row) => row.product_id === PRODUCT_1)).toBe(true)
+    expect(quoteBatch.rows.sales_quote_lines.every((row) => row.product_variant_id === VARIANT_1)).toBe(true)
+
+    const catalog = buildCatalog(ctx)
+    expect(catalog.customers.ids).toEqual([CUSTOMER_1])
+
+    const manifest = buildManifest(ctx, emptyManifestCounts(), {
+      startedAt: `${TEST_ANCHOR}T08:00:00.000Z`,
+      finishedAt: new Date(`${TEST_ANCHOR}T08:01:00.000Z`),
+    })
+    expect(manifest.linkedReferences).toEqual(linkedReferences)
+
+    // Verify salesCalculationService parity for the first linked order
+    const order = orderBatch.rows.sales_orders[0]
+    const lines = orderBatch.rows.sales_order_lines.filter((line) => line.order_id === order.id)
+    const adjustments = orderBatch.rows.sales_order_adjustments.filter((adj) => adj.order_id === order.id)
+    const registry = createSalesCalculationRegistry()
+    const calculated = await registry.calculateDocument({
+      documentKind: 'order',
+      lines: lines.map((line) => ({
+        id: String(line.id),
+        kind: 'product',
+        quantity: Number(line.quantity),
+        currencyCode: String(line.currency_code),
+        unitPriceNet: Number(line.unit_price_net),
+        unitPriceGross: Number(line.unit_price_gross),
+        discountPercent: Number(line.discount_percent),
+        taxRate: Number(line.tax_rate),
+        taxAmount: Number(line.tax_amount),
+      })),
+      adjustments: adjustments.map((adj) => ({
+        id: String(adj.id),
+        scope: adj.scope as 'order' | 'line',
+        kind: String(adj.kind),
+        amountNet: Number(adj.amount_net),
+        amountGross: Number(adj.amount_gross),
+        currencyCode: String(adj.currency_code),
+        position: Number(adj.position),
+        metadata: adj.metadata ? JSON.parse(String(adj.metadata)) : null,
+      })),
+      context: {
+        tenantId: ctx.scope.tenantId,
+        organizationId: ctx.scope.organizationId,
+        currencyCode: String(order.currency_code),
+        amountDecimalPlaces: 2,
+      },
+      existingTotals: {
+        paidTotalAmount: Number(order.paid_total_amount),
+        refundedTotalAmount: Number(order.refunded_total_amount),
+      },
+    })
+
+    expect(Number(order.grand_total_net_amount)).toBeCloseTo(calculated.totals.grandTotalNetAmount, 2)
+    expect(Number(order.grand_total_gross_amount)).toBeCloseTo(calculated.totals.grandTotalGrossAmount, 2)
+  })
+
+  it('detects linked pool drift in inputsChecksum while ignoring machine-local catalogPath', () => {
+    const ctx = makeTestContext()
+    const basePool = {
+      key: 'customers',
+      source: 'catalog' as const,
+      table: 'customer_entities',
+      ids: [CUSTOMER_1],
+      rows: [SAMPLE_CUSTOMER],
+      count: 1,
+      fingerprint: 'a'.repeat(64),
+    }
+
+    const checksumA = computeSalesInputsChecksum({
+      refs: ctx.refs,
+      encryptionEnabled: false,
+      referenceMode: 'linked',
+      catalogInputs: { customers: true, catalog: false },
+      linkedPools: [{ ...basePool, catalogPath: '/machine-a/customers/catalog.json' }],
+    })
+    const checksumB = computeSalesInputsChecksum({
+      refs: ctx.refs,
+      encryptionEnabled: false,
+      referenceMode: 'linked',
+      catalogInputs: { customers: true, catalog: false },
+      linkedPools: [{ ...basePool, catalogPath: '/machine-b/customers/catalog.json' }],
+    })
+    const checksumDrifted = computeSalesInputsChecksum({
+      refs: ctx.refs,
+      encryptionEnabled: false,
+      referenceMode: 'linked',
+      catalogInputs: { customers: true, catalog: false },
+      linkedPools: [{ ...basePool, fingerprint: 'b'.repeat(64), catalogPath: '/machine-a/customers/catalog.json' }],
+    })
+    const checksumStandalone = computeSalesInputsChecksum({
+      refs: ctx.refs,
+      encryptionEnabled: false,
+      referenceMode: 'standalone',
+      catalogInputs: { customers: false, catalog: false },
+      linkedPools: null,
+    })
+
+    expect(checksumA).toBe(checksumB)
+    expect(checksumA).not.toBe(checksumDrifted)
+    expect(checksumA).not.toBe(checksumStandalone)
+  })
+})
