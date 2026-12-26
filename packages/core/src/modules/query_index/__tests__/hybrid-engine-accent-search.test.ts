@@ -58,11 +58,13 @@ describe('HybridQueryEngine $accentSearch and preferredSearchOrder (#13726)', ()
     })
 
     const statements = capture.queries
-    const dataStmt = statements.find((stmt) => stmt.sql.includes('from "catalog_products" as "b"') && stmt.sql.includes('left join "entity_indexes"'))
+    const dataStmt = statements.find((stmt) =>
+      stmt.sql.includes('from "catalog_products" as "b"') && !stmt.sql.includes('om_count_probe'))
     const countStmt = statements.find((stmt) => stmt.sql.includes('as "om_count_probe"'))
 
     expect(dataStmt).toBeDefined()
     expect(countStmt).toBeDefined()
+    expect(dataStmt!.sql).not.toContain('entity_indexes')
 
     const expectedExpr = `${IMMUTABLE_UNACCENT_FUNCTION}(coalesce("b"."title", '') || ' ' || coalesce("b"."subtitle", '') || ' ' || coalesce("b"."description", '') || ' ' || coalesce("b"."sku", '') || ' ' || coalesce("b"."handle", ''))`
     expect(dataStmt!.sql).toContain(expectedExpr)
@@ -93,8 +95,10 @@ describe('HybridQueryEngine $accentSearch and preferredSearchOrder (#13726)', ()
       page: { page: 1, pageSize: 10 },
     })
 
-    const dataStmt = capture.queries.find((stmt) => stmt.sql.includes('from "catalog_products" as "b"') && stmt.sql.includes('left join "entity_indexes"'))
+    const dataStmt = capture.queries.find((stmt) =>
+      stmt.sql.includes('from "catalog_products" as "b"') && !stmt.sql.includes('om_count_probe'))
     expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).not.toContain('entity_indexes')
     expect(dataStmt!.sql).toContain(`${IMMUTABLE_UNACCENT_FUNCTION}(coalesce("b"."title", '') || ' ' || coalesce("b"."sku", '')) ilike`)
     expect(dataStmt!.sql).toContain('"b"."sku" = ')
     expect(dataStmt!.parameters).toEqual(expect.arrayContaining(['chair', 'SPECIAL-01']))
@@ -149,8 +153,10 @@ describe('HybridQueryEngine $accentSearch and preferredSearchOrder (#13726)', ()
       page: { page: 1, pageSize: 8 },
     })
 
-    const dataStmt = capture.queries.find((stmt) => stmt.sql.includes('from "catalog_products" as "b"') && stmt.sql.includes('left join "entity_indexes"'))
+    const dataStmt = capture.queries.find((stmt) =>
+      stmt.sql.includes('from "catalog_products" as "b"') && !stmt.sql.includes('om_count_probe'))
     expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).not.toContain('entity_indexes')
     expect(dataStmt!.sql).toContain(`order by case when lower(coalesce("b"."title", '')) =`)
     expect(dataStmt!.sql).toContain(`when lower(coalesce("b"."sku", '')) =`)
     expect(dataStmt!.sql).toContain(`strpos(lower(coalesce("b"."title", '')),`)
