@@ -19,7 +19,7 @@ The existing cache service still owns persistent cache sealing. Check `CACHE_PER
 | --- | --- | --- |
 | Local | Disk, producer and worker, fenced inventory and scoped discard | Single authoritative Local root only |
 | BullMQ | Synthetic Redis, producer and worker | Refused because retained and retry inventory is unqualified |
-| RabbitMQ, SQS, Azure Queue Storage, Google Pub/Sub, Kafka | Driver v1 host fixtures only | Refused because scoped purge and replay coverage are unproven |
+| RabbitMQ, SQS, Azure Queue Storage, Google Pub/Sub, Kafka | Local RabbitMQ 4.3 and Kafka 3.9.1, Moto SQS, Azurite and Pub/Sub emulators | Refused because scoped purge and replay coverage are unproven |
 | Other npm drivers | Protected writer rejects unknown provider | Refused |
 
 The host retains v1 routing and exposes an opaque protected payload to external drivers. Test real redelivery ceilings, dead-letter custody, delays, replay, throughput, key outage recovery and size overhead before enabling any external deployment. A broker acknowledgment cannot prove an empty replay store.

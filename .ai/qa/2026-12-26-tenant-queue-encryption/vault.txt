@@ -1,0 +1,21 @@
+passed actual handler selects registered protection, backs up, rotates mapped and custom rows, then verifies persisted data
+passed escaped unpaired Unicode in encrypted JSON refuses before any Core mutation
+passed protected default-schema Core mapping ignores a search-path shadow and verifies the public relation
+pending actual macOS defaults resolve persistent paths and trusted PATH clients without legacy rotation path variables
+passed real Vault/PG/Core derived-derived with 1 tenant scope
+passed real Vault/PG/Core derived-derived with 2 tenant scope
+passed real Vault/PG/Core derived-vault with 1 tenant scope
+passed real Vault/PG/Core derived-vault with 2 tenant scope
+passed real Vault/PG/Core vault-derived with 1 tenant scope
+passed real Vault/PG/Core vault-derived with 2 tenant scope
+passed real Vault/PG/Core vault-vault with 1 tenant scope
+passed real Vault/PG/Core vault-vault with 2 tenant scope
+passed real Vault negative latest-changed-after-write cannot claim verified completion or fallback
+passed real Vault negative source-version-deleted cannot claim verified completion or fallback
+passed real Vault negative source-version-missing cannot claim verified completion or fallback
+passed real Vault negative source-auth-failed cannot claim verified completion or fallback
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 15 passed, 16 total
+Snapshots:   0 total
+Time:        55.982 s, estimated 67 s
+Ran all test suites matching cli-production.test.ts.

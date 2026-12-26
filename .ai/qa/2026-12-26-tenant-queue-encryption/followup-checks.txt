@@ -1,0 +1,27 @@
+Test Suites: 1 passed, 1 total
+Tests:       15 passed, 15 total
+Snapshots:   0 total
+Time:        2.525 s
+Ran all test suites matching persistent-record-sealing.test.ts.
+Protected key rotation
+
+Test Suites: 3 passed, 3 total
+Tests:       71 passed, 71 total
+Snapshots:   0 total
+Time:        39.112 s, estimated 42 s
+Ran all test suites matching rotation-verification/__tests__/(coordinator.*|runtime-presentation).test.ts.
+➤ YN0000: LICENSE.md
+➤ YN0000: README.md
+➤ YN0000: dist/index.js
+➤ YN0000: dist/rotation.js
+➤ YN0000: package.json
+➤ YN0000: src/index.ts
+➤ YN0000: src/rotation.ts
+➤ YN0000: Package archive generated in /tmp/enc14397.tgz
+➤ YN0000: Done in 0s 35ms
+    Expected: < 90000
+    Received:   112029.254
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 429 passed, 430 total
+Time:        157.85 s
+Ran all test suites within paths "packages/cli/src/lib/generators/__tests__/module-facts.bc-guard.test.ts".

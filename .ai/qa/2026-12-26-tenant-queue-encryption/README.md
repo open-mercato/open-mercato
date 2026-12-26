@@ -2,7 +2,64 @@
 
 Implementation PR [#14397](https://github.com/open-mercato/open-mercato/pull/14397) follows [design #14383](https://github.com/open-mercato/open-mercato/pull/14383) and [issue #14382](https://github.com/open-mercato/open-mercato/issues/14382). Started from main `5c3c41dfc6` with the merged design at `1301712c87`. No deployment or production qualification.
 
-## Evidence
+## Follow-up qualification at 614cfcb6c1
+
+**Draft.** Local synthetic tests only. The following runs supersede the corresponding initial fixture-only results. Screenshots show Chromium rendering the linked plain-text extracts from the test processes. No dashboard, customer data, real queue or hosted account was used.
+
+- [CLI screenshot](native-cli.png) and [CLI output](native-cli.txt). The actual Core `rotate-encryption-key` handler used Enterprise DI, MikroORM, PostgreSQL 17, the native backup tools, age recovery encryption and verification. The application container factory, maintenance coordinator and stdin are harness inputs. The queue uses the real Local strategy with an injected derived-key service. This exercises the command handler, not a packaged shell launcher or a live maintenance fleet.
+- [Vault matrix screenshot](vault.png) and [Jest results](vault.txt). **15 passed**, one macOS-only case skipped. A fresh development Vault served versioned synthetic KV keys. Derived→derived, derived→Vault, Vault→derived and Vault→Vault ran for one and two tenants on empty Local queues. The four negatives include a changed target after writing, deleted or missing source versions and failed source authorization. A post-write failure cannot certify successful rotation. No external key retirement was attempted.
+- [Transport screenshot](brokers.png) and [extracted output](brokers.txt). The first five lines cover installed provider packages through the common producer, driver publish and worker APIs. A test probe checked the encoded argument for the synthetic secret before forwarding it to the actual client. The worker recovered the typed object. Each topology refused rotation with `QUEUE_COVERAGE_UNKNOWN` even when the discard flag was supplied. No operation callback ran. The remaining lines are independent processes for the packed module. “missing write” means absence of the commercial package correctly blocked activation.
+- [25 Node tests](rotation-followup.txt) include disposable BullMQ/Redis, refusal with a waiting Redis job preserved, cancellation after approval and wrong previous key. [Additional checks](followup-checks.txt) include **15 cache cases**, **71 coordinator/presentation cases**, the package contents and main's CPU failure. Typechecks for Enterprise, queue encryption and cache passed. The full workspace gates below have not been repeated after this follow-up.
+
+### Scope and failure evidence
+
+The first CLI call left the spool byte-identical, created no backup and left the mapped record readable under the source key. In the second call a dedicated challenge response authorized removal of exactly one job. The gate proved zero before mutation. PostgreSQL verification compared 2/2 rows, 12/12 fields and 1,251/1,251 bytes. The mapped ciphertext no longer opened with the old key. The sibling tenant consumed its old job with the old provider, then the rotated tenant consumed a new job with the target provider. Retain the previous key for unaffected scopes. This is a derived-key nonempty spool test. The Vault matrix does not demonstrate purging Vault-encrypted pending work.
+
+The screenshot groups the allowlisted audit fields, stdout and final verification block from the CLI evidence JSON. It omits challenge tokens. The Vault screenshot uses test status and title from Jest JSON plus the runner summary. Paths refer to disposable artifacts removed during teardown. The first native run passed, a subsequent run refused one Vault→derived case with `BACKUP_QUIESCENCE_NOT_PROVEN`. The final matrix ran on a separate PostgreSQL instance without concurrent clients and with autovacuum disabled only in that fixture. The earlier interference source was not conclusively identified. No production admission check was altered. The final scoped case passed again after adding abort propagation.
+
+### Reproduction
+
+Use newly created private loopback services only, random ports, freshly generated credentials and an empty environment without application secrets. Never reuse queues. Use temporary private HOME and TMPDIR on a non-temporary filesystem accepted by the recovery checks. The native suite creates and drops random databases in the specified disposable PostgreSQL container. Docker must be available from the test process. Set `OM_ROTATION_TEST_CONTAINER` to the name of the fresh `pgvector/pgvector:pg17-trixie` container, `OM_ROTATION_TEST_DATABASE_URL` to its loopback postgres URL, `OM_ROTATION_TEST_VAULT_ADDR` to the loopback development endpoint of `hashicorp/vault:1.19`, and `OM_ROTATION_TEST_VAULT_TOKEN_FILE` to a private file containing only the synthetic development token. Supply a private scratch directory in `QA`. Set `QUEUE_TEST_REDIS_URL` to a new disposable Redis 7 database zero containing no unrelated keys. Build the workspace packages first.
+
+```sh
+export OM_ROTATION_CLI_EVIDENCE_OUT="$QA/receipt.json"
+node_modules/.bin/jest --config packages/enterprise/jest.config.cjs --runInBand cli-production.test.ts --json --outputFile="$QA/results.json"
+jq -r '.audit[],.stdout[],.stderr[-1]' "$QA/receipt.json"
+jq -r '.testResults[].assertionResults[]|.status+" "+.title' "$QA/results.json"
+node_modules/.bin/jest --config packages/enterprise/jest.config.cjs --runInBand 'rotation-verification/__tests__/(coordinator.*|runtime-presentation).test.ts'
+node_modules/.bin/jest --config packages/cache/jest.config.cjs --runInBand persistent-record-sealing.test.ts
+export OM_QUEUE_TEST_EVIDENCE=true
+node --test --test-reporter=spec packages/enterprise-queue-encryption/__integration__/rotation.test.mjs
+cd packages/enterprise-queue-encryption
+node build.mjs
+yarn pack -o "$QA/encryption.tgz"
+node __integration__/packed.mjs "$QA/encryption.tgz"
+node __integration__/broker.mjs rabbitmq "$RABBIT_PORT"
+node __integration__/broker.mjs kafka "$KAFKA_PORT"
+node __integration__/broker.mjs azure-storage "$AZURITE_PORT"
+node __integration__/broker.mjs sqs "$MOTO_PORT"
+node __integration__/broker.mjs gcp-pubsub "$PUBSUB_PORT"
+```
+
+| Disposable fixture | Notes |
+| --- | --- |
+| RabbitMQ 4.3 Alpine | Fresh default test vhost. The generic 4-alpine image delivered 4.4.2 and was correctly rejected by the existing driver. |
+| Apache Kafka 3.9.1 | One KRaft node with loopback advertised port, cluster ID from the repository container test, offsets replication factor 1. Create single-partition topics `qa14397source` and `qa14397dead` on the new broker. Wait for group metadata readiness. Initial cold consumer initialization failed before readiness. |
+| Azurite 3.35.0 | npm binary with `--skipApiVersionCheck` and a synthetic devstoreaccount1 key passed as `OM_TEST_AZURITE_KEY`. The image registry returned Forbidden. |
+| Moto 5.2.7 | Local SQS emulator. ElasticMQ failed driver initialization and the LocalStack image exhausted available extraction space. Only Moto passed the SQS exercise. |
+| messagebird/gcloud-pubsub-emulator | Disposable local pull subscriptions with dead-letter policy. Hosted IAM was not contacted. |
+
+The package exercise unpacks the restricted Yarn archive under a fresh app directory, linking the built shared and provider-kit workspace dependencies. Separate Node processes used the production discovery path and a synthetic derived KMS. OSS sealed writes reached compatibility readers, new writes reached compatibility, write and off readers. The archive contains seven allowlisted files without test sources, build logs or incremental caches. This does not verify a published registry install, standalone Next.js image or a rolling deployment. The cache assertion ran on JSON, SQLite, Redis and a registered in-memory provider fixture. It checked stored bytes, isolation, rotation reads, revoked-key misses, TTL and tag deletion.
+
+### Remaining gates
+
+The same isolated module-facts file on `origin/main` at `c52aefee6b` failed at **112,029.254 ms** with 429 passes. The feature branch previously measured **93,638.122 ms** against the same 90,000 ms gate on the same constrained machine. The control used the same Node, copied dependencies and Jest command. Other fixtures were being provisioned during the control. The failure also occurs on main, but these runs cannot establish a speedup or exclude a smaller regression. No threshold changed.
+
+Production readiness still requires independent security review, full CI, actual maintenance and replica coverage, scheduler ownership and inspector checks, mixed-version deployment, partner packaging and broker-specific retry, DLQ, replay and retention qualification. Hosted AWS, Azure and GCP require separate authorized non-production accounts, endpoint and IAM configuration. Emulators cannot certify hosted semantics. No remote topology has demonstrated authoritative scoped purge. Keep rotation blocked for those topologies.
+
+## Initial qualification at 1e5827d0f3
+
+### Evidence
 
 - [Rotation and provider test output](rotation.txt) and [Chromium screenshot](rotation.png). The Node runner emits sanitized fields from the actual audit events. The screenshot captures the saved output served as plain text over loopback.
 - [CLI guard output](cli.txt) and [Chromium screenshot](cli.png). Jest invoked the existing entities command handler with synthetic DI and generic consent flags. The name filter intentionally selected one case. The unfiltered targeted CLI runs passed 90 tests.

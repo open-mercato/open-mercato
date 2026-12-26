@@ -1,0 +1,25 @@
+{"code":"QUEUE_NOT_EMPTY","count":1,"deleted":0}
+{"code":"QUEUE_NOT_EMPTY","deleted":0,"remaining":"unknown"}
+{"code":"QUEUE_NOT_EMPTY","count":1,"deleted":0}
+{"code":"QUEUE_DISCARD_APPROVED","deleted":0}
+{"code":"QUEUE_DISCARDED","deleted":1}
+{"code":"QUEUE_VERIFIED_EMPTY","deleted":1,"remaining":0}
+{"code":"QUEUE_ROTATION_COMPLETE","deleted":1}
+Maintenance hold acquired for encryption.entities.rotate-encryption-key (window 9cefd2c5-942f-4784-846f-4b06049148e9).
+Maintenance hold acquired for encryption.entities.rotate-encryption-key (window 9cefd2c5-942f-4784-846f-4b06049148e9).
+Encrypted 1 custom entity document(s).
+Encrypted 1 record(s) for test:cli_record org=22222222-2222-4222-8222-222222222222
+Encrypted 1 record(s) across mapped entities.
+Maintenance mode stays ON. Verify the result, then run `mercato maintenance off`.
+------------------------------------------------------------
+[OK] Persisted data verification passed
+Scope: 11111111-1111-4111-8111-111111111111 / 22222222-2222-4222-8222-222222222222
+Compared rows: 2/2
+Compared fields: 12/12
+Compared bytes: 1251/1251
+Elapsed: 3.0s
+Run: f3e9b8af-5105-4fbc-8116-1f93246d6953
+Verification report: /workspace/pgqa14397/rotation-cli-production-cjPg0z/rotation-trust/c5c1e42e-15c4-44f1-bfc9-cb53016aef88.report.json
+Retained recovery backup: /workspace/pgqa14397/rotation-cli-production-cjPg0z/backups/15561034-fab8-4e7c-bcf0-2c7f2802b30a
+Persisted data verification passed for the declared rotation scope; retain previous keys and the recovery backup.
+------------------------------------------------------------
