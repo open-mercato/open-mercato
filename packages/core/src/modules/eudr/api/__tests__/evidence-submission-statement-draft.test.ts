@@ -91,4 +91,15 @@ describe('eudr evidence submission detail statementIsDraft', () => {
     expect((await runAfterList()).statementIsDraft).toBe(false)
     expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
   })
+
+  it('does not flag or query anything when no read scope can be resolved', async () => {
+    mockRows(STATEMENT_ID, [{ id: STATEMENT_ID, organizationId: ORGANIZATION_ID }])
+    const item: Record<string, unknown> = { id: 'sub-1' }
+    const unscoped = { ...detailContext, auth: { tenantId: null, orgId: null } } as unknown as DetailContext
+
+    await mockCrudOptions.current?.hooks.afterList({ items: [item] }, unscoped)
+
+    expect(item.statementIsDraft).toBeUndefined()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
 })
