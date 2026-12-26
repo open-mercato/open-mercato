@@ -15,6 +15,7 @@
   "auth.acl.deps.unknown.title": "Some declared dependencies do not match any known permission:",
   "auth.acl.errors.aclGrantTenantRequired": "Tenant context is required to grant ACL features.",
   "auth.acl.errors.actorRequired": "Not authorized to grant ACL privileges.",
+  "auth.acl.errors.executionPrincipalRoleGrantDenied": "Execution principal roles cannot be granted directly.",
   "auth.acl.errors.featureGrantDenied": "Cannot grant feature {feature}.",
   "auth.acl.errors.featureWildcardGrantDenied": "Cannot grant feature wildcard {feature}.",
   "auth.acl.errors.globalWildcardGrantDenied": "Only super administrators can grant global wildcard access.",
@@ -795,6 +796,11 @@
   "auth.users.errors.alreadyHasPassword": "User already has a password",
   "auth.users.errors.destinationOrganizationOutsideScope": "Cannot assign user to a destination organization outside actor scope.",
   "auth.users.errors.emailExists": "Email already in use",
+<<<<<<< HEAD
+=======
+  "auth.users.errors.emailReserved": "This email address is reserved for system use.",
+  "auth.users.errors.executionPrincipalRoleForbidden": "Execution principal roles cannot be assigned to human users",
+>>>>>>> 58577809b4 (fix(auth): reserve execution-principal role prefixes and verify role ownership (#13927) (#14233))
   "auth.users.errors.invalidRoleAssignment": "User has an invalid role assignment",
   "auth.users.errors.lastHolderOfCriticalRole": "Cannot remove the last active holder of role \"{roleName}\"",
   "auth.users.errors.notFound": "User not found",

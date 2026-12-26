@@ -6,6 +6,7 @@ import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tena
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { isReservedExecutionPrincipalRoleName } from '@open-mercato/core/modules/auth/lib/reservedRoles'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
@@ -198,6 +199,15 @@ async function assertGrantRoles(
   loadAcl: typeof loadActorAcl,
 ): Promise<void> {
   if (!input.roles.length) return
+
+  for (const role of input.roles) {
+    if (isReservedExecutionPrincipalRoleName(role.name)) {
+      throw forbidden(await translateAuthError(
+        'auth.acl.errors.executionPrincipalRoleGrantDenied',
+        'Execution principal roles cannot be granted directly.',
+      ))
+    }
+  }
 
   const tenantId = normalizeNullableString(input.tenantId)
   const actorAcl = await loadAcl({ ...input, tenantId })
