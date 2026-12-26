@@ -1,5 +1,5 @@
-import { createHmac } from 'node:crypto'
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { createHmac, randomUUID } from 'node:crypto'
+import { expect, request as playwrightRequest, test, type APIRequestContext } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   isolatedAppInstanceUnavailableReason,
@@ -15,11 +15,11 @@ export const integrationMeta = {
 }
 
 const unavailable = isolatedAppInstanceUnavailableReason()
-const MOCK_GATEWAY_DEV_WEBHOOK_SECRET = 'open-mercato-mock-dev-webhook-secret'
+const MOCK_GATEWAY_WEBHOOK_SECRET = 'open-mercato-mock-dev-webhook-secret'
 const MOCK_GATEWAY_SIGNATURE_HEADER = 'x-mock-signature'
 
 function signMockWebhook(rawBody: string): string {
-  return createHmac('sha256', MOCK_GATEWAY_DEV_WEBHOOK_SECRET).update(rawBody, 'utf-8').digest('hex')
+  return createHmac('sha256', MOCK_GATEWAY_WEBHOOK_SECRET).update(rawBody, 'utf-8').digest('hex')
 }
 
 async function createSessionOnInstance(
@@ -47,6 +47,7 @@ async function createSessionOnInstance(
 async function cleanupTransaction(transactionId: string | null): Promise<void> {
   if (!transactionId) return
   await withClient(async (client) => {
+    await client.query('delete from integration_logs where scope_entity_id = $1', [transactionId]).catch(() => undefined)
     await client.query('delete from gateway_payment_operations where transaction_id = $1', [transactionId]).catch(() => undefined)
     await client.query('delete from gateway_transactions where id = $1', [transactionId]).catch(() => undefined)
   }).catch(() => undefined)
@@ -61,9 +62,14 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
     test.setTimeout(240_000)
     app = await startIsolatedAppInstance({
       env: {
-        OM_TEST_RATE_LIMIT_MODE: 'enabled',
-        RATE_LIMIT_TRUST_PROXY_DEPTH: '0',
+        RATE_LIMIT_ENABLED: 'true',
+        OM_RATE_LIMIT_PROVIDER: '',
         RATE_LIMIT_STRATEGY: 'memory',
+        RATE_LIMIT_KEY_PREFIX: `rl_pgwy_13897_d0_${randomUUID().slice(0, 8)}`,
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '0',
+        OM_TEST_MODE: '1',
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        MOCK_GATEWAY_WEBHOOK_SECRET,
       },
     })
   })
@@ -80,6 +86,7 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
     if (!app) throw new Error('[internal] isolated app instance did not start')
 
     let transactionId: string | null = null
+    const anonRequest = await playwrightRequest.newContext()
 
     try {
       const token = await getAuthToken(request)
@@ -95,7 +102,7 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
       })
 
       for (let attempt = 0; attempt < 60; attempt += 1) {
-        const res = await request.post(mockWebhookUrl, {
+        const res = await anonRequest.post(mockWebhookUrl, {
           headers: {
             'Content-Type': 'application/json',
             'X-Forwarded-For': `198.51.100.${(attempt % 200) + 1}`,
@@ -105,7 +112,7 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
         expect(res.status(), `unsigned attempt ${attempt + 1} should fail verification with 401`).toBe(401)
       }
 
-      const throttledUnsigned = await request.post(mockWebhookUrl, {
+      const throttledUnsigned = await anonRequest.post(mockWebhookUrl, {
         headers: {
           'Content-Type': 'application/json',
           'X-Forwarded-For': '198.51.100.250',
@@ -121,21 +128,21 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
       const providersRes = await request.get(`${app.baseUrl}/api/payment_gateways/providers`, {
         headers: { Authorization: `Bearer ${token}` },
       })
-      const providersBody = await readJsonSafe<{ providers?: Array<{ providerKey?: string }> }>(providersRes)
-      const otherProvider = providersBody?.providers?.find(
+      expect(providersRes.ok(), `GET /api/payment_gateways/providers failed: ${providersRes.status()}`).toBeTruthy()
+      const providersBody = await readJsonSafe<{ items?: Array<{ providerKey?: string }> }>(providersRes)
+      const otherProvider = providersBody?.items?.find(
         (entry) => typeof entry.providerKey === 'string' && entry.providerKey !== 'mock',
-      )?.providerKey
-      if (otherProvider) {
-        const otherRes = await request.post(`${app.baseUrl}/api/payment_gateways/webhook/${otherProvider}`, {
-          headers: { 'Content-Type': 'application/json' },
-          data: JSON.stringify({ id: 'unsigned-isolation-probe' }),
-        })
-        expect(
-          otherRes.status(),
-          `provider ${otherProvider} must not be rate limited by mock's unsigned flood`,
-        ).not.toBe(429)
-        expect(otherRes.status()).not.toBe(404)
-      }
+      )?.providerKey ?? 'mock_usd'
+
+      const otherRes = await anonRequest.post(`${app.baseUrl}/api/payment_gateways/webhook/${otherProvider}`, {
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify({ id: 'unsigned-isolation-probe' }),
+      })
+      expect(
+        otherRes.status(),
+        `provider ${otherProvider} must not be rate limited by mock's unsigned flood`,
+      ).not.toBe(429)
+      expect(otherRes.status(), `provider ${otherProvider} webhook handler must be registered`).not.toBe(404)
 
       // Valid signed webhook for the flooded provider MUST still be accepted.
       const validBody = JSON.stringify({
@@ -143,7 +150,7 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
         id: session.sessionId,
         data: { id: session.sessionId, status: 'captured', amount: 19.99 },
       })
-      const validRes = await request.post(mockWebhookUrl, {
+      const validRes = await anonRequest.post(mockWebhookUrl, {
         headers: {
           'Content-Type': 'application/json',
           [MOCK_GATEWAY_SIGNATURE_HEADER]: signMockWebhook(validBody),
@@ -165,6 +172,7 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
       }
       expect(currentStatus).toBe('captured')
     } finally {
+      await anonRequest.dispose()
       await cleanupTransaction(transactionId)
     }
   })
@@ -179,9 +187,14 @@ test.describe('TC-PGWY-13897: payment webhook IP rate limiting at trustProxyDept
     test.setTimeout(240_000)
     app = await startIsolatedAppInstance({
       env: {
-        OM_TEST_RATE_LIMIT_MODE: 'enabled',
-        RATE_LIMIT_TRUST_PROXY_DEPTH: '1',
+        RATE_LIMIT_ENABLED: 'true',
+        OM_RATE_LIMIT_PROVIDER: '',
         RATE_LIMIT_STRATEGY: 'memory',
+        RATE_LIMIT_KEY_PREFIX: `rl_pgwy_13897_d1_${randomUUID().slice(0, 8)}`,
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '1',
+        OM_TEST_MODE: '1',
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        MOCK_GATEWAY_WEBHOOK_SECRET,
       },
     })
   })
@@ -196,6 +209,7 @@ test.describe('TC-PGWY-13897: payment webhook IP rate limiting at trustProxyDept
     if (!app) throw new Error('[internal] isolated app instance did not start')
 
     let transactionId: string | null = null
+    const anonRequest = await playwrightRequest.newContext()
 
     try {
       const token = await getAuthToken(request)
@@ -213,7 +227,7 @@ test.describe('TC-PGWY-13897: payment webhook IP rate limiting at trustProxyDept
       const validSignature = signMockWebhook(validBody)
 
       for (let attempt = 0; attempt < 60; attempt += 1) {
-        const res = await request.post(mockWebhookUrl, {
+        const res = await anonRequest.post(mockWebhookUrl, {
           headers: {
             'Content-Type': 'application/json',
             'X-Forwarded-For': ipA,
@@ -223,7 +237,7 @@ test.describe('TC-PGWY-13897: payment webhook IP rate limiting at trustProxyDept
         expect(res.status(), `IP A attempt ${attempt + 1} should return 401`).toBe(401)
       }
 
-      const limitedSameIp = await request.post(mockWebhookUrl, {
+      const limitedSameIp = await anonRequest.post(mockWebhookUrl, {
         headers: {
           'Content-Type': 'application/json',
           'X-Forwarded-For': ipA,
@@ -235,7 +249,7 @@ test.describe('TC-PGWY-13897: payment webhook IP rate limiting at trustProxyDept
       expect(limitedSameIp.headers()['retry-after']).toMatch(/^[1-9]\d*$/)
       expect(limitedSameIp.headers()['x-ratelimit-limit']).toBe('60')
 
-      const allowedOtherIp = await request.post(mockWebhookUrl, {
+      const allowedOtherIp = await anonRequest.post(mockWebhookUrl, {
         headers: {
           'Content-Type': 'application/json',
           'X-Forwarded-For': ipB,
@@ -245,6 +259,7 @@ test.describe('TC-PGWY-13897: payment webhook IP rate limiting at trustProxyDept
       })
       expect(allowedOtherIp.status(), 'a different trusted IP must remain allowed').toBe(202)
     } finally {
+      await anonRequest.dispose()
       await cleanupTransaction(transactionId)
     }
   })

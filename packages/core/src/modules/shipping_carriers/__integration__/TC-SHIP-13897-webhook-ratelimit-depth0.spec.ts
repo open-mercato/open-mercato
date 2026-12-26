@@ -1,5 +1,5 @@
-import { createHmac } from 'node:crypto'
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { createHmac, randomUUID } from 'node:crypto'
+import { expect, request as playwrightRequest, test, type APIRequestContext } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   isolatedAppInstanceUnavailableReason,
@@ -16,11 +16,11 @@ export const integrationMeta = {
 }
 
 const unavailable = isolatedAppInstanceUnavailableReason()
-const MOCK_CARRIER_DEV_WEBHOOK_SECRET = 'open-mercato-mock-dev-carrier-webhook-secret'
+const MOCK_CARRIER_WEBHOOK_SECRET = 'open-mercato-mock-dev-carrier-webhook-secret'
 const MOCK_CARRIER_SIGNATURE_HEADER = 'x-mock-carrier-signature'
 
 function signCarrierWebhook(rawBody: string): string {
-  return createHmac('sha256', MOCK_CARRIER_DEV_WEBHOOK_SECRET).update(rawBody, 'utf-8').digest('hex')
+  return createHmac('sha256', MOCK_CARRIER_WEBHOOK_SECRET).update(rawBody, 'utf-8').digest('hex')
 }
 
 async function createShipmentOnInstance(
@@ -62,9 +62,14 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
     test.setTimeout(240_000)
     app = await startIsolatedAppInstance({
       env: {
-        OM_TEST_RATE_LIMIT_MODE: 'enabled',
-        RATE_LIMIT_TRUST_PROXY_DEPTH: '0',
+        RATE_LIMIT_ENABLED: 'true',
+        OM_RATE_LIMIT_PROVIDER: '',
         RATE_LIMIT_STRATEGY: 'memory',
+        RATE_LIMIT_KEY_PREFIX: `rl_ship_13897_d0_${randomUUID().slice(0, 8)}`,
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '0',
+        OM_TEST_MODE: '1',
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        MOCK_CARRIER_WEBHOOK_SECRET,
       },
     })
   })
@@ -81,6 +86,7 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
     if (!app) throw new Error('[internal] isolated app instance did not start')
 
     let shipmentId: string | null = null
+    const anonRequest = await playwrightRequest.newContext()
 
     try {
       const token = await getAuthToken(request)
@@ -99,7 +105,7 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
       const rawBody = JSON.stringify(payload)
 
       for (let attempt = 0; attempt < 60; attempt += 1) {
-        const res = await request.post(webhookUrl, {
+        const res = await anonRequest.post(webhookUrl, {
           headers: {
             'Content-Type': 'application/json',
             'X-Forwarded-For': `198.51.100.${(attempt % 200) + 1}`,
@@ -109,7 +115,7 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
         expect(res.status(), `unsigned attempt ${attempt + 1} should return 401`).toBe(401)
       }
 
-      const throttledUnsigned = await request.post(webhookUrl, {
+      const throttledUnsigned = await anonRequest.post(webhookUrl, {
         headers: {
           'Content-Type': 'application/json',
           'X-Forwarded-For': '198.51.100.250',
@@ -125,12 +131,13 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
       const providersRes = await request.get(`${app.baseUrl}/api/shipping-carriers/providers`, {
         headers: { Authorization: `Bearer ${token}` },
       })
+      expect(providersRes.ok(), `GET /api/shipping-carriers/providers failed: ${providersRes.status()}`).toBeTruthy()
       const providersBody = await readJsonSafe<{ providers?: Array<{ providerKey?: string }> }>(providersRes)
       const otherCarrier = providersBody?.providers?.find(
         (entry) => typeof entry.providerKey === 'string' && entry.providerKey !== 'mock_carrier',
       )?.providerKey
       if (otherCarrier) {
-        const otherRes = await request.post(`${app.baseUrl}/api/shipping-carriers/webhook/${otherCarrier}`, {
+        const otherRes = await anonRequest.post(`${app.baseUrl}/api/shipping-carriers/webhook/${otherCarrier}`, {
           headers: { 'Content-Type': 'application/json' },
           data: JSON.stringify({ shipmentId: 'unsigned-isolation-probe' }),
         })
@@ -142,7 +149,7 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
       }
 
       // Valid signed webhook MUST still be accepted after the unsigned flood.
-      const validRes = await request.post(webhookUrl, {
+      const validRes = await anonRequest.post(webhookUrl, {
         headers: {
           'Content-Type': 'application/json',
           [MOCK_CARRIER_SIGNATURE_HEADER]: signCarrierWebhook(rawBody),
@@ -152,6 +159,7 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
       expect(validRes.status(), await validRes.text()).toBe(202)
       expect(await readJsonSafe(validRes)).toEqual({ received: true, queued: true })
     } finally {
+      await anonRequest.dispose()
       await cleanupShipment(shipmentId)
     }
   })
@@ -166,9 +174,14 @@ test.describe('TC-SHIP-13897: carrier webhook IP rate limiting at trustProxyDept
     test.setTimeout(240_000)
     app = await startIsolatedAppInstance({
       env: {
-        OM_TEST_RATE_LIMIT_MODE: 'enabled',
-        RATE_LIMIT_TRUST_PROXY_DEPTH: '1',
+        RATE_LIMIT_ENABLED: 'true',
+        OM_RATE_LIMIT_PROVIDER: '',
         RATE_LIMIT_STRATEGY: 'memory',
+        RATE_LIMIT_KEY_PREFIX: `rl_ship_13897_d1_${randomUUID().slice(0, 8)}`,
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '1',
+        OM_TEST_MODE: '1',
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        MOCK_CARRIER_WEBHOOK_SECRET,
       },
     })
   })
@@ -183,6 +196,7 @@ test.describe('TC-SHIP-13897: carrier webhook IP rate limiting at trustProxyDept
     if (!app) throw new Error('[internal] isolated app instance did not start')
 
     let shipmentId: string | null = null
+    const anonRequest = await playwrightRequest.newContext()
 
     try {
       const token = await getAuthToken(request)
@@ -203,7 +217,7 @@ test.describe('TC-SHIP-13897: carrier webhook IP rate limiting at trustProxyDept
       const validSignature = signCarrierWebhook(rawBody)
 
       for (let attempt = 0; attempt < 60; attempt += 1) {
-        const res = await request.post(webhookUrl, {
+        const res = await anonRequest.post(webhookUrl, {
           headers: {
             'Content-Type': 'application/json',
             'X-Forwarded-For': ipA,
@@ -213,7 +227,7 @@ test.describe('TC-SHIP-13897: carrier webhook IP rate limiting at trustProxyDept
         expect(res.status(), `IP A attempt ${attempt + 1} should return 401`).toBe(401)
       }
 
-      const limitedSameIp = await request.post(webhookUrl, {
+      const limitedSameIp = await anonRequest.post(webhookUrl, {
         headers: {
           'Content-Type': 'application/json',
           'X-Forwarded-For': ipA,
@@ -223,7 +237,7 @@ test.describe('TC-SHIP-13897: carrier webhook IP rate limiting at trustProxyDept
       })
       expect(limitedSameIp.status(), 'exhausted trusted IP must be rate limited before verification').toBe(429)
 
-      const allowedOtherIp = await request.post(webhookUrl, {
+      const allowedOtherIp = await anonRequest.post(webhookUrl, {
         headers: {
           'Content-Type': 'application/json',
           'X-Forwarded-For': ipB,
@@ -233,6 +247,7 @@ test.describe('TC-SHIP-13897: carrier webhook IP rate limiting at trustProxyDept
       })
       expect(allowedOtherIp.status(), 'a different trusted IP must remain allowed').toBe(202)
     } finally {
+      await anonRequest.dispose()
       await cleanupShipment(shipmentId)
     }
   })

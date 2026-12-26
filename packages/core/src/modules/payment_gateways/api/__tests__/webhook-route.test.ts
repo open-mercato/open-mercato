@@ -1141,5 +1141,54 @@ describe('payment gateway webhook route security', () => {
 
       expect(counts.size).toBe(0)
     })
+
+    test('preserves provider formatResponse and rate-limit headers when throttled at trustProxyDepth=0', async () => {
+      installStatefulRateLimiter(0)
+      const formatResponse = jest.fn((outcome: WebhookResponseOutcome) => ({
+        status: outcome === 'accepted' ? 200 : outcome === 'rate_limited' ? 429 : 400,
+        body: `FMT:${outcome}`,
+      }))
+      const handler = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
+        return acceptedEvent
+      })
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler,
+        readSessionIdHint: () => 'sess_fmt',
+        formatResponse,
+      })
+      ;(findWithDecryption as jest.Mock).mockResolvedValue([{
+        id: 'txn_fmt',
+        paymentId: '11111111-1111-4111-8111-111111111111',
+        providerSessionId: 'sess_fmt',
+        amount: '10.0000',
+        currencyCode: 'PLN',
+        organizationId: 'org_1',
+        tenantId: 'tenant_1',
+      }])
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await POST(createMockRequest('{}'), { params: { provider: 'tpay' } })
+        expect(res.status).toBe(400)
+      }
+      const unverifiedThrottled = await POST(createMockRequest('{}'), { params: { provider: 'tpay' } })
+      expect(unverifiedThrottled.status).toBe(429)
+      expect(await unverifiedThrottled.text()).toBe('FMT:rate_limited')
+      expect(unverifiedThrottled.headers.get('retry-after')).toBe('60')
+      expect(unverifiedThrottled.headers.get('x-ratelimit-limit')).toBe('60')
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await POST(createMockRequest('{}', { 'x-test-signature': 'valid-sig' }), { params: { provider: 'tpay' } })
+        expect(res.status).toBe(200)
+      }
+      const verifiedThrottled = await POST(
+        createMockRequest('{}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'tpay' } },
+      )
+      expect(verifiedThrottled.status).toBe(429)
+      expect(await verifiedThrottled.text()).toBe('FMT:rate_limited')
+      expect(verifiedThrottled.headers.get('retry-after')).toBe('60')
+      expect(verifiedThrottled.headers.get('x-ratelimit-remaining')).toBe('0')
+    })
   })
 })

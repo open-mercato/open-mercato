@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { enforceIpRateLimit, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { GatewayTransaction } from '@open-mercato/core/modules/payment_gateways/data/entities'
+import type { AutopayErrorCode } from './error-reporting'
 import {
   LAUNCH_PAGE_CONTENT_SECURITY_POLICY,
   type MessagePageLink,
@@ -12,6 +13,7 @@ import {
 
 const PROVIDER_KEY = 'autopay'
 const MAX_CANDIDATES = 10
+const PUBLIC_RATE_LIMIT_ERROR_CODE: AutopayErrorCode = 'gateway_autopay.public_rate_limit_failed'
 
 const publicRouteRateLimit = {
   points: 60,
@@ -59,7 +61,7 @@ export async function limitPublicRequest(
     key: (clientIp) => (clientIp ? `${route}:${clientIp}` : null),
     errorMessage: RATE_LIMIT_ERROR_FALLBACK,
     telemetryModule: 'gateway_autopay',
-    telemetryCode: 'gateway_autopay.public_rate_limit_failed',
+    telemetryCode: PUBLIC_RATE_LIMIT_ERROR_CODE,
   })
 }
 
@@ -73,7 +75,7 @@ export async function limitUnverifiedPublicRequest(
     key: (clientIp) => (clientIp ? null : route),
     errorMessage: RATE_LIMIT_ERROR_FALLBACK,
     telemetryModule: 'gateway_autopay',
-    telemetryCode: 'gateway_autopay.public_rate_limit_failed',
+    telemetryCode: PUBLIC_RATE_LIMIT_ERROR_CODE,
   })
 }
 
@@ -88,7 +90,7 @@ export async function limitVerifiedPublicRequest(
     key: (clientIp) => (clientIp ? null : buildVerifiedPublicBucketKey(route, transaction)),
     errorMessage: RATE_LIMIT_ERROR_FALLBACK,
     telemetryModule: 'gateway_autopay',
-    telemetryCode: 'gateway_autopay.public_rate_limit_failed',
+    telemetryCode: PUBLIC_RATE_LIMIT_ERROR_CODE,
   })
 }
 
