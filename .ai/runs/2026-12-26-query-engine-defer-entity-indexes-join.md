@@ -48,6 +48,8 @@ Eliminate unconditional pre-`LIMIT` `LEFT JOIN entity_indexes AS ei` in `HybridQ
 
 ## Progress
 
+PR: #14463
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Core HybridQueryEngine Path A & Path B1 Routing, Unit Tests & Docs
@@ -63,4 +65,4 @@ Eliminate unconditional pre-`LIMIT` `LEFT JOIN entity_indexes AS ei` in `HybridQ
 
 ### Phase 3: Validation, Review & Finalize
 
-- [ ] 3.1 Run scoped build, typecheck, and query_index test verification
+- [x] 3.1 Run scoped build, typecheck, and query_index test verification — 8c1503b0e15
