@@ -699,8 +699,10 @@ function ScopedVisualEditor() {
           const decision = draft
             ? decideDraftRestore({
                 draftDefinition: draft.definition,
+                draftMetadata: draft.metadata,
                 draftBaseUpdatedAt: draft.baseUpdatedAt,
                 loadedDefinition: comparableDefinition,
+                loadedMetadata: loadedDraftMetadata,
                 definitionUpdatedAt: loadedUpdatedAt,
               })
             : { offerRestore: false as const }
@@ -820,11 +822,9 @@ function ScopedVisualEditor() {
       setErrorHandler(draftErrorHandler ?? undefined)
       const restoredMetadata = pendingDraft.draft.metadata ?? null
       setLoadedMetadata(restoredMetadata)
-      if (restoredMetadata) {
-        setCategory(typeof restoredMetadata.category === 'string' ? restoredMetadata.category : '')
-        setTags(Array.isArray(restoredMetadata.tags) ? restoredMetadata.tags.filter((tag): tag is string => typeof tag === 'string') : [])
-        setIcon(typeof restoredMetadata.icon === 'string' ? restoredMetadata.icon : '')
-      }
+      setCategory(typeof restoredMetadata?.category === 'string' ? restoredMetadata.category : '')
+      setTags(Array.isArray(restoredMetadata?.tags) ? restoredMetadata.tags.filter((tag): tag is string => typeof tag === 'string') : [])
+      setIcon(typeof restoredMetadata?.icon === 'string' ? restoredMetadata.icon : '')
       lastPersistedDraftRef.current = stableSerializeDefinition({
         definition: pendingDraft.draft.definition,
         metadata: pendingDraft.draft.metadata ?? null,
@@ -2165,7 +2165,7 @@ function ScopedVisualEditor() {
           ...(result.result && typeof result.result === 'object' ? result.result : {}),
         })
         if (!surfaceRecordConflict(conflictError, t)) {
-          flash(formatWorkflowValidationError(result.result, t('workflows.messages.saveFailed', 'Failed to save')), 'error')
+          flash(formatWorkflowValidationError(result.result, t('workflows.messages.saveFailed', 'Failed to save'), t), 'error')
         }
         return
       }

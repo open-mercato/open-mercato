@@ -46,6 +46,8 @@ export type DraftRestoreInput = {
   draftBaseUpdatedAt: string | null
   loadedDefinition: unknown
   definitionUpdatedAt: string | null
+  draftMetadata?: unknown
+  loadedMetadata?: unknown
 }
 
 function timestampsDiffer(base: string | null, current: string | null): boolean {
@@ -60,8 +62,8 @@ export function decideDraftRestore(input: DraftRestoreInput): DraftRestoreDecisi
   if (input.draftDefinition === null || input.draftDefinition === undefined) {
     return { offerRestore: false }
   }
-  const draftSerialized = stableSerializeDefinition(input.draftDefinition)
-  const loadedSerialized = stableSerializeDefinition(input.loadedDefinition)
+  const draftSerialized = stableSerializeDefinition({ definition: input.draftDefinition, metadata: input.draftMetadata ?? null })
+  const loadedSerialized = stableSerializeDefinition({ definition: input.loadedDefinition, metadata: input.loadedMetadata ?? null })
   if (draftSerialized === loadedSerialized) {
     return { offerRestore: false }
   }

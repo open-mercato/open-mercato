@@ -5,6 +5,23 @@ import {
 } from '../draft-restore'
 
 describe('isServerDraftEligible', () => {
+  it('offers restoration when only supported draft metadata changed', () => {
+    const definition = { steps: [], transitions: [] }
+    expect(decideDraftRestore({
+      draftDefinition: definition, loadedDefinition: definition,
+      draftBaseUpdatedAt: null, definitionUpdatedAt: null,
+      draftMetadata: { category: 'Operations', tags: ['private'] },
+      loadedMetadata: { category: 'Published' },
+    })).toEqual({ offerRestore: true, baseMismatch: false })
+  })
+
+  it('offers restoration when a private draft clears published metadata', () => {
+    expect(decideDraftRestore({
+      draftDefinition: {}, loadedDefinition: {}, draftBaseUpdatedAt: null, definitionUpdatedAt: null,
+      draftMetadata: null, loadedMetadata: { category: 'Published' },
+    })).toEqual({ offerRestore: true, baseMismatch: false })
+  })
+
   it('accepts a saved definition UUID', () => {
     expect(isServerDraftEligible('7f6bfbd2-58f5-4a3d-9c41-2f2b9a35d2f0')).toBe(true)
   })

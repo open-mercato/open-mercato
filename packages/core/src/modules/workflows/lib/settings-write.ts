@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { NextResponse } from 'next/server'
@@ -79,11 +80,13 @@ export async function writeWorkflowSettings(
   payload: Record<string, unknown>,
   resolveValue: (payload: Record<string, unknown>, current: unknown) => unknown,
   respond: (value: unknown, version: SettingsVersion) => Record<string, unknown>,
+  requiredFeatures: string[],
 ) {
   const tenantId = auth.tenantId
   const resourceKind = 'workflows.' + key
   try {
     if (!container) return settingsUnavailable()
+    await requireTenantWideWriteAccess({ container, userId: auth.sub, tenantId, features: requiredFeatures })
     const service = container.resolve<ModuleConfigService>('moduleConfigService')
     if (!service) return settingsUnavailable()
     const guard = await runRouteMutationGuards({

@@ -12,6 +12,8 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@open-mercato/ui/primitives/card'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 
 type CommandSettingsItem = {
   commandId: string
@@ -59,6 +61,8 @@ function groupByModule(items: CommandSettingsItem[]): Array<[string, CommandSett
  */
 export function CommandSettingsPageClient() {
   const t = useT()
+  const chrome = useBackendChromePolicy()
+  const canManage = chrome.state === 'ready' && hasFeature(chrome.features ?? [], 'workflows.manage')
   const [items, setItems] = React.useState<CommandSettingsItem[] | null>(null)
   const [updatedAt, setUpdatedAt] = React.useState<string>()
   const [configured, setConfigured] = React.useState(true)
@@ -66,6 +70,7 @@ export function CommandSettingsPageClient() {
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
+  const savePending = React.useRef(false)
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -110,15 +115,18 @@ export function CommandSettingsPageClient() {
   }, [load])
 
   const toggle = React.useCallback((commandId: string, next: boolean) => {
+    if (!canManage || savePending.current) return
     setEnabled((prev) => {
       const updated = new Set(prev)
       if (next) updated.add(commandId)
       else updated.delete(commandId)
       return updated
     })
-  }, [])
+  }, [canManage])
 
   const handleSave = React.useCallback(async () => {
+    if (!canManage || savePending.current) return
+    savePending.current = true
     setSaving(true)
     try {
       const enabledCommandIds = [...enabled]
@@ -145,9 +153,10 @@ export function CommandSettingsPageClient() {
       const message = err instanceof Error ? err.message : t('workflows.commandSettings.saveError')
       flash(message, 'error')
     } finally {
+      savePending.current = false
       setSaving(false)
     }
-  }, [applyResponse, enabled, load, retryLastMutation, runMutation, t, updatedAt])
+  }, [applyResponse, canManage, enabled, load, retryLastMutation, runMutation, t, updatedAt])
 
   if (loading) {
     return (
@@ -197,6 +206,7 @@ export function CommandSettingsPageClient() {
               <CheckboxField
                 key={item.commandId}
                 checked={enabled.has(item.commandId)}
+                disabled={!canManage || saving}
                 onCheckedChange={(checked) => toggle(item.commandId, checked === true)}
                 label={item.labelKey ? t(item.labelKey, item.commandId) : item.commandId}
                 sublabel={<span className="font-mono text-xs">{item.commandId}</span>}
@@ -219,7 +229,7 @@ export function CommandSettingsPageClient() {
       ) : null}
 
       <div className="flex justify-end">
-        <Button type="button" onClick={handleSave} disabled={saving}>
+        <Button type="button" onClick={handleSave} disabled={!canManage || saving}>
           {saving ? t('workflows.commandSettings.saving') : t('workflows.commandSettings.save')}
         </Button>
       </div>

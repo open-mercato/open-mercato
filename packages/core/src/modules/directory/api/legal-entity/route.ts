@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -171,6 +172,14 @@ export async function PUT(req: Request, { auth }: { auth: AuthContext }) {
   if ('response' in resolved) return resolved.response
 
   try {
+    if (resolved.scopeKind === 'tenant') {
+      await requireTenantWideWriteAccess({
+        container: resolved.container,
+        userId: auth?.sub,
+        tenantId: resolved.targetTenantId,
+        features: ['directory.legal_entity.manage'],
+      })
+    }
     const legalEntityService = resolved.container.resolve<LegalEntityService>('legalEntityService')
     const current = await legalEntityService.resolve({
       scope: { tenantId: resolved.targetTenantId },

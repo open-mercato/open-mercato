@@ -1,4 +1,5 @@
 import { FetchTimeoutError } from '@open-mercato/shared/lib/http/fetchWithTimeout'
+import { DEFAULT_OUTBOUND_DNS_TIMEOUT_MS } from '@open-mercato/shared/lib/url-safety'
 import { createAkeneoClient, encodeAkeneoPathParam, normalizeAkeneoDateTime, sanitizeAkeneoProductNextUrl, validateAkeneoApiUrl, type AkeneoClientDeps } from '../lib/client'
 
 const validCredentials = {
@@ -401,7 +402,7 @@ describe('akeneo client resilience (issue #2976)', () => {
     // the helper clears it in its `finally` before the mocked fetch resolves, so
     // it never fires and never pollutes the recorded backoff delays.
     global.setTimeout = ((callback: () => void, ms?: number) => {
-      if (ms === AKENEO_DEFAULT_REQUEST_TIMEOUT_MS) {
+      if (ms === AKENEO_DEFAULT_REQUEST_TIMEOUT_MS || ms === DEFAULT_OUTBOUND_DNS_TIMEOUT_MS) {
         return originalSetTimeout(callback, ms)
       }
       capturedDelays.push(typeof ms === 'number' ? ms : 0)

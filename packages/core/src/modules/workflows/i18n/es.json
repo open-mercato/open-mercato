@@ -1530,6 +1530,7 @@
   "workflows.portal.tasks.form.select": "Seleccionar…",
   "workflows.portal.tasks.form.submit": "Completar tarea",
   "workflows.portal.tasks.form.submitting": "Enviando…",
+  "workflows.portal.tasks.invalidFields": "Revisa los siguientes campos: {fields}.",
   "workflows.portal.tasks.label": "Tu trabajo",
   "workflows.portal.tasks.loadError": "No se han podido cargar tus tareas.",
   "workflows.portal.tasks.nav": "Tareas",

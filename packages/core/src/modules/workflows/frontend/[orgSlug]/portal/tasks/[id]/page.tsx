@@ -28,6 +28,8 @@ import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEve
 import { PortalTaskForm, type PortalTaskFormValue } from '../../../../../components/portal/PortalTaskForm'
 import { flattenTaskText } from '../../../../../lib/task-resolution'
 import { readTaskCompletion, resolvePortalTaskCompletionHref } from '../../../../../lib/task-completion'
+import { normalizeTaskFormSchema, readRequiredFormFields } from '../../../../../lib/task-form-schema'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type PortalTaskDetail = {
   id: string
@@ -64,6 +66,8 @@ export default function PortalTaskDetailPage({ params }: Props) {
   const [values, setValues] = React.useState<Record<string, PortalTaskFormValue>>({})
   const [comments, setComments] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
+  const submitPending = React.useRef(false)
+  const [invalidFields, setInvalidFields] = React.useState<string[]>([])
   const [failure, setFailure] = React.useState<'load' | 'submit' | null>(null)
 
   const listHref = `/${params.orgSlug}/portal/tasks`
@@ -111,11 +115,19 @@ export default function PortalTaskDetailPage({ params }: Props) {
 
   const handleSubmit = React.useCallback(
     async (decisionId?: string) => {
-      if (!task) return
+      if (!task || submitPending.current) return
+      const missing = readRequiredFormFields(task.formSchema).filter((name) =>
+        values[name] === undefined || values[name] === null)
+      setInvalidFields(missing)
+      if (missing.length) {
+        setFailure('submit')
+        return
+      }
+      submitPending.current = true
       setSubmitting(true)
       setFailure(null)
       try {
-        const { ok, result } = await apiCall<{ ok: boolean; error?: string }>(
+        const { ok, result } = await apiCall<{ ok: boolean; error?: string; invalidFields?: unknown }>(
           `/api/workflows/portal/tasks/${encodeURIComponent(task.id)}/complete`,
           {
             method: 'POST',
@@ -129,13 +141,19 @@ export default function PortalTaskDetailPage({ params }: Props) {
         )
 
         if (!ok || !result?.ok) {
+          const properties = normalizeTaskFormSchema(task.formSchema)?.properties ?? {}
+          setInvalidFields(Array.isArray(result?.invalidFields)
+            ? result.invalidFields.filter((name): name is string => typeof name === 'string' && Object.hasOwn(properties, name))
+            : [])
           setFailure('submit')
           return
         }
         router.push(`/${params.orgSlug}/portal/tasks`)
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'workflows', code: 'workflows.portal_task_submit_failed' })
         setFailure('submit')
       } finally {
+        submitPending.current = false
         setSubmitting(false)
       }
     },
@@ -265,7 +283,11 @@ export default function PortalTaskDetailPage({ params }: Props) {
 
         {failure ? (
           <p role="alert" className="mt-4 text-sm text-status-error-text">
-            {t('workflows.portal.tasks.submitError', 'Could not submit this task.')}
+            {invalidFields.length
+              ? t('workflows.portal.tasks.invalidFields', 'Check the following fields: {fields}.', {
+                  fields: invalidFields.map((name) => normalizeTaskFormSchema(task?.formSchema)?.properties?.[name]?.title || name).join(', '),
+                })
+              : t('workflows.portal.tasks.submitError', 'Could not submit this task.')}
           </p>
         ) : null}
       </PortalCard>

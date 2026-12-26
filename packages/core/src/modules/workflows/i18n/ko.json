@@ -1530,6 +1530,7 @@
   "workflows.portal.tasks.form.select": "Select…",
   "workflows.portal.tasks.form.submit": "Complete task",
   "workflows.portal.tasks.form.submitting": "Submitting…",
+  "workflows.portal.tasks.invalidFields": "다음 필드를 확인하세요: {fields}.",
   "workflows.portal.tasks.label": "Your work",
   "workflows.portal.tasks.loadError": "Could not load your tasks.",
   "workflows.portal.tasks.nav": "Tasks",

@@ -32,8 +32,19 @@ export class DefaultApiKeyOneTimeIssuer implements ApiKeyOneTimeIssuer {
     const organizationId =
       typeof input.organizationId === 'string' ? (input.organizationId.trim() || null) : null
     const name = typeof input.name === 'string' ? input.name.trim() : ''
-    const sessionUserId =
-      typeof input.sessionUserId === 'string' ? (input.sessionUserId.trim() || null) : null
+    const hasActingUserId = input.actingUserId !== undefined && input.actingUserId !== null
+    const actingUserId = typeof input.actingUserId === 'string' ? input.actingUserId.trim() : ''
+    if (hasActingUserId && !actingUserId) {
+      throw new Error('One-time API key issuance requires a non-empty actingUserId when provided.')
+    }
+    const hasLegacyUserId = input.sessionUserId !== undefined && input.sessionUserId !== null
+    const legacyUserId = typeof input.sessionUserId === 'string' ? input.sessionUserId.trim() : ''
+    if (hasLegacyUserId && !legacyUserId) {
+      throw new Error('[internal] One-time API key issuance requires a non-empty sessionUserId when provided.')
+    }
+    if (hasActingUserId && hasLegacyUserId && actingUserId !== legacyUserId) {
+      throw new Error('[internal] actingUserId and sessionUserId must match when both are provided.')
+    }
 
     // Fork a context-detached EntityManager so key creation and soft-delete cleanup
     // commit on their own pooled connection outside any surrounding caller transaction.
@@ -51,7 +62,7 @@ export class DefaultApiKeyOneTimeIssuer implements ApiKeyOneTimeIssuer {
         tenantId,
         organizationId,
         roles: roleIds,
-        sessionUserId,
+        actingUserId: hasActingUserId ? actingUserId : hasLegacyUserId ? legacyUserId : null,
         expiresAt: input.expiresAt ?? null,
       },
       callback,

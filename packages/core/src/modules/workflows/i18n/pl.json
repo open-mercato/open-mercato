@@ -1530,6 +1530,7 @@
   "workflows.portal.tasks.form.select": "Wybierz…",
   "workflows.portal.tasks.form.submit": "Zakończ zadanie",
   "workflows.portal.tasks.form.submitting": "Przesyłanie…",
+  "workflows.portal.tasks.invalidFields": "Sprawdź następujące pola: {fields}.",
   "workflows.portal.tasks.label": "Twoje sprawy",
   "workflows.portal.tasks.loadError": "Nie udało się wczytać Twoich zadań.",
   "workflows.portal.tasks.nav": "Zadania",

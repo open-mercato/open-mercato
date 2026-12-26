@@ -129,6 +129,7 @@ export async function PUT(request: Request, context?: WorkflowRouteAuth) {
       ...version, ok: true, configured: true,
       items: resolveWorkflowCommandCatalogue(catalogue, { enabledCommandIds: parseStoredEnabledCommandIds(value) ?? [] }),
     }),
+    ['workflows.manage'],
   )
 }
 

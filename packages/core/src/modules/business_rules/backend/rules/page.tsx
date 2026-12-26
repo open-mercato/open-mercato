@@ -3,6 +3,8 @@
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/business_rules/extension-points'
 import Link from 'next/link'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -50,6 +52,8 @@ export default function RulesListPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(20)
   const t = useT()
+  const chrome = useBackendChromePolicy()
+  const canManage = chrome.state === 'ready' && hasFeature(chrome.features ?? [], 'business_rules.manage')
   const router = useRouter()
   const queryClient = useQueryClient()
   const orgScopeVersion = useOrganizationScopeVersion()
@@ -88,6 +92,7 @@ export default function RulesListPage() {
   const totalIsCapped = collection?.totalIsCapped === true
 
   const handleDelete = async (id: string, ruleName: string) => {
+    if (!canManage) return
     const confirmed = await confirm({
       title: t('business_rules.confirm.delete', { name: ruleName }),
       variant: 'destructive',
@@ -99,6 +104,7 @@ export default function RulesListPage() {
   }
 
   const handleToggleEnabled = async (id: string, currentEnabled: boolean) => {
+    if (!canManage) return
     const record = data.find((item) => item.id === id)
     if (record) await mutateRecord(record, { action: 'setEnabled', enabled: !currentEnabled })
   }
@@ -230,6 +236,7 @@ export default function RulesListPage() {
           type="button"
           variant="ghost"
           size="sm"
+          disabled={!canManage}
           aria-pressed={row.original.enabled}
           onClick={(event) => {
             event.stopPropagation()
@@ -259,7 +266,7 @@ export default function RulesListPage() {
       header: '',
       cell: ({ row }) => (
         <RowActions
-          items={[
+          items={canManage ? [
             {
               id: 'edit',
               label: t('common.edit'),
@@ -284,7 +291,7 @@ export default function RulesListPage() {
               onSelect: () => handleDelete(row.original.id, row.original.ruleName),
               destructive: true,
             },
-          ]}
+          ] : []}
         />
       ),
     },
@@ -312,13 +319,13 @@ export default function RulesListPage() {
         <DataTable
         title={t('business_rules.list.title')}
         titleHeadingLevel={1}
-          actions={(
+          actions={canManage ? (
             <Button asChild>
               <Link href="/backend/rules/create">
                 {t('business_rules.actions.create')}
               </Link>
             </Button>
-          )}
+          ) : null}
           columns={columns}
           data={data}
           isLoading={isLoading}
@@ -332,7 +339,7 @@ export default function RulesListPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('business_rules.list.title')}
-              createHref="/backend/rules/create"
+              createHref={canManage ? "/backend/rules/create" : undefined}
               createLabel={t('business_rules.actions.create')}
             />
           )}

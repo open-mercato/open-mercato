@@ -1530,6 +1530,7 @@
   "workflows.portal.tasks.form.select": "Auswählen…",
   "workflows.portal.tasks.form.submit": "Aufgabe abschließen",
   "workflows.portal.tasks.form.submitting": "Wird übermittelt…",
+  "workflows.portal.tasks.invalidFields": "Prüfen Sie die folgenden Felder: {fields}.",
   "workflows.portal.tasks.label": "Ihre Vorgänge",
   "workflows.portal.tasks.loadError": "Ihre Aufgaben konnten nicht geladen werden.",
   "workflows.portal.tasks.nav": "Aufgaben",

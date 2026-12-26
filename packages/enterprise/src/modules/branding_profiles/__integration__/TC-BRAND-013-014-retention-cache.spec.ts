@@ -46,7 +46,7 @@ test.describe('TC-BRAND-013..014: Asset retention on undo/redo and resolver/nav 
       const setManagePermission = (allowed: boolean) => setRoleAclFeatures(request, superadminToken, {
         roleId: fx.adminRoleId,
         features: BRANDING_ADMIN_FEATURES.filter((feature) => allowed || feature !== 'branding_profiles.manage'),
-        organizations: [fx.organizationId],
+        organizations: null,
       })
       const readBrandingState = async () => {
         const profile = await getBrandingProfile(request, fx.adminToken)

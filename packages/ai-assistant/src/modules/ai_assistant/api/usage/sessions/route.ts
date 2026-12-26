@@ -122,8 +122,9 @@ export async function GET(req: NextRequest): Promise<Response> {
     }
 
     if (auth.filterIds) {
-      agentFilter += ' and organization_id = any(?::uuid[])'
-      params.push(auth.filterIds)
+      if (auth.filterIds.length === 0) return NextResponse.json({ sessions: [], total: 0, limit, offset })
+      agentFilter += ` and organization_id in (${auth.filterIds.map(() => '?').join(', ')})`
+      params.push(...auth.filterIds)
     }
 
     const countParams = [...params]

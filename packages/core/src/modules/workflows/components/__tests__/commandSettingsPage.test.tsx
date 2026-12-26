@@ -18,6 +18,12 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { CommandSettingsPageClient } from '../settings/CommandSettingsPageClient'
 
+const mockChromePolicy = jest.fn()
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChromePolicy: () => mockChromePolicy(),
+}))
+
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCallOrThrow: jest.fn(),
   withScopedApiRequestHeaders: jest.fn((_headers: unknown, run: () => Promise<unknown>) => run()),
@@ -57,6 +63,7 @@ async function renderPage(configured = false, updatedAt?: string) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockChromePolicy.mockReturnValue({ state: 'ready', features: ['workflows.*'] })
   dismissRecordConflict()
   apiCallMock.mockReset()
   readApiResultOrThrowMock.mockReset()
@@ -64,6 +71,29 @@ beforeEach(() => {
 })
 
 describe('CommandSettingsPageClient', () => {
+  it('disables save and command toggles for a reader and while grants are unknown', async () => {
+    mockChromePolicy.mockReturnValue({ state: 'ready', features: ['workflows.definitions.view'] })
+    await renderPage()
+    expect(screen.getByRole('button', { name: 'workflows.commandSettings.save' })).toBeDisabled()
+    for (const checkbox of screen.getAllByRole('checkbox')) expect(checkbox).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'workflows.commandSettings.save' }))
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
+  it('sends one mutation for two same-tick clicks and permits another save after completion', async () => {
+    let finish: ((response: unknown) => void) | undefined
+    apiCallMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await renderPage()
+    const save = screen.getByRole('button', { name: 'workflows.commandSettings.save' })
+    act(() => { fireEvent.click(save); fireEvent.click(save) })
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(1))
+    expect(save).toBeDisabled()
+    await act(async () => { finish?.({ ok: true, result: { configured: true, items } }) })
+    await waitFor(() => expect(save).not.toBeDisabled())
+    await act(async () => { fireEvent.click(save) })
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+  })
+
   it('renders one tick-box per candidate, grouped by the owning module', async () => {
     await renderPage()
 

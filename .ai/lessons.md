@@ -35,6 +35,8 @@ This catalog indexes 221 focused lessons. Route the task first, then read only r
 
 - [Semantic validators must not coerce structured JSON](lessons/semantic-validators-must-not-coerce-structured-json.md) — area:module-data,testing; module:checkout; topic:validation-errors,api-contracts,untrusted-input
 
+- [Keep task-form client validation aligned with the canonical validator](lessons/task-form-client-validation-parity.md) — area:backend-ui,testing; module:workflows; topic:validation-errors,backward-compatibility,portal
+
 - [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,completion,baseline-freshness,approval,dependent-tests,feature-routing
 
 - [Redact URL authority credentials before telemetry export](lessons/redact-url-authority-credentials-before-telemetry-export.md) — area:architecture,testing; module:telemetry; topic:network-security,telemetry,testing

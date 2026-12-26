@@ -16,7 +16,7 @@
  * visible notice rather than a blank screen.
  */
 
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { metadata as listMeta } from '../[orgSlug]/portal/tasks/page.meta'
 import { metadata as detailMeta } from '../[orgSlug]/portal/tasks/[id]/page.meta'
@@ -196,6 +196,36 @@ describe('the detail page', () => {
 
     await waitFor(() => expect(screen.getByText('Street')).toBeTruthy())
     expect(screen.getByText('Complete task')).toBeTruthy()
+  })
+
+  test('names required fields locally and allows correction before submitting', async () => {
+    const response = detailResponse()
+    response.result.task.formSchema = { fields: [{ name: 'street', type: 'text', label: 'Street', required: true }] }
+    mockApiCall.mockResolvedValue(response)
+    render(<PortalTaskDetailPage params={{ orgSlug: 'acme', id: 'task-1' }} />)
+    const complete = await screen.findByRole('button', { name: 'Complete task' })
+    fireEvent.click(complete)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Street')
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+    fireEvent.change(screen.getByLabelText(/Street/), { target: { value: 'Example road' } })
+    mockApiCall.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+    await act(async () => { fireEvent.click(complete) })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(mockApiCall.mock.calls[1][1].body).formData).toEqual({ street: 'Example road' })
+  })
+
+  test.each(['', '   '])('preserves canonical presence-only validation for a supplied value %j', async (value) => {
+    const response = detailResponse()
+    response.result.task.formSchema = { fields: [{ name: 'street', type: 'text', label: 'Street', required: true }] }
+    mockApiCall.mockResolvedValue(response)
+    render(<PortalTaskDetailPage params={{ orgSlug: 'acme', id: 'task-1' }} />)
+    const street = await screen.findByLabelText(/Street/)
+    fireEvent.change(street, { target: { value: 'Example road' } })
+    fireEvent.change(street, { target: { value } })
+    mockApiCall.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Complete task' })) })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(mockApiCall.mock.calls[1][1].body).formData).toEqual({ street: value })
   })
 
   test('an unknown formKey degrades to the built-in form WITH a visible notice', async () => {

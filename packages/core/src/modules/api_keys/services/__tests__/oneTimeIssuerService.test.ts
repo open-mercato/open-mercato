@@ -161,6 +161,63 @@ describe('apiKeyOneTimeIssuer', () => {
     expect(createdRecords[0].organizationId).toBeNull()
     expect(createdRecords[0].name).toBe('__onetime__')
     expect(createdRecords[0].rolesJson).toEqual(['role-1'])
+    expect(createdRecords[0].actingUserId).toBeNull()
+    expect(createdRecords[0].sessionUserId).toBeNull()
+  })
+
+  it('persists trimmed actingUserId separately from sessionUserId and rejects blank actingUserId', async () => {
+    const issuer = createApiKeyOneTimeIssuer(mockEm)
+
+    await issuer.withOneTimeApiKey(
+      {
+        name: '__workflow_inst-acting__',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        roles: ['role-1'],
+        actingUserId: '  user-acting-1  ',
+      },
+      async () => 'ok',
+    )
+
+    expect(createdRecords).toHaveLength(1)
+    expect(createdRecords[0].actingUserId).toBe('user-acting-1')
+    expect(createdRecords[0].sessionUserId).toBeNull()
+
+    await expect(
+      issuer.withOneTimeApiKey(
+        {
+          name: '__workflow_inst-blank__',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          roles: ['role-1'],
+          actingUserId: '   ',
+        },
+        async () => 'never',
+      ),
+    ).rejects.toThrow(/actingUserId/)
+    expect(createdRecords).toHaveLength(1)
+  })
+
+  it('maps the legacy delegated-user alias to an acting principal without creating a session key', async () => {
+    const issuer = createApiKeyOneTimeIssuer(mockEm)
+    await issuer.withOneTimeApiKey({
+      name: 'legacy', tenantId: 'tenant-1', organizationId: 'org-1', roles: ['role-1'],
+      sessionUserId: '  user-legacy  ',
+    }, async () => 'ok')
+    expect(createdRecords[0]).toMatchObject({ actingUserId: 'user-legacy', sessionUserId: null })
+    expect(createdRecords[0].deletedAt).toBeInstanceOf(Date)
+  })
+
+  it('accepts matching aliases and rejects conflicting or blank identities before minting', async () => {
+    const issuer = createApiKeyOneTimeIssuer(mockEm)
+    const input = { name: 'both', tenantId: 'tenant-1', organizationId: 'org-1', roles: ['role-1'] }
+    await issuer.withOneTimeApiKey({ ...input, actingUserId: ' user-1 ', sessionUserId: 'user-1' }, async () => 'ok')
+    expect(createdRecords[0]).toMatchObject({ actingUserId: 'user-1', sessionUserId: null })
+    await expect(issuer.withOneTimeApiKey({ ...input, actingUserId: 'user-1', sessionUserId: 'user-2' },
+      async () => 'never')).rejects.toThrow(/match/)
+    await expect(issuer.withOneTimeApiKey({ ...input, sessionUserId: '  ' },
+      async () => 'never')).rejects.toThrow(/sessionUserId/)
+    expect(createdRecords).toHaveLength(1)
   })
 
   it('supports replacing apiKeyOneTimeIssuer via applyDiOverridesToContainer on the request-container path', async () => {

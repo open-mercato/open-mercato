@@ -2,6 +2,8 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -42,6 +44,8 @@ export default function RuleSetsListPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(20)
   const t = useT()
+  const chrome = useBackendChromePolicy()
+  const canManage = chrome.state === 'ready' && hasFeature(chrome.features ?? [], 'business_rules.manage_sets')
   const router = useRouter()
   const orgScopeVersion = useOrganizationScopeVersion()
   const mutateRecord = useRuleListMutation('sets', orgScopeVersion)
@@ -76,6 +80,7 @@ export default function RuleSetsListPage() {
   const totalIsCapped = collection?.totalIsCapped === true
 
   const handleDelete = async (id: string, setName: string) => {
+    if (!canManage) return
     const confirmed = await confirm({
       title: t('business_rules.sets.confirm.delete', { name: setName }),
       variant: 'destructive',
@@ -87,6 +92,7 @@ export default function RuleSetsListPage() {
   }
 
   const handleToggleEnabled = async (id: string, currentEnabled: boolean) => {
+    if (!canManage) return
     const record = data.find((item) => item.id === id)
     if (record) await mutateRecord(record, { action: 'setEnabled', enabled: !currentEnabled })
   }
@@ -134,14 +140,14 @@ export default function RuleSetsListPage() {
       id: 'setId',
       header: t('business_rules.sets.fields.setId'),
       accessorKey: 'setId',
-      cell: ({ row }) => (
+      cell: ({ row }) => canManage ? (
         <Link
           href={`/backend/sets/${row.original.id}`}
           className="font-mono text-sm text-primary hover:underline"
         >
           {row.original.setId}
         </Link>
-      ),
+      ) : <span className="font-mono text-sm">{row.original.setId}</span>,
     },
     {
       id: 'setName',
@@ -167,6 +173,7 @@ export default function RuleSetsListPage() {
           type="button"
           variant="ghost"
           size="sm"
+          disabled={!canManage}
           aria-pressed={row.original.enabled}
           onClick={(event) => {
             event.stopPropagation()
@@ -188,7 +195,7 @@ export default function RuleSetsListPage() {
       header: '',
       cell: ({ row }) => (
         <RowActions
-          items={[
+          items={canManage ? [
             {
               id: 'edit',
               label: t('common.edit'),
@@ -205,7 +212,7 @@ export default function RuleSetsListPage() {
               onSelect: () => handleDelete(row.original.id, row.original.setName),
               destructive: true,
             },
-          ]}
+          ] : []}
         />
       ),
     },
@@ -217,13 +224,13 @@ export default function RuleSetsListPage() {
         <DataTable
         title={t('business_rules.sets.list.title')}
         titleHeadingLevel={1}
-          actions={(
+          actions={canManage ? (
             <Button asChild>
               <Link href="/backend/sets/create">
                 {t('business_rules.sets.actions.create')}
               </Link>
             </Button>
-          )}
+          ) : null}
           columns={columns}
           data={data}
           filters={filters}
@@ -235,7 +242,7 @@ export default function RuleSetsListPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('business_rules.sets.list.title')}
-              createHref="/backend/sets/create"
+              createHref={canManage ? "/backend/sets/create" : undefined}
               createLabel={t('business_rules.sets.actions.create')}
             />
           )}

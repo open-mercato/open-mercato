@@ -6,6 +6,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { beginEntitiesMutationGuard } from './definitions.mutation-guard'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { ModuleConfigService } from '../../configs/lib/module-config-service'
 import { tryResolve } from '../lib/tryResolve'
@@ -52,6 +53,19 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
   }
   const container = await createRequestContainer()
+  try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId: auth.tenantId,
+      features: ['entities.definitions.manage'],
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status })
+    }
+    throw error
+  }
   const moduleConfigService = tryResolve<ModuleConfigService>(container, 'moduleConfigService')
   if (!moduleConfigService) {
     const { translate } = await resolveTranslations()

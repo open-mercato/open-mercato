@@ -2230,10 +2230,27 @@ export async function executeCallApi(
     .resolve<PostgreSqlEntityManager>('em')
     .fork({ clear: true, freshEventManager: true, useContext: false }) as PostgreSqlEntityManager
 
-  // 5. Resolve the acting principal and roles that the one-time API key will inherit.
-  //    Binding `sessionUserId` ensures `RbacService.limitDelegatedKeyAcl` intersects
-  //    the key's RoleAcl with the acting user's live UserAcl and org restrictions.
-  const { sessionUserId, roleIds: resolvedRoleIds } = await resolveCallApiPrincipalAndRoles(
+  // 5. Resolve the roles that the one-time API key will inherit.
+  //
+  // SECURITY: The key must never exceed the permissions of the human who
+  //   triggered this workflow. Previously this code looked up
+  //   a role named "admin"/"superadmin" for the tenant and assigned it to
+  //   the key — which allowed any non-admin workflow author with
+  //   `workflows.definitions.edit` + `workflows.instances.create` to issue
+  //   arbitrary administrative API calls via a CALL_API activity. See the
+  //   SECURITY.md changelog entry for this fix.
+  //
+  //   The resolution strategy is:
+  //     1. Honor the workflow definition's explicit grant. Unattended
+  //        instances with a trigger/error-handler/process marker require this grant.
+  //     2. Use the workflow instance's `metadata.initiatedBy` user (whoever
+  //        manually started the instance), when available. Only this user's
+  //        current active roles are used — we never fall back to the author
+  //        when the initiator is known, because that would escalate the
+  //        initiator's privileges.
+  //     3. If no traceable principal exists, the activity refuses to run —
+  //        there is no author or "system" fallback that bypasses RBAC.
+  const { roleIds: resolvedRoleIds, actingUserId } = await resolveCallApiPrincipal(
     roleResolutionEm,
     context.workflowInstance,
   )
@@ -2257,7 +2274,7 @@ export async function executeCallApi(
       tenantId: context.workflowInstance.tenantId,
       organizationId: context.workflowInstance.organizationId,
       roles: resolvedRoleIds,
-      sessionUserId,
+      ...(actingUserId ? { actingUserId } : {}),
       expiresAt: null,
     },
     async (apiKeySecret) => {
@@ -2424,13 +2441,18 @@ async function loadInstanceDefinition(em: PostgreSqlEntityManager, instance: Cal
   )
 }
 
-async function resolveCallApiPrincipalAndRoles(
+export type CallApiPrincipal = {
+  roleIds: string[]
+  actingUserId: string | null
+}
+
+export async function resolveCallApiPrincipal(
   em: PostgreSqlEntityManager,
   instance: CallApiInstanceLike,
-): Promise<{ sessionUserId: string | null; roleIds: string[] }> {
+): Promise<CallApiPrincipal> {
   assertTrustedEventTriggerIdentity(instance)
 
-  if (!instance.definitionId) return { sessionUserId: null, roleIds: [] }
+  if (!instance.definitionId) return { roleIds: [], actingUserId: null }
 
   const scope = { tenantId: instance.tenantId, organizationId: instance.organizationId }
   const definition = await loadInstanceDefinition(em, instance)
@@ -2438,36 +2460,37 @@ async function resolveCallApiPrincipalAndRoles(
   // 0. A definition that declares its own execution grant ALWAYS acts as its
   //    own least-privilege principal, whoever started the run — otherwise a
   //    CALL_API activity would mint a key carrying the starting admin's roles
-  //    and route straight around the grant.
+  //    and route straight around the grant. Execution-grant principals carry
+  //    no personal UserAcl override, so actingUserId stays null.
   if (definitionDeclaresGrant(definition)) {
     const principalUserId = await resolveWorkflowDefinitionExecutionUserId(em, definition, null)
     const roleIds = principalUserId ? await resolveActiveRoleIdsForUser(em, principalUserId, scope) : []
-    return { sessionUserId: principalUserId, roleIds }
+    return { roleIds, actingUserId: null }
   }
 
   // 1. Prefer the triggering user (whoever manually started this instance).
   //    WorkflowInstance.metadata.initiatedBy is the canonical record of that
-  //    principal for user-started instances; use their current role set so
-  //    CALL_API never exceeds the initiator's permissions. Refuse if the
-  //    initiator has no active scoped roles — do not fall back to the
-  //    definition author, which would escalate the initiator's privileges.
+  //    principal for user-started instances; use their current role set and
+  //    bind actingUserId so CALL_API is also capped by their personal ACL.
+  //    Refuse if the initiator has no active scoped roles — do not fall back
+  //    to the definition author, which would escalate the initiator's privileges.
   const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
   if (initiatorUserId) {
     const roleIds = await resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
-    return { sessionUserId: initiatorUserId, roleIds }
+    return { roleIds, actingUserId: roleIds.length > 0 ? initiatorUserId : null }
   }
 
   // 2. No recorded initiator: refuse. Falling back to the definition author
   //    would let error handlers and process triggers run with the author's
   //    roles. Soft-deleted definitions are already excluded by the grant path.
-  return { sessionUserId: null, roleIds: [] }
+  return { roleIds: [], actingUserId: null }
 }
 
 export async function resolveCallApiRoleIds(
   em: PostgreSqlEntityManager,
-  instance: CallApiInstanceLike
+  instance: CallApiInstanceLike,
 ): Promise<string[]> {
-  const { roleIds } = await resolveCallApiPrincipalAndRoles(em, instance)
+  const { roleIds } = await resolveCallApiPrincipal(em, instance)
   return roleIds
 }
 

@@ -98,6 +98,7 @@ export async function PUT(request: Request, context?: WorkflowRouteAuth) {
       return checked.data.taskPermissionsBusinessContext
     },
     (value, version) => ({ ...version, ok: true, taskPermissionsBusinessContext: value }),
+    ['workflows.tasks.manage'],
   )
 }
 

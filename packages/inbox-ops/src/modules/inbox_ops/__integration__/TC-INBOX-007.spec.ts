@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { getAuthToken, apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures';
 import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 import {
   submitTextExtraction,
@@ -21,17 +22,29 @@ import {
 test.describe('TC-INBOX-007: Email Reprocess', () => {
   const FAKE_ID = '00000000-0000-4000-8000-000000000000';
   let token: string;
+  let actor: ScopedActor | undefined;
   const createdEmailIds: string[] = [];
 
   test.beforeAll(async ({ request }) => {
     test.setTimeout(90000);
-    token = await getAuthToken(request, 'admin');
+    actor = await createMinimalRoleUser(request, {
+      label: 'inbox-007-reprocess',
+      features: [
+        'inbox_ops.proposals.view', 'inbox_ops.proposals.manage', 'inbox_ops.replies.send',
+        'sales.orders.manage', 'sales.quotes.manage', 'sales.shipments.manage',
+        'customers.people.manage', 'customers.companies.manage', 'customers.activities.manage',
+        'catalog.products.manage',
+      ],
+    });
+    token = actor.token;
   });
 
   test.afterAll(async ({ request }) => {
-    for (const emailId of createdEmailIds) {
-      await deleteInboxEmail(request, token, emailId);
-    }
+    try {
+      for (const emailId of createdEmailIds) {
+        await deleteInboxEmail(request, token, emailId);
+      }
+    } finally { await actor?.cleanup(); }
   });
 
   test('returns 404 reprocessing a non-existent email', async ({ request }) => {
@@ -60,6 +73,7 @@ test.describe('TC-INBOX-007: Email Reprocess', () => {
       ].join('\n'),
       title: 'TC-INBOX-007 retire fixture',
     });
+    expect(result.status).toBe(200);
     expect(result.ok).toBe(true);
     if (result.emailId) createdEmailIds.push(result.emailId);
 
@@ -111,6 +125,7 @@ test.describe('TC-INBOX-007: Email Reprocess', () => {
       ].join('\n'),
       title: 'TC-INBOX-007 executed-guard fixture',
     });
+    expect(result.status).toBe(200);
     expect(result.ok).toBe(true);
     if (result.emailId) createdEmailIds.push(result.emailId);
 
