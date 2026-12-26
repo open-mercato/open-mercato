@@ -504,6 +504,16 @@ describe('instrumentReplicaPool', () => {
     expect(health.status).toBe('cooling')
   })
 
+  test('opens circuit breaker and marks fallback on EAI_AGAIN DNS failure during acquire', async () => {
+    const pool = createPool()
+    const health = new ReplicaHealth('replica:0', 1_000, () => 0, async () => undefined)
+    pool.connect.mockRejectedValueOnce(Object.assign(new Error('getaddrinfo EAI_AGAIN standby'), { code: 'EAI_AGAIN' }))
+    instrumentReplicaPool(pool as never, health)
+    const failure = await (pool.connect as () => Promise<unknown>)().catch((error: unknown) => error)
+    expect(replicaFallbackReason(failure)).toBe('connection')
+    expect(health.status).toBe('cooling')
+  })
+
   test('tags statement errors on clients, in promise and callback form, without affecting health for SQL errors', async () => {
     const pool = createPool()
     const health = new ReplicaHealth('replica:0', 1_000, () => 0, async () => undefined)
@@ -707,5 +717,32 @@ describe('replica pool saturation telemetry', () => {
     // Disposing does not change pool.connect because no telemetry connect wrapper was installed.
     await driver.close(true)
     expect(pool.connect).toBe(connectAfterCreate)
+  })
+
+  test('explicitly ends an un-ended replica pool on close when super.close did not drain it', async () => {
+    const driver = createDriver(1, { now: 0 })
+    const [replica] = driver.readReplicas()
+
+    let capturedOnPoolCreated: ((pool: unknown) => void) | undefined
+    jest.spyOn(PostgreSqlConnection.prototype, 'createKyselyDialect').mockImplementation((overrides: unknown) => {
+      capturedOnPoolCreated = (overrides as { onPoolCreated?: (pool: unknown) => void } | undefined)?.onPoolCreated
+      return {} as ReturnType<PostgreSqlConnection['createKyselyDialect']>
+    })
+    jest.spyOn(PostgreSqlConnection.prototype, 'close').mockResolvedValue(undefined)
+
+    const pool = Object.assign(new EventEmitter(), {
+      ended: false,
+      connect: jest.fn(async () => ({ id: 'client' })),
+      end: jest.fn(async function (this: { ended: boolean }) {
+        this.ended = true
+      }),
+    })
+
+    replica.createKyselyDialect({} as never)
+    capturedOnPoolCreated?.(pool)
+
+    await replica.close(true)
+    expect(pool.end).toHaveBeenCalledTimes(1)
+    expect(pool.ended).toBe(true)
   })
 })

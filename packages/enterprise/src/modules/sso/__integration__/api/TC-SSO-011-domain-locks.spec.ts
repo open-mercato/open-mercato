@@ -24,7 +24,7 @@ async function seedClaim(em: EntityManager, domain: string) {
   return {
     id: config.id,
     verify(manager: EntityManager) {
-      const service = new SsoConfigService(manager, {} as never, {} as never, authorization as SsoAuthorizationService, {
+      const service = new SsoConfigService(manager, {} as never, authorization as SsoAuthorizationService, {
         resolveTxt: async () => [[record]],
       })
       return service.verifyDomain({ tenantId, organizationId, isSuperAdmin: false }, config.id, domain)

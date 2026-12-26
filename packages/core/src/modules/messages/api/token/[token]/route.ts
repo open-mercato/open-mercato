@@ -6,6 +6,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Message, MessageAccessToken, MessageObject, MessageRecipient } from '../../../data/entities'
 import { MAX_TOKEN_USE_COUNT } from '../../../commands/tokens'
+import { resolveStoredMessageActionsForToken } from '../../../lib/actions'
 import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../../lib/objectPresentation'
 import { messageTokenResponseSchema } from '../../openapi'
 import { hashAuthToken } from '../../../../auth/lib/tokenHash'
@@ -177,7 +178,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
     priority: message.priority,
     senderUserId: message.senderUserId,
     sentAt: message.sentAt,
-    actionData: message.actionData,
+    actionData: resolveStoredMessageActionsForToken(message),
     actionTaken: message.actionTaken,
     actionTakenAt: message.actionTakenAt,
     actionTakenByUserId: message.actionTakenByUserId,

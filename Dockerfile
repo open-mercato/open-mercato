@@ -184,6 +184,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
+COPY packages/inbox-ops/package.json ./packages/inbox-ops/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -246,7 +247,6 @@ COPY scripts/ ./scripts/
 COPY AGENTS.md BACKWARD_COMPATIBILITY.md ./
 
 # Copy other necessary files
-COPY newrelic.js ./
 COPY jest.config.cjs jest.setup.ts jest.dom.setup.ts ./
 COPY eslint.config.mjs ./
 
@@ -413,6 +413,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
+COPY packages/inbox-ops/package.json ./packages/inbox-ops/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -463,7 +464,6 @@ COPY packages/ ./packages/
 COPY apps/ ./apps/
 COPY scripts/ ./scripts/
 COPY AGENTS.md BACKWARD_COMPATIBILITY.md ./
-COPY newrelic.js ./
 COPY jest.config.cjs jest.setup.ts jest.dom.setup.ts ./
 COPY eslint.config.mjs ./
 
@@ -547,6 +547,7 @@ COPY --from=dev-build /app/packages/availability/dist /opt/prebuilt/dist/availab
 COPY --from=dev-build /app/packages/cart/dist /opt/prebuilt/dist/cart
 COPY --from=dev-build /app/packages/customer-groups/dist /opt/prebuilt/dist/customer-groups
 COPY --from=dev-build /app/packages/ecommerce/dist /opt/prebuilt/dist/ecommerce
+COPY --from=dev-build /app/packages/inbox-ops/dist /opt/prebuilt/dist/inbox-ops
 COPY --from=dev-build /app/packages/ledger/dist /opt/prebuilt/dist/ledger
 COPY --from=dev-build /app/packages/promotions/dist /opt/prebuilt/dist/promotions
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
@@ -639,9 +640,6 @@ COPY --from=builder /app/apps/mercato/src ./apps/mercato/src
 COPY --from=builder /app/apps/mercato/types ./apps/mercato/types
 # The init/migration entrypoint invokes the workspace CLI through this launcher.
 COPY --from=builder /app/apps/mercato/scripts ./apps/mercato/scripts
-
-# Copy runtime configuration files
-COPY --from=builder /app/newrelic.js ./
 
 # Copy Railway entrypoint script
 COPY docker/scripts/railway-entrypoint.sh /app/docker/scripts/railway-entrypoint.sh

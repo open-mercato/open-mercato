@@ -66,6 +66,9 @@ function useContainerFor(store: ReturnType<typeof createConfigStore>) {
   mockCreateRequestContainer.mockImplementation(async () => ({
     resolve: (name: string) => {
       if (name === 'moduleConfigService') return store.service
+      if (name === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+      }
       throw new Error(`[internal] unknown token ${name}`)
     },
     hasRegistration: () => false,

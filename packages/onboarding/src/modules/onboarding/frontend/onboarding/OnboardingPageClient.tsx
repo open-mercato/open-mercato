@@ -130,7 +130,10 @@ export default function OnboardingPageClient({ onboardingEnabled, legalEntity = 
         '/api/onboarding/onboarding',
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            'x-om-forbidden-redirect': '0',
+          },
           body: JSON.stringify({
             ...parsed.data,
             termsAccepted: true,

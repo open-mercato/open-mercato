@@ -16,7 +16,7 @@ Several sibling paths perform the same operation with different authorization or
 
 | Issues | Server behavior | Regression evidence |
 | --- | --- | --- |
-| #10597 | Revalidate retained grants on execution-changing edits. Preserve the creator as the unattended actor for ungranted definitions and require the editor to be that creator or use a grant they can assign. | Definition edit and grant authorization suites |
+| #10597 | Revalidate retained grants on execution-changing edits. Require the editor of an ungranted definition to be its original creator or assign an authorized grant; unattended `CALL_API` / `INVOKE_AGENT` execution no longer falls back to the creator and fails closed without a declared `grantedFeatures` grant (superseded by #13891). | Definition edit and grant authorization suites |
 | #9147, #10617 | Require the advance feature for manual transitions and the update-context feature for context changes. Check the current phase before advancing. Evaluate start rules in validation mode with actions disabled. | Advance route, validate-start, and workflow-step integration coverage |
 | #10618, #10608 | Project published milestone data at the browser SSE boundary. Propagate internal ancestry for child workflows, with cycle rejection and a maximum depth of 16. | SSE stream and workflow step handler suites |
 | #10607 | Resolve structured JSON template values without letting interpolated values modify the request structure. | Business rules action executor suite |
@@ -42,7 +42,7 @@ Protected message object results use the existing nullable preview and snapshot 
 
 ## Migration & Backward Compatibility
 
-- Review custom workflows and roles. Grant `workflows.instances.advance` only to roles that may progress manual steps, and retain the separate context-update permission. Approval, task completion, and signal flows use their existing dedicated paths. Have the creator update older ungranted workflows, or assign a grant through an authorized editor.
+- Review custom workflows and roles. Grant `workflows.instances.advance` only to roles that may progress manual steps, and retain the separate context-update permission. Approval, task completion, and signal flows use their existing dedicated paths. Have the creator update older ungranted workflows, or assign a grant through an authorized editor. For unattended `CALL_API` / `INVOKE_AGENT` runs (event triggers, error handlers, process event/schedule starts, or legacy instances without `initiatedBy`), declare an explicit `grantedFeatures` execution grant — ungranted definitions no longer fall back to `definition.createdBy` (#13891).
 - Browser milestone listeners can use the instance identifier and milestone metadata. Load authorized details through the workflow API. Internal persistent handlers retain full milestone data.
 - Integrators can configure `list.advancedFilterFields` to admit additional public fields outside the projection. Declared `sortFieldMap` selectors remain available. Fulltext providers can add `clearOrganization` for org-scoped maintenance.
 - Fulltext reindex clients must guard access to `response.lock` on `409` and show the generic conflict error when progress is hidden. Operators must deploy updated custom clients first, audit previously retained foreign-job progress and verify both foreign-progress refusal and unchanged authorized progress. Restoring the foreign object through a flag, bridge or rollback would restore the disclosure. This narrow STABLE API-response exception is recorded separately in `BACKWARD_COMPATIBILITY.md`; named core-team acknowledgment remains required and pending, independently of the FROZEN milestone-event exception.
@@ -63,6 +63,7 @@ Coverage checks permitted and denied scope, ordinary valid transitions, expired 
 
 ## Changelog
 
+- 2026-12-25 — Updated #10597 workflow unattended-actor note to align with #13891 (ungranted definitions no longer fall back to `definition.createdBy` for unattended `CALL_API` / `INVOKE_AGENT` execution).
 - 2026-12-08 — Applied review findings on Staff project authorization, workflow advancement and milestone delivery, filter scoping, linked message snapshots, outbound quota subjects, and search maintenance and progress.
 - 2026-12-07 — Replaced historical report-ID enumeration with scoped server-only SQL predicates; added large-history, query-path and client-injection regressions from review #11886.
 - 2026-12-07 — Documented the reindex conflict progress removal, client/operator migration and separate pending named security-exception acknowledgment from review #11886.

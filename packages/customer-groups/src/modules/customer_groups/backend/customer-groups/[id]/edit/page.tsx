@@ -132,7 +132,10 @@ export default function EditCustomerGroupPage({ params }: { params?: { id?: stri
         const [recordCall, defaultsCall, termsCall] = await Promise.all([
           apiCall<CustomerGroupListResponse>(`/api/customer_groups/customer-groups?id=${encodeURIComponent(groupId)}`),
           apiCall<CustomerGroupListResponse>('/api/customer_groups/customer-groups?isDefault=true&pageSize=2'),
-          apiCall<CustomerGroupTermsResponse>(`/api/customer_groups/customer-groups/${encodeURIComponent(groupId)}/terms`),
+          apiCall<CustomerGroupTermsResponse>(
+            `/api/customer_groups/customer-groups/${encodeURIComponent(groupId)}/terms`,
+            { headers: { 'x-om-forbidden-redirect': '0' } },
+          ),
         ])
         if (!recordCall.ok) {
           if (recordCall.status === 404) {
@@ -354,6 +357,7 @@ export default function EditCustomerGroupPage({ params }: { params?: { id?: stri
           }
           optimisticLockUpdatedAt={initialValues?.updatedAt}
           readOnly={!canManageGroup}
+          readOnlyDisplay={!canManageGroup ? 'readable' : undefined}
           readOnlyOverlay={(
             <div className="rounded-xl border border-border/70 bg-background/95 px-4 py-3 text-sm text-muted-foreground shadow-sm">
               {t(

@@ -12,6 +12,7 @@ import { AssistedSellingParticipant } from '../../data/entities'
 import {
   loadActiveStaffUserIds,
   resolveDisplayName,
+  resolveOrBuildBuyerParticipant,
   resolveOrBuildRepParticipant,
   resolveParticipantDisplayLabel,
   resolveStaffNames,
@@ -96,6 +97,52 @@ describe('resolveOrBuildRepParticipant', () => {
     expect(participant.displayName).toBeNull()
     expect(JSON.stringify(participant)).not.toContain('@')
     expect(JSON.stringify(participant)).not.toContain('Rep"')
+  })
+})
+
+describe('resolveOrBuildBuyerParticipant (§5.2)', () => {
+  beforeEach(() => mockFindOneWithDecryption.mockReset())
+
+  it.each([
+    ['a guest', null],
+    ['an identified buyer', 'customer-user-1'],
+  ])('returns the existing participant of %s read with findOneWithDecryption', async (_label, customerUserId) => {
+    const existing = { id: 'participant-2', actorType: 'buyer', actorId: customerUserId }
+    mockFindOneWithDecryption.mockResolvedValueOnce(existing)
+    const em = makeEm()
+
+    const result = await resolveOrBuildBuyerParticipant(em, scope, customerUserId)
+
+    expect(result).toEqual({ participant: existing, isNew: false })
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      AssistedSellingParticipant,
+      { tenantId: 'tenant-1', organizationId: 'org-1', threadId: 'thread-1', actorType: 'buyer', actorId: customerUserId, deletedAt: null },
+      undefined,
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a guest', null],
+    ['an identified buyer', 'customer-user-1'],
+  ])('builds a new participant for %s with no stored name or label', async (_label, customerUserId) => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+
+    const { participant, isNew } = await resolveOrBuildBuyerParticipant(makeEm(), scope, customerUserId)
+
+    expect(isNew).toBe(true)
+    expect(participant).toMatchObject({
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      threadId: 'thread-1',
+      actorType: 'buyer',
+      actorId: customerUserId,
+      displayName: null,
+    })
+    expect(participant.id).toEqual(expect.any(String))
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
   })
 })
 

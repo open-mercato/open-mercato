@@ -13,6 +13,7 @@ import {
   deriveSearchTokenKey,
   deriveSearchTokenKeySet,
   hashSearchToken,
+  resolveSearchTokenWriteKeySet,
 } from '@open-mercato/shared/lib/search/tokenKey'
 import {
   invalidateSearchTokenStorageModeCache,
@@ -147,7 +148,7 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(sqlLower.split('union all')).toHaveLength(3)
     expect(sqlLower).toContain('inner join "customer_people" as p')
     expect(sqlLower).toContain('st.tenant_id is null')
-    expect(sqlLower).toContain('count(distinct combined.word_slot)')
+    expect(sqlLower).toContain('coalesce(bit_count((bit_or(1::bigint << combined.word_slot))::bit(64)), 0)')
   })
 
   it('uses word_slot CASE expression across dual-domain keys during steady-state and dual-key rotation so score never exceeds 1.0', async () => {
@@ -185,7 +186,9 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(results[0]?.score).toBeLessThanOrEqual(1)
     expect(results[0]?.partialMatch).toBe(true)
 
-    const mainQuery = executed.find((q) => q.sql.toLowerCase().includes('count(distinct combined.word_slot)'))
+    const mainQuery = executed.find((q) =>
+      q.sql.toLowerCase().includes('coalesce(bit_count((bit_or(1::bigint << combined.word_slot))::bit(64)), 0)'),
+    )
     expect(mainQuery).toBeDefined()
     expect(mainQuery!.sql.toLowerCase()).toContain('case when')
 
@@ -242,7 +245,9 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(results[0]?.score).toBe(1)
     expect(results[0]?.partialMatch).toBeUndefined()
 
-    const mainQuery = executed.find((q) => q.sql.toLowerCase().includes('count(distinct combined.word_slot)'))
+    const mainQuery = executed.find((q) =>
+      q.sql.toLowerCase().includes('coalesce(bit_count((bit_or(1::bigint << combined.word_slot))::bit(64)), 0)'),
+    )
     expect(mainQuery).toBeDefined()
     expect(mainQuery!.sql.toLowerCase()).toContain('case when')
     const alphaHashes = [hashSearchToken('alpha', plainKey).hash, hashSearchToken('alpha', encKey).hash]
@@ -261,6 +266,7 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(singleQuery).toBeDefined()
     expect(singleQuery!.sql.toLowerCase()).toContain('0::integer as word_slot')
     expect(singleQuery!.sql.toLowerCase()).not.toContain('count(distinct')
+    expect(singleQuery!.sql.toLowerCase()).not.toContain('bit_or(')
     expect(singleQuery!.parameters).toContainEqual(alphaHashes)
     expect(singleResults).toHaveLength(1)
     expect(singleResults[0]?.score).toBe(1)
@@ -1406,5 +1412,97 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
     const optInMainQuery = executed.find((q) => q.sql.toLowerCase().includes('not (st.entity_type = any('))
     expect(optInMainQuery).toBeDefined()
     expect(optInMainQuery!.parameters).toContainEqual([3, 4, 5])
+  })
+
+  it('finds decimal-shaped literal document numbers (e.g. 123.456) written by buildCompactSearchTokenRows while suppressing decimal amounts', async () => {
+    const entityId = 'sales:sales_order'
+    const tenantId = '00000000-0000-4000-8000-000000000188'
+    const orgId = '00000000-0000-4000-8000-000000000288'
+    const orderId = '00000000-0000-4000-8000-000000000388'
+
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId,
+            enabled: true,
+            fieldPolicy: {
+              literalSearchFields: ['order_number'],
+            },
+          },
+        ],
+      },
+    ])
+
+    const keySet = await resolveSearchTokenWriteKeySet({ tenantId }, {})
+    const fieldIds = new Map<string, number>([
+      ['order_number', 1],
+      ['grand_total_gross_amount', 2],
+    ])
+    const writtenRows = searchTokensModule.buildCompactSearchTokenRows(
+      {
+        entityType: entityId,
+        recordId: orderId,
+        tenantId,
+        organizationId: orgId,
+        doc: {
+          order_number: '123.456',
+          grand_total_gross_amount: '987.6500',
+        },
+        guardCiphertext: false,
+        encryptedFields: new Set(),
+      },
+      keySet,
+      7,
+      fieldIds,
+    )
+
+    expect(writtenRows.length).toBeGreaterThan(0)
+    expect(writtenRows.every((row) => row.field === 1)).toBe(true)
+
+    const writtenHashes = new Set(writtenRows.map((row) => row.token_hash))
+    const { db } = createCapturingDb((sqlText, parameters) => {
+      if (sqlText.includes('from "search_token_entity_types"')) {
+        return [{ id: 7, name: entityId }]
+      }
+      const lowerSql = sqlText.toLowerCase()
+      if (lowerSql.includes('count(distinct combined.word_slot)') || lowerSql.includes('as matching_records')) {
+        // Every query word slot (and the combined outer ANY filter) passes a hash array parameter.
+        // Return the written record only when every candidate hash array intersects the written rows.
+        const hashArrays = parameters.filter(
+          (param): param is string[] => Array.isArray(param) && param.length > 0 && param.every((v) => typeof v === 'string' && /^-?\d+$/.test(v)),
+        )
+        const allSlotsMatched = hashArrays.length > 0
+          && hashArrays.every((slotHashes) => slotHashes.some((h) => writtenHashes.has(h)))
+        if (!allSlotsMatched) return []
+        const matchedSlots = sqlText.toLowerCase().includes('0::integer as word_slot')
+          ? 1
+          : Math.max(1, hashArrays.length - 1)
+        return [
+          {
+            entity_type: entityId,
+            entity_id: orderId,
+            organization_id: orgId,
+            match_count: String(matchedSlots),
+          },
+        ]
+      }
+      return []
+    })
+
+    const strategy = new TokenSearchStrategy(db)
+    const hitResults = await strategy.search('123.456', {
+      tenantId,
+      organizationId: orgId,
+      entityTypes: [entityId],
+    })
+    expect(hitResults.map((item) => item.recordId)).toEqual([orderId])
+
+    const suppressedAmountResults = await strategy.search('987.6500', {
+      tenantId,
+      organizationId: orgId,
+      entityTypes: [entityId],
+    })
+    expect(suppressedAmountResults).toEqual([])
   })
 })
