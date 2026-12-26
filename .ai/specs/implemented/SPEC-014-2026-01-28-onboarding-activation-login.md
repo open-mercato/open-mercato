@@ -30,11 +30,18 @@ Safari prefetch requests can trigger onboarding activation twice, resulting in d
   - `ready_email_sent_at`: timestamp used to avoid duplicate ready notifications
 
 ## API Contracts
+- `POST /api/onboarding/onboarding`
+  - Collects work email, first name, last name, organization name, terms acceptance, and optional marketing consent without collecting or storing a password. Legacy `password`/`confirmPassword` fields are ignored and never persisted (`onboarding_requests.password_hash` remains `null`).
 - `GET /api/onboarding/onboarding/verify?token=...`
-  - Redirects to `/login?tenant=<tenantId>` on completion or when already processed.
+  - Redirects a `pending` request to `/onboarding/verify?token=<token>` (with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and no auth cookie mutation) so the verified email owner confirms their details and chooses a password before any workspace is provisioned.
+  - Redirects to `/login?tenant=<tenantId>` on completion or when already processed, and to `/onboarding/preparing?tenant=<tenantId>` when preparation is in progress.
   - Uses a 15-minute processing lock to prevent duplicate provisioning.
   - Completes a `processing` request that already has tenant ids only after its provisioning lease is 60 seconds stale; `GET /api/onboarding/onboarding/status` follows the same rule.
   - A verified redirect to the preparation page with a known workspace issues a one-hour, HTTP-only status cookie bound to the tenant and onboarding request.
+- `GET /api/onboarding/verify?token=...`
+  - Returns the pending profile fields (`email`, `firstName`, `lastName`, `organizationName`) for confirmation on `/onboarding/verify`, or the preparing/login redirect URL and cookies when provisioning has already started or completed.
+- `POST /api/onboarding/verify`
+  - Accepts `{ token, firstName, lastName, organizationName, password, confirmPassword, locale? }`, validates password policy, atomically claims the `pending` request while persisting the verified owner's confirmed name and organization details (encrypted when encryption is enabled) and clearing `password_hash`, provisions the tenant + organization + admin user using the newly submitted password, sets the HTTP-only `om_onboarding_status` and `om_login_tenant` cookies, and returns `{ ok: true, tenantId, redirectUrl }`.
 - `GET /api/onboarding/onboarding/status?tenantId=<uuid>`
   - Requires the status cookie from the verify redirect and looks up the signed request within the existing tenant and organization checks. Missing, invalid, expired or cross-tenant credentials return 403 before any request lookup or retry.
 - `GET /api/directory/tenants/lookup?tenantId=<uuid>`
@@ -74,6 +81,16 @@ Safari prefetch requests can trigger onboarding activation twice, resulting in d
 
 ## Migration & Backward Compatibility
 
+### 2026-12-24 — Move password setup and profile confirmation to verification (#13918)
+
+`POST /api/onboarding/onboarding` no longer requires or stores a password (`password` and `confirmPassword` are stripped if supplied by legacy clients), and `GET /api/onboarding/onboarding/verify?token=...` no longer provisions a pending workspace directly on GET — it redirects pending links to `/onboarding/verify?token=...` where the verified email owner confirms their first name, last name, and organization name and sets their password via `POST /api/onboarding/verify`.
+
+Retaining a deprecation bridge that accepts a signup-time password or lets `GET /api/onboarding/onboarding/verify` provision from a stored `password_hash` would keep the first-signup password hijack (#13918) exploitable for any pending address during the deprecation window. This change therefore uses the Emergency Security Exception in `BACKWARD_COMPATIBILITY.md` (see `upgrade-notes/security-exceptions/2026-12-24-onboarding-verify-password-setup.md` and `upgrade-notes/unreleased/2026-12-24-onboarding-verify-password-setup.md`). The `onboarding_requests.password_hash` column remains in the schema (nullable, soft-deprecated; always written as `null` and never read during provisioning), so no database migration is required.
+
+Regression coverage verifies that signup stores `password_hash = null`, pending `GET` links redirect to `/onboarding/verify` without provisioning, a stranger-first then owner-second signup leaves the stranger's password unable to sign in while the owner's chosen password and confirmed organization name succeed, and a normal signup control succeeds end to end.
+
+### 2026-12-09 — Signed status cookie (#10621)
+
 The status endpoint returns 403 when a client supplies only the tenant routing cookie. Custom clients must follow the verification redirect and retain the HTTP-only status cookie in the same browser or cookie-aware client before polling. Users with an open preparation page from before the upgrade can reopen their verification link or use their workspace-ready email. Operators should deploy the verify and status handlers together across all replicas. No configuration or data migration is needed. A transition period accepting the routing cookie alone would preserve the authorization gap.
 
 Regression coverage checks denial before lookup or side effects with synthetic fixtures, the verify-to-status cookie handoff, polling during an active provisioning lease, and ready-email retries.
@@ -103,3 +120,6 @@ Regression coverage checks denial before lookup or side effects with synthetic f
 
 ### 2026-12-09
 - Require signed, request-bound authorization for preparation status polling after verification.
+
+### 2026-12-24
+- Remove password collection from initial self-service signup (`POST /api/onboarding/onboarding` and `/onboarding`); redirect pending verification links to `/onboarding/verify` where the verified email owner confirms first/last name and organization name and sets their password via `POST /api/onboarding/verify` (#13918).

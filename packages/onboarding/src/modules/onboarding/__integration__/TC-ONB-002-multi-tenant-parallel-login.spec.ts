@@ -115,8 +115,6 @@ async function submitOnboarding(request: APIRequestContext, tenant: OnboardingTe
       firstName: 'Parallel',
       lastName: 'Login',
       organizationName: tenant.organizationName,
-      password: ONBOARDING_PASSWORD,
-      confirmPassword: ONBOARDING_PASSWORD,
       termsAccepted: true,
       marketingConsent: true,
       locale: 'en',
@@ -134,8 +132,18 @@ async function verifyTenantInBrowser(browser: Browser, token: string): Promise<B
     if (url.includes('/api/auth/session/refresh')) refreshRequests.push(url);
   });
 
+<<<<<<< HEAD
   await page.goto(`/api/onboarding/onboarding/verify?token=${encodeURIComponent(token)}`);
   await expect(page).toHaveURL(/\/onboarding\/preparing\?tenant=[0-9a-f-]+/);
+=======
+  await page.goto(verificationLink.pathname + verificationLink.search);
+  await expect(page).toHaveURL(/\/onboarding\/verify\?token=/);
+  await expect(page.locator('form[data-verify-ready="1"]')).toBeVisible();
+  await page.locator('input[name="password"]').fill(ONBOARDING_PASSWORD);
+  await page.locator('input[name="confirmPassword"]').fill(ONBOARDING_PASSWORD);
+  await page.getByRole('button', { name: 'Activate workspace' }).click();
+  await expect(page).toHaveURL(/\/onboarding\/preparing\?tenant=[0-9a-f-]+/, { timeout: 60_000 });
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
   await expect(page.getByText('We are preparing your workspace')).toBeVisible();
   const tenantId = new URL(page.url()).searchParams.get('tenant');
   expect(tenantId, 'verify redirect should include tenant id').toMatch(
