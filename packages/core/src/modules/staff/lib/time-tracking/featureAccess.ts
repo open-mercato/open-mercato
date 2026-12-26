@@ -1,3 +1,5 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -40,6 +42,24 @@ export type FeatureAccess = {
 }
 
 const DENIED: FeatureAccess = { allowed: false, grantedFeatures: [], resolved: false }
+
+export async function resolveFeatureAccessForOrganizations(
+  container: ContainerLike,
+  em: EntityManager,
+  userId: string,
+  required: readonly string[],
+  scope: { tenantId: string; organizationIds: readonly string[] },
+): Promise<Map<string, ReadonlySet<string>> | null> {
+  try {
+    const rbac = container.resolve('rbacService') as Pick<RbacService, 'getFeatureDecisionsForOrganizations'>
+    return await rbac.getFeatureDecisionsForOrganizations(em, userId, required, scope)
+  } catch (err) {
+    logger.warn('organization feature check failed; denying', { err, userId, required })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.feature_access_check_failed' })
+    return null
+  }
+}
+
 
 /**
  * One question, one authority, one failure direction.

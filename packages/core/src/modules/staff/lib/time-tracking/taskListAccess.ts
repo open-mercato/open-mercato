@@ -1,9 +1,14 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { z } from 'zod'
-import { StaffTimeProject } from '../../data/entities'
-import { resolveFeatureAccess } from './featureAccess'
-import { resolveStaffProjectAccess } from './listProjectAccess'
+import { StaffTeamMember, StaffTimeProject, StaffTimeProjectMember } from '../../data/entities'
+import { MANAGE_PROJECTS_FEATURE } from './access'
+import { resolveFeatureAccessForOrganizations } from './featureAccess'
+import { resolveAssignmentGraceDays } from './listProjectAccess'
+import { isWithinAssignmentWindow, normalizeAssignmentGraceDays, toDayIndex } from './projectAssignment'
+
+const VIEW_TASKS_FEATURE = 'staff.timesheets.tasks.view'
 
 export const taskIdListSchema = z.string().max(40960).refine(raw =>
   z.array(z.string().trim().uuid()).min(1).max(1000).safeParse(raw.split(',')).success,
@@ -40,31 +45,55 @@ async function loadAccess(ctx: TaskContext): Promise<TaskListAccess> {
   const denied: TaskListAccess = { canManageAll: false, projectIds: [], organizationIds: [], managedOrganizationIds: [] }
   if (!tenantId || !auth?.sub) return denied
   const candidates = await loadOrganizations(ctx, tenantId)
-  const managed: string[] = []
-  const projects = new Set<string>()
-  const organizationIds: string[] = []
-  for (const organizationId of candidates) {
-    // A single selected organization already passed the route's feature gate.
-    if (candidates.length > 1 || organizationId !== (ctx.selectedOrganizationId ?? auth.orgId)) {
-      const view = await resolveFeatureAccess(container, auth.sub, ['staff.timesheets.tasks.view'], { tenantId, organizationId })
-      if (!view.allowed) continue
-    }
-    const access = await resolveStaffProjectAccess(container, auth.sub, tenantId, organizationId)
-    organizationIds.push(organizationId)
-    if (access.canManageAll) managed.push(organizationId)
-    else for (const id of access.projectIds) projects.add(id)
-  }
+  if (!candidates.length) return denied
+  const em = container.resolve<EntityManager>('em').fork()
+  const features = await resolveFeatureAccessForOrganizations(
+    container, em, auth.sub, [VIEW_TASKS_FEATURE, MANAGE_PROJECTS_FEATURE], { tenantId, organizationIds: candidates },
+  )
+  if (!features) return denied
+
+  const organizationIds = candidates.filter((organizationId) => (
+    features.get(organizationId)?.has(VIEW_TASKS_FEATURE)
+      || (features.has(organizationId) && candidates.length === 1 && organizationId === (ctx.selectedOrganizationId ?? auth.orgId))
+  ))
   if (!organizationIds.length) return denied
-  // When grants differ by organization, a manager in A is still only a member
-  // in B. The combined result must then be a finite project allow-list.
+  const managed = organizationIds.filter((organizationId) => features.get(organizationId)?.has(MANAGE_PROJECTS_FEATURE))
   const canManageAll = managed.length === candidates.length && (
     (Array.isArray(ctx.organizationIds) && candidates.length === ctx.organizationIds.length)
     || (!Array.isArray(ctx.organizationIds) && candidates.length === 1 && !!(ctx.selectedOrganizationId ?? (ctx.organizationScope ? null : auth.orgId)))
     || auth.isSuperAdmin === true
   )
-  if (!canManageAll && managed.length) {
-    const em = container.resolve<EntityManager>('em').fork()
-    const rows = await em.find(StaffTimeProject, { tenantId, organizationId: { $in: managed }, deletedAt: null }, { fields: ['id'] })
+  if (canManageAll) return { canManageAll, projectIds: [], organizationIds, managedOrganizationIds: managed }
+
+  const projects = new Set<string>()
+  const scope = { tenantId, organizationId: null }
+  const managedOrganizations = new Set(managed)
+  const memberOrganizations = organizationIds.filter((organizationId) => !managedOrganizations.has(organizationId))
+  if (memberOrganizations.length && !auth.sub.startsWith('api_key:')) {
+    const members = await findWithDecryption(em, StaffTeamMember, {
+      tenantId, organizationId: { $in: memberOrganizations }, userId: auth.sub, deletedAt: null,
+    }, { fields: ['id', 'organizationId'] }, scope)
+    const memberOrganizationById = new Map(members.map((member) => [member.id, member.organizationId]))
+    if (members.length) {
+      const [memberships, configuredGraceDays] = await Promise.all([
+        findWithDecryption(em, StaffTimeProjectMember, {
+          tenantId, organizationId: { $in: memberOrganizations }, staffMemberId: { $in: [...memberOrganizationById.keys()] },
+          status: 'active', deletedAt: null,
+        }, { fields: ['organizationId', 'staffMemberId', 'timeProjectId', 'assignedStartDate', 'assignedEndDate'] }, scope),
+        resolveAssignmentGraceDays(container, tenantId),
+      ])
+      const graceDays = normalizeAssignmentGraceDays(configuredGraceDays)
+      const today = toDayIndex(new Date())
+      for (const membership of memberships) {
+        if (!membership.timeProjectId || membership.organizationId !== memberOrganizationById.get(membership.staffMemberId)) continue
+        if (today !== null && isWithinAssignmentWindow(membership, today, graceDays)) projects.add(membership.timeProjectId)
+      }
+    }
+  }
+  if (managed.length) {
+    const rows = await findWithDecryption(em, StaffTimeProject, {
+      tenantId, organizationId: { $in: managed }, deletedAt: null,
+    }, { fields: ['id'] }, scope)
     for (const row of rows) projects.add(row.id)
   }
   return { canManageAll, projectIds: [...projects], organizationIds, managedOrganizationIds: managed }

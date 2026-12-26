@@ -1303,6 +1303,27 @@ export class RbacService {
     return results
   }
 
+  async getFeatureDecisionsForOrganizations(
+    em: EntityManager,
+    userId: string,
+    required: readonly string[],
+    scope: { tenantId: string; organizationIds: readonly string[] },
+  ): Promise<Map<string, ReadonlySet<string>>> {
+    const acls = await this.loadAclsForOrganizationsWithEntityManager(em, userId, scope)
+    const decisions = new Map<string, ReadonlySet<string>>()
+    for (const organizationId of scope.organizationIds) {
+      const acl = acls.get(organizationId)
+      if (!acl) continue
+      const policy = {
+        grantedFeatures: acl.features,
+        unrestricted: acl.isSuperAdmin,
+        scopeAllowed: aclAllowsOrganizationScope(acl, organizationId),
+      }
+      decisions.set(organizationId, new Set(required.filter((feature) => authorizeFeatures([feature], policy))))
+    }
+    return decisions
+  }
+
   async userHasAllFeaturesWithEntityManager(
     em: EntityManager,
     userId: string,
