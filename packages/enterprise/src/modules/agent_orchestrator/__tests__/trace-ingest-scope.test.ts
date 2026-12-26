@@ -63,7 +63,17 @@ function makeEm(
       }
       return run
     }),
-    count: jest.fn(async () => judgeAssertionCount),
+    find: jest.fn(async () =>
+      Array.from({ length: judgeAssertionCount }, (_, index) => ({
+        id: `judge-assertion-${index + 1}`,
+        key: `llm_judge_${index + 1}`,
+        type: 'llm_judge',
+        appliesTo: '*',
+        severity: 'warn',
+        enabled: true,
+        config: {},
+      })),
+    ),
   }
   return Object.assign(em, { fork: () => em }) as unknown as EntityManager & { fork: () => EntityManager }
 }

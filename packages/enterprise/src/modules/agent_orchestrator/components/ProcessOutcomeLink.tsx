@@ -39,6 +39,7 @@ export function ProcessOutcomeLink({
   return (
     <Link
       href={href}
+      onClick={(event) => event.stopPropagation()}
       className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground underline-offset-4 hover:underline"
       data-testid="process-outcome"
     >

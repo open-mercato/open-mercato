@@ -100,9 +100,11 @@ const confidenceThresholdConfig = baseConfigSchema.extend({
 export type ConfidenceThresholdConfig = z.infer<typeof confidenceThresholdConfig>
 
 /**
- * NOTE — deliberate exception to the skip doctrine: a run with no confidence
- * returns `passed: false`, NOT a skip, so a confidence gate never passes on a run
- * that reported none.
+ * `research` and `artifact` runs do not carry proposal confidence, so a null
+ * confidence on those result kinds returns `skipped(not_applicable)`.
+ * `proposal` runs and runs with unknown (`null`) `resultKind` fail closed
+ * (`passed: false, score: 0`) so a confidence gate never passes on a proposal
+ * or untyped run that omitted confidence.
  */
 export const confidenceThreshold: ScorerDefinition<ConfidenceThresholdConfig> = {
   scorerKey: 'confidence_threshold',
@@ -138,6 +140,12 @@ export const confidenceThreshold: ScorerDefinition<ConfidenceThresholdConfig> = 
     const threshold = config.threshold
     const confidence = typeof run.confidence === 'number' ? run.confidence : null
     if (confidence === null) {
+      if (run.resultKind === 'research' || run.resultKind === 'artifact') {
+        return skipped(SKIP_REASON.notApplicable, {
+          reason: 'resultKind does not carry confidence',
+          resultKind: run.resultKind,
+        })
+      }
       return verdict(false, 0, { reason: 'run has no confidence' })
     }
     const passed = config.direction === 'gte' ? confidence >= threshold : confidence <= threshold

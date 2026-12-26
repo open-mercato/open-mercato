@@ -10,6 +10,8 @@ import {
   parseDeclaredOutcome,
   readProcessOutcome,
 } from '../lib/tasks/outcome'
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { registerBackendRouteManifests } from '@open-mercato/shared/modules/registry'
 import { resolveOutcomeHref, type OutcomeModuleLike } from '../lib/tasks/outcomeLink'
 import { readMigrationsSql } from './helpers/migrations'
 
@@ -147,6 +149,26 @@ describe('resolving the link soft-optionally', () => {
 
   it('encodes the id so a slash-bearing reference cannot forge a path', () => {
     expect(resolveOutcomeHref({ type: 'claims:claim', id: 'a/b' }, [CLAIMS_MODULE])).toBe('/backend/claims/a%2Fb')
+  })
+
+  it('resolves routes from backend route manifests when bootstrap modules omit backendRoutes', () => {
+    registerModules([{ id: 'customers' }])
+    registerBackendRouteManifests([
+      {
+        moduleId: 'customers',
+        pattern: '/backend/customers/companies/[id]',
+        load: async () => (() => null) as never,
+      },
+    ])
+    try {
+      expect(resolveOutcomeHref({ type: 'customers:company', id: 'co-42', label: 'Acme' }))
+        .toBe('/backend/customers/companies/co-42')
+      expect(resolveOutcomeHref({ type: 'unregistered:ticket', id: 't-1', label: 'Ticket #1' }))
+        .toBeNull()
+    } finally {
+      registerBackendRouteManifests([])
+      registerModules([])
+    }
   })
 })
 
