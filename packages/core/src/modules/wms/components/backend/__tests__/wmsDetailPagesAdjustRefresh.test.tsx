@@ -97,7 +97,7 @@ jest.mock('@open-mercato/ui/primitives/select', () => {
   const ReactModule = jest.requireActual<typeof React>('react')
   const SelectContext = ReactModule.createContext<(value: string) => void>(() => undefined)
   return {
-    Select: ({ value, onValueChange, children }: { value?: string; onValueChange?: (v: string) => void; children: React.ReactNode }) => (
+    Select: ({ value, onValueChange, children }: { value?: string; onValueChange?: (nextValue: string) => void; children: React.ReactNode }) => (
       <SelectContext.Provider value={onValueChange ?? (() => undefined)}>
         <div data-select-value={value ?? ''}>{children}</div>
       </SelectContext.Provider>
@@ -294,12 +294,14 @@ describe('WMS location and lot detail pages refresh immediately after Adjust inv
 
   it('refreshes lot KPIs, distribution table, recent activity, and CSV export after Adjust inventory', async () => {
     let onHand = 5
+    let postedAdjustBody: Record<string, unknown> | null = null
     const movements: Array<Record<string, unknown>> = []
 
     apiCallMock.mockImplementation(async (url, init) => {
       const parsed = new URL(url, 'http://localhost')
       if (parsed.pathname === '/api/wms/inventory/adjust' && init?.method === 'POST') {
-        const body = JSON.parse(String(init.body)) as { delta: number }
+        const body = JSON.parse(String(init.body)) as { delta: number; lotId?: string }
+        postedAdjustBody = body
         onHand += body.delta
         movements.unshift({
           id: 'mov-lot-1',
@@ -357,12 +359,14 @@ describe('WMS location and lot detail pages refresh immediately after Adjust inv
     expect(await screen.findByText('5 units')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Adjust stock' }))
-    fireEvent.change(await screen.findByPlaceholderText('Select warehouse'), { target: { value: WAREHOUSE_ID } })
+    expect(await screen.findByDisplayValue('LOT-7958')).toBeTruthy()
+    fireEvent.change(screen.getByPlaceholderText('Select warehouse'), { target: { value: WAREHOUSE_ID } })
     fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: LOCATION_ID } })
     fireEvent.click(screen.getByRole('button', { name: 'Correction' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save adjustment' }))
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(postedAdjustBody).toMatchObject({ lotId: LOT_ID, delta: 1 })
     expect(await screen.findByText('6 units')).toBeTruthy()
     expect(screen.getByText('Adjusted +1× LOT-7958')).toBeTruthy()
 
@@ -371,6 +375,7 @@ describe('WMS location and lot detail pages refresh immediately after Adjust inv
     const exportedRows = downloadInventoryCsvMock.mock.calls[0][1]
     expect(exportedRows).toHaveLength(2)
     expect(exportedRows[1][1]).toBe('A-01-03')
+    expect(exportedRows[1][2]).not.toBe('—')
     expect(exportedRows[1][3]).toBe(6)
   })
 })

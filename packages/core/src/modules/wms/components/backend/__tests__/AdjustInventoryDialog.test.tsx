@@ -154,6 +154,12 @@ describe('AdjustInventoryDialog reason validation', () => {
     expect(screen.queryByText(/Invalid option/)).toBeNull()
     expect(mockRunMutation).not.toHaveBeenCalled()
   })
+})
+
+describe('AdjustInventoryDialog query invalidation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
 
   it('invalidates inventory console, SKU, location, and lot detail queries after a successful adjustment (#7958)', async () => {
     const onOpenChange = jest.fn()

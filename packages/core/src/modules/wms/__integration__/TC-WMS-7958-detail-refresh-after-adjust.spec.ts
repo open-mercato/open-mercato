@@ -14,9 +14,12 @@ import {
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCrudFixture,
+  fetchBalancesAtLocation,
   postAction,
+  toNumber,
 } from './helpers/wmsFixtures'
 import {
+  ensureEnglishLocale,
   fillCombobox,
 } from './helpers/wmsUi'
 
@@ -31,6 +34,34 @@ async function downloadCsvText(page: Page): Promise<string> {
   const filePath = await download.path()
   if (!filePath) throw new Error('[internal] CSV download has no local path')
   return readFile(filePath, 'utf8')
+}
+
+async function zeroLocationBalances(
+  request: Parameters<typeof fetchBalancesAtLocation>[0],
+  token: string,
+  scope: { organizationId: string; tenantId: string; userId: string },
+  locationId: string | null,
+) {
+  if (!locationId) return
+  const rows = await fetchBalancesAtLocation(request, token, locationId).catch(() => [])
+  for (const row of rows) {
+    const onHand = toNumber(row.quantity_on_hand)
+    if (onHand === 0 || !row.warehouse_id || !row.catalog_variant_id) continue
+    const rowWithLot = row as typeof row & { lot_id?: string | null }
+    await postAction(request, token, '/api/wms/inventory/adjust', {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      warehouseId: row.warehouse_id,
+      locationId,
+      catalogVariantId: row.catalog_variant_id,
+      ...(rowWithLot.lot_id ? { lotId: rowWithLot.lot_id } : {}),
+      delta: -onHand,
+      reason: 'TC-WMS-7958 cleanup',
+      referenceType: 'manual',
+      referenceId: randomUUID(),
+      performedBy: scope.userId,
+    }).catch(() => undefined)
+  }
 }
 
 test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately after Adjust inventory', () => {
@@ -51,7 +82,6 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
     let locationId: string | null = null
     let profileAId: string | null = null
     let profileBId: string | null = null
-    let adjustedVariantB = false
 
     const skuA = `TCW7958-A-${suffix}`
     const skuB = `TCW7958-B-${suffix}`
@@ -126,6 +156,7 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       })
 
       await login(page, 'admin')
+      await ensureEnglishLocale(page)
       await page.goto(`/backend/wms/location/${encodeURIComponent(locationId)}`)
       await expect(page.getByRole('heading', { level: 1, name: locationCode })).toBeVisible({
         timeout: 15_000,
@@ -152,13 +183,12 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       await dialog.getByRole('button', { name: 'Save adjustment' }).click()
       await expect(page.getByText('Inventory adjusted').first()).toBeVisible({ timeout: 15_000 })
       await expect(dialog).toHaveCount(0, { timeout: 15_000 })
-      adjustedVariantB = true
 
       // Without reloading, KPI card, items table, recent activity, and CSV export must reflect the new SKU.
       await expect(skusCard).toContainText('2 active', { timeout: 15_000 })
       const skuBRow = page.getByRole('row').filter({ hasText: skuB }).first()
       await expect(skuBRow).toBeVisible({ timeout: 15_000 })
-      await expect(skuBRow).toContainText('1')
+      await expect(skuBRow.getByRole('cell', { name: '1', exact: true })).toBeVisible()
       await expect(page.getByText(`Adjusted +1× ${skuB}`)).toBeVisible({ timeout: 15_000 })
 
       const csvText = await downloadCsvText(page)
@@ -169,34 +199,7 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       expect(csvLines.some((line) => line.includes(skuA) && line.includes(',2.5,0,'))).toBe(true)
       expect(csvLines.some((line) => line.includes(skuB) && line.includes(',1,0,'))).toBe(true)
     } finally {
-      if (warehouseId && locationId && variantAId) {
-        await postAction(request, adminToken, '/api/wms/inventory/adjust', {
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          warehouseId,
-          locationId,
-          catalogVariantId: variantAId,
-          delta: -2.5,
-          reason: 'TC-WMS-7958 cleanup',
-          referenceType: 'manual',
-          referenceId: randomUUID(),
-          performedBy: scope.userId,
-        }).catch(() => undefined)
-      }
-      if (adjustedVariantB && warehouseId && locationId && variantBId) {
-        await postAction(request, adminToken, '/api/wms/inventory/adjust', {
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          warehouseId,
-          locationId,
-          catalogVariantId: variantBId,
-          delta: -1,
-          reason: 'TC-WMS-7958 cleanup',
-          referenceType: 'manual',
-          referenceId: randomUUID(),
-          performedBy: scope.userId,
-        }).catch(() => undefined)
-      }
+      await zeroLocationBalances(request, adminToken, scope, locationId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileBId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileAId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
@@ -221,7 +224,6 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
     let locationId: string | null = null
     let lotId: string | null = null
     let profileId: string | null = null
-    let adjustedLot = false
 
     const variantSku = `TCW7958-LOTSKU-${suffix}`
     const locationCode = `LOTLOC-${suffix}`
@@ -293,6 +295,7 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       })
 
       await login(page, 'admin')
+      await ensureEnglishLocale(page)
       await page.goto(`/backend/wms/lot/${encodeURIComponent(lotId)}`)
       await expect(page.getByRole('heading', { level: 1, name: lotNumber })).toBeVisible({
         timeout: 15_000,
@@ -303,7 +306,7 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       await expect(totalOnHandCard).toContainText('5 units', { timeout: 15_000 })
       const locationRow = page.getByRole('row').filter({ hasText: locationCode }).first()
       await expect(locationRow).toBeVisible({ timeout: 15_000 })
-      await expect(locationRow).toContainText('5')
+      await expect(locationRow.getByRole('cell', { name: '5', exact: true })).toBeVisible()
 
       // Select the row so Adjust stock prefills warehouse, location, variant, and lot.
       await locationRow.getByRole('checkbox').click()
@@ -312,6 +315,7 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       const dialog = page.getByRole('dialog').filter({ hasText: /Adjust inventory/i }).first()
       await expect(dialog).toBeVisible()
       await expect(dialog.getByPlaceholder('Select location')).toHaveValue(locationCode, { timeout: 10_000 })
+      await expect(dialog.getByPlaceholder('Select lot (optional)')).toHaveValue(lotNumber, { timeout: 10_000 })
 
       await dialog.getByRole('combobox').filter({ hasText: 'Select reason' }).click()
       await page.getByRole('option', { name: 'Correction' }).click()
@@ -320,11 +324,10 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       await dialog.getByRole('button', { name: 'Save adjustment' }).click()
       await expect(page.getByText('Inventory adjusted').first()).toBeVisible({ timeout: 15_000 })
       await expect(dialog).toHaveCount(0, { timeout: 15_000 })
-      adjustedLot = true
 
       // Without reloading, KPI card, distribution table, recent activity, and CSV export must show 6.
       await expect(totalOnHandCard).toContainText('6 units', { timeout: 15_000 })
-      await expect(locationRow).toContainText('6', { timeout: 15_000 })
+      await expect(locationRow.getByRole('cell', { name: '6', exact: true })).toBeVisible({ timeout: 15_000 })
       await expect(page.getByText(`Adjusted +1× ${lotNumber}`)).toBeVisible({ timeout: 15_000 })
 
       const csvText = await downloadCsvText(page)
@@ -334,21 +337,7 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       expect(csvLines[1]).toContain(',6,0,')
       expect(csvLines[1]).not.toContain(',5,0,')
     } finally {
-      if (warehouseId && locationId && variantId && lotId) {
-        await postAction(request, adminToken, '/api/wms/inventory/adjust', {
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          warehouseId,
-          locationId,
-          catalogVariantId: variantId,
-          lotId,
-          delta: adjustedLot ? -6 : -5,
-          reason: 'TC-WMS-7958 lot cleanup',
-          referenceType: 'manual',
-          referenceId: randomUUID(),
-          performedBy: scope.userId,
-        }).catch(() => undefined)
-      }
+      await zeroLocationBalances(request, adminToken, scope, locationId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/lots', lotId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)

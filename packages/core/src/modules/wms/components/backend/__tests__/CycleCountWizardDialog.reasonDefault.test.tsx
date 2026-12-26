@@ -411,7 +411,7 @@ describe('CycleCountWizardDialog performedBy', () => {
     await advanceToReviewStep('3')
     fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
 
-    await waitFor(() => expect(postedPayloads()).toHaveLength(1))
+    await waitFor(() => expect(mockInvalidateQueries).toHaveBeenCalledTimes(4))
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-inventory-console'] })
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-sku-detail'] })
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-location-detail'] })
