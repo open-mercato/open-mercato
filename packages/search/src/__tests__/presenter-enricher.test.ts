@@ -6,6 +6,12 @@ import type { SearchResult } from '@open-mercato/shared/modules/search'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import {
+  isReadReplicaEligible,
+  registerReadReplicaRouter,
+  tagReplicaFailure,
+  withReadReplica,
+} from '@open-mercato/shared/lib/db/read-routing'
 import { createPresenterEnricher } from '../lib/presenter-enricher'
 
 jest.mock('@open-mercato/shared/lib/encryption/indexDoc', () => ({
@@ -223,6 +229,75 @@ describe('createPresenterEnricher', () => {
       expect.any(Map),
       null,
     )
+  })
+
+  it('retries custom field kind loading on primary so kind-aware projection survives a replica connection error', async () => {
+    const rawDoc = { id: 'person-1', organization_id: 'org-1', 'cf:external_code': '00123' }
+    // Simulate kind-aware decryption: only preserves string type when the kind map marks `external_code` as `text`.
+    mockedDecryptIndexDocForSearch.mockImplementation(async (_entityId, doc, _scope, _enc, _cache, kinds) => ({
+      ...(doc as Record<string, unknown>),
+      'cf:external_code': kinds?.external_code === 'text' ? '00123' : 123,
+    }))
+
+    const replicaError = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+    tagReplicaFailure(replicaError, 'replica:0')
+
+    const replicaBase = createKyselyMock([{ entity_type: 'customers:person', entity_id: 'person-1', doc: rawDoc }])
+    const replicaCfExec = jest.fn(async () => {
+      throw replicaError
+    })
+    const replicaDb: any = {
+      selectFrom: jest.fn((table: string) => {
+        if (String(table).startsWith('custom_field_defs')) {
+          const chain: any = {
+            select: jest.fn(() => chain),
+            where: jest.fn(() => chain),
+            execute: replicaCfExec,
+          }
+          return chain
+        }
+        return (replicaBase as any).selectFrom(table)
+      }),
+    }
+
+    const primaryDb = createKyselyMock(
+      [{ entity_type: 'customers:person', entity_id: 'person-1', doc: rawDoc }],
+      [{ entity_id: 'customers:person', key: 'external_code', kind: 'text' }],
+    )
+
+    const projectedDocs: Array<Record<string, unknown>> = []
+    const config = createConfig({
+      formatResult: async (ctx) => ({ title: `${typeof ctx.record['cf:external_code']}:${String(ctx.record['cf:external_code'])}` }),
+    })
+
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
+    try {
+      const enrich = createPresenterEnricher(
+        () => (isReadReplicaEligible() ? replicaDb : primaryDb),
+        new Map([[config.entityId, config]]),
+        undefined,
+        {} as never,
+      )
+      const [enriched] = await withReadReplica(
+        () => enrich([createResult()], 'tenant-1', 'org-1', {
+          projectDocs: async (_entityId, docs) => {
+            projectedDocs.push(...docs)
+            return docs
+          },
+        }),
+        { source: 'api' },
+      )
+
+      expect(replicaCfExec).toHaveBeenCalledTimes(1)
+      expect((primaryDb as any).selectFrom).toHaveBeenCalledWith('custom_field_defs')
+      expect(projectedDocs).toEqual([
+        expect.objectContaining({ 'cf:external_code': '00123' }),
+      ])
+      expect(typeof projectedDocs[0]['cf:external_code']).toBe('string')
+      expect(enriched.presenter?.title).toBe('string:00123')
+    } finally {
+      registerReadReplicaRouter(undefined)
+    }
   })
 
   it('replaces empty link arrays with resolved links when url metadata is missing', async () => {

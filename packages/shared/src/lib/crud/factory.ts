@@ -113,7 +113,7 @@ import {
   readPgSqlState,
 } from '../db/pg-errors'
 import { isDatabaseRuntimeEnabled } from '../db/runtime'
-import { hasRoutedReadsInScope, runOnPrimary, withReadReplica } from '../db/read-routing'
+import { hasRoutedReadsInScope, runOnPrimary, runOutsideReadRouting, withReadReplica } from '../db/read-routing'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import {
   createBoundedPendingOperationTracker,
@@ -2285,7 +2285,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   const readReplicaModule = resolveCrudRouteModuleId(opts)
 
   function GET(request: Request) {
-    return withReadReplica(() => handleGet(request), { source: 'api', module: readReplicaModule })
+    return handleGet(request)
   }
 
   async function handleGet(request: Request) {
@@ -2308,9 +2308,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       profiler.end(meta)
     }
     try {
+      // Resolve request container, auth, and org scope BEFORE entering `withReadReplica`:
+      // auth/ACL/org-scope lookups must stay on the primary, and DI container setup must
+      // not pin the request's read-replica frame to the primary before list reads run.
       profiler.mark('resolve_context')
-      const ctx = await runOnPrimary(() => withCtx(request))
+      const ctx = await withCtx(request)
       profiler.mark('context_ready')
+      return await withReadReplica(async () => {
       if (!ctx.auth) {
         finishProfile({ reason: 'unauthorized' })
         return json({ error: 'Unauthorized' }, { status: 401 })
@@ -2679,17 +2683,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const items = Array.isArray((payload as any)?.items) ? (payload as any).items : []
         if (cachedValue.enricherOrganizations) enricherRecordScope?.associate(items, cachedValue.enricherOrganizations)
         profiler.mark('cache_payload_ready', { itemCount: items.length })
-        await logCrudAccess({
+        await runOutsideReadRouting(() => logCrudAccess({
           container: ctx.container,
           auth: ctx.auth,
           request,
           items,
           idField: ormCfg.idField!,
           resourceKind,
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
-          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+          tenantId: ctx.auth?.tenantId ?? null,
           query: validated,
-        })
+        }))
         await opts.hooks?.afterList?.(payload, { ...ctx, query: validated as any })
         const cacheAfterInterceptors = await applyInterceptorsAfter({
           ctx,
@@ -2911,17 +2915,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           profiler.mark('translation_overlays_complete', { itemCount: transformedItems.length })
         }
 
-        const accessLogResult = await logCrudAccess({
+        const accessLogResult = await runOutsideReadRouting(() => logCrudAccess({
           container: ctx.container,
           auth: ctx.auth,
           request,
           items: transformedItems,
           idField: ormCfg.idField!,
           resourceKind,
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
-          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+          tenantId: ctx.auth?.tenantId ?? null,
           query: validated,
-        })
+        }))
         profiler.mark('access_logged', accessLogResult)
 
         if (exportRequested && requestedExport) {
@@ -3192,17 +3196,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         profiler.mark('fallback_translation_overlays_complete', { itemCount: Array.isArray(list) ? list.length : 0 })
       }
 
-      const accessLogResult = await logCrudAccess({
+      const accessLogResult = await runOutsideReadRouting(() => logCrudAccess({
         container: ctx.container,
         auth: ctx.auth,
         request,
         items: list,
         idField: ormCfg.idField!,
         resourceKind,
-        organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
-        tenantId: ctx.auth.tenantId ?? null,
+        organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+        tenantId: ctx.auth?.tenantId ?? null,
         query: validated,
-      })
+      }))
       profiler.mark('access_logged', accessLogResult)
       if (exportRequested && requestedExport) {
         const exportItems = exportFullRequested ? (await projectItems(list as Record<string, unknown>[])).map(normalizeFullRecordForExport) : list
@@ -3275,6 +3279,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         branch: 'fallback',
       })
       return response
+      }, { source: 'api', module: readReplicaModule })
     } catch (e) {
       finishProfile({ result: 'error' })
       return await handleError(e, request, metricResourceKind)
