@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import {
   InventoryBalancesSection,
@@ -33,6 +33,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   DataTable: (props: {
     title: string
     columns: MockColumn[]
+    rowActions?: (row: Record<string, unknown>) => React.ReactNode
     data: Array<Record<string, unknown> & { id: string }>
   }) => (
     <table aria-label={props.title}>
@@ -46,6 +47,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
       <tbody>
         {props.data.map((row) => (
           <tr key={row.id} data-testid={`row-${row.id}`}>
+            <td>{props.rowActions?.(row)}</td>
             {props.columns.map((column) => (
               <td key={column.id ?? column.accessorKey} data-column={column.id ?? column.accessorKey}>
                 {column.cell ? column.cell({ row: { original: row } }) : null}
@@ -64,7 +66,14 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 jest.mock('../ReceiveInventoryDialog', () => ({ ReceiveInventoryDialog: () => null }))
 jest.mock('../ImportInventoryDialog', () => ({ ImportInventoryDialog: () => null }))
-jest.mock('../MoveInventoryDialog', () => ({ MoveInventoryDialog: () => null }))
+jest.mock('../MoveInventoryDialog', () => ({
+  MoveInventoryDialog: ({ open, initialSerialNumber }: { open: boolean; initialSerialNumber?: string }) =>
+    open ? <output data-testid="move-serial">{initialSerialNumber}</output> : null,
+}))
+jest.mock('@open-mercato/ui/backend/RowActions', () => ({
+  RowActions: ({ items }: { items: { onSelect: () => void }[] }) =>
+    <button type="button" onClick={items[0].onSelect}>Move</button>,
+}))
 
 const access: Parameters<typeof InventoryBalancesSection>[0]['access'] = {
   loading: false,
@@ -102,6 +111,18 @@ function serialCell(rowId: string, columnId: string): HTMLElement {
 describe('WMS inventory console serial number column', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
+  })
+
+  it('opens Move for the selected serial in a bin with unnumbered stock', async () => {
+    const source = { warehouse_id: 'wh-1', catalog_variant_id: 'var-1', location_id: 'bin-1', lot_id: 'lot-1' }
+    apiCallMock.mockResolvedValue(page([
+      { ...source, id: 'plain', serial_number: null, quantity_available: 3 },
+      { ...source, id: 'serial', serial_number: 'SN-123', quantity_available: 1 },
+    ]))
+    renderWithProviders(<InventoryBalancesSection access={{ ...access, canMove: true }} />)
+    const row = await screen.findByTestId('row-serial')
+    fireEvent.click(within(row).getByRole('button', { name: 'Move' }))
+    expect(screen.getByTestId('move-serial')).toHaveTextContent('SN-123')
   })
 
   it('shows the serial number of each balance bucket in the balances table', async () => {

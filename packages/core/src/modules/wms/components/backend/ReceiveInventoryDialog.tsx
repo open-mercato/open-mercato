@@ -32,7 +32,7 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { buildInventoryMutationReferenceId } from '../../lib/inventoryMutationUi'
+import { useInventoryMutationReference } from './useInventoryMutationReference'
 import {
   loadCatalogVariantOptions,
   loadInventoryProfileForVariant,
@@ -95,6 +95,7 @@ export function ReceiveInventoryDialog({
   const t = useT()
   const queryClient = useQueryClient()
   const formRef = React.useRef<HTMLFormElement>(null)
+  const { referenceFor, clearRejected } = useInventoryMutationReference(open)
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     retryLastMutation: () => Promise<boolean>
   }>({
@@ -332,7 +333,6 @@ export function ReceiveInventoryDialog({
           catalogVariantId: parsed.data.catalogVariantId,
           quantity: parsed.data.quantity,
           referenceType: parsed.data.referenceType,
-          referenceId: buildInventoryMutationReferenceId(),
           performedBy: access.userId,
         }
         if (lotNumber) payload.lotNumber = lotNumber
@@ -340,6 +340,8 @@ export function ReceiveInventoryDialog({
         const notes = parsed.data.notes?.trim()
         if (notes) payload.reason = notes
 
+        const referenceId = referenceFor(payload)
+        payload.referenceId = referenceId
         await runMutation({
           operation: async () => {
             const call = await apiCall<{ ok?: boolean; movementId?: string }>(
@@ -351,6 +353,7 @@ export function ReceiveInventoryDialog({
               },
             )
             if (!call.ok) {
+              clearRejected(referenceId, call.status)
               await raiseCrudError(
                 call.response,
                 t('wms.backend.inventory.receive.errors.submit', 'Failed to receive inventory.'),
@@ -386,6 +389,8 @@ export function ReceiveInventoryDialog({
       onSuccess,
       queryClient,
       receiveFormSchema,
+      referenceFor,
+      clearRejected,
       runMutation,
       t,
       trackingProfile,

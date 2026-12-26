@@ -401,7 +401,8 @@ export function ReceiveAsnLineDialog({
         }
         if (mutationResult.asnUpdatedAt) lockUpdatedAtRef.current = mutationResult.asnUpdatedAt
 
-        if (!mutationResult.attemptReplayed && (mutationResult.appliedQty ?? 0) <= 0.000001) {
+        const appliedQty = mutationResult.appliedQty ?? 0
+        if (!mutationResult.attemptReplayed && appliedQty <= 0.000001) {
           flash(
             t(
               'wms.backend.asns.receive.flash.reconciled',
@@ -412,17 +413,30 @@ export function ReceiveAsnLineDialog({
           return
         }
 
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['wms-asn-detail'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-asns-list'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] }),
+        ])
+        const remainingQty = Number((parsed.data.receivedQty - appliedQty).toFixed(4))
+        if (!mutationResult.attemptReplayed && remainingQty > 0) {
+          setReceivedQty(remainingQty)
+          flash(
+            t(
+              'wms.backend.asns.receive.flash.partial',
+              'Recorded {applied} of {requested}. Check the remaining {remaining} before submitting again.',
+              { applied: Number(appliedQty.toFixed(4)), requested: parsed.data.receivedQty, remaining: remainingQty },
+            ),
+            'warning',
+          )
+          return
+        }
         flash(
           parsed.data.qcStatus === 'failed'
             ? t('wms.backend.asns.receive.flash.qcFailed', 'ASN line recorded with QC fail')
             : t('wms.backend.asns.receive.flash.success', 'ASN line received'),
           'success',
         )
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ['wms-asn-detail'] }),
-          queryClient.invalidateQueries({ queryKey: ['wms-asns-list'] }),
-          queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] }),
-        ])
         closeDialog()
         onSuccess?.({
           receivedQty: mutationResult.receivedQty ?? attempt.targetReceivedQty,

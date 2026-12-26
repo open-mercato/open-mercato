@@ -12,6 +12,7 @@
  */
 import * as React from 'react'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { buildInventoryMutationReferenceId } from '../../../lib/inventoryMutationUi'
 import { AdjustInventoryDialog } from '../AdjustInventoryDialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -149,6 +150,17 @@ describe('AdjustInventoryDialog insufficient stock error (issue #6834)', () => {
     )
     expect(flash).not.toHaveBeenCalledWith('insufficient_stock', 'error')
     expect(screen.getByText('Adjust inventory')).toBeTruthy()
+  })
+
+  it('sends the same adjustment reference after a lost response', async () => {
+    const submit = jest.mocked(apiCall)
+    submit.mockRejectedValueOnce(new Error('Response lost')).mockRejectedValueOnce(new Error('Response lost'))
+    renderAndSubmit()
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Response lost', 'error'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save adjustment' }))
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(2))
+    expect(submit.mock.calls[1][1]?.body).toEqual(submit.mock.calls[0][1]?.body)
+    expect(buildInventoryMutationReferenceId).toHaveBeenCalledTimes(1)
   })
 
   it('keeps surfacing other server errors through raiseCrudError', async () => {

@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { buildInventoryMutationReferenceId } from '../../../lib/inventoryMutationUi'
 import { MoveInventoryDialog } from '../MoveInventoryDialog'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
@@ -228,7 +229,7 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
     mockRunMutation.mockResolvedValue({})
   })
 
-  const renderFromLotRow = () =>
+  const renderFromLotRow = (serialNumber?: string) =>
     render(
       <MoveInventoryDialog
         open
@@ -238,6 +239,7 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
         initialWarehouseId={warehouseId}
         initialFromLocationId={fromLocationId}
         initialLotId={lotId}
+        initialSerialNumber={serialNumber}
       />,
     )
 
@@ -251,6 +253,47 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
     const [callArg] = mockRunMutation.mock.calls[0] as [{ mutationPayload: Record<string, unknown> }]
     return callArg.mutationPayload
   }
+
+  it('previews and submits the selected serial, retaining it and the reference on retry', async () => {
+    mockRunMutation.mockRejectedValueOnce(new Error('Response lost'))
+    renderFromLotRow('SN-123')
+    await waitFor(() => expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ catalogVariantId: variantA, lotId, serialNumber: 'SN-123' }),
+    ))
+    expect(screen.getByText(/SN-123/)).toBeInTheDocument()
+    const first = await submitMove()
+    expect(first).toMatchObject({ serialNumber: 'SN-123', lotId, fromLocationId })
+    await waitFor(() => expect(screen.getByTestId('wms-inventory-move-submit')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('wms-inventory-move-submit'))
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(2))
+    expect(mockRunMutation.mock.calls[1][0].mutationPayload).toEqual(first)
+    expect(buildInventoryMutationReferenceId).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a valid quantity typed before the source preview settles', async () => {
+    let finishPreview!: (available: number) => void
+    mockFetchBalanceAvailable.mockReturnValueOnce(new Promise<number>((resolve) => { finishPreview = resolve }))
+    renderFromLotRow()
+    fireEvent.change(screen.getByDisplayValue('1'), { target: { value: '8' } })
+    await act(async () => finishPreview(10))
+    expect(await submitMove()).toMatchObject({ quantity: 8 })
+  })
+
+  it('blocks a stale serial selection when the source lookup fails', async () => {
+    mockFetchBalanceAvailable.mockRejectedValueOnce(new Error('Missing source'))
+    renderFromLotRow('SN-123')
+    expect(await screen.findByText('Failed to load available quantity.')).toBeInTheDocument()
+    expect(screen.getByTestId('wms-inventory-move-submit')).toBeDisabled()
+    expect(mockRunMutation).not.toHaveBeenCalled()
+  })
+
+  it('drops the serial when a different source location is selected', async () => {
+    renderFromLotRow('SN-123')
+    fireEvent.change(screen.getByPlaceholderText('Select source location'), { target: { value: variantB } })
+    const payload = await submitMove()
+    expect(payload).not.toHaveProperty('serialNumber')
+    expect(mockFetchBalanceAvailable).toHaveBeenCalledWith(expect.objectContaining({ locationId: variantB, serialNumber: null }))
+  })
 
   it('stops previewing the lot once a different variant is selected', async () => {
     renderFromLotRow()

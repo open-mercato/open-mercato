@@ -12,7 +12,8 @@ const mockRunMutation = jest.fn()
 const mockInvalidateQueries = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
+  useT: () => (key: string, fallback?: string, values?: Record<string, number>) =>
+    (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) => String(values?.[name] ?? match)),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -453,6 +454,62 @@ describe('ReceiveAsnLineDialog', () => {
       })
       expect(onOpenChange).not.toHaveBeenCalledWith(false)
       expect(flash).not.toHaveBeenCalledWith(expect.any(String), 'success')
+    },
+  )
+
+  it.each(['passed', 'failed'] as const)(
+    'reports a partially applied %s retry and offers only the unrecorded amount',
+    async (qcStatus) => {
+      const onOpenChange = jest.fn()
+      const onSuccess = jest.fn()
+      mockApiCall
+        .mockResolvedValueOnce(conflict('2026-08-22T10:04:00.000Z'))
+        .mockResolvedValueOnce(lineReload(3))
+        .mockResolvedValueOnce(receiveOk(5, qcStatus === 'passed' ? ['mov-1'] : [], 2))
+        .mockResolvedValueOnce(receiveOk(6, qcStatus === 'passed' ? ['mov-2'] : [], 1))
+
+      render(
+        <ReceiveAsnLineDialog
+          open
+          onOpenChange={onOpenChange}
+          onSuccess={onSuccess}
+          access={access}
+          asnId="11111111-1111-1111-1111-111111111111"
+          warehouseId="22222222-2222-2222-2222-222222222222"
+          line={{ ...line, receivedQty: 2, expectedQty: 5, qcStatus, rejectionReason: 'Damaged carton' }}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('receive-asn-submit'))
+      await screen.findByText(/Received: 3/)
+      await waitFor(() => expect(screen.getByTestId('receive-asn-submit')).not.toBeDisabled())
+      fireEvent.click(screen.getByTestId('receive-asn-submit'))
+      await waitFor(() => expect(flash).toHaveBeenCalledWith(
+        'Recorded 2 of 3. Check the remaining 1 before submitting again.',
+        'warning',
+      ))
+      expect(flash).not.toHaveBeenCalledWith(expect.anything(), 'success')
+      expect(screen.getByTestId('receive-asn-qty')).toHaveValue(1)
+      expect(onOpenChange).not.toHaveBeenCalledWith(false)
+      expect(onSuccess).not.toHaveBeenCalled()
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-putaway-queue'] })
+      const first = JSON.parse(String(mockApiCall.mock.calls[0][1].body)) as { idempotencyKey: string }
+      expect(JSON.parse(String(mockApiCall.mock.calls[2][1].body))).toMatchObject({
+        idempotencyKey: first.idempotencyKey,
+        receivedQty: 3,
+        targetReceivedQty: 5,
+      })
+
+      fireEvent.click(screen.getByTestId('receive-asn-submit'))
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+      expect(JSON.parse(String(mockApiCall.mock.calls[3][1].body))).toMatchObject({
+        idempotencyKey: expect.not.stringMatching(first.idempotencyKey),
+        receivedQty: 1,
+        targetReceivedQty: 6,
+        qcStatus,
+      })
+      expect(mockApiCall.mock.calls[3][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe('2026-08-22T10:05:00.000Z')
+      expect(onSuccess).toHaveBeenCalledWith(expect.objectContaining({ receivedQty: 6 }))
     },
   )
 

@@ -79,6 +79,7 @@ describe('flashMutationError', () => {
 
   it.each([
     ['duplicate_serial', 'wms.errors.codes.duplicateSerial'],
+    ['invalid_serial_quantity', 'wms.errors.codes.invalidSerialQuantity'],
     ['invalid_qc_transition', 'wms.errors.invalidQcTransition'],
     ['location_capacity_exceeded', 'wms.errors.codes.locationCapacityExceeded'],
     ['putaway_lot_mismatch', 'wms.errors.codes.putawayLotMismatch'],

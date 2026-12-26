@@ -20,6 +20,8 @@ import {
 import {
   ensureEnglishLocale,
   inventoryConsoleSection,
+  openInventoryConsoleRowAction,
+  WMS_INVENTORY_ROW_ACTION_LABELS,
   WMS_INVENTORY_CONSOLE_ROW_ACTION_FEATURES,
 } from './helpers/wmsUi'
 
@@ -111,7 +113,7 @@ test.describe('TC-WMS-039: Inventory console shows serial numbers', () => {
       })
 
       for (const serialNumber of serials) {
-        await postAction(request, adminToken, '/api/wms/inventory/receive', {
+        const receipt = {
           organizationId: scope.organizationId,
           tenantId: scope.tenantId,
           warehouseId: ids.warehouseId,
@@ -122,6 +124,10 @@ test.describe('TC-WMS-039: Inventory console shows serial numbers', () => {
           referenceType: 'manual',
           referenceId: randomUUID(),
           performedBy: scope.userId,
+        }
+        await postAction(request, adminToken, '/api/wms/inventory/receive', receipt)
+        await postAction(request, adminToken, '/api/wms/inventory/receive', {
+          ...receipt, referenceId: receipt.referenceId.toUpperCase(),
         })
       }
       await expect
@@ -148,6 +154,15 @@ test.describe('TC-WMS-039: Inventory console shows serial numbers', () => {
         await expect(movementRow).toHaveCount(1, { timeout: 15_000 })
         await expect(movementRow.getByRole('cell', { name: serialNumber, exact: true })).toBeVisible()
       }
+
+      await openInventoryConsoleRowAction(page, 'balances', serials[1], WMS_INVENTORY_ROW_ACTION_LABELS.move, {
+        extraRowText: locationCode, search: false,
+      })
+      const moveDialog = page.getByRole('dialog').filter({ hasText: /Move inventory/i })
+      await expect(moveDialog.getByText(`Serial number ${serials[1]}`, { exact: true })).toBeVisible()
+      await expect(moveDialog.getByText(serials[0], { exact: false })).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(moveDialog).toHaveCount(0)
 
       await page.goto('/backend/wms/movements')
       const movementsPage = movementLedgerSection(page)
