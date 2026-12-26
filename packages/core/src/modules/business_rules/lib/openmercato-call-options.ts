@@ -13,7 +13,7 @@ import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib
 import { ApiKey } from '../../api_keys/data/entities'
 import { Role } from '../../auth/data/entities'
 import { Organization } from '../../directory/data/entities'
-import { assertActorCanGrantRoles } from '../../auth/lib/grantChecks'
+import { assertActorCanGrantRoles, createCurrentGrantChecks } from '../../auth/lib/grantChecks'
 import type { RbacService } from '../../auth/services/rbacService'
 import {
   OPENMERCATO_CALL_METHODS,
@@ -300,6 +300,7 @@ export async function canActorUseOpenMercatoApiKeyProfile(input: {
   tenantId: string
   organizationId?: string | null
   apiKey: Pick<ApiKey, 'rolesJson'>
+  assertRoles?: (roles: Role[]) => Promise<void>
 }): Promise<boolean> {
   if (!input.actorId) return false
   const roleIds = Array.from(new Set(readApiKeyRoleIds(input.apiKey)))
@@ -307,15 +308,19 @@ export async function canActorUseOpenMercatoApiKeyProfile(input: {
   const roles = (await input.em.find(Role, { id: { $in: roleIds }, deletedAt: null })) as Role[]
   if (roles.length !== roleIds.length) return false
   try {
-    await assertActorCanGrantRoles({
-      em: input.em,
-      rbacService: input.rbacService,
-      actorUserId: input.actorId,
-      tenantId: input.tenantId,
-      organizationId: input.organizationId ?? null,
-      roles,
-      requireBoundRbac: true,
-    })
+    if (input.assertRoles) {
+      await input.assertRoles(roles)
+    } else {
+      await assertActorCanGrantRoles({
+        em: input.em,
+        rbacService: input.rbacService,
+        actorUserId: input.actorId,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId ?? null,
+        roles,
+        requireBoundRbac: true,
+      })
+    }
     return true
   } catch (error) {
     if (isCrudHttpError(error) && error.status === 403) return false
@@ -341,6 +346,16 @@ export async function listOpenMercatoApiKeyOptions(
   const selectableKeys = keys.filter((key) => (
     (!key.expiresAt || key.expiresAt.getTime() > now) && isSelectableOpenMercatoApiKeyProfile(key)
   ))
+  const sharedGrantChecks = grant && grant.actorId && typeof createCurrentGrantChecks === 'function'
+    ? createCurrentGrantChecks({
+      em,
+      rbacService: grant.rbacService,
+      actorUserId: grant.actorId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+      requireBoundRbac: true,
+    })
+    : null
   const grantableRoleIds = new Map<string, boolean>()
   const canGrantRole = async (roleId: string): Promise<boolean> => {
     if (!grant) return true
@@ -353,6 +368,7 @@ export async function listOpenMercatoApiKeyOptions(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId ?? null,
       apiKey: { rolesJson: [roleId] },
+      assertRoles: sharedGrantChecks?.assertRoles,
     })
     grantableRoleIds.set(roleId, grantable)
     return grantable

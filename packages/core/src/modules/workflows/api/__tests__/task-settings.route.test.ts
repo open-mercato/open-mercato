@@ -52,6 +52,9 @@ function useContainer(): void {
   createRequestContainer.mockResolvedValue({
     resolve: (token: string) => {
       if (token === 'moduleConfigService') return moduleConfigService
+      if (token === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+      }
       throw new Error(`[internal] unexpected DI token ${token}`)
     },
   })
@@ -129,6 +132,21 @@ describe('GET /api/workflows/task-settings', () => {
 })
 
 describe('PUT /api/workflows/task-settings', () => {
+  test('rejects a caller limited to some organizations', async () => {
+    createRequestContainer.mockResolvedValue({
+      resolve: (token: string) => {
+        if (token === 'moduleConfigService') return moduleConfigService
+        if (token === 'rbacService') {
+          return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: false, filterOrganizationIds: () => [] }) }
+        }
+        throw new Error(`[internal] unexpected DI token ${token}`)
+      },
+    })
+    const response = await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))
+    expect(response.status).toBe(403)
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
   test('writes the tenant-scoped value', async () => {
     const response = await putTaskSettings(jsonRequest({ taskPermissionsBusinessContext: false }))
     expect(response.status).toBe(200)

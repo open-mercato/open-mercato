@@ -657,7 +657,7 @@ async function rejectInactivePrimaryWarehouse(ctx: CommandRuntimeContext): Promi
   throw new CrudHttpError(422, { error: message, fieldErrors: { isPrimary: message } })
 }
 
-/** Callers must hold a PESSIMISTIC_WRITE lock on `warehouse`'s row (`loadWarehouse(..., { lock: true })`) before calling this, inside the same transaction that then sets `deletedAt` — otherwise a concurrent inventory command taking the same lock via `requireWarehouse` (commands/shared.ts) or the reservation service's `requireScopedWarehouse` can commit new stock between this check and the archive write. */
+/** Callers must hold a PESSIMISTIC_WRITE (`FOR UPDATE`) lock on `warehouse`'s row (`loadWarehouse(..., { lock: true })`) before calling this, inside the same transaction that then sets `deletedAt` — because inventory commands take PESSIMISTIC_READ (`FOR SHARE`) via `requireWarehouse` (commands/shared.ts) and the reservation service's `requireScopedWarehouse`, `FOR UPDATE` strictly conflicts with `FOR SHARE` so archiving and concurrent stock writes serialize instead of racing. */
 async function assertWarehouseHasNoStock(em: EntityManager, warehouse: Warehouse): Promise<void> {
   const stockedBalance = await findOneWithDecryption(
     em,
@@ -963,11 +963,11 @@ function getLocationWarehouseId(location: Pick<WarehouseLocation, 'warehouse'>):
 }
 
 /**
- * Acquires PESSIMISTIC_WRITE locks on warehouse rows in deterministic ascending
- * ID order. Inventory mutations (`requireWarehouse` in commands/shared.ts),
- * warehouse archive, and location create/update/delete all acquire warehouse
- * locks before touching location rows so concurrent writes serialize instead of
- * racing or deadlocking.
+ * Acquires PESSIMISTIC_WRITE (`FOR UPDATE`) locks on warehouse rows in deterministic
+ * ascending ID order. Inventory mutations take PESSIMISTIC_READ (`FOR SHARE`) via
+ * `requireWarehouse` in commands/shared.ts, while warehouse archive and location
+ * create/update/delete take PESSIMISTIC_WRITE before touching location rows so
+ * structural mutations serialize cleanly against stock writes without deadlocking.
  */
 async function lockWarehousesInOrder(
   em: EntityManager,

@@ -46,6 +46,9 @@ function useContainer(): void {
   createRequestContainer.mockResolvedValue({
     resolve: (token: string) => {
       if (token === 'moduleConfigService') return moduleConfigService
+      if (token === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+      }
       throw new Error(`[internal] unexpected DI token ${token}`)
     },
   })

@@ -48,6 +48,7 @@ import {
 import { normalizeTenantId } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
+import { isReservedExecutionPrincipalRoleName } from '@open-mercato/core/modules/auth/lib/reservedRoles'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
@@ -1766,6 +1767,7 @@ async function authorizeUserReplay(
       features: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
       organizations: acl.organizations,
+      grantee: 'user',
     })
   }
 }
@@ -1969,6 +1971,21 @@ async function syncUserRoles(
     }),
   )
 
+  const isTechnicalUser = user.kind === 'service' || user.kind === 'agent'
+  if (!isTechnicalUser) {
+    for (const role of resolvedRoles) {
+      if (!currentRoleIds.has(String(role.id)) && isReservedExecutionPrincipalRoleName(role.name)) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(400, {
+          error: translate(
+            'auth.users.errors.executionPrincipalRoleForbidden',
+            'Execution principal roles cannot be assigned to human users',
+          ),
+        })
+      }
+    }
+  }
+
   for (const [roleId, link] of currentRoleIds.entries()) {
     if (!desiredIds.has(roleId) && link) {
       em.remove(link)
@@ -2080,6 +2097,7 @@ async function assertCommandActorCanManageCurrentUser(
       features: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
       organizations: acl.organizations,
+      grantee: 'user',
     })
   }
 }
