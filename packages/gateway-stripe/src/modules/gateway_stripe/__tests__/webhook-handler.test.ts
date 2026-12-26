@@ -39,4 +39,151 @@ describe('stripe webhook helper', () => {
   it('returns null without a payload', () => {
     expect(readStripeSessionIdHint(null)).toBeNull()
   })
+<<<<<<< HEAD
+=======
+
+  it('strips buyer PII, secrets, and nested objects in verifyStripeWebhook while keeping safe operational fields (#13911)', async () => {
+    const secret = 'whsec_test_pii_redaction'
+    const payload = JSON.stringify({
+      id: 'evt_pii_1',
+      object: 'event',
+      api_version: '2025-02-24.acacia',
+      type: 'charge.refunded',
+      created: 1790000000,
+      data: {
+        object: {
+          id: 'ch_1',
+          object: 'charge',
+          payment_intent: 'pi_123',
+          status: 'succeeded',
+          currency: 'usd',
+          amount: 1000,
+          amount_captured: 1000,
+          amount_refunded: 400,
+          captured: true,
+          refunded: false,
+          client_secret: 'pi_123_secret_leaked',
+          billing_details: {
+            name: 'Alice Buyer',
+            email: 'alice@example.com',
+            phone: '+15550100',
+            address: { line1: '123 Main St', city: 'Warsaw' },
+          },
+          receipt_email: 'alice@example.com',
+          shipping: { name: 'Alice Buyer', address: { line1: '123 Main St' } },
+          customer: 'cus_123',
+          customer_details: { email: 'alice@example.com' },
+          payment_method_details: { card: { last4: '4242' } },
+          metadata: { customerEmail: 'alice@example.com' },
+        },
+      },
+    })
+    const signature = new Stripe('sk_test_local').webhooks.generateTestHeaderString({ payload, secret })
+
+    const verified = await verifyStripeWebhook({
+      rawBody: payload,
+      headers: { 'stripe-signature': signature },
+      credentials: { secretKey: 'sk_test_local', webhookSecret: secret },
+    })
+
+    expect(verified.data).toEqual({
+      id: 'ch_1',
+      object: 'charge',
+      payment_intent: 'pi_123',
+      status: 'succeeded',
+      currency: 'usd',
+      amount: 1000,
+      amount_captured: 1000,
+      amount_refunded: 400,
+      captured: true,
+      refunded: false,
+    })
+    const serialized = JSON.stringify(verified)
+    expect(serialized).not.toContain('alice@example.com')
+    expect(serialized).not.toContain('Alice Buyer')
+    expect(serialized).not.toContain('billing_details')
+    expect(serialized).not.toContain('receipt_email')
+    expect(serialized).not.toContain('client_secret')
+  })
+
+  it('drops expanded nested objects on allow-listed id fields in sanitizeStripeWebhookData', () => {
+    expect(sanitizeStripeWebhookData({
+      id: 'pi_1',
+      object: 'payment_intent',
+      latest_charge: { id: 'ch_1', billing_details: { email: 'expanded@example.com' } },
+      status: 'succeeded',
+    })).toEqual({
+      id: 'pi_1',
+      object: 'payment_intent',
+      status: 'succeeded',
+    })
+  })
+
+  it.each([
+    ['empty string', ''],
+    ['whitespace only', '   \t\n  '],
+    ['undefined', undefined],
+    ['null', null],
+    ['non-string', 12345],
+  ])('refuses %s webhookSecret even when payload is signed with that value (#13941)', async (_label, webhookSecret) => {
+    const payload = JSON.stringify({
+      id: 'evt_forged_empty_1',
+      object: 'event',
+      type: 'payment_intent.succeeded',
+      created: 1790000000,
+      data: { object: { id: 'pi_forged', object: 'payment_intent', status: 'succeeded' } },
+    })
+    const signingSecret = typeof webhookSecret === 'string' ? webhookSecret : ''
+    const signature = new Stripe('sk_test_local').webhooks.generateTestHeaderString({
+      payload,
+      secret: signingSecret,
+    })
+
+    await expect(verifyStripeWebhook({
+      rawBody: payload,
+      headers: { 'stripe-signature': signature },
+      credentials: { secretKey: 'sk_test_local', webhookSecret },
+    })).rejects.toThrow('Missing Stripe webhook signing secret')
+  })
+
+  it('refuses a missing or blank stripe-signature header', async () => {
+    const payload = JSON.stringify(stripeEvent({ id: 'pi_1', object: 'payment_intent', status: 'succeeded' }))
+
+    await expect(verifyStripeWebhook({
+      rawBody: payload,
+      headers: {},
+      credentials: { secretKey: 'sk_test_local', webhookSecret: 'whsec_real' },
+    })).rejects.toThrow('Missing stripe-signature header')
+
+    await expect(verifyStripeWebhook({
+      rawBody: payload,
+      headers: { 'stripe-signature': '   ' },
+      credentials: { secretKey: 'sk_test_local', webhookSecret: 'whsec_real' },
+    })).rejects.toThrow('Missing stripe-signature header')
+  })
+
+  it('rejects a payload signed with an empty key or wrong key when a real secret is configured', async () => {
+    const payload = JSON.stringify({
+      id: 'evt_control_1',
+      object: 'event',
+      type: 'payment_intent.succeeded',
+      created: 1790000000,
+      data: { object: { id: 'pi_1', object: 'payment_intent', status: 'succeeded' } },
+    })
+    const emptyKeySig = new Stripe('sk_test_local').webhooks.generateTestHeaderString({ payload, secret: '' })
+    const wrongKeySig = new Stripe('sk_test_local').webhooks.generateTestHeaderString({ payload, secret: 'whsec_wrong' })
+
+    await expect(verifyStripeWebhook({
+      rawBody: payload,
+      headers: { 'stripe-signature': emptyKeySig },
+      credentials: { secretKey: 'sk_test_local', webhookSecret: 'whsec_real' },
+    })).rejects.toThrow()
+
+    await expect(verifyStripeWebhook({
+      rawBody: payload,
+      headers: { 'stripe-signature': wrongKeySig },
+      credentials: { secretKey: 'sk_test_local', webhookSecret: 'whsec_real' },
+    })).rejects.toThrow()
+  })
+>>>>>>> 6854da4e2f (fix(gateway_stripe): refuse empty webhook secret on save, health check, and verification (#14420))
 })
