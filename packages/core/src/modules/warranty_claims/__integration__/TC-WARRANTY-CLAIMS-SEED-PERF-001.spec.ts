@@ -17,7 +17,7 @@ import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes
 import { inspectTenantEncryptionSecret } from '@open-mercato/shared/lib/encryption/keyPolicy'
 
 export const integrationMeta = {
-  dependsOnModules: ['warranty_claims', 'sales', 'customers', 'auth', 'directory', 'entities'],
+  dependsOnModules: ['warranty_claims', 'sales', 'customers', 'auth', 'directory', 'entities', 'dictionaries'],
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url))

@@ -52,7 +52,11 @@ import {
   type GeneratedReferenceBatch,
   type GeneratedRegistrationBatch,
 } from './generator'
-import { createSyntheticUpstreamData, loadLinkedUpstreamData } from './links'
+import {
+  createSyntheticUpstreamData,
+  LinkedUpstreamUsageError,
+  loadLinkedUpstreamData,
+} from './links'
 import {
   parseSeedPerfOptions,
   readOwnersFile,
@@ -528,7 +532,9 @@ async function runDatabaseSeed(input: {
           })
         : createSyntheticUpstreamData()
     } catch (error) {
-      setupUsageError = errorMessage(error)
+      if (error instanceof LinkedUpstreamUsageError) {
+        setupUsageError = errorMessage(error)
+      }
       throw error
     }
 

@@ -25,7 +25,7 @@ import { createSyntheticUpstreamData } from '../links'
 import { PERF_V1_PROFILE } from '../profile'
 import { buildPlaceholderRefs } from '../setup'
 import { emptyManifestCounts, type GeneratorContext, type ManifestCounts } from '../types'
-import { compareCounts, verifySeed } from '../verify'
+import { compareCounts, sampleIndices, verifySeed } from '../verify'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
@@ -238,5 +238,77 @@ describe('warranty_claims perfSeed catalog, manifest, and verify', () => {
     })
     expect(badCipherResult.ok).toBe(false)
     expect(badCipherResult.failures.some((msg) => msg.includes('without valid ciphertext shape'))).toBe(true)
+  })
+
+  it('sampleIndices stratifies across claim cycles on Tiers XS/S/M/L without modulo aliasing', () => {
+    for (const total of [400, 4_000, 25_000, 100_000]) {
+      const sampled = sampleIndices(total, 50)
+      expect(sampled).toHaveLength(50)
+      expect(new Set(sampled.map((i) => i % 24)).size).toBe(24)
+      expect(new Set(sampled.map((i) => i % 12)).size).toBe(12)
+      expect(new Set(sampled.map((i) => i % 10)).size).toBe(10)
+      expect(new Set(sampled.map((i) => i % 5)).size).toBe(5)
+      expect(new Set(sampled.map((i) => i % 4)).size).toBe(4)
+    }
+  })
+
+  it('derives linked SKUs and active prefixes dynamically in --link-existing mode and tiny scales', () => {
+    const base = makeCtx(0.01) // 4 primary claims -> no vendor_recovery claims
+    const linkedCtx: GeneratorContext = {
+      ...base,
+      linked: {
+        mode: 'linked',
+        orders: [
+          {
+            id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+            orderNumber: 'ORD-LINKED-1',
+            customerId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+            currencyCode: 'USD',
+            placedAt: '2026-10-01',
+            lines: [
+              {
+                id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
+                orderId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+                productId: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+                variantId: null,
+                sku: 'REAL-SKU-100',
+                productName: 'Real Linked Widget',
+                unitPriceGross: '120.00',
+                quantity: '1',
+              },
+            ],
+          },
+        ],
+        customers: [
+          {
+            id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+            displayName: 'Linked Buyer',
+            primaryEmail: 'buyer@linked.test',
+          },
+        ],
+        customersById: new Map([
+          [
+            'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+            {
+              id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+              displayName: 'Linked Buyer',
+              primaryEmail: 'buyer@linked.test',
+            },
+          ],
+        ]),
+        pools: [],
+        fingerprint: 'fp-linked',
+        summaries: {},
+      },
+    }
+
+    const catalog = buildCatalog(linkedCtx)
+    expect(catalog.searchTerms.common).toContain('REAL-SKU-100')
+    expect(catalog.searchTerms.common).not.toContain('NDS-DRV-400')
+    expect(catalog.searchTerms.prefix).toContain('REAL-SKU')
+    expect(catalog.searchTerms.prefix).not.toContain('NDS-DRV')
+    if (catalog.vendorRecoveryClaims.ids.length === 0) {
+      expect(catalog.searchTerms.prefix).not.toContain('VRC-PERF-0000')
+    }
   })
 })

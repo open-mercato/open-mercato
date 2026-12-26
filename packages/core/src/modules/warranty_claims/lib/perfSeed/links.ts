@@ -207,6 +207,13 @@ export async function decryptUpstreamCustomerRows(input: {
   return decryptedRows
 }
 
+export class LinkedUpstreamUsageError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'LinkedUpstreamUsageError'
+  }
+}
+
 export async function loadLinkedUpstreamData(input: {
   db: PerfSeedDb
   em: EntityManager
@@ -221,38 +228,46 @@ export async function loadLinkedUpstreamData(input: {
   let allowedCustomerIds: string[] | null = null
 
   if (input.salesCatalogPath) {
-    const loaded = await loadUpstreamCatalog(input.salesCatalogPath, {
-      cwd: input.cwd,
-      schema: upstreamCatalogBaseSchema,
-      expectedScope: input.scope,
-      expectedSuite: 'sales',
-    })
-    const pool = extractCatalogReferencePool({
-      key: 'sales_catalog',
-      catalogPath: loaded.catalogPath,
-      catalog: loaded.catalog,
-      extractIds: (catalog) => extractSalesOrderIdsFromCatalog(catalog as Record<string, unknown>),
-      minCount: 1,
-    })
-    pools.push(pool)
-    allowedOrderIds = [...pool.ids]
+    try {
+      const loaded = await loadUpstreamCatalog(input.salesCatalogPath, {
+        cwd: input.cwd,
+        schema: upstreamCatalogBaseSchema,
+        expectedScope: input.scope,
+        expectedSuite: 'sales',
+      })
+      const pool = extractCatalogReferencePool({
+        key: 'sales_catalog',
+        catalogPath: loaded.catalogPath,
+        catalog: loaded.catalog,
+        extractIds: (catalog) => extractSalesOrderIdsFromCatalog(catalog as Record<string, unknown>),
+        minCount: 1,
+      })
+      pools.push(pool)
+      allowedOrderIds = [...pool.ids]
+    } catch (error) {
+      throw new LinkedUpstreamUsageError(error instanceof Error ? error.message : String(error))
+    }
   }
 
   if (input.customersCatalogPath) {
-    const loaded = await loadUpstreamCatalog(input.customersCatalogPath, {
-      cwd: input.cwd,
-      schema: upstreamCatalogBaseSchema,
-      expectedScope: input.scope,
-    })
-    const pool = extractCatalogReferencePool({
-      key: 'customers_catalog',
-      catalogPath: loaded.catalogPath,
-      catalog: loaded.catalog,
-      extractIds: (catalog) => extractCustomerIdsFromCatalog(catalog as Record<string, unknown>),
-      minCount: 1,
-    })
-    pools.push(pool)
-    allowedCustomerIds = [...pool.ids]
+    try {
+      const loaded = await loadUpstreamCatalog(input.customersCatalogPath, {
+        cwd: input.cwd,
+        schema: upstreamCatalogBaseSchema,
+        expectedScope: input.scope,
+      })
+      const pool = extractCatalogReferencePool({
+        key: 'customers_catalog',
+        catalogPath: loaded.catalogPath,
+        catalog: loaded.catalog,
+        extractIds: (catalog) => extractCustomerIdsFromCatalog(catalog as Record<string, unknown>),
+        minCount: 1,
+      })
+      pools.push(pool)
+      allowedCustomerIds = [...pool.ids]
+    } catch (error) {
+      throw new LinkedUpstreamUsageError(error instanceof Error ? error.message : String(error))
+    }
   }
 
   const orderPool = await loadScopedReferenceRows<RawOrderRow>(input.db, {
@@ -262,8 +277,13 @@ export async function loadLinkedUpstreamData(input: {
     columns: ['id', 'order_number', 'customer_entity_id', 'currency_code', 'placed_at', 'created_at'],
     where: allowedOrderIds ? sql`id in (${sql.join(allowedOrderIds)})` : undefined,
     limit: MAX_LINKED_ORDERS,
-    minCount: 1,
+    minCount: 0,
   })
+  if (orderPool.rows.length < 1) {
+    throw new LinkedUpstreamUsageError(
+      `--link-existing expected at least 1 existing rows in sales_orders for tenant=${input.scope.tenantId} org=${input.scope.organizationId}; seed sales first or omit --link-existing.`,
+    )
+  }
   pools.push(orderPool)
 
   const orderCustomerIds = Array.from(
@@ -284,8 +304,13 @@ export async function loadLinkedUpstreamData(input: {
     columns: ['id', 'display_name', 'primary_email'],
     where: customerIdFilter && customerIdFilter.length > 0 ? sql`id in (${sql.join(customerIdFilter)})` : undefined,
     limit: MAX_LINKED_CUSTOMERS,
-    minCount: 1,
+    minCount: 0,
   })
+  if (customerPool.rows.length < 1) {
+    throw new LinkedUpstreamUsageError(
+      `--link-existing expected at least 1 existing rows in customer_entities for tenant=${input.scope.tenantId} org=${input.scope.organizationId}; seed customers first or omit --link-existing.`,
+    )
+  }
   pools.push(customerPool)
 
   const customers = await decryptUpstreamCustomerRows({

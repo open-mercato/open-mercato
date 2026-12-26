@@ -11,8 +11,10 @@ import {
   withPerfSeedLock,
   type TableSchemaInfo,
 } from '@open-mercato/shared/lib/perfSeed'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runPerfSeed, type PerfSeedDeps } from '../run'
 import warrantyClaimsCliCommands from '../../../cli'
+import { LinkedUpstreamUsageError, loadLinkedUpstreamData } from '../links'
 import { ensurePerfSetup, validatePerfSeedScope } from '../setup'
 import { emptyManifestCounts } from '../types'
 import { captureTableCounts, verifySeed } from '../verify'
@@ -31,6 +33,14 @@ jest.mock('@open-mercato/shared/lib/perfSeed', () => {
     countByColumnValues: jest.fn(),
     selectRowsByIds: jest.fn(),
     resolvePerfEncryptionService: jest.fn(() => null),
+  }
+})
+
+jest.mock('../links', () => {
+  const actual = jest.requireActual('../links')
+  return {
+    ...actual,
+    loadLinkedUpstreamData: jest.fn(actual.loadLinkedUpstreamData),
   }
 })
 
@@ -342,6 +352,42 @@ describe('warranty_claims perfSeed run orchestration', () => {
       const driftExit = await runPerfSeed([...baseArgs, '--resume'], makeDeps(out3, err3))
       expect(driftExit).toBe(SEED_PERF_EXIT.usage)
       expect(err3.join('\n')).toContain('Checkpoint inputs changed')
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('classifies LinkedUpstreamUsageError as usage exit and unexpected KMS/DB errors as resumable with reportTelemetryError', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'wc-perf-link-err-'))
+    try {
+      const baseArgs = [
+        '--tenant', SCOPE.tenantId,
+        '--org', SCOPE.organizationId,
+        '--tier', 'XS',
+        '--scale', '0.01',
+        '--anchor', '2026-11-26',
+        '--link-existing',
+        '--out-dir', tmpDir,
+      ]
+
+      ;(reportTelemetryError as jest.Mock).mockClear()
+      ;(loadLinkedUpstreamData as jest.Mock).mockRejectedValueOnce(
+        new LinkedUpstreamUsageError('--link-existing requires at least 1 active sales_orders row'),
+      )
+      const errUsage: string[] = []
+      const usageExit = await runPerfSeed(baseArgs, makeDeps([], errUsage))
+      expect(usageExit).toBe(SEED_PERF_EXIT.usage)
+      expect(reportTelemetryError).not.toHaveBeenCalled()
+
+      ;(reportTelemetryError as jest.Mock).mockClear()
+      ;(loadLinkedUpstreamData as jest.Mock).mockRejectedValueOnce(
+        new Error('KMS decrypt failed: key unavailable'),
+      )
+      const errKms: string[] = []
+      const kmsExit = await runPerfSeed(baseArgs, makeDeps([], errKms))
+      expect(kmsExit).toBe(SEED_PERF_EXIT.resumable)
+      expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+      expect(errKms.join('\n')).toContain('KMS decrypt failed')
     } finally {
       await rm(tmpDir, { recursive: true, force: true })
     }

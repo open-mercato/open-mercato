@@ -211,12 +211,49 @@ export function buildCatalog(ctx: GeneratorContext): WarrantyClaimsPerfCatalog {
     byTypePlain[claimType] = byType[claimType].values
   }
 
+  const linkedSkus =
+    ctx.linked.mode === 'linked'
+      ? Array.from(
+          new Set(
+            ctx.linked.orders
+              .flatMap((order) => order.lines.map((line) => line.sku))
+              .filter((sku): sku is string => typeof sku === 'string' && sku.trim().length > 0),
+          ),
+        )
+      : []
+  const activeSkus =
+    linkedSkus.length > 0
+      ? linkedSkus.slice(0, 4)
+      : ctx.profile.products.slice(0, 4).map((spec) => spec.sku)
+
   const commonTerms = Array.from(
     new Set([
       ...ctx.profile.vendorPolicies.slice(0, 4).map((spec) => spec.vendorName),
-      ...ctx.profile.products.slice(0, 4).map((spec) => spec.sku),
+      ...activeSkus,
       'warranty',
       'return',
+    ]),
+  )
+
+  const skuPrefixes = Array.from(
+    new Set(
+      activeSkus
+        .slice(0, 2)
+        .map((sku) => {
+          const parts = sku.split('-')
+          return parts.length >= 2 ? `${parts[0]}-${parts[1]}` : sku.slice(0, Math.max(3, Math.min(7, sku.length)))
+        })
+        .filter((prefix) => prefix.length > 0),
+    ),
+  )
+
+  const prefixTerms = Array.from(
+    new Set([
+      ...(byType.warranty.values.length > 0 ? ['WTY-PERF-0000'] : []),
+      ...(byType.return.values.length > 0 ? ['RMA-PERF-0000'] : []),
+      ...(byType.core_return.values.length > 0 ? ['COR-PERF-0000'] : []),
+      ...(recoveryIds.values.length > 0 ? ['VRC-PERF-0000'] : []),
+      ...skuPrefixes,
     ]),
   )
 
@@ -266,7 +303,7 @@ export function buildCatalog(ctx: GeneratorContext): WarrantyClaimsPerfCatalog {
     ...(ctx.linked.mode === 'linked' ? { linkedReferences: ctx.linked.summaries } : {}),
     searchTerms: {
       unique: uniqueTerms,
-      prefix: ['WTY-PERF-0000', 'RMA-PERF-0000', 'COR-PERF-0000', 'VRC-PERF-0000', 'NDS-DRV', 'APO-LID'],
+      prefix: prefixTerms,
       common: commonTerms,
       noMatch: [...NO_MATCH_TERMS],
     },

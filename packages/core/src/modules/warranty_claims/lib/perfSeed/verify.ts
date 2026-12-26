@@ -46,13 +46,36 @@ export type VerifyResult = {
 
 export const VERIFY_SAMPLE_SIZE = 50
 
-export function sampleIndices(totalCount: number, size: number = VERIFY_SAMPLE_SIZE): number[] {
-  const indices = new Set<number>()
+export function sampleIndices(
+  totalCount: number,
+  size: number = VERIFY_SAMPLE_SIZE,
+  cycle: number = 120,
+): number[] {
+  if (totalCount <= 0 || size <= 0) return []
   const total = Math.min(size, totalCount)
-  for (let position = 0; position < total; position += 1) {
-    indices.add(Math.floor((position * totalCount) / total))
+  if (total === totalCount) {
+    return Array.from({ length: totalCount }, (_, index) => index)
   }
-  return Array.from(indices)
+  const indices = new Set<number>()
+  for (let position = 0; position < total; position += 1) {
+    const bucketStart = Math.floor((position * totalCount) / total)
+    const bucketEnd = Math.max(bucketStart + 1, Math.floor(((position + 1) * totalCount) / total))
+    const bucketWidth = bucketEnd - bucketStart
+    const effectiveCycle =
+      bucketWidth >= cycle
+        ? Math.max(1, Math.trunc(cycle))
+        : bucketWidth >= 24
+          ? 24
+          : bucketWidth
+    const desiredResidue = position % effectiveCycle
+    const delta = (desiredResidue - (bucketStart % effectiveCycle) + effectiveCycle) % effectiveCycle
+    const candidate =
+      delta < bucketWidth
+        ? bucketStart + delta
+        : bucketStart + (position % bucketWidth)
+    indices.add(candidate)
+  }
+  return Array.from(indices).sort((a, b) => a - b)
 }
 
 export type CountComparison = {
@@ -250,6 +273,7 @@ export async function verifySeed(input: {
   const guideRows = refBatch.rows.warranty_claim_troubleshooting_guides
 
   const scopeFilter = { tenantId: ctx.scope.tenantId, organizationId: ctx.scope.organizationId }
+  const decryptScope = service ? { ...ctx.scope, encryptionService: service } : ctx.scope
 
   let checkedRows = 0
 
@@ -259,7 +283,7 @@ export async function verifySeed(input: {
       WarrantyClaim,
       { ...scopeFilter, id: { $in: claimRows.map((row) => String(row.id)) }, deletedAt: null },
       {},
-      ctx.scope,
+      decryptScope,
     )
     const byId = new Map(loaded.map((row) => [row.id, row as unknown as Record<string, unknown>]))
     const numericCols = new Set(['total_claimed_amount', 'total_approved_amount', 'total_recovered_amount'])
@@ -294,7 +318,7 @@ export async function verifySeed(input: {
       WarrantyClaimLine,
       { ...scopeFilter, id: { $in: lineRows.map((row) => String(row.id)) }, deletedAt: null },
       {},
-      ctx.scope,
+      decryptScope,
     )
     const byId = new Map(loaded.map((row) => [row.id, row as unknown as Record<string, unknown>]))
     const numericCols = new Set(['credit_amount', 'restocking_fee', 'core_charge_amount', 'core_credit_amount'])
@@ -331,7 +355,7 @@ export async function verifySeed(input: {
       WarrantyClaimEvent,
       { ...scopeFilter, id: { $in: eventRows.map((row) => String(row.id)) } },
       {},
-      ctx.scope,
+      decryptScope,
     )
     const byId = new Map(loaded.map((row) => [row.id, row as unknown as Record<string, unknown>]))
     for (const expectedRow of eventRows) {
@@ -358,7 +382,7 @@ export async function verifySeed(input: {
       WarrantyClaimRegistration,
       { ...scopeFilter, id: { $in: registrationRows.map((row) => String(row.id)) }, deletedAt: null },
       {},
-      ctx.scope,
+      decryptScope,
     )
     const byId = new Map(loaded.map((row) => [row.id, row as unknown as Record<string, unknown>]))
     for (const expectedRow of registrationRows) {
@@ -386,7 +410,7 @@ export async function verifySeed(input: {
       WarrantyVendorPolicy,
       { ...scopeFilter, id: { $in: vendorPolicyRows.map((row) => String(row.id)) }, deletedAt: null },
       {},
-      ctx.scope,
+      decryptScope,
     )
     const byId = new Map(loaded.map((row) => [row.id, row as unknown as Record<string, unknown>]))
     const numericCols = new Set(['recovery_rate_pct'])
@@ -415,7 +439,7 @@ export async function verifySeed(input: {
       WarrantyTroubleshootingGuide,
       { ...scopeFilter, id: { $in: guideRows.map((row) => String(row.id)) }, deletedAt: null },
       {},
-      ctx.scope,
+      decryptScope,
     )
     const byId = new Map(loaded.map((row) => [row.id, row as unknown as Record<string, unknown>]))
     for (const expectedRow of guideRows) {

@@ -121,7 +121,11 @@ export async function ensurePerfSetup(
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
   })
-  if (!settings) {
+  if (settings && settings.deletedAt != null) {
+    settings.deletedAt = null
+    settings.updatedAt = now
+    createdSettings = 1
+  } else if (!settings) {
     settings = em.create(WarrantyClaimSettings, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
