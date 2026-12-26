@@ -1,4 +1,4 @@
-import { GET } from '../modules/onboarding/api/get/onboarding/verify'
+import { POST } from '../modules/onboarding/api/verify/route'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { validateDeclaredDatabaseBinding } from '@open-mercato/shared/lib/db/declarations'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
@@ -9,6 +9,12 @@ jest.mock('next/server', () => ({ ...jest.requireActual<typeof import('next/serv
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/db/declarations', () => ({ validateDeclaredDatabaseBinding: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/modules/registry', () => ({ getModules: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/auth/passwordHasher', () => ({
+  getPasswordHasher: () => ({ hash: jest.fn(async () => 'hashed-owner-password') }),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  loadDictionary: jest.fn(async () => ({})),
+}))
 jest.mock('@open-mercato/core/modules/auth/lib/setup-app', () => ({ setupInitialTenant: jest.fn() }))
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service')
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/consentClientIp', () => ({ resolveConsentClientIp: jest.fn() }))
@@ -99,11 +105,26 @@ describe('onboarding verify integration env preset isolation (#13871)', () => {
         markCompleted: jest.fn().mockResolvedValue(true),
       } as never))
 
-      const request = new Request(`https://example.com/api/onboarding/onboarding/verify?token=${'b'.repeat(64)}`)
-      const response = await GET(request)
+      const request = new Request('https://example.com/api/onboarding/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          token: 'b'.repeat(64),
+          firstName: 'Stranger',
+          lastName: 'Signup',
+          organizationName: 'Stranger Org',
+          password: 'OwnerPassword1!',
+          confirmPassword: 'OwnerPassword1!',
+        }),
+      })
+      const response = await POST(request)
 
-      expect(response.status).toBe(307)
-      expect(response.headers.get('location')).toBe(`https://example.com/onboarding/preparing?tenant=${tenantId}`)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({
+        ok: true,
+        tenantId,
+        redirectUrl: `/onboarding/preparing?tenant=${tenantId}`,
+      })
       expect(seedDefaults).toHaveBeenCalledTimes(1)
       expect(seenSources).toEqual(['self-service'])
       expect(applyIntegrationPresets).not.toHaveBeenCalled()

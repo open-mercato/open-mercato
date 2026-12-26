@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -218,6 +219,12 @@ async function PUT(req: Request) {
     if (!access.allowed) {
       throw forbidden(context.translate('staff.errors.forbidden', 'Forbidden'))
     }
+    await requireTenantWideWriteAccess({
+      container: context.container,
+      userId: context.actorId,
+      tenantId: context.tenantId,
+      features: [MANAGE_FEATURE],
+    })
     const grantedFeatures = access.grantedFeatures
 
     const rawBody = await readJsonSafe<Record<string, unknown>>(req, {})

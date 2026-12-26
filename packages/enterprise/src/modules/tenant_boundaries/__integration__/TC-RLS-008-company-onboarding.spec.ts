@@ -86,8 +86,6 @@ test.describe('TC-RLS-008: self-service company onboarding on restricted FORCE R
         await page.getByLabel('First name').fill('QA')
         await page.getByLabel('Last name').fill('Operator')
         await page.getByLabel('Organization name').fill(`QA Workspace ${stamp}`)
-        await page.getByLabel('Password', { exact: true }).fill(password)
-        await page.getByLabel('Confirm password').fill(password)
         await page.locator('#terms').click()
         await page.getByRole('button', { name: 'Send verification email' }).click()
         await expect(page.getByRole('status')).toContainText('Check your inbox')
@@ -97,7 +95,12 @@ test.describe('TC-RLS-008: self-service company onboarding on restricted FORCE R
 
         const verifyUrl = await waitForOnboardingVerificationLink(email, emailCapturePath)
         await page.goto(verifyUrl.pathname + verifyUrl.search)
-        await expect(page).toHaveURL(/\/(?:onboarding\/preparing|login)\?tenant=[a-f0-9-]+/i)
+        await expect(page).toHaveURL(/\/onboarding\/verify\?token=/)
+        await expect(page.locator('form[data-verify-ready="1"]')).toBeVisible()
+        await page.getByLabel('Password', { exact: true }).fill(password)
+        await page.getByLabel('Confirm password').fill(password)
+        await page.getByRole('button', { name: 'Activate workspace' }).click()
+        await expect(page).toHaveURL(/\/(?:onboarding\/preparing|login)\?tenant=[a-f0-9-]+/i, { timeout: 60_000 })
         await expect.poll(() => readWorkspace(email), { timeout: 150_000 }).toMatchObject({
           status: 'completed',
           tenant_id: expect.any(String),

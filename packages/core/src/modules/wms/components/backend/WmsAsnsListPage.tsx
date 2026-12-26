@@ -14,6 +14,7 @@ import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
@@ -31,7 +32,7 @@ import { extensionPoints } from '@open-mercato/core/modules/wms/extension-points
 import { CreateAsnDialog } from './CreateAsnDialog'
 import { asnStatusVariant } from './inboundStatusUi'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
-import { loadWarehouseOptions, resolveWarehouseLabel } from './inventoryMutationLoaders'
+import { loadWarehouseOptions, resolveWarehouseLabels } from './inventoryMutationLoaders'
 
 type AsnRow = {
   id: string
@@ -70,8 +71,17 @@ export default function WmsAsnsListPage() {
   const [warehouseId, setWarehouseId] = React.useState('')
   const [warehouseOptions, setWarehouseOptions] = React.useState<Array<{ value: string; label: string }>>([])
   const [warehouseLabels, setWarehouseLabels] = React.useState<Record<string, string>>({})
+  const requestedWarehouseIdsRef = React.useRef<Set<string>>(new Set())
+  const mountedRef = React.useRef(true)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'expectedAt', desc: false }])
   const [createOpen, setCreateOpen] = React.useState(false)
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   React.useEffect(() => {
     setStatusFilter(statusFromUrl)
@@ -116,31 +126,43 @@ export default function WmsAsnsListPage() {
   })
 
   React.useEffect(() => {
-    const ids = Array.from(
+    const missingIds = Array.from(
       new Set(
         (asnsQuery.data?.items ?? [])
           .map((row) => row.warehouse_id)
-          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+          .filter(
+            (id): id is string =>
+              typeof id === 'string' &&
+              id.length > 0 &&
+              !requestedWarehouseIdsRef.current.has(id),
+          ),
       ),
     )
-    if (ids.length === 0) return
-    let cancelled = false
-    void Promise.all(ids.map(async (id) => [id, await resolveWarehouseLabel(id)] as const)).then(
-      (entries) => {
-        if (cancelled) return
-        setWarehouseLabels((prev) => {
-          const next = { ...prev }
-          for (const [id, label] of entries) {
-            if (label) next[id] = label
+    if (missingIds.length === 0) return
+    for (const id of missingIds) requestedWarehouseIdsRef.current.add(id)
+    void resolveWarehouseLabels(missingIds)
+      .then((labels) => {
+        if (!mountedRef.current) return
+        const resolvedLabels: Record<string, string> = {}
+        let hasLabels = false
+        for (const id of missingIds) {
+          const label = labels[id] ?? labels[id.trim()]
+          if (label) {
+            resolvedLabels[id] = label
+            hasLabels = true
+          } else {
+            requestedWarehouseIdsRef.current.delete(id)
           }
-          return next
-        })
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [asnsQuery.data?.items])
+        }
+        if (!hasLabels) return
+        setWarehouseLabels((prev) => ({ ...prev, ...resolvedLabels }))
+      })
+      .catch((error) => {
+        if (!(error instanceof ForbiddenError)) {
+          for (const id of missingIds) requestedWarehouseIdsRef.current.delete(id)
+        }
+      })
+  }, [asnsQuery.data?.items, asnsQuery.dataUpdatedAt])
 
   const statusLabel = React.useCallback(
     (status: string) => t(`wms.backend.asns.status.${status}`, status),
