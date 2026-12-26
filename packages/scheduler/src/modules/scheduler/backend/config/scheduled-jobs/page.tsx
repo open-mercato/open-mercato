@@ -148,6 +148,12 @@ export default function SchedulerPage() {
         flash(t('scheduler.success.deleted', 'Schedule deleted successfully'), 'success')
         fetchSchedules()
       } catch (error) {
+        const status = (error as { status?: unknown } | null)?.status
+        if (status === 404) {
+          flash(t('scheduler.error.not_found', 'Schedule not found'), 'error')
+          fetchSchedules()
+          return
+        }
         flash(t('scheduler.error.delete_failed', 'Failed to delete schedule'), 'error')
       }
     },
