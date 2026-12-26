@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 221 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 223 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -17,6 +17,8 @@ This catalog indexes 221 focused lessons. Route the task first, then read only r
 - Run `yarn lessons:check` before committing.
 
 ## Catalog
+
+- [Opt into local 403 handling before formatting API refusals](lessons/local-403-handling-before-formatting.md) — area:backend-ui,testing; module:workflows,ui; topic:validation-errors,authenticated-api,browser-regressions
 
 - [Exclude deleted rows from aggregate eligibility decisions](lessons/exclude-deleted-rows-from-aggregate-eligibility.md) — area:module-data,testing; module:sales; topic:soft-delete,aggregate-validation,workflow-guards,testing
 

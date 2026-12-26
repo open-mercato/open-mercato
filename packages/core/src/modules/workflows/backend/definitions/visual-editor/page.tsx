@@ -2131,7 +2131,7 @@ function ScopedVisualEditor() {
           buildOptimisticLockHeader(updatedAt),
           () => apiCall<{ data: any; error?: string }>(`/api/workflows/definitions/${definitionId}`, {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'x-om-forbidden-redirect': '0' },
             body: JSON.stringify(updateBody),
           }),
         )
