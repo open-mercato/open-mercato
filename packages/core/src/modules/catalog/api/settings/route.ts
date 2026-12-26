@@ -3,10 +3,15 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+<<<<<<< HEAD
 import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
+=======
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -86,7 +91,17 @@ async function GET(req: Request) {
 async function PUT(req: Request) {
   try {
     const context = await resolveSettingsContext(req)
+<<<<<<< HEAD
     const body = bodySchema.parse(await req.json())
+=======
+    await requireTenantWideWriteAccess({
+      container: context.container,
+      userId: context.auth.sub,
+      tenantId: context.tenantId,
+      features: ['catalog.settings.manage'],
+    })
+    let body = bodySchema.parse(await req.json())
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 
     const guardResult = await validateCrudMutationGuard(context.container, {
       tenantId: context.tenantId,

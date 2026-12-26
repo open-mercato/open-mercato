@@ -39,6 +39,9 @@ const createConfigRegistration = () => asFunction(({ scope }: { scope: AppContai
 }).inject((scope) => ({ scope })).scoped().proxy().disposer((service) => { configDisposed(service) })
 const container = createContainer().register({
   commandOptimisticLockGuardService: asValue({ enforce: guardEnforce }),
+  rbacService: asValue({
+    resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+  }),
   moduleConfigService: createConfigRegistration(),
   em: asValue(em),
   cache: asValue({

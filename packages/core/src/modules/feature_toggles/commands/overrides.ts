@@ -8,7 +8,21 @@ import { buildChanges } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { FeatureTogglesService } from '../lib/feature-flag-check'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+<<<<<<< HEAD
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { badRequest, conflict, CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  optimisticLockConflictFromUniqueViolation,
+  readOptimisticLockExpected,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 
 type OverrideSnapshot = {
   id: string | null
@@ -52,6 +66,13 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
   },
   async execute(rawInput, ctx) {
     const input = processedChangeOverrideStateSchema.parse(rawInput)
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: ctx.auth?.tenantId ?? input.tenantId,
+      features: ['feature_toggles.manage'],
+      systemActor: ctx.systemActor === true,
+    })
     const em = ctx.container.resolve('em') as EntityManager
     const toggle = await em.findOne(FeatureToggle, { id: input.toggleId, deletedAt: null })
     if (!toggle) {

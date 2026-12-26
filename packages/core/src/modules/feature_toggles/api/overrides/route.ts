@@ -5,6 +5,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getOverrides } from '../../lib/queries'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import {
@@ -95,6 +96,13 @@ export async function PUT(req: Request) {
         error: 'Tenant context required. Please select a tenant.'
       }, { status: 400 })
     }
+
+    await requireTenantWideWriteAccess({
+      container: ctx.container,
+      userId: ctx.auth?.sub,
+      tenantId: scope.tenantId,
+      features: ['feature_toggles.manage'],
+    })
 
     // Optimistic lock: refuse a stale override overwrite when two admins edit the
     // same global toggle override in parallel. Only enforced when an override row

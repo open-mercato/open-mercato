@@ -2,10 +2,15 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslationsRouteContext, resolveTranslationsActorId } from '@open-mercato/core/modules/translations/api/context'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+<<<<<<< HEAD
 import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
+=======
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 import { isValidIso639 } from '@open-mercato/shared/lib/i18n/iso639'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -29,6 +34,13 @@ async function PUT(req: Request) {
     const context = await resolveTranslationsRouteContext(req)
     const body = bodySchema.parse(await req.json())
     const uniqueLocales = [...new Set(body.locales.map((l) => l.toLowerCase().trim()))]
+
+    await requireTenantWideWriteAccess({
+      container: context.container,
+      userId: context.auth.sub,
+      tenantId: context.tenantId,
+      features: ['translations.manage_locales'],
+    })
 
     const guardUserId = resolveTranslationsActorId(context.auth)
     const guardResult = await validateCrudMutationGuard(context.container, {

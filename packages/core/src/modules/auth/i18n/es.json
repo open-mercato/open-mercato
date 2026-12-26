@@ -494,6 +494,7 @@
   "auth.email.resetPassword.preview": "Restablecer tu contraseña",
   "auth.email.resetPassword.subject": "Restablecer tu contraseña",
   "auth.email.resetPassword.title": "Restablecer tu contraseña",
+  "auth.errors.tenantWideWriteRequiresAllOrganizations": "Cambiar este ajuste de todo el inquilino requiere acceso a todas las organizaciones.",
   "auth.login.brandName": "Open Mercato",
   "auth.login.errors.crossSiteRequest": "Esta solicitud de inicio de sesión no procede de esta aplicación. Abre la página de inicio de sesión e inténtalo de nuevo.",
   "auth.login.errors.generic": "Se produjo un error. Inténtalo de nuevo.",

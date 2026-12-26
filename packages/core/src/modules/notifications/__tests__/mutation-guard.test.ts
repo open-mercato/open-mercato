@@ -148,6 +148,14 @@ describe('notification write routes run the mutation guard registry', () => {
     serviceMock.markAllAsRead.mockResolvedValue(3)
     saveNotificationDeliveryConfigMock.mockResolvedValue(undefined)
     resolveNotificationDeliveryConfigMock.mockResolvedValue({ strategies: {} })
+    container.resolve.mockImplementation((token: string) => {
+      if (token === 'rbacService') {
+        return {
+          resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+        }
+      }
+      return undefined
+    })
   })
 
   it('guards create (POST /api/notifications)', async () => {
@@ -389,6 +397,14 @@ describe('notification write routes fail closed on an unresolved tenant', () => 
     getAuthFromRequestMock.mockImplementation(async () => ({ ...resolvedAuth }))
     runAfterSuccessMock.mockResolvedValue(undefined)
     runRouteMutationGuardsMock.mockResolvedValue({ ok: true, runAfterSuccess: runAfterSuccessMock })
+    container.resolve.mockImplementation((token: string) => {
+      if (token === 'rbacService') {
+        return {
+          resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+        }
+      }
+      return undefined
+    })
   })
 
   describe.each(tenantlessAuths)('%s', (_label, auth) => {
