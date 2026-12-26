@@ -13,6 +13,7 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
+  clearInventoryFixtureStock,
   createCrudFixture,
   ensureRoleFeatures,
   postAction,
@@ -37,6 +38,7 @@ type FixtureIds = {
   productId: string | null
   warehouseId: string | null
   locationId: string | null
+  variantId: string | null
   profileId: string | null
 }
 
@@ -67,7 +69,7 @@ test.describe('TC-WMS-039: Inventory console shows serial numbers', () => {
     const suffix = randomUUID().slice(0, 8)
     const locationCode = `SN-BIN-${suffix}`
     const serials = [`SN-A-${suffix}`, `SN-B-${suffix}`]
-    const ids: FixtureIds = { productId: null, warehouseId: null, locationId: null, profileId: null }
+    const ids: FixtureIds = { variantId: null, productId: null, warehouseId: null, locationId: null, profileId: null }
     const restoreAdminAcl = await ensureRoleFeatures(
       request,
       superadminToken,
@@ -86,6 +88,7 @@ test.describe('TC-WMS-039: Inventory console shows serial numbers', () => {
         name: `TC-WMS-039 Variant ${suffix}`,
         sku: `TCW39-${suffix}`,
       })
+      ids.variantId = variantId
       ids.warehouseId = await createCrudFixture(request, adminToken, '/api/wms/warehouses', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
@@ -171,11 +174,15 @@ test.describe('TC-WMS-039: Inventory console shows serial numbers', () => {
       await expect(movementsPageRow).toHaveCount(1, { timeout: 15_000 })
       await expect(movementsPageRow.getByRole('cell', { name: serials[0], exact: true })).toBeVisible()
     } finally {
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', ids.profileId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', ids.locationId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', ids.warehouseId)
-      await deleteCatalogProductIfExists(request, adminToken, ids.productId)
-      await restoreAdminAcl()
+      try {
+        await clearInventoryFixtureStock(request, adminToken, ids)
+      } finally {
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', ids.profileId)
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', ids.locationId)
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', ids.warehouseId)
+        await deleteCatalogProductIfExists(request, adminToken, ids.productId)
+        await restoreAdminAcl()
+      }
     }
   })
 })

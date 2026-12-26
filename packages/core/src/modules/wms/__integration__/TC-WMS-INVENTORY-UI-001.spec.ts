@@ -14,6 +14,7 @@ import {
   getTokenScope,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
+  clearInventoryFixtureStock,
   createCrudFixture,
   ensureRoleFeatures,
   fetchBalance,
@@ -54,6 +55,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
     )
 
     let productId: string | null = null
+    let variantId: string | null = null
     let warehouseId: string | null = null
     let locationId: string | null = null
     let profileId: string | null = null
@@ -68,7 +70,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         title: `TC-WMS-INV-UI Adjust ${suffix}`,
         sku: `TCIUI-P-${suffix}`,
       })
-      const variantId = await createVariantFixture(request, adminToken, {
+      variantId = await createVariantFixture(request, adminToken, {
         productId,
         name: `TC-WMS-INV-UI Variant ${suffix}`,
         sku: variantSku,
@@ -173,11 +175,15 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
       const received = await fetchBalance(request, adminToken, warehouseId, variantId)
       expect(toNumber(received?.quantity_on_hand)).toBe(adjustDelta + 1.25)
     } finally {
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-      await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
+      try {
+        await clearInventoryFixtureStock(request, adminToken, { warehouseId, locationId, variantId })
+      } finally {
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+        await deleteCatalogProductIfExists(request, adminToken, productId)
+        await restoreAdminAcl()
+      }
     }
   })
 
