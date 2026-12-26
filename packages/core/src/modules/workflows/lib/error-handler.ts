@@ -25,6 +25,8 @@ import { WorkflowInstance } from '../data/entities'
 import { logWorkflowEvent } from './event-logger'
 import { readWorkflowErrorHandler } from './error-routing'
 import { findDefinitionForInstance } from './find-definition'
+import { resolveErrorHandlerInitiatedBy } from './unattended-initiator'
+import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
 import type { WorkflowActivityJob, WorkflowActivityJobErrorHandler } from './activity-queue-types'
 import { WORKFLOW_ACTIVITIES_QUEUE_NAME } from './activity-queue-types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -149,6 +151,8 @@ export async function runWorkflowErrorHandler(
     return null
   }
 
+  assertTrustedEventTriggerIdentity(failedInstance)
+
   const { startWorkflow, executeWorkflow } = await import('./workflow-executor')
 
   const handlerInstance = await startWorkflow(em, {
@@ -160,6 +164,10 @@ export async function runWorkflowErrorHandler(
       contextSnapshot: payload.contextSnapshot,
     },
     metadata: {
+      initiatedBy: resolveErrorHandlerInitiatedBy(
+        failedInstance.metadata?.initiatedBy,
+        payload.workflowInstanceId,
+      ),
       labels: {
         errorHandlerForInstanceId: payload.workflowInstanceId,
       },

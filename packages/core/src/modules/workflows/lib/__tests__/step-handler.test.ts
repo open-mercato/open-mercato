@@ -519,6 +519,57 @@ describe('Step Handler (Unit Tests)', () => {
   // ============================================================================
 
   describe('executeStep - USER_TASK step', () => {
+<<<<<<< HEAD
+=======
+    test.each([undefined, {}, { initiatedBy: '' }, { initiatedBy: '  ' }, { initiatedBy: 'trigger:event-id' }, { initiatedBy: '  trigger:event-id  ' }, { initiatedBy: 'error-handler:failed-1' }, { initiatedBy: 'process:exec-1' }, { initiatedBy: 'api_key:test-key' }, { initiatedBy: '  api_key:test-key  ' }])('missing initiator metadata cannot use editable context (%p)', (metadata) => {
+      const instance = { ...mockInstance, metadata } as WorkflowInstance
+      expect(interpolateVariables('{{workflow.initiatedBy}}', {
+        initiatedBy: 'other-user', workflow: { initiatedBy: 'other-user' },
+      }, instance)).toBe('')
+    })
+
+    test('checkout customer task belongs to the initiating user in the instance scope', async () => {
+      const checkout = workflowsConfig.workflows.find((entry) => entry.workflowId === 'workflows.checkout-demo')!
+      const definition = { ...mockDefinition, definition: checkout.definition } as WorkflowDefinition
+      const initiator = '00000000-0000-4000-8000-000000000005'
+      const otherUser = '00000000-0000-4000-8000-000000000006'
+      mockEm.findOne.mockResolvedValue(definition)
+      mockEm.create.mockImplementation((_entity, data) => data)
+      const instance = {
+        ...mockInstance,
+        metadata: { initiatedBy: initiator },
+        context: { initiatedBy: otherUser, workflow: { initiatedBy: otherUser } },
+      } as WorkflowInstance
+
+      const result = await stepHandler.executeStep(mockEm, instance, 'customer_info', {
+        workflowContext: instance.context,
+        userId: otherUser,
+      })
+
+      expect(result.waitReason).toBe('USER_TASK')
+      const taskData = mockEm.create.mock.calls.find(([, data]) => 'assignedTo' in data)?.[1]
+      expect(taskData).toMatchObject({
+        assignedTo: initiator,
+        assignedToRoles: null,
+        assigneeKind: 'user',
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      })
+      const task = { ...taskData, id: 'checkout-task', claimedBy: null, entityBindings: [] } as TaskFacts
+      const principal: BackofficeTaskPrincipal = {
+        kind: 'backoffice', userId: initiator, tenantId: testTenantId,
+        organizationIds: [testOrgId], roleNames: [], grantedFeatures: [], isSuperAdmin: false,
+      }
+      const access = (actor: BackofficeTaskPrincipal) => decideTaskVisibility(
+        actor, task, new Map(), { businessContextEnabled: true },
+      )
+      expect(access(principal).actable).toBe(true)
+      expect(access({ ...principal, userId: otherUser, isSuperAdmin: true }).actable).toBe(false)
+      expect(access({ ...principal, tenantId: 'other-tenant' }).actable).toBe(false)
+      expect(access({ ...principal, organizationIds: ['other-org'] }).actable).toBe(false)
+    })
+
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
     test('should execute USER_TASK step and enter waiting state', async () => {
       // Need two calls to findOne - one in enterStep, one in executeStep
       mockEm.findOne
