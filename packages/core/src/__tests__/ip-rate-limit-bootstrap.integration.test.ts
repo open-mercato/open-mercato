@@ -22,7 +22,7 @@ jest.mock('@open-mercato/events/index', () => jest.requireActual('../../../event
 jest.mock('@open-mercato/cache', () => ({
   createCacheService: () => ({ close: jest.fn().mockResolvedValue(undefined) }),
   runWithCacheTenant: (_tenant: string | null, run: () => unknown) => run(),
-}), { virtual: true })
+}))
 jest.mock('@open-mercato/search/fulltext/provider', () => ({
   prepareFulltextProvider: jest.fn(async () => null),
   prepareLegacyFulltextProvider: jest.fn(async () => null),
