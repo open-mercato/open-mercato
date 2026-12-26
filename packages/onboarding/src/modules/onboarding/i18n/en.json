@@ -41,6 +41,8 @@
   "onboarding.errors.emailInvalid": "Enter a valid work email.",
   "onboarding.errors.emailSendFailed": "We could not send the verification email. Please try again or contact support.",
   "onboarding.errors.firstNameRequired": "First name is required.",
+  "onboarding.errors.jurisdictionBlocked": "We are unable to provide services for this signup.",
+  "onboarding.errors.jurisdictionScreeningUnavailable": "Self-service signup is temporarily unavailable. Please try again later.",
   "onboarding.errors.lastNameRequired": "Last name is required.",
   "onboarding.errors.marketingLabelMismatch": "The marketing consent wording has changed. Reload the page and review it before submitting.",
   "onboarding.errors.organizationNameRequired": "Organization name is required.",

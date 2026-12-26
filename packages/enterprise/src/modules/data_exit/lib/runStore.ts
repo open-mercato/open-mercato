@@ -945,6 +945,10 @@ export async function approveErasureRun(
     now?: Date
   },
 ): Promise<DataExitRun> {
+  const approverUserId = typeof input.approverUserId === 'string' ? input.approverUserId.trim() : ''
+  if (!approverUserId || approverUserId.toLowerCase().startsWith('api_key:')) {
+    throw new DataExitError('api_key_approval_forbidden', 'API keys cannot approve erasure requests')
+  }
   const now = input.now ?? new Date()
   return em.fork().transactional(async (tx) => {
     const run = await tx.findOne(
@@ -965,11 +969,18 @@ export async function approveErasureRun(
       await tx.flush()
       throw new DataExitError('approval_expired', 'Approval window has expired')
     }
-    if (run.requestedByUserId && run.requestedByUserId === input.approverUserId) {
+    const requesterUserId = typeof run.requestedByUserId === 'string' ? run.requestedByUserId.trim() : ''
+    if (!requesterUserId) {
+      throw new DataExitError(
+        'approval_requester_unknown',
+        'Erasure request has no recorded requester and cannot be approved',
+      )
+    }
+    if (requesterUserId.toLowerCase() === approverUserId.toLowerCase()) {
       throw new DataExitError('self_approval_forbidden', 'Requester cannot approve their own erasure request')
     }
     run.status = 'queued'
-    run.approvedByUserId = input.approverUserId
+    run.approvedByUserId = approverUserId
     run.approvedAt = now
     run.approvalExpiresAt = null
     run.planHash = input.freshPlanDigest
@@ -1001,11 +1012,18 @@ export async function rejectErasureRun(
     if (run.status !== 'pending_approval') {
       throw new DataExitError('not_pending_approval', 'Erasure run is not awaiting approval')
     }
-    if (run.requestedByUserId && run.requestedByUserId === input.rejectorUserId) {
+    const rejectorUserId = typeof input.rejectorUserId === 'string' ? input.rejectorUserId.trim() : ''
+    if (!rejectorUserId || rejectorUserId.toLowerCase().startsWith('api_key:')) {
+      throw new DataExitError('api_key_approval_forbidden', 'API keys cannot reject erasure requests')
+    }
+    // Legacy or unowned-key runs with requestedByUserId = null cannot be approved,
+    // but a human approver may still reject (cancel) them so the subject is not stranded.
+    const requesterUserId = typeof run.requestedByUserId === 'string' ? run.requestedByUserId.trim() : ''
+    if (requesterUserId && requesterUserId.toLowerCase() === rejectorUserId.toLowerCase()) {
       throw new DataExitError('self_approval_forbidden', 'Requester cannot reject their own erasure request')
     }
     run.status = 'cancelled'
-    run.rejectedByUserId = input.rejectorUserId
+    run.rejectedByUserId = rejectorUserId
     run.rejectedAt = now
     run.finishedAt = now
     run.errorCode = input.reasonCode

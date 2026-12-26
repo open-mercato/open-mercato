@@ -10,6 +10,8 @@ import type { TriggerScheduleResult } from '../../commands/trigger.js'
 import type { ScheduleTriggerInput } from '../../data/validators.js'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveScheduleRequestScope } from '../../lib/scheduleAccess.js'
 
 const logger = createLogger('scheduler').child({ component: 'trigger' })
 
@@ -48,17 +50,35 @@ export async function POST(req: NextRequest) {
     // the validation message and the command never sees unvalidated input.
     const input = scheduleTriggerSchema.parse(body)
 
-    // Null organization scope is the supported non-CRUD shape (see
-    // `ensureOrganizationScope`), and the scheduler's own worker and
-    // `localSchedulerService` build their contexts the same way. The trigger
-    // command performs its isolation through `resolveScheduleAccess` on the loaded
-    // row, so the only consumer of these fields is the action-log row's scope.
+    let resolvedScope: Awaited<ReturnType<typeof resolveScheduleRequestScope>>
+    try {
+      resolvedScope = await resolveScheduleRequestScope({
+        container,
+        auth,
+        request: req,
+      })
+    } catch (scopeError) {
+      logger.error('Failed to resolve organization scope for manual trigger', { err: scopeError })
+      try {
+        getTelemetryRuntime()?.reportError(scopeError, {
+          module: 'scheduler',
+          code: 'scheduler.trigger_scope_resolution_failed',
+        })
+      } catch (telemetryError) {
+        logger.warn('Failed to report trigger scope error to telemetry', { err: telemetryError })
+      }
+      return NextResponse.json(
+        { error: translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') },
+        { status: 500 },
+      )
+    }
+
     const ctx: CommandRuntimeContext = {
       container,
-      auth,
-      organizationScope: null,
-      selectedOrganizationId: auth.orgId ?? null,
-      organizationIds: auth.orgId ? [auth.orgId] : null,
+      auth: resolvedScope.auth,
+      organizationScope: resolvedScope.organizationScope,
+      selectedOrganizationId: resolvedScope.selectedOrganizationId,
+      organizationIds: resolvedScope.organizationIds,
       request: req,
     }
 
@@ -163,6 +183,7 @@ export const openApi: OpenApiRouteDoc = {
             'Trigger deliberately blocked by a before command interceptor. The interceptor chooses the status (any 4xx/5xx) and may replace the body.',
           schema: errorResponseSchema,
         },
+        { status: 500, description: 'Failed to resolve organization scope', schema: errorResponseSchema },
       ],
     },
   },

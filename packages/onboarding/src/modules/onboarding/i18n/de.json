@@ -41,6 +41,8 @@
   "onboarding.errors.emailInvalid": "Geben Sie eine gültige geschäftliche E-Mail-Adresse ein.",
   "onboarding.errors.emailSendFailed": "Die Bestätigungs-E-Mail konnte nicht gesendet werden. Bitte versuchen Sie es erneut oder kontaktieren Sie den Support.",
   "onboarding.errors.firstNameRequired": "Vorname ist erforderlich.",
+  "onboarding.errors.jurisdictionBlocked": "Wir können für diese Registrierung keine Dienste bereitstellen.",
+  "onboarding.errors.jurisdictionScreeningUnavailable": "Die Self-Service-Registrierung ist vorübergehend nicht verfügbar. Bitte versuchen Sie es später erneut.",
   "onboarding.errors.lastNameRequired": "Nachname ist erforderlich.",
   "onboarding.errors.marketingLabelMismatch": "Der Text zur Werbeeinwilligung hat sich geändert. Laden Sie die Seite neu und lesen Sie den Text vor dem Absenden.",
   "onboarding.errors.organizationNameRequired": "Organisationsname ist erforderlich.",

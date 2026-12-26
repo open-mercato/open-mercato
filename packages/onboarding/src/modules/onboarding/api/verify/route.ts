@@ -23,6 +23,7 @@ import {
   onboardingVerifyConfirmSchema,
   onboardingVerifySchema,
 } from '@open-mercato/onboarding/modules/onboarding/data/validators'
+import { screenOnboardingJurisdiction } from '@open-mercato/onboarding/modules/onboarding/lib/jurisdiction-screening'
 import { resolveVerifyRedirectBaseUrl } from '@open-mercato/onboarding/modules/onboarding/lib/verify-base-url'
 import {
   applyLoginCookies,
@@ -145,6 +146,17 @@ async function handleGet(req: Request) {
         redirectUrl: buildLoginPath(resolution.tenantId),
       })
       return applyLoginCookies(response, resolution.tenantId)
+    }
+
+    const screening = await screenOnboardingJurisdiction({
+      email: resolution.request.email,
+      phase: 'verify',
+    })
+    if (!screening.allowed) {
+      return NextResponse.json(
+        { ok: false, error: screening.message },
+        { status: screening.status, headers: { ...NO_STORE_HEADERS, ...screening.headers } },
+      )
     }
 
     return jsonNoStore({
@@ -291,6 +303,17 @@ async function handlePost(req: Request) {
       return applyLoginCookies(response, resolution.tenantId)
     }
 
+    const screening = await screenOnboardingJurisdiction({
+      email: resolution.request.email,
+      phase: 'verify',
+    })
+    if (!screening.allowed) {
+      return NextResponse.json(
+        { ok: false, error: screening.message },
+        { status: screening.status, headers: { ...NO_STORE_HEADERS, ...screening.headers } },
+      )
+    }
+
     const outcome = await provisionVerifiedOnboardingRequest({
       container,
       em,
@@ -411,9 +434,11 @@ const verifyGetDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 400, description: 'Invalid, expired, or disallowed-origin verification token.', schema: verifyErrorSchema },
+    { status: 403, description: 'Pending verification blocked by operator jurisdiction screening policy.', schema: verifyErrorSchema },
     { status: 404, description: 'Self-service onboarding disabled.', schema: verifyErrorSchema },
     { status: 429, description: 'Too many verification lookup attempts from this IP.', schema: rateLimitErrorSchema },
     { status: 500, description: 'Verification origin configuration missing.', schema: verifyErrorSchema },
+    { status: 503, description: 'Jurisdiction screening policy is misconfigured or unavailable.', schema: verifyErrorSchema },
   ],
 }
 
@@ -431,11 +456,13 @@ const verifyPostDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 400, description: 'Validation failed or token is invalid/expired.', schema: verifyErrorSchema },
+    { status: 403, description: 'Pending verification blocked by operator jurisdiction screening policy.', schema: verifyErrorSchema },
     { status: 404, description: 'Self-service onboarding disabled.', schema: verifyErrorSchema },
     { status: 409, description: 'An account with this email already exists.', schema: verifyErrorSchema },
     { status: 413, description: 'Request body exceeds 1 MiB.', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many verification attempts from this IP.', schema: rateLimitErrorSchema },
     { status: 500, description: 'Provisioning failed.', schema: verifyErrorSchema },
+    { status: 503, description: 'Jurisdiction screening policy is misconfigured or unavailable.', schema: verifyErrorSchema },
   ],
 }
 

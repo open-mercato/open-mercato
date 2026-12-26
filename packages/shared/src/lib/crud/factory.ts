@@ -6,7 +6,7 @@ import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { getAuthFromCookies, getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { SELECTED_ORGANIZATION_COOKIE, parseSelectedOrganizationCookie } from '@open-mercato/shared/lib/scope/cookies'
 import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinEdge, EncryptedSortRowCapWarning } from '@open-mercato/shared/lib/query/types'
-import { SortDir, readPreferredIdOrder } from '@open-mercato/shared/lib/query/types'
+import { SortDir, readPreferredIdOrder, readPreferredSearchOrder } from '@open-mercato/shared/lib/query/types'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityManager } from '@open-mercato/shared/lib/access/facade'
@@ -2927,11 +2927,15 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const preferredIdOrder = !hasExplicitSort && !exportFullRequested
           ? readPreferredIdOrder(baseFilters)
           : undefined
+        const preferredSearchOrder = !hasExplicitSort && !exportFullRequested && !preferredIdOrder
+          ? readPreferredSearchOrder(baseFilters)
+          : undefined
         const queryOpts: any = {
           fields: scopeOnlyColumns.length ? [...(resolvedListFields ?? []), ...scopeOnlyColumns] : resolvedListFields,
           includeCustomFields,
           sort,
           ...(preferredIdOrder ? { preferredIdOrder } : {}),
+          ...(preferredSearchOrder ? { preferredSearchOrder } : {}),
           page,
           filters: mergedFilters,
           withDeleted,

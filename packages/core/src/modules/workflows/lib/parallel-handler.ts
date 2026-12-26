@@ -32,6 +32,7 @@ import {
   WorkflowEvent,
 } from '../data/entities'
 import { logWorkflowEvent } from './event-logger'
+import { normalizeWorkflowUserId } from './unattended-initiator'
 import {
   ASYNC_ACTIVITY_OUTCOME_EVENT_TYPES,
   readPendingAsyncJobIds,
@@ -128,13 +129,6 @@ export function applyParallelJoinOutputMapping(
     const value = safeGetNestedValue(context, sourcePath)
     if (value !== undefined) context[topKey] = value
   }
-}
-
-function normalizeWorkflowUserId(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.startsWith('trigger:')) return null
-  return trimmed
 }
 
 /**

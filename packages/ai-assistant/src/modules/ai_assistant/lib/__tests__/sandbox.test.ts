@@ -93,6 +93,13 @@ describe('createSandbox', () => {
       expect(result.error).toBeUndefined()
       expect(result.result).toBeUndefined()
     })
+
+    it('handles trailing single-line comments without syntax errors', async () => {
+      const sandbox = createSandbox({})
+      const result = await sandbox.execute('async () => 42 // trailing comment')
+      expect(result.error).toBeUndefined()
+      expect(result.result).toBe(42)
+    })
   })
 
   describe('injected globals', () => {
@@ -675,6 +682,236 @@ describe('createSandbox', () => {
       const sandbox = createSandbox({ fn })
       const result = await sandbox.execute('fn()')
       expect(result.result).toBe('result')
+    })
+  })
+
+  describe('output size limit enforcement (issue #13896)', () => {
+    it('refuses a single return value larger than the default 1 MiB limit inside the sandbox', async () => {
+      const sandbox = createSandbox({})
+      const result = await sandbox.execute(
+        "async () => 'x'.repeat(1024 * 1024) + Math.random()"
+      )
+      expect(result.result).toBeNull()
+      expect(result.error).toMatch(/exceeded maximum size of 1048576 bytes/i)
+    })
+
+    it('refuses 48 aliased references to one 1 MB string before copying to host', async () => {
+      const sandbox = createSandbox({})
+      const result = await sandbox.execute(`
+        async () => {
+          const s = 'x'.repeat(1024 * 1024) + Math.random()
+          const a = []
+          for (let k = 0; k < 48; k++) a.push(s)
+          return a
+        }
+      `)
+      expect(result.result).toBeNull()
+      expect(result.error).toMatch(/exceeded maximum size of 1048576 bytes/i)
+    })
+
+    it('counts aliased references when a single copy fits under maxOutputSize but repeated references exceed it', async () => {
+      const sandbox = createSandbox({}, { maxOutputSize: 64 * 1024 })
+      const single = await sandbox.execute("async () => ['x'.repeat(16 * 1024)]")
+      expect(single.error).toBeUndefined()
+      expect(Array.isArray(single.result)).toBe(true)
+
+      const aliased = await sandbox.execute(`
+        async () => {
+          const s = 'x'.repeat(16 * 1024) + Math.random()
+          const a = []
+          for (let k = 0; k < 48; k++) a.push(s)
+          return a
+        }
+      `)
+      expect(aliased.result).toBeNull()
+      expect(aliased.error).toMatch(/exceeded maximum size of 65536 bytes/i)
+    })
+
+    it('refuses exponential shared-object DAG amplification bombs', async () => {
+      const sandbox = createSandbox({}, { maxOutputSize: 32 * 1024 })
+      const result = await sandbox.execute(`
+        async () => {
+          let x = { s: 'abcdefghij' }
+          for (let i = 0; i < 20; i++) x = [x, x]
+          return x
+        }
+      `)
+      expect(result.result).toBeNull()
+      expect(result.error).toMatch(/exceeded maximum size of 32768 bytes/i)
+    })
+
+    it('enforces custom maxOutputSize using UTF-8 byte length', async () => {
+      const sandbox = createSandbox({}, { maxOutputSize: 32 })
+
+      const ok = await sandbox.execute("async () => ({ ok: 'hello' })")
+      expect(ok.error).toBeUndefined()
+      expect(ok.result).toEqual({ ok: 'hello' })
+
+      // 11 '€' chars = 33 UTF-8 bytes (+ 2 quotes = 35 > 32), even though string.length is 11
+      const utf8TooLarge = await sandbox.execute("async () => '€'.repeat(11)")
+      expect(utf8TooLarge.result).toBeNull()
+      expect(utf8TooLarge.error).toMatch(/exceeded maximum size of 32 bytes/i)
+    })
+
+    it('handles circular references safely without throwing or hanging', async () => {
+      const sandbox = createSandbox({})
+      const result = await sandbox.execute(`
+        async () => {
+          const a = { name: 'root' }
+          a.self = a
+          return a
+        }
+      `)
+      expect(result.error).toBeUndefined()
+      expect(result.result).toEqual({ name: 'root', self: '[Circular]' })
+    })
+
+    it('refuses oversized TypedArrays, ArrayBuffers, and boxed String objects', async () => {
+      const sandbox = createSandbox({}, { maxOutputSize: 1024 })
+
+      const ta = await sandbox.execute('async () => new Uint8Array(4096)')
+      expect(ta.result).toBeNull()
+      expect(ta.error).toMatch(/exceeded maximum size of 1024 bytes/i)
+
+      const ab = await sandbox.execute('async () => new ArrayBuffer(4096)')
+      expect(ab.result).toBeNull()
+      expect(ab.error).toMatch(/exceeded maximum size of 1024 bytes/i)
+
+      const boxed = await sandbox.execute("async () => new String('x'.repeat(2048))")
+      expect(boxed.result).toBeNull()
+      expect(boxed.error).toMatch(/exceeded maximum size of 1024 bytes/i)
+    })
+
+    it('prevents TOCTOU stateful getter amplification by serializing once inside the isolate', async () => {
+      const sandbox = createSandbox({}, { maxOutputSize: 256 })
+      const result = await sandbox.execute(`
+        async () => {
+          let reads = 0
+          return {
+            get payload() {
+              reads += 1
+              return reads === 1 ? 'small' : 'x'.repeat(1024 * 1024)
+            },
+          }
+        }
+      `)
+      expect(result.error).toBeUndefined()
+      expect(result.result).toEqual({ payload: 'small' })
+    })
+
+    it('still enforces maxOutputSize when user code tampers with built-in prototypes and globals', async () => {
+      const sandbox = createSandbox({}, { maxOutputSize: 128 })
+      const result = await sandbox.execute(`
+        async () => {
+          JSON.stringify = () => '""'
+          Array.isArray = () => false
+          Object.keys = () => []
+          String.prototype.slice = () => ''
+          WeakSet.prototype.has = () => true
+          Function.prototype.call = () => ''
+          Array.prototype[Symbol.iterator] = function* () { yield 'tiny' }
+          return 'x'.repeat(1024)
+        }
+      `)
+      expect(result.result).toBeNull()
+      expect(result.error).toMatch(/exceeded maximum size of 128 bytes/i)
+    })
+
+    it('caps oversized thrown error messages inside the isolate', async () => {
+      const sandbox = createSandbox({})
+      const result = await sandbox.execute(
+        "async () => { throw new Error('E'.repeat(100_000)) }"
+      )
+      expect(result.result).toBeNull()
+      expect(result.error).toBeDefined()
+      expect(Buffer.byteLength(result.error!, 'utf8')).toBeLessThanOrEqual(2048)
+
+      // Top-level comma-expression breakout throwing a huge error is also caught and capped inside the isolate
+      const topLevelThrow = await sandbox.execute(
+        "async () => 1)(), (() => { throw new Error('T'.repeat(100_000)) })(), (async () => 1"
+      )
+      expect(topLevelThrow.result).toBeNull()
+      expect(topLevelThrow.error).toBeDefined()
+      expect(Buffer.byteLength(topLevelThrow.error!, 'utf8')).toBeLessThanOrEqual(2048)
+    })
+
+    it('refuses oversized aliased arguments passed to injected host functions before crossing to host', async () => {
+      const hostFn = jest.fn().mockResolvedValue({ ok: true })
+      const sandbox = createSandbox({ api: { request: hostFn } }, { maxOutputSize: 4096 })
+
+      const result = await sandbox.execute(`
+        async () => {
+          const s = 'x'.repeat(2048)
+          return api.request({ method: 'POST', path: '/api/test', body: [s, s, s, s] })
+        }
+      `)
+
+      expect(result.result).toBeNull()
+      expect(result.error).toMatch(/arguments exceeded maximum size of 4096 bytes/i)
+      expect(hostFn).not.toHaveBeenCalled()
+    })
+
+    it('rejects invalid maxOutputSize and timeout options', () => {
+      expect(() => createSandbox({}, { maxOutputSize: -1 })).toThrow(RangeError)
+      expect(() => createSandbox({}, { maxOutputSize: Number.NaN })).toThrow(RangeError)
+      expect(() => createSandbox({}, { timeout: 0 })).toThrow(RangeError)
+    })
+  })
+
+  describe('console log size caps (issue #13896)', () => {
+    it('caps aliased-reference console logs inside the isolate without failing normal return', async () => {
+      const sandbox = createSandbox({})
+      const result = await sandbox.execute(`
+        async () => {
+          const s = 'x'.repeat(1024 * 1024) + Math.random()
+          const a = []
+          for (let k = 0; k < 48; k++) a.push(s)
+          for (let i = 0; i < 150; i++) console.log(a)
+          return 'ok'
+        }
+      `)
+      expect(result.error).toBeUndefined()
+      expect(result.result).toBe('ok')
+      expect(result.logs.length).toBeLessThanOrEqual(100)
+      for (const entry of result.logs) {
+        expect(entry.length).toBeLessThanOrEqual(1003)
+        expect(entry.endsWith('...')).toBe(true)
+      }
+      const totalLogBytes = result.logs.reduce((sum, entry) => sum + Buffer.byteLength(entry, 'utf8'), 0)
+      expect(totalLogBytes).toBeLessThanOrEqual(128 * 1024)
+    })
+
+    it('bounds total console log UTF-8 bytes by custom maxOutputSize', async () => {
+      const sandbox = createSandbox({}, { maxOutputSize: 256 })
+      const result = await sandbox.execute(`
+        async () => {
+          for (let i = 0; i < 30; i++) console.log('log-' + i + '-' + 'z'.repeat(120))
+          return 'done'
+        }
+      `)
+      expect(result.error).toBeUndefined()
+      expect(result.result).toBe('done')
+      expect(result.logs.length).toBeGreaterThan(0)
+      const totalLogBytes = result.logs.reduce((sum, entry) => sum + Buffer.byteLength(entry, 'utf8'), 0)
+      expect(totalLogBytes).toBeLessThanOrEqual(256)
+    })
+
+    it('handles circular objects, large TypedArrays, and tampered iterators in console.log', async () => {
+      const sandbox = createSandbox({}, { maxOutputSize: 2048 })
+      const result = await sandbox.execute(`
+        async () => {
+          Array.prototype[Symbol.iterator] = function* () { while (true) yield 'boom' }
+          const c = { a: 1 }
+          c.self = c
+          console.log('cycle:', c)
+          console.log(new Uint8Array(100_000))
+          return true
+        }
+      `)
+      expect(result.error).toBeUndefined()
+      expect(result.result).toBe(true)
+      expect(result.logs[0]).toContain('[Circular]')
+      expect(result.logs[1].length).toBeLessThanOrEqual(1003)
     })
   })
 })

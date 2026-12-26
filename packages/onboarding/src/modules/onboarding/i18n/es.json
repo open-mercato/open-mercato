@@ -41,6 +41,8 @@
   "onboarding.errors.emailInvalid": "Ingrese un correo electrónico de trabajo válido.",
   "onboarding.errors.emailSendFailed": "No pudimos enviar el correo de verificación. Intente de nuevo o comuníquese con soporte.",
   "onboarding.errors.firstNameRequired": "El nombre es obligatorio.",
+  "onboarding.errors.jurisdictionBlocked": "No podemos prestar servicios para este registro.",
+  "onboarding.errors.jurisdictionScreeningUnavailable": "El registro de autoservicio no está disponible temporalmente. Intente de nuevo más tarde.",
   "onboarding.errors.lastNameRequired": "El apellido es obligatorio.",
   "onboarding.errors.marketingLabelMismatch": "El texto del consentimiento de marketing ha cambiado. Vuelve a cargar la página y revísalo antes de enviar el formulario.",
   "onboarding.errors.organizationNameRequired": "El nombre de la organización es obligatorio.",

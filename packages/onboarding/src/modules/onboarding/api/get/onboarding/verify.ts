@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { onboardingVerifySchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
+import { screenOnboardingJurisdiction } from '@open-mercato/onboarding/modules/onboarding/lib/jurisdiction-screening'
 import {
   redirectToLogin,
   redirectToPreparing,
@@ -59,8 +60,22 @@ async function handleGet(req: Request) {
       return redirectToPreparing(baseUrl, resolution.tenantId, resolution.requestId)
     case 'login':
       return redirectToLogin(baseUrl, resolution.tenantId)
-    case 'pending':
+    case 'pending': {
+      const screening = await screenOnboardingJurisdiction({
+        email: resolution.request.email,
+        phase: 'verify',
+      })
+      if (!screening.allowed) {
+        return new NextResponse(screening.message, {
+          status: screening.status,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            ...screening.headers,
+          },
+        })
+      }
       return redirectToVerify(baseUrl, parsed.data.token)
+    }
   }
 }
 
@@ -79,6 +94,10 @@ const onboardingVerifyDoc: OpenApiMethodDoc = {
   query: onboardingVerifyQuerySchema,
   responses: [
     { status: 307, description: 'Redirect to onboarding verification confirmation, preparation, login, or status error' },
+  ],
+  errors: [
+    { status: 403, description: 'Pending verification blocked by operator jurisdiction screening policy (plain-text English notice)' },
+    { status: 503, description: 'Jurisdiction screening policy is misconfigured or unavailable (plain-text English notice)' },
   ],
 }
 

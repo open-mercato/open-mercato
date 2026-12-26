@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveStorageProviderRequest } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  isReservedStoragePath,
+  resolveStorageProviderRequest,
+} from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import {
   detectAttachmentMimeType,
   hasDangerousExecutableExtension,
@@ -15,7 +19,13 @@ import {
   resolveAttachmentMaxBytes,
   willExceedAttachmentTenantQuota,
 } from '@open-mercato/core/modules/attachments/lib/upload-limits'
-import { isS3KeyScopedToTenant } from '../../../../lib/key-scope'
+import {
+  buildTenantS3QuotaPrefixes,
+  buildTenantS3UploadPrefix,
+  isS3KeyScopedToTenant,
+  isS3KeyWithinUploadPrefix,
+  normalizeS3PathPrefix,
+} from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import type { S3StorageDriver } from '../../../../lib/s3-driver'
 import { resolveTenantS3Driver } from '../../../../lib/tenant-credentials'
@@ -39,23 +49,56 @@ function sanitizeFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_') || 'upload'
 }
 
+function reportUploadError(error: unknown, code: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'storage_s3', code })
+  } catch {
+    // Telemetry outages must not mask the upload response.
+  }
+}
+
+// Scans only this tenant's uploads prefix and legacy unnamespaced org/tenant
+// prefix so quota checks do not enumerate other tenants' keys. New key
+// overrides on this route are constrained to the uploads prefix so they cannot
+// bypass the prefix-scoped fallback check. Pre-existing objects written under
+// other custom top-level namespaces (e.g. docs/, exports/, public/) are not
+// discoverable without scanning the whole bucket; production deployments
+// register attachmentQuotaService (see reconcileTenantS3Objects).
 async function readTenantStorageUsageBytes(
   driver: S3StorageDriver,
   tenantId: string,
   orgId: string,
+  pathPrefix: string,
 ): Promise<number> {
+  const prefixes = buildTenantS3QuotaPrefixes(orgId, tenantId, pathPrefix)
+  const scope = { organizationId: orgId, tenantId }
+  const seenKeys = new Set<string>()
   let totalBytes = 0
-  let continuationToken: string | undefined
 
-  do {
-    const page = await driver.listObjects('', 1000, continuationToken)
-    for (const file of page.files) {
-      if (isS3KeyScopedToTenant(file.key, orgId, tenantId)) {
-        totalBytes += file.size
+  for (const prefix of prefixes) {
+    const seenTokens = new Set<string>()
+    let continuationToken: string | undefined
+    do {
+      const page = await driver.listObjects(prefix, 1000, continuationToken)
+      for (const file of page.files) {
+        if (seenKeys.has(file.key)) continue
+        if (isS3KeyScopedToTenant(file.key, scope, pathPrefix)) {
+          seenKeys.add(file.key)
+          totalBytes += file.size
+        }
       }
-    }
-    continuationToken = page.truncated ? page.nextContinuationToken : undefined
-  } while (continuationToken)
+      if (page.truncated) {
+        const nextToken = page.nextContinuationToken
+        if (!nextToken || seenTokens.has(nextToken)) {
+          throw new Error('[internal] Incomplete or repeating S3 pagination during quota check')
+        }
+        seenTokens.add(nextToken)
+        continuationToken = nextToken
+      } else {
+        continuationToken = undefined
+      }
+    } while (continuationToken)
+  }
 
   return totalBytes
 }
@@ -91,7 +134,23 @@ export async function POST(req: Request) {
 
   const keyOverride = form.get('key') ? String(form.get('key')) : null
 
-  if (keyOverride !== null && !isS3KeyScopedToTenant(keyOverride, scope.organizationId, scope.tenantId)) {
+  if (keyOverride !== null && isReservedStoragePath(keyOverride)) {
+    return NextResponse.json(
+      { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
+      { status: 403 },
+    )
+  }
+
+  if (
+    keyOverride !== null
+    && (
+      keyOverride.startsWith('/')
+      || keyOverride.endsWith('/')
+      || keyOverride.includes('\\')
+      || /[\u0000-\u001f\u007f-\u009f]/.test(keyOverride)
+      || keyOverride.split('/').some((segment) => segment === '.' || segment === '..')
+    )
+  ) {
     return NextResponse.json(
       { error: t('storage_s3.errors.keyOverrideAccessDenied', 'Access denied: key override is not scoped to this tenant.') },
       { status: 403 },
@@ -117,6 +176,39 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
   }
 
+  let pathPrefix: string
+  try {
+    // Optional call preserves compatibility with minimal test mocks; real S3StorageDriver exposes getPathPrefix().
+    pathPrefix = normalizeS3PathPrefix(driver.getPathPrefix?.())
+  } catch (error) {
+    reportUploadError(error, 'storage_s3.upload_path_prefix_invalid')
+    return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
+  }
+
+  let uploadPrefix: string
+  try {
+    uploadPrefix = buildTenantS3UploadPrefix(scope.organizationId, scope.tenantId, pathPrefix)
+  } catch (error) {
+    reportUploadError(error, 'storage_s3.upload_prefix_scope_invalid')
+    const errorKey = keyOverride !== null
+      ? t('storage_s3.errors.keyOverrideAccessDenied', 'Access denied: key override is not scoped to this tenant.')
+      : t('storage_s3.errors.keyAccessDenied', 'Access denied: key is not scoped to this tenant.')
+    return NextResponse.json({ error: errorKey }, { status: 403 })
+  }
+
+  if (
+    keyOverride !== null
+    && (
+      !isS3KeyWithinUploadPrefix(keyOverride, uploadPrefix)
+      || !isS3KeyScopedToTenant(keyOverride, scope, pathPrefix)
+    )
+  ) {
+    return NextResponse.json(
+      { error: t('storage_s3.errors.keyOverrideAccessDenied', 'Access denied: key override is not scoped to this tenant.') },
+      { status: 403 },
+    )
+  }
+
   const buffer = Buffer.from(await file.arrayBuffer())
   const safeName = sanitizeFileName(file.name)
   const trustedMimeType = detectAttachmentMimeType(buffer, safeName, file.type || null)
@@ -126,7 +218,7 @@ export async function POST(req: Request) {
 
   const key =
     keyOverride ??
-    `uploads/org_${scope.organizationId}/tenant_${scope.tenantId}/${Date.now()}_${randomUUID().slice(0, 8)}_${safeName}`
+    `${uploadPrefix}${Date.now()}_${randomUUID().slice(0, 8)}_${safeName}`
 
   let attachmentQuotaService: AttachmentQuotaService | null = null
   let recoveryScheduler: ((
@@ -181,7 +273,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: t('storage_s3.errors.quotaUnavailable', 'Storage quota accounting is unavailable.') }, { status: 500 })
     }
   } else {
-    const tenantUsageBytes = await readTenantStorageUsageBytes(driver, scope.tenantId, scope.organizationId)
+    let tenantUsageBytes: number
+    try {
+      tenantUsageBytes = await readTenantStorageUsageBytes(driver, scope.tenantId, scope.organizationId, pathPrefix)
+    } catch (error) {
+      reportUploadError(error, 'storage_s3.upload_quota_scan_failed')
+      return NextResponse.json({ error: t('storage_s3.errors.quotaUnavailable', 'Storage quota accounting is unavailable.') }, { status: 500 })
+    }
     if (willExceedAttachmentTenantQuota(tenantUsageBytes, buffer.length)) {
       return NextResponse.json({ error: t('storage_s3.errors.quotaExceeded', 'Attachment storage quota exceeded for this tenant.') }, { status: 413 })
     }
@@ -226,7 +324,7 @@ export const openApi: OpenApiRouteDoc = {
         contentType: 'multipart/form-data',
         schema: z.object({
           file: z.any().describe('File to upload'),
-          key: z.string().optional().describe('Optional S3 key override (must be scoped to org/tenant)'),
+          key: z.string().optional().describe('Optional S3 key override (must be under [pathPrefix/]uploads/org_<orgId>/tenant_<tenantId>/)'),
           contentType: z.string().optional().describe('Optional client-provided content-type hint; the server derives the trusted MIME type.'),
         }),
       },
@@ -236,7 +334,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Missing file, blocked file type, or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Key override not scoped to this tenant', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Key override not scoped to this tenant or targets a reserved system partition', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload too large or tenant storage quota exceeded', schema: z.object({ error: z.string() }) },
       ],
     },
