@@ -16,9 +16,10 @@ import { buildNotificationFromType } from '@open-mercato/core/modules/notificati
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
 import notificationTypes from '@open-mercato/core/modules/auth/notifications'
 import { z } from 'zod'
-import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { rateLimitErrorSchema, shouldBypassRateLimitInTestMode } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import { consumeStaffResetEmailBudget } from '@open-mercato/core/modules/auth/lib/resetEmailBudget'
 import { mapSecurityEmailUrlError, toSecurityEmailUrl } from '@open-mercato/shared/lib/url'
 import { withTenantHintUrl } from '@open-mercato/core/modules/auth/lib/tenantHint'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -35,18 +36,37 @@ const resetRateLimitConfig = readEndpointRateLimitConfig('RESET', {
 const resetIpRateLimitConfig = readEndpointRateLimitConfig('RESET_IP', {
   points: 10, duration: 60, blockDuration: 60, keyPrefix: 'reset-ip',
 })
-
 // validation via requestPasswordResetSchema
+
+async function findStaffResetTarget(
+  authService: AuthService,
+  email: string,
+  tenantId?: string,
+) {
+  if (tenantId) {
+    return authService.findUserByEmailAndTenant(email, tenantId)
+  }
+  const users = await authService.findUsersByEmail(email)
+  return users.length === 1 ? users[0] : null
+}
 
 export async function POST(req: Request) {
   const form = await req.formData()
   const email = String(form.get('email') ?? '')
-  // Rate limit — two layers, both checked before validation and DB work
+  // Rate limit — IP and compound IP+email layers, checked before validation and DB work.
+  // Per-recipient outbound mail is capped later, after a real account is found, so invalid
+  // requests cannot lock a victim out of password reset.
   const { error: rateLimitError } = await checkAuthRateLimit({
-    req, ipConfig: resetIpRateLimitConfig, compoundConfig: resetRateLimitConfig, compoundIdentifier: email,
+    req,
+    ipConfig: resetIpRateLimitConfig,
+    compoundConfig: resetRateLimitConfig,
+    compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true,
   })
   if (rateLimitError) return rateLimitError
+  const bypassEmailBudget = typeof shouldBypassRateLimitInTestMode === 'function'
+    ? shouldBypassRateLimitInTestMode(req, process.env, 'OM_TEST_AUTH_RATE_LIMIT_MODE')
+    : false
   const tenantIdField = form.get('tenantId')
   const parsed = requestPasswordResetSchema.safeParse({
     email,
@@ -74,7 +94,19 @@ export async function POST(req: Request) {
         { kind: 'identity', tenantId: null, source: 'identity', operation: 'auth.reset' },
         () => runWithCacheTenant(null, () => runInOwnedRequestScope(async () => {
           const container = await createRequestContainer()
-          return container.resolve<AuthService>('authService').requestPasswordReset(requestedEmail, requestedTenantId)
+          const authService = container.resolve<AuthService>('authService')
+          const user = await findStaffResetTarget(authService, requestedEmail, requestedTenantId)
+          if (!user) return null
+          if (!bypassEmailBudget) {
+            const allowed = await consumeStaffResetEmailBudget(container, { email: requestedEmail })
+            if (!allowed) {
+              logger.warn('Staff password reset email budget exhausted', {
+                code: 'auth.reset_email_budget_exhausted',
+              })
+              return null
+            }
+          }
+          return authService.requestPasswordReset(requestedEmail, requestedTenantId)
         })),
       )
       if (!reset) return
