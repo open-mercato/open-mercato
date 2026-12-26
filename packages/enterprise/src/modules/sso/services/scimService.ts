@@ -579,7 +579,8 @@ export class ScimService {
   }
 }
 
-function extractEmailDomain(email: string): string | null {
+function extractEmailDomain(email: string | null | undefined): string | null {
+  if (typeof email !== 'string') return null
   const trimmed = email.trim()
   if (!trimmed || /\s/.test(trimmed)) return null
   const atIndex = trimmed.lastIndexOf('@')
