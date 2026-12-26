@@ -206,4 +206,29 @@ describe('Deals list — the Created column', () => {
     expect(params.get('sort')).toBe('createdAt')
     expect(params.get('order')).toBe('asc')
   })
+
+  it('expands date-only created_at between ranges into full-day timestamps when fetching deals', async () => {
+    const { deserializeTree, serializeTree } = await import('@open-mercato/shared/lib/query/advanced-filter')
+    const { makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
+    const { expandCreatedAtDayRules } = await import('../../../../lib/createdAtDayFilter')
+    const { getUserTimeZone } = await import('../../../../lib/localDay')
+    const tree = makeRuleTree({ field: 'created_at', operator: 'between', value: ['2026-12-23', '2026-12-23'] })
+    searchParams = new URLSearchParams(serializeTree(tree))
+
+    renderWithProviders(<CustomersDealsPage />, { dict })
+    await screen.findByText('Acme renewal')
+
+    const dealsCall = (apiCall as jest.Mock).mock.calls
+      .map(([url]) => String(url))
+      .find((url) => url.startsWith('/api/customers/deals?') && url.includes('created_at'))
+    expect(dealsCall).toBeTruthy()
+    const params = Object.fromEntries(new URLSearchParams(dealsCall!.split('?')[1]).entries())
+    const sentTree = deserializeTree(params)
+    const expected = expandCreatedAtDayRules(tree, getUserTimeZone()).root.children[0]
+    expect(sentTree?.root.children[0]).toMatchObject({
+      field: 'created_at',
+      operator: 'between',
+      value: expected.type === 'rule' ? expected.value : undefined,
+    })
+  })
 })

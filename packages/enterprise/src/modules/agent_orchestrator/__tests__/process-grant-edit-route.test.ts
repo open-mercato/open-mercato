@@ -5,6 +5,11 @@ const getAuthFromRequestMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const syncProcessScheduleMock = jest.fn(async () => undefined)
 const emitAgentOrchestratorEventMock = jest.fn(async () => undefined)
+const findWorkflowDefinitionMock = jest.fn()
+
+jest.mock('@open-mercato/core/modules/workflows/lib/find-definition', () => ({
+  findWorkflowDefinition: (...args: unknown[]) => findWorkflowDefinitionMock(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
@@ -66,9 +71,13 @@ function setupHarness(options: {
   selectedOrgId?: string
   entityOrgId?: string
   workflowAuthoringAvailable?: boolean
+  workflowExecutorAvailable?: boolean
   existingWorkflow?: Record<string, unknown> | null
   processEnabled?: boolean
   processWorkflowMode?: 'single_agent' | 'workflow'
+  processTriggers?: unknown[]
+  processInputDefaults?: Record<string, unknown> | null
+  processInputSchema?: Record<string, unknown> | null
 }) {
   const homeOrgId = options.homeOrgId ?? ORG_ID
   const selectedOrgId = options.selectedOrgId ?? ORG_ID
@@ -92,7 +101,9 @@ function setupHarness(options: {
         ? 'hand_authored_wf'
         : generatedWorkflowId(PROCESS_ID),
     milestones: [] as Array<{ key: string; label: string; order: number }>,
-    triggers: [] as unknown[],
+    triggers: (options.processTriggers ?? []) as unknown[],
+    inputDefaults: (options.processInputDefaults ?? null) as Record<string, unknown> | null,
+    inputSchema: (options.processInputSchema ?? null) as Record<string, unknown> | null,
     enabled: options.processEnabled ?? true,
     createdBy: ADMIN_ID,
     updatedAt: new Date('2026-12-24T00:00:00.000Z'),
@@ -172,6 +183,7 @@ function setupHarness(options: {
     em,
     rbacService,
     ...(options.workflowAuthoringAvailable === false ? {} : { workflowDefinitionAuthoring }),
+    ...(options.workflowExecutorAvailable === false ? {} : { workflowExecutor: {} }),
     dataEngine: {
       createOrmEntity,
       updateOrmEntity,
@@ -590,5 +602,667 @@ describe('PUT/POST /api/agent_orchestrator/processes — single-agent grant edit
     expect(processRow.workflowMode).toBe('workflow')
     expect(persistFlush).not.toHaveBeenCalled()
     expect(upsertOwnedDefinition).not.toHaveBeenCalled()
+  })
+
+  it('still enforces grant authorization when switching workflowMode back from workflow to single_agent with the original agent and omitted grantedFeatures', async () => {
+    const denied = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processTriggers: [{ kind: 'event', eventPattern: 'customers.person.created', enabled: true }],
+    })
+    const deniedRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Switch back with same agent',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+        }),
+      }),
+    )
+    expect(deniedRes.status).toBe(403)
+    await expect(deniedRes.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(denied.processRow.workflowMode).toBe('workflow')
+    expect(denied.persistFlush).not.toHaveBeenCalled()
+    expect(denied.upsertOwnedDefinition).not.toHaveBeenCalled()
+
+    const allowed = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: [
+        'agent_orchestrator.processes.manage',
+        'workflows.definitions.grant_features',
+        ...GRANTED_FEATURES,
+      ],
+      processWorkflowMode: 'workflow',
+      processTriggers: [{ kind: 'event', eventPattern: 'customers.person.created', enabled: true }],
+    })
+    const allowedRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Switch back with grant authority',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+        }),
+      }),
+    )
+    expect(allowedRes.status).toBe(200)
+    expect(allowed.processRow.workflowMode).toBe('single_agent')
+    expect(allowed.upsertOwnedDefinition).toHaveBeenCalled()
+  })
+
+  it('blocks the 2-PUT single_agent -> workflow -> single_agent round-trip bypass for callers with workflows.instances.create', async () => {
+    findWorkflowDefinitionMock.mockResolvedValue({ workflowId: 'harmless_wf' })
+    const { processRow, upsertOwnedDefinition, persistFlush } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage', 'workflows.instances.create'],
+      processTriggers: [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }],
+      processInputDefaults: { mode: 'safe' },
+      processInputSchema: {
+        type: 'object',
+        properties: { mode: { type: 'string', enum: ['safe'] } },
+        required: ['mode'],
+      },
+    })
+
+    const toWorkflowRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'harmless_wf',
+          triggers: [{ kind: 'event', eventPattern: 'customers.person.created', enabled: true }],
+          inputDefaults: { mode: 'escalated' },
+          inputSchema: null,
+        }),
+      }),
+    )
+    expect(toWorkflowRes.status).toBe(200)
+    expect(processRow.workflowMode).toBe('workflow')
+    expect(processRow.workflowId).toBe('harmless_wf')
+    persistFlush.mockClear()
+    upsertOwnedDefinition.mockClear()
+
+    const backToSingleAgentRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+        }),
+      }),
+    )
+    expect(backToSingleAgentRes.status).toBe(403)
+    await expect(backToSingleAgentRes.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(processRow.workflowMode).toBe('workflow')
+    expect(processRow.workflowId).toBe('harmless_wf')
+    expect(persistFlush).not.toHaveBeenCalled()
+    expect(upsertOwnedDefinition).not.toHaveBeenCalled()
+  })
+
+  it('blocks adding event/schedule triggers, dropping manual.requireFeatures, or changing inputDefaults on a granted single_agent process without grant authority', async () => {
+    const manualTriggers = [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }]
+    const harness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processTriggers: manualTriggers,
+      processInputDefaults: { mode: 'safe' },
+    })
+
+    const addEventRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          triggers: [
+            ...manualTriggers,
+            { kind: 'event', eventPattern: 'customers.person.created', enabled: true },
+          ],
+        }),
+      }),
+    )
+    expect(addEventRes.status).toBe(403)
+    await expect(addEventRes.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(harness.persistFlush).not.toHaveBeenCalled()
+    expect(harness.upsertOwnedDefinition).not.toHaveBeenCalled()
+
+    const dropRequireFeaturesRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          triggers: [{ kind: 'manual', requireFeatures: [] }],
+        }),
+      }),
+    )
+    expect(dropRequireFeaturesRes.status).toBe(403)
+    await expect(dropRequireFeaturesRes.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(harness.persistFlush).not.toHaveBeenCalled()
+
+    const changeDefaultsRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          inputDefaults: { mode: 'escalated' },
+        }),
+      }),
+    )
+    expect(changeDefaultsRes.status).toBe(403)
+    await expect(changeDefaultsRes.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(harness.persistFlush).not.toHaveBeenCalled()
+  })
+
+  it('blocks re-enabling a disabled single_agent ProcessDefinition even if the owned WorkflowDefinition is already enabled', async () => {
+    const { processRow, upsertOwnedDefinition, persistFlush } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processEnabled: false,
+      existingWorkflow: {
+        workflowId: generatedWorkflowId(PROCESS_ID),
+        definition: buildSingleAgentWorkflow({ singleAgent: ORIGINAL_AGENT }),
+        metadata: {
+          ...GENERATED_WORKFLOW_METADATA,
+          generatedBy: { module: 'agent_orchestrator', ownerId: PROCESS_ID },
+        },
+        grantedFeatures: [...GRANTED_FEATURES],
+        enabled: true,
+        createdBy: ADMIN_ID,
+        deletedAt: null,
+      },
+    })
+
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          enabled: true,
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(403)
+    await expect(res.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(processRow.enabled).toBe(false)
+    expect(persistFlush).not.toHaveBeenCalled()
+    expect(upsertOwnedDefinition).not.toHaveBeenCalled()
+  })
+
+  it('allows editing triggers and inputDefaults on a granted single_agent process when the editor holds grant_features and all granted features', async () => {
+    const { processRow, upsertOwnedDefinition } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: [
+        'agent_orchestrator.processes.manage',
+        'workflows.definitions.grant_features',
+        ...GRANTED_FEATURES,
+      ],
+      processTriggers: [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }],
+      processInputDefaults: { mode: 'safe' },
+    })
+
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          triggers: [{ kind: 'event', eventPattern: 'customers.person.created', enabled: true }],
+          inputDefaults: { mode: 'updated' },
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(processRow.inputDefaults).toEqual({ mode: 'updated' })
+    expect(upsertOwnedDefinition).toHaveBeenCalled()
+  })
+
+  it('refuses clearing or changing inputSchema on a granted single_agent process without grant privileges, and allows it with them', async () => {
+    const strictSchema = {
+      type: 'object',
+      properties: { mode: { type: 'string', enum: ['safe'] } },
+      required: ['mode'],
+      additionalProperties: false,
+    }
+    const deniedHarness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processInputSchema: strictSchema,
+    })
+
+    const clearRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          inputSchema: null,
+        }),
+      }),
+    )
+    expect(clearRes.status).toBe(403)
+    await expect(clearRes.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(deniedHarness.persistFlush).not.toHaveBeenCalled()
+    expect(deniedHarness.upsertOwnedDefinition).not.toHaveBeenCalled()
+
+    const relaxRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          inputSchema: { type: 'object', properties: { mode: { type: 'string' } } },
+        }),
+      }),
+    )
+    expect(relaxRes.status).toBe(403)
+    await expect(relaxRes.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(deniedHarness.persistFlush).not.toHaveBeenCalled()
+
+    const allowedHarness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: [
+        'agent_orchestrator.processes.manage',
+        'workflows.definitions.grant_features',
+        ...GRANTED_FEATURES,
+      ],
+      processInputSchema: strictSchema,
+    })
+    const updatedSchema = { type: 'object', properties: { mode: { type: 'string', enum: ['safe', 'fast'] } } }
+    const allowedRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          inputSchema: updatedSchema,
+        }),
+      }),
+    )
+    expect(allowedRes.status).toBe(200)
+    expect(allowedHarness.processRow.inputSchema).toEqual(updatedSchema)
+    expect(allowedHarness.upsertOwnedDefinition).toHaveBeenCalled()
+  })
+})
+
+describe('PUT /api/agent_orchestrator/processes — workflow-mode start authorization (#13891)', () => {
+  beforeEach(() => {
+    findWorkflowDefinitionMock.mockReset()
+    findWorkflowDefinitionMock.mockResolvedValue({ workflowId: 'hand_authored_wf' })
+  })
+
+  it('refuses re-enabling a disabled workflow process without workflows.instances.create', async () => {
+    const { processRow, persistFlush } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: false,
+      processTriggers: [{ kind: 'event', eventPattern: 'customers.person.created', enabled: true }],
+    })
+
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(403)
+    expect(processRow.enabled).toBe(false)
+    expect(persistFlush).not.toHaveBeenCalled()
+  })
+
+  it('refuses adding triggers or changing inputDefaults on an enabled workflow process without workflows.instances.create', async () => {
+    const manualTriggers = [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }]
+    const triggerHarness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: true,
+      processTriggers: manualTriggers,
+      processInputDefaults: { mode: 'safe' },
+    })
+
+    const addEventRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          triggers: [
+            ...manualTriggers,
+            { kind: 'event', eventPattern: 'customers.person.created', enabled: true },
+          ],
+        }),
+      }),
+    )
+    expect(addEventRes.status).toBe(403)
+    expect(triggerHarness.persistFlush).not.toHaveBeenCalled()
+
+    const dropRequireFeaturesRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          triggers: [{ kind: 'manual', requireFeatures: [] }],
+        }),
+      }),
+    )
+    expect(dropRequireFeaturesRes.status).toBe(403)
+    expect(triggerHarness.persistFlush).not.toHaveBeenCalled()
+
+    const changeDefaultsRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          inputDefaults: { mode: 'escalated' },
+        }),
+      }),
+    )
+    expect(changeDefaultsRes.status).toBe(403)
+    expect(triggerHarness.persistFlush).not.toHaveBeenCalled()
+  })
+
+  it('still allows disabling and pure metadata edits (including unchanged triggers/inputDefaults) without workflows.instances.create', async () => {
+    const existingTriggers = [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }]
+    const existingDefaults = { a: 1, b: 2 }
+    const metadataHarness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: true,
+      processTriggers: existingTriggers,
+      processInputDefaults: existingDefaults,
+      workflowExecutorAvailable: false,
+    })
+
+    const renameRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Updated metadata name',
+          description: 'Safe description update',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          triggers: existingTriggers,
+          inputDefaults: { b: 2, a: 1 },
+        }),
+      }),
+    )
+    expect(renameRes.status).toBe(200)
+    expect(metadataHarness.processRow.name).toBe('Updated metadata name')
+
+    const disableRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Updated metadata name',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: false,
+        }),
+      }),
+    )
+    expect(disableRes.status).toBe(200)
+    expect(metadataHarness.processRow.enabled).toBe(false)
+    expect(findWorkflowDefinitionMock).not.toHaveBeenCalled()
+  })
+
+  it('authorizes workflow start in the target row organization when editing a descendant-org process', async () => {
+    const { rbacService } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage', 'workflows.instances.create'],
+      homeOrgId: ORG_ID,
+      selectedOrgId: ORG_ID,
+      entityOrgId: SECONDARY_ORG_ID,
+      processWorkflowMode: 'workflow',
+      processEnabled: false,
+    })
+
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Child org process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(
+      MANAGER_ID,
+      ['workflows.instances.create'],
+      { tenantId: TENANT_ID, organizationId: SECONDARY_ORG_ID },
+    )
+    expect(findWorkflowDefinitionMock).toHaveBeenCalledWith(
+      expect.anything(),
+      { workflowId: 'hand_authored_wf', tenantId: TENANT_ID, organizationId: SECONDARY_ORG_ID },
+    )
+  })
+
+  it('refuses editing triggers or inputDefaults on a disabled workflow process (false -> false and true -> false) without workflows.instances.create', async () => {
+    const disabledHarness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: false,
+      processTriggers: [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }],
+      processInputDefaults: { mode: 'safe' },
+    })
+
+    const disabledEditRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: false,
+          triggers: [{ kind: 'event', eventPattern: 'customers.person.created', enabled: true }],
+        }),
+      }),
+    )
+    expect(disabledEditRes.status).toBe(403)
+    expect(disabledHarness.persistFlush).not.toHaveBeenCalled()
+
+    const disableAndStageHarness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: true,
+      processTriggers: [{ kind: 'manual', requireFeatures: ['sales.orders.manage'] }],
+      processInputDefaults: { mode: 'safe' },
+    })
+
+    const disableAndStageRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: false,
+          inputDefaults: { mode: 'staged' },
+        }),
+      }),
+    )
+    expect(disableAndStageRes.status).toBe(403)
+    expect(disableAndStageHarness.persistFlush).not.toHaveBeenCalled()
+  })
+
+  it('detects nested __proto__ keys in inputDefaults as a change rather than dropping them during canonicalization', async () => {
+    const harness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: true,
+      processInputDefaults: { nested: {} },
+    })
+
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: `{"id":"${PROCESS_ID}","name":"Deal health process","workflowMode":"workflow","workflowId":"hand_authored_wf","enabled":true,"inputDefaults":{"nested":{"__proto__":{"admin":true}}}}`,
+      }),
+    )
+
+    expect(res.status).toBe(403)
+    expect(harness.persistFlush).not.toHaveBeenCalled()
+  })
+
+  it('refuses clearing or changing inputSchema on enabled or disabled workflow processes without workflows.instances.create, while allowing unchanged schema', async () => {
+    const existingSchema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: { mode: { type: 'string', enum: ['safe'] } },
+    }
+    const harness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: true,
+      processInputSchema: existingSchema,
+      workflowExecutorAvailable: false,
+    })
+
+    const unchangedRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Metadata rename with identical schema',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          inputSchema: {
+            properties: { mode: { enum: ['safe'], type: 'string' } },
+            additionalProperties: false,
+            type: 'object',
+          },
+        }),
+      }),
+    )
+    expect(unchangedRes.status).toBe(200)
+    expect(harness.processRow.name).toBe('Metadata rename with identical schema')
+
+    harness.persistFlush.mockClear()
+    const clearRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Metadata rename with identical schema',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: true,
+          inputSchema: null,
+        }),
+      }),
+    )
+    expect(clearRes.status).toBe(403)
+    expect(harness.persistFlush).not.toHaveBeenCalled()
+
+    const disabledHarness = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+      processEnabled: false,
+      processInputSchema: existingSchema,
+    })
+    const disabledChangeRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'workflow',
+          workflowId: 'hand_authored_wf',
+          enabled: false,
+          inputSchema: { type: 'object' },
+        }),
+      }),
+    )
+    expect(disabledChangeRes.status).toBe(403)
+    expect(disabledHarness.persistFlush).not.toHaveBeenCalled()
   })
 })

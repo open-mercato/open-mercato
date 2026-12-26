@@ -16,6 +16,7 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 export const integrationMeta = {
   description: 'Regression coverage for #13931 (linear-time HTML-to-text conversion and outbound HTML body caps)',
@@ -39,6 +40,8 @@ async function readMessageBody(
 }
 
 test.describe('TC-CHANNEL-EMAIL-13931: HTML-to-text linear conversion and outbound size caps', () => {
+  useRaisedExternalEmailBudget()
+
   test('rejects oversized HTML and plain-text bodies with 422 on both outbound compose routes', async ({ request }) => {
     const stamp = Date.now()
     let adminToken: string | null = null

@@ -103,9 +103,9 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
     const schedule = await em.findOne(ScheduledJob, { id: input.id, deletedAt: null })
     if (!schedule) return refusedTrigger(input.id, 'not_found')
 
-    // Single source of truth for schedule visibility, shared with update, delete,
-    // list and executions. Its `not_found` vs `forbidden` split is deliberate.
-    const access = resolveScheduleAccess(schedule, ctx.auth)
+    // Single source of truth for schedule visibility, shared with executions and
+    // queue-jobs. Its `not_found` vs `forbidden` split is deliberate.
+    const access = resolveScheduleAccess(schedule, ctx.auth, ctx.organizationScope)
     if (access === 'not_found') return refusedTrigger(input.id, 'not_found')
     if (access === 'forbidden') return refusedTrigger(input.id, 'forbidden')
 
