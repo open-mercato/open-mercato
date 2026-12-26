@@ -233,24 +233,33 @@ export async function rebuildHierarchyForTenant(em: EntityManager, tenantId: str
 
   for (const org of organizations) {
     const computed = hierarchy.map.get(String(org.id))
-    if (!computed) {
-      org.parentId = null
-      org.rootId = String(org.id)
-      org.treePath = String(org.id)
-      org.depth = 0
-      org.ancestorIds = []
-      org.childIds = []
-      org.descendantIds = []
-      org.updatedAt = now
-      continue
+    const target = computed ?? {
+      parentId: null,
+      rootId: String(org.id),
+      treePath: String(org.id),
+      depth: 0,
+      ancestorIds: [],
+      childIds: [],
+      descendantIds: [],
     }
-    org.parentId = computed.parentId
-    org.rootId = computed.rootId
-    org.treePath = computed.treePath
-    org.depth = computed.depth
-    org.ancestorIds = computed.ancestorIds
-    org.childIds = computed.childIds
-    org.descendantIds = computed.descendantIds
+    const equalIds = (stored: string[] | null | undefined, expected: string[]) =>
+      Array.isArray(stored) && stored.length === expected.length && stored.every((id, index) => id === expected[index])
+    if (
+      org.parentId === target.parentId &&
+      org.rootId === target.rootId &&
+      org.treePath === target.treePath &&
+      org.depth === target.depth &&
+      equalIds(org.ancestorIds, target.ancestorIds) &&
+      equalIds(org.childIds, target.childIds) &&
+      equalIds(org.descendantIds, target.descendantIds)
+    ) continue
+    org.parentId = target.parentId
+    org.rootId = target.rootId
+    org.treePath = target.treePath
+    org.depth = target.depth
+    org.ancestorIds = target.ancestorIds
+    org.childIds = target.childIds
+    org.descendantIds = target.descendantIds
     org.updatedAt = now
   }
 
