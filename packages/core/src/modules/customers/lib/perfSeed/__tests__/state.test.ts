@@ -5,7 +5,9 @@ import { parseSeedPerfOptions } from '../options'
 import { runPerfSeed, SEED_PERF_EXIT } from '../run'
 import * as verifyModule from '../verify'
 import {
+  CUSTOMERS_SUITE,
   advanceState,
+  computeInputsChecksum,
   createInitialState,
   decideResume,
   pendingBatchRanges,
@@ -27,6 +29,7 @@ jest.mock('../setup', () => ({
 }))
 
 const identity: SeedIdentity = {
+  suite: CUSTOMERS_SUITE,
   profile: 'perf-v1',
   tier: 'XS',
   seed: 42,
@@ -36,6 +39,8 @@ const identity: SeedIdentity = {
   organizationId: TEST_ORG_ID,
   entityCount: 2000,
 }
+
+const TEST_INPUTS_CHECKSUM = computeInputsChecksum({ refs: { test: true }, encryptionEnabled: false })
 
 describe('perf seed checkpoint and resume', () => {
   let outDir: string
@@ -51,19 +56,19 @@ describe('perf seed checkpoint and resume', () => {
   it('starts fresh without a checkpoint and refuses to overwrite one without --resume', () => {
     expect(decideResume(null, identity, false)).toEqual({ kind: 'fresh', notice: null })
     expect(decideResume(null, identity, true).kind).toBe('fresh')
-    const state = createInitialState(identity, emptyManifestCounts(), new Date('2026-11-26T10:00:00Z'))
+    const state = createInitialState(identity, emptyManifestCounts(), TEST_INPUTS_CHECKSUM, new Date('2026-11-26T10:00:00Z'))
     expect(decideResume(state, identity, false).kind).toBe('error')
   })
 
   it('rejects a checkpoint written for another run identity', () => {
-    const state = createInitialState(identity, emptyManifestCounts(), new Date())
+    const state = createInitialState(identity, emptyManifestCounts(), TEST_INPUTS_CHECKSUM, new Date())
     const decision = decideResume(state, { ...identity, seed: 7 }, true)
     expect(decision).toEqual({ kind: 'error', message: expect.stringContaining('seed: checkpoint=42 requested=7') })
   })
 
   it('persists progress and resumes from the next unprocessed entity', async () => {
-    let state = createInitialState(identity, emptyManifestCounts(), new Date('2026-11-26T10:00:00Z'))
-    const ranges = Array.from(pendingBatchRanges(state.nextEntityIndex, identity.entityCount, 750))
+    let state = createInitialState(identity, emptyManifestCounts(), TEST_INPUTS_CHECKSUM, new Date('2026-11-26T10:00:00Z'))
+    const ranges = pendingBatchRanges(state.progress.nextEntityIndex, identity.entityCount, 750)
     expect(ranges).toEqual([{ start: 0, end: 750 }, { start: 750, end: 1500 }, { start: 1500, end: 2000 }])
     state = advanceState(state, ranges[0].end, { customer_entities: 750, customer_interactions: 7000 }, new Date('2026-11-26T10:01:00Z'))
     await writeSeedState(outDir, state)
@@ -71,16 +76,16 @@ describe('perf seed checkpoint and resume', () => {
     const restored = await readSeedState(outDir)
     const decision = decideResume(restored, identity, true)
     if (decision.kind !== 'resume') throw new Error('expected resume decision')
-    expect(decision.state.nextEntityIndex).toBe(750)
+    expect(decision.state.progress.nextEntityIndex).toBe(750)
     expect(decision.state.counts.customer_entities).toBe(750)
-    expect(Array.from(pendingBatchRanges(decision.state.nextEntityIndex, identity.entityCount, 750))).toEqual([
+    expect(pendingBatchRanges(decision.state.progress.nextEntityIndex, identity.entityCount, 750)).toEqual([
       { start: 750, end: 1500 },
       { start: 1500, end: 2000 },
     ])
     const finished = advanceState(decision.state, 2000, { customer_entities: 1250 }, new Date())
     expect(finished.counts.customer_entities).toBe(2000)
     expect(finished.counts.customer_interactions).toBe(7000)
-    expect(Array.from(pendingBatchRanges(finished.nextEntityIndex, identity.entityCount, 750))).toEqual([])
+    expect(pendingBatchRanges(finished.progress.nextEntityIndex, identity.entityCount, 750)).toEqual([])
   })
 
   it('returns null when no checkpoint exists', async () => {

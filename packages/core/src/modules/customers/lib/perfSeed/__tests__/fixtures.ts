@@ -9,14 +9,16 @@ export const TEST_ANCHOR = '2026-11-26'
 
 export function buildTestContext(overrides: { tier?: PerfTier; scale?: number; seed?: number; entityCount?: number } = {}): GeneratorContext {
   const tier = overrides.tier ?? 'XS'
+  const scale = overrides.scale ?? 1
   const namespace = 'perf-seed-test'
   return {
     profile: PERF_V1,
     tier,
     seed: overrides.seed ?? 42,
     anchor: parseAnchorDate(TEST_ANCHOR),
+    scale,
     scope: { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
-    entityCount: overrides.entityCount ?? resolveEntityCount(PERF_V1, tier, overrides.scale ?? 1),
+    entityCount: overrides.entityCount ?? resolveEntityCount(PERF_V1, tier, scale),
     refs: {
       owners: placeholderIds(namespace, 'owner', 200),
       pipelines: placeholderPipelines(PERF_V1, namespace),

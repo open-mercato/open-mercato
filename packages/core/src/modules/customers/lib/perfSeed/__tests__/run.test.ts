@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 const insertRowsMock = jest.fn()
-const loadTableColumnsMock = jest.fn()
+const inspectTableSchemasMock = jest.fn()
 const captureTableCountsMock = jest.fn()
 const verifySeedMock = jest.fn()
 const ensurePerfPipelinesMock = jest.fn()
@@ -18,7 +18,7 @@ jest.mock('../insert', () => {
   return {
     ...actual,
     insertRows: (...args: unknown[]) => insertRowsMock(...args),
-    loadTableColumns: (...args: unknown[]) => loadTableColumnsMock(...args),
+    inspectTableSchemas: (...args: unknown[]) => inspectTableSchemasMock(...args),
     withPerfSeedLock: async (_db: unknown, _scope: unknown, _outDir: string, run: () => Promise<number>) => run(),
   }
 })
@@ -101,7 +101,11 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
     ensurePerfTagsMock.mockResolvedValue(FIXTURE_TAGS)
     loadSeedDictionariesMock.mockResolvedValue(FIXTURE_DICTIONARIES)
     loadCustomFieldDefIndexMock.mockResolvedValue(new Map())
-    loadTableColumnsMock.mockResolvedValue(new Map())
+    inspectTableSchemasMock.mockResolvedValue({
+      columns: new Map(),
+      jsonbColumns: new Map(),
+      softDeleteTables: new Set(),
+    })
     insertRowsMock.mockResolvedValue(undefined)
     verifySeedMock.mockResolvedValue({ ok: true, failures: [], checked: { counts: 12, rows: 20 } })
   })
@@ -153,7 +157,7 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
       expect(firstErrors.some((line) => line.includes('--resume'))).toBe(true)
       expect(first.dispose).toHaveBeenCalledTimes(1)
       const partialState = await readSeedState(outDir)
-      expect(partialState?.nextEntityIndex).toBe(4)
+      expect(partialState?.progress.nextEntityIndex).toBe(4)
       expect(partialState?.insertFinishedAt).toBeNull()
 
       await writeFile(ownersFile, JSON.stringify({ owners: [{ userId: TEST_ORG_ID }] }))
@@ -169,7 +173,8 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
         now: () => now,
         cwd: tempDir,
       })).toBe(SEED_PERF_EXIT.usage)
-      expect(rejections).toEqual([expect.stringContaining('Checkpoint owners')])
+      expect(rejections).toEqual([expect.stringContaining('Checkpoint inputs changed')])
+      expect(rejections[0]).toContain('owners')
       expect(insertRowsMock).not.toHaveBeenCalled()
       expect(await readSeedState(outDir)).toEqual(partialState)
       await writeFile(ownersFile, JSON.stringify({ owners: [{ userId: TEST_TENANT_ID }] }))
@@ -196,7 +201,7 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
       expect(second.dispose).toHaveBeenCalledTimes(1)
 
       const finalState = await readSeedState(outDir)
-      expect(finalState?.nextEntityIndex).toBe(10)
+      expect(finalState?.progress.nextEntityIndex).toBe(10)
       expect(finalState?.insertFinishedAt).not.toBeNull()
 
       const manifest = JSON.parse(await readFile(path.join(outDir, 'manifest.json'), 'utf8'))
