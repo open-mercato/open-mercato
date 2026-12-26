@@ -253,7 +253,12 @@
     "date-fns-tz": "^3.2.0",
     "leaflet": "^1.9.4",
     "leaflet.markercluster": "^1.5.3",
+<<<<<<< HEAD
     "mammoth": "^1.9.0",
+=======
+    "mammoth": "1.12.3",
+    "nodemailer": "^10.1.4",
+>>>>>>> 04ac74f1dd (fix(deps): bump mammoth to 1.12.3 (CVE-2026-105219) (#13771))
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.2.108",
     "resend": "^6.24.0",
