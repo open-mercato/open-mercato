@@ -155,6 +155,37 @@ export function withModelAdapterBudget(policy: SearchPolicy): SearchPolicy {
 }
 
 /**
+ * The highest value a TENANT may store for each numeric guardrail.
+ *
+ * The spec keeps size and rate caps always enforced; without a ceiling one
+ * tenant on a shared instance could raise them until they stop limiting
+ * anything. `maxFetchBytes` matches the `content.maxBytesPerPage` ceiling.
+ */
+export const GUARDRAIL_MAXIMUMS = {
+  searchesPerRun: 200,
+  fetchesPerRun: 400,
+  callsPerTenantPerMinute: 1200,
+  maxFetchBytes: 4 * 1024 * 1024,
+} as const
+
+type BoundedGuardrail = keyof typeof GUARDRAIL_MAXIMUMS
+
+/**
+ * A stored limit, cut to the tenant ceiling so rows saved before the write
+ * schema had one are bounded too. An operator's env value above the ceiling
+ * stays reachable, because a save copies the resolved guardrails into the row.
+ */
+function boundedStoredLimit(
+  stored: Partial<WebSearchGuardrails>,
+  base: WebSearchGuardrails,
+  field: BoundedGuardrail,
+): number {
+  const value = stored[field]
+  if (typeof value !== 'number' || !Number.isFinite(value)) return base[field]
+  return Math.min(value, Math.max(GUARDRAIL_MAXIMUMS[field], base[field]))
+}
+
+/**
  * The guardrails a TENANT may store.
  *
  * `allowPrivateHosts` is deliberately absent. Naming a host there lets an
@@ -172,10 +203,10 @@ export function withModelAdapterBudget(policy: SearchPolicy): SearchPolicy {
 export const guardrailsSchema = z.object({
   allowDomains: z.array(z.string()).optional(),
   denyDomains: z.array(z.string()).optional(),
-  searchesPerRun: z.number().int().min(1).optional(),
-  fetchesPerRun: z.number().int().min(1).optional(),
-  callsPerTenantPerMinute: z.number().int().min(1).optional(),
-  maxFetchBytes: z.number().int().min(1024).optional(),
+  searchesPerRun: z.number().int().min(1).max(GUARDRAIL_MAXIMUMS.searchesPerRun).optional(),
+  fetchesPerRun: z.number().int().min(1).max(GUARDRAIL_MAXIMUMS.fetchesPerRun).optional(),
+  callsPerTenantPerMinute: z.number().int().min(1).max(GUARDRAIL_MAXIMUMS.callsPerTenantPerMinute).optional(),
+  maxFetchBytes: z.number().int().min(1024).max(GUARDRAIL_MAXIMUMS.maxFetchBytes).optional(),
 }).strict()
 
 const FORBIDDEN_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -362,11 +393,10 @@ export async function resolveWebSearchSettingsFromStored(
       // stored value here would reopen the hole the schema closes for any row
       // written before the field was removed.
       allowPrivateHosts: base.guardrails.allowPrivateHosts,
-      searchesPerRun: storedGuardrails.searchesPerRun ?? base.guardrails.searchesPerRun,
-      fetchesPerRun: storedGuardrails.fetchesPerRun ?? base.guardrails.fetchesPerRun,
-      callsPerTenantPerMinute:
-        storedGuardrails.callsPerTenantPerMinute ?? base.guardrails.callsPerTenantPerMinute,
-      maxFetchBytes: storedGuardrails.maxFetchBytes ?? base.guardrails.maxFetchBytes,
+      searchesPerRun: boundedStoredLimit(storedGuardrails, base.guardrails, 'searchesPerRun'),
+      fetchesPerRun: boundedStoredLimit(storedGuardrails, base.guardrails, 'fetchesPerRun'),
+      callsPerTenantPerMinute: boundedStoredLimit(storedGuardrails, base.guardrails, 'callsPerTenantPerMinute'),
+      maxFetchBytes: boundedStoredLimit(storedGuardrails, base.guardrails, 'maxFetchBytes'),
     },
     adapterOptions,
     ...(unreadableSecrets ? { unreadableSecrets } : {}),
