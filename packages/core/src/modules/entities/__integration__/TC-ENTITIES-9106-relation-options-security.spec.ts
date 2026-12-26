@@ -4,6 +4,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { createCustomEntity, expectUuid, saveFieldDefinitions, uniqueEntityId } from './helpers/entitiesApi'
 
 export const integrationMeta = { optionalModules: ['catalog', 'customer_accounts', 'staff'] }
@@ -82,6 +83,9 @@ test('TC-ENTITIES-9106: metadata access cannot read system secrets; permitted re
 })
 
 test('TC-ENTITIES-9106: product and portal user relation labels display and search by name', async ({ request }) => {
+  const presenceTtlMs = parseNumberWithDefault(process.env.OM_SEARCH_TOKEN_PRESENCE_CACHE_MS, 30_000, { integer: true, min: 0 })
+  test.setTimeout(test.info().timeout + presenceTtlMs)
+
   const token = await getAuthToken(request, 'admin')
   const [products, portalUsers] = await Promise.all([
     apiRequest(request, 'GET', '/api/catalog/products?pageSize=1', { token }),
@@ -120,7 +124,7 @@ test('TC-ENTITIES-9106: product and portal user relation labels display and sear
           await expect.poll(async () => {
             result = await readOptions()
             return result?.items?.length
-          }, { message: `Waiting for portal user search indexing: ${params}`, timeout: 10_000 }).not.toBe(0)
+          }, { message: `Waiting for portal user search indexing: ${params}`, timeout: presenceTtlMs + 10_000 }).not.toBe(0)
         }
         expect(result, params.toString()).toEqual({ items: [{ value: id, label }] })
       }
