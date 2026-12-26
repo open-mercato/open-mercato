@@ -1308,6 +1308,14 @@ describe('Workflows Validators', () => {
       },
     }
 
+    test('external metadata retains editable fields and strips the server-owned origin', () => {
+      const metadata = workflowMetadataSchema.parse({
+        category: 'Examples',
+        generatedBy: { module: 'agent_orchestrator', ownerId: 'external' },
+      })
+      expect(metadata).toEqual({ category: 'Examples' })
+    })
+
     test('metadata schema retains editor.samples', () => {
       const result = workflowMetadataSchema.parse(metadataWithSamples)
       expect(result.editor).toEqual(metadataWithSamples.editor)

@@ -218,17 +218,18 @@ describeWithPostgres('inbox_ops execution claim against disposable real PostgreS
     })
   })
 
-  it('stores a failed execution of a claimed action', async () => {
+  it('records a failed claim without returning or storing the provider error', async () => {
     const seeded = await seedContactAction({ storedType: 'person', status: 'pending', executionError: null })
     grantFeatures(PEOPLE_FEATURE)
     commandBusExecute.mockRejectedValue(new Error('Person service rejected the contact'))
 
     const result = await executeAction(seeded.staleAction, makeContext(seeded))
 
-    expect(result).toEqual(expect.objectContaining({ success: false }))
+    expect(commandBusExecute).toHaveBeenCalledWith('customers.people.create', expect.anything())
+    expect(result).toEqual({ success: false, error: 'Action execution failed', statusCode: 500 })
     await expect(readStoredAction(seeded.actionId)).resolves.toEqual({
       status: 'failed',
-      execution_error: expect.stringContaining('Person service rejected the contact'),
+      execution_error: 'Action execution failed',
       created_entity_id: null,
     })
   })

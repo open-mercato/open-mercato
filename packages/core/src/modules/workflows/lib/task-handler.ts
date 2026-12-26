@@ -10,7 +10,7 @@
  * Functional API (no classes) following Open Mercato conventions.
  */
 
-import { EntityManager, LockMode } from '@mikro-orm/core'
+import { EntityManager, LockMode, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager as SqlEntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { excludeNonNormalTransitions } from './route-kinds'
@@ -177,21 +177,15 @@ async function completeTaskAndClaimWait(
 ): Promise<{ instanceId: string; userId: string | undefined } | void> {
   const { taskId, formData, userId, comments, decisionId, scope } = options
 
-  // Fetch task
-  const task = await findOneWithDecryption(em as SqlEntityManager, UserTask, {
+  const taskNotFound = () => new UserTaskError('Task not found or already completed', 'TASK_NOT_FOUND', { taskId })
+  const openTask = {
     id: taskId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     status: { $in: ['PENDING', 'IN_PROGRESS'] },
-  }, { disableIdentityMap: true }, scope)
-
-  if (!task) {
-    throw new UserTaskError(
-      'Task not found or already completed',
-      'TASK_NOT_FOUND',
-      { taskId }
-    )
-  }
+  } satisfies FilterQuery<UserTask>
+  const task = await findOneWithDecryption(em as SqlEntityManager, UserTask, openTask, { disableIdentityMap: true }, scope)
+  if (!task) throw taskNotFound()
 
   // A task addressed to one person is that person's to finish. Tasks that name
   // nobody — agent dispositions, role queues nobody has claimed — stay open to
@@ -293,6 +287,10 @@ async function completeTaskAndClaimWait(
     status: 'ACTIVE',
     ...scope,
   }, undefined, scope)
+  // The competing submit can close both the task and its step while this
+  // transaction waits for the instance lock. Keep the duplicate-submit error
+  // distinct from an open task pointing at a missing or misaligned step.
+  if (!stepInstance && !(await em.count(UserTask, openTask))) throw taskNotFound()
   if (!stepInstance || stepInstance.stepType !== 'USER_TASK'
       || (task.branchInstanceId ? instance.status !== 'FORKED' : instance.currentStepId !== stepInstance.stepId)) {
     throw new CrudHttpError(409, { error: 'Task cannot be completed on this step', code: 'TASK_STEP_MISMATCH' })
@@ -321,10 +319,7 @@ async function completeTaskAndClaimWait(
   const closed = await em.nativeUpdate(
     UserTask,
     {
-      id: taskId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      status: { $in: ['PENDING', 'IN_PROGRESS'] },
+      ...openTask,
       assignedTo: task.assignedTo ?? null,
       assignedToRoles: task.assignedToRoles == null ? null : { $eq: task.assignedToRoles },
       claimedBy: task.claimedBy ?? null,
@@ -332,13 +327,7 @@ async function completeTaskAndClaimWait(
     completed,
   )
 
-  if (closed === 0) {
-    throw new UserTaskError(
-      'Task not found or already completed',
-      'TASK_NOT_FOUND',
-      { taskId }
-    )
-  }
+  if (closed === 0) throw taskNotFound()
 
   Object.assign(task, completed)
 

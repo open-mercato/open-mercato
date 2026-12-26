@@ -1178,7 +1178,7 @@ export type WorkflowEditorGroupInput = z.infer<typeof editorGroupSchema>
 
 // Workflow metadata
 export const workflowMetadataSchema = z.object({
-  generatedBy: z.object({ module: z.string().min(1).max(128), ownerId: z.string().min(1).max(255) }).optional(),
+  // Only owned-definition.ts attaches generatedBy. Public edits and example fixtures cannot supply ownership.
   tags: z.array(z.string().max(50)).optional(),
   category: z.string().max(100).optional(),
   icon: z.string().max(100).optional(),

@@ -128,7 +128,7 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
     },
   } as unknown as AwilixContainer
 
-  async function seed(options: { branch: boolean; onTimeout?: 'FAIL' | 'CONTINUE' }): Promise<Seed> {
+  async function seed(options: { branch: boolean; onTimeout?: 'FAIL' | 'CONTINUE'; noContinuation?: boolean }): Promise<Seed> {
     const tenantId = randomUUID()
     const organizationId = randomUUID()
     const scope = { tenantId, organizationId }
@@ -145,7 +145,10 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
           waitStep(options.onTimeout ?? 'FAIL'),
           { stepId: 'end', stepName: 'End', stepType: 'END' },
         ],
-        transitions: [],
+        // Leave the resumed instance on the observed step for a manual transition.
+        transitions: options.noContinuation ? [] : [
+          { transitionId: 'wait-end', fromStepId: WAIT_STEP_ID, toStepId: 'end', trigger: 'manual' },
+        ],
       },
     } as never)
     await em.flush()
@@ -338,6 +341,20 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
     },
     60_000,
   )
+
+  it('parks a met condition for attention when the definition has no continuation', async () => {
+    const row = await seed({ branch: false, noContinuation: true })
+    const options = pollOptions(row, new Date(Date.now() + 60_000).toISOString())
+    expect(await evaluateWaitCondition(rootEm(), container, options)).toEqual({ outcome: 'met' })
+    const state = await readState(row)
+    expect(state.instanceStatus).toBe('PAUSED')
+    expect(state.stepStatus).toBe('COMPLETED')
+    expect(state.eventTypes.filter(type => type === 'ERROR_PARKED')).toHaveLength(1)
+    const instance = await rootEm().findOneOrFail(WorkflowInstance, { id: row.instanceId })
+    expect(instance.metadata?.attention).toMatchObject({ reason: 'NO_VALID_TRANSITION', stepId: WAIT_STEP_ID })
+    expect(await evaluateWaitCondition(rootEm(), container, options)).toMatchObject({ outcome: 'noop' })
+    expect(executeWorkflow).not.toHaveBeenCalled()
+  })
 
   it('a context wake that fails before exiting leaves the wait to the poll that ran meanwhile', async () => {
     const seedRow = await seed({ branch: false })
