@@ -111,12 +111,14 @@ New query parameter:
 | WMS-LI-INT-05 | Multi-line order partial auto-reserve emits shortfall | `TC-WMS-027` — shortfall notification |
 | WMS-LI-INT-06 | Movements filtered by locationId server-side | `TC-WMS-027` — locationId filter |
 | WMS-LI-INT-07 | Catalog deletion and stock writes serialize on the same variant row in PostgreSQL | `wmsReservationService.integration.test.ts` — catalog stock lock in both transaction orders |
+| WMS-LI-INT-08 | `verify-balances` repair keeps concurrent stock writes, scans one snapshot, keeps rows repaired before a failed row, and reports ledger stock without a balance row in PostgreSQL | `inventoryReconciliation.integration.test.ts` |
 
 ## Migration & Backward Compatibility
 
 - Additive columns and indexes only.
 - New events and notification types are additive.
 - Existing API consumers unaffected; `locationId` is optional.
+- `BalanceDriftRow` and the `verifyBalances` result shape are unchanged. The additive `findBalanceDiscrepancies` returns `{ driftRows, missingRows }` from one snapshot; `missingRows` (`MissingBalanceRow`, `balanceId: null`) are buckets with ledger stock and no live balance row. Both scan functions read from their own snapshot transaction on a forked entity manager, even inside an outer one. `repairBalanceDrift` opens one transaction per row, so callers pass a plain entity manager.
 
 ## Changelog
 
@@ -136,3 +138,7 @@ New query parameter:
 ### 2026-12-16
 - Catalog product and variant deletion recheck WMS balances and active reservations after locking the affected variants. Stock writes and new reservations hold a shared lock on the same scoped variant row until their transaction commits.
 - New stock receipts and positive adjustments require a live catalog variant. Existing movement replays, reductions, and relocation of legacy stock still work after variant deletion.
+
+### 2026-12-20
+- `verify-balances` reads balances, movements and reservations from one REPEATABLE READ snapshot. `--repair` locks each balance row in its own transaction and skips rows whose quantities changed since the scan, so concurrent stock writes are kept.
+- `verify-balances` reports buckets where the movement ledger shows on-hand stock but no live balance row exists; `--repair` leaves them for manual review.

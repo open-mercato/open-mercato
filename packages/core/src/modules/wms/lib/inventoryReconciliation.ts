@@ -1,3 +1,4 @@
+import { IsolationLevel, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -44,6 +45,13 @@ export type BalanceDriftRow = {
   expectedAllocated: number
 }
 
+export type MissingBalanceRow = Omit<BalanceDriftRow, 'balanceId'> & { balanceId: null }
+
+export type BalanceDiscrepancies = {
+  driftRows: BalanceDriftRow[]
+  missingRows: MissingBalanceRow[]
+}
+
 function toNumber(value: unknown): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value
   if (typeof value === 'string' && value.trim().length > 0) {
@@ -51,6 +59,10 @@ function toNumber(value: unknown): number {
     if (Number.isFinite(parsed)) return parsed
   }
   return 0
+}
+
+function quantitiesDiffer(left: number, right: number): boolean {
+  return Math.abs(left - right) > 0.000001
 }
 
 function buildBucketKey(bucket: BalanceBucketKey): string {
@@ -61,6 +73,18 @@ function buildBucketKey(bucket: BalanceBucketKey): string {
     bucket.lotId ?? '',
     bucket.serialNumber ?? '',
   ].join('::')
+}
+
+function parseBucketKey(key: string): BalanceBucketKey {
+  const [warehouseId, locationId, catalogVariantId, lotId, ...serialParts] = key.split('::')
+  const serialNumber = serialParts.join('::')
+  return {
+    warehouseId,
+    locationId,
+    catalogVariantId,
+    lotId: lotId || null,
+    serialNumber: serialNumber || null,
+  }
 }
 
 function resolveRelationId(value: { id?: string } | string | null | undefined): string | null {
@@ -146,14 +170,14 @@ function recomputeReservedAllocatedFromReservations(
   return { reservedByBucket, allocatedByBucket }
 }
 
-export async function verifyBalances(
+export async function findBalanceDiscrepancies(
   em: EntityManager,
   scope: Scope,
   filters?: {
     warehouseId?: string
     catalogVariantId?: string
   },
-): Promise<BalanceDriftRow[]> {
+): Promise<BalanceDiscrepancies> {
   const balanceWhere: Record<string, unknown> = {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -179,16 +203,21 @@ export async function verifyBalances(
   if (filters?.warehouseId) reservationWhere.warehouse = filters.warehouseId
   if (filters?.catalogVariantId) reservationWhere.catalogVariantId = filters.catalogVariantId
 
-  const [balances, movements, reservations] = await Promise.all([
-    findWithDecryption(em, InventoryBalance, balanceWhere, undefined, scope),
-    findWithDecryption(em, InventoryMovement, movementWhere, undefined, scope),
-    findWithDecryption(em, InventoryReservation, reservationWhere, undefined, scope),
-  ])
+  const [balances, movements, reservations] = await em.fork({ clear: true, disableTransactions: false }).transactional(
+    (trx) =>
+      Promise.all([
+        findWithDecryption(trx, InventoryBalance, balanceWhere, undefined, scope),
+        findWithDecryption(trx, InventoryMovement, movementWhere, undefined, scope),
+        findWithDecryption(trx, InventoryReservation, reservationWhere, undefined, scope),
+      ]),
+    { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true },
+  )
 
   const onHandByBucket = recomputeBalanceFromMovements(movements)
   const { reservedByBucket, allocatedByBucket } = recomputeReservedAllocatedFromReservations(reservations)
 
   const driftRows: BalanceDriftRow[] = []
+  const coveredKeys = new Set<string>()
   for (const balance of balances) {
     const warehouseId = resolveRelationId(balance.warehouse)
     const locationId = resolveRelationId(balance.location)
@@ -202,6 +231,7 @@ export async function verifyBalances(
       serialNumber: balance.serialNumber ?? null,
     }
     const key = buildBucketKey(bucket)
+    coveredKeys.add(key)
     const expectedOnHand = onHandByBucket.get(key) ?? 0
     const expectedReserved = reservedByBucket.get(key) ?? 0
     const expectedAllocated = allocatedByBucket.get(key) ?? 0
@@ -209,9 +239,9 @@ export async function verifyBalances(
     const storedReserved = toNumber(balance.quantityReserved)
     const storedAllocated = toNumber(balance.quantityAllocated)
 
-    const onHandDrift = Math.abs(storedOnHand - expectedOnHand) > 0.000001
-    const reservedDrift = Math.abs(storedReserved - expectedReserved) > 0.000001
-    const allocatedDrift = Math.abs(storedAllocated - expectedAllocated) > 0.000001
+    const onHandDrift = quantitiesDiffer(storedOnHand, expectedOnHand)
+    const reservedDrift = quantitiesDiffer(storedReserved, expectedReserved)
+    const allocatedDrift = quantitiesDiffer(storedAllocated, expectedAllocated)
     if (!onHandDrift && !reservedDrift && !allocatedDrift) continue
 
     driftRows.push({
@@ -226,7 +256,60 @@ export async function verifyBalances(
     })
   }
 
+  const missingRows: MissingBalanceRow[] = []
+  for (const [key, expectedOnHand] of onHandByBucket) {
+    if (coveredKeys.has(key) || !quantitiesDiffer(expectedOnHand, 0)) continue
+    missingRows.push({
+      balanceId: null,
+      bucket: parseBucketKey(key),
+      storedOnHand: 0,
+      expectedOnHand,
+      storedReserved: 0,
+      expectedReserved: reservedByBucket.get(key) ?? 0,
+      storedAllocated: 0,
+      expectedAllocated: allocatedByBucket.get(key) ?? 0,
+    })
+  }
+
+  return { driftRows, missingRows }
+}
+
+export async function verifyBalances(
+  em: EntityManager,
+  scope: Scope,
+  filters?: Parameters<typeof findBalanceDiscrepancies>[2],
+): Promise<BalanceDriftRow[]> {
+  const { driftRows } = await findBalanceDiscrepancies(em, scope, filters)
   return driftRows
+}
+
+function balanceChangedSinceScan(balance: InventoryBalance, row: BalanceDriftRow): boolean {
+  return (
+    quantitiesDiffer(toNumber(balance.quantityOnHand), row.storedOnHand) ||
+    quantitiesDiffer(toNumber(balance.quantityReserved), row.storedReserved) ||
+    quantitiesDiffer(toNumber(balance.quantityAllocated), row.storedAllocated)
+  )
+}
+
+async function repairBalanceDriftRow(em: EntityManager, scope: Scope, row: BalanceDriftRow): Promise<boolean> {
+  const balance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      id: row.balanceId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+  if (!balance || balanceChangedSinceScan(balance, row)) return false
+  balance.quantityOnHand = String(row.expectedOnHand)
+  balance.quantityReserved = String(row.expectedReserved)
+  balance.quantityAllocated = String(row.expectedAllocated)
+  await em.flush()
+  return true
 }
 
 export async function repairBalanceDrift(
@@ -236,26 +319,10 @@ export async function repairBalanceDrift(
 ): Promise<number> {
   let repaired = 0
   for (const row of driftRows) {
-    const balance = await findOneWithDecryption(
-      em,
-      InventoryBalance,
-      {
-        id: row.balanceId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        deletedAt: null,
-      },
-      undefined,
-      scope,
-    )
-    if (!balance) continue
-    balance.quantityOnHand = String(row.expectedOnHand)
-    balance.quantityReserved = String(row.expectedReserved)
-    balance.quantityAllocated = String(row.expectedAllocated)
-    repaired += 1
-  }
-  if (repaired > 0) {
-    await em.flush()
+    const applied = await em
+      .fork({ clear: true, disableTransactions: false, keepTransactionContext: true })
+      .transactional((trx) => repairBalanceDriftRow(trx, scope, row), { clear: true })
+    if (applied) repaired += 1
   }
   return repaired
 }
