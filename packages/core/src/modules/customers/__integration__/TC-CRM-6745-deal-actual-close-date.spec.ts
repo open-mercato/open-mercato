@@ -10,6 +10,7 @@ import {
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { Migration20261226111500_customers_deal_closed_at as CloseDateMigration } from '../migrations/Migration20261226111500_customers_deal_closed_at'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'directory'] }
 
@@ -30,6 +31,7 @@ test('TC-CRM-6745: preserves actual close cycles and excludes historical edits f
   let companyId: string | null = null
   let pipelineId: string | null = null
   let stageId: string | null = null
+  let lostStageId: string | null = null
   let addressId: string | null = null
   const deals: string[] = []
   async function get<Result>(url: string): Promise<Result> {
@@ -85,6 +87,16 @@ test('TC-CRM-6745: preserves actual close cycles and excludes historical edits f
     expect(await readDeal(dealId)).toMatchObject({ closureOutcome: null, closedAt: null })
     const closed = await update(dealId, { ...lane, status: 'won' })
     expect(Date.parse(closed.closedAt!)).toBeGreaterThan(Date.parse(lost.closedAt!))
+    lostStageId = await createPipelineStageFixture(request, token, { pipelineId, label: 'Lost', order: 1 })
+    const conflictingMove = await apiRequest(request, 'PUT', path, {
+      token, data: { id: dealId, pipelineStageId: lostStageId },
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: closed.updatedAt },
+    })
+    expect(conflictingMove.status()).toBe(400)
+    expect(await readJsonSafe(conflictingMove)).toMatchObject({ code: 'DEAL_OUTCOME_CONFLICT' })
+    expect(await readDeal(dealId)).toMatchObject({
+      ...lane, status: closed.status, closureOutcome: 'won', closedAt: closed.closedAt, updatedAt: closed.updatedAt,
+    })
     const neutralId = await create('Neutral', 'closed')
     expect(await readDeal(neutralId)).toMatchObject({ closedAt: expect.any(String), closureOutcome: null })
     await create('Other currency', 'win', 'EUR', 10000)
@@ -127,6 +139,7 @@ test('TC-CRM-6745: preserves actual close cycles and excludes historical edits f
     expect(denied.status()).toBe(401)
   } finally {
     for (const id of deals) await deleteEntityIfExists(request, token, path, id)
+    if (lostStageId) await deleteEntityByBody(request, token, '/api/customers/pipeline-stages', lostStageId)
     if (stageId) await deleteEntityByBody(request, token, '/api/customers/pipeline-stages', stageId)
     if (pipelineId) await deleteEntityByBody(request, token, '/api/customers/pipelines', pipelineId)
     await deleteEntityIfExists(request, token, '/api/customers/addresses', addressId)
@@ -134,4 +147,48 @@ test('TC-CRM-6745: preserves actual close cycles and excludes historical edits f
     await deleteUserIfExists(request, admin, userId)
     await deleteOrganizationIfExists(request, admin, organizationId)
   }
+})
+
+test('TC-CRM-6745: upgrades existing deals and retains known dates through rollback and reapplication', async () => {
+  await withClient(async (client) => {
+    await client.query('begin')
+    try {
+      await client.query('set local search_path to pg_temp')
+      await client.query(`create temporary table customer_deals (
+        id uuid primary key, tenant_id uuid not null, organization_id uuid not null,
+        status text not null, updated_at timestamptz not null, deleted_at timestamptz
+      )`)
+      const id = randomUUID()
+      await client.query(
+        "insert into customer_deals (id, tenant_id, organization_id, status, updated_at) values ($1, $2, $3, 'won', now())",
+        [id, randomUUID(), randomUUID()],
+      )
+      const migrate = async (direction: 'up' | 'down') => {
+        const statements: string[] = []
+        const migration = Object.create(CloseDateMigration.prototype) as CloseDateMigration
+        Object.defineProperty(migration, 'addSql', { value: (sql: string) => statements.push(sql) })
+        migration[direction]()
+        for (const statement of statements) await client.query(statement)
+      }
+      const readDate = async () => {
+        const result = await client.query<{ closed_at: Date | null }>('select closed_at from customer_deals where id = $1', [id])
+        return result.rows[0].closed_at
+      }
+      await migrate('up')
+      expect(await readDate()).toBeNull()
+      const index = await client.query<{ definition: string }>(
+        "select pg_get_indexdef('pg_temp.customer_deals_closed_at_idx'::regclass) as definition",
+      )
+      expect(index.rows[0].definition).toContain('(tenant_id, organization_id, closed_at)')
+      expect(index.rows[0].definition).toMatch(/deleted_at IS NULL.*closed_at IS NOT NULL/)
+      const closeDate = new Date('2025-02-14T08:30:00Z')
+      await client.query('update customer_deals set closed_at = $1 where id = $2', [closeDate, id])
+      await migrate('down')
+      expect(await readDate()).toEqual(closeDate)
+      await migrate('up')
+      expect(await readDate()).toEqual(closeDate)
+    } finally {
+      await client.query('rollback')
+    }
+  })
 })

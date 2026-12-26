@@ -1078,6 +1078,7 @@ const updateDealCommand = {
     let stageDefaultProbability: number | null = null
     let closure: ReturnType<typeof resolveDealClosure> = null
     let closureEvent: DealClosureOutcome | null = null
+    const changesClosure = parsed.status !== undefined || parsed.closureOutcome !== undefined
     const { valueMode, valueCurrency } = parsed
     const valueAmount = parsed.valueAmount === undefined ? undefined : toNumericString(parsed.valueAmountExact ?? parsed.valueAmount)
     const changesValue = valueMode !== undefined || valueAmount !== undefined || valueCurrency !== undefined
@@ -1105,7 +1106,7 @@ const updateDealCommand = {
       phases: [
         async () => {
           let reopenPipelineId: string | null = null
-          if (reopen || changesValue || parsed.linkChange || parsed.status !== undefined || parsed.closureOutcome !== undefined) {
+          if (reopen || changesValue || parsed.linkChange || changesClosure || parsed.pipelineStageId !== undefined) {
             const { translate } = await resolveTranslations()
             const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
             const current = await findOneWithDecryption(em, CustomerDeal, {
@@ -1115,7 +1116,7 @@ const updateDealCommand = {
             }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
             if (!current) throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
             record = current
-            if (parsed.status !== undefined || parsed.closureOutcome !== undefined) {
+            if (changesClosure) {
               closure = resolveDealClosure(record, parsed, vocabulary, { reopen: !!reopen })
               if (!closure) throw outcomeConflict(translate('customers.errors.deal_outcome_conflict'))
               closureEvent = closure.event
@@ -1181,17 +1182,22 @@ const updateDealCommand = {
             ? reopen.pipelineStageId
             : closureStageSnapshot?.id ?? (parsed.pipelineStageId !== undefined ? parsed.pipelineStageId : record.pipelineStageId ?? null)
 
+          const stageLock = reopen || parsed.pipelineStageId ? LockMode.PESSIMISTIC_READ : undefined
           nextStageSnapshot = closureStageSnapshot ?? (
             requestedPipelineStageId && (pipelineAssignmentChanged || !record.pipelineStage)
-              ? await loadPipelineStageSnapshot(em, requestedPipelineStageId, record.tenantId, record.organizationId, reopen ? LockMode.PESSIMISTIC_READ : undefined)
+              ? await loadPipelineStageSnapshot(em, requestedPipelineStageId, record.tenantId, record.organizationId, stageLock)
               : null
           )
           if (reopen && nextStageSnapshot && isTerminalPipelineOutcomeLabel(nextStageSnapshot.label, vocabulary)) {
             const { translate } = await resolveTranslations()
             throw badRequest(translate('customers.deals.reopen.invalidStage', 'Choose an open stage in this deal’s pipeline.'))
           }
-          if (nextStageSnapshot && closure && !reopen && stageConflictsWithOutcome(nextStageSnapshot, closure.closureOutcome, vocabulary)) {
-            throw outcomeConflict(translate('customers.errors.deal_outcome_conflict'))
+          if (nextStageSnapshot && !reopen) {
+            const outcome = closure ? closure.closureOutcome : effectiveDealOutcome(record, vocabulary)
+            const movesClosedDeal = outcome !== null && parsed.pipelineStageId !== undefined && !echoedStage
+            if ((changesClosure || movesClosedDeal) && stageConflictsWithOutcome(nextStageSnapshot, outcome, vocabulary)) {
+              throw outcomeConflict(translate('customers.errors.deal_outcome_conflict'))
+            }
           }
           if (pipelineAssignmentChanged) {
             nextPipelineAssignment = await resolvePipelineAssignment(em, {

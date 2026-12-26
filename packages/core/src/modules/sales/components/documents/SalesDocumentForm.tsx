@@ -773,6 +773,7 @@ function BillingAddressSectionField({ values, setFormValue, t, customersEnabled,
                 t={t}
                 onChange={(next) => updateValue('billingAddressDraft', next)}
                 hidePrimaryToggle
+                showRecipientNameField
                 showPhoneField
                 showTaxIdField
                 addressTypesEnabled={customersEnabled}
@@ -1465,6 +1466,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
                   t={t}
                   onChange={(next) => updateValue('shippingAddressDraft', next)}
                   hidePrimaryToggle
+                  showRecipientNameField
                   showPhoneField
                   showTaxIdField
                   addressTypesEnabled={customersEnabled}

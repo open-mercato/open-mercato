@@ -8,6 +8,7 @@ import { DealsSection } from '../DealsSection'
 
 const readApiResultOrThrowMock = jest.fn()
 const headersMock = jest.fn()
+const createCrudMock = jest.fn()
 const updateCrudMock = jest.fn()
 const deleteCrudMock = jest.fn()
 const confirmMock = jest.fn()
@@ -22,7 +23,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
-  createCrud: jest.fn(),
+  createCrud: (...args: unknown[]) => createCrudMock(...args),
   updateCrud: (...args: unknown[]) => updateCrudMock(...args),
   deleteCrud: (...args: unknown[]) => deleteCrudMock(...args),
 }))
@@ -113,7 +114,11 @@ jest.mock('../CustomFieldValuesList', () => ({
 }))
 
 jest.mock('../DealDialog', () => ({
-  DealDialog: ({ open }: { open: boolean }) => open ? <div>Create deal dialog</div> : null,
+  DealDialog: ({ open, onSubmit }: { open: boolean; onSubmit: (payload: unknown) => Promise<void> }) => open ? (
+    <button type="button" onClick={() => void onSubmit({
+      base: { title: 'New deal', companyIds: ['company-1'] }, custom: {},
+    })}>Create deal dialog</button>
+  ) : null,
 }))
 
 jest.mock('@open-mercato/ui/backend/detail', () => ({
@@ -389,6 +394,34 @@ describe('DealsSection', () => {
     })
 
     expect(deleteCrudMock).not.toHaveBeenCalled()
+  })
+
+  it('reads the server version before unlinking a newly created company deal', async () => {
+    const updatedAt = '2026-01-02T03:04:05.001Z'
+    readApiResultOrThrowMock.mockImplementation(async (path: string) =>
+      path === '/api/customers/deals/new-deal' ? { deal: { updatedAt } } : { items: [], totalPages: 1 },
+    )
+    createCrudMock.mockResolvedValueOnce({ result: { id: 'new-deal' } })
+    confirmMock.mockResolvedValueOnce(true)
+    renderWithProviders(
+      <DealsSection
+        scope={{ kind: 'company', entityId: 'company-1' }}
+        addActionLabel="Add deal"
+        emptyLabel="—"
+        emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+      />,
+    )
+    await screen.findByText('No deals')
+    fireEvent.click(screen.getByRole('button', { name: 'Add deal' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create deal dialog' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Unlink' }))
+    await waitFor(() => expect(updateCrudMock).toHaveBeenCalledWith(
+      'customers/deals',
+      { id: 'new-deal', linkChange: { kind: 'company', entityId: 'company-1', action: 'unlink' } },
+      expect.any(Object),
+    ))
+    expect(readApiResultOrThrowMock).toHaveBeenCalledWith('/api/customers/deals/new-deal')
+    expect(headersMock).toHaveBeenCalledWith({ 'x-om-ext-optimistic-lock-expected-updated-at': updatedAt })
   })
 
   it('calls updateCrud to unlink deal from company (not deleteCrud)', async () => {

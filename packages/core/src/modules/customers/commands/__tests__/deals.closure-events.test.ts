@@ -12,6 +12,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import '@open-mercato/core/modules/customers/commands'
+import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -30,6 +31,7 @@ type EmitCall = {
 
 const DEAL_ID = '550e8400-e29b-41d4-a716-446655440000'
 const AUTHOR_USER_ID = '550e8400-e29b-41d4-a716-446655440099'
+const TARGET_STAGE_ID = '550e8400-e29b-41d4-a716-446655440012'
 
 function createKyselyStub() {
   const chain: Record<string, unknown> = {}
@@ -84,13 +86,18 @@ function createDeal(status: string): CustomerDeal {
   } as unknown as CustomerDeal
 }
 
-function createHarness(deal: CustomerDeal): { ctx: CommandRuntimeContext; emitCalls: EmitCall[] } {
+function createHarness(deal: CustomerDeal, targetLabel?: string, lockedDeal = deal): { ctx: CommandRuntimeContext; emitCalls: EmitCall[] } {
   const emitCalls: EmitCall[] = []
 
   const em: Record<string, unknown> = {
     getKysely: jest.fn(() => createKyselyStub()),
-    findOne: jest.fn(async (ctor: unknown, where: Record<string, unknown>) => {
-      if (ctor === CustomerDeal && where.id === deal.id) return deal
+    findOne: jest.fn(async (ctor: unknown, where: Record<string, unknown>, options?: { lockMode?: LockMode; refresh?: boolean }) => {
+      if (ctor === CustomerDeal && where.id === deal.id) {
+        return options?.lockMode === LockMode.PESSIMISTIC_WRITE && options.refresh ? lockedDeal : deal
+      }
+      if (ctor === CustomerPipelineStage && where.id === TARGET_STAGE_ID && targetLabel) {
+        return { id: TARGET_STAGE_ID, pipelineId: deal.pipelineId, label: targetLabel, order: 1 }
+      }
       if (ctor === CustomerDictionaryEntry) return { value: where.normalizedValue }
       if (ctor === CustomerPipeline && where.id === deal.pipelineId) return { id: deal.pipelineId }
       if (ctor === CustomerPipelineStage && where.id === deal.pipelineStageId) {
@@ -211,6 +218,32 @@ describe('customers.deals.update closure event scope', () => {
     const { ctx, emitCalls } = createHarness(deal)
     await expect(handler.execute!({ id: DEAL_ID, status: 'lost', closureOutcome: 'won' }, ctx)).rejects.toMatchObject({ status: 400 })
     expect(deal).toMatchObject({ status: 'open', closureOutcome: null })
+    expect(emitCalls).toHaveLength(0)
+  })
+
+  it.each([
+    { status: 'open', outcome: 'won', target: 'Closed Lost' },
+    { status: 'loose', outcome: null, target: 'Won' },
+  ] as const)('rejects a stage-only move to $target against the locked outcome', async ({ status, outcome, target }) => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const current = createDeal(status)
+    current.closureOutcome = outcome
+    current.closedAt = new Date('2026-04-15T00:00:00Z')
+    const before = { ...current }
+    const { ctx, emitCalls } = createHarness(createDeal('open'), target, current)
+    await expect(handler.execute!({ id: DEAL_ID, pipelineStageId: TARGET_STAGE_ID }, ctx))
+      .rejects.toMatchObject({ status: 400, body: { code: 'DEAL_OUTCOME_CONFLICT' } })
+    expect(current).toEqual(before)
+    expect(emitCalls).toHaveLength(0)
+  })
+
+  it('keeps an open deal open when the operator only changes its Kanban lane', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const deal = createDeal('open')
+    const { ctx, emitCalls } = createHarness(deal, 'Won')
+    await handler.execute!({ id: DEAL_ID, pipelineStageId: TARGET_STAGE_ID }, ctx)
+    expect(deal).toMatchObject({ pipelineStageId: TARGET_STAGE_ID, status: 'open', closureOutcome: null })
+    expect(deal.closedAt).toBeUndefined()
     expect(emitCalls).toHaveLength(0)
   })
 

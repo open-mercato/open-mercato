@@ -774,7 +774,6 @@ export function DealsSection({
           const customValuesForState = sanitizeCustomValues(
             Object.keys(custom).length ? custom : null,
           )
-          const timestamp = new Date().toISOString()
           const normalized = normalizeDeal({
             id: dealId,
             title: base.title,
@@ -791,8 +790,8 @@ export function DealsSection({
             personIds,
             companyIds,
             customValues: customValuesForState,
-            createdAt: timestamp,
-            updatedAt: timestamp,
+            createdAt: new Date().toISOString(),
+            updatedAt: null,
           })
           setDeals((prev) => [normalized, ...prev])
           onCountDelta?.(1)

@@ -764,12 +764,18 @@ async function restoreCompanyRelationshipTypes(
 function changedCompanyValues<Snapshot extends object>(
   before: Snapshot,
   after: Snapshot | undefined,
+  current: Partial<Record<keyof Snapshot, unknown>>,
+  conflictMessage: string,
   fields: (keyof Snapshot)[],
 ): Partial<Snapshot> {
   const values: Partial<Snapshot> = {}
   const comparable = (value: unknown) => value instanceof Date ? value.toJSON() : value
   for (const field of fields) {
-    if (!after || comparable(before[field]) !== comparable(after[field])) values[field] = before[field]
+    if (after && comparable(before[field]) === comparable(after[field])) continue
+    if (after && (comparable(current[field]) ?? null) !== (comparable(after[field]) ?? null)) {
+      throw conflict(conflictMessage)
+    }
+    values[field] = before[field]
   }
   return values
 }
@@ -1351,17 +1357,22 @@ const updateCompanyCommand = {
         entity, ...scope,
       }, { refresh: true }, scope) : null
       if (payload.taxChange !== undefined && (!entity || entity.deletedAt || !profile)) throw identifierConflict(translate)
+      const conflictMessage = translate('customers.companies.errors.undoConflict')
       const parentAfter = payload.after?.profile.parentCompanyId
       const restoreParent = !profile || before.profile.parentCompanyId !== parentAfter
       if (profile && restoreParent && parentAfter !== undefined && (profile.parentCompanyId ?? null) !== parentAfter) {
-        throw conflict(translate('customers.companies.errors.undoConflict'))
+        throw conflict(conflictMessage)
       }
       const expectedTags = payload.after?.tagIds
       const restoreTags = before.tagIds !== undefined && (!entity || !expectedTags || !sameTags(before.tagIds, expectedTags))
       if (entity && restoreTags && expectedTags && !sameTags(await loadEntityTagIds(em, entity), expectedTags)) {
-        throw conflict(translate('customers.companies.errors.undoConflict'))
+        throw conflict(conflictMessage)
       }
       const restoreHealth = !entity || before.entity.relationshipHealth !== payload.after?.entity.relationshipHealth
+      if (entity && restoreHealth && payload.after?.entity.relationshipHealth !== undefined &&
+        (entity.relationshipHealth ?? null) !== payload.after.entity.relationshipHealth) {
+        throw conflict(conflictMessage)
+      }
       if (!entity) {
         entity = em.create(CustomerEntity, {
           id: before.entity.id,
@@ -1388,7 +1399,7 @@ const updateCompanyCommand = {
         })
         em.persist(entity)
       } else {
-        Object.assign(entity, changedCompanyValues(before.entity, payload.after?.entity, [
+        Object.assign(entity, changedCompanyValues(before.entity, payload.after?.entity, entity, conflictMessage, [
           'displayName', 'description', 'ownerUserId', 'primaryEmail', 'primaryPhone', 'status', 'lifecycleStage',
           'source', 'temperature', 'renewalQuarter', 'nextInteractionAt', 'nextInteractionName',
           'nextInteractionRefId', 'nextInteractionIcon', 'nextInteractionColor', 'isActive',
@@ -1416,7 +1427,7 @@ const updateCompanyCommand = {
         })
         em.persist(profile)
       } else {
-        Object.assign(profile, changedCompanyValues(before.profile, payload.after?.profile, [
+        Object.assign(profile, changedCompanyValues(before.profile, payload.after?.profile, profile, conflictMessage, [
           'legalName', 'brandName', 'domain', 'websiteUrl', 'industry', 'sizeBucket', 'annualRevenue',
         ]))
       }
@@ -1445,7 +1456,21 @@ const updateCompanyCommand = {
         }
       }
       if (Object.keys(resetValues).length) {
-        await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues, em)
+        const routing = await resolveCompanyCustomFieldRouting(em, entity.tenantId, entity.organizationId)
+        if (payload.after) {
+          const keys = Object.keys(resetValues)
+          const profileValues = keys.some((key) => routing.get(key) !== CUSTOMER_ENTITY_ID)
+            ? await loadCustomFieldSnapshot(em, { entityId: COMPANY_ENTITY_ID, recordId: profile.id, ...scope })
+            : {}
+          const entityValues = keys.some((key) => routing.get(key) === CUSTOMER_ENTITY_ID)
+            ? await loadCustomFieldSnapshot(em, { entityId: CUSTOMER_ENTITY_ID, recordId: entity.id, ...scope })
+            : {}
+          for (const key of keys) {
+            const current = routing.get(key) === CUSTOMER_ENTITY_ID ? entityValues : profileValues
+            if (!snapshotsEqual(current[key], payload.after.custom?.[key])) throw conflict(conflictMessage)
+          }
+        }
+        await setCompanyCustomFields(ctx, entity.id, profile.id, entity.organizationId, entity.tenantId, resetValues, em, routing)
       }
       return { entity, profile, restoredTax }
     })

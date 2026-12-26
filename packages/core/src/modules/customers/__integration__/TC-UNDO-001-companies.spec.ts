@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createCompanyFixture,
@@ -11,6 +12,7 @@ import {
   expectOperation,
   runCrudUndoRoundTrip,
   skipIfUndoTestsDisabled,
+  undoByToken,
   undoOk,
 } from '@open-mercato/core/helpers/integration/undoHarness'
 
@@ -43,6 +45,35 @@ test.describe('TC-UNDO-001 customers.companies undo/redo', () => {
         primaryEmail: `company-renamed-${stamp}@example.com`,
       }),
     })
+  })
+
+  test('undoing a rename cannot replace a different editor’s later name', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    const editor = await createMinimalRoleUser(request, {
+      features: ['customers.companies.view', 'customers.companies.manage'],
+      label: 'crm-company-undo-editor',
+    })
+    let id: string | null = null
+    try {
+      id = await createCompanyFixture(request, token, `Initial name ${stamp}`)
+      const rename = await apiRequest(request, 'PUT', '/api/customers/companies', {
+        token, data: { id, displayName: `First name ${stamp}` },
+      })
+      const operation = expectOperation(rename, 'first rename')
+      const latest = `Second name ${stamp}`
+      const edit = await apiRequest(request, 'PUT', '/api/customers/companies', {
+        token: editor.token, data: { id, displayName: latest },
+      })
+      expect(edit.status(), await edit.text()).toBe(200)
+      const undo = await undoByToken(request, token, operation.undoToken)
+      expect(undo.status(), await undo.text()).toBe(409)
+      const company = await apiRequest(request, 'GET', `/api/customers/companies/${id}`, { token })
+      expect(await readJsonSafe(company)).toMatchObject({ company: { displayName: latest } })
+    } finally {
+      await deleteEntityIfExists(request, token, '/api/customers/companies', id)
+      await editor.cleanup()
+    }
   })
 
   test('undoing a rename keeps a later deal link and a transferred employee', async ({ request }) => {

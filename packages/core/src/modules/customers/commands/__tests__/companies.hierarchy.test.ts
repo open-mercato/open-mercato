@@ -335,6 +335,18 @@ describe('company parent removal and replay', () => {
     expect(store.profile?.parentCompanyId).toBe(parentB)
   })
 
+  it.each(['displayName', 'legalName', 'custom'])('refuses undo after another actor changes %s', async (field) => {
+    const { store, ctx } = fixture(new CompanyStore().seed(parentB))
+    const after = snapshot(parentB)
+    if (field === 'displayName') after.entity.displayName = 'Intermediate name'
+    if (field === 'legalName') after.profile.legalName = 'Intermediate legal name'
+    if (field === 'custom') after.custom = { region: 'Previous region' }
+    await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentB), after) }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(store.entity?.displayName).toBe('Current name')
+    expect(store.profile?.legalName).toBe('Current legal name')
+  })
+
   it('refuses to undo a parent change after another transfer', async () => {
     const { store, ctx } = fixture(new CompanyStore().seed(null))
     await expect(update.undo!({ ctx, input: {}, logEntry: sourceLog(snapshot(parentA), snapshot(parentB)) }))

@@ -583,7 +583,6 @@ export async function applyNormalizedEvent(
       updatedAtDate,
       contentHash,
       attendeeHashes,
-      runMode,
       fence,
       now,
     })
@@ -623,6 +622,7 @@ export async function applyNormalizedEvent(
       existingLink,
       event,
       startDate,
+      endDate,
       updatedAtDate,
       organizerFlag,
       targetInteractionId: sharedCheck.targetInteractionId,
@@ -854,6 +854,7 @@ export async function applyNormalizedEvent(
         existingLink,
         event,
         startDate,
+        endDate,
         updatedAtDate,
         organizerFlag,
         targetInteractionId: winner.interactionId,
@@ -1081,6 +1082,7 @@ async function tryAdoptOwnPush(
     link.externalIdentityAt = now
     link.pendingExternalEventId = null
     link.externalVersion = event.version ?? null
+    link.attendeeEmailHashes = buildAttendeeHashes(event.attendees)
     link.externalUpdatedAt = updatedAtDate
     link.externalStatus = event.status
     link.htmlLink = event.htmlLink ?? link.htmlLink ?? null
@@ -1392,6 +1394,7 @@ async function attachToSharedInteraction(
     existingLink: CalendarEventLink | null
     event: NormalizedCalendarEvent
     startDate: Date
+    endDate: Date
     updatedAtDate: Date
     organizerFlag: boolean
     targetInteractionId: string
@@ -1440,6 +1443,7 @@ async function attachToSharedInteraction(
     let link = existingLink
       ? await trx.findOne(CalendarEventLink, { id: existingLink.id, deletedAt: null })
       : null
+    const newPlacement = link?.placement !== 'interaction' || link.interactionId !== targetInteractionId
     if (!link) {
       link = trx.create(CalendarEventLink, {
         tenantId: connection.tenantId,
@@ -1460,13 +1464,8 @@ async function attachToSharedInteraction(
         isOrganizer: organizerFlag,
         isPrivate: event.isPrivate,
         externalStatus: event.status,
-        externalVersion: event.version ?? null,
-        externalUpdatedAt: updatedAtDate,
-        contentHash,
-        attendeeEmailHashes: attendeeHashes,
         htmlLink: event.htmlLink ?? null,
         lastSeenAt: now,
-        lastSyncedAt: now,
       })
       trx.persist(link)
     } else {
@@ -1481,15 +1480,10 @@ async function attachToSharedInteraction(
       link.isOrganizer = organizerFlag
       link.isPrivate = event.isPrivate
       link.externalStatus = event.status
-      link.externalVersion = event.version ?? null
-      link.externalUpdatedAt = updatedAtDate
-      link.contentHash = contentHash
-      link.attendeeEmailHashes = attendeeHashes
       link.htmlLink = event.htmlLink ?? null
       link.detachedFromInteractionId = null
       link.statusAtDetach = null
       link.lastSeenAt = now
-      link.lastSyncedAt = now
     }
     await trx.flush()
 
@@ -1508,11 +1502,30 @@ async function attachToSharedInteraction(
         }) &&
           comparePrimaryRank(link, currentPrimary) < 0))
     ) {
+      if (newPlacement) {
+        link.externalVersion = null
+        link.externalUpdatedAt = null
+        link.contentHash = null
+        link.lastSyncedAt = null
+      }
+      if (currentPrimary) link.attendeeEmailHashes = [...currentPrimary.attendeeEmailHashes]
       await swapPrimaryTwoPhase(trx, currentPrimary, link)
+    } else {
+      link.externalVersion = event.version ?? null
+      link.externalUpdatedAt = updatedAtDate
+      link.contentHash = contentHash
+      link.attendeeEmailHashes = attendeeHashes
+      link.lastSyncedAt = now
+      await trx.flush()
     }
 
-    return { linkId: link.id, winnerStillPromoting }
+    return { linkId: link.id, winnerStillPromoting, link }
   })
+
+  if (attached.link.isPrimary) {
+    await applyUpdateToExistingInteractionLink(deps, { ...input, link: attached.link })
+    return { action: 'attached', linkId: attached.linkId, interactionId: targetInteractionId }
+  }
 
   if (attached.winnerStillPromoting) {
     return { action: 'attached', linkId: attached.linkId, interactionId: targetInteractionId }
@@ -1749,7 +1762,6 @@ async function applyUpdateToExistingInteractionLink(
     updatedAtDate: Date
     contentHash: string
     attendeeHashes: string[]
-    runMode: 'incremental' | 'full'
     fence?: HubFenceSpec
     now: Date
   },
@@ -1919,6 +1931,15 @@ async function applyUpdateToExistingInteractionLink(
   const crmEdited = !isEffectivelyPristine(row, link, deps.interactions.toStoredSyncedFields)
 
   if (!providerChanged) {
+    if (link.contentHash == null && link.externalUpdatedAt == null) {
+      await executeInteractionUpdateWithWatermark(deps, {
+        connection,
+        interactionId,
+        updatePatch: current => participantPatch(current, connection.userId, event),
+        expectedRow: row,
+        fence,
+      })
+    }
     if (crmEdited && link.pushEnabled) {
       await deps.queues.enqueueOutbound({
         connectionId: connection.id,

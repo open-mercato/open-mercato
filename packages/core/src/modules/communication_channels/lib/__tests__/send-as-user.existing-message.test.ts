@@ -24,6 +24,7 @@ jest.mock('../queue', () => ({
   getCommunicationChannelsQueue: jest.fn(() => ({ enqueue: enqueueMock })),
 }))
 
+import reconcileExpiredDelivery from '../../subscribers/reconcile-expired-email-delivery'
 import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sendAsUser, validateSenderChannel } from '../send-as-user'
@@ -123,6 +124,35 @@ describe('sendAsUser — existing message', () => {
       outboundRequiredPolicyIds: ['customers.crm_outreach'],
       outboundPolicyContext: { version: 1, channel: 'email', personId: 'person-1' },
     }
+
+    it('reconciles an expired retry once and allows resending only to the unsent recipients', async () => {
+      const retryLink = {
+        id: 'link-1', externalConversationId: 'conv-1', externalMessageId: 'sent-copy',
+        deliveryStatus: 'pending', channelMetadata: { ...channelMetadata },
+      }
+      prime({ message, retryLink })
+      const { container, em } = makeContainer()
+      const event = { ...scope, messageId: input.messageId, failedCount: 1, sentCount: 1 }
+      em.count.mockResolvedValueOnce(1)
+      await reconcileExpiredDelivery(event, container)
+      expect(retryLink.deliveryStatus).toBe('pending')
+      em.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1)
+      await reconcileExpiredDelivery(event, container)
+      expect(retryLink.deliveryStatus).toBe('sent')
+      const deliveryFailureId = retryLink.channelMetadata.deliveryFailureId
+      expect(deliveryFailureId).not.toEqual(retryFailed.deliveryFailureId)
+      await reconcileExpiredDelivery(event, container)
+      expect(retryLink.channelMetadata.deliveryFailureId).toBe(deliveryFailureId)
+      const retry = { ...input, retryFailed: { ...retryFailed, deliveryFailureId } }
+      expect(await sendAsUser(container, actor, retry)).toMatchObject({ ok: true, messageId: input.messageId })
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        MessageExternalParticipant,
+        { messageId: input.messageId, ...scope, deliveryStatus: 'failed', sentAt: null },
+        { deliveryStatus: 'pending', nextAttemptAt: null, deliveryError: null },
+      )
+      expect(await sendAsUser(container, actor, retry)).toMatchObject({ ok: false, status: 409 })
+      expect(enqueueMock).toHaveBeenCalledTimes(1)
+    })
 
     it.each(['sent', 'failed'])('reuses the %s link under lock and consumes the failure once', async (deliveryStatus) => {
       const retryLink = { id: 'link-1', externalConversationId: 'conv-1', deliveryStatus, channelMetadata }

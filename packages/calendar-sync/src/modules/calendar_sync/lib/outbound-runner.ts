@@ -11,6 +11,7 @@ import {
 } from '../data/entities'
 import {
   applyNormalizedEvent,
+  buildAttendeeHashes,
   executeInteractionUpdateWithWatermark,
   type ApplyEventDeps,
 } from './apply-normalized-event'
@@ -434,6 +435,7 @@ export async function runOutboundSync(
         persisted.pendingExternalEventId = null
         persisted.externalVersion = created.version
         persisted.contentHash = computeEventContentHash(created)
+        persisted.attendeeEmailHashes = buildAttendeeHashes(created.attendees)
         if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
         persisted.externalUpdatedAt = new Date(created.updatedAt)
         persisted.externalStatus = created.status
@@ -504,6 +506,7 @@ export async function runOutboundSync(
         if (persisted) {
           persisted.externalVersion = patched.version
           persisted.contentHash = computeEventContentHash(patched)
+          persisted.attendeeEmailHashes = buildAttendeeHashes(patched.attendees)
           if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
           persisted.externalUpdatedAt = new Date(patched.updatedAt)
           persisted.externalStatus = patched.status
