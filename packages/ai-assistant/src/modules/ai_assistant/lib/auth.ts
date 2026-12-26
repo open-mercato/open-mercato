@@ -1,8 +1,8 @@
-import { createRequire } from 'node:module'
 import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { defaultLocale } from '@open-mercato/shared/lib/i18n/config'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -10,12 +10,11 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
 const logger = createLogger('ai_assistant')
-const englishMessages = createRequire(import.meta.url)('../i18n/en.json') as typeof import('../i18n/en.json')
 
 async function resolveInvalidApiKeyMessage(): Promise<string> {
   const locale = resolveForcedLocale(process.env) ?? defaultLocale
-  const messages = await loadDictionary(locale)
-  return messages['ai_assistant.errors.invalidOrExpiredApiKey'] ?? englishMessages['ai_assistant.errors.invalidOrExpiredApiKey']
+  const translate = createFallbackTranslator(await loadDictionary(locale))
+  return translate('ai_assistant.errors.invalidOrExpiredApiKey', 'Invalid or expired API key')
 }
 
 /**
