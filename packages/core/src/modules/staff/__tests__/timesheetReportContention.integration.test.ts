@@ -39,7 +39,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: async () => mockContext.organizationScope,
 }))
 jest.mock('@open-mercato/shared/lib/currencyPrecision', () => ({
-  resolveCurrencyDecimalPlaces: async () => 2,
+  resolveCurrencyDecimalPlaces: async (_container: unknown, { code }: { code: string }) => code === 'JPY' ? 0 : 2,
 }))
 jest.mock('../events', () => ({ emitStaffEvent: jest.fn().mockResolvedValue(undefined) }))
 
@@ -177,7 +177,7 @@ describeWithPostgres('timesheet report close contention', () => {
     throw new Error('Timed out waiting for a PostgreSQL lock behind connection ' + blocker)
   }
 
-  async function contend(gate: 'close' | 'currency' | 'entry', first: Writer, second: Writer) {
+  async function contend(gate: 'close' | 'currency' | 'entry' | 'projectSelection', first: Writer, second: Writer) {
     const barrier = orm.em.fork()
     const writes: Promise<Outcome>[] = []
     let results: Outcome[]
@@ -188,6 +188,7 @@ describeWithPostgres('timesheet report close contention', () => {
       // Delay that probe until close has queued on the same project.
       if (gate === 'currency') await barrier.execute('lock table staff_time_entries in access exclusive mode')
       else if (gate === 'close') await barrier.execute('lock table staff_time_report_entries in share mode')
+      else if (gate === 'projectSelection') await barrier.execute('lock table staff_time_report_projects in share mode')
       else await barrier.execute('lock table staff_time_entries in share mode')
       const [{ pid }] = await barrier.execute<Array<{ pid: number }>>('select pg_backend_pid() as pid')
       writes.push(run(first))
@@ -216,6 +217,29 @@ describeWithPostgres('timesheet report close contention', () => {
     expect(await em.find(StaffTimeReportEntry, { reportId: report.id })).toEqual([
       expect.objectContaining({ timeEntryId: entry.id, frozenRawMinutes: 60, frozenRoundedMinutes: 60, frozenCurrencyCode: 'USD' }),
     ])
+  }, 30_000)
+
+  it('uses the committed currency precision when a draft switches projects while close waits', async () => {
+    const { entry, report, close } = await seed()
+    const { tenantId, organizationId, customerId } = report
+    const em = orm.em.fork()
+    const replacement = Object.assign(new StaffTimeProject(), {
+      tenantId, organizationId, customerId, id: randomUUID(), name: 'Yen', code: 'JPY', currencyCode: 'JPY', hourlyRate: '100',
+    })
+    const minute = Object.assign(new StaffTimeEntry(), {
+      tenantId, organizationId, id: randomUUID(), timeProjectId: replacement.id, staffMemberId: entry.staffMemberId,
+      date: entry.date, durationMinutes: 1, roundedMinutes: 1,
+    })
+    em.persist([replacement, minute])
+    await em.flush()
+    const edit = () => execute('staff.timesheets.reports.update', { id: report.id, timeProjectIds: [replacement.id] })
+    const [updated, closed] = await contend('projectSelection', edit, close)
+    expect(updated).toMatchObject({ status: 200 })
+    expect(closed).toMatchObject({ status: 200, body: { lockedEntryCount: 1, totalAmount: 2 } })
+    const frozen = await em.findOneOrFail(StaffTimeReportEntry, { reportId: report.id })
+    expect(frozen).toMatchObject({ timeEntryId: minute.id, frozenCurrencyCode: 'JPY' })
+    expect(Number(frozen.frozenAmount)).toBe(2)
+    expect((await em.findOneOrFail(StaffTimeEntry, entry.id)).lockedReportId).toBeNull()
   }, 30_000)
 
   it('rejects a currency change that locks the project before close sees the draft', async () => {

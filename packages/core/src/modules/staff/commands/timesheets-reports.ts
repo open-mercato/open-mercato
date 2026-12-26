@@ -1059,12 +1059,6 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
     const rounding = await readRoundingSnapshot(ctx, report.tenantId)
     const actorId = resolveTimesheetAuditUserId(ctx.auth)
     const labels = reportSheetLabels(translate)
-    const amountDecimalPlaces =
-      (await resolveCurrencyDecimalPlaces(ctx.container, {
-        code: report.currencyCode,
-        tenantId: report.tenantId,
-        organizationId: report.organizationId,
-      })) ?? DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES
 
     type ClosePlanItem = {
       entry: ReturnType<typeof selectIncludedEntries>[number]
@@ -1102,6 +1096,10 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
               ({ id, name, currencyCode }) => ({ id, name, currencyCode: currencyCode ?? null }),
             ))
           }
+          // A draft edit can replace the projects and currency while close waits for the report lock.
+          const amountDecimalPlaces = (await resolveCurrencyDecimalPlaces(ctx.container, {
+            ...dataScope, code: report.currencyCode,
+          })) ?? DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES
           const data = await loadReportData({
             em,
             scope: dataScope,
