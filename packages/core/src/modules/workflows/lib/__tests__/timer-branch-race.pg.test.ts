@@ -188,9 +188,6 @@ maybe('branch timer duplicate-delivery race against PostgreSQL', () => {
 
     const executeWorkflow = jest.fn(async (em: EntityManager) => {
       // Simulate the winning execution immediately advancing the branch to COMPLETED.
-      const fresh = await em.fork().findOneOrFail(WorkflowBranchInstance, { id: branch.id })
-      fresh.status = 'COMPLETED'
-      fresh.currentStepId = 'join'
       await em.fork().nativeUpdate(
         WorkflowBranchInstance,
         { id: branch.id },

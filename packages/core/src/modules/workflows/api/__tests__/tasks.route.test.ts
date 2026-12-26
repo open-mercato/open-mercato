@@ -609,9 +609,20 @@ describe('serializeUserTask', () => {
 
     expect(serialized.priority).toBeNull()
     expect(serialized.entityBindings).toBeNull()
+    expect(serialized.remindersSent).toBeNull()
     expect(serialized.reassignedBy).toBeNull()
     expect(serialized.reassignedAt).toBeNull()
     expect(serialized.reassignReason).toBeNull()
+  })
+
+  test('exposes claimed reminder timestamps in remindersSent and conforms to the published schema', () => {
+    const remindersSent = {
+      '2026-08-01T09:00:00.000Z': '2026-08-01T09:00:01.000Z',
+    }
+    const serialized = serializeUserTask(makeTask({ remindersSent }))
+
+    expect(serialized.remindersSent).toEqual(remindersSent)
+    expect(userTaskRowSchema.safeParse(serialized).success).toBe(true)
   })
 
   test('exposes the reassignment audit and the optimistic-lock version', () => {
@@ -644,7 +655,7 @@ describe('user_tasks schema', () => {
 
   test('the snapshot carries the new columns, all nullable (BC §8 additive-only)', () => {
     expect(userTasks).toBeDefined()
-    for (const column of ['entity_bindings', 'priority', 'reassigned_by', 'reassigned_at', 'reassign_reason']) {
+    for (const column of ['entity_bindings', 'priority', 'reminders_sent', 'reassigned_by', 'reassigned_at', 'reassign_reason']) {
       expect(userTasks?.columns[column]).toBeDefined()
       expect(userTasks?.columns[column]?.nullable).toBe(true)
     }

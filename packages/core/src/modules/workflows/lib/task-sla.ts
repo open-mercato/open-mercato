@@ -240,7 +240,7 @@ async function claimTaskReminder(
       : undefined
     const rows = await scopedEm.getConnection().execute(
       `update user_tasks
-          set reminders_sent = coalesce(reminders_sent, '{}'::jsonb) || jsonb_build_object(?, ?::text)
+          set reminders_sent = coalesce(reminders_sent, '{}'::jsonb) || jsonb_build_object(?::text, ?::text)
         where id = ?
           and tenant_id = ?
           and organization_id = ?
