@@ -1,11 +1,76 @@
+import type {
+  LinkedReferencePool,
+  LinkedReferenceSummary,
+  PerfManifestBase,
+  PerfSeedDatabase,
+  PerfSeedDb,
+  SeedScope,
+  SqlRow,
+  SqlValue,
+  TableSchemaInfo,
+} from '@open-mercato/shared/lib/perfSeed'
 import type { PerfProfile, PerfTier } from './profile'
 
-export type SqlValue = string | number | boolean | Date | null
-export type SqlRow = Record<string, SqlValue>
+export type {
+  LinkedReferencePool,
+  LinkedReferenceSummary,
+  PerfManifestBase,
+  PerfSeedDatabase,
+  PerfSeedDb,
+  SeedScope,
+  SqlRow,
+  SqlValue,
+  TableSchemaInfo,
+}
 
-export type SeedScope = {
-  tenantId: string
-  organizationId: string
+export type SalesReferenceMode = 'standalone' | 'linked'
+
+export type SalesCatalogInputFlags = {
+  customers: boolean
+  catalog: boolean
+}
+
+export type LinkedCustomerAddress = {
+  name: string
+  companyName: string | null
+  addressLine1: string
+  addressLine2: string | null
+  city: string
+  region: string
+  postalCode: string
+  country: string
+  latitude: number | null
+  longitude: number | null
+}
+
+export type LinkedCustomerRef = {
+  id: string
+  contactId: string | null
+  kind: 'company' | 'person'
+  displayName: string
+  companyName: string | null
+  firstName: string
+  lastName: string
+  primaryEmail: string
+  primaryPhone: string
+  billingAddress: LinkedCustomerAddress
+  shippingAddress: LinkedCustomerAddress
+}
+
+export type LinkedProductRef = {
+  productId: string
+  variantId: string
+  sku: string
+  name: string
+  description: string
+  unitPriceMinor: number
+  pricesByCurrency?: Readonly<Record<string, number>>
+  quantityUnit: string
+}
+
+export type SalesLinkedPools = {
+  customers: LinkedReferencePool<LinkedCustomerRef>
+  products: LinkedReferencePool<LinkedProductRef>
 }
 
 export type ChannelRef = {
@@ -90,6 +155,10 @@ export type GeneratorContext = {
   orderCount: number
   quoteCount: number
   refs: SeedRefs
+  referenceMode?: SalesReferenceMode
+  linkedCustomers?: readonly LinkedCustomerRef[]
+  linkedProducts?: readonly LinkedProductRef[]
+  linkedReferences?: Record<string, LinkedReferenceSummary>
 }
 
 export const ORDER_BATCH_TABLES = [

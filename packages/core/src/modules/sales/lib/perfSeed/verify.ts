@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { canonicalJson } from '@open-mercato/shared/lib/perfSeed'
 import {
   SalesChannel,
   SalesCreditMemo,
@@ -110,14 +111,14 @@ function normalizeComparable(value: unknown): string {
     const trimmed = value.trim()
     if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
       try {
-        return JSON.stringify(JSON.parse(trimmed))
+        return canonicalJson(JSON.parse(trimmed))
       } catch {
         return value
       }
     }
     return value
   }
-  if (typeof value === 'object') return JSON.stringify(value)
+  if (typeof value === 'object') return canonicalJson(value)
   return String(value)
 }
 

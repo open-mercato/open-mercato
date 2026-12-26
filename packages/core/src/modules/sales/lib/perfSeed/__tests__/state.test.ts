@@ -26,6 +26,7 @@ const IDENTITY: SeedIdentity = {
   organizationId: TEST_SCOPE.organizationId,
   orderCount: 500,
   quoteCount: 200,
+  referenceMode: 'standalone',
 }
 
 const CHECKSUM = 'a'.repeat(64)
@@ -76,6 +77,24 @@ describe('sales perfSeed options & checkpoint state', () => {
     }
   })
 
+  it('rejects --customers-catalog and --catalog-catalog without --link-existing', () => {
+    const now = new Date('2026-12-21T08:00:00.000Z')
+    const base = ['--tenant', TEST_SCOPE.tenantId, '--org', TEST_SCOPE.organizationId, '--tier', 'XS']
+    expect(parseSeedPerfOptions([...base, '--customers-catalog', 'customers.json'], now, '/w').ok).toBe(false)
+    expect(parseSeedPerfOptions([...base, '--catalog-catalog', 'catalog.json'], now, '/w').ok).toBe(false)
+
+    const linked = parseSeedPerfOptions(
+      [...base, '--link-existing', '--customers-catalog', 'customers.json', '--catalog-catalog', 'catalog.json'],
+      now,
+      '/w',
+    )
+    expect(linked.ok).toBe(true)
+    if (!linked.ok) return
+    expect(linked.options.linkExisting).toBe(true)
+    expect(linked.options.customersCatalog).toBe(path.resolve('/w', 'customers.json'))
+    expect(linked.options.catalogCatalog).toBe(path.resolve('/w', 'catalog.json'))
+  })
+
   it('decides fresh vs resume vs mismatch conflicts accurately', () => {
     const state = createInitialState(IDENTITY, emptyManifestCounts(), CHECKSUM, new Date('2026-12-21T09:00:00.000Z'))
     expect(decideResume(null, IDENTITY, false)).toEqual({ kind: 'fresh', notice: null })
@@ -83,7 +102,8 @@ describe('sales perfSeed options & checkpoint state', () => {
     expect(decideResume(state, IDENTITY, false).kind).toBe('error')
     expect(decideResume(state, IDENTITY, true)).toEqual({ kind: 'resume', state })
     expect(decideResume(state, { ...IDENTITY, seed: 99 }, true).kind).toBe('error')
-    expect(decideResume({ ...state, nextOrderIndex: 999 }, IDENTITY, true).kind).toBe('error')
+    expect(decideResume(state, { ...IDENTITY, referenceMode: 'linked' }, true).kind).toBe('error')
+    expect(decideResume({ ...state, progress: { ...state.progress, orders: 999 } }, IDENTITY, true).kind).toBe('error')
   })
 
   it('advances order/quote checkpoints and round-trips seed-state.json atomically', async () => {

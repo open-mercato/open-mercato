@@ -2,7 +2,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import * as insertModule from '../insert'
+import * as linksModule from '../links'
 import { runPerfSeed, SEED_PERF_EXIT, type PerfSeedDeps } from '../run'
 import * as setupModule from '../setup'
 import * as verifyModule from '../verify'
@@ -54,7 +56,7 @@ describe('sales perfSeed runPerfSeed', () => {
         deps,
       ),
     ).toBe(SEED_PERF_EXIT.usage)
-    expect(errors.some((line) => line.includes('invalid date'))).toBe(true)
+    expect(errors.some((line) => /invalid (calendar )?date/i.test(line))).toBe(true)
   })
 
   it('completes --dry-run without touching the database', async () => {
@@ -115,7 +117,7 @@ describe('sales perfSeed runPerfSeed', () => {
       jest.spyOn(setupModule, 'ensurePerfSetup').mockResolvedValue({ refs: ctx.refs, sequenceIdsToCreate: [] })
       jest.spyOn(setupModule, 'ensureBackingDocumentSequences').mockResolvedValue(undefined)
       jest.spyOn(insertModule, 'withPerfSeedLock').mockImplementation(async (_db, _scope, _outDir, fn) => fn())
-      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map() })
+      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map(), softDeleteTables: new Set() })
       jest.spyOn(insertModule, 'insertRows').mockImplementation(async (_db, _table, rows) => rows.length)
       jest.spyOn(verifyModule, 'captureTableCounts').mockResolvedValue(emptyManifestCounts())
       jest.spyOn(verifyModule, 'verifySeed').mockResolvedValue({ ok: true, failures: [], checked: { counts: 25, rows: 100 } })
@@ -226,7 +228,7 @@ describe('sales perfSeed runPerfSeed', () => {
       jest.spyOn(setupModule, 'ensurePerfSetup').mockResolvedValue({ refs: ctx.refs, sequenceIdsToCreate: [] })
       jest.spyOn(setupModule, 'ensureBackingDocumentSequences').mockResolvedValue(undefined)
       jest.spyOn(insertModule, 'withPerfSeedLock').mockImplementation(async (_db, _scope, _outDir, fn) => fn())
-      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map() })
+      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map(), softDeleteTables: new Set() })
       jest.spyOn(verifyModule, 'captureTableCounts').mockResolvedValue(emptyManifestCounts())
 
       // Fail on the second order batch to exercise interruption + --resume
@@ -300,6 +302,111 @@ describe('sales perfSeed runPerfSeed', () => {
         writeError: jest.fn(),
       })
       expect(failVerifyExit).toBe(SEED_PERF_EXIT.verifyFailed)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('classifies --link-existing usage vs infrastructure errors and enforces linked pool drift on --resume', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sales-perf-link-run-'))
+    try {
+      const { container } = makeMockContainer()
+      const ctx = makeTestContext({ orderCount: 5, quoteCount: 2 })
+      jest.spyOn(setupModule, 'validatePerfSeedScope').mockResolvedValue(null)
+      jest.spyOn(setupModule, 'ensurePerfSetup').mockResolvedValue({ refs: ctx.refs, sequenceIdsToCreate: [] })
+      jest.spyOn(setupModule, 'ensureBackingDocumentSequences').mockResolvedValue(undefined)
+      jest.spyOn(insertModule, 'withPerfSeedLock').mockImplementation(async (_db, _scope, _outDir, fn) => fn())
+      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({ columns: new Map(), jsonbColumns: new Map(), softDeleteTables: new Set() })
+      jest.spyOn(insertModule, 'insertRows').mockImplementation(async (_db, _table, rows) => rows.length)
+      jest.spyOn(verifyModule, 'captureTableCounts').mockResolvedValue(emptyManifestCounts())
+      jest.spyOn(verifyModule, 'verifySeed').mockResolvedValue({ ok: true, failures: [], checked: { counts: 25, rows: 10 } })
+      const reportSpy = jest.spyOn(telemetryRuntime, 'reportTelemetryError').mockImplementation(() => undefined)
+
+      // 1. Usage error (empty pool) -> exit code 2, single prefix, no telemetry noise
+      jest.spyOn(linksModule, 'loadSalesLinkedPools').mockRejectedValueOnce(
+        new linksModule.SalesPerfLinkUsageError('--link-existing requires at least one active customer'),
+      )
+      const usageErrors: string[] = []
+      const usageExit = await runPerfSeed(
+        ['--tenant', TEST_SCOPE.tenantId, '--org', TEST_SCOPE.organizationId, '--tier', 'XS', '--scale', '0.01', '--link-existing', '--out-dir', dir],
+        { createContainer: async () => container, writeLine: jest.fn(), writeError: (line) => usageErrors.push(line) },
+      )
+      expect(usageExit).toBe(SEED_PERF_EXIT.usage)
+      expect(usageErrors).toEqual(['[sales:seed-perf] --link-existing requires at least one active customer'])
+      expect(reportSpy).not.toHaveBeenCalled()
+
+      // 2. Infrastructure / DB outage -> exit code 4 and telemetry reported
+      jest.spyOn(linksModule, 'loadSalesLinkedPools').mockRejectedValueOnce(new Error('connection terminated unexpectedly'))
+      const infraExit = await runPerfSeed(
+        ['--tenant', TEST_SCOPE.tenantId, '--org', TEST_SCOPE.organizationId, '--tier', 'XS', '--scale', '0.01', '--link-existing', '--out-dir', dir],
+        { createContainer: async () => container, writeLine: jest.fn(), writeError: jest.fn() },
+      )
+      expect(infraExit).toBe(SEED_PERF_EXIT.resumable)
+      expect(reportSpy).toHaveBeenCalledWith(expect.any(Error), { module: 'sales', code: 'sales.perf_seed_setup_failed' })
+
+      // 3. Successful --link-existing writes sanitized manifest.linkedReferences and detects drift on --resume
+      const customerId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const productId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+      const variantId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+      const makePools = (fingerprint: string) => ({
+        customers: {
+          key: 'customers',
+          source: 'catalog' as const,
+          table: 'customer_entities',
+          catalogPath: '/tmp/local-customers-catalog.json',
+          ids: [customerId],
+          rows: [{
+            id: customerId,
+            contactId: null,
+            kind: 'company' as const,
+            displayName: 'Northwind',
+            companyName: 'Northwind',
+            firstName: '',
+            lastName: '',
+            primaryEmail: 'sales@northwind.example',
+            primaryPhone: '',
+            billingAddress: { name: 'Northwind', companyName: 'Northwind', addressLine1: '1 Main', addressLine2: null, city: 'Austin', region: 'TX', postalCode: '78701', country: 'US', latitude: null, longitude: null },
+            shippingAddress: { name: 'Northwind', companyName: 'Northwind', addressLine1: '1 Main', addressLine2: null, city: 'Austin', region: 'TX', postalCode: '78701', country: 'US', latitude: null, longitude: null },
+          }],
+          count: 1,
+          fingerprint,
+        },
+        products: {
+          key: 'catalogProducts',
+          source: 'database' as const,
+          table: 'catalog_product_variants',
+          ids: [variantId],
+          rows: [{
+            productId,
+            variantId,
+            sku: 'SKU-1',
+            name: 'Widget',
+            description: 'Widget desc',
+            unitPriceMinor: 5_000,
+            pricesByCurrency: { USD: 5_000, EUR: 4_500 },
+            quantityUnit: 'pcs',
+          }],
+          count: 1,
+          fingerprint: '2'.repeat(64),
+        },
+      })
+      jest.spyOn(linksModule, 'loadSalesLinkedPools').mockResolvedValueOnce(makePools('1'.repeat(64)))
+      const linkedExit = await runPerfSeed(
+        ['--tenant', TEST_SCOPE.tenantId, '--org', TEST_SCOPE.organizationId, '--tier', 'XS', '--scale', '0.01', '--anchor', TEST_ANCHOR, '--link-existing', '--out-dir', dir],
+        { createContainer: async () => container, writeLine: jest.fn(), writeError: jest.fn() },
+      )
+      expect(linkedExit).toBe(SEED_PERF_EXIT.ok)
+      const manifest = JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8'))
+      expect(manifest.linkedReferences.customers.catalogPath).toBeUndefined()
+      expect(manifest.linkedReferences.customers.count).toBe(1)
+
+      jest.spyOn(linksModule, 'loadSalesLinkedPools').mockResolvedValueOnce(makePools('9'.repeat(64)))
+      const driftExit = await runPerfSeed(
+        ['--tenant', TEST_SCOPE.tenantId, '--org', TEST_SCOPE.organizationId, '--tier', 'XS', '--scale', '0.01', '--link-existing', '--resume', '--out-dir', dir],
+        { createContainer: async () => container, writeLine: jest.fn(), writeError: jest.fn() },
+      )
+      expect(driftExit).toBe(SEED_PERF_EXIT.usage)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
