@@ -1,7 +1,8 @@
-## Acting users for one-time API keys
+---
+pr: 14415
+spec: .ai/specs/2026-12-26-workflow-and-schedule-compatibility.md
+---
 
-Use `actingUserId` when issuing a one-time API key on behalf of a person. Their current permissions limit what the key can do. The key stays independent of their session.
+## One-time key human identity alias (#14415)
 
-Migrate callers from `IssueOneTimeApiKeyInput.sessionUserId` to `actingUserId`. The issuer accepts the deprecated alias until at least 0.14.0. It rejects blank IDs and conflicting values when both fields are supplied.
-
-Existing session-key APIs are unchanged. This alias requires no additional data migration. See [the workflow compatibility specification](https://github.com/open-mercato/open-mercato/blob/main/.ai/specs/2026-12-26-workflow-and-schedule-compatibility.md).
+One-time API-key issuance uses `actingUserId` to cap a delegated key with the human actor's live ACL without classifying the key as session-bound. The optional `IssueOneTimeApiKeyInput.sessionUserId` remains a deprecated alias until at least 0.14.0 and is normalized at the issuer boundary. Migrate issuer callers to `actingUserId`. Blank supplied identities or conflicting aliases are rejected before issuance. Existing session-key APIs are unchanged; no stored-data migration is needed. See `.ai/specs/2026-12-26-workflow-and-schedule-compatibility.md`.
