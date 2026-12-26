@@ -10,6 +10,7 @@ import { z } from 'zod'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import { readBoundedAuthForm } from '@open-mercato/core/modules/auth/lib/boundedForm'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { withTenantHintPath } from '@open-mercato/core/modules/auth/lib/tenantHint'
@@ -23,7 +24,9 @@ const resetConfirmRateLimitConfig = readEndpointRateLimitConfig('RESET_CONFIRM',
 // validation via confirmPasswordResetSchema
 
 export async function POST(req: Request) {
-  const form = await req.formData()
+  const bounded = await readBoundedAuthForm(req)
+  if (!bounded.ok) return bounded.response
+  const { form } = bounded
   const token = String(form.get('token') ?? '')
   const password = String(form.get('password') ?? '')
   // Rate limit by IP — checked before validation and DB work
@@ -93,6 +96,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid token or payload', schema: passwordResetErrorSchema },
       ],
       errors: [
+        { status: 413, description: 'Request body exceeds the 16 KiB limit', schema: passwordResetErrorSchema },
         { status: 429, description: 'Too many reset confirmation attempts', schema: rateLimitErrorSchema },
       ],
     },

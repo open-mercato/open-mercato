@@ -7,13 +7,16 @@ import { z } from 'zod'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import { readBoundedAuthForm } from '@open-mercato/core/modules/auth/lib/boundedForm'
 
 const resetValidateRateLimitConfig = readEndpointRateLimitConfig('RESET_VALIDATE', {
   points: 10, duration: 300, keyPrefix: 'reset-validate',
 })
 
 export async function POST(req: Request) {
-  const form = await req.formData()
+  const bounded = await readBoundedAuthForm(req)
+  if (!bounded.ok) return bounded.response
+  const { form } = bounded
   const token = String(form.get('token') ?? '')
   // Rate limit by IP — checked before validation and DB work
   const { error: rateLimitError } = await checkAuthRateLimit({ req, ipConfig: resetValidateRateLimitConfig })
@@ -35,6 +38,11 @@ const passwordResetValidateResponseSchema = z.object({
   valid: z.boolean(),
 })
 
+const passwordResetErrorSchema = z.object({
+  ok: z.literal(false),
+  error: z.string(),
+})
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'Authentication & Accounts',
   summary: 'Check a password reset token',
@@ -50,6 +58,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Token state resolved', schema: passwordResetValidateResponseSchema },
       ],
       errors: [
+        { status: 413, description: 'Request body exceeds the 16 KiB limit', schema: passwordResetErrorSchema },
         { status: 429, description: 'Too many token validation attempts', schema: rateLimitErrorSchema },
       ],
     },
