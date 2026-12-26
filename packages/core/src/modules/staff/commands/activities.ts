@@ -1,3 +1,4 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
@@ -33,6 +34,8 @@ import {
   requireAuthorUserInScope,
   requireTeamMember,
   scopedStaffSnapshotWhere,
+  scopeForDecryption,
+  staffSnapshotDecryptionScope,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
   type StaffSnapshotScope,
@@ -78,7 +81,7 @@ type ActivityChangeMap = Record<string, { from: unknown; to: unknown }> & {
 }
 
 async function loadActivitySnapshot(em: EntityManager, id: string, scope?: StaffSnapshotScope | null): Promise<ActivitySnapshot | null> {
-  const activity = await em.findOne(StaffTeamMemberActivity, scopedStaffSnapshotWhere(id, scope))
+  const activity = await findOneWithDecryption(em, StaffTeamMemberActivity, scopedStaffSnapshotWhere(id, scope), undefined, staffSnapshotDecryptionScope(scope))
   if (!activity) return null
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: E.staff.staff_team_member_activity,
@@ -217,13 +220,19 @@ const createActivityCommand: CommandHandler<
     const activityId = after?.activity.id ?? logEntry?.resourceId ?? null
     if (!activityId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const existing = await em.findOne(
-      StaffTeamMemberActivity,
-      scopedStaffSnapshotWhere(activityId, staffSnapshotScopeFromSnapshot(after?.activity)),
-    )
+    const scope = staffSnapshotScopeFromSnapshot(after?.activity) ?? staffSnapshotScopeFromContext(ctx)
+    const existing = await findOneWithDecryption(em, StaffTeamMemberActivity, scopedStaffSnapshotWhere(activityId, scope), undefined, staffSnapshotDecryptionScope(scope))
     if (existing) {
       em.remove(existing)
       await em.flush()
+      await emitCrudUndoSideEffects({
+        dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
+        action: 'deleted',
+        entity: existing,
+        identifiers: { id: existing.id, tenantId: existing.tenantId, organizationId: existing.organizationId },
+        events: staffTeamMemberActivityCrudEvents,
+        indexer: activityCrudIndexer,
+      })
     }
   },
   redo: async ({ logEntry, ctx }) => {
@@ -239,7 +248,7 @@ const createActivityCommand: CommandHandler<
       after.activity.memberId,
       explicitStaffCommandScope(after.activity.tenantId, after.activity.organizationId),
     )
-    let activity = await em.findOne(StaffTeamMemberActivity, scopedStaffSnapshotWhere(after.activity.id, snapshotScope))
+    let activity = await findOneWithDecryption(em, StaffTeamMemberActivity, scopedStaffSnapshotWhere(after.activity.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
     if (!activity) {
       activity = em.create(StaffTeamMemberActivity, {
         id: after.activity.id,
@@ -301,10 +310,7 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
     const { parsed, custom } = parseWithCustomFields(staffTeamMemberActivityUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
-    const activity = await em.findOne(
-      StaffTeamMemberActivity,
-      applyScopeToWhere<StaffTeamMemberActivity>({ id: parsed.id }, scope),
-    )
+    const activity = await findOneWithDecryption(em, StaffTeamMemberActivity, applyScopeToWhere<StaffTeamMemberActivity>({ id: parsed.id }, scope), undefined, scopeForDecryption(scope))
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
     ensureTenantScope(ctx, activity.tenantId)
     ensureOrganizationScope(ctx, activity.organizationId)
@@ -404,7 +410,7 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshotScope = staffSnapshotScopeFromSnapshot(before.activity)
-    let activity = await em.findOne(StaffTeamMemberActivity, scopedStaffSnapshotWhere(before.activity.id, snapshotScope))
+    let activity = await findOneWithDecryption(em, StaffTeamMemberActivity, scopedStaffSnapshotWhere(before.activity.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
     const member = await requireTeamMember(
       em,
       before.activity.memberId,
@@ -441,19 +447,6 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
     await em.flush()
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudUndoSideEffects({
-      dataEngine: de,
-      action: 'updated',
-      entity: activity,
-      identifiers: {
-        id: activity.id,
-        organizationId: activity.organizationId,
-        tenantId: activity.tenantId,
-      },
-      events: staffTeamMemberActivityCrudEvents,
-      indexer: activityCrudIndexer,
-    })
-
     const resetValues = buildCustomFieldResetMap(before.custom, payload?.after?.custom)
     if (Object.keys(resetValues).length) {
       await setCustomFieldsIfAny({
@@ -466,6 +459,19 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
         notify: false,
       })
     }
+
+    await emitCrudUndoSideEffects({
+      dataEngine: de,
+      action: 'updated',
+      entity: activity,
+      identifiers: {
+        id: activity.id,
+        organizationId: activity.organizationId,
+        tenantId: activity.tenantId,
+      },
+      events: staffTeamMemberActivityCrudEvents,
+      indexer: activityCrudIndexer,
+    })
   },
 }
 
@@ -482,10 +488,7 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
       const id = requireId(input, 'Activity id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const scope = commandActorScope(ctx)
-      const activity = await em.findOne(
-        StaffTeamMemberActivity,
-        applyScopeToWhere<StaffTeamMemberActivity>({ id }, scope),
-      )
+      const activity = await findOneWithDecryption(em, StaffTeamMemberActivity, applyScopeToWhere<StaffTeamMemberActivity>({ id }, scope), undefined, scopeForDecryption(scope))
       if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
       ensureTenantScope(ctx, activity.tenantId)
       ensureOrganizationScope(ctx, activity.organizationId)
@@ -503,7 +506,7 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
           tenantId: activity.tenantId,
         },
         events: staffTeamMemberActivityCrudEvents,
-      indexer: activityCrudIndexer,
+        indexer: activityCrudIndexer,
       })
       return { activityId: activity.id }
     },
@@ -538,7 +541,7 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
         before.activity.memberId,
         explicitStaffCommandScope(before.activity.tenantId, before.activity.organizationId),
       )
-      let activity = await em.findOne(StaffTeamMemberActivity, scopedStaffSnapshotWhere(before.activity.id, snapshotScope))
+      let activity = await findOneWithDecryption(em, StaffTeamMemberActivity, scopedStaffSnapshotWhere(before.activity.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
       if (!activity) {
         activity = em.create(StaffTeamMemberActivity, {
           id: before.activity.id,
@@ -569,19 +572,6 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
       await em.flush()
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
-      await emitCrudUndoSideEffects({
-        dataEngine: de,
-        action: 'created',
-        entity: activity,
-        identifiers: {
-          id: activity.id,
-          organizationId: activity.organizationId,
-          tenantId: activity.tenantId,
-        },
-        events: staffTeamMemberActivityCrudEvents,
-      indexer: activityCrudIndexer,
-      })
-
       const resetValues = buildCustomFieldResetMap(before.custom, undefined)
       if (Object.keys(resetValues).length) {
         await setCustomFieldsIfAny({
@@ -594,6 +584,19 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
           notify: false,
         })
       }
+
+      await emitCrudUndoSideEffects({
+        dataEngine: de,
+        action: 'created',
+        entity: activity,
+        identifiers: {
+          id: activity.id,
+          organizationId: activity.organizationId,
+          tenantId: activity.tenantId,
+        },
+        events: staffTeamMemberActivityCrudEvents,
+        indexer: activityCrudIndexer,
+      })
     },
   }
 

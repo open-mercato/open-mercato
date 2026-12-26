@@ -69,6 +69,7 @@ export type FrozenEntryValues = {
 }
 
 export type ReportInputEntry = {
+  scope?: { tenantId: string; organizationId: string }
   id: string
   timeProjectId: string
   /** The task the entry is logged against, or null for project-level time. */
@@ -262,11 +263,11 @@ export function resolveEntryValues(
   const projectRate = project ? { hourlyRate: exactOrNull(project.hourlyRateExact, project.hourlyRate) } : null
   // EP-33: the override → project-rate chain is the rate registry's built-in, so
   // the report path asks it rather than restating the chain here.
-  const rateExact = entry.isBillable ? applicableRateExact({ rateOverrideAmount: override }, projectRate) : null
+  const rateExact = entry.isBillable ? applicableRateExact({ rateOverrideAmount: override }, projectRate, entry.scope) : null
   const amountExact = entryAmountExact(
     { isBillable: entry.isBillable, roundedMinutes: minutes, rateOverrideAmount: override },
     projectRate,
-    null,
+    entry.scope,
     amountDecimalPlaces,
   )
   return {

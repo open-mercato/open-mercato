@@ -25,12 +25,13 @@
  */
 
 import { z } from 'zod'
-import { defineApiBackedAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/api-backed-tool'
+import { createAiApiOperationRunner, expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
+import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
 import type {
   AiApiOperationRequest,
   AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
-import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
+} from '@open-mercato/shared/lib/ai/api-operation-runner'
+import type { AiToolDefinition } from '@open-mercato/shared/lib/ai/tool-types'
 import { emitCitations, toRecordCitation } from '@open-mercato/shared/lib/ai/citations'
 import {
   STAFF_TIME_PROJECT_ENTITY_ID,
@@ -237,31 +238,46 @@ const stopTimerInput = z.object({
 
 type StopTimerInput = z.infer<typeof stopTimerInput>
 
+async function loadRunningTimer(input: StopTimerInput, ctx: AiToolExecutionContext) {
+  const { staffMemberId } = await resolveStaffToolScope(ctx)
+  const response = await createAiApiOperationRunner(ctx).run<{
+    items?: Array<{ id: string; updatedAt?: string; updated_at?: string }>
+  }>({
+    method: 'GET', path: '/staff/timesheets/time-entries',
+    query: { ids: input.timeEntryId, running: true, staffMemberId, pageSize: 1 },
+  })
+  const timer = response.data?.items?.find((row) => row.id === input.timeEntryId)
+  if (!response.success || !timer) throw new Error('No matching running timer was found for this staff member.')
+  return timer.updatedAt ?? timer.updated_at ?? null
+}
+
 const stopTimerTool = defineApiBackedAiTool<StopTimerInput, { durationMinutes?: number }, { recordId: string; commandName: string; before: Record<string, unknown>; after: Record<string, unknown> }>({
   name: 'staff.stop_timer',
   displayName: 'Stop timer',
   description:
     'Stop the running timer on a time entry and freeze its duration. Mutation tool — held for approval before it runs.',
   inputSchema: stopTimerInput,
-  requiredFeatures: [MANAGE_OWN_FEATURE],
+  // Both the approval preview and execution read the active timer before stopping it.
+  requiredFeatures: [VIEW_FEATURE, MANAGE_OWN_FEATURE],
   isMutation: true,
   loadBeforeRecord: async (input, ctx) => {
-    assertTenantScope(ctx as unknown as AiToolExecutionContext)
+    const version = await loadRunningTimer(input, { ...ctx, tool: stopTimerTool } as AiToolExecutionContext)
     return {
       recordId: input.timeEntryId,
       entityType: 'staff.staff_time_entry',
-      recordVersion: null,
+      recordVersion: version,
       before: { timerRunning: true },
       after: { timerRunning: false },
       display: { fieldLabels: { timerRunning: 'Timer running' } },
     }
   },
   toOperation: async (input, ctx) => {
-    assertTenantScope(ctx)
+    const version = await loadRunningTimer(input, ctx)
     return {
       method: 'POST',
       path: `/staff/timesheets/time-entries/${input.timeEntryId}/timer-stop`,
       body: {},
+      expectedUpdatedAt: expectedRecordVersionFor(ctx, input.timeEntryId) ?? version,
     } satisfies AiApiOperationRequest
   },
   mapResponse: (response, input) => ({
@@ -280,6 +296,29 @@ const summarizeWeekInput = z.object({
 })
 
 type SummarizeWeekInput = z.infer<typeof summarizeWeekInput>
+
+async function collectEntryPages(
+  first: EntriesApiResponse | undefined,
+  range: SummarizeWeekInput,
+  ctx: AiToolExecutionContext,
+): Promise<EntryRow[]> {
+  const items = [...(first?.items ?? [])]
+  let remaining = (first?.total ?? items.length) - items.length
+  if (remaining <= 0) return items
+  const { staffMemberId } = await resolveStaffToolScope(ctx)
+  const runner = createAiApiOperationRunner(ctx)
+  for (let page = 2; remaining > 0; page++) {
+    const next = await runner.run<EntriesApiResponse>({
+      method: 'GET', path: '/staff/timesheets/time-entries',
+      query: { from: range.from, to: range.to, staffMemberId, page, pageSize: 100 },
+    })
+    const rows = next.data?.items
+    if (!next.success || !rows?.length) throw new Error('The time entry list changed. Retry the request.')
+    items.push(...rows)
+    remaining -= rows.length
+  }
+  return items
+}
 
 const summarizeWeekTool = defineApiBackedAiTool<
   SummarizeWeekInput,
@@ -313,8 +352,8 @@ const summarizeWeekTool = defineApiBackedAiTool<
       },
     } satisfies AiApiOperationRequest
   },
-  mapResponse: (response, input) => {
-    const items = Array.isArray(response.data?.items) ? response.data.items : []
+  mapResponse: async (response, input, ctx) => {
+    const items = await collectEntryPages(response.data, input, ctx)
     const byDate = new Map<string, number>()
     const byProject = new Map<string, { minutes: number; entryCount: number }>()
     let totalMinutes = 0
@@ -382,8 +421,8 @@ const findMissingDaysTool = defineApiBackedAiTool<
       },
     } satisfies AiApiOperationRequest
   },
-  mapResponse: (response, input) => {
-    const items = Array.isArray(response.data?.items) ? response.data.items : []
+  mapResponse: async (response, input, ctx) => {
+    const items = await collectEntryPages(response.data, input, ctx)
     const logged = new Set<string>()
     for (const row of items) {
       const date = readDate(row)

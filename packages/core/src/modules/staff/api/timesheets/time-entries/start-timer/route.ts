@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -14,7 +14,8 @@ import { staffTimeEntryStartTimerSchema, type StaffTimeEntryStartTimerInput } fr
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import { STAFF_TIME_TRACKING_RESOURCE_KINDS } from '../../../guards'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { runStaffMutationGuards, runStaffMutationGuardAfterSuccess, STAFF_TIME_TRACKING_RESOURCE_KINDS } from '../../../guards'
 import { runTimesheetInterceptors } from '../../_shared/withTimesheetInterceptors'
 
 const logger = createLogger('staff')
@@ -40,15 +41,15 @@ async function buildContext(
     container,
     auth,
     organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    selectedOrganizationId: resolveTimesheetOrganizationId(scope, auth) ?? null,
+    organizationIds: scope?.filterIds ?? null,
     request: req,
   }
   return {
     ctx,
     translate,
     tenantId: scope?.tenantId ?? auth.tenantId ?? null,
-    organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+    organizationId: resolveTimesheetOrganizationId(scope, auth) ?? null,
   }
 }
 
@@ -64,12 +65,26 @@ export async function POST(req: Request) {
     if (!interceptors.ok) return interceptors.response
     const { session } = interceptors
 
-    const input = parseScopedCommandInput(staffTimeEntryStartTimerSchema, session.body, ctx, translate)
+    const parsed = parseScopedCommandInput(staffTimeEntryStartTimerSchema, session.body, ctx, translate)
+    const guard = {
+      tenantId: parsed.tenantId, organizationId: parsed.organizationId, userId: ctx.auth?.sub ?? '',
+      resourceKind: STAFF_TIME_TRACKING_RESOURCE_KINDS.timeEntry, resourceId: null,
+      operation: 'create' as const, requestMethod: req.method, requestHeaders: req.headers,
+      mutationPayload: parsed,
+    }
+    const check = await runStaffMutationGuards(ctx.container, guard, [], ctx.organizationScope)
+    if (!check.ok) return NextResponse.json(check.errorBody ?? { error: translate('staff.errors.forbidden', 'Forbidden') }, { status: check.errorStatus ?? 422 })
+    const input = check.modifiedPayload
+      ? parseScopedCommandInput(staffTimeEntryStartTimerSchema, { ...parsed, ...check.modifiedPayload, tenantId, organizationId }, ctx, translate)
+      : parsed
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
     const { result, logEntry } = await commandBus.execute<StaffTimeEntryStartTimerInput, { timeEntryId: string }>(
       'staff.timesheets.time_entries.start_timer',
       { input, ctx },
     )
+    if (result?.timeEntryId && check.afterSuccessCallbacks.length) {
+      await runStaffMutationGuardAfterSuccess(check.afterSuccessCallbacks, { ...guard, resourceId: result.timeEntryId })
+    }
     const response = await session.respond(201, { ok: true, id: result?.timeEntryId ?? null })
     if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {
       response.headers.set(
@@ -95,10 +110,12 @@ export async function POST(req: Request) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
     const { translate } = await resolveTranslations()
+    if (err instanceof z.ZodError) return NextResponse.json({ error: translate('staff.errors.invalidPayload', 'Invalid payload') }, { status: 400 })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.timer_start_failed' })
     logger.error('staff.timesheets.time-entries.start-timer failed', { err })
     return NextResponse.json(
       { error: translate('staff.timesheets.errors.timerStart', 'Failed to start timer.') },
-      { status: 400 },
+      { status: 500 },
     )
   }
 }

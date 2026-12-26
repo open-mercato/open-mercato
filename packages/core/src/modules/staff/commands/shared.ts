@@ -16,19 +16,28 @@ export type StaffCommandScope = {
   organizationId: string | null
   requireTenant: boolean
   requireOrganization: boolean
+  organizationIds?: string[]
 }
 
 export function commandActorScope(ctx: CommandRuntimeContext): StaffCommandScope {
   const isPrivilegedActor = ctx.auth?.isSuperAdmin === true || ctx.systemActor === true
-  const tenantId = isPrivilegedActor ? null : (ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId ?? null)
-  const organizationId = isPrivilegedActor ? null : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null)
-  const organizationUnrestricted =
-    isPrivilegedActor || (organizationId === null && tenantId !== null && ctx.organizationScope?.allowedIds === null)
+  const scope = ctx.organizationScope
+  const tenantId = ctx.auth?.tenantId ?? scope?.tenantId ?? null
+  const selected = ctx.selectedOrganizationId ?? scope?.selectedId ?? null
+  const organizationId = selected ?? (!scope && !isPrivilegedActor ? ctx.auth?.orgId ?? null : null)
+  const filter = scope ? scope.filterIds : ctx.organizationIds
+  const allowed = scope?.allowedIds
+  const organizationIds = filter?.filter((id) => !allowed || allowed.includes(id)) ?? allowed
+  if (scope?.selectionRejected || (tenantId && scope?.tenantId && scope.tenantId !== tenantId)
+    || (organizationId && organizationIds && !organizationIds.includes(organizationId))) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
   return {
     tenantId,
-    organizationId: organizationUnrestricted ? null : organizationId,
+    organizationId,
     requireTenant: !isPrivilegedActor,
-    requireOrganization: !organizationUnrestricted,
+    requireOrganization: !isPrivilegedActor && !scope && !organizationIds,
+    ...(!organizationId && organizationIds ? { organizationIds } : {}),
   }
 }
 
@@ -70,7 +79,8 @@ export function applyScopeToWhere<TEntity extends object>(
 ): FilterQuery<TEntity> {
   const scoped = { ...(where as Record<string, unknown>) }
   if (scope.requireTenant || scope.tenantId !== null) scoped.tenantId = scope.tenantId
-  if (scope.requireOrganization || scope.organizationId !== null) scoped.organizationId = scope.organizationId
+  if (scope.organizationIds) scoped.organizationId = { $in: scope.organizationIds }
+  else if (scope.requireOrganization || scope.organizationId !== null) scoped.organizationId = scope.organizationId
   return scoped as FilterQuery<TEntity>
 }
 
@@ -122,9 +132,12 @@ export async function requireTeamMember(
   scope: StaffCommandScope,
   message?: string,
 ): Promise<StaffTeamMember> {
-  const member = await em.findOne(
+  const member = await findOneWithDecryption(
+    em,
     StaffTeamMember,
     applyScopeToWhere<StaffTeamMember>({ id: memberId, deletedAt: null }, scope),
+    undefined,
+    scopeForDecryption(scope),
   )
   if (member) return member
   const { translate } = await resolveTranslations()

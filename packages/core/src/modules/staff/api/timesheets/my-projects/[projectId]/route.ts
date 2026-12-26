@@ -1,17 +1,24 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
+import {
+  myProjectVisibilityCommandId,
+  requireMyGridMembership,
+  type MyProjectVisibilityInput,
+  type MyProjectVisibilityResult,
+} from '../../../../commands/timesheets-my-project'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { findCurrentTimesheetStaffMember } from '../../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { StaffTimeProjectMember } from '../../../../data/entities'
 import { staffMyProjectVisibilityUpdateSchema } from '../../../../data/validators'
 import {
   STAFF_TIME_TRACKING_RESOURCE_KINDS,
@@ -65,7 +72,7 @@ export async function PATCH(req: Request) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -90,35 +97,11 @@ export async function PATCH(req: Request) {
     }
 
     const em = (container.resolve('em') as EntityManager).fork()
-    const scopeCtx = { tenantId, organizationId }
-
-    const staffMember = await findCurrentTimesheetStaffMember(em, auth, scopeCtx)
-    if (!staffMember) {
-      throw new CrudHttpError(403, {
-        error: translate('staff.timesheets.errors.noStaffMember', 'No staff member linked to your account.'),
-      })
+    const ctx: CommandRuntimeContext = {
+      container, auth, organizationScope: scope, selectedOrganizationId: organizationId,
+      organizationIds: scope?.filterIds ?? null, request: req,
     }
-
-    const membership = await findOneWithDecryption(
-      em,
-      StaffTimeProjectMember,
-      {
-        timeProjectId: projectId,
-        staffMemberId: staffMember.id,
-        tenantId,
-        organizationId,
-        deletedAt: null,
-        status: 'active',
-      },
-      {},
-      scopeCtx,
-    )
-    if (!membership) {
-      throw new CrudHttpError(404, {
-        error: translate('staff.timesheets.errors.notAssigned', 'You are not assigned to this project.'),
-      })
-    }
-
+    const membership = await requireMyGridMembership(em, ctx, projectId)
     const guardResult = await runStaffMutationGuards(
       container,
       {
@@ -130,8 +113,9 @@ export async function PATCH(req: Request) {
         operation: 'update',
         requestMethod: req.method,
         requestHeaders: req.headers,
-        mutationPayload: parsed.data as unknown as Record<string, unknown>,
+        mutationPayload: parsed.data,
       },
+      [], scope,
     )
     if (!guardResult.ok) {
       return NextResponse.json(
@@ -140,8 +124,15 @@ export async function PATCH(req: Request) {
       )
     }
 
-    membership.showInGrid = parsed.data.showInGrid
-    await em.flush()
+    const guarded = staffMyProjectVisibilityUpdateSchema.safeParse(guardResult.modifiedPayload ?? parsed.data)
+    if (!guarded.success) {
+      throw new CrudHttpError(400, { error: translate('staff.timesheets.errors.invalidBody', 'Invalid request body.') })
+    }
+    const commandBus = container.resolve('commandBus') as CommandBus
+    const { result, logEntry } = await commandBus.execute<MyProjectVisibilityInput, MyProjectVisibilityResult>(
+      myProjectVisibilityCommandId,
+      { input: { projectId, membershipId: membership.id, showInGrid: guarded.data.showInGrid }, ctx },
+    )
 
     if (guardResult.afterSuccessCallbacks.length) {
       await runStaffMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
@@ -156,12 +147,27 @@ export async function PATCH(req: Request) {
       })
     }
 
-    return session.respond(200, { ok: true, showInGrid: membership.showInGrid })
+    const response = await session.respond(200, { ok: true, showInGrid: result.showInGrid })
+    if (response.ok && logEntry?.undoToken && logEntry.id && logEntry.commandId) {
+      response.headers.set('x-om-operation', serializeOperationMetadata({
+        id: logEntry.id,
+        undoToken: logEntry.undoToken,
+        commandId: logEntry.commandId,
+        actionLabel: logEntry.actionLabel ?? null,
+        resourceKind: STAFF_TIME_TRACKING_RESOURCE_KINDS.timeProjectMember,
+        resourceId: membership.id,
+        executedAt: logEntry.createdAt instanceof Date ? logEntry.createdAt.toISOString() : undefined,
+      }))
+    }
+    return response
   } catch (err) {
     if (err instanceof CrudHttpError) {
       return NextResponse.json(err.body, { status: err.status })
     }
+    const rejection = getCommandInterceptorHttpRejection(err)
+    if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
     logger.error('staff.timesheets.my-projects.patch failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.my_projects_patch_failed' })
     const { translate } = await resolveTranslations()
     return NextResponse.json(
       { error: translate('staff.timesheets.errors.updateMyProject', 'Failed to update project visibility.') },

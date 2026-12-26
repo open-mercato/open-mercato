@@ -21,6 +21,7 @@
  * anybody restates a billed hour.
  */
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import { useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -41,7 +42,9 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
-import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -112,7 +115,14 @@ function readErrorMessage(payload: unknown, fallback: string): string {
  * all. The catch-all passes the resolved segment as a prop; that is the contract
  * every other detail page in the module already uses.
  */
-export default function TimeTrackingReportDetailPage({ params }: { params?: { id?: string } }) {
+type ReportDetailProps = { params?: { id?: string } }
+
+export default function TimeTrackingReportDetailPage(props: ReportDetailProps) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ReportDetail key={scopeVersion} {...props} />
+}
+
+function ReportDetail({ params }: ReportDetailProps) {
   const t = useT()
   const searchParams = useSearchParams()
   const reportId = typeof params?.id === 'string' ? params.id : ''
@@ -234,17 +244,17 @@ export default function TimeTrackingReportDetailPage({ params }: { params?: { id
           <span className="block font-mono tabular-nums text-right">{row.original.hours}</span>
         ),
       },
-      {
+      ...(canSeeMoney ? [{
         id: 'amount',
         header: () => (
           <span className="block text-right">
             {t('staff.time_tracking.reports.sheet.amount', 'Amount')}
           </span>
         ),
-        cell: ({ row }) => (
+        cell: ({ row }: { row: { original: ReportSheetRow } }) => (
           <span className="block font-mono tabular-nums text-right">{money(row.original.amount)}</span>
         ),
-      },
+      }] : []),
       {
         id: 'lock',
         header: '',
@@ -256,7 +266,7 @@ export default function TimeTrackingReportDetailPage({ params }: { params?: { id
         ),
       },
     ],
-    [money, t],
+    [canSeeMoney, money, t],
   )
 
   const roundingLabel = React.useMemo(() => {
@@ -319,7 +329,9 @@ export default function TimeTrackingReportDetailPage({ params }: { params?: { id
     setBusy(true)
     try {
       const call = await runMutation({
-        operation: () => apiCall<Record<string, unknown>>(`${REPORTS_API}/${reportId}/close`, { method: 'POST' }),
+        operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(sheet?.report.updatedAt), () =>
+          apiCallOrThrow<Record<string, unknown>>(`${REPORTS_API}/${reportId}/close`, { method: 'POST' }),
+        ),
         context: mutationContext(),
         mutationPayload: { id: reportId },
       })
@@ -330,6 +342,7 @@ export default function TimeTrackingReportDetailPage({ params }: { params?: { id
       flash(t('staff.time_tracking.reports.close.done', 'Report closed. Its entries are locked.'), 'success')
       setReloadToken((current) => current + 1)
     } catch (err) {
+      if (surfaceRecordConflict(err, t)) return
       logger.error('staff.time_tracking.reports close failed', { err })
       flash(err instanceof Error ? err.message : labels.closeError, 'error')
     } finally {
@@ -342,12 +355,13 @@ export default function TimeTrackingReportDetailPage({ params }: { params?: { id
     setBusy(true)
     try {
       const call = await runMutation({
-        operation: () =>
-          apiCall<Record<string, unknown>>(`${REPORTS_API}/${reportId}/unlock`, {
+        operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(sheet?.report.updatedAt), () =>
+          apiCallOrThrow<Record<string, unknown>>(`${REPORTS_API}/${reportId}/unlock`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ reason: unlockReason.trim() }),
           }),
+        ),
         context: mutationContext(),
         mutationPayload: { id: reportId, reason: unlockReason.trim() },
       })
@@ -363,12 +377,13 @@ export default function TimeTrackingReportDetailPage({ params }: { params?: { id
       setUnlockReason('')
       setReloadToken((current) => current + 1)
     } catch (err) {
+      if (surfaceRecordConflict(err, t)) return
       logger.error('staff.time_tracking.reports unlock failed', { err })
       flash(err instanceof Error ? err.message : labels.unlockError, 'error')
     } finally {
       setBusy(false)
     }
-  }, [labels.unlockError, mutationContext, reportId, runMutation, t, unlockReason])
+  }, [labels.unlockError, mutationContext, reportId, runMutation, sheet, t, unlockReason])
 
   if (loading) {
     return (
@@ -522,7 +537,7 @@ export default function TimeTrackingReportDetailPage({ params }: { params?: { id
                 {t('staff.time_tracking.reports.locked.tableTitle', 'Locked entries')}
               </h3>
               <span className="font-mono text-xs text-muted-foreground">
-                {t('staff.time_tracking.reports.locked.tableCount', '{count} entries · {hours}')
+                {t('staff.time_tracking.reports.locked.tableCount', '{count} entries, {hours}')
                   .replace('{count}', String(sheet.rowCount))
                   .replace('{hours}', formatReportMinutes(sheet.totals.billableMinutes))}
               </span>
@@ -551,7 +566,7 @@ export default function TimeTrackingReportDetailPage({ params }: { params?: { id
 
         {sheet.events.length > 0 ? (
           <section className="mt-6">
-            <h3 className="mb-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <h3 className="mb-3 text-xs font-medium text-muted-foreground">
               {t('staff.time_tracking.reports.history.title', 'History')}
             </h3>
             <ReportHistory events={sheet.events} />

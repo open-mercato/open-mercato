@@ -15,7 +15,7 @@ import { readCalendarSyncConfig } from '../lib/config'
 import { buildProviderContext, deferMasterExpansion, runMasterExpansionPage, inboundRetryDelay } from '../lib/inbound-runner'
 import { runHubReadCommittedTx } from '../lib/lifecycle'
 import { CalendarFenceLostError, checkHubFence, type WorkFenceSpec } from '../lib/meeting-locks'
-import { CalendarAuthError, CalendarRateLimitError } from '../lib/provider/errors'
+import { CalendarAuthError, CalendarNotFoundError, CalendarRateLimitError } from '../lib/provider/errors'
 import { getCalendarProviderAdapter } from '../lib/provider/registry'
 import {
   CALENDAR_SYNC_QUEUES,
@@ -241,8 +241,22 @@ export default async function handle(
           seriesExternalId: payload.seriesExternalId, icalUid: null, failedAt: null,
         })
         if (!pending) return
-        const masterEvent = await adapter.getEvent(providerCtx, payload.seriesExternalId)
-        if (!masterEvent || !('icalUid' in masterEvent) || !masterEvent.icalUid || masterEvent.status === 'cancelled') {
+        const masterEvent = await adapter.getEvent(providerCtx, payload.seriesExternalId).catch(error => {
+          if (error instanceof CalendarNotFoundError) return null
+          throw error
+        })
+        if (!masterEvent || masterEvent.status === 'cancelled') {
+          const seriesExternalId = payload.seriesExternalId
+          await runHubReadCommittedTx(em.fork(), async trx => {
+            await checkHubFence(trx, fence)
+            await trx.nativeDelete(CalendarSeriesIdentity, {
+              connectionId: conn.id, tenantId: conn.tenantId, organizationId: conn.organizationId!,
+              seriesExternalId, icalUid: null, updatedAt: pending.updatedAt,
+            })
+          })
+          return
+        }
+        if (!('icalUid' in masterEvent) || !masterEvent.icalUid) {
           throw new Error('[internal] Calendar series identity unavailable')
         }
         const resolvedUid = masterEvent.icalUid
@@ -307,7 +321,7 @@ export default async function handle(
           tenantId: conn.tenantId,
           deletedAt: null,
         })
-        if (!masterLink || !masterLink.retiredAt || !masterLink.externalEventId || !masterLink.retireNextAt || masterLink.retireFailedAt) return
+        if (!masterLink || !masterLink.retiredAt || !masterLink.externalEventId || !masterLink.retireNextAt || masterLink.retireNextAt > now || masterLink.retireFailedAt) return
         const fetched = await adapter.getEvent(providerCtx, masterLink.externalEventId)
         if (fetched && fetched.status !== 'cancelled') {
           await runHubReadCommittedTx(em.fork(), async (trx) => {
@@ -359,7 +373,7 @@ export default async function handle(
           }
         }
         if (instances.length >= config.retireBatch) {
-          await enqueueInboundWork({ ...payload, afterLinkId: instances[instances.length - 1].id })
+          await enqueueInboundWork({ ...payload, attempt: 1, afterLinkId: instances[instances.length - 1].id })
         } else {
           await runHubReadCommittedTx(em.fork(), async (trx) => {
             await checkHubFence(trx, fence)

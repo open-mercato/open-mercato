@@ -27,6 +27,7 @@
  * from the list response.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../../lib/time-tracking/featureAccess'
@@ -35,7 +36,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -150,7 +151,7 @@ export async function POST(req: Request) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -229,8 +230,8 @@ export async function POST(req: Request) {
       container,
       auth,
       organizationScope: scope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      selectedOrganizationId: resolveTimesheetOrganizationId(scope, auth) ?? null,
+      organizationIds: scope?.filterIds ?? null,
       request: req,
     }
 
@@ -250,6 +251,7 @@ export async function POST(req: Request) {
         organizationId,
       }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
         logger.error('staff.timesheets emit time_entry.copied failed', { err })
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.duplicate_emit_time_entry_copied_failed' })
       })
     }
 
@@ -270,6 +272,7 @@ export async function POST(req: Request) {
       )
     }
     logger.error('staff.timesheets.time-entries.duplicate failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entries_duplicate_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },

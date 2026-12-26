@@ -10,10 +10,11 @@
 const emitStaffEvent = jest.fn(async () => undefined)
 const findOneWithDecryption = jest.fn()
 const resolvePortalRecipientUserIds = jest.fn()
+const filterPortalRecipientsByFeatureStrict = jest.fn(async (_em, ids: string[]) => ids)
 
 jest.mock('../../events', () => ({ emitStaffEvent }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption }))
-jest.mock('../../lib/time-tracking/portalRecipients', () => ({ resolvePortalRecipientUserIds }))
+jest.mock('../../lib/time-tracking/portalRecipients', () => ({ resolvePortalRecipientUserIdsStrict: resolvePortalRecipientUserIds, filterPortalRecipientsByFeatureStrict }))
 
 import handle from '../time-report-portal-broadcast'
 
@@ -68,6 +69,28 @@ describe('time-report portal broadcast subscriber', () => {
     for (const key of Object.keys(body)) {
       expect({ key, money: /(rate|cost|amount|currency)/i.test(key) }).toEqual({ key, money: false })
     }
+  })
+
+  it('narrows recipients to users still authorized to view reports', async () => {
+    filterPortalRecipientsByFeatureStrict.mockResolvedValueOnce(['portal-user-2'])
+    await handle(payload, ctx)
+    expect(filterPortalRecipientsByFeatureStrict).toHaveBeenCalledWith(
+      em, ['portal-user-1', 'portal-user-2'], { tenantId: TENANT, organizationId: ORGANIZATION }, 'portal.time_reports.view',
+    )
+    expect(emitStaffEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ recipientUserIds: ['portal-user-2'] }), expect.anything())
+  })
+
+  it('does not broadcast when all users have lost report access', async () => {
+    filterPortalRecipientsByFeatureStrict.mockResolvedValueOnce([])
+    await handle(payload, ctx)
+    expect(emitStaffEvent).not.toHaveBeenCalled()
+  })
+
+  it('propagates transient authorization failures so persistent delivery retries', async () => {
+    const error = new Error('recipient lookup failed')
+    filterPortalRecipientsByFeatureStrict.mockRejectedValueOnce(error)
+    await expect(handle(payload, ctx)).rejects.toBe(error)
+    expect(emitStaffEvent).not.toHaveBeenCalled()
   })
 
   it('emits nothing when the customer has no portal users', async () => {

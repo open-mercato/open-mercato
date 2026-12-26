@@ -232,8 +232,11 @@ describe('staff self-scope interceptors (#10188)', () => {
 
   describe('dashboard widget data', () => {
     it('binds own staff and organization without replacing a client’s widget filters', async () => {
-      useStaffRows([memberInOrgA, memberInOrgB])
-      const { context, userHasAllFeatures } = buildContext({ organizationId: orgA, organizationIds: [orgA, orgB] })
+      const execute = jest.fn(async (_sql: string, _params: string[]) => [{
+        organization_id: orgA, member_ids: [memberInOrgA.id], project_ids: null,
+      }])
+      const em = { getConnection: () => ({ execute }) } as unknown as EntityManager
+      const { context, userHasAllFeatures } = buildContext({ em, organizationId: orgA, organizationIds: [orgA, orgB] })
       userHasAllFeatures.mockImplementation(async (_actor?: string, required?: string[], scope?: { organizationId: string }) =>
         required?.includes('staff.timesheets.view') === true && scope?.organizationId === orgA,
       )
@@ -250,13 +253,8 @@ describe('staff self-scope interceptors (#10188)', () => {
           },
         } },
       })
-      expect(mockedFind).toHaveBeenCalledWith(
-        context.em,
-        expect.anything(),
-        { userId, tenantId, organizationId: orgA, deletedAt: null },
-        expect.anything(),
-        { tenantId, organizationId: orgA },
-      )
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(execute.mock.calls[0][1].slice(2)).toEqual([tenantId, userId, '{' + orgA + '}'])
     })
   })
 })

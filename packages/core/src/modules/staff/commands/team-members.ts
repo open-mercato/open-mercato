@@ -1,3 +1,5 @@
+import { LockMode, FlushMode } from '@mikro-orm/core'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -17,6 +19,7 @@ import {
   staffTeamMemberCreateSchema,
   staffTeamMemberUpdateSchema,
   type StaffTeamMemberCreateInput,
+  type StaffTeamMemberCreateCommandInput,
   type StaffTeamMemberUpdateInput,
 } from '../data/validators'
 import { staffTeamMemberCrudEvents } from '../lib/crud'
@@ -50,6 +53,7 @@ type TeamMemberSnapshot = {
   userId: string | null
   roleIds: string[]
   tags: string[]
+  availabilityRuleSetId?: string | null
   isActive: boolean
   deletedAt: string | null
 }
@@ -92,6 +96,7 @@ async function loadTeamMemberSnapshot(em: EntityManager, id: string, scope?: Sta
     userId: member.userId ?? null,
     roleIds: Array.isArray(member.roleIds) ? member.roleIds : [],
     tags: Array.isArray(member.tags) ? member.tags : [],
+    availabilityRuleSetId: member.availabilityRuleSetId ?? null,
     isActive: member.isActive ?? true,
     deletedAt: member.deletedAt ? member.deletedAt.toISOString() : null,
   }
@@ -120,7 +125,7 @@ function teamMemberSeedFromSnapshot(snapshot: TeamMemberSnapshot): Record<string
     userId: snapshot.userId ?? null,
     roleIds: Array.isArray(snapshot.roleIds) ? snapshot.roleIds : [],
     tags: Array.isArray(snapshot.tags) ? snapshot.tags : [],
-    availabilityRuleSetId: null,
+    availabilityRuleSetId: snapshot.availabilityRuleSetId ?? null,
     isActive: snapshot.isActive,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -151,19 +156,19 @@ async function ensureRolesExist(em: EntityManager, roleIds: string[], tenantId: 
   }
 }
 
-async function ensureUserExists(em: EntityManager, userId: string, tenantId: string, organizationId: string): Promise<void> {
+async function ensureUserExists(em: EntityManager, userId: string, tenantId: string, organizationId: string, self = false): Promise<void> {
   const user = await findOneWithDecryption(
     em,
     User,
-    { id: userId, deletedAt: null },
-    undefined,
+    { id: userId, tenantId, deletedAt: null },
+    self ? { lockMode: LockMode.PESSIMISTIC_WRITE, flushMode: FlushMode.COMMIT } : undefined,
     { tenantId, organizationId },
   )
   if (!user) throw new CrudHttpError(400, { error: 'User not found.' })
   if (user.tenantId && user.tenantId !== tenantId) {
     throw new CrudHttpError(400, { error: 'User does not belong to this tenant.' })
   }
-  if (user.organizationId && user.organizationId !== organizationId) {
+  if (!self && user.organizationId && user.organizationId !== organizationId) {
     throw new CrudHttpError(400, { error: 'User does not belong to this organization.' })
   }
 }
@@ -186,7 +191,7 @@ async function ensureAvailabilityRuleSetExists(
   organizationId: string,
 ): Promise<void> {
   if (!id) return
-  const ruleSet = await findOneWithDecryption(
+  const ruleSet = (!hasEnabledModulesRegistry() || isModuleEnabled('planner')) && await findOneWithDecryption(
     em,
     PlannerAvailabilityRuleSet,
     { id, tenantId, organizationId, deletedAt: null },
@@ -201,7 +206,7 @@ async function ensureAvailabilityRuleSetExists(
   }
 }
 
-const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memberId: string }> = {
+const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateCommandInput, { memberId: string }> = {
   id: 'staff.team-members.create',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamMemberCreateSchema, rawInput)
@@ -212,7 +217,8 @@ const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memb
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const roleIds = normalizeStringList(parsed.roleIds)
     const tags = normalizeStringList(parsed.tags)
-    if (parsed.userId) {
+    const self = rawInput.selfServiceProfile === true && parsed.userId === ctx.auth?.sub && !ctx.auth?.isApiKey
+    if (parsed.userId && !self) {
       await ensureUserExists(em, parsed.userId, parsed.tenantId, parsed.organizationId)
     }
     if (parsed.teamId) {
@@ -237,8 +243,28 @@ const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memb
       updatedAt: now,
       deletedAt: null,
     })
-    em.persist(member)
-    await em.flush()
+    if (self && parsed.userId) {
+      const userId = parsed.userId
+      const { tenantId, organizationId } = parsed
+      // Serialize concurrent profile creation on the user row. The profile
+      // itself cannot be locked until the first insert is committed.
+      await withAtomicFlush(em, [
+        async () => {
+          await ensureUserExists(em, userId, tenantId, organizationId, true)
+          const existing = await findOneWithDecryption(em, StaffTeamMember,
+            { tenantId, organizationId, userId, deletedAt: null },
+            { fields: ['id'], flushMode: FlushMode.COMMIT }, { tenantId, organizationId })
+          if (existing) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, { error: translate('staff.teamMembers.self.exists', 'Team member profile already exists.') })
+          }
+          em.persist(member)
+        },
+      ], { transaction: true })
+    } else {
+      em.persist(member)
+      await em.flush()
+    }
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await setCustomFieldsIfAny({
@@ -298,7 +324,7 @@ const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memb
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const member = await em.findOne(StaffTeamMember, scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)))
+    const member = await findOneWithDecryption(em, StaffTeamMember, scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after) ?? staffSnapshotScopeFromContext(ctx)), undefined, staffSnapshotDecryptionScope(staffSnapshotScopeFromSnapshot(after) ?? staffSnapshotScopeFromContext(ctx)))
     if (member) {
       member.deletedAt = new Date()
       await em.flush()
@@ -434,6 +460,7 @@ const updateTeamMemberCommand: CommandHandler<StaffTeamMemberUpdateInput, { memb
       'userId',
       'roleIds',
       'tags',
+      'availabilityRuleSetId',
       'isActive',
       'deletedAt',
     ])
@@ -466,7 +493,7 @@ const updateTeamMemberCommand: CommandHandler<StaffTeamMemberUpdateInput, { memb
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const member = await em.findOne(StaffTeamMember, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
+    const member = await findOneWithDecryption(em, StaffTeamMember, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)), undefined, staffSnapshotDecryptionScope(staffSnapshotScopeFromSnapshot(before)))
     if (!member) return
     member.teamId = before.teamId ?? null
     member.displayName = before.displayName
@@ -474,6 +501,7 @@ const updateTeamMemberCommand: CommandHandler<StaffTeamMemberUpdateInput, { memb
     member.userId = before.userId ?? null
     member.roleIds = Array.isArray(before.roleIds) ? before.roleIds : []
     member.tags = Array.isArray(before.tags) ? before.tags : []
+    if (before.availabilityRuleSetId !== undefined) member.availabilityRuleSetId = before.availabilityRuleSetId
     member.isActive = before.isActive
     member.deletedAt = before.deletedAt ? new Date(before.deletedAt) : null
     member.updatedAt = new Date()
@@ -578,7 +606,7 @@ const deleteTeamMemberCommand: CommandHandler<{ id?: string }, { memberId: strin
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let member = await em.findOne(StaffTeamMember, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
+    let member = await findOneWithDecryption(em, StaffTeamMember, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)), undefined, staffSnapshotDecryptionScope(staffSnapshotScopeFromSnapshot(before)))
     if (!member) {
       member = em.create(StaffTeamMember, {
         id: before.id,
@@ -590,6 +618,7 @@ const deleteTeamMemberCommand: CommandHandler<{ id?: string }, { memberId: strin
         userId: before.userId ?? null,
         roleIds: before.roleIds ?? [],
         tags: before.tags ?? [],
+        availabilityRuleSetId: before.availabilityRuleSetId ?? null,
         isActive: before.isActive,
         deletedAt: null,
         createdAt: new Date(),
@@ -603,6 +632,7 @@ const deleteTeamMemberCommand: CommandHandler<{ id?: string }, { memberId: strin
       member.userId = before.userId ?? null
       member.roleIds = before.roleIds ?? []
       member.tags = before.tags ?? []
+      if (before.availabilityRuleSetId !== undefined) member.availabilityRuleSetId = before.availabilityRuleSetId
       member.isActive = before.isActive
       member.deletedAt = null
       member.updatedAt = new Date()

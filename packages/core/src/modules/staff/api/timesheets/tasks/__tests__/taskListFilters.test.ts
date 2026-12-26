@@ -174,16 +174,38 @@ describe('buildTaskListFilters — tag filter (W9)', () => {
   type TagRow = { taskId: string; tagId: string }
 
   function ctxWithTagRows(rows: TagRow[] | Error): CrudCtx {
-    const find = jest.fn(async () => {
-      if (rows instanceof Error) throw rows
-      return rows
-    })
+    const find = jest.fn().mockReturnThis()
+    const query = {
+      select: jest.fn().mockReturnThis(),
+      where: find,
+      groupBy: jest.fn().mockReturnThis(),
+      having: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(),
+      execute: async () => {
+        if (rows instanceof Error) throw rows
+        const ids = find.mock.calls.find(([key]) => key === 'tag_id')?.[2] as string[]
+        const count = query.having.mock.calls[0][2]
+        const cursor = find.mock.calls.filter(([key]) => key === 'task_id').at(-1)?.[2] as string | undefined
+        const tagsByTask = new Map<string, Set<string>>()
+        for (const row of rows) {
+          if (!ids.includes(row.tagId)) continue
+          const tags = tagsByTask.get(row.taskId) ?? new Set<string>()
+          tags.add(row.tagId)
+          tagsByTask.set(row.taskId, tags)
+        }
+        return [...tagsByTask.keys()].sort()
+          .filter(task => (!cursor || task > cursor) && tagsByTask.get(task)?.size === count)
+          .slice(0, query.limit.mock.calls[0][0])
+          .map(task_id => ({ task_id }))
+      },
+    }
     return {
       auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
       selectedOrganizationId: ORG_ID,
       container: {
         resolve: (name: string) => {
-          if (name === 'em') return { fork: () => ({ find }) }
+          if (name === 'em') return { fork: () => ({ getKysely: () => ({ selectFrom: () => query }) }) }
           throw new Error(`[internal] unexpected resolve ${name}`)
         },
       },
@@ -221,6 +243,14 @@ describe('buildTaskListFilters — tag filter (W9)', () => {
     })
   })
 
+  it('preserves tagged matches beyond the first ID batch', async () => {
+    const rows = Array.from({ length: 1001 }, (_, index) => ({
+      taskId: 'bbbbbbbb-0000-4000-8000-' + String(index).padStart(12, '0'), tagId: TAG_A,
+    }))
+    const result = await runWithTags({ tagIds: TAG_A }, rows)
+    expect(result.id).toEqual({ $in: rows.map(({ taskId }) => taskId) })
+  })
+
   it('narrows to nothing when no task carries the combination', async () => {
     await expect(runWithTags({ tagIds: `${TAG_A},${TAG_B}` }, [])).resolves.toEqual({
       id: { $in: [IMPOSSIBLE_ID] },
@@ -238,12 +268,9 @@ describe('buildTaskListFilters — tag filter (W9)', () => {
     await buildTaskListFilters({ tagIds: TAG_A } as never, ctx)
 
     const find = (ctx as unknown as { __find: jest.Mock }).__find
-    expect(find).toHaveBeenCalledTimes(1)
-    expect(find.mock.calls[0][1]).toEqual({
-      tagId: { $in: [TAG_A] },
-      tenantId: TENANT_ID,
-      organizationId: ORG_ID,
-    })
+    expect(find).toHaveBeenCalledWith('tenant_id', '=', TENANT_ID)
+    expect(find).toHaveBeenCalledWith('organization_id', 'in', [ORG_ID])
+    expect(find).toHaveBeenCalledWith('tag_id', 'in', [TAG_A])
   })
 
   it('intersects the tag filter with an explicit id list', async () => {

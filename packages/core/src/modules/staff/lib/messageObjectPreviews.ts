@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -47,7 +48,7 @@ export const loadAuthorizedLeaveRequestPreview: NonNullable<MessageObjectTypeDef
     container.resolve<EntityManager>('em'),
     StaffLeaveRequest,
     { ...scope, id: entityId, deletedAt: null, ...ownership },
-    undefined,
+    { populate: ['member'] },
     scope,
   )
   return request ? formatLeaveRequestPreview(request) : null
@@ -67,32 +68,36 @@ export async function loadLeaveRequestPreview(
     }
   }
 
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const container = await createRequestContainer()
+  try {
+    const em = container.resolve<EntityManager>('em')
 
-  const request = await findOneWithDecryption(
-    em,
-    StaffLeaveRequest,
-    {
-      id: entityId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
+    const request = await findOneWithDecryption(
+      em,
+      StaffLeaveRequest,
+      {
+        id: entityId,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        deletedAt: null,
+      },
+      { populate: ['member'] },
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    )
 
-  if (!request) {
-    return {
-      title: defaultTitle,
-      subtitle: entityId,
-      status: t('staff.messageObjects.notFound'),
-      statusColor: 'gray',
+    if (!request) {
+      return {
+        title: defaultTitle,
+        subtitle: entityId,
+        status: t('staff.messageObjects.notFound'),
+        statusColor: 'gray',
+      }
     }
-  }
 
-  return formatLeaveRequestPreview(request)
+    return formatLeaveRequestPreview(request)
+  } finally {
+    await container.dispose()
+  }
 }
 
 function formatLeaveRequestPreview(request: StaffLeaveRequest): ObjectPreviewData {
@@ -129,36 +134,40 @@ export async function loadTeamPreview(
     }
   }
 
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const container = await createRequestContainer()
+  try {
+    const em = container.resolve<EntityManager>('em')
 
-  const team = await findOneWithDecryption(
-    em,
-    StaffTeam,
-    {
-      id: entityId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
+    const team = await findOneWithDecryption(
+      em,
+      StaffTeam,
+      {
+        id: entityId,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    )
 
-  if (!team) {
-    return {
-      title: defaultTitle,
-      subtitle: entityId,
-      status: t('staff.messageObjects.notFound'),
-      statusColor: 'gray',
+    if (!team) {
+      return {
+        title: defaultTitle,
+        subtitle: entityId,
+        status: t('staff.messageObjects.notFound'),
+        statusColor: 'gray',
+      }
     }
-  }
 
-  return {
-    title: team.name,
-    subtitle: team.description ?? entityId,
-    status: team.isActive ? 'Active' : 'Inactive',
-    statusColor: team.isActive ? 'green' : 'gray',
+    return {
+      title: team.name,
+      subtitle: team.description ?? entityId,
+      status: team.isActive ? 'Active' : 'Inactive',
+      statusColor: team.isActive ? 'green' : 'gray',
+    }
+  } finally {
+    await container.dispose()
   }
 }
 
@@ -176,91 +185,95 @@ export async function loadTeamMemberPreview(
     }
   }
 
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const container = await createRequestContainer()
+  try {
+    const em = container.resolve<EntityManager>('em')
 
-  const member = await findOneWithDecryption(
-    em,
-    StaffTeamMember,
-    {
-      id: entityId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
+    const member = await findOneWithDecryption(
+      em,
+      StaffTeamMember,
+      {
+        id: entityId,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    )
 
-  if (!member) {
-    return {
-      title: defaultTitle,
-      subtitle: entityId,
-      status: t('staff.messageObjects.notFound'),
-      statusColor: 'gray',
+    if (!member) {
+      return {
+        title: defaultTitle,
+        subtitle: entityId,
+        status: t('staff.messageObjects.notFound'),
+        statusColor: 'gray',
+      }
     }
-  }
 
-  const tags = Array.isArray(member.tags) ? member.tags : []
-  const metadata: Record<string, string> = {}
-  const teamLabel = t('staff.teamMembers.detail.fields.team')
-  const userLabel = t('staff.teamMembers.detail.fields.user')
-  const rolesLabel = t('staff.teamMembers.detail.fields.roles')
+    const tags = Array.isArray(member.tags) ? member.tags : []
+    const metadata: Record<string, string> = {}
+    const teamLabel = t('staff.teamMembers.detail.fields.team')
+    const userLabel = t('staff.teamMembers.detail.fields.user')
+    const rolesLabel = t('staff.teamMembers.detail.fields.roles')
 
-  if (member.teamId) {
-    const team = await findOneWithDecryption(
-      em,
-      StaffTeam,
-      {
-        id: member.teamId,
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        deletedAt: null,
-      },
-      undefined,
-      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-    )
-    if (team?.name) metadata[teamLabel] = team.name
-  }
+    if (member.teamId) {
+      const team = await findOneWithDecryption(
+        em,
+        StaffTeam,
+        {
+          id: member.teamId,
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+          deletedAt: null,
+        },
+        undefined,
+        { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+      )
+      if (team?.name) metadata[teamLabel] = team.name
+    }
 
-  if (member.userId) {
-    const user = await findOneWithDecryption(
-      em,
-      User,
-      { id: member.userId },
-      undefined,
-      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-    )
-    if (user?.email) metadata[userLabel] = user.email
-  }
+    if (member.userId) {
+      const user = await findOneWithDecryption(
+        em,
+        User,
+        { id: member.userId, tenantId: ctx.tenantId, deletedAt: null },
+        undefined,
+        { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+      )
+      if (user?.email) metadata[userLabel] = user.email
+    }
 
-  if (Array.isArray(member.roleIds) && member.roleIds.length > 0) {
-    const roles = await findWithDecryption(
-      em,
-      StaffTeamRole,
-      {
-        id: { $in: member.roleIds },
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        deletedAt: null,
-      },
-      { orderBy: { name: 'ASC' } },
-      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-    )
-    const roleNames = roles
-      .map((role) => role.name?.trim())
-      .filter((name): name is string => Boolean(name && name.length > 0))
-    if (roleNames.length > 0) metadata[rolesLabel] = roleNames.join(', ')
-  }
+    if (Array.isArray(member.roleIds) && member.roleIds.length > 0) {
+      const roles = await findWithDecryption(
+        em,
+        StaffTeamRole,
+        {
+          id: { $in: member.roleIds },
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+          deletedAt: null,
+        },
+        { orderBy: { name: 'ASC' } },
+        { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+      )
+      const roleNames = roles
+        .map((role) => role.name?.trim())
+        .filter((name): name is string => Boolean(name && name.length > 0))
+      if (roleNames.length > 0) metadata[rolesLabel] = roleNames.join(', ')
+    }
 
-  if (tags.length > 0) metadata.Tags = tags.slice(0, 5).join(', ')
+    if (tags.length > 0) metadata.Tags = tags.slice(0, 5).join(', ')
 
-  return {
-    title: member.displayName,
-    subtitle: member.description ?? entityId,
-    status: member.isActive ? 'Active' : 'Inactive',
-    statusColor: member.isActive ? 'green' : 'gray',
-    metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+    return {
+      title: member.displayName,
+      subtitle: member.description ?? entityId,
+      status: member.isActive ? 'Active' : 'Inactive',
+      statusColor: member.isActive ? 'green' : 'gray',
+      metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+    }
+  } finally {
+    await container.dispose()
   }
 }
 
@@ -275,34 +288,38 @@ export async function loadStaffTeamRolePreview(
     return { title: defaultTitle, subtitle: entityId }
   }
 
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const container = await createRequestContainer()
+  try {
+    const em = container.resolve<EntityManager>('em')
 
-  const role = await findOneWithDecryption(
-    em,
-    StaffTeamRole,
-    {
-      id: entityId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
+    const role = await findOneWithDecryption(
+      em,
+      StaffTeamRole,
+      {
+        id: entityId,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    )
 
-  if (!role) {
-    return {
-      title: defaultTitle,
-      subtitle: entityId,
-      status: t('staff.messageObjects.notFound'),
-      statusColor: 'gray',
+    if (!role) {
+      return {
+        title: defaultTitle,
+        subtitle: entityId,
+        status: t('staff.messageObjects.notFound'),
+        statusColor: 'gray',
+      }
     }
-  }
 
-  return {
-    title: role.name,
-    subtitle: role.description ?? undefined,
+    return {
+      title: role.name,
+      subtitle: role.description ?? undefined,
+    }
+  } finally {
+    await container.dispose()
   }
 }
 
@@ -313,32 +330,36 @@ export async function loadStaffAvailabilityPreview(
   const { t } = await resolveTranslations()
   const defaultTitle = t('staff.messageObjects.myAvailability.title')
 
-  if (!ctx.organizationId) {
+  if (!ctx.organizationId || (hasEnabledModulesRegistry() && !isModuleEnabled('planner'))) {
     return { title: defaultTitle, subtitle: entityId }
   }
 
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const container = await createRequestContainer()
+  try {
+    const em = container.resolve<EntityManager>('em')
 
-  const ruleSet = await findOneWithDecryption(
-    em,
-    PlannerAvailabilityRuleSet,
-    {
-      id: entityId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
+    const ruleSet = await findOneWithDecryption(
+      em,
+      PlannerAvailabilityRuleSet,
+      {
+        id: entityId,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+    )
 
-  if (!ruleSet) {
-    return { title: defaultTitle, subtitle: entityId }
-  }
+    if (!ruleSet) {
+      return { title: defaultTitle, subtitle: entityId }
+    }
 
-  return {
-    title: ruleSet.name,
-    subtitle: ruleSet.description ?? undefined,
+    return {
+      title: ruleSet.name,
+      subtitle: ruleSet.description ?? undefined,
+    }
+  } finally {
+    await container.dispose()
   }
 }

@@ -1,3 +1,4 @@
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { ScheduleItem } from '@open-mercato/ui/backend/schedule'
 import { parseAvailabilityRuleWindow, type AvailabilityRepeat } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
 
@@ -59,6 +60,7 @@ export function buildResourceScheduleItems(params: {
   isAvailableByDefault: boolean
   translate: (key: string, fallback?: string) => string
 }): ScheduleItem[] {
+  if (isClientModuleEnabled('planner') === false) return []
   const overrideExdates = Array.from(new Set(
     params.availabilityRules
       .map((rule) => parseAvailabilityRuleWindow(rule))

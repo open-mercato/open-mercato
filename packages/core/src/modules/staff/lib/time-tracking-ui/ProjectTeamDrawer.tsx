@@ -1,5 +1,6 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import { Lock, Save } from 'lucide-react'
 import {
@@ -217,7 +218,12 @@ function TeamPickRow({
   )
 }
 
-export function ProjectTeamDrawer({
+export function ProjectTeamDrawer(props: ProjectTeamDrawerProps) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedProjectTeamDrawer key={scopeVersion} {...props} />
+}
+
+function ScopedProjectTeamDrawer({
   projectId,
   projectName,
   open,
@@ -246,6 +252,7 @@ export function ProjectTeamDrawer({
   const [graceDays, setGraceDays] = React.useState<number>(resolveGraceDays(null))
   const [hours, setHours] = React.useState<ProjectHours | null>(null)
   const [hoursLoading, setHoursLoading] = React.useState(true)
+  const preselected = React.useRef<string | null>(null)
   const [selected, setSelected] = React.useState<Set<string>>(new Set())
   const [endDrafts, setEndDrafts] = React.useState<Map<string, string | null>>(new Map())
   const [query, setQuery] = React.useState('')
@@ -297,6 +304,7 @@ export function ProjectTeamDrawer({
       const members = readItems(membersRes.result)
         .map(toAssignedMember)
         .filter((member): member is AssignedMember => member !== null)
+      preselected.current = null
       setAssigned(members)
       setSelected(new Set(members.map((member) => member.staffMemberId)))
       setEndDrafts(new Map(members.map((member) => [member.staffMemberId, member.endDate])))
@@ -386,13 +394,19 @@ export function ProjectTeamDrawer({
   )
 
   React.useEffect(() => {
-    if (!open || !preselectUserId || loading) return
+    if (!open || !preselectUserId) {
+      preselected.current = null
+      return
+    }
+    const key = JSON.stringify([projectId, preselectUserId])
+    if (loading || preselected.current === key) return
     for (const profile of profiles.values()) {
       if (profile.userId !== preselectUserId) continue
+      preselected.current = key
       setSelected((previous) => (previous.has(profile.id) ? previous : new Set(previous).add(profile.id)))
       return
     }
-  }, [open, preselectUserId, loading, profiles])
+  }, [open, projectId, preselectUserId, loading, profiles])
 
   const assignedByStaffMemberId = React.useMemo(() => {
     const map = new Map<string, AssignedMember>()
@@ -731,13 +745,13 @@ export function ProjectTeamDrawer({
         : 'active'
       const role = roleLabel(profile.id)
       const hint = isLocked
-        ? t('staff.time_tracking.projects.team.drawer.hintFromRole', '{role} · access from role', { role })
+        ? t('staff.time_tracking.projects.team.drawer.hintFromRole', '{role}, access from role', { role })
         : member
-          ? t('staff.time_tracking.projects.team.drawer.hintInProject', '{role} · {hours} in this project', {
+          ? t('staff.time_tracking.projects.team.drawer.hintInProject', '{role}, {hours} in this project', {
               role,
               hours: hoursLabel(profile.id),
             })
-          : t('staff.time_tracking.projects.team.drawer.hintPerson', '{role} · {hours}', {
+          : t('staff.time_tracking.projects.team.drawer.hintPerson', '{role}, {hours}', {
               role,
               hours: hoursLabel(profile.id),
             })
@@ -745,7 +759,7 @@ export function ProjectTeamDrawer({
       const windowLine = member && (member.startDate || draftEndDate) ? (
         <span className="text-xs text-muted-foreground">
           {draftEndDate
-            ? t('staff.time_tracking.projects.team.drawer.window.range', 'from {start} · until {end}', {
+            ? t('staff.time_tracking.projects.team.drawer.window.range', 'from {start}, until {end}', {
                 start: member.startDate ?? '',
                 end: draftEndDate,
               })
@@ -853,7 +867,7 @@ export function ProjectTeamDrawer({
               />
 
               <section className="flex flex-col gap-2">
-                <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-medium text-muted-foreground">
                   {t('staff.time_tracking.projects.team.drawer.assigned', 'Assigned ({count})', {
                     count: assignedRowIds.length,
                   })}
@@ -868,7 +882,7 @@ export function ProjectTeamDrawer({
               </section>
 
               <section className="flex flex-col gap-2">
-                <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                <h3 className="text-xs font-medium text-muted-foreground">
                   {t('staff.time_tracking.projects.team.drawer.others', 'Everyone else in the organization')}
                 </h3>
                 {otherRows.length === 0 ? (

@@ -1,9 +1,10 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../../lib/time-tracking/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -54,8 +55,8 @@ async function buildContext(
     container,
     auth,
     organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    selectedOrganizationId: resolveTimesheetOrganizationId(scope, auth) ?? null,
+    organizationIds: scope?.filterIds ?? null,
     request: req,
   }
   return { ctx, translate }
@@ -103,7 +104,7 @@ export async function POST(req: Request) {
       requestMethod: req.method,
       requestHeaders: req.headers,
     }
-    const guardResult = await runStaffMutationGuards(ctx.container, guardContext)
+    const guardResult = await runStaffMutationGuards(ctx.container, guardContext, [], ctx.organizationScope)
     if (!guardResult.ok) {
       return NextResponse.json(
         guardResult.errorBody ?? { error: 'Operation blocked by guard' },
@@ -153,6 +154,7 @@ export async function POST(req: Request) {
     }
     const { translate } = await resolveTranslations()
     logger.error('staff.timesheets.time-entries.timer-start failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entries_timer_start_failed' })
     return NextResponse.json(
       { error: translate('staff.timesheets.errors.timerStart', 'Failed to start timer.') },
       { status: 400 },

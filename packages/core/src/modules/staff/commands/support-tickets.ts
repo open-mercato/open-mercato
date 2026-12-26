@@ -1,3 +1,4 @@
+import { derivePortalStatus } from '../lib/support/portalStatus'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -273,7 +274,7 @@ const createFromPortalCommand: CommandHandler<SupportTicketCreateFromPortalInput
                 routedVia: route.via,
                 customerRequestSnapshot: { subject: parsed.subject, body: parsed.description },
                 unnotifiedAt: null,
-                portalStatusPublished: 'received',
+                portalStatusPublished: derivePortalStatus(plan.status),
                 createdAt: now,
                 updatedAt: now,
                 deletedAt: null,
@@ -359,7 +360,7 @@ const createFromPortalCommand: CommandHandler<SupportTicketCreateFromPortalInput
     if (!payload?.taskId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const where = { tenantId: payload.tenantId, organizationId: payload.organizationId }
-    const task = await em.findOne(StaffTimeTask, { id: payload.taskId, ...where })
+    const task = await findOneWithDecryption<StaffTimeTask>(em, StaffTimeTask, { id: payload.taskId, ...where }, undefined, where)
     const ticket = await findOneWithDecryption(em, StaffSupportTicket, { id: payload.ticketId, ...where }, undefined, where)
     await withAtomicFlush(em, [() => {
       const now = new Date()
@@ -391,14 +392,20 @@ const portalMessageCommand: CommandHandler<SupportTicketPortalMessageInput, Supp
     const parsed = supportTicketPortalMessageSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const task = await em.findOne(StaffTimeTask, {
-      id: parsed.taskId,
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-      customerId: parsed.customerId,
-      source: 'portal',
-      deletedAt: null,
-    })
+    const task = await findOneWithDecryption<StaffTimeTask>(
+      em,
+      StaffTimeTask,
+      {
+        id: parsed.taskId,
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+        customerId: parsed.customerId,
+        source: 'portal',
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+    )
     if (!task) throw ticketNotFoundError(translate)
     const ticket = await findOneWithDecryption(
       em,
@@ -481,7 +488,7 @@ const portalMessageCommand: CommandHandler<SupportTicketPortalMessageInput, Supp
         timeProjectId: task.timeProjectId,
         previousTaskStatusId: reopenedFromStatusId,
         taskStatusId: task.taskStatusId,
-      }).catch((err) => {
+      }, { persistent: true, ...organizationEventScope(task) }).catch((err) => {
         logger.error('staff support reopen status event failed', { err, taskId: task.id })
         getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.support_reopen_event_failed' })
       })
@@ -538,8 +545,14 @@ const portalMessageCommand: CommandHandler<SupportTicketPortalMessageInput, Supp
     if (!payload?.commentId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const where = { tenantId: payload.tenantId, organizationId: payload.organizationId }
-    const comment = await em.findOne(StaffTimeTaskComment, { id: payload.commentId, ...where })
-    const task = payload.reopenedFromStatusId ? await em.findOne(StaffTimeTask, { id: payload.taskId, ...where }) : null
+    const comment = await findOneWithDecryption<StaffTimeTaskComment>(
+      em,
+      StaffTimeTaskComment,
+      { id: payload.commentId, ...where },
+      undefined,
+      where,
+    )
+    const task = payload.reopenedFromStatusId ? await findOneWithDecryption<StaffTimeTask>(em, StaffTimeTask, { id: payload.taskId, ...where }, undefined, where) : null
     const previousStatus = payload.reopenedFromStatusId
       ? await em.findOne(StaffTimeTaskStatus, { id: payload.reopenedFromStatusId, ...where })
       : null

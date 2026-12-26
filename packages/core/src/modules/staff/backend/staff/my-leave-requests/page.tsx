@@ -1,5 +1,7 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+
 import * as React from 'react'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
@@ -8,7 +10,8 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
-import { Badge } from '@open-mercato/ui/primitives/badge'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { leaveStatusBadgeVariant } from '../../../lib/leaveRequestHelpers'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -37,6 +40,7 @@ type LeaveRequestsResponse = {
 
 export default function StaffMyLeaveRequestsPage() {
   const t = useT()
+  const plannerEnabled = useModuleEnabled('planner') !== false
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const [rows, setRows] = React.useState<LeaveRequestRow[]>([])
@@ -83,16 +87,17 @@ export default function StaffMyLeaveRequestsPage() {
       header: labels.table.status,
       meta: { priority: 2 },
       cell: ({ row }) => (
-        <Badge variant={resolveStatusVariant(row.original.status)}>
+        <StatusBadge variant={leaveStatusBadgeVariant(row.original.status)}>
           {t(`staff.leaveRequests.status.${row.original.status}`, row.original.status)}
-        </Badge>
+        </StatusBadge>
       ),
     },
     {
       accessorKey: 'reason',
+      enableSorting: false,
       header: labels.table.reason,
       meta: { priority: 3, truncate: true, maxWidth: '240px' },
-      cell: ({ row }) => (row.original.reason ? localizeUnavailabilityReasonLabel(t, row.original.reason) : '-'),
+      cell: ({ row }) => (row.original.reason ? (plannerEnabled ? localizeUnavailabilityReasonLabel(t, row.original.reason) : row.original.reason) : '-'),
     },
     {
       accessorKey: 'updatedAt',
@@ -100,7 +105,7 @@ export default function StaffMyLeaveRequestsPage() {
       meta: { priority: 4 },
       cell: ({ row }) => formatDateLabel(row.original.updatedAt),
     },
-  ], [labels.table, t])
+  ], [labels.table, plannerEnabled, t])
 
   const loadRows = React.useCallback(async () => {
     setIsLoading(true)
@@ -149,7 +154,7 @@ export default function StaffMyLeaveRequestsPage() {
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
     setPage(1)
-  }, [])
+  }, [setSearch])
 
   const emptyState = memberId
     ? <p className="py-8 text-center text-sm text-muted-foreground">{labels.table.empty}</p>
@@ -237,10 +242,4 @@ function mapLeaveRequest(item: Record<string, unknown>): LeaveRequestRow {
     reason,
     updatedAt,
   }, item)
-}
-
-function resolveStatusVariant(status: 'pending' | 'approved' | 'rejected') {
-  if (status === 'approved') return 'default'
-  if (status === 'rejected') return 'destructive'
-  return 'secondary'
 }

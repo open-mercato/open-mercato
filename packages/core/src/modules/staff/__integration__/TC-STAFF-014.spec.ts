@@ -3,7 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { createTestCustomer, type TestCustomerFixture } from './fixtures';
 
 export const integrationMeta = {
-  dependsOnModules: ['customers'],
+  dependsOnModules: ['customers', 'dashboards'],
 };
 
 /**

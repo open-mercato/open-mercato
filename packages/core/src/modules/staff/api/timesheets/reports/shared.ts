@@ -13,7 +13,7 @@ import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../lib/time-tracking/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportSheetLabels } from '../../../lib/timesheets-reports/reportLabels'
@@ -81,7 +81,7 @@ export async function resolveReportRequestContext(
 
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const tenantId = organizationScope?.tenantId ?? auth.tenantId ?? null
-  const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
+  const organizationId = resolveTimesheetOrganizationId(organizationScope, auth) ?? null
   if (!tenantId || !organizationId) {
     throw new CrudHttpError(400, {
       error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),

@@ -212,7 +212,7 @@ function DefaultCalendarProviderConsent({
     <div className="space-y-4" data-testid="default-calendar-consent-widget">
       <div className="space-y-2 text-sm text-muted-foreground">
         <p className="font-medium text-foreground">
-          {t('calendar_sync.hub.consent.subtitle', '{product} · Primary calendar', { product: productLabel })}
+          {t('calendar_sync.hub.consent.subtitle', '{product} — Primary calendar', { product: productLabel })}
         </p>
         {mode === 'reconnect' && accountIdentifier ? (
           <p className="text-foreground">
@@ -704,6 +704,13 @@ export function CalendarConnectionsSettings() {
 
   const handleSaveSettings = async (conn: ConnectionItem) => {
     setSavingId(conn.id)
+    const mutationPayload = {
+      id: conn.id,
+      shareEventDetails: conn.shareEventDetails,
+      importInteractionType: conn.importInteractionType,
+      pushDefaultEnabled: conn.pushDefaultEnabled,
+      notifyAttendeesDefault: conn.notifyAttendeesDefault,
+    }
     try {
       await runMutation({
         operation: () =>
@@ -711,16 +718,10 @@ export function CalendarConnectionsSettings() {
             apiCallOrThrow('/api/calendar_sync/connections', {
               method: 'PUT',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                id: conn.id,
-                shareEventDetails: conn.shareEventDetails,
-                importInteractionType: conn.importInteractionType,
-                pushDefaultEnabled: conn.pushDefaultEnabled,
-                notifyAttendeesDefault: conn.notifyAttendeesDefault,
-              }),
+              body: JSON.stringify(mutationPayload),
             }),
           ),
-        mutationPayload: { id: conn.id, shareEventDetails: conn.shareEventDetails },
+        mutationPayload,
         context: {
           formId: `calendar-sync-conn-${conn.id}`,
           resourceKind: 'calendar_sync.connection',
@@ -1000,7 +1001,7 @@ export function CalendarConnectionsSettings() {
               disabled={refreshing}
               onClick={() => void load({ silent: true })}
             >
-              <RefreshCw className="size-3.5" aria-hidden />
+              <RefreshCw className="size-4" aria-hidden />
               {t('calendar_sync.hub.actions.refresh', 'Refresh')}
             </Button>
           </AlertDescription>
@@ -1095,7 +1096,7 @@ export function CalendarConnectionsSettings() {
                       <CardTitle className="text-base">{suiteLabel}</CardTitle>
                       <CardDescription>
                         {productLabel}
-                        {setup.accountIdentifier ? ` · ${setup.accountIdentifier}` : ''}
+                        {setup.accountIdentifier ? ` — ${setup.accountIdentifier}` : ''}
                       </CardDescription>
                     </div>
                     <StatusBadge
@@ -1159,7 +1160,7 @@ export function CalendarConnectionsSettings() {
                         disabled={retryingChannelId === setup.channelId}
                         onClick={() => void handleRetrySetup(setup.channelId)}
                       >
-                        <RotateCcw className="size-3.5" aria-hidden />
+                        <RotateCcw className="size-4" aria-hidden />
                         {t('calendar_sync.connections.retrySetup', 'Retry setup')}
                       </Button>
                     ) : null}
@@ -1178,7 +1179,7 @@ export function CalendarConnectionsSettings() {
                         })
                       }}
                     >
-                      <Unplug className="size-3.5" aria-hidden />
+                      <Unplug className="size-4" aria-hidden />
                       {t('calendar_sync.hub.actions.disconnect', 'Disconnect')}
                     </Button>
                   </div>
@@ -1198,7 +1199,7 @@ export function CalendarConnectionsSettings() {
                     <div className="min-w-0">
                       <CardTitle className="text-base">{suiteLabel}</CardTitle>
                       <CardDescription>
-                        {productLabel} · {conn.externalCalendarId}
+                        {productLabel} — {conn.externalCalendarId}
                       </CardDescription>
                     </div>
                     <StatusBadge variant="warning">
@@ -1232,7 +1233,7 @@ export function CalendarConnectionsSettings() {
                         disabled={retryingChannelId === conn.channelId}
                         onClick={() => void handleRetrySetup(conn.channelId, 'retry_org_required')}
                       >
-                        <RotateCcw className="size-3.5" aria-hidden />
+                        <RotateCcw className="size-4" aria-hidden />
                         {t('calendar_sync.connections.retrySetup', 'Retry setup')}
                       </Button>
                     ) : null}
@@ -1251,7 +1252,7 @@ export function CalendarConnectionsSettings() {
                         })
                       }}
                     >
-                      <Unplug className="size-3.5" aria-hidden />
+                      <Unplug className="size-4" aria-hidden />
                       {t('calendar_sync.hub.actions.disconnect', 'Disconnect')}
                     </Button>
                   </div>
@@ -1288,7 +1289,7 @@ export function CalendarConnectionsSettings() {
                         </StatusBadge>
                       </div>
                       <CardDescription className="break-all">
-                        {productLabel} · {conn.externalCalendarId}
+                        {productLabel} — {conn.externalCalendarId}
                       </CardDescription>
                       <p className="text-xs text-muted-foreground">
                         {t('calendar_sync.connections.notificationsStatus', 'Change notifications: {state}', {
@@ -1296,9 +1297,9 @@ export function CalendarConnectionsSettings() {
                             ? t('calendar_sync.connections.notificationsActive', 'Active')
                             : t('calendar_sync.connections.notificationsPolling', 'Polling'),
                         })}
-                        {conn.lastIncrementalSyncAt
-                          ? ` · ${t('calendar_sync.connections.lastSync', 'Last sync: {time}', {
-                              time: new Date(conn.lastIncrementalSyncAt).toLocaleString(),
+                        {(conn.lastIncrementalSyncAt ?? conn.lastFullSyncAt)
+                          ? ` — ${t('calendar_sync.connections.lastSync', 'Last sync: {time}', {
+                              time: new Date(conn.lastIncrementalSyncAt ?? conn.lastFullSyncAt!).toLocaleString(),
                             })}`
                           : ''}
                       </p>
@@ -1328,7 +1329,7 @@ export function CalendarConnectionsSettings() {
                         disabled={syncDisabled}
                         onClick={() => void handleRunSync(conn, 'incremental')}
                       >
-                        <RefreshCw className="size-3.5" aria-hidden />
+                        <RefreshCw className="size-4" aria-hidden />
                         {t('calendar_sync.connections.syncNow', 'Sync now')}
                       </Button>
                       <Button
@@ -1338,7 +1339,7 @@ export function CalendarConnectionsSettings() {
                         disabled={syncDisabled}
                         onClick={() => void handleRunSync(conn, 'full')}
                       >
-                        <RotateCcw className="size-3.5" aria-hidden />
+                        <RotateCcw className="size-4" aria-hidden />
                         {t('calendar_sync.connections.fullResync', 'Full resync')}
                       </Button>
                       <Button
@@ -1356,7 +1357,7 @@ export function CalendarConnectionsSettings() {
                           })
                         }}
                       >
-                        <Unplug className="size-3.5" aria-hidden />
+                        <Unplug className="size-4" aria-hidden />
                         {t('calendar_sync.hub.actions.disconnect', 'Disconnect')}
                       </Button>
                     </div>
@@ -1444,7 +1445,7 @@ export function CalendarConnectionsSettings() {
                         {t('calendar_sync.connections.importInteractionType', 'Imported activity type')}
                       </span>
                       <select
-                        className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                        className="h-9 rounded-md border border-input bg-control px-3 text-sm"
                         disabled={savingId === conn.id || !activityTypes.length}
                         value={conn.importInteractionType}
                         onChange={event => editConnection(conn, { importInteractionType: event.target.value })}
@@ -1644,7 +1645,7 @@ export function CalendarConnectionsSettings() {
                   onClick={() => setSelectedProviderKey(provider.providerKey)}
                   className={`flex w-full items-center justify-between gap-3 rounded-lg border p-3 text-left transition-colors ${
                     isSelected
-                      ? 'border-primary bg-muted/40'
+                      ? 'border-accent-indigo bg-accent-indigo/5'
                       : 'border-border bg-card hover:bg-muted/20'
                   }`}
                 >

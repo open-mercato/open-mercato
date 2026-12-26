@@ -256,7 +256,10 @@ test.describe('TC-PLAN-003: Weekly & Date-specific availability replace APIs', (
     )
     const all366Dates = makeDates(366)
 
-    const listMemberRules = async (id: string) => {
+    // A replacement may already be committed while its per-rule effects are
+    // being published. A transport retry would perform the same write again.
+    const bulkWrite = { token, timeout: 60_000, retryTransport: false }
+    const listMemberRules = async (id: string, expectedTotal?: number) => {
       const response = await apiRequest(
         request,
         'GET',
@@ -264,7 +267,8 @@ test.describe('TC-PLAN-003: Weekly & Date-specific availability replace APIs', (
         { token },
       )
       expect(response.status(), 'GET /api/planner/availability should return 200').toBe(200)
-      const body = await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(response)
+      const body = await readJsonSafe<{ items?: Array<Record<string, unknown>>; total?: number }>(response)
+      if (expectedTotal !== undefined) expect(body?.total).toBe(expectedTotal)
       return body?.items ?? []
     }
 
@@ -372,7 +376,7 @@ test.describe('TC-PLAN-003: Weekly & Date-specific availability replace APIs', (
         'POST',
         '/api/planner/availability-date-specific',
         {
-          token,
+          ...bulkWrite,
           data: {
             subjectType: 'member',
             subjectId: memberId,
@@ -392,7 +396,7 @@ test.describe('TC-PLAN-003: Weekly & Date-specific availability replace APIs', (
         'POST',
         '/api/planner/availability-date-specific',
         {
-          token,
+          ...bulkWrite,
           data: {
             subjectType: 'member',
             subjectId: memberId,
@@ -404,6 +408,8 @@ test.describe('TC-PLAN-003: Weekly & Date-specific availability replace APIs', (
         },
       )
       expect(maxRulesResponse.status(), '1500 generated rules (75 x 20) should return 200').toBe(200)
+      const available = await listMemberRules(memberId, 1500)
+      expect(available[0]?.kind).toBe('availability')
 
       // 6. Accepted boundary: 366 distinct dates as unavailability -> 200
       const maxDatesUnavailResponse = await apiRequest(
@@ -411,7 +417,7 @@ test.describe('TC-PLAN-003: Weekly & Date-specific availability replace APIs', (
         'POST',
         '/api/planner/availability-date-specific',
         {
-          token,
+          ...bulkWrite,
           data: {
             subjectType: 'member',
             subjectId: memberId,
@@ -423,6 +429,8 @@ test.describe('TC-PLAN-003: Weekly & Date-specific availability replace APIs', (
         },
       )
       expect(maxDatesUnavailResponse.status(), '366 dates unavailability should return 200').toBe(200)
+      const blocked = await listMemberRules(memberId, 366)
+      expect(blocked[0]?.kind).toBe('unavailability')
     } finally {
       if (memberId) {
         await apiRequest(
@@ -430,7 +438,7 @@ test.describe('TC-PLAN-003: Weekly & Date-specific availability replace APIs', (
           'POST',
           '/api/planner/availability-date-specific',
           {
-            token,
+            ...bulkWrite,
             data: {
               subjectType: 'member',
               subjectId: memberId,

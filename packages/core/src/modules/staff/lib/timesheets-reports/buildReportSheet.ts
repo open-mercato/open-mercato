@@ -22,6 +22,7 @@ import { loadReportData, type ReportDataScope } from './loadReportData'
 import { normalizeReportGrouping } from './reportGroupings'
 import {
   computeReportTotals,
+  selectIncludedEntries,
   resolveReportCurrency,
   type ReportDirectory,
   type ReportGrouping,
@@ -82,6 +83,7 @@ export async function buildReportSheet(input: BuildReportSheetInput): Promise<Re
     periodFrom: toDate(report.periodFrom, new Date(0)),
     periodTo: toDate(report.periodTo, new Date()),
     currentReportId: report.id,
+    includeDeletedProjects: isClosed,
   })
 
   // A closed report shows only what it froze. An entry logged into the period
@@ -90,10 +92,11 @@ export async function buildReportSheet(input: BuildReportSheetInput): Promise<Re
   // tasks, so logging more time on the same task must stay possible.
   const entries = isClosed
     ? data.entries.filter((entry) => entry.frozen?.reportId === report.id)
-    : data.entries
+    : selectIncludedEntries(data.entries, { grouping, nonbillableMode, includeAlreadyReported: report.includeAlreadyReported ?? false }, report.id)
 
   const totals = computeReportTotals({
-    entries,
+    // Keep exclusions available to the draft's already-reported summary.
+    entries: isClosed ? entries : data.entries,
     projects: data.projects,
     directory: data.directory,
     options: {

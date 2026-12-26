@@ -111,10 +111,6 @@ const WORKSPACE_ALLOWLIST: Record<string, string> = {
   'packages/checkout/src/modules/checkout/components/LogoUploadField.tsx':
     'exempt — deletes a previously-uploaded attachment as part of a logo replace (file cleanup), not a versioned collaborative-edit record surface.',
   // --- `.ts` adapters surfaced once the scan started collecting `.ts` (Phase-8) ---
-  'packages/core/src/modules/resources/components/detail/activitiesAdapter.ts':
-    'exempt — timeline activity-log adapter; the shared `ActivitiesDataAdapter` interface (packages/ui/src/backend/detail/ActivitiesSection.tsx) does not thread a record `updatedAt` to `update`/`delete` (unlike `NotesDataAdapter`), so no per-record version is available to send. Server routes are `makeCrudRoute` floor-covered. Threading a version into the shared activities section is a separate UI-contract change.',
-  'packages/core/src/modules/staff/components/detail/activitiesAdapter.ts':
-    'exempt — timeline activity-log adapter; same as the resources activities adapter — the shared `ActivitiesDataAdapter` interface passes no `updatedAt` to `update`/`delete`, so no record version is available. Server routes are `makeCrudRoute` floor-covered.',
   'packages/core/src/modules/messages/components/useMessagesInboxBulkActions.ts':
     'exempt — inbox bulk markRead/markUnread/archive are status transitions; bulk delete is a non-audited single-owner inbox action (Phase-7 sweep). The per-message detail delete + action paths are now version-locked (#3260), but bulk operates over many rows with no per-record version to send.',
   'packages/enterprise/src/modules/security/components/portal/PortalSecurityPage.tsx':

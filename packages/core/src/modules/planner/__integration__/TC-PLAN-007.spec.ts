@@ -64,13 +64,19 @@ test.describe('TC-PLAN-007: availability replace rejects a window whose end is n
           await permissionCheck
           const nameInput = page.getByRole('main').getByRole('textbox').first()
           await expect(nameInput).toHaveValue(scheduleName)
-          await expect(nameInput).toBeFocused()
+          const isViewer = features[0] === 'planner.view'
+          if (isViewer) {
+            await expect(nameInput).not.toBeEditable()
+            await expect(page.getByRole('main').getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
+          } else {
+            await expect(nameInput).toBeEditable()
+            await expect(nameInput).toBeFocused()
+          }
           const tab = page.getByRole('tab', { name: 'Availability', exact: true })
           await expect(tab).toBeVisible()
           await tab.click()
           await expect(tab).toHaveAttribute('aria-selected', 'true')
           const addHours = page.getByRole('button', { name: 'Add hours', exact: true })
-          const isViewer = features[0] === 'planner.view'
           if (isViewer) {
             await expect(addHours).toBeDisabled()
             const actorToken = (await readJsonSafe<{ token: string }>(login))?.token ?? ''

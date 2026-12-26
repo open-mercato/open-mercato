@@ -9,6 +9,7 @@ const mockRunStaffMutationGuards = jest.fn()
 const mockRunStaffMutationGuardAfterSuccess = jest.fn()
 
 const mockContainer = {
+  dispose: jest.fn(),
   resolve: jest.fn((token: string) => {
     if (token === 'commandBus') return { execute: mockExecute }
     return undefined
@@ -144,7 +145,7 @@ describe('staff leave-requests accept route mutation guard', () => {
 
     const response = await postHandler(buildRequest())
 
-    expect(response.status).toBe(400)
+    expect(response.status).toBe(500)
     await expect(response.json()).resolves.toEqual({ error: 'Failed to approve leave request.' })
   })
 })

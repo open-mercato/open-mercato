@@ -1,4 +1,6 @@
-import { zonedWallTimeToInstant } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
+import { zonedDateKey, zonedDayBounds, zonedWallTimeToInstant } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import type {
   AvailabilityRange,
   PlannerAvailabilityService,
@@ -87,14 +89,17 @@ function leavePeriod(request: Leave, range: AvailabilityRange): Period | null {
 
 function isApprovedLeaveMirror(rule: ScheduleRule, requests: readonly Leave[]): boolean {
   if (rule.kind !== 'unavailability' || rule.exdates.length > 0) return false
-  const date = /^DTSTART:(\d{4})(\d{2})(\d{2})T000000Z\nDURATION:PT24H\nRRULE:FREQ=DAILY;COUNT=1$/.exec(rule.rrule)
-  if (!date) return false
-  const dateKey = `${date[1]}-${date[2]}-${date[3]}`
+  const { startAt, endAt, repeat } = parseAvailabilityRuleWindow(rule)
+  if (repeat !== 'once' || !rule.rrule.includes('DTSTART')) return false
+  const localDay = zonedDateKey(startAt, rule.timezone)
+  const bounds = zonedDayBounds(localDay, rule.timezone)
+  // Older approvals used 00:00 UTC + 24 hours, including on DST days.
+  const legacy = startAt.toISOString().endsWith('T00:00:00.000Z') && +endAt - +startAt === AVAILABILITY_WINDOW_DAY_MS
+  if (!legacy && (!bounds || +startAt !== +bounds.start || +endAt !== +bounds.end)) return false
+  const dateKey = legacy ? isoDate(startAt) : localDay
   return requests.some((request) => request.status === 'approved'
     && rule.timezone === request.timezone
-    && (rule.note ?? null) === (request.note ?? null)
-    && (rule.unavailabilityReasonEntryId ?? null) === (request.unavailabilityReasonEntryId ?? null)
-    && (rule.unavailabilityReasonValue ?? null) === (request.unavailabilityReasonValue ?? null)
+    && (!rule.unavailabilityReasonEntryId || rule.unavailabilityReasonEntryId === request.unavailabilityReasonEntryId)
     && isoDate(request.startDate) <= dateKey
     && dateKey <= isoDate(request.endDate))
 }
@@ -152,6 +157,7 @@ export function buildStaffAvailabilityWindows({
   canReadPlannerReasons: boolean
   canReadLeaveReasons: boolean
 }): Window[] {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('planner')) return []
   const leaveWindows = leaveRequests.flatMap((request): Window[] => {
     if (request.status === 'rejected') return []
     const period = leavePeriod(request, range)
@@ -179,7 +185,7 @@ export function buildStaffAvailabilityWindows({
     rules: useTemplate ? ruleSetRules : manualMemberRules,
     range,
     respectTimezone: true,
-    weeklyScheduleTemplate: useTemplate,
+    weeklyScheduleTemplate: true,
   }).map(({ start, end }) => clippedPeriod(start, end, range)) : []
   const outsideHours: Window[] = hasWorkingHours ? subtractPeriods(
     { start: range.start.getTime(), end: range.end.getTime() },

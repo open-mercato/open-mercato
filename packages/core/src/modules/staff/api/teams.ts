@@ -120,7 +120,7 @@ const crud = makeCrudRoute({
         const { translate } = await resolveTranslations()
         return parseScopedCommandInput(staffTeamUpdateSchema, raw ?? {}, ctx, translate)
       },
-      response: () => ({ ok: true }),
+      response: ({ result }) => ({ ok: true, updatedAt: result?.updatedAt ?? null }),
     },
     delete: {
       commandId: 'staff.teams.delete',
@@ -205,12 +205,12 @@ export const openApi = createStaffCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(teamListItemSchema),
   create: {
-    schema: staffTeamCreateSchema,
+    schema: staffTeamCreateSchema.omit({ tenantId: true, organizationId: true }),
     description: 'Creates a staff team.',
   },
   update: {
     schema: staffTeamUpdateSchema,
-    responseSchema: defaultOkResponseSchema,
+    responseSchema: defaultOkResponseSchema.extend({ updatedAt: z.string().nullable() }),
     description: 'Updates a staff team by id.',
   },
   del: {

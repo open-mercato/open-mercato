@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveStaffRouteContext, type StaffRouteContext } from '../../../../lib/hrRoute'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
-import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
@@ -27,30 +27,16 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['staff.manage_team'] },
 }
 
-async function buildContext(
-  req: Request
-): Promise<{ ctx: CommandRuntimeContext; translate: (key: string, fallback?: string) => string }> {
+export async function POST(req: Request, context?: StaffRouteContext) {
   const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(req)
-  const { translate } = await resolveTranslations()
-  if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const ctx: CommandRuntimeContext = {
-    container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-    request: req,
-  }
-  return { ctx, translate }
-}
-
-export async function POST(req: Request) {
   try {
-    const { ctx, translate } = await buildContext(req)
-    const body = await req.json().catch(() => ({}))
-    const input = parseScopedCommandInput(staffTeamMemberTagAssignmentSchema, body, ctx, translate)
+    const { ctx, translate } = await resolveStaffRouteContext(req, container, context, 'tags')
+    const body = await readJsonSafe<Record<string, unknown>>(req, {})
+    const input = parseScopedCommandInput(staffTeamMemberTagAssignmentSchema, {
+      ...body,
+      tenantId: ctx.auth?.tenantId,
+      organizationId: ctx.selectedOrganizationId,
+    }, ctx, translate)
 
     const auth = ctx.auth
     const tenantId = auth?.tenantId ?? ''
@@ -120,8 +106,12 @@ export async function POST(req: Request) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
     const { translate } = await resolveTranslations()
+    if (err instanceof z.ZodError) return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+    reportTelemetryError(err, { module: 'staff', code: 'staff.tags_write_failed' })
     logger.error('staff.teamMembers.tags.assign failed', { err })
-    return NextResponse.json({ error: translate('staff.teamMembers.tags.updateError', 'Failed to update tags.') }, { status: 400 })
+    return NextResponse.json({ error: translate('staff.teamMembers.tags.updateError', 'Failed to update tags.') }, { status: 500 })
+  } finally {
+    await container.dispose()
   }
 }
 
@@ -134,7 +124,7 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Assigns a tag to a staff team member.',
       requestBody: {
         contentType: 'application/json',
-        schema: staffTeamMemberTagAssignmentSchema,
+        schema: staffTeamMemberTagAssignmentSchema.omit({ organizationId: true, tenantId: true }),
       },
       responses: [
         { status: 201, description: 'Tag assignment created', schema: z.object({ id: z.string().uuid().nullable() }) },

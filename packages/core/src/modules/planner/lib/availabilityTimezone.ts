@@ -18,7 +18,7 @@ export function resolveTimeZone(value: string | null | undefined): string {
 export function isResolvableTimeZone(value: string | null | undefined): value is string {
   if (typeof value !== 'string' || !value.trim().length) return false
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value.trim() })
+    zonedFormatter(value.trim())
     return true
   } catch {
     return false
@@ -67,6 +67,7 @@ function zonedFormatter(timeZone: string): Intl.DateTimeFormat {
       minute: '2-digit',
       second: '2-digit',
     })
+    if (formatterCache.size >= 64) formatterCache.delete(formatterCache.keys().next().value!)
     formatterCache.set(timeZone, formatter)
   }
   return formatter
@@ -94,6 +95,10 @@ function zonedWallClock(epochMs: number, timeZone: string): WallClock {
 
 function wallClockAsUtc(clock: WallClock): number {
   return Date.UTC(clock.year, clock.month - 1, clock.day, clock.hours, clock.minutes, clock.seconds)
+}
+
+export function zonedWallDate(instant: Date, timeZone: string): Date {
+  return new Date(wallClockAsUtc(zonedWallClock(instant.getTime(), resolveTimeZone(timeZone))))
 }
 
 function offsetAt(epochMs: number, timeZone: string): number {
@@ -249,7 +254,7 @@ export function zonedTimeOfDay(instant: Date, timeZone: string): string {
 
 const WEEKDAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
 
-function formatDuration(minutes: number): string {
+export function formatDuration(minutes: number): string {
   const clamped = Math.max(1, minutes)
   const hours = Math.floor(clamped / 60)
   const mins = clamped % 60
@@ -271,9 +276,7 @@ export function buildWeeklyRrule(start: Date, end: Date, timeZone: string): stri
   // is the meaningful label for a recurring local-time window. It is therefore
   // deliberately not consistent with the `Z`-suffixed `DTSTART` beside it: a
   // Pacific/Auckland Monday 09:00 ships DTSTART:...T210000Z, a Sunday in UTC,
-  // with BYDAY=MO. Nothing in the planner reads BYDAY today (neither the
-  // expander nor `parseAvailabilityRuleWindow`); a future iCal export must
-  // re-derive it from the zone rather than trust it against DTSTART.
+  // with BYDAY=MO. Read that field against the declared zone, never UTC.
   const dayCode = WEEKDAY_CODES[zonedWeekday(start, timeZone)] ?? 'MO'
   return `DTSTART:${dtStart}\nDURATION:${duration}\nRRULE:FREQ=WEEKLY;BYDAY=${dayCode}`
 }

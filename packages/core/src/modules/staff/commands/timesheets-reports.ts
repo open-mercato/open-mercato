@@ -21,6 +21,8 @@
  * its per-entry results straight into the freeze records.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -51,11 +53,12 @@ import {
   type StaffTimeReportUnlockInput,
   type StaffTimeReportUpdateInput,
 } from '../data/validators'
+import { evaluateReportTransition } from '../lib/timesheets-reports/reportApprovalPolicies'
+import { resolveFeatureAccess } from '../lib/time-tracking/featureAccess'
 import { readTimeTrackingSettings } from '../lib/time-tracking/settings'
 import { resolveTimesheetAuditUserId } from '../lib/time-tracking/principal'
 import {
   allocateReportReference,
-  highestReportSequenceNumber,
   isReportReferenceConflict,
   reportReferencePrefix,
   reportReferenceYear,
@@ -179,9 +182,9 @@ function toIsoDate(value: Date | string | null | undefined): string | null {
   if (!value) return null
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return null
-    const year = value.getFullYear()
-    const month = String(value.getMonth() + 1).padStart(2, '0')
-    const day = String(value.getDate()).padStart(2, '0')
+    const year = value.getUTCFullYear()
+    const month = String(value.getUTCMonth() + 1).padStart(2, '0')
+    const day = String(value.getUTCDate()).padStart(2, '0')
     return `${year}-${month}-${day}`
   }
   const text = String(value)
@@ -212,6 +215,22 @@ async function assertReportCommandProjectAccess(
 ): Promise<void> {
   if (ctx.systemActor === true) return
   await assertReportProjectAccess(ctx.container, ctx.auth?.sub ?? null, scope, projectIds, translate)
+}
+
+async function requireReportTransition(
+  ctx: CommandRuntimeContext, report: StaffTimeReport, action: 'close' | 'unlock', translate: Translate, reason?: string,
+): Promise<void> {
+  const { tenantId, organizationId, id: reportId, status } = report
+  const actorUserId = ctx.auth?.sub ?? null
+  const feature = action === 'close' ? 'staff.timesheets.lock' : 'staff.timesheets.reports.unlock'
+  const access = await resolveFeatureAccess(ctx.container, actorUserId, [feature], { tenantId, organizationId })
+  if (!ctx.systemActor && !access.allowed) throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
+  const refusal = await evaluateReportTransition({
+    tenantId, organizationId, reportId, status, actorUserId, actorFeatures: access.grantedFeatures, reason,
+  }, action)
+  if (refusal) throw new CrudHttpError(403, {
+    code: refusal.code, error: translate(refusal.messageKey, translate('staff.errors.forbidden', 'Forbidden')),
+  })
 }
 
 function toSnapshot(report: StaffTimeReport, timeProjectIds: string[]): ReportSnapshot {
@@ -249,7 +268,13 @@ export async function loadReportSnapshot(
   id: string,
   scope?: StaffSnapshotScope | null,
 ): Promise<ReportSnapshot | null> {
-  const report = await em.findOne(StaffTimeReport, scopedStaffSnapshotWhere(id, scope))
+  const report = await findOneWithDecryption<StaffTimeReport>(
+    em,
+    StaffTimeReport,
+    scopedStaffSnapshotWhere(id, scope),
+    undefined,
+    scope ?? undefined,
+  )
   if (!report) return null
   const projectIds = await loadReportProjectIds(em, report.id, scope)
   return toSnapshot(report, projectIds)
@@ -358,13 +383,17 @@ export async function resolveReportProjects(
   customerId: string,
   scope: StaffCommandScope,
   translate: Translate,
+  lock = false,
 ): Promise<ResolvedReportProjects> {
   const ids = Array.from(new Set(timeProjectIds.filter((id) => typeof id === 'string' && id.length > 0)))
   if (ids.length === 0) throw projectsRequiredError(translate)
 
-  const projects = await em.find(
+  const projects = await findWithDecryption<StaffTimeProject>(
+    em,
     StaffTimeProject,
     applyScopeToWhere<StaffTimeProject>({ id: { $in: ids }, deletedAt: null }, scope),
+    lock ? { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true } : {},
+    scope,
   )
   if (projects.length !== ids.length) {
     const found = new Set(projects.map((project) => project.id))
@@ -467,14 +496,15 @@ async function readHighestReportSequence(
   year: number,
   scope: StaffCommandScope,
 ): Promise<number> {
-  const rows = await em.find(
-    StaffTimeReport,
-    applyScopeToWhere<StaffTimeReport>({ reference: { $like: `${reportReferencePrefix(year)}%` } }, scope),
+  // Voided numbers remain reserved. Parse only the numeric suffix of this year's references.
+  const prefix = reportReferencePrefix(year)
+  const [row] = await em.execute<Array<{ highest: string | null }>>(
+    `select max(substring(reference from ?)::numeric) as highest
+       from staff_time_reports
+      where tenant_id = ? and organization_id = ? and reference like ? and reference ~ ?`,
+    [prefix.length + 1, scope.tenantId, scope.organizationId, `${prefix}%`, `^${prefix}[0-9]+$`],
   )
-  return highestReportSequenceNumber(
-    rows.map((row) => row.reference),
-    year,
-  )
+  return Number(row?.highest ?? 0)
 }
 
 const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId: string }> = {
@@ -512,6 +542,7 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
                 parsed.customerId,
                 scope,
                 translate,
+                true,
               )
               plan = {
                 projects: resolved.projects,
@@ -601,9 +632,12 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const report = await em.findOne(
+    const report = await findOneWithDecryption<StaffTimeReport>(
+      em,
       StaffTimeReport,
       scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(after) ?? undefined,
     )
     if (!report) return
     const { translate } = await resolveTranslations()
@@ -644,9 +678,12 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
 
-    const reportForScope = await em.findOne(
+    const reportForScope = await findOneWithDecryption<StaffTimeReport>(
+      em,
       StaffTimeReport,
       applyScopeToWhere<StaffTimeReport>({ id: parsed.id, deletedAt: null }, scope),
+      undefined,
+      scope,
     )
     if (!reportForScope) throw reportNotFoundError(translate)
     let report = reportForScope
@@ -659,10 +696,12 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
       em,
       [
         async () => {
-          const lockedReport = await em.findOne(
+          const lockedReport = await findOneWithDecryption<StaffTimeReport>(
+            em,
             StaffTimeReport,
             { id: report.id, ...reportScope, deletedAt: null },
             { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            reportScope,
           )
           if (!lockedReport) throw reportNotFoundError(translate)
           report = lockedReport
@@ -670,6 +709,9 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
           await assertReportCommandProjectAccess(ctx, reportScope, existingIds, translate)
           if (report.status === 'closed') throw reportClosedError(translate, report.reference)
 
+          staffTimeReportUpdateSchema.parse({
+            ...parsed, periodFrom: parsed.periodFrom ?? report.periodFrom, periodTo: parsed.periodTo ?? report.periodTo,
+          })
           const needsProjectCheck =
             parsed.timeProjectIds !== undefined || (parsed.customerId !== undefined && parsed.customerId !== report.customerId)
           if (!needsProjectCheck) return
@@ -677,7 +719,7 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
           if (parsed.timeProjectIds) await assertReportCommandProjectAccess(ctx, reportScope, ids, translate)
           resolved = await resolveReportProjects(
             em, ids, parsed.customerId ?? report.customerId,
-            explicitStaffCommandScope(report.tenantId, report.organizationId), translate,
+            explicitStaffCommandScope(report.tenantId, report.organizationId), translate, true,
           )
         },
         () => {
@@ -746,9 +788,12 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const report = await em.findOne(
+    const report = await findOneWithDecryption<StaffTimeReport>(
+      em,
       StaffTimeReport,
       scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(before) ?? undefined,
     )
     if (!report) return
     const { translate } = await resolveTranslations()
@@ -758,11 +803,17 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
     if (report.status === 'closed') return
     await assertReportCommandProjectAccess(ctx, reportScope, before.timeProjectIds, translate)
 
-    const projects = await em.find(StaffTimeProject, {
-      id: { $in: before.timeProjectIds },
-      tenantId: before.tenantId,
-      organizationId: before.organizationId,
-    })
+    const projects = await findWithDecryption<StaffTimeProject>(
+      em,
+      StaffTimeProject,
+      {
+        id: { $in: before.timeProjectIds },
+        tenantId: before.tenantId,
+        organizationId: before.organizationId,
+      },
+      undefined,
+      { tenantId: before.tenantId, organizationId: before.organizationId },
+    )
 
     await withAtomicFlush(
       em,
@@ -820,9 +871,12 @@ const deleteReportCommand: CommandHandler<{ id?: string }, { reportId: string }>
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
-    const reportForScope = await em.findOne(
+    const reportForScope = await findOneWithDecryption<StaffTimeReport>(
+      em,
       StaffTimeReport,
       applyScopeToWhere<StaffTimeReport>({ id, deletedAt: null }, scope),
+      undefined,
+      scope,
     )
     if (!reportForScope) throw reportNotFoundError(translate)
     let report = reportForScope
@@ -830,10 +884,12 @@ const deleteReportCommand: CommandHandler<{ id?: string }, { reportId: string }>
     ensureOrganizationScope(ctx, report.organizationId)
     const reportScope = { tenantId: report.tenantId, organizationId: report.organizationId }
     await withAtomicFlush(em, [async () => {
-      const lockedReport = await em.findOne(
+      const lockedReport = await findOneWithDecryption<StaffTimeReport>(
+        em,
         StaffTimeReport,
         { id, ...reportScope, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        reportScope,
       )
       if (!lockedReport) throw reportNotFoundError(translate)
       report = lockedReport
@@ -876,9 +932,12 @@ const deleteReportCommand: CommandHandler<{ id?: string }, { reportId: string }>
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const report = await em.findOne(
+    const report = await findOneWithDecryption<StaffTimeReport>(
+      em,
       StaffTimeReport,
       scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(before) ?? undefined,
     )
     if (!report) return
     const { translate } = await resolveTranslations()
@@ -985,9 +1044,12 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
 
-    const reportForScope = await em.findOne(
+    const reportForScope = await findOneWithDecryption<StaffTimeReport>(
+      em,
       StaffTimeReport,
       applyScopeToWhere<StaffTimeReport>({ id: parsed.id, deletedAt: null }, scope),
+      undefined,
+      scope,
     )
     if (!reportForScope) throw reportNotFoundError(translate)
     let report = reportForScope
@@ -997,12 +1059,6 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
     const rounding = await readRoundingSnapshot(ctx, report.tenantId)
     const actorId = resolveTimesheetAuditUserId(ctx.auth)
     const labels = reportSheetLabels(translate)
-    const amountDecimalPlaces =
-      (await resolveCurrencyDecimalPlaces(ctx.container, {
-        code: report.currencyCode,
-        tenantId: report.tenantId,
-        organizationId: report.organizationId,
-      })) ?? DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES
 
     type ClosePlanItem = {
       entry: ReturnType<typeof selectIncludedEntries>[number]
@@ -1019,16 +1075,31 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
       em,
       [
         async () => {
-          const lockedReport = await em.findOne(
+          const lockedReport = await findOneWithDecryption<StaffTimeReport>(
+            em,
             StaffTimeReport,
             { id: report.id, ...dataScope, deletedAt: null },
             { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            dataScope,
           )
           if (!lockedReport) throw reportNotFoundError(translate)
           report = lockedReport
           const timeProjectIds = await loadReportProjectIds(em, report.id, dataScope)
           await assertReportCommandProjectAccess(ctx, dataScope, timeProjectIds, translate)
           if (report.status === 'closed') throw reportClosedError(translate, report.reference)
+          await requireReportTransition(ctx, report, 'close', translate)
+          const checked = await resolveReportProjects(
+            em, timeProjectIds, report.customerId, explicitStaffCommandScope(report.tenantId, report.organizationId), translate, true,
+          )
+          if (checked.currencyCode !== (report.currencyCode ?? '')) {
+            throw currencyConflictError(translate, [report.currencyCode ?? '', checked.currencyCode], checked.projects.map(
+              ({ id, name, currencyCode }) => ({ id, name, currencyCode: currencyCode ?? null }),
+            ))
+          }
+          // A draft edit can replace the projects and currency while close waits for the report lock.
+          const amountDecimalPlaces = (await resolveCurrencyDecimalPlaces(ctx.container, {
+            ...dataScope, code: report.currencyCode,
+          })) ?? DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES
           const data = await loadReportData({
             em,
             scope: dataScope,
@@ -1200,6 +1271,7 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
       totalNonbillableMinutes: result.totalNonbillableMinutes,
     }, organizationEventScope(report)).catch((err) => {
       logger.error('staff.timesheets emit time_report.closed failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_report_closed_failed' })
     })
 
     // The close froze `lockedEntryCount` entries. The entry-scoped subscribers key
@@ -1213,6 +1285,7 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
         lockedEntryCount,
       }, organizationEventScope(report)).catch((err) => {
         logger.error('staff.timesheets emit time_entry.locked failed', { err })
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_entry_locked_failed' })
       })
     }
 
@@ -1300,9 +1373,12 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
 
-    const report = await em.findOne(
+    const report = await findOneWithDecryption<StaffTimeReport>(
+      em,
       StaffTimeReport,
       applyScopeToWhere<StaffTimeReport>({ id: parsed.id, deletedAt: null }, scope),
+      undefined,
+      scope,
     )
     if (!report) throw reportNotFoundError(translate)
     ensureTenantScope(ctx, report.tenantId)
@@ -1323,7 +1399,8 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
       em,
       [
         async () => {
-          const matchingReports = await em.find(
+          const matchingReports = await findWithDecryption<StaffTimeReport>(
+            em,
             StaffTimeReport,
             {
               id: report.id,
@@ -1332,6 +1409,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
               deletedAt: null,
             },
             { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            { tenantId: report.tenantId, organizationId: report.organizationId },
           )
           const [lockedReport] = matchingReports
           if (!lockedReport) throw reportNotFoundError(translate)
@@ -1339,6 +1417,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
           const projectIds = await loadReportProjectIds(em, report.id, reportScope)
           await assertReportCommandProjectAccess(ctx, reportScope, projectIds, translate)
           if (lockedReport.status !== 'closed') throw reportNotClosedError(translate)
+          await requireReportTransition(ctx, lockedReport, 'unlock', translate, parsed.reason)
           // Read under the row lock, copied before the report goes back to draft.
           frozenTotals = {
             totalAmount: lockedReport.totalAmount ?? null,
@@ -1456,6 +1535,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
       unlockedEntryCount,
     }, organizationEventScope(report)).catch((err) => {
       logger.error('staff.timesheets emit time_report.unlocked failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_report_unlocked_failed' })
     })
 
     if (unlockedEntryCount > 0) {
@@ -1466,6 +1546,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
         unlockedEntryCount,
       }, organizationEventScope(report)).catch((err) => {
         logger.error('staff.timesheets emit time_entry.unlocked failed', { err })
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_entry_unlocked_failed' })
       })
     }
 

@@ -1,3 +1,6 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { parseObjectLike } from '@open-mercato/shared/lib/json/parseObjectLike'
+import { isWithinAssignmentWindow, toDayIndex, normalizeAssignmentGraceDays } from '../../../lib/time-tracking/projectAssignment'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -6,6 +9,7 @@ import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { staffTimeProjectCrudEvents } from '../../../lib/crud'
 import { PROJECT_SCOPE_TENANT_HEADER, PROJECT_SCOPE_ORGANIZATION_HEADER, type ResolvedProjectAccessScope } from '../../../lib/time-tracking-ui/projectAccessScopeHeaders'
+import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
@@ -13,7 +17,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../lib/time-tracking/organizationScope'
 import { isIdsParamProvided, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -164,6 +168,7 @@ async function loadProjectAccess(
     })
   } catch (err) {
     logger.error('staff.timesheets.time-projects access resolution failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_projects_access_resolution_failed' })
     return { ...DENIED_ACCESS }
   }
 }
@@ -199,6 +204,7 @@ async function resolveCallerAssignedProjectIds(
   userId: string,
   tenantId: string,
   organizationId: string,
+  graceDays: number | null,
 ): Promise<string[]> {
   const scopeCtx = { tenantId, organizationId }
   const staffMember = await findOneWithDecryption(
@@ -216,7 +222,7 @@ async function resolveCallerAssignedProjectIds(
     status: 'active',
     deletedAt: null,
   })
-  return Array.from(new Set(memberships.map((m) => m.timeProjectId)))
+  return Array.from(new Set(memberships.filter((m) => isWithinAssignmentWindow(m, toDayIndex(new Date())!, normalizeAssignmentGraceDays(graceDays))).map((m) => m.timeProjectId)))
 }
 
 type ProjectEntryCountRow = {
@@ -387,6 +393,7 @@ const crud = makeCrudRoute({
           staffUserId,
           tenantId,
           organizationId,
+          await resolveAssignmentGraceDays(ctx.container, tenantId),
         )
         narrowIds = narrowIds
           ? narrowIds.filter((id) => assigned.includes(id))
@@ -454,10 +461,11 @@ const crud = makeCrudRoute({
         ? ((res as { items: ProjectListItem[] }).items)
         : []
       if (items.length === 0) return
-      if (!canSeeProjectListMoney(ctx)) {
-        for (const item of items) {
-          stripProjectMoneyFields(item as Record<string, unknown>)
-        }
+      const showMoney = canSeeProjectListMoney(ctx)
+      for (const item of items) {
+        // Decrypted query projections return JSONB as text, unlike ORM reads.
+        if ('customer_snapshot' in item) item.customer_snapshot = parseObjectLike(item.customer_snapshot)
+        if (!showMoney) stripProjectMoneyFields(item as Record<string, unknown>)
       }
       const tenantId = ctx.auth?.tenantId ?? null
       const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
@@ -472,7 +480,17 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeProjectCreateSchema, raw ?? {}, ctx, translate), translate)
+        const input = parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeProjectCreateSchema, raw ?? {}, ctx, translate), translate)
+        if (!await resolveMoneyVisibility(ctx.container, ctx.auth?.sub ?? null, {
+          tenantId: input.tenantId, organizationId: input.organizationId,
+        })) {
+          delete input.hourlyRate
+          delete input.budgetValue
+          delete input.budgetWarnAtPercent
+          input.budgetKind = 'none'
+        }
+        const { custom } = splitCustomFieldPayload(raw)
+        return Object.keys(custom).length ? { ...input, customFields: custom } : input
       },
       response: ({ result }) => ({ id: result?.timeProjectId ?? null }),
       status: 201,
@@ -500,7 +518,8 @@ const crud = makeCrudRoute({
           delete input.budgetValue
           delete input.budgetWarnAtPercent
         }
-        return input
+        const { custom } = splitCustomFieldPayload(raw)
+        return Object.keys(custom).length ? { ...input, customFields: custom } : input
       },
       response: () => ({ ok: true }),
     },
@@ -554,7 +573,7 @@ async function resolveProjectAccessDenial(req: Request): Promise<{ denial: Respo
     if (!auth) return unresolved
     const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = orgScope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(orgScope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(orgScope, auth) ?? null
     if (!tenantId || !organizationId) return unresolved
 
     const scope = orgScope?.tenantId && orgScope.selectedId && orgScope.selectionRejected !== true
@@ -574,6 +593,7 @@ async function resolveProjectAccessDenial(req: Request): Promise<{ denial: Respo
   } catch (err) {
     // Fail closed: an access decision that could not be made is a denial.
     logger.error('staff.timesheets.time-projects denial probe failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_projects_denial_probe_failed' })
     return { denial: await buildAccessDenialResponse(), scope: null }
   }
 }

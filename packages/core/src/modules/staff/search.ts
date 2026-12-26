@@ -216,6 +216,10 @@ function buildTimeEntryPresenter(t: TranslateFn, record: Record<string, unknown>
   }
 }
 
+const projectRestrictedFields = ['hourly_rate', 'budget_value', 'budget_kind', 'budget_warn_at_percent', 'currency_code', 'customer_snapshot']
+const reportRestrictedFields = ['total_amount', 'customer_snapshot', 'currency_code']
+const entryRestrictedFields = ['rate_override_amount', 'rate_currency_code']
+
 export const searchConfig: SearchModuleConfig = {
   entities: [
     {
@@ -318,6 +322,9 @@ export const searchConfig: SearchModuleConfig = {
       resolveUrl: async (ctx) => buildStaffTimeProjectHref(ctx.record.id),
       fieldPolicy: {
         searchable: ['name', 'code', 'description', 'project_type', 'cost_center'],
+        excluded: projectRestrictedFields,
+        tokenExcludedFields: projectRestrictedFields,
+        nonSearchableMetadataFields: projectRestrictedFields,
       },
     },
     {
@@ -374,7 +381,9 @@ export const searchConfig: SearchModuleConfig = {
        */
       fieldPolicy: {
         searchable: ['reference', 'title'],
-        excluded: ['total_amount', 'customer_snapshot'],
+        excluded: reportRestrictedFields,
+        tokenExcludedFields: reportRestrictedFields,
+        nonSearchableMetadataFields: reportRestrictedFields,
       },
     },
     {
@@ -440,7 +449,9 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['notes'],
         literalSearchFields: ['notes'],
-        excluded: ['rate_override_amount', 'rate_currency_code'],
+        excluded: entryRestrictedFields,
+        tokenExcludedFields: entryRestrictedFields,
+        nonSearchableMetadataFields: entryRestrictedFields,
       },
     },
   ],

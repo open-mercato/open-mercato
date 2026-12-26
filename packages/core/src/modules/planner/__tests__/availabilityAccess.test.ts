@@ -32,11 +32,13 @@ type ResolveOptions = { allowUnregistered?: boolean }
 
 type MockResolveSpec = {
   registered: boolean
+  rbac?: { userHasAllFeatures: jest.Mock }
   resolver?: { resolveAvailabilityWriteAccess: jest.Mock }
 }
 
 function buildContainer(spec: MockResolveSpec) {
   const resolve = jest.fn((name: string, opts?: ResolveOptions) => {
+    if (name === 'rbacService') return spec.rbac
     if (name !== 'availabilityAccessResolver') {
       throw new Error(`unexpected resolve: ${name}`)
     }
@@ -90,6 +92,16 @@ describe('planner availability access — fail-soft when staff DI is absent', ()
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining('availabilityAccessResolver unregistered'),
     )
+  })
+
+  it.each(['resource', 'ruleset'])('uses scoped planner RBAC for %s without staff', async (subjectType) => {
+    const rbac = { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
+    const container = buildContainer({ registered: false, rbac })
+    const ctx = ctxWithContainer(container)
+    await expect(assertAvailabilityWriteAccess(ctx, { subjectType, subjectId: 'schedule', organizationId: 'org-2' }, translate))
+      .resolves.toMatchObject({ canManageAll: true })
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['planner.manage_availability'], { tenantId: 'tenant-1', organizationId: 'org-2' })
+    await expect(assertAvailabilityWriteAccess(ctx, { subjectType: 'member', subjectId: 'member' }, translate)).rejects.toMatchObject({ status: 403 })
   })
 
   it('asserts a dedicated 403 staff_module_not_loaded error when staff is absent', async () => {

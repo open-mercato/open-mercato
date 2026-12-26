@@ -1,6 +1,13 @@
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['staff.leave_requests.send'],
+  requireAnyFeatures: [
+    'staff.leave_requests.send',
+    'staff.my_availability.view',
+    'staff.my_availability.manage',
+    'staff.my_availability.unavailability',
+    'staff.my_leave_requests.view',
+    'staff.my_leave_requests.send',
+  ],
   pageTitle: 'Create profile',
   pageTitleKey: 'staff.teamMembers.self.createTitle',
   pageGroup: 'Employees',

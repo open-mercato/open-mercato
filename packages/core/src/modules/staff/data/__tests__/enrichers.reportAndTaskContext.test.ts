@@ -10,22 +10,22 @@
 // looks it up by `entityIdToEventEntity(entity)`, so an enricher published only under
 // the colon form silently never runs in a query pipeline.
 
-jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async () => []),
-  findOneWithDecryption: jest.fn(async () => null),
-}))
-
 import type { EnricherContext } from '@open-mercato/shared/lib/crud/response-enricher'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { enrichers } from '../enrichers'
 import {
+  StaffSupportTicket,
+  StaffTeamMember,
   StaffTimeProject,
   StaffTimeReport,
-  StaffTimeReportEntry,
-  StaffTimeReportEvent,
   StaffTimeTask,
   StaffTimeTaskStatus,
 } from '../entities'
+
+jest.mock('@open-mercato/shared/lib/localization/overlay-plugin', () => ({
+  getTranslationOverlayPlugin: jest.fn(() => ({ overlay: null, resolveLocale: null })),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ detectLocale: async () => 'pl' }))
 
 const TENANT_ID = 'tenant-1'
 const ORG_ID = 'org-1'
@@ -44,7 +44,17 @@ type World = Map<unknown, unknown[]>
 function context(world: World, canSeeRates: boolean): EnricherContext {
   const em = {
     fork: () => em,
-    find: async (cls: unknown) => world.get(cls) ?? [],
+    find: jest.fn(async (cls: unknown) => world.get(cls) ?? []),
+    getConnection: () => ({
+      execute: async (sql: string, params: string[]) => {
+        expect(sql).toContain('GROUP BY e.report_id')
+        expect(sql).toContain('DISTINCT ON (e.report_id)')
+        expect(sql).toContain("e.event_type = 'exported'")
+        expect(sql).toContain('ORDER BY e.report_id, e.created_at DESC, e.id DESC')
+        expect(params).toEqual([TENANT_ID, ORG_ID, REPORT_ID])
+        return world.get('summary')
+      },
+    }),
   }
   return {
     organizationId: ORG_ID,
@@ -82,12 +92,9 @@ describe('staff.timesheets-tasks-context enricher', () => {
       StaffTimeProject,
       [{ id: PROJECT_ID, name: 'Cart migration', code: 'CART', color: '#123456', hourlyRate: '320.0000', currencyCode: 'PLN' }],
     ],
+    [StaffTeamMember, [{ id: MEMBER_ID, displayName: 'Ada L.' }]],
     [StaffTimeTaskStatus, [{ id: STATUS_ID, name: 'In review', isDone: false }]],
   ])
-
-  beforeEach(() => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([{ id: MEMBER_ID, displayName: 'Ada L.' }])
-  })
 
   it('targets the task entity', () => {
     expect(taskContextEnricher.targetEntity).toBe('staff:staff_time_task')
@@ -104,6 +111,38 @@ describe('staff.timesheets-tasks-context enricher', () => {
       statusIsDone: false,
       assigneeName: 'Ada L.',
     })
+  })
+
+  it('shares page task/status reads between enrichers, with a new batch for each context', async () => {
+    const ctx = context(world, false)
+    const page = [{ id: TASK_ID }]
+    const find = (ctx.em as { find: jest.Mock }).find
+    const support = enrichers.find((item) => item.id === 'staff.timesheets-tasks-support-ticket')!
+    const ticketWorld = new Map(world)
+    ticketWorld.set(StaffSupportTicket, [{ taskId: TASK_ID, id: 'ticket' }])
+    find.mockImplementation(async (entity) => ticketWorld.get(entity) ?? [])
+    await taskContextEnricher.enrichMany!(page, ctx)
+    await support.enrichMany!(page, ctx)
+    expect(find.mock.calls.filter(([entity]) => entity === StaffTimeTask)).toHaveLength(1)
+    expect(find.mock.calls.filter(([entity]) => entity === StaffTimeTaskStatus)).toHaveLength(1)
+    await taskContextEnricher.enrichMany!(page, { ...ctx })
+    expect(find.mock.calls.filter(([entity]) => entity === StaffTimeTask)).toHaveLength(2)
+  })
+
+  it('overlays projected labels in the page organization and leaves stored values intact', async () => {
+    const overlay = jest.fn(async (items: Record<string, unknown>[]) => items.map((item) => ({
+      ...item, ...('display_name' in item ? { display_name: 'Ada PL' } : { name: 'PL ' + item.name }),
+    })))
+    jest.mocked(getTranslationOverlayPlugin).mockReturnValue({ overlay, resolveLocale: null })
+    try {
+      const [row] = await taskContextEnricher.enrichMany!([{ id: TASK_ID }], context(world, false))
+      expect(row._staff).toMatchObject({ projectName: 'PL Cart migration', statusName: 'PL In review', assigneeName: 'Ada PL' })
+      expect(overlay).toHaveBeenCalledWith([{ id: PROJECT_ID, name: 'Cart migration' }],
+        expect.objectContaining({ locale: 'pl', entityType: 'staff:staff_time_project', tenantId: TENANT_ID, organizationId: ORG_ID }))
+      expect(world.get(StaffTimeProject)?.[0]).toMatchObject({ name: 'Cart migration' })
+    } finally {
+      jest.mocked(getTranslationOverlayPlugin).mockReturnValue({ overlay: null, resolveLocale: null })
+    }
   })
 
   it('adds the project rate only for a holder of staff.timesheets.rates.view', async () => {
@@ -138,17 +177,13 @@ describe('staff.timesheets-reports enricher', () => {
         },
       ],
     ],
-    [
-      StaffTimeReportEntry,
-      [{ reportId: REPORT_ID }, { reportId: REPORT_ID }, { reportId: REPORT_ID }],
-    ],
-    [
-      StaffTimeReportEvent,
-      [
-        { reportId: REPORT_ID, createdAt: exportedAt, metadata: { format: 'pdf' } },
-        { reportId: REPORT_ID, createdAt: new Date('2026-08-01T11:00:00.000Z'), metadata: { format: 'csv' } },
-      ],
-    ],
+    ['summary', [{
+      report_id: REPORT_ID,
+      locked_count: '3',
+      export_count: '2',
+      last_exported_at: exportedAt,
+      last_export_format: 'pdf',
+    }]],
   ])
 
   it('targets the report entity', () => {

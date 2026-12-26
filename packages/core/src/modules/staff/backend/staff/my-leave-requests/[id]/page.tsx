@@ -1,9 +1,11 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { Badge } from '@open-mercato/ui/primitives/badge'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
@@ -13,11 +15,12 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { localizeUnavailabilityReasonLabel } from '@open-mercato/core/modules/planner/lib/unavailabilityReasons'
 import { LeaveRequestForm, buildLeaveRequestPayload, type LeaveRequestFormValues } from '@open-mercato/core/modules/staff/components/LeaveRequestForm'
-import { type LeaveRequestsResponse, type NormalizedLeaveRequest, normalizeLeaveRequest, resolveStatusVariant, formatDateLabel, formatDateRange } from '../../../../lib/leaveRequestHelpers'
+import { type LeaveRequestsResponse, type NormalizedLeaveRequest, normalizeLeaveRequest, leaveStatusBadgeVariant, formatDateLabel, formatDateRange } from '../../../../lib/leaveRequestHelpers'
 
 export default function StaffMyLeaveRequestDetailPage({ params }: { params?: { id?: string } }) {
   const id = params?.id
   const t = useT()
+  const plannerEnabled = useModuleEnabled('planner') !== false
   const router = useRouter()
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -138,9 +141,9 @@ export default function StaffMyLeaveRequestDetailPage({ params }: { params?: { i
       <PageBody>
         <div className="mb-6 space-y-2 rounded-lg border bg-card p-4">
           <div className="flex flex-wrap items-center gap-3">
-            <Badge variant={resolveStatusVariant(status)}>
+            <StatusBadge variant={leaveStatusBadgeVariant(status)}>
               {t(`staff.leaveRequests.status.${status}`, status)}
-            </Badge>
+            </StatusBadge>
             {record.decidedAt ? (
               <span className="text-xs text-muted-foreground">
                 {t('staff.leaveRequests.decision.at', 'Decision at')} {formatDateLabel(record.decidedAt)}
@@ -202,7 +205,7 @@ export default function StaffMyLeaveRequestDetailPage({ params }: { params?: { i
             <p>{memberLabel ? t('staff.leaveRequests.detail.member', 'Team member') + `: ${memberLabel}` : null}</p>
             <p>{t('staff.leaveRequests.detail.dates', 'Dates')}: {formatDateRange(record.startDate, record.endDate)}</p>
             {record.unavailabilityReasonValue ? (
-              <p>{t('staff.leaveRequests.detail.reason', 'Reason')}: {localizeUnavailabilityReasonLabel(t, record.unavailabilityReasonValue)}</p>
+              <p>{t('staff.leaveRequests.detail.reason', 'Reason')}: {plannerEnabled ? localizeUnavailabilityReasonLabel(t, record.unavailabilityReasonValue) : record.unavailabilityReasonValue}</p>
             ) : null}
             {record.note ? <p>{t('staff.leaveRequests.detail.note', 'Note')}: {record.note}</p> : null}
           </div>

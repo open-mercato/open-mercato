@@ -51,6 +51,7 @@ type CreateCall = { cls: unknown; data: Record<string, unknown> }
 function makeEm(createCalls: CreateCall[] = []) {
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
+    transactional: jest.fn(async (run: (manager: unknown) => Promise<unknown>) => run(em)),
     create: jest.fn((cls: unknown, data: Record<string, unknown>) => {
       createCalls.push({ cls, data })
       return { id: PROJECT_ID, ...data }
@@ -73,6 +74,7 @@ function createCtx(em: unknown, tenantId: string = TENANT_ID) {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         if (name === 'dataEngine') return null
         return null
       },

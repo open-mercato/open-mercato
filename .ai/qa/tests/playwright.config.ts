@@ -98,6 +98,9 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-007.spec.ts': 60_000,
   'packages/core/src/modules/dashboards/__integration__/TC-DASH-013-seed-defaults-tenant-role.spec.ts': 120_000,
   'packages/core/src/modules/entities/__integration__/TC-KMS-READY-001.spec.ts': 120_000,
+  // The maximum-size planner fixture creates 1,500 rules, replaces them with
+  // 366 day blocks, then clears them, including the synchronous index updates.
+  'packages/core/src/modules/planner/__integration__/TC-PLAN-003.spec.ts': 120_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-055-recurrence-scope.spec.ts': 60_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-056-convert-canceled-quote.spec.ts': 60_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-10567-order-undo-audit.spec.ts': 60_000,

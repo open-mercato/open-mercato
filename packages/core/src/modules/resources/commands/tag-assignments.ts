@@ -1,4 +1,4 @@
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -6,282 +6,121 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { ResourcesResource, ResourcesResourceTag, ResourcesResourceTagAssignment } from '../data/entities'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { ResourcesResourceTag, ResourcesResourceTagAssignment } from '../data/entities'
 import {
   resourcesResourceTagAssignmentSchema,
   type ResourcesResourceTagAssignmentInput,
 } from '../data/validators'
 import { resourcesResourceTagAssignmentCrudEvents } from '../lib/crud'
-import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
+import { ensureResourceScope, extractUndoPayload, flushTagChange, requireResource } from './shared'
 
-type ResourceTagAssignmentSnapshot = {
-  tagId: string
-  resourceId: string
-  tenantId: string
-  organizationId: string
+type AssignmentInput = ResourcesResourceTagAssignmentInput
+type AssignmentUndo = { before?: AssignmentInput | null }
+
+async function publishAssignment(
+  ctx: CommandRuntimeContext,
+  entity: ResourcesResourceTagAssignment,
+  action: 'created' | 'deleted',
+  undo: boolean,
+) {
+  const emit = undo ? emitCrudUndoSideEffects : emitCrudSideEffects
+  const { id, tenantId, organizationId } = entity
+  await emit({
+    dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
+    action,
+    entity,
+    identifiers: { id, tenantId, organizationId },
+    events: resourcesResourceTagAssignmentCrudEvents,
+  })
+  await invalidateCrudCache(ctx.container, 'resources.resource', {
+    tenantId, organizationId, id: typeof entity.resource === 'string' ? entity.resource : entity.resource.id,
+  }, tenantId, 'resources.resource_tag_assignment.' + action, ['resources:resources_resource'])
 }
 
-type ResourceTagAssignmentUndoPayload = {
-  before?: ResourceTagAssignmentSnapshot | null
+async function addAssignment(ctx: CommandRuntimeContext, input: AssignmentInput, mode: 'create' | 'redo' | 'undo') {
+  const scope = ensureResourceScope(ctx, input)
+  const em = ctx.container.resolve<EntityManager>('em').fork()
+  const tag = await findOneWithDecryption(em, ResourcesResourceTag, { id: input.tagId, ...scope }, undefined, scope)
+  if (!tag) throw new CrudHttpError(404, { error: 'Tag not found.' })
+  const resource = await requireResource(em, input.resourceId, scope)
+  const link = { tag, resource, ...scope }
+  const existing = await findOneWithDecryption(em, ResourcesResourceTagAssignment, link, undefined, scope)
+  if (existing) {
+    if (mode === 'create') throw new CrudHttpError(409, { error: 'Tag already assigned.' })
+    return { assignmentId: existing.id }
+  }
+  const assignment = em.create(ResourcesResourceTagAssignment, {
+    ...link, createdAt: new Date(), updatedAt: new Date(),
+  })
+  em.persist(assignment)
+  await flushTagChange(em, 'Tag already assigned.')
+  await publishAssignment(ctx, assignment, 'created', mode === 'undo')
+  return { assignmentId: assignment.id }
 }
 
-const assignResourceTagCommand: CommandHandler<ResourcesResourceTagAssignmentInput, { assignmentId: string }> = {
+async function removeAssignment(ctx: CommandRuntimeContext, input: AssignmentInput, undo: boolean) {
+  const scope = ensureResourceScope(ctx, input)
+  const em = ctx.container.resolve<EntityManager>('em').fork()
+  const assignment = await findOneWithDecryption(em, ResourcesResourceTagAssignment, {
+    tag: input.tagId, resource: input.resourceId, ...scope,
+  }, undefined, scope)
+  if (!assignment) {
+    if (undo) return { assignmentId: null }
+    throw new CrudHttpError(404, { error: 'Tag assignment not found.' })
+  }
+  em.remove(assignment)
+  await em.flush()
+  await publishAssignment(ctx, assignment, 'deleted', undo)
+  return { assignmentId: assignment.id }
+}
+
+function assignmentLog(input: AssignmentInput, assignmentId: string | null, actionLabel: string) {
+  const before = resourcesResourceTagAssignmentSchema.parse(input)
+  return {
+    actionLabel,
+    resourceKind: 'resources.resourceTagAssignment',
+    resourceId: assignmentId,
+    parentResourceKind: 'resources.resource',
+    parentResourceId: before.resourceId,
+    tenantId: before.tenantId,
+    organizationId: before.organizationId,
+    payload: { undo: { before } satisfies AssignmentUndo },
+  }
+}
+
+const assignResourceTagCommand: CommandHandler<AssignmentInput, { assignmentId: string }> = {
   id: 'resources.resourceTags.assign',
   async execute(rawInput, ctx) {
-    const parsed = resourcesResourceTagAssignmentSchema.parse(rawInput)
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(ResourcesResourceTag, {
-      id: parsed.tagId,
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-    })
-    if (!tag) throw new CrudHttpError(404, { error: 'Tag not found.' })
-    const resource = await findOneWithDecryption(
-      em,
-      ResourcesResource,
-      { id: parsed.resourceId, tenantId: parsed.tenantId, organizationId: parsed.organizationId, deletedAt: null },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
-    if (!resource) throw new CrudHttpError(404, { error: 'Resource not found.' })
-    const existing = await em.findOne(ResourcesResourceTagAssignment, {
-      tag,
-      resource,
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-    })
-    if (existing) throw new CrudHttpError(409, { error: 'Tag already assigned.' })
-    const assignment = em.create(ResourcesResourceTagAssignment, {
-      tag,
-      resource,
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })
-    em.persist(assignment)
-    await em.flush()
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudSideEffects({
-      dataEngine,
-      action: 'updated',
-      entity: assignment,
-      identifiers: {
-        id: assignment.id,
-        tenantId: assignment.tenantId,
-        organizationId: assignment.organizationId,
-      },
-      events: resourcesResourceTagAssignmentCrudEvents,
-    })
-
-    return { assignmentId: assignment.id }
+    return addAssignment(ctx, resourcesResourceTagAssignmentSchema.parse(rawInput), 'create')
   },
-  buildLog: async ({ result, ctx }) => {
+  buildLog: async ({ input, result }) => {
     const { translate } = await resolveTranslations()
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const assignment = await findOneWithDecryption(
-      em,
-      ResourcesResourceTagAssignment,
-      { id: result.assignmentId },
-      { populate: ['tag', 'resource'] },
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null },
-    )
-    if (!assignment) return null
-    const tagId = typeof assignment.tag === 'string' ? assignment.tag : assignment.tag.id
-    const resourceId = typeof assignment.resource === 'string' ? assignment.resource : assignment.resource.id
-    return {
-      actionLabel: translate('resources.audit.resourceTags.assign', 'Assign resource tag'),
-      resourceKind: 'resources.resourceTagAssignment',
-      resourceId: assignment.id,
-      parentResourceKind: 'resources.resource',
-      parentResourceId: resourceId,
-      tenantId: assignment.tenantId,
-      organizationId: assignment.organizationId,
-      payload: {
-        undo: {
-          before: {
-            tagId,
-            resourceId,
-            tenantId: assignment.tenantId,
-            organizationId: assignment.organizationId,
-          } satisfies ResourceTagAssignmentSnapshot,
-        } satisfies ResourceTagAssignmentUndoPayload,
-      },
-    }
+    return assignmentLog(input, result.assignmentId, translate('resources.audit.resourceTags.assign', 'Assign resource tag'))
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<ResourceTagAssignmentUndoPayload>(logEntry)
-    const before = payload?.before
-    if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await em.nativeDelete(ResourcesResourceTagAssignment, {
-      tag: before.tagId,
-      resource: before.resourceId,
-      tenantId: before.tenantId,
-      organizationId: before.organizationId,
-    })
+    const before = extractUndoPayload<AssignmentUndo>(logEntry)?.before
+    if (before) await removeAssignment(ctx, before, true)
   },
   redo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<ResourceTagAssignmentUndoPayload>(logEntry)
-    const before = payload?.before
-    if (!before) {
-      throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for tag assignment' })
-    }
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(ResourcesResourceTag, {
-      id: before.tagId,
-      tenantId: before.tenantId,
-      organizationId: before.organizationId,
-    })
-    if (!tag) throw new CrudHttpError(404, { error: 'Tag not found.' })
-    const resource = await findOneWithDecryption(
-      em,
-      ResourcesResource,
-      { id: before.resourceId, tenantId: before.tenantId, organizationId: before.organizationId, deletedAt: null },
-      undefined,
-      { tenantId: before.tenantId, organizationId: before.organizationId },
-    )
-    if (!resource) throw new CrudHttpError(404, { error: 'Resource not found.' })
-    let assignment = await em.findOne(ResourcesResourceTagAssignment, {
-      tag,
-      resource,
-      tenantId: before.tenantId,
-      organizationId: before.organizationId,
-    })
-    if (!assignment) {
-      assignment = em.create(ResourcesResourceTagAssignment, {
-        tag,
-        resource,
-        tenantId: before.tenantId,
-        organizationId: before.organizationId,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      em.persist(assignment)
-      await em.flush()
-    }
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudSideEffects({
-      dataEngine,
-      action: 'updated',
-      entity: assignment,
-      identifiers: {
-        id: assignment.id,
-        tenantId: assignment.tenantId,
-        organizationId: assignment.organizationId,
-      },
-      events: resourcesResourceTagAssignmentCrudEvents,
-    })
-
-    return { assignmentId: assignment.id }
+    const before = extractUndoPayload<AssignmentUndo>(logEntry)?.before
+    if (!before) throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for tag assignment' })
+    return addAssignment(ctx, before, 'redo')
   },
 }
 
-const unassignResourceTagCommand: CommandHandler<ResourcesResourceTagAssignmentInput, { assignmentId: string | null }> = {
+const unassignResourceTagCommand: CommandHandler<AssignmentInput, { assignmentId: string | null }> = {
   id: 'resources.resourceTags.unassign',
   async execute(rawInput, ctx) {
-    const parsed = resourcesResourceTagAssignmentSchema.parse(rawInput)
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const existing = await em.findOne(ResourcesResourceTagAssignment, {
-      tag: parsed.tagId,
-      resource: parsed.resourceId,
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-    })
-    if (!existing) throw new CrudHttpError(404, { error: 'Tag assignment not found.' })
-    await em.remove(existing).flush()
-    await em.flush()
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudSideEffects({
-      dataEngine,
-      action: 'updated',
-      entity: existing,
-      identifiers: {
-        id: existing.id,
-        tenantId: existing.tenantId,
-        organizationId: existing.organizationId,
-      },
-      events: resourcesResourceTagAssignmentCrudEvents,
-    })
-
-    return { assignmentId: existing.id ?? null }
+    return removeAssignment(ctx, resourcesResourceTagAssignmentSchema.parse(rawInput), false)
   },
-  buildLog: async ({ input }) => {
+  buildLog: async ({ input, result }) => {
     const { translate } = await resolveTranslations()
-    const parsed = resourcesResourceTagAssignmentSchema.parse(input)
-    return {
-      actionLabel: translate('resources.audit.resourceTags.unassign', 'Unassign resource tag'),
-      resourceKind: 'resources.resourceTagAssignment',
-      resourceId: parsed.tagId,
-      parentResourceKind: 'resources.resource',
-      parentResourceId: parsed.resourceId,
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-      payload: {
-        undo: {
-          before: {
-            tagId: parsed.tagId,
-            resourceId: parsed.resourceId,
-            tenantId: parsed.tenantId,
-            organizationId: parsed.organizationId,
-          } satisfies ResourceTagAssignmentSnapshot,
-        } satisfies ResourceTagAssignmentUndoPayload,
-      },
-    }
+    return assignmentLog(input, result.assignmentId, translate('resources.audit.resourceTags.unassign', 'Unassign resource tag'))
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<ResourceTagAssignmentUndoPayload>(logEntry)
-    const before = payload?.before
-    if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(ResourcesResourceTag, { id: before.tagId })
-    if (!tag) throw new CrudHttpError(404, { error: 'Tag not found.' })
-    const resource = await findOneWithDecryption(
-      em,
-      ResourcesResource,
-      { id: before.resourceId, deletedAt: null },
-      undefined,
-      { tenantId: before.tenantId, organizationId: before.organizationId },
-    )
-    if (!resource) throw new CrudHttpError(404, { error: 'Resource not found.' })
-    let assignment = await em.findOne(ResourcesResourceTagAssignment, {
-      tag,
-      resource,
-      tenantId: before.tenantId,
-      organizationId: before.organizationId,
-    })
-    if (!assignment) {
-      assignment = em.create(ResourcesResourceTagAssignment, {
-        tag,
-        resource,
-        tenantId: before.tenantId,
-        organizationId: before.organizationId,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      em.persist(assignment)
-      await em.flush()
-    }
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudUndoSideEffects({
-      dataEngine,
-      action: 'updated',
-      entity: assignment,
-      identifiers: {
-        id: assignment.id,
-        tenantId: assignment.tenantId,
-        organizationId: assignment.organizationId,
-      },
-      events: resourcesResourceTagAssignmentCrudEvents,
-    })
+    const before = extractUndoPayload<AssignmentUndo>(logEntry)?.before
+    if (before) await addAssignment(ctx, before, 'undo')
   },
 }
 

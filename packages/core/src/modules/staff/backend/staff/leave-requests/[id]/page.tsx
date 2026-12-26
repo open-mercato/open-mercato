@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { Badge } from '@open-mercato/ui/primitives/badge'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
@@ -18,7 +18,7 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { LeaveScheduledEvents } from '@open-mercato/core/modules/staff/components/LeaveScheduledEvents'
 import { LeaveRequestForm, buildLeaveRequestPayload, type LeaveRequestFormValues } from '@open-mercato/core/modules/staff/components/LeaveRequestForm'
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
-import { type LeaveRequestRecord, type LeaveRequestsResponse, type NormalizedLeaveRequest, normalizeLeaveRequest, resolveStatusVariant, formatDateLabel, formatDateRange } from '../../../../lib/leaveRequestHelpers'
+import { type LeaveRequestRecord, type LeaveRequestsResponse, type NormalizedLeaveRequest, normalizeLeaveRequest, leaveStatusBadgeVariant, formatDateLabel, formatDateRange } from '../../../../lib/leaveRequestHelpers'
 
 export default function StaffLeaveRequestDetailPage({ params }: { params?: { id?: string } }) {
   const id = params?.id
@@ -30,6 +30,7 @@ export default function StaffLeaveRequestDetailPage({ params }: { params?: { id?
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
   const [record, setRecord] = React.useState<NormalizedLeaveRequest | null>(null)
+  const [isDeciding, setIsDeciding] = React.useState(false)
   const [decisionComment, setDecisionComment] = React.useState('')
   const [reloadToken, setReloadToken] = React.useState(0)
   const reloadRecord = React.useCallback(() => setReloadToken((token) => token + 1), [])
@@ -101,7 +102,7 @@ export default function StaffLeaveRequestDetailPage({ params }: { params?: { id?
     updatedAt: record?.updatedAt ?? null,
   }), [record, memberLabel])
 
-const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) => {
+  const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) => {
     if (!record?.id) return
     const payload = buildLeaveRequestPayload(values, { id: record.id })
     await updateCrud('staff/leave-requests', payload, {
@@ -112,7 +113,8 @@ const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) =>
   }, [record?.id, router, t])
 
   const handleDecision = React.useCallback(async (action: 'accept' | 'reject') => {
-    if (!record?.id) return
+    if (!record?.id || isDeciding || record.status !== 'pending') return
+    setIsDeciding(true)
     const endpoint = action === 'accept' ? '/api/staff/leave-requests/accept' : '/api/staff/leave-requests/reject'
     const fallbackError = action === 'accept'
       ? t('staff.leaveRequests.errors.accept', 'Failed to approve leave request.')
@@ -129,9 +131,11 @@ const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) =>
     } catch (err) {
       if (!surfaceRecordConflict(err, t, { onRefresh: reloadRecord })) {
         flash(err instanceof Error && err.message ? err.message : fallbackError, 'error')
+        if ((err as { status?: number })?.status !== 409) reloadRecord()
       }
-      reloadRecord()
       return
+    } finally {
+      setIsDeciding(false)
     }
     flash(
       action === 'accept'
@@ -140,7 +144,7 @@ const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) =>
       'success',
     )
     reloadRecord()
-  }, [decisionComment, record?.id, record?.updatedAt, reloadRecord, t])
+  }, [decisionComment, isDeciding, record?.id, record?.status, record?.updatedAt, reloadRecord, t])
 
   // Publish page-load record context to the AppShell-owned `backend:record:current`
   // mount so the enterprise record_locks widget resolves `staff.leaveRequest` + id
@@ -195,9 +199,9 @@ const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) =>
       <PageBody>
         <div className="mb-6 space-y-2 rounded-lg border bg-card p-4">
           <div className="flex flex-wrap items-center gap-3">
-            <Badge variant={resolveStatusVariant(status)}>
+            <StatusBadge variant={leaveStatusBadgeVariant(status)}>
               {t(`staff.leaveRequests.status.${status}`, status)}
-            </Badge>
+            </StatusBadge>
             {record.decidedAt ? (
               <span className="text-xs text-muted-foreground">
                 {t('staff.leaveRequests.decision.at', 'Decision at')} {formatDateLabel(record.decidedAt)}
@@ -234,10 +238,10 @@ const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) =>
               className="mb-3"
             />
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => handleDecision('accept')}>
+              <Button disabled={isDeciding} onClick={() => handleDecision('accept')}>
                 {t('staff.leaveRequests.actions.accept', 'Approve')}
               </Button>
-              <Button variant="destructive" onClick={() => handleDecision('reject')}>
+              <Button variant="destructive" disabled={isDeciding} onClick={() => handleDecision('reject')}>
                 {t('staff.leaveRequests.actions.reject', 'Reject')}
               </Button>
             </div>
@@ -250,6 +254,7 @@ const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) =>
         ) : null}
 
         <LeaveRequestForm
+          readOnly={status !== 'pending'}
           title={t('staff.leaveRequests.form.editTitle', 'Leave request')}
           submitLabel={t('staff.leaveRequests.form.actions.save', 'Save')}
           backHref="/backend/staff/leave-requests"
@@ -258,7 +263,7 @@ const handleSubmit = React.useCallback(async (values: LeaveRequestFormValues) =>
           onSubmit={handleSubmit}
           allowMemberSelect
           memberLabel={memberLabel}
-          extraActions={record.id ? (
+          extraActions={record.id && status === 'pending' ? (
             <SendObjectMessageDialog
               object={{
                 entityModule: 'staff',

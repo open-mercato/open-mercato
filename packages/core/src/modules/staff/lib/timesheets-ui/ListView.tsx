@@ -1,5 +1,6 @@
 'use client'
 
+import { Table, TableBody, TableRow, TableCell } from '@open-mercato/ui/primitives/table'
 import * as React from 'react'
 import { z } from 'zod'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
@@ -367,7 +368,7 @@ function ExpandedDay({
   return (
     <div className="flex flex-col gap-3 border-t pt-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <span className="text-xs font-semibold text-muted-foreground">
           {formatLongDayLabel(day.date, locale)} — {formatDuration(day.totalMinutes, 'clock')}
         </span>
         {deviation !== null && deviation !== 0 ? (
@@ -388,14 +389,14 @@ function ExpandedDay({
           {t('staff.time_tracking.timesheet.list.noEntries', 'Nothing logged on this day yet.')}
         </p>
       ) : (
-        <table className="w-full text-sm">
-          <tbody>
+        <Table className="w-full text-sm">
+          <TableBody>
             {day.entries.map((entry) => (
-              <tr key={entry.id} className="border-b last:border-0">
-                <td className="w-28 py-2 align-top text-xs text-muted-foreground">
+              <TableRow key={entry.id} className="border-b last:border-0">
+                <TableCell className="w-28 py-2 align-top text-xs text-muted-foreground">
                   {entry.startText && entry.endText ? `${entry.startText} – ${entry.endText}` : '—'}
-                </td>
-                <td className="py-2 align-top">
+                </TableCell>
+                <TableCell className="py-2 align-top">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">
                       {entry.taskTitle ??
@@ -420,7 +421,7 @@ function ExpandedDay({
                       showAuthor && entry.staffMemberId ? authorNames.get(entry.staffMemberId) ?? null : null,
                     ]
                       .filter((part): part is string => Boolean(part))
-                      .join(' · ')}
+                      .join(', ')}
                   </div>
                   {canManage && !entry.isLocked ? (
                     <InlineDescription
@@ -431,11 +432,11 @@ function ExpandedDay({
                   ) : entry.description ? (
                     <div className="text-xs text-muted-foreground">{entry.description}</div>
                   ) : null}
-                </td>
-                <td className="w-20 py-2 text-right align-top font-mono font-semibold tabular-nums">
+                </TableCell>
+                <TableCell className="w-20 py-2 text-right align-top font-mono font-semibold tabular-nums">
                   {formatDuration(entry.durationMinutes, 'clock')}
-                </td>
-                <td className="w-24 py-2 text-right align-top">
+                </TableCell>
+                <TableCell className="w-24 py-2 text-right align-top">
                   {canManage ? (
                     <span className="inline-flex items-center gap-1">
                       <Button
@@ -460,11 +461,11 @@ function ExpandedDay({
                       </Button>
                     </span>
                   ) : null}
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       )}
 
       {canManage && targets.length > 0 ? (

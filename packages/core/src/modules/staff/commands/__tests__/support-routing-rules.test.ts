@@ -342,6 +342,23 @@ describe('staff.support.routing_rules.update', () => {
     })
   }
 
+  it.each(['completed', 'active'])('revalidates a %s project without a default column before reactivation', async status => {
+    const { tables, ctx } = makeWorld({
+      rules: [scoped({ id: RULE_ID, categoryValue: 'billing', isActive: false, timeProjectId: PROJECT_ID })],
+      projects: [scoped({ id: PROJECT_ID, status })],
+    })
+    const command = await loadCommand('staff.support.routing_rules.update')
+    await expect(command.execute({ id: RULE_ID, isActive: true }, ctx)).rejects.toMatchObject({ status: 422 })
+    expect(tables.StaffSupportRoutingRule[0].isActive).toBe(false)
+  })
+
+  it('rejects a completed target even with a default status', async () => {
+    const { tables, ctx } = repointWorld()
+    tables.StaffTimeProject[1].status = 'completed'
+    const command = await loadCommand('staff.support.routing_rules.update')
+    await expect(command.execute({ id: RULE_ID, timeProjectId: OTHER_PROJECT_ID }, ctx)).rejects.toMatchObject({ status: 422 })
+  })
+
   it('locks the target project before the rule, the same order as the fallback undo', async () => {
     const { LockMode } = jest.requireActual('@mikro-orm/core') as typeof import('@mikro-orm/core')
     const { tables, ctx } = repointWorld()

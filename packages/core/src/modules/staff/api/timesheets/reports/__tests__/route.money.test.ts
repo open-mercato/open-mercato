@@ -75,8 +75,16 @@ const db = new Kysely<unknown>({ dialect: {
 } })
 const dbExecutor = db.getExecutor() as unknown as { executeQuery: typeof scopedReportsQuery }
 dbExecutor.executeQuery = scopedReportsQuery
-const em = { fork: () => em, find, getKysely: () => db }
-const query = jest.fn(async (_entity: string, _options: QueryOptions) => ({ items: [{ ...row }], total: 1 }))
+const em = {
+  fork: () => em,
+  find,
+  getKysely: () => db,
+  getConnection: () => ({ execute: async () => [{ report_id: reportId, locked_count: 0, export_count: 0 }] }),
+}
+const query = jest.fn(async (_entity: string, _options: QueryOptions) => ({
+  items: [{ ...row, customer_snapshot: JSON.stringify({ name: 'Acme', kind: 'company' }) }],
+  total: 1,
+}))
 const store = new Map<string, unknown>()
 const cache = {
   get: jest.fn(async (key: string) => store.get(key)),
@@ -136,6 +144,7 @@ describe('time report list money visibility', () => {
     })
     expect(body.items[0]).toMatchObject({
       ...row,
+      customer_snapshot: { name: 'Acme', kind: 'company' },
       _staff: { totalAmount: 25, currencyCode: 'USD', billableMinutes: 120 },
     })
     expect(userHasAllFeatures).toHaveBeenCalledWith(userId, [RATES_FEATURE], { tenantId, organizationId })
@@ -161,7 +170,7 @@ describe('time report list money visibility', () => {
     expect(body).toMatchObject({
       total: 1,
       items: [{
-        id: reportId, total_billable_minutes: 120, _staff: { billableMinutes: 120 },
+        id: reportId, customer_snapshot: { name: 'Acme', kind: 'company' }, total_billable_minutes: 120, _staff: { billableMinutes: 120 },
       }],
     })
     expect(body.items[0]).not.toHaveProperty('total_amount')
@@ -285,7 +294,7 @@ describe('time report list money visibility', () => {
     }))
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({
-      totalAmount: canSeeRates ? 25 : 0,
+      totalAmount: canSeeRates ? 25 : null,
       totalBillableMinutes: 120,
       status: 'closed',
     })

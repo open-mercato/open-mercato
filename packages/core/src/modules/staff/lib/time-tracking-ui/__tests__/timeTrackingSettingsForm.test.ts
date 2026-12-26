@@ -24,25 +24,25 @@ describe('buildRoundingExamples', () => {
   it('reproduces the mockup line at 15 min up', () => {
     const rendered = buildRoundingExamples({ unitMinutes: 15, direction: 'up' })
       .map((example) => `${example.rawLabel} → ${example.roundedLabel}`)
-      .join(' · ')
+      .join(', ')
 
-    expect(rendered).toBe('1:02 → 1:15 · 1:16 → 1:30 · 0:03 → 0:15 · 2:00 → 2:00')
+    expect(rendered).toBe('1:02 → 1:15, 1:16 → 1:30, 0:03 → 0:15, 2:00 → 2:00')
   })
 
   it('recomputes when the unit changes', () => {
     const rendered = buildRoundingExamples({ unitMinutes: 5, direction: 'up' })
       .map((example) => `${example.rawLabel} → ${example.roundedLabel}`)
-      .join(' · ')
+      .join(', ')
 
-    expect(rendered).toBe('1:02 → 1:05 · 1:16 → 1:20 · 0:03 → 0:05 · 2:00 → 2:00')
+    expect(rendered).toBe('1:02 → 1:05, 1:16 → 1:20, 0:03 → 0:05, 2:00 → 2:00')
   })
 
   it('recomputes when the direction changes', () => {
     const rendered = buildRoundingExamples({ unitMinutes: 15, direction: 'nearest' })
       .map((example) => `${example.rawLabel} → ${example.roundedLabel}`)
-      .join(' · ')
+      .join(', ')
 
-    expect(rendered).toBe('1:02 → 1:00 · 1:16 → 1:15 · 0:03 → 0:00 · 2:00 → 2:00')
+    expect(rendered).toBe('1:02 → 1:00, 1:16 → 1:15, 0:03 → 0:00, 2:00 → 2:00')
   })
 
   it('leaves every example untouched when rounding is off', () => {

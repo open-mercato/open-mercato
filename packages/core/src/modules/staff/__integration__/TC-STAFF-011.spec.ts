@@ -98,11 +98,19 @@ test.describe('TC-STAFF-011: Timer Start/Stop + Segments via API', () => {
       const timerStartBody = (await timerStartResponse.json()) as { ok?: boolean }
       expect(timerStartBody.ok, 'Timer start response should return ok: true').toBe(true)
 
-      // Step 3: Create a manual segment
-      const segmentStartedAt = new Date().toISOString()
-      const createSegmentResponse = await apiRequest(request, 'POST', `/api/staff/timesheets/time-entries/${entryId}/segments`, {
+      // Step 3: The timer owns the open segment. Only completed manual work can be added.
+      const segmentsPath = `/api/staff/timesheets/time-entries/${entryId}/segments`
+      const now = Date.now()
+      const overlapping = await apiRequest(request, 'POST', segmentsPath, {
         token,
-        data: { startedAt: segmentStartedAt, segmentType: 'work' },
+        data: { startedAt: new Date(now).toISOString(), segmentType: 'work' },
+      })
+      expect(overlapping.status(), 'a second open segment must be refused').toBe(409)
+      const segmentStartedAt = new Date(now - 5 * 60_000).toISOString()
+      const initialEnd = new Date(now - 4 * 60_000).toISOString()
+      const createSegmentResponse = await apiRequest(request, 'POST', segmentsPath, {
+        token,
+        data: { startedAt: segmentStartedAt, endedAt: initialEnd, segmentType: 'work' },
       })
       expect(createSegmentResponse.status(), 'POST segments should return 201').toBe(201)
       const segmentBody = (await createSegmentResponse.json()) as {
@@ -116,13 +124,13 @@ test.describe('TC-STAFF-011: Timer Start/Stop + Segments via API', () => {
       expect(segmentBody.id, 'Segment response should contain id').toBeTruthy()
       expect(segmentBody.timeEntryId, 'Segment response should contain timeEntryId').toBe(entryId)
       expect(segmentBody.startedAt, 'Segment response should contain startedAt').toBeTruthy()
-      expect(segmentBody.endedAt, 'Segment endedAt should be null').toBeNull()
+      expect(segmentBody.endedAt).toBe(initialEnd)
       expect(segmentBody.segmentType, 'Segment segmentType should be work').toBe('work')
       expect(segmentBody.createdAt, 'Segment response should contain createdAt').toBeTruthy()
       const segmentId = segmentBody.id!
 
-      // Step 4: Patch the segment to set endedAt
-      const segmentEndedAt = new Date(Date.now() + 60000).toISOString()
+      // Step 4: Extend the closed segment without stopping the timer.
+      const segmentEndedAt = new Date(now - 3 * 60_000).toISOString()
       const patchSegmentResponse = await apiRequest(
         request,
         'PATCH',
@@ -140,7 +148,7 @@ test.describe('TC-STAFF-011: Timer Start/Stop + Segments via API', () => {
       expect(patchBody.ok, 'Patch response should return ok: true').toBe(true)
       expect(patchBody.item, 'Patch response should contain item').toBeTruthy()
       expect(patchBody.item!.id).toBe(segmentId)
-      expect(patchBody.item!.endedAt).toBeTruthy()
+      expect(patchBody.item!.endedAt).toBe(segmentEndedAt)
 
       // Step 5: List the entries BEFORE stopping. This warms the opt-in CRUD
       // list cache key that step 6 reuses; without it the post-stop assertion

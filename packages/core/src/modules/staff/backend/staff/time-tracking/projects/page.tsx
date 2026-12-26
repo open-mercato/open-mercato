@@ -12,6 +12,7 @@ import { DataTable, withDataTableNamespaces } from '@open-mercato/ui/backend/Dat
 import { FilterBar } from '@open-mercato/ui/backend/FilterBar'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterOverlay'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
+import { Pagination } from '@open-mercato/ui/primitives/pagination'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
@@ -352,8 +353,8 @@ export default function TimesheetProjectsPage() {
         noPrevious: t('staff.timesheets.projects.portfolio.kpi.noPrevious', 'no previous data'),
       },
       card: {
-        hoursPanelPm: t('staff.timesheets.projects.portfolio.card.hoursPanelPm', 'Team hours · last 7w'),
-        hoursPanelCollab: t('staff.timesheets.projects.portfolio.card.hoursPanelCollab', 'My hours · last 7w'),
+        hoursPanelPm: t('staff.timesheets.projects.portfolio.card.hoursPanelPm', 'Team hours, last 7w'),
+        hoursPanelCollab: t('staff.timesheets.projects.portfolio.card.hoursPanelCollab', 'My hours, last 7w'),
         sparklineAria: t('staff.timesheets.projects.portfolio.sparkline.ariaLabel', 'Hours per week, last 7 weeks'),
         role: t('staff.timesheets.projects.portfolio.card.role', 'Role'),
       },
@@ -399,7 +400,7 @@ export default function TimesheetProjectsPage() {
     () => ({
       totalProjects: labels.kpi.totalProjects,
       totalProjectsSub: ({ active, onHold }: { active: number; onHold: number }) =>
-        `${active} ${labels.statuses.active.toLowerCase()} · ${onHold} ${labels.statuses.on_hold.toLowerCase()}`,
+        `${active} ${labels.statuses.active.toLowerCase()}, ${onHold} ${labels.statuses.on_hold.toLowerCase()}`,
       hoursWeek: labels.kpi.hoursWeek,
       hoursWeekSub: labels.kpi.hoursWeekSub,
       assignedToMe: labels.kpi.assignedToMe,
@@ -646,7 +647,7 @@ export default function TimesheetProjectsPage() {
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
     setPage(1)
-  }, [])
+  }, [setSearch])
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
     setFilterValues(values)
@@ -848,7 +849,7 @@ export default function TimesheetProjectsPage() {
               <span className="truncate text-sm font-medium text-foreground">{row.original.name}</span>
               <span className="truncate font-mono text-xs text-muted-foreground">
                 {row.original.code ?? '—'}
-                {startDate ? ` · ${startDate}` : ''}
+                {startDate ? `, ${startDate}` : ''}
               </span>
             </div>
           </div>
@@ -1116,7 +1117,7 @@ export default function TimesheetProjectsPage() {
       onApply={handleFiltersApply}
       onClear={handleFiltersClear}
       trailingItems={
-        canSelectRows ? (
+        canSelectRows && viewMode === 'table' ? (
           <ProjectsBulkActionsBar
             selectedCount={selectedIds.length}
             labels={{
@@ -1164,7 +1165,21 @@ export default function TimesheetProjectsPage() {
         </div>
 
         {viewMode === 'cards' ? (
-          <div>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h1 className="text-xl font-semibold">{labels.title}</h1>
+              <div className="flex gap-2">
+                <Button size="sm" variant="outline" disabled={isLoading || isRefreshing} onClick={handleRefresh}>
+                  {labels.actions.refresh}
+                </Button>
+                {canManageProjects ? (
+                  <Button asChild size="sm">
+                    <Link href="/backend/staff/time-tracking/projects/create">{labels.actions.add}</Link>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+            {tableToolbar}
             {isLoading ? (
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
                 {Array.from({ length: 6 }).map((_, idx) => (
@@ -1197,6 +1212,17 @@ export default function TimesheetProjectsPage() {
                 ))}
               </div>
             )}
+            {page > 1 || total > PAGE_SIZE || totalIsCapped ? (
+              <Pagination
+                page={page}
+                pageSize={PAGE_SIZE}
+                total={total}
+                totalIsCapped={totalIsCapped}
+                hasNextPage={totalIsCapped ? rows.length === PAGE_SIZE : undefined}
+                onPageChange={setPage}
+                showPageSize={false}
+              />
+            ) : null}
           </div>
         ) : (
           <DataTable<ProjectRow>

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import Link from 'next/link'
 import type { ObjectDetailProps } from '@open-mercato/shared/modules/messages/types'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -47,7 +48,7 @@ export function LeaveRequestDetail(props: ObjectDetailProps) {
   }, [props.actionTakenByUserId])
 
   return (
-    <div className="space-y-3 rounded border p-3">
+    <div className="space-y-3">
       <LeaveRequestPreview
         entityId={props.entityId}
         entityModule={props.entityModule}
@@ -61,7 +62,13 @@ export function LeaveRequestDetail(props: ObjectDetailProps) {
 
       {props.actions.length ? (
         <div className="flex flex-wrap gap-2">
-          {props.actions.map((action) => (
+          {props.actions.map((action) => action.href ? (
+            <Button key={action.id} size="sm" variant={action.variant ?? 'default'} asChild>
+              <Link href={action.href.replace('{entityId}', encodeURIComponent(props.entityId))}>
+                {t(action.labelKey ?? action.id, action.id)}
+              </Link>
+            </Button>
+          ) : (
             <Button
               key={action.id}
               type="button"

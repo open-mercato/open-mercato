@@ -25,7 +25,8 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async () => []),
+  findWithDecryption: jest.fn(async (em: { find: () => Promise<unknown[]> }, entity: { name: string }) =>
+    entity.name === 'StaffTimeTaskComment' ? em.find() : []),
 }))
 
 jest.mock('../../../../lib/support/portalTickets', () => ({

@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { activeTimesheetTimerQueryKey } from '../timesheets-ui/useActiveTimesheetTimer'
 import {
   DndContext,
   DragOverlay,
@@ -451,8 +452,6 @@ export function KanbanBoard({
       const columnCaches = queryClient.getQueriesData<ColumnCache>({
         queryKey: [...BOARD_QUERY_ROOT, 'column'],
       })
-      // The full pre-move picture. Restoring it wholesale is what puts the card back in
-      // its origin column on failure, regardless of how many columns the drag touched.
       const snapshot = columnCaches.map(([key, data]) => [key, data] as const)
 
       let sourceStatusId: string | null = null
@@ -525,8 +524,17 @@ export function KanbanBoard({
           invalidateBoard()
         })
         .catch((error: unknown) => {
-          // Card first: it goes back where it came from before anything else is decided.
-          for (const [key, data] of snapshot) queryClient.setQueryData(key, data)
+          // Roll back only this card. Other optimistic moves can share both columns.
+          for (const [key, data] of snapshot) {
+            if (!data) continue
+            const prior = data.items.findIndex((row) => readString(row, 'id') === taskId)
+            queryClient.setQueryData<ColumnCache>(key, (current) => {
+              if (!current) return current
+              const items = current.items.filter((row) => readString(row, 'id') !== taskId)
+              if (prior >= 0) items.splice(prior, 0, data.items[prior])
+              return { ...current, items, total: current.total + items.length - current.items.length }
+            })
+          }
           consumeOwnMove(taskId, targetStatusId)
           if (surfaceRecordConflict(error, t)) {
             // Somebody else moved this card. Refetch and let the conflict bar speak —
@@ -860,7 +868,7 @@ export function KanbanBoard({
             )
           }
         }
-        await runningTimerQuery.refetch()
+        await Promise.all([runningTimerQuery.refetch(), queryClient.invalidateQueries({ queryKey: activeTimesheetTimerQueryKey() })])
       } catch (error) {
         if (surfaceRecordConflict(error, t)) return
         flash(
@@ -871,7 +879,7 @@ export function KanbanBoard({
         )
       }
     },
-    [allTasks, retryCreateMutation, runCreateMutation, runningTimerQuery, selfStaffMemberId, t, timeProjectId],
+    [allTasks, queryClient, retryCreateMutation, runCreateMutation, runningTimerQuery, selfStaffMemberId, t, timeProjectId],
   )
 
   const handleStopTimer = React.useCallback(async () => {
@@ -891,7 +899,7 @@ export function KanbanBoard({
           retryLastMutation: retryCreateMutation,
         },
       })
-      await runningTimerQuery.refetch()
+      await Promise.all([runningTimerQuery.refetch(), queryClient.invalidateQueries({ queryKey: activeTimesheetTimerQueryKey() })])
       invalidateBoard()
     } catch (error) {
       if (surfaceRecordConflict(error, t)) return
@@ -902,7 +910,7 @@ export function KanbanBoard({
         'error',
       )
     }
-  }, [invalidateBoard, retryCreateMutation, runCreateMutation, runningTimerEntryId, runningTimerQuery, t])
+  }, [invalidateBoard, queryClient, retryCreateMutation, runCreateMutation, runningTimerEntryId, runningTimerQuery, t])
 
   // Never fold `loggedMinutes` inline: a parent's figure already contains its children's,
   // so the shared helper — which drops any row whose parent is in the same set — is the

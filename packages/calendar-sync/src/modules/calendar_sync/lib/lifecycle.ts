@@ -1,4 +1,5 @@
-import { acquireMeetingLocksOrdered } from './meeting-locks'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { acquireInteractionLocksOrdered, acquireMeetingLocksOrdered } from './meeting-locks'
 import { randomUUID } from 'node:crypto'
 import { IsolationLevel, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -299,7 +300,7 @@ export async function runFencedConnectionCleanup(
         reason: 'cleanup_failed',
         tenantId: input.tenantId,
         organizationId: precheck.organizationId,
-      })
+      }, { persistent: true, ...organizationEventScope({ tenantId: input.tenantId, organizationId: precheck.organizationId }) })
     }
     return { completed: false, capped: precheck.capped }
   }
@@ -329,17 +330,19 @@ export async function runFencedConnectionCleanup(
       deletedAt: null,
     }
     const batch = await trx.find(CalendarEventLink, scope, {
-      fields: ['id', 'icalUid'], orderBy: { id: 'asc' }, limit: CLEANUP_BATCH_SIZE,
+      fields: ['id', 'icalUid', 'interactionId'], orderBy: { id: 'asc' }, limit: CLEANUP_BATCH_SIZE,
     })
     const meetings = new Map(batch.map(link => [link.id, link.icalUid]))
     if (conn.organizationId) {
       await acquireMeetingLocksOrdered(trx, conn.organizationId, batch.flatMap(link => link.icalUid ? [link.icalUid] : []))
     }
+    const interactions = new Map(batch.map(link => [link.id, link.interactionId]))
+    await acquireInteractionLocksOrdered(trx, batch.flatMap(link => link.interactionId ? [link.interactionId] : []))
     const links = batch.length ? await trx.find(CalendarEventLink, {
       ...scope, id: { $in: [...meetings.keys()] },
     }, { refresh: true }) : []
     for (const link of links) {
-      if (link.icalUid !== meetings.get(link.id)) continue
+      if (link.icalUid !== meetings.get(link.id) || link.interactionId !== interactions.get(link.id)) continue
       const wasPrimary = link.isPrimary
       const interactionId = link.interactionId
 
@@ -367,6 +370,9 @@ export async function runFencedConnectionCleanup(
           nextPrimary.pendingWriteHash = link.pendingWriteHash
           nextPrimary.pendingWriteWasPristine = link.pendingWriteWasPristine
         }
+        link.syncedInteractionUpdatedAt = null
+        link.pendingWriteHash = null
+        link.pendingWriteWasPristine = null
       }
     }
 
@@ -427,9 +433,9 @@ export async function reconcileCalendarChannelLifecycle(
   let discoveredChannel: ChannelRowSnapshot | null = null
 
   if (existingCount === 0) {
-    // (1) Attempt-start transaction (channel FOR SHARE -> guarded setup insert -> setup FOR UPDATE)
+    // Serialize discovery attempts on the channel even when no setup row exists yet.
     const attemptStart = await runHubReadCommittedTx(deps.em, async (trx) => {
-      const channel = await readChannelRow(trx, input.channelId, input.tenantId, LockMode.PESSIMISTIC_READ)
+      const channel = await readChannelRow(trx, input.channelId, input.tenantId, LockMode.PESSIMISTIC_WRITE)
       if (!channel || channel.deletedAt || channel.status !== 'connected') {
         return { shouldDiscover: false as const }
       }

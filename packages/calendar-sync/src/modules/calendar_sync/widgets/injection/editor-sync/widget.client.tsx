@@ -1,5 +1,7 @@
 'use client'
 
+import { sanitizeExternalHttpUrl } from '../../../lib/external-url'
+
 import * as React from 'react'
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
@@ -28,6 +30,7 @@ type LinkConnectionOption = {
 }
 
 type LinkPayload = {
+  readOnly?: boolean
   connections: LinkConnectionOption[]
   link: {
     id: string
@@ -167,6 +170,7 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
         flash(t('calendar_sync.errors.loadConnectionsFailed'), 'error')
         return
       }
+      if (options.readOnly) return
       const intent = data && dirty
         ? { connectionId, pushEnabled, conferenceRequested, notifyAttendees }
         : initialLinkIntent(options, !interactionId)
@@ -209,6 +213,7 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
   }, [context, saveLinkIntent])
 
   const selectedConn = data?.connections.find((c) => c.id === connectionId) ?? null
+  const htmlLink = sanitizeExternalHttpUrl(data?.link?.htmlLink)
   const lastError = data?.link?.lastError
   const syncError = lastError === 'outbound_provider_unavailable'
     ? t('calendar_sync.editor.providerUnavailable')
@@ -218,7 +223,7 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
         ? t('calendar_sync.editor.syncError')
         : null
   const isReadOnlyAttendee = Boolean(
-    data?.link && (!data.link.isPrimary || (data.link.origin === 'provider' && !data.link.isOrganizer)),
+    data?.readOnly || (data?.link && (!data.link.isPrimary || (data.link.origin === 'provider' && !data.link.isOrganizer))),
   )
 
   return (
@@ -236,8 +241,8 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
         <div className="space-y-3 border-t border-border px-4 py-3 text-sm">
           {!current ? (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Spinner className="size-3.5" />
-              <span>{t('calendar_sync.connections.loading', 'Loading calendar connections…')}</span>
+              <Spinner className="size-4" />
+              <span>{t('calendar_sync.editor.loading', 'Loading calendar sync preferences…')}</span>
             </div>
           ) : !data ? (
             <Alert status="error">
@@ -280,7 +285,7 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
 
               {data.link?.conferencePending ? (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Spinner className="size-3.5" />
+                  <Spinner className="size-4" />
                   <span>{t('calendar_sync.editor.creatingConference', 'Creating video meeting link…')}</span>
                 </div>
               ) : null}
@@ -357,15 +362,15 @@ export function CalendarSyncEditorField({ context, disabled }: CalendarSyncEdito
                 </div>
               ) : null}
 
-              {data.link?.htmlLink ? (
+              {htmlLink ? (
                 <div>
                   <a
-                    href={data.link.htmlLink}
+                    href={htmlLink}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
                   >
-                    <ExternalLink className="size-3.5" aria-hidden />
+                    <ExternalLink className="size-4" aria-hidden />
                     <span>{t('calendar_sync.external.openInProvider', 'Open in external calendar')}</span>
                   </a>
                 </div>

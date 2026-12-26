@@ -1,21 +1,22 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { LockMode } from '@mikro-orm/core'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../data/entities'
 import { staffTimeEntrySegmentCreateSchema } from '../../../../../data/validators'
-import { assertTimeEntryUnlocked } from '../../../../../commands/timesheets-entries'
+import { saveTimeEntrySegment } from '../../../../../commands/timesheets-segments'
 import { getOwnStaffMemberIds } from '../../../../../lib/staffMemberResolver'
 import { assertTimeEntrySegmentRangeOrdered } from '../../../../../lib/timesheets/timeEntrySegmentRange'
 import {
@@ -53,7 +54,7 @@ export async function POST(req: Request) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, { error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.') })
     }
@@ -99,7 +100,7 @@ export async function POST(req: Request) {
         auth,
         organizationScope: scope,
         selectedOrganizationId: organizationId,
-        organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+        organizationIds: scope?.filterIds ?? null,
         request: req,
       },
       translate,
@@ -119,6 +120,7 @@ export async function POST(req: Request) {
         requestHeaders: req.headers,
         mutationPayload: input as unknown as Record<string, unknown>,
       },
+      [], scope,
     )
     if (!guardResult.ok) {
       return NextResponse.json(
@@ -127,37 +129,20 @@ export async function POST(req: Request) {
       )
     }
 
-    // Create the segment inside a single transaction with a PESSIMISTIC_WRITE
-    // lock on the parent time entry row, so segment writes serialize against
-    // concurrent timer-stop / segment mutations that recompute the entry from a
-    // shared snapshot (issue #2416).
-    const segment = await em.transactional(async (trx) => {
-      const lockedEntry = await findOneWithDecryption(
-        trx,
-        StaffTimeEntry,
-        { id: entryId, tenantId, organizationId, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
-        scopeCtx,
-      )
-      if (!lockedEntry) {
-        throw new CrudHttpError(404, { error: translate('staff.timesheets.errors.entryNotFound', 'Time entry not found.') })
-      }
-
-      assertTimeEntryUnlocked(lockedEntry, translate)
-
-      const segmentData = {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-        timeEntryId: input.timeEntryId,
-        startedAt: input.startedAt,
-        endedAt: input.endedAt ?? null,
-        segmentType: input.segmentType,
-      }
-      const created = trx.create(StaffTimeEntrySegment, segmentData as never)
-
-      await trx.flush()
-      return created
-    })
+    const { result } = await (container.resolve('commandBus') as CommandBus).execute<unknown, StaffTimeEntrySegment>(
+      saveTimeEntrySegment.id,
+      {
+        input: {
+          ...input, ...guardResult.modifiedPayload, tenantId, organizationId, operation: 'create',
+          timeEntryId: entry.id,
+        },
+        ctx: {
+          container, auth, organizationScope: scope, selectedOrganizationId: organizationId,
+          organizationIds: scope?.filterIds ?? null, request: req,
+        },
+      },
+    )
+    const segment = result
 
     if (guardResult.afterSuccessCallbacks.length) {
       await runStaffMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
@@ -179,6 +164,7 @@ export async function POST(req: Request) {
       organizationId,
     }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
       logger.error('staff.timesheets emit time_entry_segment.created failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_entry_segment_created_failed' })
     })
 
     return session.respond(201, {
@@ -195,9 +181,10 @@ export async function POST(req: Request) {
     }
     const { translate } = await resolveTranslations()
     logger.error('staff.timesheets.time-entries.segments.create failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entries_segments_create_failed' })
     return NextResponse.json(
       { error: translate('staff.timesheets.errors.segmentCreate', 'Failed to create time entry segment.') },
-      { status: 400 },
+      { status: 500 },
     )
   }
 }

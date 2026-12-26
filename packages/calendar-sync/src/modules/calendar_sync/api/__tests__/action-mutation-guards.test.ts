@@ -98,6 +98,7 @@ function request(body: Record<string, unknown>) {
 beforeEach(() => {
   jest.resetAllMocks()
   mockAuth.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+  mockNativeUpdate.mockResolvedValue(1)
   mockOwnedConnection.mockResolvedValue({ id: resourceId })
   mockReadChannelRow.mockResolvedValue({
     id: channelId,
@@ -151,7 +152,7 @@ it('retries the originally guarded channel and invokes afterSuccess only after e
 
   expect(response.status).toBe(202)
   expect(mockReadChannelRow).toHaveBeenCalledWith(expect.anything(), channelId, tenantId, expect.anything())
-  expect(mockEnqueueLifecycleReconcile).toHaveBeenCalledWith({ channelId, tenantId }, undefined)
+  expect(mockEnqueueLifecycleReconcile).toHaveBeenCalledWith({ channelId, tenantId, organizationId }, undefined)
   expect(mockAfterSuccess).toHaveBeenCalledTimes(1)
   expect(mockAfterSuccess.mock.invocationCallOrder[0]).toBeGreaterThan(mockEnqueueLifecycleReconcile.mock.invocationCallOrder[0])
 })
@@ -186,6 +187,15 @@ it('applies guarded promotion changes without changing the event or manufacturin
   }))
   expect(mockAfterSuccess).toHaveBeenCalledTimes(1)
   expect(mockAfterSuccess.mock.invocationCallOrder[0]).toBeGreaterThan(mockExecute.mock.invocationCallOrder[0])
+})
+
+it.each([false, true])('accepts legacy confirmPrivate=%s without granting sharing consent', async (confirmPrivate) => {
+  mockExecute.mockRejectedValue(new CrudHttpError(404, { code: 'not_found' }))
+  installGuard('calendar_sync.external_event')
+  const response = await promoteEvent(request({ confirmPrivate }), { params: { id: resourceId } })
+  expect(response.status).toBe(404)
+  expect(mockExecute.mock.calls[0][1].input).toEqual({ externalEventId: resourceId })
+  expect(mockAfterSuccess).not.toHaveBeenCalled()
 })
 
 it('does not run promotion success callbacks when the command rejects the write', async () => {
@@ -232,7 +242,7 @@ it('releases the exact full-sync reservation and fails progress if the queue rej
   expect(response.status).toBe(500)
   expect(mockNativeUpdate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
     id: resourceId, userId, tenantId, organizationId, fullResyncRequestedAt: expect.any(Date),
-  }), { fullResyncRequestedAt: null, fullResyncProgressJobId: null })
+  }), expect.objectContaining({ fullResyncRequestedAt: null, fullResyncProgressJobId: null }))
   expect(mockFailJob).toHaveBeenCalledWith(otherId, expect.anything(), { tenantId, organizationId, userId })
 })
 
@@ -250,4 +260,34 @@ it('reuses dispatcher auth and queues a full sync when progress creation fails',
   expect(response.status).toBe(202)
   expect(await response.json()).toEqual({ queued: true })
   expect(mockEnqueueInboundSync).toHaveBeenCalledWith({ connectionId: resourceId, tenantId })
+})
+
+it('does not reserve progress when the database transaction rolls back', async () => {
+  mockFindOne.mockResolvedValue({ id: resourceId, channelId, tenantId, organizationId, status: 'active' })
+  mockFlush.mockRejectedValueOnce(new Error('database transaction failed'))
+  const response = await runConnection(request({ id: resourceId, mode: 'full' }))
+  expect(response.status).toBe(500)
+  expect(mockCreateJob).not.toHaveBeenCalled()
+  expect(mockEnqueueInboundSync).not.toHaveBeenCalled()
+})
+
+it('restores a retryable error only for the same lease if enqueue fails', async () => {
+  mockFindOne.mockResolvedValue({
+    id: resourceId, channelId, tenantId, organizationId, status: 'error', leaseEpoch: '3',
+    lastError: 'sync_failed', statusChangedAt: new Date(0), consecutiveFailures: 5,
+  })
+  mockEnqueueInboundSync.mockRejectedValue(new Error('queue unavailable'))
+  const response = await runConnection(request({ id: resourceId, mode: 'incremental' }))
+  expect(response.status).toBe(500)
+  expect(mockNativeUpdate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    id: resourceId, leaseEpoch: '3', status: 'active', statusChangedAt: expect.any(Date),
+  }), expect.objectContaining({ status: 'error', lastError: 'sync_failed', consecutiveFailures: 5 }))
+})
+
+it('checks retry against the selected organization instead of the home organization', async () => {
+  mockAuth.mockResolvedValue({ sub: userId, tenantId, orgId: otherId })
+  mockReadChannelRow.mockResolvedValueOnce({ id: channelId, userId, tenantId, organizationId: otherId, status: 'connected' })
+  const response = await retrySetup(request({ channelId }))
+  expect(response.status).toBe(404)
+  expect(mockEnqueueLifecycleReconcile).not.toHaveBeenCalled()
 })

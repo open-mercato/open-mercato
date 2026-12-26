@@ -41,6 +41,7 @@ export type HubCommandRunner = {
 }
 
 export type HubInteractionReader = {
+  resolveCustomerLinks?: (input: { tenantId: string; organizationId: string; ids: string[] }) => Promise<Array<{ id: string; type: string; label: string }>>
   resolvePersonLabels?: (input: { tenantId: string; organizationId: string; personIds: string[] }) => Promise<Record<string, string>>
   findById(input: {
     interactionId: string
@@ -129,7 +130,7 @@ export async function demoteInteractionToExternal(
       organizationId: input.organizationId,
       interactionId: input.interactionId,
       deletedAt: null,
-    })
+    }, { refresh: true })
     const activeLinks = links.filter((l) => l.state !== 'unlinked' && l.state !== 'deleting')
     if (activeLinks.length === 0) {
       return { proceed: false as const, reason: 'already_unlinked', linkIds: [] as string[] }
@@ -211,17 +212,13 @@ export async function demoteInteractionToExternal(
   // Step (c): move demoting links to external placement and record replace intents
   const replaceRequests: Array<{ connectionId: string; linkId: string }> = []
   await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-    const links = await trx.find(
-      CalendarEventLink,
-      {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-        id: { $in: prepared.linkIds },
-        deletedAt: null,
-      },
-      { populate: ['connection'] },
-    )
-    await lockMeetingAndInteraction(trx, input.organizationId, input.interactionId, links)
+    const where = {
+      tenantId: input.tenantId, organizationId: input.organizationId, interactionId: input.interactionId,
+      id: { $in: prepared.linkIds }, deletedAt: null,
+    }
+    const before = await trx.find(CalendarEventLink, where)
+    await lockMeetingAndInteraction(trx, input.organizationId, input.interactionId, before)
+    const links = await trx.find(CalendarEventLink, where, { populate: ['connection'], refresh: true })
 
     for (const link of links) {
       if (link.state !== 'demoting') continue
@@ -317,7 +314,7 @@ export async function handleUserDeletedInteraction(
         interactionId: input.interactionId,
         deletedAt: null,
       },
-      { populate: ['connection'] },
+      { populate: ['connection'], refresh: true },
     )
 
     // Check idempotency against deletionMarker
@@ -452,7 +449,7 @@ export async function handleInteractionRestored(
           { detachedFromInteractionId: input.interactionId },
         ],
       },
-      { populate: ['connection'] },
+      { populate: ['connection'], refresh: true },
     )
 
     // Find owning-delete link
@@ -586,16 +583,16 @@ export async function mergeUidCollision(
 
   // Step (1): decide outcome under both interaction locks, clear duplicate primary, move links, update surviving icalUid
   const step1 = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-    const survivingPrimary = await trx.findOne(CalendarEventLink, {
+    const before = await trx.findOne(CalendarEventLink, {
       id: input.survivingPrimaryLinkId,
       tenantId: input.tenantId,
       organizationId: input.organizationId,
       deletedAt: null,
     }, { populate: ['connection'] })
-    if (!survivingPrimary) {
+    if (!before) {
       return { outcome: 'keep' as const, movedLinkIds: [] as string[], unionPersonIds: [] as string[], dupUpdatedAt: null as Date | null }
     }
-    const oldUid = survivingPrimary.icalUid
+    const oldUid = before.icalUid
     await acquireMeetingLocksOrdered(
       trx,
       input.organizationId,
@@ -605,6 +602,14 @@ export async function mergeUidCollision(
       input.survivingInteractionId,
       input.duplicateInteractionId,
     ])
+
+    const survivingPrimary = await trx.findOne(CalendarEventLink, {
+      id: input.survivingPrimaryLinkId, tenantId: input.tenantId, organizationId: input.organizationId,
+      interactionId: input.survivingInteractionId, isPrimary: true, deletedAt: null,
+    }, { populate: ['connection'], refresh: true })
+    if (!survivingPrimary || survivingPrimary.icalUid !== oldUid) {
+      return { outcome: 'keep' as const, movedLinkIds: [] as string[], unionPersonIds: [] as string[], dupUpdatedAt: null as Date | null }
+    }
 
     const interrupted = await trx.find(CalendarEventLink, {
       tenantId: input.tenantId, organizationId: input.organizationId, deletedAt: null,

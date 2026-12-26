@@ -178,13 +178,11 @@ describe('planner.availability.weekly.replace — document-aggregate optimistic 
     expect(ruleSet.updatedAt.toISOString()).not.toBe(CURRENT)
   })
 
-  it('still proceeds when a deleted rule set has no client token (legacy behavior)', async () => {
+  it('prevents orphan rows even when the deleted parent has no client token', async () => {
     const em = makeEm(null)
     const ctx = makeCtx(em, null)
 
-    const result = await handler!.execute(buildInput(), ctx as never)
-
-    expect(result).toEqual({ ok: true })
-    expect(em.flush).toHaveBeenCalled()
+    await expect(handler!.execute(buildInput(), ctx as never)).rejects.toMatchObject({ status: 404 })
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

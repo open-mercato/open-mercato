@@ -1,3 +1,5 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -68,6 +70,7 @@ export default async function handle(
   payload: TimeReportClosedPayload,
   ctx: ResolverContext,
 ): Promise<void> {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('notifications')) return
   try {
     const reportId = readId(payload?.reportId, payload?.id)
     const tenantId = readId(payload?.tenantId)
@@ -112,5 +115,7 @@ export default async function handle(
       subscriber: metadata.id,
       err,
     })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_report_approved_notification_failed' })
+    throw err
   }
 }

@@ -3,11 +3,16 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const mockFindWithDecryption = jest.fn()
-const mockResolveCustomersRequestContext = jest.fn()
-const mockResolveAuthActorId = jest.fn(() => 'user-actor')
+const mockResolveAssignableStaffContext = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
 const mockResolveFeatureOrganizationAccess = jest.fn()
 const mockResolveFeatureCheckContext = jest.fn()
+const mockIsModuleEnabled = jest.fn()
+
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  hasEnabledModulesRegistry: () => true,
+  isModuleEnabled: (moduleId: string) => mockIsModuleEnabled(moduleId),
+}))
 
 function resolveTestService(token: string) {
   if (token !== 'rbacService') return null
@@ -18,7 +23,7 @@ function resolveTestService(token: string) {
 }
 
 function useAllOrganizationsScope(visibleIds: string[] | null, homeOrganizationId: string | null) {
-  mockResolveCustomersRequestContext.mockResolvedValueOnce({
+  mockResolveAssignableStaffContext.mockResolvedValueOnce({
     container: { resolve: resolveTestService },
     em: {},
     auth: { sub: 'user-actor', tenantId: 'tenant-1', orgId: homeOrganizationId },
@@ -41,23 +46,23 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveFeatureCheckContext: (...args: unknown[]) => mockResolveFeatureCheckContext(...args),
 }))
 
-jest.mock('@open-mercato/core/modules/customers/lib/interactionRequestContext', () => ({
-  resolveCustomersRequestContext: jest.fn((...args: unknown[]) =>
-    mockResolveCustomersRequestContext(...args),
-  ),
-  resolveAuthActorId: jest.fn((...args: unknown[]) => mockResolveAuthActorId(...args)),
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(async () => ({ dispose: jest.fn() })),
+}))
+
+jest.mock('../../../../lib/assignableStaffContext', () => ({
+  resolveAssignableStaffContext: (...args: unknown[]) => mockResolveAssignableStaffContext(...args),
 }))
 
 describe('staff assignable team-members route', () => {
   beforeEach(() => {
+    mockIsModuleEnabled.mockReset().mockReturnValue(true)
     mockFindWithDecryption.mockReset()
-    mockResolveCustomersRequestContext.mockReset()
-    mockResolveAuthActorId.mockReset()
-    mockResolveAuthActorId.mockReturnValue('user-actor')
+    mockResolveAssignableStaffContext.mockReset()
     mockUserHasAllFeatures.mockReset()
     mockResolveFeatureOrganizationAccess.mockReset()
     mockResolveFeatureCheckContext.mockReset()
-    mockResolveCustomersRequestContext.mockResolvedValue({
+    mockResolveAssignableStaffContext.mockResolvedValue({
       container: { resolve: resolveTestService },
       em: {},
       auth: {
@@ -68,6 +73,17 @@ describe('staff assignable team-members route', () => {
       scope: { selectedId: 'org-1', filterIds: ['org-1', 'child-org'], allowedIds: null, tenantId: 'tenant-1' },
       selectedOrganizationId: 'org-1',
     })
+  })
+
+  it('rejects stale grants when the CRM module is disabled', async () => {
+    mockIsModuleEnabled.mockReturnValue(false)
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    const { GET } = await import('../route')
+    const response = await GET(new Request('http://localhost/api/staff/team-members/assignable'))
+    expect(response.status).toBe(403)
+    expect(mockIsModuleEnabled).toHaveBeenCalledWith('customers')
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
   it('allows customer role managers to load assignable staff without staff.view', async () => {
@@ -119,9 +135,10 @@ describe('staff assignable team-members route', () => {
       deletedAt: null,
       isActive: true,
     })
-    for (const [, , where] of mockFindWithDecryption.mock.calls.slice(1)) {
-      expect(where).toMatchObject({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } })
-    }
+    expect(mockFindWithDecryption.mock.calls[0][3]).toMatchObject({ limit: 200, offset: 0 })
+    expect(mockFindWithDecryption.mock.calls[1][2]).toMatchObject({ tenantId: 'tenant-1', deletedAt: null })
+    expect(mockFindWithDecryption.mock.calls[1][2]).not.toHaveProperty('organizationId')
+    expect(mockFindWithDecryption.mock.calls[2][2]).toMatchObject({ tenantId: 'tenant-1', organizationId: { $in: ['org-1'] } })
     expect(body.items).toEqual([
       {
         id: '11111111-1111-1111-1111-111111111111',
@@ -287,7 +304,7 @@ describe('staff assignable team-members route', () => {
 
   it.each(['request', 'feature'])('returns a retryable 503 when %s scope resolution fails', async (stage) => {
     if (stage === 'request') {
-      mockResolveCustomersRequestContext.mockRejectedValueOnce(new Error('Scope unavailable'))
+      mockResolveAssignableStaffContext.mockRejectedValueOnce(new Error('Scope unavailable'))
     } else {
       useAllOrganizationsScope(null, null)
       mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false })

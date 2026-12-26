@@ -30,6 +30,7 @@ describe('staff availability windows', () => {
       rrule: 'DTSTART:20260316T130000Z\nDURATION:PT8H\nRRULE:FREQ=WEEKLY',
       exdates: [],
     }]
+    expect(build({ range, memberRules: ruleSetRules })).toEqual(build({ range, ruleSetRules }))
     expect(build({ range, ruleSetRules })).toEqual([
       { kind: 'unavailable', start: '2026-03-09T00:00:00.000Z', end: '2026-03-09T13:00:00.000Z' },
       { kind: 'unavailable', start: '2026-03-09T21:00:00.000Z', end: '2026-03-10T00:00:00.000Z' },
@@ -74,6 +75,11 @@ describe('staff availability windows', () => {
       unavailabilityReasonValue: reason,
     }]
     expect(build({ range, leaveRequests, memberRules, canReadPlannerReasons: true })).toEqual([{ kind: 'leave', start, end }])
+    const duration = (+utc(end) - +utc(start)) / 3600000
+    const dtStart = start.replace(/[-:]/g, '').replace('.000Z', 'Z')
+    const localMirror = { ...memberRules[0], unavailabilityReasonValue: null,
+      rrule: 'DTSTART:' + dtStart + '\nDURATION:PT' + duration + 'H\nRRULE:FREQ=DAILY;COUNT=1' }
+    expect(build({ range, leaveRequests, memberRules: [localMirror] })).toEqual([{ kind: 'leave', start, end }])
     expect(build({ range, leaveRequests, memberRules, canReadLeaveReasons: true })).toEqual([{ kind: 'leave', start, end, reason }])
   })
 

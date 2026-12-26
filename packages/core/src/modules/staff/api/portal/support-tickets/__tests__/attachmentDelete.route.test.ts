@@ -7,12 +7,8 @@ const mockRunAfterSuccess = jest.fn()
 const mockLoadPortalAttachmentsApi = jest.fn()
 const mockEmitAttachmentActivity = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
-const mockEmitCrudSideEffects = jest.fn()
-const mockRemoveAttachmentRecord = jest.fn()
-const mockDriverDelete = jest.fn()
-const mockResolveForAttachmentRecord = jest.fn()
-let useResolveForAttachmentRecord = false
-const mockClearThumbnails = jest.fn()
+const mockRelease = jest.fn()
+const mockReadTags = jest.fn()
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -39,10 +35,6 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
 
-jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
-  emitCrudSideEffects: (...args: unknown[]) => mockEmitCrudSideEffects(...args),
-}))
-
 jest.mock('../../../../lib/support/portalTickets', () => ({
   PORTAL_SUPPORT_TICKETS_VIEW_FEATURE: 'portal.support_tickets.view',
   PORTAL_SUPPORT_TICKETS_MANAGE_FEATURE: 'portal.support_tickets.manage',
@@ -59,7 +51,7 @@ jest.mock('../../../../lib/support/portalAttachments', () => ({
   loadPortalAttachmentsApi: (...args: unknown[]) => mockLoadPortalAttachmentsApi(...args),
   listCustomerVisibleAttachments: jest.fn(),
   portalAttachmentAuth: jest.fn(),
-  readAttachmentTags: jest.fn(() => ['customer-visible', `customer-upload:${CUSTOMER_USER_ID}`]),
+  readAttachmentTags: (...args: unknown[]) => mockReadTags(...args),
   serializePortalAttachment: jest.fn(),
   portalSupportAttachmentItemSchema: jest.requireActual('zod').z.object({}).passthrough(),
 }))
@@ -70,23 +62,14 @@ jest.mock('../../../../lib/support/supportActivity', () => ({
 
 import { DELETE as deleteAttachment } from '../[id]/attachments/route'
 
-const dataEngine = { flushOrmEntityChanges: jest.fn(async () => {}) }
-const em = { remove: jest.fn(() => ({ flush: jest.fn() })) }
+const em = {}
 const scope = {
   auth: { sub: CUSTOMER_USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
   tenantId: TENANT_ID,
   organizationId: ORG_ID,
   container: {
     resolve: jest.fn((token: string) => {
-      if (token === 'storageDriverFactory') {
-        return useResolveForAttachmentRecord
-          ? {
-              resolveForAttachmentRecord: mockResolveForAttachmentRecord,
-              resolveForPartition: jest.fn(),
-            }
-          : { resolveForPartition: async () => ({ delete: mockDriverDelete }) }
-      }
-      if (token === 'dataEngine') return dataEngine
+      if (token === 'attachmentService') return { releaseScoped: mockRelease }
       return undefined
     }),
   },
@@ -110,83 +93,65 @@ function deleteRequest(): Request {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  useResolveForAttachmentRecord = false
-  mockResolveForAttachmentRecord.mockResolvedValue({ delete: mockDriverDelete })
+  mockReadTags.mockReturnValue(['customer-visible', 'customer-upload:' + CUSTOMER_USER_ID])
+  mockRelease.mockResolvedValue(undefined)
   mockResolveScope.mockResolvedValue(scope)
   mockLoadOwnedTicket.mockResolvedValue({ task: { id: TASK_ID }, ticket: { id: 'ticket-1' } })
   mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess: mockRunAfterSuccess })
   mockFindOneWithDecryption.mockResolvedValue(attachment)
-  mockClearThumbnails.mockResolvedValue(undefined)
-  mockLoadPortalAttachmentsApi.mockResolvedValue({
-    Attachment: class {},
-    removeAttachmentRecord: mockRemoveAttachmentRecord,
-    clearAttachmentThumbnailCache: mockClearThumbnails,
-    attachmentCrudEvents: {},
-    attachmentCrudIndexer: {},
-  })
+  mockLoadPortalAttachmentsApi.mockResolvedValue({ Attachment: class {} })
 })
 
 describe('portal support ticket attachment delete', () => {
-  it('removes the row through removeAttachmentRecord so its document structure is purged', async () => {
-    mockRemoveAttachmentRecord.mockResolvedValue({ removed: true, releaseStorage: true })
-
+  it('pins the exact owner, visibility and uploader through the scoped removal transaction', async () => {
     const response = await deleteAttachment(deleteRequest())
-
     expect(response.status).toBe(200)
-    expect(mockRemoveAttachmentRecord).toHaveBeenCalledWith(em, attachment)
-    expect(em.remove).not.toHaveBeenCalled()
-    expect(mockDriverDelete).toHaveBeenCalledWith('support', 'support/file.pdf')
-    expect(mockEmitCrudSideEffects).toHaveBeenCalledWith(expect.objectContaining({ action: 'deleted', entity: attachment }))
+    expect(mockRelease).toHaveBeenCalledWith({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      attachmentId: ATTACHMENT_ID,
+      expectedOwner: { entityId: 'staff:staff_time_task', recordId: TASK_ID },
+      expectedAssignment: { type: 'staff:staff_time_task', id: TASK_ID },
+      expectedPartitionCode: 'support',
+      expectedTags: ['customer-visible', 'customer-upload:' + CUSTOMER_USER_ID],
+    }, { em })
     expect(mockEmitAttachmentActivity).toHaveBeenCalledWith(
-      { id: TASK_ID },
-      { id: 'ticket-1' },
-      'attachment_removed',
-      ATTACHMENT_ID,
+      { id: TASK_ID }, { id: 'ticket-1' }, 'attachment_removed', ATTACHMENT_ID,
     )
   })
 
-  it('keeps the stored bytes when another attachment row still references them', async () => {
-    mockRemoveAttachmentRecord.mockResolvedValue({ removed: true, releaseStorage: false })
-
-    const response = await deleteAttachment(deleteRequest())
-
-    expect(response.status).toBe(200)
-    expect(mockDriverDelete).not.toHaveBeenCalled()
-    expect(mockEmitCrudSideEffects).toHaveBeenCalledTimes(1)
+  it('refuses another uploader before invoking the service', async () => {
+    mockReadTags.mockReturnValue(['customer-visible', 'customer-upload:someone-else'])
+    expect((await deleteAttachment(deleteRequest())).status).toBe(403)
+    expect(mockRelease).not.toHaveBeenCalled()
   })
 
-  it('answers 404 with no side effects when a concurrent request already removed the row', async () => {
-    mockRemoveAttachmentRecord.mockResolvedValue({ removed: false, releaseStorage: false })
-
+  it('answers 404 with no side effects on a concurrent unshare or removal', async () => {
+    const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+    mockRelease.mockRejectedValueOnce(new CrudHttpError(404, { error: 'Attachment not found' }))
     const response = await deleteAttachment(deleteRequest())
-
     expect(response.status).toBe(404)
-    expect(mockClearThumbnails).not.toHaveBeenCalled()
-    expect(mockDriverDelete).not.toHaveBeenCalled()
-    expect(mockEmitCrudSideEffects).not.toHaveBeenCalled()
     expect(mockEmitAttachmentActivity).not.toHaveBeenCalled()
     expect(mockRunAfterSuccess).not.toHaveBeenCalled()
   })
 
-  it('prefers resolveForAttachmentRecord and fails closed with 503 before DB removal on storage configuration errors', async () => {
-    const { AttachmentStorageConfigurationError } = await import('@open-mercato/core/modules/attachments/lib/drivers/storageValidation')
-    useResolveForAttachmentRecord = true
-    mockResolveForAttachmentRecord.mockRejectedValueOnce(new AttachmentStorageConfigurationError('edition_unavailable'))
+  it('does not report success when the provider fails', async () => {
+    mockRelease.mockRejectedValueOnce(new Error('storage service unavailable'))
+    expect((await deleteAttachment(deleteRequest())).status).toBe(500)
+    expect(mockEmitAttachmentActivity).not.toHaveBeenCalled()
+    expect(mockRunAfterSuccess).not.toHaveBeenCalled()
+  })
 
+  it('fails closed with 503 on storage configuration errors', async () => {
+    const { AttachmentStorageConfigurationError } = await import('@open-mercato/core/modules/attachments')
+    mockRelease.mockRejectedValueOnce(new AttachmentStorageConfigurationError('edition_unavailable'))
     const response = await deleteAttachment(deleteRequest())
-
     expect(response.status).toBe(503)
     expect(await response.json()).toEqual({
       error: 'Attachment storage configuration is unavailable.',
       code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID',
       reason: 'edition_unavailable',
     })
-    expect(mockResolveForAttachmentRecord).toHaveBeenCalledWith(
-      { partitionCode: 'support', storageDriver: 'local' },
-      { tenantId: TENANT_ID, organizationId: ORG_ID },
-    )
-    expect(mockRemoveAttachmentRecord).not.toHaveBeenCalled()
-    expect(mockDriverDelete).not.toHaveBeenCalled()
     expect(mockRunAfterSuccess).not.toHaveBeenCalled()
   })
 })

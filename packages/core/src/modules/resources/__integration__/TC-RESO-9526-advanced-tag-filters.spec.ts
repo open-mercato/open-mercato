@@ -5,7 +5,7 @@ import { deleteGeneralEntityIfExists, expectId, getTokenContext, readJsonSafe } 
 
 const tagsPath = '/api/resources/tags'
 
-test('resource tag search intersects an advanced organization filter in the ORM list', async ({ request }) => {
+test('resource tag search intersects an advanced organization filter in the scoped list', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')
   const { organizationId } = getTokenContext(token)
   expect(organizationId).toBeTruthy()

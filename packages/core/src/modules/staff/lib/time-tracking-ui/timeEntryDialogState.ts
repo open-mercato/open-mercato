@@ -415,7 +415,7 @@ export function describeTaskOption(task: TaskOption, project: ProjectOption | nu
   const label = [task.title, project?.customerName ?? null, project?.name ?? null]
     .filter((part): part is string => !!part && part.trim().length > 0)
     .join(' — ')
-  return task.reference ? `${task.reference} · ${label}` : label
+  return task.reference ? `${task.reference}, ${label}` : label
 }
 
 export type OverlapEntry = {

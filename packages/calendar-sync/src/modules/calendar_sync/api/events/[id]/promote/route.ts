@@ -47,8 +47,12 @@ export async function POST(
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.invalidBody') }, { status: 400 })
   }
 
+  const input: Record<string, unknown> = body && typeof body === 'object' ? { ...body } : {}
+  // Older clients sent confirmPrivate. This flag never granted permission to share.
+  // Only confirmSharePrivate is an explicit opt-in.
+  if (typeof input.confirmPrivate === 'boolean') delete input.confirmPrivate
   const parsedBody = calendarExternalEventPromoteSchema.safeParse({
-    ...(body && typeof body === 'object' ? (body as Record<string, unknown>) : {}),
+    ...input,
     externalEventId: parsedParams.data.id,
   })
   if (!parsedBody.success) {

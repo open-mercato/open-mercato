@@ -1,5 +1,6 @@
 "use client"
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import * as React from 'react'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/resources/extension-points'
@@ -13,7 +14,12 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
+import type { SortingState } from '@tanstack/react-table'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { fetchResourceTypeOptions } from '../../../components/resourceTypeOptions'
+import { useResourcePermissions } from '../../../components/useResourcePermissions'
+import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import type { FilterDef, FilterOption, FilterValues } from '@open-mercato/ui/backend/FilterOverlay'
@@ -67,10 +73,6 @@ type ResourcesResponse = {
   totalIsCapped?: boolean
 }
 
-type ResourceTypesResponse = {
-  items: Array<Record<string, unknown>>
-}
-
 type ResourceListMutationContext = {
   formId: string
   resourceKind: string
@@ -88,7 +90,10 @@ export default function ResourcesResourcesPage() {
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [resourceTypes, setResourceTypes] = React.useState<Map<string, ResourceTypeRow>>(new Map())
-  const [canManage, setCanManage] = React.useState(false)
+  const { canManage } = useResourcePermissions()
+  const dictionariesEnabled = useModuleEnabled('dictionaries')
+  const [sorting, setSorting] = React.useState<SortingState>([{ id: 'name', desc: false }])
+  const [reloadToken, setReloadToken] = React.useState(0)
   const [tagOptions, setTagOptions] = React.useState<FilterOption[]>([])
   const scopeVersion = useOrganizationScopeVersion()
   const t = useT()
@@ -137,32 +142,9 @@ export default function ResourcesResourcesPage() {
 
   React.useEffect(() => {
     let cancelled = false
-    async function loadPermissions() {
-      try {
-        const call = await apiCall<{ granted?: string[]; ok?: boolean }>('/api/auth/feature-check', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ features: ['resources.manage_resources'] }),
-        })
-        if (!cancelled) {
-          const granted = Array.isArray(call.result?.granted) ? call.result?.granted : []
-          setCanManage(call.result?.ok === true || granted.includes('resources.manage_resources'))
-        }
-      } catch {
-        if (!cancelled) setCanManage(false)
-      }
-    }
-    loadPermissions()
-    return () => { cancelled = true }
-  }, [])
-
-  React.useEffect(() => {
-    let cancelled = false
     async function loadResourceTypes() {
       try {
-        const params = new URLSearchParams({ page: '1', pageSize: '100' })
-        const call = await apiCall<ResourceTypesResponse>(`/api/resources/resource-types?${params.toString()}`)
-        const items = Array.isArray(call.result?.items) ? call.result.items : []
+        const items = await fetchResourceTypeOptions<Record<string, unknown>>(() => cancelled)
         const map = new Map<string, ResourceTypeRow>()
         for (const item of items) {
           const raw = item as Record<string, unknown>
@@ -186,7 +168,8 @@ export default function ResourcesResourcesPage() {
           })
         }
         if (!cancelled) setResourceTypes(map)
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'resources', code: 'resources.types_load_failed' })
         if (!cancelled) setResourceTypes(new Map())
       }
     }
@@ -221,7 +204,8 @@ export default function ResourcesResourcesPage() {
           })
         }
         return options
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'resources', code: 'resources.tags_load_failed' })
         return []
       }
     },
@@ -342,6 +326,11 @@ export default function ResourcesResourcesPage() {
           page: String(page),
           pageSize: String(PAGE_SIZE),
         })
+        const sort = sorting[0]
+        if (sort) {
+          params.set('sortField', sort.id)
+          params.set('sortDir', sort.desc ? 'desc' : 'asc')
+        }
         if (search) params.set('search', search)
         if (selectedResourceTypeId) params.set('resourceTypeId', selectedResourceTypeId)
         const tagIds = Array.isArray(filterValues.tagIds)
@@ -366,6 +355,7 @@ export default function ResourcesResourcesPage() {
           setTotalIsCapped(payload?.totalIsCapped === true)
         }
       } catch (error) {
+        reportTelemetryError(error, { module: 'resources', code: 'resources.list_failed' })
         if (!cancelled) {
           const message = error instanceof Error ? error.message : t('resources.resources.list.error.load', 'Failed to load resources.')
           flash(message, 'error')
@@ -376,7 +366,7 @@ export default function ResourcesResourcesPage() {
     }
     load()
     return () => { cancelled = true }
-  }, [filterValues, page, search, scopeVersion, selectedResourceTypeId, t])
+  }, [filterValues, page, search, scopeVersion, selectedResourceTypeId, t, sorting, reloadToken])
 
   const handleDelete = React.useCallback(async (row: ResourceTableRow) => {
     if (row.rowKind !== 'resource') return
@@ -399,12 +389,14 @@ export default function ResourcesResourcesPage() {
       )
       flash(t('resources.resources.list.flash.deleted', 'Resource deleted.'), 'success')
       setPage(1)
-      router.refresh()
+      setReloadToken((token) => token + 1)
     } catch (error) {
+      if (surfaceRecordConflict(error, t)) return
+      reportTelemetryError(error, { module: 'resources', code: 'resources.delete_failed' })
       const message = error instanceof Error ? error.message : t('resources.resources.list.error.delete', 'Failed to delete resource.')
       flash(message, 'error')
     }
-  }, [confirm, router, runResourceMutation, t])
+  }, [confirm, runResourceMutation, t])
 
   const columns = React.useMemo<ColumnDef<ResourceTableRow>[]>(() => [
     {
@@ -441,6 +433,7 @@ export default function ResourcesResourcesPage() {
     },
     {
       accessorKey: 'appearance',
+      enableSorting: false,
       header: t('resources.resources.list.columns.appearance', 'Appearance'),
       meta: { priority: 2 },
       cell: ({ row }) => {
@@ -453,7 +446,7 @@ export default function ResourcesResourcesPage() {
         const color = isGroup
           ? row.original.appearanceColor
           : row.original.appearanceColor ?? type?.appearanceColor
-        if (!icon && !color) {
+        if (dictionariesEnabled === false || (!icon && !color)) {
           return <span className="text-xs text-muted-foreground">—</span>
         }
         return (
@@ -466,6 +459,7 @@ export default function ResourcesResourcesPage() {
     },
     {
       accessorKey: 'resourceTypeId',
+      enableSorting: false,
       header: t('resources.resources.list.columns.type', 'Type'),
       meta: { priority: 3 },
       cell: ({ row }) => {
@@ -476,13 +470,14 @@ export default function ResourcesResourcesPage() {
     {
       accessorKey: 'capacity',
       header: t('resources.resources.list.columns.capacity', 'Capacity'),
-      meta: { priority: 4 },
+      meta: { priority: 4, align: 'right' },
       cell: ({ row }) => row.original.rowKind === 'group'
         ? null
-        : row.original.capacity ?? t('resources.resources.list.columns.capacity.empty', '-'),
+        : <span className="block text-right tabular-nums">{row.original.capacity ?? t('resources.resources.list.columns.capacity.empty', '-')}</span>,
     },
     {
       accessorKey: 'tags',
+      enableSorting: false,
       header: t('resources.resources.list.columns.tags', 'Tags'),
       meta: { priority: 5 },
       cell: ({ row }) => {
@@ -494,7 +489,7 @@ export default function ResourcesResourcesPage() {
         return (
           <div className="flex flex-wrap gap-1">
             {tags.map((tag) => (
-              <span key={tag.id} className="rounded-full border px-2 py-0.5 text-xs font-medium">
+              <span key={tag.id} className="rounded-full border px-2 py-1 text-xs font-medium">
                 {tag.label}
               </span>
             ))}
@@ -508,7 +503,7 @@ export default function ResourcesResourcesPage() {
       meta: { priority: 6 },
       cell: ({ row }) => row.original.rowKind === 'group' ? null : <BooleanIcon value={row.original.isActive} />,
     },
-  ], [canManage, resourceTypes, t])
+  ], [canManage, dictionariesEnabled, resourceTypes, t])
 
   return (
     <Page>
@@ -523,6 +518,17 @@ export default function ResourcesResourcesPage() {
             </Button>
           ) : null}
           columns={columns}
+          sortable
+          sorting={sorting}
+          onSortingChange={setSorting}
+          exporter={{
+            view: { getUrl: (format) => buildCrudExportUrl('resources/resources', {
+              page, pageSize: PAGE_SIZE, search, resourceTypeId: selectedResourceTypeId,
+              tagIds: filterValues.tagIds, sortField: sorting[0]?.id,
+              sortDir: sorting[0]?.desc ? 'desc' : 'asc', exportScope: 'view',
+            }, format) },
+            full: { getUrl: (format) => buildCrudExportUrl('resources/resources', { exportScope: 'full', all: 'true' }, format) },
+          }}
           data={groupedRows}
           searchValue={search}
           onSearchChange={(value) => { setSearch(value); setPage(1) }}
@@ -540,14 +546,14 @@ export default function ResourcesResourcesPage() {
               ]} />
             )
           }}
-          onRowClick={canManage ? (row) => {
+          onRowClick={(row) => {
             if (row.rowKind !== 'resource') return
             router.push(`/backend/resources/resources/${encodeURIComponent(row.id)}`)
-          } : undefined}
+          }}
           emptyState={(
             <ListEmptyState
               entityName={t('resources.resources.page.title', 'Resources')}
-              createHref="/backend/resources/resources/create"
+              createHref={canManage ? "/backend/resources/resources/create" : undefined}
               createLabel={t('resources.resources.list.actions.create', 'New resource')}
             />
           )}

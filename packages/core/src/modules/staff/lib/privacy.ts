@@ -1,4 +1,5 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, EntityName, FilterQuery, QueryOrderMap } from '@mikro-orm/postgresql'
+import { readAddressCoordinates } from './addressCoordinates'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
@@ -28,6 +29,7 @@ import {
   StaffTimeEntry,
   StaffTimeEntrySegment,
   StaffTimeEntryTag,
+  StaffTimeProject,
   StaffTimeProjectMember,
   StaffTimeReport,
   StaffTimeReportEntry,
@@ -75,6 +77,31 @@ function snapshotContainsAny(
   return false
 }
 
+// Encrypted snapshots cannot be filtered in SQL. Read a bounded page outside the
+// identity map, then load only matches as managed records for transactional erasure.
+async function matchingSnapshotIds<Row extends { id: string; customerSnapshot?: Record<string, unknown> | null }>(
+  em: EntityManager, entity: EntityName<Row>, scope: PrivacyScope, ids: Set<string>, emails: Set<string>,
+): Promise<string[]> {
+  const matches: string[] = []
+  if (!ids.size && !emails.size) return matches
+  const limit = 100
+  let cursor: string | undefined
+  for (;;) {
+    const where = {
+      ...scopeWhere(scope), customerSnapshot: { $ne: null }, ...(cursor ? { id: { $gt: cursor } } : {}),
+    }
+    const rows = await findWithDecryption<Row>(em, entity, where as FilterQuery<Row>, {
+      fields: ['id', 'tenantId', 'organizationId', 'customerSnapshot'],
+      orderBy: { id: 'asc' } as QueryOrderMap<Row>, limit, disableIdentityMap: true,
+    }, scope)
+    for (const row of rows) {
+      if (snapshotContainsAny(row.customerSnapshot, ids, emails)) matches.push(row.id)
+    }
+    if (rows.length < limit) return matches
+    cursor = rows[rows.length - 1].id
+  }
+}
+
 type ResolvedStaffRecords = {
   members: StaffTeamMember[]
   addresses: StaffTeamMemberAddress[]
@@ -91,6 +118,8 @@ type ResolvedStaffRecords = {
   timeReportEvents: StaffTimeReportEvent[]
   timeReports: StaffTimeReport[]
   supportTickets: StaffSupportTicket[]
+  portalTasks: StaffTimeTask[]
+  customerProjects: StaffTimeProject[]
   taskComments: StaffTimeTaskComment[]
 }
 
@@ -115,6 +144,8 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
       timeReportEvents: [],
       timeReports: [],
       supportTickets: [],
+      portalTasks: [],
+      customerProjects: [],
       taskComments: [],
     }
     if (!request.scope.tenantId) return empty
@@ -146,6 +177,17 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
       else if (subject.kind === 'customer_accounts:user') portalUserIds.add(subject.id)
     }
 
+    // A linked subject gets its own request. Do not mix HR and customer
+    // records when the privacy orchestrator passes a shared identifier set.
+    if (subject?.kind === 'auth:user' || subject?.kind === 'staff:team_member') {
+      personIds.clear()
+      portalUserIds.clear()
+      emails.clear()
+    } else if (subject) {
+      memberIds.clear()
+      userIds.clear()
+    }
+
     const memberFilters: Record<string, unknown>[] = []
     if (memberIds.size > 0) memberFilters.push({ id: { $in: Array.from(memberIds) } })
     if (userIds.size > 0) memberFilters.push({ userId: { $in: Array.from(userIds) } })
@@ -155,6 +197,7 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
       : []
 
     const resolvedMemberIds = members.map((m) => m.id)
+    for (const member of members) if (member.userId) userIds.add(member.userId)
 
     let addresses: StaffTeamMemberAddress[] = []
     let jobHistories: StaffTeamMemberJobHistory[] = []
@@ -214,7 +257,7 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
         const reportIds = Array.from(new Set(reportEntries.map((re) => re.reportId)))
         if (reportIds.length > 0) {
           const [reports, events] = await Promise.all([
-            targetEm.find(StaffTimeReport, { ...base, id: { $in: reportIds } }),
+            findWithDecryption<StaffTimeReport>(targetEm, StaffTimeReport, { ...base, id: { $in: reportIds } }, undefined, decryptScope),
             targetEm.find(StaffTimeReportEvent, { ...base, reportId: { $in: reportIds } }),
           ])
           timeReports = reports
@@ -223,52 +266,74 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
       }
     }
 
-    // Customer / portal user copies on support tickets, task comments, and time reports
-    const ticketMap = new Map<string, StaffSupportTicket>()
     const taskCommentMap = new Map<string, StaffTimeTaskComment>()
+    const ticketMap = new Map<string, StaffSupportTicket>()
+    const taskMap = new Map<string, StaffTimeTask>()
     const reportMap = new Map<string, StaffTimeReport>(timeReports.map((r) => [r.id, r]))
+    let customerProjects: StaffTimeProject[] = []
 
-    if (portalUserIds.size > 0 || personIds.size > 0 || emails.size > 0) {
-      const customerIds = new Set<string>([...personIds, ...portalUserIds])
+    if (userIds.size || portalUserIds.size) {
+      const comments = await findWithDecryption(targetEm, StaffTimeTaskComment, {
+        ...base,
+        $or: [
+          ...(userIds.size ? [{ authorUserId: { $in: [...userIds] } }] : []),
+          ...(portalUserIds.size ? [{ authorCustomerUserId: { $in: [...portalUserIds] } }] : []),
+        ],
+      }, undefined, decryptScope)
+      for (const comment of comments) taskCommentMap.set(comment.id, comment)
+    }
 
-      if (portalUserIds.size > 0) {
-        const [portalTickets, portalComments] = await Promise.all([
-          targetEm.find(StaffSupportTicket, { ...base, reportedByCustomerUserId: { $in: Array.from(portalUserIds) } }),
-          targetEm.find(StaffTimeTaskComment, { ...base, authorCustomerUserId: { $in: Array.from(portalUserIds) } }),
-        ])
-        for (const t of portalTickets) ticketMap.set(t.id, t)
-        for (const c of portalComments) taskCommentMap.set(c.id, c)
+    if (portalUserIds.size || personIds.size || emails.size) {
+      const [ticketIds, projectIds, reportIds] = await Promise.all([
+        matchingSnapshotIds(targetEm, StaffSupportTicket, request.scope, new Set([...personIds, ...portalUserIds]), emails),
+        matchingSnapshotIds(targetEm, StaffTimeProject, request.scope, new Set(), emails),
+        matchingSnapshotIds(targetEm, StaffTimeReport, request.scope, new Set(), emails),
+      ])
+      const byCustomer = personIds.size ? [{ customerId: { $in: [...personIds] } }] : []
+      if (personIds.size || projectIds.length) {
+        customerProjects = await findWithDecryption<StaffTimeProject>(targetEm, StaffTimeProject, {
+          ...base, $or: [...byCustomer, { id: { $in: projectIds } }],
+        }, undefined, decryptScope)
+      }
+      if (personIds.size || reportIds.length) {
+        const reports = await findWithDecryption<StaffTimeReport>(targetEm, StaffTimeReport, {
+          ...base, $or: [...byCustomer, { id: { $in: reportIds } }],
+        }, undefined, decryptScope)
+        for (const report of reports) reportMap.set(report.id, report)
+      }
+      if (personIds.size) {
+        const tasks = await findWithDecryption(targetEm, StaffTimeTask, {
+          ...base, source: 'portal', customerId: { $in: [...personIds] },
+        }, undefined, decryptScope)
+        for (const task of tasks) taskMap.set(task.id, task)
       }
 
-      if (personIds.size > 0) {
-        const personIdList = Array.from(personIds)
-        const [customerTasks, customerReports] = await Promise.all([
-          targetEm.find(StaffTimeTask, { ...base, customerId: { $in: personIdList } }, { fields: ['id'] }),
-          targetEm.find(StaffTimeReport, { ...base, customerId: { $in: personIdList } }),
-        ])
-        for (const r of customerReports) reportMap.set(r.id, r)
-
-        const taskIds = customerTasks.map((t) => t.id)
-        if (taskIds.length > 0) {
-          const [taskTickets, taskCustomerComments] = await Promise.all([
-            targetEm.find(StaffSupportTicket, { ...base, taskId: { $in: taskIds } }),
-            targetEm.find(StaffTimeTaskComment, { ...base, taskId: { $in: taskIds }, authorKind: 'customer' }),
-          ])
-          for (const t of taskTickets) ticketMap.set(t.id, t)
-          for (const c of taskCustomerComments) taskCommentMap.set(c.id, c)
+      const ticketFilters = [
+        ...(portalUserIds.size ? [{ reportedByCustomerUserId: { $in: [...portalUserIds] } }] : []),
+        ...(ticketIds.length ? [{ id: { $in: ticketIds } }] : []),
+        ...(taskMap.size ? [{ taskId: { $in: [...taskMap.keys()] } }] : []),
+      ]
+      if (ticketFilters.length) {
+        const tickets = await findWithDecryption<StaffSupportTicket>(targetEm, StaffSupportTicket, {
+          ...base, $or: ticketFilters,
+        }, undefined, decryptScope)
+        for (const ticket of tickets) ticketMap.set(ticket.id, ticket)
+        const taskIds = tickets.map(ticket => ticket.taskId).filter(id => !taskMap.has(id))
+        if (taskIds.length) {
+          const tasks = await findWithDecryption(targetEm, StaffTimeTask, {
+            ...base, source: 'portal', id: { $in: taskIds },
+          }, undefined, decryptScope)
+          for (const task of tasks) taskMap.set(task.id, task)
         }
       }
-
-      if (emails.size > 0 || customerIds.size > 0) {
-        const candidateTickets = await targetEm.find(StaffSupportTicket, {
-          ...base,
-          customerSnapshot: { $ne: null },
-        })
-        for (const ticket of candidateTickets) {
-          if (snapshotContainsAny(ticket.customerSnapshot, customerIds, emails)) {
-            ticketMap.set(ticket.id, ticket)
-          }
-        }
+      // A person may own a ticket reported from multiple portal accounts. Only
+      // resolve customer comments on their own tasks, never internal discussion.
+      if (personIds.size && taskMap.size) {
+        const customerTasks = [...taskMap.values()].filter(task => task.customerId && personIds.has(task.customerId))
+        const comments = await findWithDecryption(targetEm, StaffTimeTaskComment, {
+          ...base, taskId: { $in: customerTasks.map(task => task.id) }, authorKind: 'customer',
+        }, undefined, decryptScope)
+        for (const comment of comments) taskCommentMap.set(comment.id, comment)
       }
     }
 
@@ -288,6 +353,8 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
       timeReportEvents,
       timeReports: Array.from(reportMap.values()),
       supportTickets: Array.from(ticketMap.values()),
+      portalTasks: Array.from(taskMap.values()),
+      customerProjects,
       taskComments: Array.from(taskCommentMap.values()),
     }
   }
@@ -295,39 +362,25 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
   return {
     async findSubjects(scope: PrivacyScope, lookup: PrivacyLookup): Promise<PrivacySubject[]> {
       if (!scope.tenantId) return []
-      const base = scopeWhere(scope)
+      const records = await resolveRecords(em, { scope, lookup })
       const found = new Map<string, PrivacySubject>()
-      const add = (kind: string, id: string) => found.set(`${kind}:${id}`, { kind, id })
-
-      const memberIds = getLookupValuesByKind(lookup, 'team_member_id').filter((id) => UUID_RE.test(id))
-      if (memberIds.length > 0) {
-        const rows = await em.find(StaffTeamMember, { ...base, id: { $in: memberIds } }, { fields: ['id'] })
-        for (const row of rows) add('staff:team_member', row.id)
+      const add = (kind: string, id?: string | null) => {
+        if (id && UUID_RE.test(id)) found.set(`${kind}:${id}`, { kind, id })
       }
-
-      const userIds = getLookupValuesByKind(lookup, 'user_id').filter((id) => UUID_RE.test(id))
-      if (userIds.length > 0) {
-        const rows = await em.find(StaffTeamMember, { ...base, userId: { $in: userIds } }, { fields: ['id', 'userId'] })
-        for (const row of rows) {
-          add('staff:team_member', row.id)
-          if (row.userId) add('auth:user', row.userId)
-        }
+      for (const member of records.members) {
+        add('staff:team_member', member.id)
+        add('auth:user', member.userId)
       }
-
-      const portalUserIds = getLookupValuesByKind(lookup, 'portal_user_id').filter((id) => UUID_RE.test(id))
-      if (portalUserIds.length > 0) {
-        const [tickets, comments] = await Promise.all([
-          em.find(StaffSupportTicket, { ...base, reportedByCustomerUserId: { $in: portalUserIds } }, { fields: ['reportedByCustomerUserId'] }),
-          em.find(StaffTimeTaskComment, { ...base, authorCustomerUserId: { $in: portalUserIds } }, { fields: ['authorCustomerUserId'] }),
-        ])
-        for (const t of tickets) {
-          if (t.reportedByCustomerUserId) add('customer_accounts:user', t.reportedByCustomerUserId)
-        }
-        for (const c of comments) {
-          if (c.authorCustomerUserId) add('customer_accounts:user', c.authorCustomerUserId)
-        }
+      for (const ticket of records.supportTickets) add('customer_accounts:user', ticket.reportedByCustomerUserId)
+      for (const comment of records.taskComments) {
+        add('customer_accounts:user', comment.authorCustomerUserId)
+        add('auth:user', comment.authorUserId)
       }
-
+      for (const record of [...records.portalTasks, ...records.customerProjects, ...records.timeReports]) {
+        if ('customerSnapshot' in record && record.customerSnapshot?.kind === 'company') continue
+        if (record instanceof StaffTimeReport && records.members.length) continue
+        add('customers:person', record.customerId)
+      }
       return Array.from(found.values())
     },
 
@@ -346,6 +399,9 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
         ...(records.timeEntries.length > 0 ? [{ key: 'staff_time_entries', records: records.timeEntries.length }] : []),
         ...(records.timeEntrySegments.length > 0 ? [{ key: 'staff_time_entry_segments', records: records.timeEntrySegments.length }] : []),
         ...(records.timeReportEntries.length > 0 ? [{ key: 'staff_time_report_entries', records: records.timeReportEntries.length }] : []),
+        ...(records.timeReportEvents.length > 0 ? [{ key: 'staff_time_report_events', records: records.timeReportEvents.length }] : []),
+        ...(records.portalTasks.length > 0 ? [{ key: 'staff_time_tasks', records: records.portalTasks.length }] : []),
+        ...(records.customerProjects.length > 0 ? [{ key: 'staff_time_projects', records: records.customerProjects.length }] : []),
         ...(records.timeReports.length > 0 ? [{ key: 'staff_time_reports', records: records.timeReports.length }] : []),
         ...(records.supportTickets.length > 0 ? [{ key: 'staff_support_tickets', records: records.supportTickets.length }] : []),
         ...(records.taskComments.length > 0 ? [{ key: 'staff_time_task_comments', records: records.taskComments.length }] : []),
@@ -383,7 +439,15 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
           records: records.addresses.map((a) => ({
             id: a.id,
             name: a.name ?? null,
+            purpose: a.purpose ?? null,
+            companyName: a.companyName ?? null,
             addressLine1: a.addressLine1,
+            addressLine2: a.addressLine2 ?? null,
+            region: a.region ?? null,
+            buildingNumber: a.buildingNumber ?? null,
+            flatNumber: a.flatNumber ?? null,
+            ...readAddressCoordinates(a),
+            isPrimary: a.isPrimary,
             city: a.city ?? null,
             postalCode: a.postalCode ?? null,
             country: a.country ?? null,
@@ -435,6 +499,7 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
             status: l.status,
             note: l.note ?? null,
             decisionComment: l.decisionComment ?? null,
+            unavailabilityReasonValue: l.unavailabilityReasonValue ?? null,
           })),
         })
       }
@@ -474,6 +539,33 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
           })),
         })
       }
+
+      const project = <Row extends object>(key: string, rows: Row[], ...fields: (keyof Row & string)[]) => {
+        if (!rows.length) return
+        sections.push({
+          key,
+          records: rows.map(row => Object.fromEntries(fields.map(field => {
+            const value = row[field]
+            return [field, value instanceof Date ? toIso(value) : value ?? null]
+          }))),
+        })
+      }
+      project('staff_timesheet_preferences', records.timesheetPreferences, 'id', 'staffMemberId', 'lastProjectId', 'createdAt')
+      project('staff_time_project_members', records.projectMemberships, 'id', 'timeProjectId', 'role', 'status', 'assignedStartDate', 'assignedEndDate', 'isAssigner', 'showInGrid')
+      project('staff_time_entry_tags', records.entryTags, 'id', 'timeEntryId', 'tagId')
+      project('staff_time_entry_segments', records.timeEntrySegments, 'id', 'timeEntryId', 'segmentType', 'startedAt', 'endedAt')
+      project('staff_time_report_entries', records.timeReportEntries, 'id', 'reportId', 'timeEntryId', 'frozenRawMinutes', 'frozenRoundedMinutes', 'frozenIsBillable')
+      project('staff_time_report_events', records.timeReportEvents, 'id', 'reportId', 'eventType', 'createdAt')
+      const customer = request.subject?.kind === 'customers:person' || request.subject?.kind === 'customer_accounts:user'
+      if (customer) {
+        project('staff_time_reports', records.timeReports, 'id', 'reference', 'periodFrom', 'periodTo', 'status', 'customerSnapshot')
+      } else {
+        project('staff_time_reports', records.timeReports, 'id', 'reference', 'periodFrom', 'periodTo', 'status')
+      }
+      project('staff_time_projects', records.customerProjects, 'id', 'customerId', 'customerSnapshot')
+      // Staff may have edited the task. The customer's original subject and
+      // description are already exported from the immutable request snapshot.
+      project('staff_time_tasks', records.portalTasks, 'id', 'reference', 'customerId', 'createdAt')
 
       return { sections, related: related.length > 0 ? related : undefined }
     },
@@ -521,9 +613,14 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
           }
         }
 
-        const decidedLeaveRequests = records.leaveRequests.filter(
-          (l) => (l.status === 'approved' || l.status === 'rejected') && (l.note != null || l.decisionComment != null),
+        const membersToScrub = records.members.filter(member =>
+          member.userId || member.displayName !== '[redacted]' || member.description != null || member.tags.length > 0,
         )
+        const entriesToScrub = records.timeEntries.filter(entry => entry.notes != null)
+        const leavesToScrub = records.leaveRequests.filter(leave =>
+          leave.note != null || leave.decisionComment != null || leave.unavailabilityReasonValue != null,
+        )
+        const customerProjectsToScrub = records.customerProjects.filter(project => project.customerSnapshot != null)
         const customerReportsToScrub = isCustomerSubject
           ? records.timeReports.filter((r) => r.customerSnapshot != null)
           : []
@@ -550,7 +647,11 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
         for (const m of records.projectMemberships) pushDeleted('staff:staff_time_project_member', m.id, m.organizationId)
         for (const t of records.entryTags) pushDeleted('staff:staff_time_entry_tag', t.id, t.organizationId)
 
-        for (const l of decidedLeaveRequests) pushAnonymized('staff:staff_leave_request', l.id, l.organizationId)
+        for (const m of membersToScrub) pushAnonymized('staff:staff_team_member', m.id, m.organizationId)
+        for (const e of entriesToScrub) pushAnonymized('staff:staff_time_entry', e.id, e.organizationId)
+        for (const p of customerProjectsToScrub) pushAnonymized('staff:staff_time_project', p.id, p.organizationId)
+        for (const t of records.portalTasks) pushAnonymized('staff:staff_time_task', t.id, t.organizationId)
+        for (const l of leavesToScrub) pushAnonymized('staff:staff_leave_request', l.id, l.organizationId)
         for (const t of records.supportTickets) pushAnonymized('staff:staff_support_ticket', t.id, t.organizationId)
         for (const c of records.taskComments) pushAnonymized('staff:staff_time_task_comment', c.id, c.organizationId)
         for (const r of customerReportsToScrub) pushAnonymized('staff:staff_time_report', r.id, r.organizationId)
@@ -563,7 +664,11 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
           ...(records.timesheetPreferences.length > 0 ? [{ table: 'staff_timesheet_preferences', action: 'delete' as const, count: records.timesheetPreferences.length }] : []),
           ...(records.projectMemberships.length > 0 ? [{ table: 'staff_time_project_members', action: 'delete' as const, count: records.projectMemberships.length }] : []),
           ...(records.entryTags.length > 0 ? [{ table: 'staff_time_entry_tags', action: 'delete' as const, count: records.entryTags.length }] : []),
-          ...(decidedLeaveRequests.length > 0 ? [{ table: 'staff_leave_requests', action: 'anonymize' as const, count: decidedLeaveRequests.length }] : []),
+          ...(membersToScrub.length ? [{ table: 'staff_team_members', action: 'anonymize' as const, count: membersToScrub.length }] : []),
+          ...(entriesToScrub.length ? [{ table: 'staff_time_entries', action: 'anonymize' as const, count: entriesToScrub.length }] : []),
+          ...(customerProjectsToScrub.length ? [{ table: 'staff_time_projects', action: 'anonymize' as const, count: customerProjectsToScrub.length }] : []),
+          ...(records.portalTasks.length ? [{ table: 'staff_time_tasks', action: 'anonymize' as const, count: records.portalTasks.length }] : []),
+          ...(leavesToScrub.length > 0 ? [{ table: 'staff_leave_requests', action: 'anonymize' as const, count: leavesToScrub.length }] : []),
           ...(records.supportTickets.length > 0 ? [{ table: 'staff_support_tickets', action: 'anonymize' as const, count: records.supportTickets.length }] : []),
           ...(records.taskComments.length > 0 ? [{ table: 'staff_time_task_comments', action: 'anonymize' as const, count: records.taskComments.length }] : []),
           ...(customerReportsToScrub.length > 0 ? [{ table: 'staff_time_reports', action: 'anonymize' as const, count: customerReportsToScrub.length }] : []),
@@ -590,28 +695,43 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
         }
 
         if (records.addresses.length > 0) {
-          await ownerEm.nativeDelete(StaffTeamMemberAddress, { id: { $in: records.addresses.map((r) => r.id) } })
+          await ownerEm.nativeDelete(StaffTeamMemberAddress, { ...scopeWhere(request.scope), id: { $in: records.addresses.map((r) => r.id) } })
         }
         if (records.jobHistories.length > 0) {
-          await ownerEm.nativeDelete(StaffTeamMemberJobHistory, { id: { $in: records.jobHistories.map((r) => r.id) } })
+          await ownerEm.nativeDelete(StaffTeamMemberJobHistory, { ...scopeWhere(request.scope), id: { $in: records.jobHistories.map((r) => r.id) } })
         }
         if (records.comments.length > 0) {
-          await ownerEm.nativeDelete(StaffTeamMemberComment, { id: { $in: records.comments.map((r) => r.id) } })
+          await ownerEm.nativeDelete(StaffTeamMemberComment, { ...scopeWhere(request.scope), id: { $in: records.comments.map((r) => r.id) } })
         }
         if (records.activities.length > 0) {
-          await ownerEm.nativeDelete(StaffTeamMemberActivity, { id: { $in: records.activities.map((r) => r.id) } })
+          await ownerEm.nativeDelete(StaffTeamMemberActivity, { ...scopeWhere(request.scope), id: { $in: records.activities.map((r) => r.id) } })
         }
         if (records.timesheetPreferences.length > 0) {
-          await ownerEm.nativeDelete(StaffTimesheetPreference, { id: { $in: records.timesheetPreferences.map((r) => r.id) } })
+          await ownerEm.nativeDelete(StaffTimesheetPreference, { ...scopeWhere(request.scope), id: { $in: records.timesheetPreferences.map((r) => r.id) } })
         }
         if (records.projectMemberships.length > 0) {
-          await ownerEm.nativeDelete(StaffTimeProjectMember, { id: { $in: records.projectMemberships.map((r) => r.id) } })
+          await ownerEm.nativeDelete(StaffTimeProjectMember, { ...scopeWhere(request.scope), id: { $in: records.projectMemberships.map((r) => r.id) } })
         }
         if (records.entryTags.length > 0) {
-          await ownerEm.nativeDelete(StaffTimeEntryTag, { id: { $in: records.entryTags.map((r) => r.id) } })
+          await ownerEm.nativeDelete(StaffTimeEntryTag, { ...scopeWhere(request.scope), id: { $in: records.entryTags.map((r) => r.id) } })
         }
 
-        for (const leave of decidedLeaveRequests) {
+        for (const member of membersToScrub) {
+          member.displayName = '[redacted]'
+          member.description = null
+          member.tags = []
+          member.userId = null
+          member.isActive = false
+        }
+        for (const entry of entriesToScrub) entry.notes = null
+        for (const project of customerProjectsToScrub) project.customerSnapshot = null
+        for (const task of records.portalTasks) {
+          task.title = '[redacted]'
+          task.description = null
+          task.customerId = null
+        }
+        for (const leave of leavesToScrub) {
+          leave.unavailabilityReasonValue = null
           leave.note = null
           leave.decisionComment = null
         }
@@ -625,6 +745,7 @@ export function createStaffPrivacyHandler(em: EntityManager): PrivacyHandler {
         for (const comment of records.taskComments) {
           comment.body = ''
           comment.authorCustomerUserId = null
+          comment.authorUserId = null
           comment.authorDisplaySnapshot = null
         }
 

@@ -63,6 +63,18 @@ describe('Calendar Hub UMES entry-point widgets', () => {
     ))
   })
 
+  it('leaves attendee controls read-only when another user owns the primary link', async () => {
+    const registerAfterSave = jest.fn()
+    mockApiCall.mockResolvedValue({
+      ok: true, result: { readOnly: true, link: null, connections: [{ id: 'my-calendar' }] },
+    })
+    render(<CalendarSyncEditorField context={{ recordId: 'meeting', registerAfterSave }} />)
+    const toggle = await screen.findByRole('switch')
+    expect(toggle.hasAttribute('disabled')).toBe(true)
+    await registerAfterSave.mock.calls.at(-1)?.[0]('meeting')
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+  })
+
   it('never applies create defaults or sends invitations on an unrelated edit', async () => {
     const registerAfterSave = jest.fn()
     mockApiCall.mockResolvedValue({

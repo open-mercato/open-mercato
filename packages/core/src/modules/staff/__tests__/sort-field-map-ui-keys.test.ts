@@ -27,7 +27,7 @@ const cases: Array<{ name: string; load: () => unknown; expected: Record<string,
   {
     name: 'leave requests',
     load: () => require('../api/leave-requests'),
-    expected: { startDate: 'start_date', status: 'status', reason: 'unavailability_reason_value', updatedAt: 'updated_at' },
+    expected: { startDate: 'start_date', status: 'status', updatedAt: 'updated_at' },
   },
   {
     name: 'teams',
@@ -49,6 +49,7 @@ const cases: Array<{ name: string; load: () => unknown; expected: Record<string,
 describe('staff list routes accept every sort key their DataTables send (#9548)', () => {
   it.each(cases)('$name sortFieldMap covers the UI column ids', ({ load, expected }) => {
     const sortFieldMap = loadSortFieldMap(load)
+    expect(Object.values(sortFieldMap)).not.toContain('unavailability_reason_value')
     for (const [key, column] of Object.entries(expected)) {
       expect(Object.hasOwn(sortFieldMap, key)).toBe(true)
       expect(sortFieldMap[key]).toBe(column)

@@ -1,3 +1,4 @@
+import { sanitizeExternalHttpUrl } from './external-url'
 import type { CalendarConnection, CalendarExternalEvent } from '../data/entities'
 import { getCalendarProviderAdapter } from './provider/registry'
 
@@ -99,7 +100,7 @@ export function serializeExternalEventListItem(
     meetingUrl: event.meetingUrl ?? null,
     meetingProvider: event.meetingProvider ?? null,
     attendeeCount: event.attendeeCount,
-    externalUrl: event.htmlLink ?? null,
+    externalUrl: sanitizeExternalHttpUrl(event.htmlLink),
     sourceLabelKey,
     updatedAt: event.updatedAt.toISOString(),
   }

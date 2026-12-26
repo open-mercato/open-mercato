@@ -1,17 +1,15 @@
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
   parseWithCustomFields,
   setCustomFieldsIfAny,
   emitCrudSideEffects,
   emitCrudUndoSideEffects,
   buildChanges,
-  requireId,
 } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
@@ -31,7 +29,7 @@ import {
   type ResourcesResourceActivityUpdateInput,
 } from '../data/validators'
 import { resourcesResourceActivityCrudEvents } from '../lib/crud'
-import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload, requireResource, resolveResourceAuthorUserId } from './shared'
+import { ensureResourceScope, findResourceRecord, requireResourceRecordId, extractUndoPayload, requireResource, resolveResourceAuthorUserId } from './shared'
 import { E } from '#generated/entities.ids.generated'
 
 const ACTIVITY_ENTITY_ID = E.resources.resources_resource_activity
@@ -66,8 +64,8 @@ type ActivityChangeMap = Record<string, { from: unknown; to: unknown }> & {
   custom?: CustomFieldChangeSet
 }
 
-async function loadActivitySnapshot(em: EntityManager, id: string): Promise<ActivitySnapshot | null> {
-  const activity = await em.findOne(ResourcesResourceActivity, { id })
+async function loadActivitySnapshot(em: EntityManager, ctx: CommandRuntimeContext, id: string): Promise<ActivitySnapshot | null> {
+  const activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, id, { live: true })
   if (!activity) return null
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: ACTIVITY_ENTITY_ID,
@@ -94,37 +92,36 @@ async function loadActivitySnapshot(em: EntityManager, id: string): Promise<Acti
   }
 }
 
-async function setActivityCustomFields(
+async function flushActivity(
+  em: EntityManager,
   ctx: CommandRuntimeContext,
-  activityId: string,
-  organizationId: string,
-  tenantId: string,
+  activity: ResourcesResourceActivity,
   values: Record<string, unknown>,
 ) {
-  if (!values || !Object.keys(values).length) return
-  const de = (ctx.container.resolve('dataEngine') as DataEngine)
-  await setCustomFieldsIfAny({
-    dataEngine: de,
-    entityId: ACTIVITY_ENTITY_ID,
-    recordId: activityId,
-    organizationId,
-    tenantId,
-    values,
-    notify: false,
-  })
+  if (!Object.keys(values).length) return em.flush()
+  await withAtomicFlush(em, [
+    () => undefined,
+    () => setCustomFieldsIfAny({
+      dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
+      entityId: ACTIVITY_ENTITY_ID,
+      recordId: activity.id,
+      organizationId: activity.organizationId,
+      tenantId: activity.tenantId,
+      values,
+      transactionalEm: em,
+      notify: false,
+    }),
+  ], { transaction: true })
 }
 
 const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput, { activityId: string; authorUserId: string | null }> = {
   id: 'resources.resource-activities.create',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceActivityCreateSchema, rawInput)
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
+    ensureResourceScope(ctx, parsed)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resource = await requireResource(em, parsed.entityId, 'Resource not found')
-    ensureTenantScope(ctx, resource.tenantId)
-    ensureOrganizationScope(ctx, resource.organizationId)
+    const resource = await requireResource(em, parsed.entityId, parsed)
     const normalizedAuthor = await resolveResourceAuthorUserId(em, parsed.authorUserId, ctx, {
       tenantId: resource.tenantId,
       organizationId: resource.organizationId,
@@ -145,9 +142,7 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
       updatedAt: new Date(),
     })
     em.persist(activity)
-    await em.flush()
-
-    await setActivityCustomFields(ctx, activity.id, parsed.organizationId, parsed.tenantId, custom)
+    await flushActivity(em, ctx, activity, custom)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -167,12 +162,12 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadActivitySnapshot(em, result.activityId)
+    return await loadActivitySnapshot(em, ctx, result.activityId)
   },
   buildLog: async ({ result, ctx }) => {
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadActivitySnapshot(em, result.activityId)
+    const snapshot = await loadActivitySnapshot(em, ctx, result.activityId)
     return {
       actionLabel: translate('resources.audit.resourceActivities.create', 'Create activity'),
       resourceKind: 'resources.resource_activity',
@@ -193,14 +188,11 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
     const activityId = logEntry?.resourceId ?? null
     if (!activityId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const existing = await findOneWithDecryption(em, ResourcesResourceActivity, {
-      id: activityId,
-      ...(ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId } : {}),
-      ...(ctx.selectedOrganizationId ? { organizationId: ctx.selectedOrganizationId } : {}),
-    }, undefined, { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null })
+    const snapshot = logEntry.tenantId && logEntry.organizationId
+      ? { tenantId: logEntry.tenantId, organizationId: logEntry.organizationId }
+      : undefined
+    const existing = await findResourceRecord(em, ResourcesResourceActivity, ctx, activityId, { live: true, snapshot })
     if (existing) {
-      ensureTenantScope(ctx, existing.tenantId)
-      ensureOrganizationScope(ctx, existing.organizationId)
       existing.deletedAt = new Date()
       await em.flush()
 
@@ -227,20 +219,8 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
     const after = { ...snapshot, activity: reviveSnapshotDates(snapshot.activity, ['createdAt', 'occurredAt']) }
     const activitySnapshot = after.activity
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    ensureTenantScope(ctx, activitySnapshot.tenantId)
-    ensureOrganizationScope(ctx, activitySnapshot.organizationId)
-    const resource = await requireResource(em, activitySnapshot.resourceId, 'Resource not found')
-    ensureTenantScope(ctx, resource.tenantId)
-    ensureOrganizationScope(ctx, resource.organizationId)
-    let activity = await findOneWithDecryption(em, ResourcesResourceActivity, {
-      id: activitySnapshot.id,
-      tenantId: activitySnapshot.tenantId,
-      organizationId: activitySnapshot.organizationId,
-    }, undefined, { tenantId: activitySnapshot.tenantId, organizationId: activitySnapshot.organizationId })
-    if (activity) {
-      ensureTenantScope(ctx, activity.tenantId)
-      ensureOrganizationScope(ctx, activity.organizationId)
-    }
+    const resource = await requireResource(em, activitySnapshot.resourceId, ensureResourceScope(ctx, activitySnapshot))
+    let activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, activitySnapshot.id, { snapshot: activitySnapshot })
     if (!activity) {
       activity = em.create(ResourcesResourceActivity, {
         id: activitySnapshot.id,
@@ -269,7 +249,7 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
       activity.appearanceColor = activitySnapshot.appearanceColor
     }
     activity.deletedAt = null
-    await em.flush()
+    await flushActivity(em, ctx, activity, buildCustomFieldResetMap(after.custom, undefined))
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -285,19 +265,6 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
       indexer: activityCrudIndexer,
     })
 
-    const resetValues = buildCustomFieldResetMap(after.custom, undefined)
-    if (Object.keys(resetValues).length) {
-      await setCustomFieldsIfAny({
-        dataEngine: de,
-        entityId: ACTIVITY_ENTITY_ID,
-        recordId: activity.id,
-        organizationId: activity.organizationId,
-        tenantId: activity.tenantId,
-        values: resetValues,
-        notify: false,
-      })
-    }
-
     return { activityId: activity.id, authorUserId: activity.authorUserId ?? null }
   },
 }
@@ -307,21 +274,17 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
   async prepare(rawInput, ctx) {
     const parsed = resourcesResourceActivityUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadActivitySnapshot(em, parsed.id)
+    const snapshot = await loadActivitySnapshot(em, ctx, parsed.id)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceActivityUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const activity = await em.findOne(ResourcesResourceActivity, { id: parsed.id, deletedAt: null })
+    const activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, parsed.id, { live: true })
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
-    ensureTenantScope(ctx, activity.tenantId)
-    ensureOrganizationScope(ctx, activity.organizationId)
 
     if (parsed.entityId !== undefined) {
-      const resource = await requireResource(em, parsed.entityId, 'Resource not found')
-      ensureTenantScope(ctx, resource.tenantId)
-      ensureOrganizationScope(ctx, resource.organizationId)
+      const resource = await requireResource(em, parsed.entityId, activity)
       activity.resource = resource
     }
     if (parsed.activityType !== undefined) activity.activityType = parsed.activityType
@@ -331,9 +294,7 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
     if (parsed.appearanceIcon !== undefined) activity.appearanceIcon = parsed.appearanceIcon ?? null
     if (parsed.appearanceColor !== undefined) activity.appearanceColor = parsed.appearanceColor ?? null
 
-    await em.flush()
-
-    await setActivityCustomFields(ctx, activity.id, activity.organizationId, activity.tenantId, custom)
+    await flushActivity(em, ctx, activity, custom)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -356,7 +317,7 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
     const before = snapshots.before as ActivitySnapshot | undefined
     if (!before) return null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const afterSnapshot = await loadActivitySnapshot(em, before.activity.id)
+    const afterSnapshot = await loadActivitySnapshot(em, ctx, before.activity.id)
     const changes: ActivityChangeMap =
       afterSnapshot && afterSnapshot.activity
         ? buildChanges(
@@ -391,8 +352,8 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let activity = await em.findOne(ResourcesResourceActivity, { id: before.activity.id })
-    const resource = await requireResource(em, before.activity.resourceId, 'Resource not found')
+    let activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, before.activity.id, { snapshot: before.activity })
+    const resource = await requireResource(em, before.activity.resourceId, ensureResourceScope(ctx, before.activity))
 
     if (!activity) {
       activity = em.create(ResourcesResourceActivity, {
@@ -420,9 +381,10 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
       activity.authorUserId = before.activity.authorUserId
       activity.appearanceIcon = before.activity.appearanceIcon
       activity.appearanceColor = before.activity.appearanceColor
+      activity.deletedAt = null
     }
 
-    await em.flush()
+    await flushActivity(em, ctx, activity, buildCustomFieldResetMap(before.custom, payload?.after?.custom))
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudUndoSideEffects({
@@ -437,37 +399,22 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
       events: resourcesResourceActivityCrudEvents,
       indexer: activityCrudIndexer,
     })
-
-    const resetValues = buildCustomFieldResetMap(before.custom, payload?.after?.custom)
-    if (Object.keys(resetValues).length) {
-      await setCustomFieldsIfAny({
-        dataEngine: de,
-        entityId: ACTIVITY_ENTITY_ID,
-        recordId: activity.id,
-        organizationId: activity.organizationId,
-        tenantId: activity.tenantId,
-        values: resetValues,
-        notify: false,
-      })
-    }
   },
 }
 
 const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { activityId: string }> = {
   id: 'resources.resource-activities.delete',
   async prepare(input, ctx) {
-    const id = requireId(input, 'Activity id required')
+    const id = requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadActivitySnapshot(em, id)
+    const snapshot = await loadActivitySnapshot(em, ctx, id)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(input, ctx) {
-    const id = requireId(input, 'Activity id required')
+    const id = requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const activity = await em.findOne(ResourcesResourceActivity, { id, deletedAt: null })
+    const activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, id, { live: true })
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
-    ensureTenantScope(ctx, activity.tenantId)
-    ensureOrganizationScope(ctx, activity.organizationId)
     em.remove(activity)
     await em.flush()
 
@@ -511,8 +458,8 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resource = await requireResource(em, before.activity.resourceId, 'Resource not found')
-    let activity = await em.findOne(ResourcesResourceActivity, { id: before.activity.id })
+    const resource = await requireResource(em, before.activity.resourceId, ensureResourceScope(ctx, before.activity))
+    let activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, before.activity.id, { snapshot: before.activity })
     if (!activity) {
       activity = em.create(ResourcesResourceActivity, {
         id: before.activity.id,
@@ -539,8 +486,9 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
       activity.authorUserId = before.activity.authorUserId
       activity.appearanceIcon = before.activity.appearanceIcon
       activity.appearanceColor = before.activity.appearanceColor
+      activity.deletedAt = null
     }
-    await em.flush()
+    await flushActivity(em, ctx, activity, buildCustomFieldResetMap(before.custom, undefined))
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudUndoSideEffects({
@@ -555,19 +503,6 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
       events: resourcesResourceActivityCrudEvents,
       indexer: activityCrudIndexer,
     })
-
-    const resetValues = buildCustomFieldResetMap(before.custom, undefined)
-    if (Object.keys(resetValues).length) {
-      await setCustomFieldsIfAny({
-        dataEngine: de,
-        entityId: ACTIVITY_ENTITY_ID,
-        recordId: activity.id,
-        organizationId: activity.organizationId,
-        tenantId: activity.tenantId,
-        values: resetValues,
-        notify: false,
-      })
-    }
   },
 }
 

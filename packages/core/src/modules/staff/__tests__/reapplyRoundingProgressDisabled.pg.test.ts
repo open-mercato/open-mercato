@@ -80,6 +80,8 @@ describeWithPostgres('staff reapply-rounding with the progress module disabled o
     const commandBus = new CommandBus()
     const moduleConfigService = createRealModuleConfigService(em)
     return {
+      dispose: async () => {},
+      hasRegistration: (name: string) => ['em', 'commandBus', 'dataEngine', 'moduleConfigService'].includes(name),
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'commandBus') return commandBus
@@ -187,6 +189,7 @@ describeWithPostgres('staff reapply-rounding with the progress module disabled o
     // force a failure downstream instead: an unresolvable `commandBus` surfaces the
     // same "no progress job, no progress service" path the real worker catch uses.
     currentContainer = {
+      dispose: async () => {},
       resolve: (name: string) => {
         if (name === 'em') return rootEm()
         if (name === 'commandBus') throw new Error('[internal] commandBus unavailable for this case')

@@ -11,6 +11,7 @@ const commandBus = {
 }
 
 const container = {
+  dispose: jest.fn(),
   resolve: jest.fn((name: string) => {
     if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'commandBus') return commandBus
@@ -46,6 +47,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { POST as assignResourceTag } from '../assign/route'
 import { POST as unassignResourceTag } from '../unassign/route'
@@ -74,6 +76,35 @@ describe('resources resource tag assignment routes', () => {
       result: { assignmentId },
       logEntry: null,
     })
+  })
+
+  it.each([assignResourceTag, unassignResourceTag])('honors a selected organization and a null organization filter', async (post) => {
+    const selectedId = '77777777-7777-4777-8777-777777777777'
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValueOnce({
+      selectedId, tenantId, filterIds: null, allowedIds: [selectedId, organizationId],
+    })
+    const response = await post(buildTagRequest('/api/resources/resources/tags/assign'))
+    expect(response.ok).toBe(true)
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      input: expect.objectContaining({ organizationId: selectedId }),
+      ctx: expect.objectContaining({ selectedOrganizationId: selectedId, organizationIds: null }),
+    }))
+    expect(container.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails a rejected selection before dispatch', async () => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValueOnce({
+      selectedId: null, tenantId, filterIds: null, allowedIds: null, selectionRejected: true,
+    })
+    const response = await assignResourceTag(buildTagRequest('/api/resources/resources/tags/assign'))
+    expect(response.status).toBe(422)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('treats malformed JSON as a bad request', async () => {
+    const request = new Request('http://localhost/api/resources/resources/tags/assign', { method: 'POST', body: '{' })
+    expect((await assignResourceTag(request)).status).toBe(400)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
   it('blocks resource tag assignment before executing the command when the mutation guard rejects it', async () => {
@@ -153,12 +184,12 @@ describe('resources resource tag assignment routes', () => {
     })
   })
 
-  it('keeps the generic 400 when an interceptor rejection carries no status', async () => {
+  it('returns a generic 500 when an interceptor rejection carries no status', async () => {
     commandBusExecuteMock.mockRejectedValueOnce(new CommandInterceptorError('Blocked without a status'))
 
     const response = await assignResourceTag(buildTagRequest('/api/resources/resources/tags/assign'))
 
-    expect(response.status).toBe(400)
+    expect(response.status).toBe(500)
     await expect(response.json()).resolves.toEqual({ error: 'Failed to update tags.' })
   })
 })

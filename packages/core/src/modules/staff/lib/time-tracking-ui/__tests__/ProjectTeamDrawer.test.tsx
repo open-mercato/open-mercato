@@ -159,7 +159,7 @@ describe('ProjectTeamDrawer', () => {
     renderDrawer()
     expect(await screen.findByText('Anna Nowak')).toBeInTheDocument()
     await waitFor(() => {
-      expect(screen.getByText('Team Member · 78:20 in this project')).toBeInTheDocument()
+      expect(screen.getByText('Team Member, 78:20 in this project')).toBeInTheDocument()
     })
     expect(screen.getByText('Assigned (3)')).toBeInTheDocument()
     expect(screen.getByText('Tomasz Iwan')).toBeInTheDocument()
@@ -171,7 +171,7 @@ describe('ProjectTeamDrawer', () => {
     expect(leaderCheckbox).toBeDisabled()
     expect(leaderCheckbox).toBeChecked()
     expect(screen.getByText('always')).toBeInTheDocument()
-    expect(screen.getByText('Team Leader · access from role')).toBeInTheDocument()
+    expect(screen.getByText('Team Leader, access from role')).toBeInTheDocument()
   })
 
   it('marks an assignment whose window has expired', async () => {
@@ -186,7 +186,7 @@ describe('ProjectTeamDrawer', () => {
     renderDrawer()
     const annaCheckbox = await screen.findByRole('checkbox', { name: /Assign Anna Nowak/ })
     await waitFor(() => {
-      expect(screen.getByText('Team Member · 78:20 in this project')).toBeInTheDocument()
+      expect(screen.getByText('Team Member, 78:20 in this project')).toBeInTheDocument()
     })
     fireEvent.click(annaCheckbox)
     await waitFor(() => {
@@ -204,7 +204,7 @@ describe('ProjectTeamDrawer', () => {
     renderDrawer()
     const annaCheckbox = await screen.findByRole('checkbox', { name: /Assign Anna Nowak/ })
     await waitFor(() => {
-      expect(screen.getByText('Team Member · 78:20 in this project')).toBeInTheDocument()
+      expect(screen.getByText('Team Member, 78:20 in this project')).toBeInTheDocument()
     })
     fireEvent.click(annaCheckbox)
     await waitFor(() => { expect(mockConfirm).toHaveBeenCalled() })
@@ -448,6 +448,16 @@ describe('ProjectTeamDrawer', () => {
     expect(onOpenChange).not.toHaveBeenCalled()
     // The staged batch is gone — what is on screen is what the server holds.
     await waitFor(() => { expect(screen.getByText('No changes')).toBeInTheDocument() })
+  })
+
+  it('keeps a declined requester unchecked when search refreshes the directory', async () => {
+    renderDrawer({ preselectUserId: 'user-tomasz' })
+    const requester = await screen.findByRole('checkbox', { name: /Assign Tomasz Iwan/ })
+    await waitFor(() => expect(requester).toBeChecked())
+    fireEvent.click(requester)
+    fireEvent.change(screen.getByPlaceholderText(/Search for a person/), { target: { value: 'Tomasz' } })
+    await waitFor(() => expect(mockApiCall.mock.calls.some(([url]) => String(url).includes('search=Tomasz'))).toBe(true))
+    expect(screen.getByRole('checkbox', { name: /Assign Tomasz Iwan/ })).not.toBeChecked()
   })
 
   it('pre-selects the requester from an access-request deep link', async () => {

@@ -1,9 +1,8 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
-import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
@@ -17,7 +16,7 @@ import {
 import { resourcesResourceCommentCrudEvents } from '../lib/crud'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
-import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload, requireResource, resolveResourceAuthorUserId } from './shared'
+import { ensureResourceScope, findResourceRecord, requireResourceRecordId, extractUndoPayload, requireResource, resolveResourceAuthorUserId } from './shared'
 import { E } from '#generated/entities.ids.generated'
 
 const commentCrudIndexer: CrudIndexerConfig<ResourcesResourceComment> = {
@@ -41,8 +40,8 @@ type CommentUndoPayload = {
   after?: CommentSnapshot | null
 }
 
-async function loadCommentSnapshot(em: EntityManager, id: string): Promise<CommentSnapshot | null> {
-  const comment = await em.findOne(ResourcesResourceComment, { id })
+async function loadCommentSnapshot(em: EntityManager, ctx: CommandRuntimeContext, id: string): Promise<CommentSnapshot | null> {
+  const comment = await findResourceRecord(em, ResourcesResourceComment, ctx, id, { live: true })
   if (!comment) return null
   return {
     id: comment.id,
@@ -64,13 +63,10 @@ const createCommentCommand: CommandHandler<
   id: 'resources.resource-comments.create',
   async execute(rawInput, ctx) {
     const parsed = resourcesResourceCommentCreateSchema.parse(rawInput)
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
+    ensureResourceScope(ctx, parsed)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resource = await requireResource(em, parsed.entityId, 'Resource not found')
-    ensureTenantScope(ctx, resource.tenantId)
-    ensureOrganizationScope(ctx, resource.organizationId)
+    const resource = await requireResource(em, parsed.entityId, parsed)
     const normalizedAuthor = await resolveResourceAuthorUserId(em, parsed.authorUserId, ctx, {
       tenantId: resource.tenantId,
       organizationId: resource.organizationId,
@@ -108,12 +104,12 @@ const createCommentCommand: CommandHandler<
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadCommentSnapshot(em, result.commentId)
+    return await loadCommentSnapshot(em, ctx, result.commentId)
   },
   buildLog: async ({ result, ctx }) => {
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadCommentSnapshot(em, result.commentId)
+    const snapshot = await loadCommentSnapshot(em, ctx, result.commentId)
     return {
       actionLabel: translate('resources.audit.resourceComments.create', 'Create note'),
       resourceKind: 'resources.resource_comment',
@@ -134,14 +130,11 @@ const createCommentCommand: CommandHandler<
     const commentId = logEntry?.resourceId ?? null
     if (!commentId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const existing = await findOneWithDecryption(em, ResourcesResourceComment, {
-      id: commentId,
-      ...(ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId } : {}),
-      ...(ctx.selectedOrganizationId ? { organizationId: ctx.selectedOrganizationId } : {}),
-    }, undefined, { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null })
+    const snapshot = logEntry.tenantId && logEntry.organizationId
+      ? { tenantId: logEntry.tenantId, organizationId: logEntry.organizationId }
+      : undefined
+    const existing = await findResourceRecord(em, ResourcesResourceComment, ctx, commentId, { live: true, snapshot })
     if (existing) {
-      ensureTenantScope(ctx, existing.tenantId)
-      ensureOrganizationScope(ctx, existing.organizationId)
       existing.deletedAt = new Date()
       await em.flush()
 
@@ -173,23 +166,10 @@ const createCommentCommand: CommandHandler<
       createdAt: after.createdAt ?? new Date(),
     }, ['createdAt']),
     beforeRestore: async ({ em, ctx, snapshot }) => {
-      ensureTenantScope(ctx, snapshot.tenantId)
-      ensureOrganizationScope(ctx, snapshot.organizationId)
-      const resource = await requireResource(em, snapshot.resourceId, 'Resource not found')
-      ensureTenantScope(ctx, resource.tenantId)
-      ensureOrganizationScope(ctx, resource.organizationId)
+      const resource = await requireResource(em, snapshot.resourceId, ensureResourceScope(ctx, snapshot))
       return { resource }
     },
-    findRow: async ({ em, ctx, id, snapshot }) => {
-      const comment = await findOneWithDecryption(em, ResourcesResourceComment, {
-        id, tenantId: snapshot.tenantId, organizationId: snapshot.organizationId,
-      }, undefined, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId })
-      if (comment) {
-        ensureTenantScope(ctx, comment.tenantId)
-        ensureOrganizationScope(ctx, comment.organizationId)
-      }
-      return comment
-    },
+    findRow: ({ em, ctx, id, snapshot }) => findResourceRecord(em, ResourcesResourceComment, ctx, id, { snapshot }),
     buildResult: (entity) => ({ commentId: entity.id, authorUserId: entity.authorUserId ?? null }),
     events: resourcesResourceCommentCrudEvents,
     indexer: commentCrudIndexer,
@@ -201,21 +181,17 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
   async prepare(rawInput, ctx) {
     const parsed = resourcesResourceCommentUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadCommentSnapshot(em, parsed.id)
+    const snapshot = await loadCommentSnapshot(em, ctx, parsed.id)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
     const parsed = resourcesResourceCommentUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const comment = await em.findOne(ResourcesResourceComment, { id: parsed.id, deletedAt: null })
+    const comment = await findResourceRecord(em, ResourcesResourceComment, ctx, parsed.id, { live: true })
     if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
-    ensureTenantScope(ctx, comment.tenantId)
-    ensureOrganizationScope(ctx, comment.organizationId)
 
     if (parsed.entityId !== undefined) {
-      const resource = await requireResource(em, parsed.entityId, 'Resource not found')
-      ensureTenantScope(ctx, resource.tenantId)
-      ensureOrganizationScope(ctx, resource.organizationId)
+      const resource = await requireResource(em, parsed.entityId, comment)
       comment.resource = resource
     }
     if (parsed.body !== undefined) comment.body = parsed.body
@@ -245,7 +221,7 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
     const before = snapshots.before as CommentSnapshot | undefined
     if (!before) return null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const afterSnapshot = await loadCommentSnapshot(em, before.id)
+    const afterSnapshot = await loadCommentSnapshot(em, ctx, before.id)
     const changes =
       afterSnapshot && before
         ? buildChanges(
@@ -278,8 +254,8 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let comment = await em.findOne(ResourcesResourceComment, { id: before.id })
-    const resource = await requireResource(em, before.resourceId, 'Resource not found')
+    let comment = await findResourceRecord(em, ResourcesResourceComment, ctx, before.id, { snapshot: before })
+    const resource = await requireResource(em, before.resourceId, ensureResourceScope(ctx, before))
 
     if (!comment) {
       comment = em.create(ResourcesResourceComment, {
@@ -301,6 +277,7 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
       comment.authorUserId = before.authorUserId
       comment.appearanceIcon = before.appearanceIcon
       comment.appearanceColor = before.appearanceColor
+      comment.deletedAt = null
     }
     await em.flush()
 
@@ -323,18 +300,16 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
 const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { commentId: string }> = {
   id: 'resources.resource-comments.delete',
   async prepare(input, ctx) {
-    const id = requireId(input, 'Comment id required')
+    const id = requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadCommentSnapshot(em, id)
+    const snapshot = await loadCommentSnapshot(em, ctx, id)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(input, ctx) {
-    const id = requireId(input, 'Comment id required')
+    const id = requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const comment = await em.findOne(ResourcesResourceComment, { id, deletedAt: null })
+    const comment = await findResourceRecord(em, ResourcesResourceComment, ctx, id, { live: true })
     if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
-    ensureTenantScope(ctx, comment.tenantId)
-    ensureOrganizationScope(ctx, comment.organizationId)
     em.remove(comment)
     await em.flush()
 
@@ -378,8 +353,8 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resource = await requireResource(em, before.resourceId, 'Resource not found')
-    let comment = await em.findOne(ResourcesResourceComment, { id: before.id })
+    const resource = await requireResource(em, before.resourceId, ensureResourceScope(ctx, before))
+    let comment = await findResourceRecord(em, ResourcesResourceComment, ctx, before.id, { snapshot: before })
     if (!comment) {
       comment = em.create(ResourcesResourceComment, {
         id: before.id,
@@ -400,6 +375,7 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
       comment.authorUserId = before.authorUserId
       comment.appearanceIcon = before.appearanceIcon
       comment.appearanceColor = before.appearanceColor
+      comment.deletedAt = null
     }
     await em.flush()
 

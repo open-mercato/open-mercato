@@ -38,13 +38,12 @@
  *     already resolves the source, runs the lock gate and delegates the write to
  *     the create command, so every copy inherits ownership, project access, the
  *     billable and currency defaults, rounding (D-7), tags and audit unchanged.
- *     The loop is NOT wrapped in a route-level transaction: the command bus forks
- *     its own EntityManager per command, so an outer `em.transactional` would
- *     enclose nothing and the atomicity would be a fiction. Each copy is atomic in
- *     itself; a copy that fails is reported in `skipped[]` and the rest still
- *     land, which is the behaviour a day of drafts wants.
+ *     A transaction-scoped advisory lock serializes the target check across
+ *     concurrent copies. Each command still commits its own draft and reports
+ *     per-source failures independently.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { resolveFeatureAccess } from '../../../../lib/time-tracking/featureAccess'
@@ -53,7 +52,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -230,7 +229,7 @@ export async function POST(req: Request) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -317,44 +316,6 @@ export async function POST(req: Request) {
       })
     }
 
-    if (!parsed.allowDuplicates) {
-      const existing = await em.find(
-        StaffTimeEntry,
-        { tenantId, organizationId, staffMemberId, date: parsed.toDate, deletedAt: null },
-        { fields: ['id'] },
-      )
-      if (existing.length > 0) {
-        throw new CrudHttpError(409, {
-          code: COPY_DAY_TARGET_NOT_EMPTY_CODE,
-          error: translate(
-            'staff.timesheets.errors.copyDayTargetNotEmpty',
-            'The target day already has time entries. Review them first, or confirm to add these copies anyway.',
-          ),
-          toDate: toDay,
-          existingEntryCount: existing.length,
-          existingEntryIds: existing.map((entry) => entry.id),
-        })
-      }
-    }
-
-    const guardResult = await runRouteMutationGuards({
-      container,
-      req,
-      auth: {
-        userId: actorId,
-        tenantId,
-        organizationId,
-        userFeatures: grantedFeatures,
-      },
-      input: {
-        resourceKind: RESOURCE_KIND,
-        resourceId: staffMemberId,
-        operation: 'create',
-        mutationPayload: parsed,
-      },
-    })
-    if (!guardResult.ok) return guardResult.response
-
     const skipped: SkippedSource[] = []
     const copyable: StaffTimeEntry[] = []
     for (const entry of sources) {
@@ -380,54 +341,99 @@ export async function POST(req: Request) {
       container,
       auth,
       organizationScope: scope,
-      selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      selectedOrganizationId: resolveTimesheetOrganizationId(scope, auth) ?? null,
+      organizationIds: scope?.filterIds ?? null,
       request: req,
     }
     const commandBus = container.resolve('commandBus') as CommandBus
 
     const copiedIdBySource = new Map<string, string>()
-    for (const entry of copyable) {
-      try {
-        const { result } = await commandBus.execute<unknown, { timeEntryId: string }>(
-          staffTimeEntryCommandIds.duplicate,
-          {
-            input: {
-              id: entry.id,
-              date: parsed.toDate,
-              tagIds: tagIdsByEntry.get(entry.id) ?? [],
-            },
-            ctx,
-          },
+    const guardResult = await em.transactional(async (coordinator) => {
+      await coordinator.execute('select pg_advisory_xact_lock(hashtextextended(?::text, 0))', [
+        `staff.copy-day:${tenantId}:${organizationId}:${staffMemberId}:${toDay}`,
+      ])
+      if (!parsed.allowDuplicates) {
+        const existing = await coordinator.find(
+          StaffTimeEntry,
+          { tenantId, organizationId, staffMemberId, date: parsed.toDate, deletedAt: null },
+          { fields: ['id'] },
         )
-        if (result?.timeEntryId) copiedIdBySource.set(entry.id, result.timeEntryId)
-      } catch (err) {
-        // A source can stop being copyable between the read and the write — its
-        // project soft-deleted, say. The day is a set of drafts, so one source
-        // that cannot be copied is reported beside the locked ones instead of
-        // discarding the copies that already landed.
-        //
-        // A command interceptor that refuses one source with an explicit status is
-        // that same per-source refusal, so it is reported here rather than in the
-        // route-level catch: this is the clause the rejection actually reaches, and
-        // aborting the day from it would strand the copies already committed. The
-        // batch contract carries no per-item status, so the interceptor's message
-        // travels on the skipped row instead of degrading to `null`.
-        const interceptorRejection = getCommandInterceptorHttpRejection(err)
-        const skippedError = interceptorRejection
-          ? String(interceptorRejection.body.error ?? '') || null
-          : isCrudHttpError(err)
-            ? String((err.body as { error?: unknown })?.error ?? '') || null
-            : null
-        logger.warn('staff.timesheets.time-entries.copy-day source copy failed', { err, sourceId: entry.id })
-        skipped.push({
-          id: entry.id,
-          reason: COPY_FAILED_REASON,
-          lockedReportId: null,
-          error: skippedError,
-        })
+        if (existing.length > 0) {
+          throw new CrudHttpError(409, {
+            code: COPY_DAY_TARGET_NOT_EMPTY_CODE,
+            error: translate(
+              'staff.timesheets.errors.copyDayTargetNotEmpty',
+              'The target day already has time entries. Review them first, or confirm to add these copies anyway.',
+            ),
+            toDate: toDay,
+            existingEntryCount: existing.length,
+            existingEntryIds: existing.map((entry) => entry.id),
+          })
+        }
       }
-    }
+
+      const guards = await runRouteMutationGuards({
+        container,
+        req,
+        auth: {
+          userId: actorId,
+          tenantId,
+          organizationId,
+          userFeatures: grantedFeatures,
+        },
+        input: {
+          resourceKind: RESOURCE_KIND,
+          resourceId: staffMemberId,
+          operation: 'create',
+          mutationPayload: parsed,
+        },
+      })
+      if (!guards.ok) return guards
+
+      for (const entry of copyable) {
+        try {
+          const { result } = await commandBus.execute<unknown, { timeEntryId: string }>(
+            staffTimeEntryCommandIds.duplicate,
+            {
+              input: {
+                id: entry.id,
+                date: parsed.toDate,
+                tagIds: tagIdsByEntry.get(entry.id) ?? [],
+              },
+              ctx,
+            },
+          )
+          if (result?.timeEntryId) copiedIdBySource.set(entry.id, result.timeEntryId)
+        } catch (err) {
+          // A source can stop being copyable between the read and the write — its
+          // project soft-deleted, say. The day is a set of drafts, so one source
+          // that cannot be copied is reported beside the locked ones instead of
+          // discarding the copies that already landed.
+          //
+          // A command interceptor that refuses one source with an explicit status is
+          // that same per-source refusal, so it is reported here rather than in the
+          // route-level catch: this is the clause the rejection actually reaches, and
+          // aborting the day from it would strand the copies already committed. The
+          // batch contract carries no per-item status, so the interceptor's message
+          // travels on the skipped row instead of degrading to `null`.
+          const interceptorRejection = getCommandInterceptorHttpRejection(err)
+          const skippedError = interceptorRejection
+            ? String(interceptorRejection.body.error ?? '') || null
+            : isCrudHttpError(err)
+              ? String((err.body as { error?: unknown })?.error ?? '') || null
+              : null
+          logger.warn('staff.timesheets.time-entries.copy-day source copy failed', { err, sourceId: entry.id })
+          skipped.push({
+            id: entry.id,
+            reason: COPY_FAILED_REASON,
+            lockedReportId: null,
+            error: skippedError,
+          })
+        }
+      }
+      return guards
+    })
+    if (!guardResult.ok) return guardResult.response
 
     await guardResult.runAfterSuccess()
 
@@ -441,6 +447,7 @@ export async function POST(req: Request) {
         date: toDay,
       }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
         logger.error('staff.timesheets emit time_entry.copied failed', { err, sourceId })
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.copy_day_emit_time_entry_copied_failed' })
       })
     }
 
@@ -498,6 +505,7 @@ export async function POST(req: Request) {
       )
     }
     logger.error('staff.timesheets.time-entries.copy-day failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entries_copy_day_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },

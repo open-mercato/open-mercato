@@ -2,23 +2,27 @@ import { z } from 'zod'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { UniqueConstraintViolationException } from '@mikro-orm/core'
+import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
+import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
+import { buildCustomFieldResetMap, loadCustomFieldSnapshot, type CustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { extractCustomFieldValuesFromPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
-import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
+import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { readCustomerReferences } from '../lib/customerReferences'
 import {
   StaffTeamMember,
   StaffTimeEntry,
   StaffTimeProject,
   StaffTimeProjectMember,
   StaffTimeReport,
+  StaffTimeReportProject,
   type StaffTimeProjectStatus,
   type StaffTimeProjectBudgetKind,
   type StaffTimeProjectMemberStatus,
@@ -85,28 +89,13 @@ function readSnapshotText(value: unknown): string | null {
  * degrades to `null` rather than failing the write.
  */
 async function resolveCustomerSnapshot(
+  container: SoftResolver,
   em: EntityManager,
   scope: { tenantId: string; organizationId: string },
   customerId: string | null | undefined,
 ): Promise<Record<string, unknown> | null> {
   if (!customerId) return null
-  let customer: CustomerEntity | null = null
-  try {
-    customer = await findOneWithDecryption(
-      em,
-      CustomerEntity,
-      {
-        id: customerId,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        deletedAt: null,
-      },
-      undefined,
-      { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    )
-  } catch {
-    return null
-  }
+  const [customer] = await readCustomerReferences(container, em, scope, { ids: [customerId], includeEmail: true })
   if (!customer) return null
   const email = readSnapshotText(customer.primaryEmail)
   const name = readSnapshotText(customer.displayName) ?? email
@@ -144,6 +133,8 @@ type TimeProjectSnapshot = {
 }
 
 type TimeProjectUndoPayload = {
+  customBefore?: CustomFieldSnapshot
+  customAfter?: CustomFieldSnapshot
   before?: TimeProjectSnapshot | null
   after?: TimeProjectSnapshot | null
 }
@@ -276,6 +267,43 @@ function timeProjectMemberSeedFromSnapshot(snapshot: TimeProjectMemberSnapshot):
   }
 }
 
+async function assertNoDraftReport(em: EntityManager, project: StaffTimeProject): Promise<void> {
+  const scope = { tenantId: project.tenantId, organizationId: project.organizationId }
+  const links = await em.find(StaffTimeReportProject, { ...scope, timeProjectId: project.id }, { fields: ['reportId'] })
+  if (!links.length) return
+  const draft = await em.findOne(StaffTimeReport, {
+    ...scope, id: { $in: links.map((link) => link.reportId) }, status: 'draft', deletedAt: null,
+  }, { fields: ['id'] })
+  if (!draft) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    code: 'project_in_draft_report',
+    error: translate('staff.timesheets.errors.projectInDraftReport', 'Remove this project from draft reports before changing its customer or currency.'),
+  })
+}
+
+async function lockProjectForCurrencyChange(em: EntityManager, project: StaffTimeProject): Promise<void> {
+  const current = await findOneWithDecryption<StaffTimeProject>(
+    em,
+    StaffTimeProject,
+    {
+      tenantId: project.tenantId, organizationId: project.organizationId, id: project.id, deletedAt: null,
+    },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    { tenantId: project.tenantId, organizationId: project.organizationId },
+  )
+  if (!current) throw new CrudHttpError(404, { error: (await resolveTranslations()).translate('staff.timesheets.errors.projectNotFound', 'Time project not found or not accessible.') })
+  await assertNoLockedEntries(em, current)
+  await assertNoDraftReport(em, current)
+}
+
+async function projectCustomFields(em: EntityManager, snapshot: TimeProjectSnapshot) {
+  return loadCustomFieldSnapshot(em, {
+    entityId: E.staff.staff_time_project,
+    tenantId: snapshot.tenantId, organizationId: snapshot.organizationId, recordId: snapshot.id,
+  })
+}
+
 const createTimeProjectCommand: CommandHandler<StaffTimeProjectCreateInput, { timeProjectId: string }> = {
   id: 'staff.timesheets.time_projects.create',
   async execute(rawInput, ctx) {
@@ -283,11 +311,20 @@ const createTimeProjectCommand: CommandHandler<StaffTimeProjectCreateInput, { ti
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
+    if (!ctx.systemActor && !await resolveMoneyVisibility(ctx.container, ctx.auth?.sub ?? null, {
+      tenantId: parsed.tenantId, organizationId: parsed.organizationId,
+    })) {
+      delete parsed.hourlyRate
+      delete parsed.budgetValue
+      delete parsed.budgetWarnAtPercent
+      parsed.budgetKind = 'none'
+    }
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const customerSnapshot =
       parsed.customerSnapshot
       ?? (await resolveCustomerSnapshot(
+        ctx.container,
         em,
         { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
         parsed.customerId,
@@ -397,6 +434,7 @@ const createTimeProjectCommand: CommandHandler<StaffTimeProjectCreateInput, { ti
       payload: {
         undo: {
           after: snapshot,
+          customAfter: await projectCustomFields(em, snapshot),
         } satisfies TimeProjectUndoPayload,
       },
     }
@@ -406,8 +444,21 @@ const createTimeProjectCommand: CommandHandler<StaffTimeProjectCreateInput, { ti
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const project = await em.findOne(StaffTimeProject, scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)))
+    const project = await findOneWithDecryption<StaffTimeProject>(
+      em,
+      StaffTimeProject,
+      scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(after) ?? undefined,
+    )
     if (project) {
+      if (payload.customAfter) {
+        await setCustomFieldsIfAny({
+          dataEngine: ctx.container.resolve('dataEngine'), entityId: E.staff.staff_time_project,
+          tenantId: after.tenantId, organizationId: after.organizationId, recordId: after.id,
+          values: buildCustomFieldResetMap(undefined, payload.customAfter),
+        })
+      }
       project.deletedAt = new Date()
       await em.flush()
 
@@ -429,6 +480,13 @@ const createTimeProjectCommand: CommandHandler<StaffTimeProjectCreateInput, { ti
     entityClass: StaffTimeProject,
     getSnapshotId: (snapshot) => snapshot.id,
     seedFromSnapshot: timeProjectSeedFromSnapshot,
+    afterRestore: async ({ ctx, logEntry, entity }) => {
+      const fields = extractUndoPayload<TimeProjectUndoPayload>(logEntry)?.customAfter
+      if (fields) await setCustomFieldsIfAny({
+        dataEngine: ctx.container.resolve('dataEngine'), entityId: E.staff.staff_time_project,
+        tenantId: entity.tenantId, organizationId: entity.organizationId, recordId: entity.id, values: fields,
+      })
+    },
     buildResult: (entity) => ({ timeProjectId: entity.id }),
     events: staffTimeProjectCrudEvents,
     indexer: staffTimeProjectCrudIndexer,
@@ -492,86 +550,99 @@ const updateTimeProjectCommand: CommandHandler<StaffTimeProjectUpdateInput, { ti
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadTimeProjectSnapshot(em, parsed.id, staffSnapshotScopeFromContext(ctx))
     if (!snapshot) return {}
-    return { before: snapshot }
+    return { before: snapshot, customBefore: await projectCustomFields(em, snapshot) }
   },
   async execute(rawInput, ctx) {
     const parsed = staffTimeProjectUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
-    const project = await findOneWithDecryption(
-      em,
-      StaffTimeProject,
-      applyScopeToWhere<StaffTimeProject>({ id: parsed.id, deletedAt: null }, scope),
-      undefined,
-      scopeForDecryption(scope),
-    )
-    if (!project) throw new CrudHttpError(404, { error: 'Time project not found.' })
-    ensureTenantScope(ctx, project.tenantId)
-    ensureOrganizationScope(ctx, project.organizationId)
+    const project = await em.transactional(async (em) => {
+      const project = await findOneWithDecryption(
+        em,
+        StaffTimeProject,
+        applyScopeToWhere<StaffTimeProject>({ id: parsed.id, deletedAt: null }, scope),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scopeForDecryption(scope),
+      )
+      if (!project) throw new CrudHttpError(404, { error: 'Time project not found.' })
+      ensureTenantScope(ctx, project.tenantId)
+      ensureOrganizationScope(ctx, project.organizationId)
 
-    // The FK and its snapshot move together. A payload that re-points the
-    // customer without carrying a snapshot — or that clears a stale one while
-    // keeping the customer — has the snapshot re-derived here, so the grid never
-    // reads a project with a customer as unassigned. The read runs before every
-    // scalar mutation below, so it cannot reset the unit of work.
-    const customerTouched = parsed.customerId !== undefined || parsed.customerSnapshot !== undefined
-    const nextCustomerId = parsed.customerId !== undefined ? parsed.customerId ?? null : project.customerId ?? null
-    const customerUnchanged = nextCustomerId === (project.customerId ?? null)
-    let nextCustomerSnapshot: Record<string, unknown> | null | undefined
-    if (customerTouched) {
-      nextCustomerSnapshot =
-        parsed.customerSnapshot
-        ?? (await resolveCustomerSnapshot(
-          em,
-          { tenantId: project.tenantId, organizationId: project.organizationId },
-          nextCustomerId,
-        ))
-        // A customer that stays put keeps the snapshot it already had when the
-        // lookup comes back empty (customer removed, customers module absent);
-        // only a re-pointed or cleared customer drops it, because holding the
-        // previous customer's details on a different FK would misattribute them.
-        ?? (customerUnchanged && nextCustomerId ? project.customerSnapshot ?? null : null)
-    }
-
-    if (parsed.defaultAssigneeStaffMemberId) {
-      await requireDefaultAssigneeMember(em, project, parsed.defaultAssigneeStaffMemberId)
-    }
-
-    if (parsed.name !== undefined) project.name = parsed.name
-    if (parsed.customerId !== undefined) project.customerId = parsed.customerId ?? null
-    if (nextCustomerSnapshot !== undefined) project.customerSnapshot = nextCustomerSnapshot
-    if (parsed.code !== undefined) project.code = parsed.code
-    if (parsed.description !== undefined) project.description = parsed.description ?? null
-    if (parsed.projectType !== undefined) project.projectType = parsed.projectType ?? null
-    if (parsed.color !== undefined) project.color = parsed.color ?? null
-    if (parsed.status !== undefined) project.status = parsed.status
-    if (parsed.ownerUserId !== undefined) project.ownerUserId = parsed.ownerUserId ?? null
-    if (parsed.costCenter !== undefined) project.costCenter = parsed.costCenter ?? null
-    if (parsed.startDate !== undefined) project.startDate = parsed.startDate ?? null
-    if (parsed.hourlyRate !== undefined) project.hourlyRate = parsed.hourlyRate ?? null
-    if (parsed.billableByDefault !== undefined) project.billableByDefault = parsed.billableByDefault
-    if (parsed.budgetKind !== undefined) project.budgetKind = parsed.budgetKind
-    if (parsed.budgetValue !== undefined) project.budgetValue = parsed.budgetValue ?? null
-    if (parsed.budgetWarnAtPercent !== undefined) project.budgetWarnAtPercent = parsed.budgetWarnAtPercent
-    if (parsed.defaultAssigneeStaffMemberId !== undefined) project.defaultAssigneeStaffMemberId = parsed.defaultAssigneeStaffMemberId ?? null
-    // `currency_code` is intentionally absent here and from the update schema:
-    // D-3 gives that column to `staff.timesheets.time_projects.change_currency`,
-    // which owns the acknowledgement and the locked-entry refusal. A caller that
-    // smuggles `currencyCode` into a PUT has it stripped by the schema, so there
-    // is no key to assign from.
-    project.updatedAt = new Date()
-    try {
-      await em.flush()
-    } catch (err) {
-      if (isUniqueViolation(err)) {
-        const { translate } = await resolveTranslations()
-        throw new CrudHttpError(409, {
-          error: translate('staff.timesheets.errors.projectCodeDuplicate', 'A project with this code already exists.'),
-          fieldErrors: { code: translate('staff.timesheets.errors.projectCodeDuplicate', 'A project with this code already exists.') },
-        })
+      // The FK and its snapshot move together. A payload that re-points the
+      // customer without carrying a snapshot — or that clears a stale one while
+      // keeping the customer — has the snapshot re-derived here, so the grid never
+      // reads a project with a customer as unassigned. The read runs before every
+      // scalar mutation below, so it cannot reset the unit of work.
+      const customerTouched = parsed.customerId !== undefined || parsed.customerSnapshot !== undefined
+      const nextCustomerId = parsed.customerId !== undefined ? parsed.customerId ?? null : project.customerId ?? null
+      const customerUnchanged = nextCustomerId === (project.customerId ?? null)
+      if (!customerUnchanged) await assertNoDraftReport(em, project)
+      if (!ctx.systemActor && !await resolveMoneyVisibility(ctx.container, ctx.auth?.sub ?? null, {
+        tenantId: project.tenantId, organizationId: project.organizationId,
+      })) {
+        delete parsed.hourlyRate
+        delete parsed.budgetValue
+        delete parsed.budgetWarnAtPercent
+        delete parsed.budgetKind
       }
-      throw err
-    }
+      let nextCustomerSnapshot: Record<string, unknown> | null | undefined
+      if (customerTouched) {
+        nextCustomerSnapshot =
+          parsed.customerSnapshot
+          ?? (await resolveCustomerSnapshot(
+            ctx.container,
+            em,
+            { tenantId: project.tenantId, organizationId: project.organizationId },
+            nextCustomerId,
+          ))
+          // A customer that stays put keeps the snapshot it already had when the
+          // lookup comes back empty (customer removed, customers module absent);
+          // only a re-pointed or cleared customer drops it, because holding the
+          // previous customer's details on a different FK would misattribute them.
+          ?? (customerUnchanged && nextCustomerId ? project.customerSnapshot ?? null : null)
+      }
+
+      if (parsed.defaultAssigneeStaffMemberId) {
+        await requireDefaultAssigneeMember(em, project, parsed.defaultAssigneeStaffMemberId)
+      }
+
+      if (parsed.name !== undefined) project.name = parsed.name
+      if (parsed.customerId !== undefined) project.customerId = parsed.customerId ?? null
+      if (nextCustomerSnapshot !== undefined) project.customerSnapshot = nextCustomerSnapshot
+      if (parsed.code !== undefined) project.code = parsed.code
+      if (parsed.description !== undefined) project.description = parsed.description ?? null
+      if (parsed.projectType !== undefined) project.projectType = parsed.projectType ?? null
+      if (parsed.color !== undefined) project.color = parsed.color ?? null
+      if (parsed.status !== undefined) project.status = parsed.status
+      if (parsed.ownerUserId !== undefined) project.ownerUserId = parsed.ownerUserId ?? null
+      if (parsed.costCenter !== undefined) project.costCenter = parsed.costCenter ?? null
+      if (parsed.startDate !== undefined) project.startDate = parsed.startDate ?? null
+      if (parsed.hourlyRate !== undefined) project.hourlyRate = parsed.hourlyRate ?? null
+      if (parsed.billableByDefault !== undefined) project.billableByDefault = parsed.billableByDefault
+      if (parsed.budgetKind !== undefined) project.budgetKind = parsed.budgetKind
+      if (parsed.budgetValue !== undefined) project.budgetValue = parsed.budgetValue ?? null
+      if (parsed.budgetWarnAtPercent !== undefined) project.budgetWarnAtPercent = parsed.budgetWarnAtPercent
+      if (parsed.defaultAssigneeStaffMemberId !== undefined) project.defaultAssigneeStaffMemberId = parsed.defaultAssigneeStaffMemberId ?? null
+      // `currency_code` is intentionally absent here and from the update schema:
+      // D-3 gives that column to `staff.timesheets.time_projects.change_currency`,
+      // which owns the acknowledgement and the locked-entry refusal. A caller that
+      // smuggles `currencyCode` into a PUT has it stripped by the schema, so there
+      // is no key to assign from.
+      project.updatedAt = new Date()
+      try {
+        await em.flush()
+      } catch (err) {
+        if (isUniqueViolation(err)) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(409, {
+            error: translate('staff.timesheets.errors.projectCodeDuplicate', 'A project with this code already exists.'),
+            fieldErrors: { code: translate('staff.timesheets.errors.projectCodeDuplicate', 'A project with this code already exists.') },
+          })
+        }
+        throw err
+      }
+      return project
+    })
 
     await setCustomFieldsIfAny({
       dataEngine: ctx.container.resolve('dataEngine'),
@@ -644,6 +715,8 @@ const updateTimeProjectCommand: CommandHandler<StaffTimeProjectUpdateInput, { ti
         undo: {
           before,
           after,
+          customBefore: (snapshots as { customBefore?: CustomFieldSnapshot }).customBefore,
+          customAfter: await projectCustomFields(em, after),
         } satisfies TimeProjectUndoPayload,
       },
     }
@@ -653,30 +726,48 @@ const updateTimeProjectCommand: CommandHandler<StaffTimeProjectUpdateInput, { ti
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const project = await em.findOne(StaffTimeProject, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
+    const project = await em.transactional(async (em) => {
+      const project = await findOneWithDecryption<StaffTimeProject>(
+        em,
+        StaffTimeProject,
+        scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        staffSnapshotScopeFromSnapshot(before) ?? undefined,
+      )
+      if (!project) return null
+      if (project.customerId !== (before.customerId ?? null)) await assertNoDraftReport(em, project)
+      project.name = before.name
+      project.customerId = before.customerId ?? null
+      project.customerSnapshot = before.customerSnapshot ?? null
+      project.code = before.code
+      project.description = before.description ?? null
+      project.projectType = before.projectType ?? null
+      project.color = before.color ?? null
+      project.status = (before.status ?? 'active') as StaffTimeProjectStatus
+      project.ownerUserId = before.ownerUserId ?? null
+      project.costCenter = before.costCenter ?? null
+      project.startDate = before.startDate ? new Date(before.startDate) : null
+      project.hourlyRate = before.hourlyRate ?? null
+      project.billableByDefault = before.billableByDefault ?? true
+      project.budgetKind = (before.budgetKind ?? 'none') as StaffTimeProjectBudgetKind
+      project.budgetValue = before.budgetValue ?? null
+      project.budgetWarnAtPercent = before.budgetWarnAtPercent ?? DEFAULT_BUDGET_WARN_AT_PERCENT
+      project.defaultAssigneeStaffMemberId = before.defaultAssigneeStaffMemberId ?? null
+      // Undo of a plain update restores what a plain update could change; the currency
+      // stays where change_currency left it (D-3).
+      project.deletedAt = before.deletedAt ? new Date(before.deletedAt) : null
+      project.updatedAt = new Date()
+      await em.flush()
+      return project
+    })
     if (!project) return
-    project.name = before.name
-    project.customerId = before.customerId ?? null
-    project.customerSnapshot = before.customerSnapshot ?? null
-    project.code = before.code
-    project.description = before.description ?? null
-    project.projectType = before.projectType ?? null
-    project.color = before.color ?? null
-    project.status = (before.status ?? 'active') as StaffTimeProjectStatus
-    project.ownerUserId = before.ownerUserId ?? null
-    project.costCenter = before.costCenter ?? null
-    project.startDate = before.startDate ? new Date(before.startDate) : null
-    project.hourlyRate = before.hourlyRate ?? null
-    project.billableByDefault = before.billableByDefault ?? true
-    project.budgetKind = (before.budgetKind ?? 'none') as StaffTimeProjectBudgetKind
-    project.budgetValue = before.budgetValue ?? null
-    project.budgetWarnAtPercent = before.budgetWarnAtPercent ?? DEFAULT_BUDGET_WARN_AT_PERCENT
-    project.defaultAssigneeStaffMemberId = before.defaultAssigneeStaffMemberId ?? null
-    // Undo of a plain update restores what a plain update could change; the currency
-    // stays where change_currency left it (D-3).
-    project.deletedAt = before.deletedAt ? new Date(before.deletedAt) : null
-    project.updatedAt = new Date()
-    await em.flush()
+    if (payload.customBefore || payload.customAfter) {
+      await setCustomFieldsIfAny({
+        dataEngine: ctx.container.resolve('dataEngine'), entityId: E.staff.staff_time_project,
+        tenantId: before.tenantId, organizationId: before.organizationId, recordId: before.id,
+        values: buildCustomFieldResetMap(payload.customBefore, payload.customAfter),
+      })
+    }
 
     await emitCrudUndoSideEffects({
       dataEngine: ctx.container.resolve('dataEngine'),
@@ -760,7 +851,13 @@ const deleteTimeProjectCommand: CommandHandler<{ id?: string }, { timeProjectId:
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let project = await em.findOne(StaffTimeProject, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
+    let project = await findOneWithDecryption<StaffTimeProject>(
+      em,
+      StaffTimeProject,
+      scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(before) ?? undefined,
+    )
     if (!project) {
       project = em.create(StaffTimeProject, {
         id: before.id,
@@ -772,6 +869,8 @@ const deleteTimeProjectCommand: CommandHandler<{ id?: string }, { timeProjectId:
         code: before.code,
         description: before.description ?? null,
         projectType: before.projectType ?? null,
+        color: before.color ?? null,
+        defaultAssigneeStaffMemberId: before.defaultAssigneeStaffMemberId ?? null,
         status: (before.status ?? 'active') as StaffTimeProjectStatus,
         ownerUserId: before.ownerUserId ?? null,
         costCenter: before.costCenter ?? null,
@@ -794,6 +893,8 @@ const deleteTimeProjectCommand: CommandHandler<{ id?: string }, { timeProjectId:
       project.code = before.code
       project.description = before.description ?? null
       project.projectType = before.projectType ?? null
+      project.color = before.color ?? null
+      project.defaultAssigneeStaffMemberId = before.defaultAssigneeStaffMemberId ?? null
       project.status = (before.status ?? 'active') as StaffTimeProjectStatus
       project.ownerUserId = before.ownerUserId ?? null
       project.costCenter = before.costCenter ?? null
@@ -973,7 +1074,7 @@ const changeTimeProjectCurrencyCommand: CommandHandler<
     await withAtomicFlush(
       em,
       [
-        () => assertNoLockedEntries(em, project),
+        () => lockProjectForCurrencyChange(em, project),
         () => {
           project.currencyCode = parsed.currencyCode
           project.updatedAt = new Date()
@@ -1035,7 +1136,13 @@ const changeTimeProjectCurrencyCommand: CommandHandler<
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const project = await em.findOne(StaffTimeProject, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
+    const project = await findOneWithDecryption<StaffTimeProject>(
+      em,
+      StaffTimeProject,
+      scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(before) ?? undefined,
+    )
     if (!project) return
 
     // Undo relabels back, so it has to honour the same invariant: entries may have
@@ -1043,7 +1150,7 @@ const changeTimeProjectCurrencyCommand: CommandHandler<
     await withAtomicFlush(
       em,
       [
-        () => assertNoLockedEntries(em, project),
+        () => lockProjectForCurrencyChange(em, project),
         () => {
           project.currencyCode = before.currencyCode ?? null
           project.updatedAt = new Date()
@@ -1108,6 +1215,10 @@ const assignTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberAssig
       })
     }
 
+    if (parsed.assignedEndDate && parsed.assignedEndDate < parsed.assignedStartDate) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(422, { error: translate('staff.timesheets.errors.assignmentDates', 'Assignment end must be on or after the start date.') })
+    }
     if (parsed.isAssigner === true) {
       await requireAssignerUserAccount(em, { staffMemberId: parsed.staffMemberId, tenantId: parsed.tenantId, organizationId: parsed.organizationId })
     }
@@ -1129,7 +1240,13 @@ const assignTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberAssig
       deletedAt: null,
     })
     em.persist(member)
-    await em.flush()
+    try {
+      await em.flush()
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, { error: translate('staff.timesheets.errors.alreadyAssigned', 'This employee is already assigned to the project.') })
+    }
 
     await emitCrudSideEffects({
       dataEngine: ctx.container.resolve('dataEngine'),
@@ -1330,7 +1447,7 @@ const updateTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberUpdat
   },
 }
 
-const unassignTimeProjectMemberCommand: CommandHandler<{ id?: string }, { timeProjectMemberId: string }> = {
+const unassignTimeProjectMemberCommand: CommandHandler<{ id?: string; timeProjectId?: string }, { timeProjectMemberId: string }> = {
   id: 'staff.timesheets.time_project_members.unassign',
   async prepare(input, ctx) {
     const id = input?.id
@@ -1348,7 +1465,7 @@ const unassignTimeProjectMemberCommand: CommandHandler<{ id?: string }, { timePr
     const member = await findOneWithDecryption(
       em,
       StaffTimeProjectMember,
-      applyScopeToWhere<StaffTimeProjectMember>({ id, deletedAt: null }, scope),
+      applyScopeToWhere<StaffTimeProjectMember>({ id, deletedAt: null, ...(input.timeProjectId ? { timeProjectId: input.timeProjectId } : {}) }, scope),
       undefined,
       scopeForDecryption(scope),
     )
@@ -1405,6 +1522,7 @@ const unassignTimeProjectMemberCommand: CommandHandler<{ id?: string }, { timePr
         role: before.role ?? null,
         status: (before.status ?? 'active') as StaffTimeProjectMemberStatus,
         showInGrid: before.showInGrid ?? false,
+        isAssigner: before.isAssigner === true,
         assignedStartDate: new Date(before.assignedStartDate),
         assignedEndDate: before.assignedEndDate ? new Date(before.assignedEndDate) : null,
         deletedAt: null,
@@ -1417,6 +1535,8 @@ const unassignTimeProjectMemberCommand: CommandHandler<{ id?: string }, { timePr
       member.staffMemberId = before.staffMemberId
       member.role = before.role ?? null
       member.status = (before.status ?? 'active') as StaffTimeProjectMemberStatus
+      member.showInGrid = before.showInGrid ?? false
+      member.isAssigner = before.isAssigner === true
       member.assignedStartDate = new Date(before.assignedStartDate)
       member.assignedEndDate = before.assignedEndDate ? new Date(before.assignedEndDate) : null
       member.deletedAt = null

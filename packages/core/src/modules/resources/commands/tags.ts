@@ -1,6 +1,8 @@
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -12,24 +14,19 @@ import {
   type ResourcesResourceTagCreateInput,
   type ResourcesResourceTagUpdateInput,
 } from '../data/validators'
-import { ensureOrganizationScope, ensureTenantScope } from './shared'
+import { ensureResourceScope, findResourceRecord, flushTagChange, requireResourceRecordId } from './shared'
 
 const createTagCommand: CommandHandler<ResourcesResourceTagCreateInput, { tagId: string }> = {
   id: 'resources.resourceTags.create',
   async execute(rawInput, ctx) {
     const parsed = resourcesResourceTagCreateSchema.parse(rawInput ?? {})
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
+    const scope = ensureResourceScope(ctx, parsed)
     const slug =
       typeof parsed.slug === 'string' && parsed.slug.trim().length
         ? parsed.slug.trim()
         : slugifyTagLabel(parsed.label)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const conflict = await em.findOne(ResourcesResourceTag, {
-      slug,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-    })
+    const conflict = await findOneWithDecryption(em, ResourcesResourceTag, { slug, ...scope }, undefined, scope)
     if (conflict) throw new CrudHttpError(409, { error: 'Tag slug already exists for this scope' })
     const tag = em.create(ResourcesResourceTag, {
       organizationId: parsed.organizationId,
@@ -41,7 +38,8 @@ const createTagCommand: CommandHandler<ResourcesResourceTagCreateInput, { tagId:
       createdAt: new Date(),
       updatedAt: new Date(),
     })
-    await em.persist(tag).flush()
+    em.persist(tag)
+    await flushTagChange(em, 'Tag slug already exists for this scope')
     return { tagId: tag.id }
   },
   buildLog: async ({ input, result, ctx }) => {
@@ -51,7 +49,7 @@ const createTagCommand: CommandHandler<ResourcesResourceTagCreateInput, { tagId:
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? null,
       tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? null,
     }
   },
 }
@@ -61,16 +59,11 @@ const updateTagCommand: CommandHandler<ResourcesResourceTagUpdateInput, { tagId:
   async execute(rawInput, ctx) {
     const parsed = resourcesResourceTagUpdateSchema.parse(rawInput ?? {})
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(ResourcesResourceTag, { id: parsed.id })
+    const tag = await findResourceRecord(em, ResourcesResourceTag, ctx, parsed.id)
     if (!tag) throw new CrudHttpError(404, { error: 'Tag not found' })
-    ensureTenantScope(ctx, tag.tenantId)
-    ensureOrganizationScope(ctx, tag.organizationId)
+    const scope = ensureResourceScope(ctx, tag)
     if (parsed.slug && parsed.slug !== tag.slug) {
-      const conflict = await em.findOne(ResourcesResourceTag, {
-        slug: parsed.slug,
-        organizationId: tag.organizationId,
-        tenantId: tag.tenantId,
-      })
+      const conflict = await findOneWithDecryption(em, ResourcesResourceTag, { slug: parsed.slug, ...scope }, undefined, scope)
       if (conflict && conflict.id !== tag.id) {
         throw new CrudHttpError(409, { error: 'Tag slug already exists for this scope' })
       }
@@ -79,49 +72,55 @@ const updateTagCommand: CommandHandler<ResourcesResourceTagUpdateInput, { tagId:
     if (parsed.label !== undefined) tag.label = parsed.label
     if (parsed.color !== undefined) tag.color = parsed.color ?? null
     if (parsed.description !== undefined) tag.description = parsed.description ?? null
-    await em.flush()
+    await flushTagChange(em, 'Tag slug already exists for this scope')
+    await invalidateCrudCache(ctx.container, 'resources.resource', scope, tag.tenantId, 'resources.tag.updated', ['resources:resources_resource'])
     return { tagId: tag.id }
   },
   buildLog: async ({ input, result, ctx }) => {
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = result?.tagId ? await em.findOne(ResourcesResourceTag, { id: result.tagId }) : null
+    const tag = result?.tagId ? await findResourceRecord(em, ResourcesResourceTag, ctx, result.tagId) : null
     return {
       actionLabel: translate('resources.audit.resourceTags.update', 'Update resource tag'),
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? input?.id ?? null,
       tenantId: tag?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: tag?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      organizationId: tag?.organizationId ?? ctx.selectedOrganizationId ?? null,
     }
   },
 }
 
 const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
   id: 'resources.resourceTags.delete',
+  async prepare(input, ctx) {
+    const em = ctx.container.resolve<EntityManager>('em').fork()
+    const tag = await findResourceRecord(em, ResourcesResourceTag, ctx, requireResourceRecordId(input))
+    return tag ? { before: { tenantId: tag.tenantId, organizationId: tag.organizationId } } : {}
+  },
   async execute(input, ctx) {
-    const id = typeof input?.id === 'string' ? input.id : null
-    if (!id) throw new CrudHttpError(400, { error: 'Tag id is required' })
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(ResourcesResourceTag, { id })
+    const id = requireResourceRecordId(input)
+    const em = ctx.container.resolve<EntityManager>('em').fork()
+    const tag = await findResourceRecord(em, ResourcesResourceTag, ctx, id)
     if (!tag) throw new CrudHttpError(404, { error: 'Tag not found' })
-    ensureTenantScope(ctx, tag.tenantId)
-    ensureOrganizationScope(ctx, tag.organizationId)
+    const scope = ensureResourceScope(ctx, tag)
     await withAtomicFlush(em, [
       async () => {
-        await em.nativeDelete(ResourcesResourceTagAssignment, { tag: tag.id })
+        await em.nativeDelete(ResourcesResourceTagAssignment, { tag: tag.id, ...scope })
         em.remove(tag)
       },
     ], { transaction: true })
+    await invalidateCrudCache(ctx.container, 'resources.resource', scope, tag.tenantId, 'resources.tag.deleted', ['resources:resources_resource'])
     return { tagId: id }
   },
-  buildLog: async ({ input, result, ctx }) => {
+  buildLog: async ({ input, result, ctx, snapshots }) => {
     const { translate } = await resolveTranslations()
+    const before = snapshots.before as Pick<ResourcesResourceTag, 'tenantId' | 'organizationId'> | undefined
     return {
       actionLabel: translate('resources.audit.resourceTags.delete', 'Delete resource tag'),
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? input?.id ?? null,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: before?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: before?.organizationId ?? ctx.selectedOrganizationId ?? null,
     }
   },
 }

@@ -175,7 +175,7 @@ describe('task option references', () => {
       currencyCode: null,
       billableByDefault: true,
     })
-    expect(label).toBe('HBH-3 · Consulting / workshops — HBH — HBH')
+    expect(label).toBe('HBH-3, Consulting / workshops — HBH — HBH')
   })
 
   it('falls back to the plain label when a task has no reference', () => {

@@ -284,7 +284,7 @@ export function TaskPicker({
     const projectLabel = scopedProjectName || !selected.projectName
       ? null
       : selected.customerName
-        ? `${selected.projectName} · ${selected.customerName}`
+        ? `${selected.projectName}, ${selected.customerName}`
         : selected.projectName
     return (
       <div
@@ -379,9 +379,9 @@ export function TaskPicker({
             ) : (
               groups.map((group) => (
                 <div key={group.key}>
-                  <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-muted px-2.5 py-1 text-overline font-semibold uppercase tracking-widest text-muted-foreground">
+                  <div className="sticky top-0 z-sticky flex items-center justify-between gap-2 border-b border-border bg-muted px-2.5 py-1 text-overline font-semibold text-muted-foreground">
                     <span className="truncate">
-                      {group.sublabel ? `${group.label} · ${group.sublabel}` : group.label}
+                      {group.sublabel ? `${group.label}, ${group.sublabel}` : group.label}
                     </span>
                     <span className="shrink-0 font-medium normal-case tracking-normal">{group.items.length}</span>
                   </div>

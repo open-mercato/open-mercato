@@ -4,6 +4,7 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 const mockFindOne = jest.fn()
 const mockEmit = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(async () => []),
   findOneWithDecryption: (...args: unknown[]) => mockFindOne(...args),
 }))
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
@@ -99,7 +100,7 @@ for (const decision of ['accept', 'reject']) {
       await expect(execute()).rejects.toMatchObject({ status: 404 })
       expect(mockFindOne).toHaveBeenCalledWith(em, expect.anything(), {
         id: requestId, tenantId, organizationId, deletedAt: null,
-      }, undefined, { tenantId, organizationId })
+      }, expect.objectContaining({ lockMode: expect.anything(), refresh: true }), { tenantId, organizationId })
       expect(mockFlush).not.toHaveBeenCalled()
     })
 
@@ -138,6 +139,29 @@ for (const decision of ['accept', 'reject']) {
         }))
       } else {
         expect(em.create).not.toHaveBeenCalled()
+      }
+    })
+
+    it('checks the actual request organization when viewing all organizations and ignores caller attribution', async () => {
+      const orgB = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const ctx = context()
+      ctx.organizationScope = { tenantId, selectedId: null, allowedIds: [orgB], filterIds: null }
+      ctx.selectedOrganizationId = null
+      ctx.organizationIds = null
+      mockPermission.mockResolvedValue(true)
+      const live = {
+        id: requestId, tenantId, organizationId: orgB, member: actorId, status: 'pending',
+        startDate: new Date('2026-01-10T00:00:00Z'), endDate: new Date('2026-01-10T00:00:00Z'), timezone: 'UTC',
+        note: 'Private leave note', unavailabilityReasonValue: 'Private reason', decidedByUserId: null,
+      }
+      mockFindOne.mockResolvedValue(live)
+      await execute(ctx, { decidedByUserId: requestId })
+      expect(mockPermission).toHaveBeenCalledWith(actorId, ['staff.leave_requests.manage'], { tenantId, organizationId: orgB })
+      expect(live.decidedByUserId).toBe(actorId)
+      if (decision === 'accept') {
+        expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+          note: null, unavailabilityReasonValue: null, unavailabilityReasonEntryId: null,
+        }))
       }
     })
 

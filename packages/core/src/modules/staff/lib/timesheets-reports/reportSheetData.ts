@@ -38,6 +38,7 @@ export type ReportSheetRow = {
 export type ReportSheetHeader = {
   id: string
   reference: string
+  updatedAt?: string | null
   title: string
   status: 'draft' | 'closed'
   customerId: string | null
@@ -118,6 +119,7 @@ export function parseReportSheet(payload: unknown): ReportSheetPayload | null {
   return {
     report: {
       id,
+      updatedAt: readString(report.updatedAt),
       reference: readString(report.reference) ?? '',
       title: readString(report.title) ?? '',
       status: report.status === 'closed' ? 'closed' : 'draft',

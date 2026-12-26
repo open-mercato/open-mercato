@@ -3,6 +3,7 @@ import { staffLeaveRequestCreateSchema, staffLeaveRequestUpdateSchema } from '..
 
 const mockFindOne = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(async () => []),
   findOneWithDecryption: (...args: unknown[]) => mockFindOne(...args),
 }))
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({

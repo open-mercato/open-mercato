@@ -1,3 +1,4 @@
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { ScheduleItem } from '@open-mercato/ui/backend/schedule'
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
 
@@ -7,11 +8,9 @@ const DEFAULT_TITLE_MAP = {
   once: 'Availability',
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000
-
 function toFullDayWindow(value: Date): { start: Date; end: Date } {
   const start = new Date(value.getFullYear(), value.getMonth(), value.getDate())
-  const end = new Date(start.getTime() + DAY_MS)
+  const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
   return { start, end }
 }
 
@@ -26,6 +25,7 @@ export function buildMemberScheduleItems(params: {
   }>
   translate: (key: string, fallback?: string) => string
 }): ScheduleItem[] {
+  if (isClientModuleEnabled('planner') === false) return []
   const overrideExdates = Array.from(new Set(
     params.availabilityRules
       .map((rule) => parseAvailabilityRuleWindow(rule))

@@ -139,10 +139,12 @@ describe('AssignMembersDialog default start date', () => {
   afterEach(() => setClientDateLocaleSettings(null))
 
   it.each([
-    ['2026-07-20T22:30:00.000Z', '2026-07-20'],
-    ['2026-07-21T02:00:00.000Z', '2026-07-21'],
-  ])('defaults to the UTC day the server compares assignments with at %s', (now, expected) => {
-    jest.setSystemTime(new Date(now))
+    '2026-07-20T22:30:00.000Z',
+    '2026-07-21T02:00:00.000Z',
+  ])('defaults to the local calendar day in the assignment form at %s', (now) => {
+    const local = new Date(now)
+    jest.setSystemTime(local)
+    const expected = [local.getFullYear(), local.getMonth() + 1, local.getDate()].map(value => String(value).padStart(2, '0')).join('-')
     const { container } = renderDialog()
 
     expect((container.querySelector('input[type="date"]') as HTMLInputElement).value).toBe(expected)

@@ -20,6 +20,7 @@
 import { roundMinutes, type RoundingSettings } from './rounding'
 
 export type DurationBucket = {
+  scope?: { tenantId: string; organizationId: string }
   durationMinutes: number
   entryCount: number
 }
@@ -63,7 +64,7 @@ export function projectRoundingImpact(
     const duration = toMinutes(bucket.durationMinutes)
     entryCount += count
     rawMinutes += duration * count
-    roundedMinutes += roundMinutes(duration, settings) * count
+    roundedMinutes += roundMinutes(duration, settings, bucket.scope) * count
   }
 
   return {

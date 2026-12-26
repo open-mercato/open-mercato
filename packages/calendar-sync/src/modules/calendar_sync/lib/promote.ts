@@ -6,7 +6,7 @@ import {
   CalendarEventLink,
   CalendarExternalEvent,
 } from '../data/entities'
-import { resolvePersonLinks } from './person-links'
+import { resolveCustomerLinks, resolvePersonLinks } from './person-links'
 import { executeInteractionUpdateWithWatermark, type ApplyEventDeps } from './apply-normalized-event'
 import { computeSyncedFieldsHash } from './content-hash'
 import {
@@ -53,7 +53,8 @@ export async function promoteExternalEvent(
   deps: ApplyEventDeps,
   input: PromoteExternalEventInput,
 ): Promise<PromoteExternalEventResult> {
-  const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds)
+  const resolve = input.trigger === 'link_existing' ? resolveCustomerLinks : resolvePersonLinks
+  const people = await resolve(deps.interactions, input.tenantId, input.organizationId, input.personIds)
   return promoteWithPeople(deps, input, people)
 }
 
@@ -66,7 +67,7 @@ export async function promoteMatchedExternalEvent(deps: ApplyEventDeps, input: P
 async function promoteWithPeople(
   deps: ApplyEventDeps,
   input: PromoteExternalEventInput,
-  people: Awaited<ReturnType<typeof resolvePersonLinks>>,
+  people: Awaited<ReturnType<typeof resolveCustomerLinks>>,
 ): Promise<PromoteExternalEventResult> {
   const now = (deps.now ?? (() => new Date()))()
   const { tenantId, organizationId, externalEvent, link, connection, trigger } = input
@@ -261,6 +262,7 @@ async function promoteWithPeople(
       await txEm.flush()
     },
   }).catch(async (error: unknown) => {
+    const replacements: Array<{ linkId: string; connectionId: string }> = []
     await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
       await acquireMeetingLock(trx, organizationId, icalUid)
       await acquireInteractionLock(trx, reservedInteractionId)
@@ -268,15 +270,33 @@ async function promoteWithPeople(
         id: link.id, tenantId, organizationId, interactionId: reservedInteractionId, state: 'promoting', deletedAt: null,
       })
       if (!pending || await deps.interactions.findById({ tenantId, organizationId, interactionId: reservedInteractionId, em: trx })) return
-      pending.state = 'linked'
-      pending.placement = 'external'
-      pending.interactionId = null
-      pending.isPrimary = false
-      pending.pendingWriteHash = null
-      pending.pendingWriteWasPristine = null
-      pending.stateChangedAt = now
+      const copies = await trx.find(CalendarEventLink, {
+        tenantId, organizationId, interactionId: reservedInteractionId, deletedAt: null,
+        state: { $in: ['promoting', 'linked'] },
+      }, { populate: ['connection'], refresh: true })
+      for (const copy of copies) {
+        copy.state = 'linked'
+        copy.placement = 'external'
+        copy.interactionId = null
+        copy.isPrimary = false
+        copy.pendingWriteHash = null
+        copy.pendingWriteWasPristine = null
+        copy.stateChangedAt = now
+        if (copy.id === pending.id) continue
+        copy.contentHash = null
+        copy.replaceRequestedAt = now
+        copy.replaceNextAt = now
+        copy.replaceAttempts = 0
+        copy.replaceFailedAt = null
+        if (copy.connection.status !== 'paused' && !copy.connection.deletedAt) {
+          replacements.push({ linkId: copy.id, connectionId: copy.connection.id })
+        }
+      }
       await trx.flush()
     })
+    for (const replacement of replacements) {
+      await deps.queues.enqueueReplace({ ...replacement, tenantId, organizationId })
+    }
     throw error
   })
 
@@ -303,7 +323,7 @@ async function promoteWithPeople(
     if (!primary) return
     primary.state = 'linked'
     primary.stateChangedAt = now
-    primary.managedPersonIds = [...personIds]
+    primary.managedPersonIds = people.filter(person => person.type === 'person').map(person => person.id)
     primary.syncedInteractionUpdatedAt = createdUpdatedAt
     if (primary.pendingWriteHash === pendingHash) {
       primary.pendingWriteHash = null

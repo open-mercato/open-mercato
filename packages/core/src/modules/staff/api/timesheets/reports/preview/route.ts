@@ -24,6 +24,7 @@
  *    total that nobody could explain.
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveMoneyVisibility } from '../../../../lib/time-tracking/moneyVisibility'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -31,7 +32,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -127,7 +128,7 @@ export function summarizeProjectsForPreview(
       id: project.id,
       name: project.name,
       hourlyRate: options.canSeeMoney ? project.hourlyRate : null,
-      currencyCode: project.currencyCode,
+      currencyCode: options.canSeeMoney ? project.currencyCode : null,
       entryCount,
       billableMinutes,
       nonbillableMinutes,
@@ -149,7 +150,7 @@ function stripMoney(groups: ReportGroup[]): ReportGroup[] {
     amount: 0,
     amountExact: '0',
     lines: group.lines.map(function strip(line): ReportGroup['lines'][number] {
-      return { ...line, rate: null, rateExact: null, amount: 0, amountExact: '0', children: line.children.map(strip) }
+      return { ...line, hasOverride: false, rate: null, rateExact: null, amount: 0, amountExact: '0', children: line.children.map(strip) }
     }),
   }))
 }
@@ -165,7 +166,7 @@ export async function POST(req: Request) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -260,16 +261,16 @@ export async function POST(req: Request) {
       const message = translate(
         'staff.time_tracking.reports.errors.currencyConflict',
         'A report always covers one currency. Selected projects use {currencies}.',
-      ).replace('{currencies}', currency.currencies.join(', '))
+      ).replace('{currencies}', canSeeMoney ? currency.currencies.join(', ') : '—')
       throw new CrudHttpError(422, {
         code: 'report_currency_conflict',
         error: message,
         fieldErrors: { timeProjectIds: message },
-        currencies: currency.currencies,
+        currencies: canSeeMoney ? currency.currencies : [],
         offenders: currency.offenders.map((project) => ({
           id: project.id,
           name: project.name,
-          currencyCode: project.currencyCode ?? null,
+          currencyCode: canSeeMoney ? project.currencyCode ?? null : null,
         })),
       })
     }
@@ -299,7 +300,7 @@ export async function POST(req: Request) {
       : null
 
     return session.respond(200, {
-      currencyCode: currency.currencyCode,
+      currencyCode: canSeeMoney ? currency.currencyCode : null,
       grouping: parsed.grouping,
       nonbillableMode: parsed.nonbillableMode,
       includeAlreadyReported: parsed.includeAlreadyReported,
@@ -338,6 +339,7 @@ export async function POST(req: Request) {
       )
     }
     logger.error('staff.timesheets.reports.preview failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.reports_preview_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },

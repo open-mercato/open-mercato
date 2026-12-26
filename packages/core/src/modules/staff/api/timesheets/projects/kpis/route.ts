@@ -1,10 +1,12 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveAssignmentGraceDaysFromContainer } from '../../../../lib/time-tracking/projectAssignment'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findCurrentTimesheetStaffMember } from '../../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -73,7 +75,7 @@ export async function GET(req: Request) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -92,11 +94,13 @@ export async function GET(req: Request) {
     const em = container.resolve('em') as EntityManager
     const pmAccess = await resolveFeatureAccess(container, auth.sub, [MANAGE_FEATURE], { tenantId, organizationId })
     const isPm = pmAccess.allowed
+    const assignmentGraceDays = await resolveAssignmentGraceDaysFromContainer(container, tenantId)
 
     const staffMember = await findCurrentTimesheetStaffMember(em.fork(), auth, { tenantId, organizationId })
 
     if (isPm) {
       const result = await computePmProjectsKpis({
+        assignmentGraceDays,
         em,
         tenantId,
         organizationId,
@@ -115,6 +119,7 @@ export async function GET(req: Request) {
     }
 
     const result = await computeCollabProjectsKpis({
+      assignmentGraceDays,
       em,
       tenantId,
       organizationId,
@@ -126,6 +131,7 @@ export async function GET(req: Request) {
       return NextResponse.json(err.body, { status: err.status })
     }
     logger.error('staff.timesheets.projects.kpis failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.projects_kpis_failed' })
     const { translate } = await resolveTranslations()
     return NextResponse.json(
       {

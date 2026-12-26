@@ -386,7 +386,8 @@ describe('connection revocation and cleanup', () => {
       copies.push(Object.assign(new CalendarEventLink(), { connection, id: randomUUID(), icalUid: randomUUID() }))
     }
     expect(await runFencedConnectionCleanup(deps, target)).toEqual({ completed: true, capped: false })
-    expect(lockCounts).toEqual([0, 100, 100, 6, 0])
+    // The first batch also locks the primary interaction before handing it over.
+    expect(lockCounts).toEqual([0, 101, 100, 6, 0])
     expect(copies.filter(link => link.state !== 'unlinked')).toEqual([deleting])
     expect(connection.cleanupEpoch).toBe(connection.leaseEpoch)
     expect(connection.cleanupAttempts).toBe(1)

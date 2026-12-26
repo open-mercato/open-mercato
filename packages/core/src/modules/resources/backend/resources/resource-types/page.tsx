@@ -1,5 +1,6 @@
 "use client"
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import * as React from 'react'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/resources/extension-points'
@@ -14,7 +15,12 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { useResourcePermissions } from '../../../components/useResourcePermissions'
+import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { renderDictionaryColor, renderDictionaryIcon } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
@@ -58,6 +64,8 @@ type ResourceTypesMutationContext = {
 
 export default function ResourcesResourceTypesPage() {
   const translate = useT()
+  const { canManage } = useResourcePermissions()
+  const dictionariesEnabled = useModuleEnabled('dictionaries')
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
@@ -150,12 +158,13 @@ export default function ResourcesResourceTypesPage() {
     },
     {
       accessorKey: 'appearance',
+      enableSorting: false,
       header: translations.table.appearance,
       meta: { priority: 2 },
       cell: ({ row }) => {
         const icon = row.original.appearanceIcon
         const color = row.original.appearanceColor
-        if (!icon && !color) {
+        if (dictionariesEnabled === false || (!icon && !color)) {
           return <span className="text-xs text-muted-foreground">—</span>
         }
         return (
@@ -168,6 +177,7 @@ export default function ResourcesResourceTypesPage() {
     },
     {
       accessorKey: 'resourceCount',
+      enableSorting: false,
       header: translations.table.resources,
       meta: { priority: 3 },
       cell: ({ row }) => (
@@ -202,6 +212,7 @@ export default function ResourcesResourceTypesPage() {
         : <span className="text-xs text-muted-foreground">—</span>,
     },
   ], [
+    dictionariesEnabled,
     translations.actions.showResources,
     translations.table.appearance,
     translations.table.description,
@@ -237,6 +248,7 @@ export default function ResourcesResourceTypesPage() {
       setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : Math.max(1, Math.ceil(items.length / PAGE_SIZE)))
       setTotalIsCapped(payload?.totalIsCapped === true)
     } catch (error) {
+      reportTelemetryError(error, { module: 'resources', code: 'resources.types_list_failed' })
       logger.error('Failed to list resource types', { err: error })
       flash(translations.errors.load, 'error')
     } finally {
@@ -251,7 +263,7 @@ export default function ResourcesResourceTypesPage() {
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
     setPage(1)
-  }, [])
+  }, [setSearch])
 
   const handleRefresh = React.useCallback(() => {
     setReloadToken((token) => token + 1)
@@ -280,10 +292,12 @@ export default function ResourcesResourceTypesPage() {
       flash(translations.messages.deleted, 'success')
       handleRefresh()
     } catch (error) {
+      if (surfaceRecordConflict(error, translate)) return
+      reportTelemetryError(error, { module: 'resources', code: 'resources.types_delete_failed' })
       logger.error('Failed to delete resource type', { err: error })
-      flash(translations.errors.delete, 'error')
+      flash(normalizeCrudServerError(error).message ?? translations.errors.delete, 'error')
     }
-  }, [confirm, handleRefresh, runResourceTypeMutation, translations.actions.deleteConfirm, translations.errors.delete, translations.errors.deleteAssigned, translations.messages.deleted])
+  }, [confirm, handleRefresh, runResourceTypeMutation, translate, translations.actions.deleteConfirm, translations.errors.delete, translations.errors.deleteAssigned, translations.messages.deleted])
 
   return (
     <Page>
@@ -297,14 +311,21 @@ export default function ResourcesResourceTypesPage() {
           searchValue={search}
           onSearchChange={handleSearchChange}
           searchPlaceholder={translations.table.search}
-          emptyState={<p className="py-8 text-center text-sm text-muted-foreground">{translations.table.empty}</p>}
-          actions={(
+          emptyState={<ListEmptyState title={translations.table.empty} />}
+          exporter={{
+            view: { getUrl: (format) => buildCrudExportUrl('resources/resource-types', {
+              page, pageSize: PAGE_SIZE, search, sortField: sorting[0]?.id,
+              sortDir: sorting[0]?.desc ? 'desc' : 'asc', exportScope: 'view',
+            }, format) },
+            full: { getUrl: (format) => buildCrudExportUrl('resources/resource-types', { exportScope: 'full', all: 'true' }, format) },
+          }}
+          actions={canManage ? (
             <Button asChild size="sm">
               <Link href="/backend/resources/resource-types/create">
                 {translations.actions.add}
               </Link>
             </Button>
-          )}
+          ) : null}
           refreshButton={{
             label: translations.actions.refresh,
             onRefresh: handleRefresh,
@@ -314,7 +335,7 @@ export default function ResourcesResourceTypesPage() {
           sorting={sorting}
           onSortingChange={setSorting}
           pagination={{ page, pageSize: PAGE_SIZE, total, totalPages, totalIsCapped, onPageChange: setPage }}
-          rowActions={(row) => (
+          rowActions={canManage ? (row) => (
             <RowActions
               items={[
                 { id: 'edit', label: translations.actions.edit, href: `/backend/resources/resource-types/${row.id}/edit` },
@@ -323,8 +344,8 @@ export default function ResourcesResourceTypesPage() {
                   : [{ id: 'delete', label: translations.actions.delete, destructive: true, onSelect: () => handleDelete(row) }]),
               ]}
             />
-          )}
-          onRowClick={(row) => router.push(`/backend/resources/resource-types/${row.id}/edit`)}
+          ) : undefined}
+          onRowClick={canManage ? (row) => router.push(`/backend/resources/resource-types/${row.id}/edit`) : undefined}
           perspective={{ tableId: extensionPoints.hosts.resourceTypesTable.tableId }}
         />
       </PageBody>

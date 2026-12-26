@@ -135,9 +135,9 @@ export function readTimeTrackingSettingValue(
   id: string,
 ): unknown {
   const separator = id.indexOf('.')
-  if (separator <= 0) return undefined
+  if (separator <= 0 || !Object.hasOwn(settings, id.slice(0, separator))) return undefined
   const group = settings[id.slice(0, separator)]
-  if (!group || typeof group !== 'object') return undefined
+  if (!group || typeof group !== 'object' || !Object.hasOwn(group, id.slice(separator + 1))) return undefined
   return (group as Record<string, unknown>)[id.slice(separator + 1)]
 }
 
@@ -151,12 +151,15 @@ export { listTimeTrackingSettingKeys, timeTrackingSettingKeyIds }
 export async function readTimeTrackingSettings(
   configService: ModuleConfigService,
   scope: TimeTrackingSettingsScope,
+  onVersion?: (version: string | null) => void,
 ): Promise<TimeTrackingSettings> {
   const configScope = { tenantId: scope.tenantId }
   const entries = listTimeTrackingSettingKeys()
   const stored: TimeTrackingSettingsRecord = {}
+  let version: string | null = null
   const applyRecord = (entry: TimeTrackingSettingKeyDefinition, record: ModuleConfigRecord | null) => {
     if (!record) return
+    if (record.source === 'tenant' && (!version || record.updatedAt > version)) version = record.updatedAt
     const group = stored[entry.group] ?? {}
     group[entry.key] = record.value
     stored[entry.group] = group
@@ -173,6 +176,7 @@ export async function readTimeTrackingSettings(
       applyRecord(entry, await configService.getRecord(STAFF_TIME_TRACKING_MODULE_ID, entry.id, configScope))
     }
   }
+  onVersion?.(version)
   return normalizeTimeTrackingSettings(stored)
 }
 
@@ -191,7 +195,7 @@ export async function writeTimeTrackingSettings(
     await configService.setValue(
       STAFF_TIME_TRACKING_MODULE_ID,
       entry.id,
-      readTimeTrackingSettingValue(settings, entry.id),
+      (settings[entry.group] as Record<string, unknown>)[entry.key],
       configScope,
     )
   }

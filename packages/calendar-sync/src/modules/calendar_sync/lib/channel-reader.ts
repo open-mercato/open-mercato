@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
@@ -56,10 +57,10 @@ export async function readChannelRow(
   tenantId: string,
   lockMode?: LockMode,
 ): Promise<ChannelRowSnapshot | null> {
-  const row = await em.findOne(
-    CommunicationChannel,
+  const row = await findOneWithDecryption(em, CommunicationChannel,
     { id: channelId, tenantId },
-    lockMode ? { lockMode } : undefined,
+    lockMode ? { lockMode, refresh: true } : undefined,
+    { tenantId },
   )
   return row ? toSnapshot(row) : null
 }
@@ -258,7 +259,7 @@ export async function ensureCalendarPushRegistered(params: {
   channel: ChannelRowSnapshot
   organizationId: string
 }): Promise<void> {
-  const { em, credentialsService, channel, organizationId } = params
+  const { channel, organizationId } = params
   const channelAdapter = getChannelAdapter(channel.providerKey)
   if (!channelAdapter?.capabilities.realtimePush || typeof channelAdapter.registerPush !== 'function') {
     return
@@ -269,15 +270,9 @@ export async function ensureCalendarPushRegistered(params: {
   if (pushStatus === 'active' && (expirationMs == null || (typeof expirationMs === 'number' && expirationMs > Date.now()))) return
 
   try {
-    const miniContainer = {
-      resolve: (name: string) => {
-        if (name === 'em') return em
-        if (name === 'integrationCredentialsService') return credentialsService
-        throw new Error(`Unregistered dependency in calendar push helper: ${name}`)
-      },
-    }
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
     await pushRegister({
-      container: miniContainer as never,
+      container: await createRequestContainer(),
       scope: {
         tenantId: channel.tenantId,
         organizationId,
@@ -285,11 +280,13 @@ export async function ensureCalendarPushRegistered(params: {
       },
       input: { channelId: channel.id },
     })
-  } catch (err) {
+  } catch {
+    reportTelemetryError(new Error('[internal] Calendar push registration failed'), {
+      module: 'calendar_sync', code: 'calendar_sync.push_registration_failed',
+    })
     logger.warn('Calendar push registration failed (polling remains active)', {
       channelId: channel.id,
       providerKey: channel.providerKey,
-      err,
     })
   }
 }

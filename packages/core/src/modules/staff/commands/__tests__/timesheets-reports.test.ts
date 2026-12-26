@@ -24,7 +24,6 @@ import type { AwilixContainer } from 'awilix'
 import { LockMode } from '@mikro-orm/core'
 
 const mockEmitCrudSideEffects = jest.fn()
-const mockFindWithDecryption = jest.fn()
 const mockEmitStaffEvent = jest.fn().mockResolvedValue(undefined)
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => {
@@ -40,11 +39,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn().mockResolvedValue({
     translate: (key: string, fallback?: string) => fallback ?? key,
   }),
-}))
-
-jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn((...args: unknown[]) => mockFindWithDecryption(...args)),
-  findOneWithDecryption: jest.fn().mockResolvedValue(null),
 }))
 
 jest.mock('../../events', () => ({
@@ -107,6 +101,14 @@ function makeEm(rows: Rows, options: { onCreate?: () => void } = {}): FakeEm {
   const removed: FakeEm['removed'] = []
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
+    execute: jest.fn(async (_sql: string, [offset, tenant, org, like]: [number, string, string, string]) => {
+      const prefix = like.slice(0, -1)
+      const numbers = [...rows.values()].flat()
+        .filter((row) => row.tenantId === tenant && row.organizationId === org && String(row.reference).startsWith(prefix))
+        .map((row) => Number(String(row.reference).slice(offset - 1)))
+        .filter(Number.isFinite)
+      return [{ highest: Math.max(0, ...numbers) }]
+    }),
     find: jest.fn(async (cls: unknown, where: Record<string, unknown>) => {
       const all = rows.get(cls) ?? []
       return all.filter((row) => matches(row, where))
@@ -181,6 +183,7 @@ function createCtx(em: unknown) {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return null
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true, getGrantedFeatures: async () => ['staff.timesheets.*'] }
         // No moduleConfigService: the rounding snapshot falls back to its
         // documented default instead of failing the close.
         throw new Error('[internal] not registered')
@@ -263,7 +266,6 @@ function entry(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   jest.clearAllMocks()
   mockEmitCrudSideEffects.mockResolvedValue(undefined)
-  mockFindWithDecryption.mockResolvedValue([])
   mockEmitStaffEvent.mockResolvedValue(undefined)
 })
 
@@ -497,6 +499,24 @@ describe('staff.timesheets.reports.close (US-G3)', () => {
       return { commands, entities, reportRow, rows, ...fake }
     }
   }
+
+  it.each([
+    ['customer', { customerId: 'other' }],
+    ['currency', { currencyCode: 'USD' }],
+    ['deleted project', { deletedAt: new Date() }],
+    ['organization', { organizationId: 'other' }],
+  ] as const)('rejects a stale draft when its project changes (%s)', async (_label, changes) => {
+    const { commands, entities, rows, em, persisted, reportRow } = await closeFixture([entry({ id: 'e1' })])()
+    rows.set(entities.StaffTimeProject, [project(changes)])
+    await expect(commands['staff.timesheets.reports.close'].execute({ id: REPORT_ID }, createCtx(em)))
+      .rejects.toMatchObject({ status: 422 })
+    expect(em.find).toHaveBeenCalledWith(entities.StaffTimeProject, expect.objectContaining({
+      tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null,
+    }), expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }))
+    expect(reportRow.status).toBe('draft')
+    expect(persisted).toHaveLength(0)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
 
   it('refuses closing a report outside the actor’s project access before freezing entries', async () => {
     const { commands, reportRow, em, persisted } = await closeFixture([entry({ id: 'e1' })])()

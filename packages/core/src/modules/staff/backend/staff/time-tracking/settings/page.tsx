@@ -43,6 +43,9 @@ import { SwitchField } from '@open-mercato/ui/primitives/switch-field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@open-mercato/ui/primitives/tabs'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -165,6 +168,7 @@ export default function TimeTrackingSettingsPage() {
 
   const [savedSettings, setSavedSettings] = React.useState<TimeTrackingSettings | null>(null)
   const [baseline, setBaseline] = React.useState<TimeTrackingSettingsDraft | null>(null)
+  const versionRef = React.useRef<string | null>(null)
   const [draft, setDraft] = React.useState<TimeTrackingSettingsDraft | null>(null)
   const draftRef = React.useRef(draft)
   draftRef.current = draft
@@ -204,6 +208,7 @@ export default function TimeTrackingSettingsPage() {
       }
       const shouldDiscard = options?.discardDraft === true || discardDraftOnNextLoadRef.current
       if (shouldDiscard) discardDraftOnNextLoadRef.current = false
+      versionRef.current = call.response?.headers?.get(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME) ?? null
       const next = toSettingsDraft(call.result, localeRef.current)
       setSavedSettings(call.result)
       const pending = draftRef.current
@@ -334,7 +339,8 @@ export default function TimeTrackingSettingsPage() {
   )
 
   const handleTabSettingsSaved = React.useCallback(
-    (saved: TimeTrackingSettings) => {
+    (saved: TimeTrackingSettings, version?: string | null) => {
+      versionRef.current = version ?? null
       const nextBaseline = toSettingsDraft(saved, localeRef.current)
       const previous = baselineRef.current
       setSavedSettings(saved)
@@ -350,6 +356,7 @@ export default function TimeTrackingSettingsPage() {
             moduleId: TIME_TRACKING_SETTINGS_MODULE_ID,
             canManage,
             settings: savedSettings,
+            settingsVersion: versionRef.current,
             onSettingsSaved: handleTabSettingsSaved,
           }
         : null,
@@ -438,7 +445,7 @@ export default function TimeTrackingSettingsPage() {
           }
           const response = await apiCall<TimeTrackingSettings>(saveUrl, {
             method: 'PUT',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', ...buildOptimisticLockHeader(versionRef.current) },
             body: JSON.stringify(body),
           })
           if (isTenantScopeChangedResponse(response.status, response.result)) {
@@ -456,6 +463,7 @@ export default function TimeTrackingSettingsPage() {
         mutationPayload: body as unknown as Record<string, unknown>,
       })
       if (!call.ok || !call.result) {
+        if (surfaceRecordConflict({ status: call.status, body: call.result }, translateRef.current, { onRefresh: () => loadSettings() })) return
         flash(translateRef.current('staff.time_tracking.settings.saveError', 'Failed to save the settings.'), 'error')
         return
       }
@@ -483,6 +491,7 @@ export default function TimeTrackingSettingsPage() {
       latestLoadRef.current += 1
       setIsLoading(false)
       setLoadError(null)
+      versionRef.current = call.response?.headers?.get(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME) ?? null
       const saved = toSettingsDraft(call.result, localeRef.current)
       setSavedSettings(call.result)
       setBaseline(saved)
@@ -691,7 +700,7 @@ export default function TimeTrackingSettingsPage() {
                   <span className="font-mono text-sm" data-testid="rounding-examples">
                     {examples
                       .map((example) => `${example.rawLabel} → ${example.roundedLabel}`)
-                      .join(' · ')}
+                      .join(', ')}
                   </span>
                 </AlertDescription>
               </Alert>

@@ -1,3 +1,5 @@
+import { localizedStaffNames } from '../../../lib/time-tracking/localizedNames'
+import { activeAssignmentBounds, resolveAssignmentGraceDaysFromContainer } from '../../../lib/time-tracking/projectAssignment'
 /**
  * `GET /api/staff/timesheets/my-work` — the aggregate behind screen 1 (T5.6).
  *
@@ -29,7 +31,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findCurrentTimesheetStaffMember } from '../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../lib/time-tracking/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -162,7 +164,7 @@ export async function GET(req: Request) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -283,17 +285,19 @@ export async function GET(req: Request) {
       capacity,
     )
 
+    const { latestStart, earliestEnd } = activeAssignmentBounds(
+      new Date(), await resolveAssignmentGraceDaysFromContainer(container, tenantId),
+    )
     const memberships = await em.fork().find(StaffTimeProjectMember, {
       staffMemberId: staffMember.id,
       tenantId,
       organizationId,
       status: 'active',
       deletedAt: null,
-    })
-    const projectIds = Array.from(new Set(memberships.map((membership) => membership.timeProjectId))).slice(
-      0,
-      MAX_PROJECTS,
-    )
+      assignedStartDate: { $lte: latestStart },
+      $or: [{ assignedEndDate: null }, { assignedEndDate: { $gte: earliestEnd } }],
+    }, { fields: ['timeProjectId'], limit: MAX_PROJECTS, orderBy: { timeProjectId: 'asc' } })
+    const projectIds = memberships.map((membership) => membership.timeProjectId)
 
     const projects =
       projectIds.length > 0
@@ -333,13 +337,25 @@ export async function GET(req: Request) {
       }),
     ])
 
-    const todaysEntries = await findWithDecryption(
-      em.fork(),
-      StaffTimeEntry,
-      { staffMemberId: staffMember.id, tenantId, organizationId, date: new Date(`${todayDate}T00:00:00.000Z`), deletedAt: null },
-      { orderBy: { startedAt: 'asc', createdAt: 'asc' } },
-      { tenantId, organizationId },
-    )
+    // Keep the complete day while bounding the ORM and decryption batch size.
+    const todaysEntries: StaffTimeEntry[] = []
+    const pageSize = 100
+    for (;;) {
+      const page = await findWithDecryption<StaffTimeEntry>(
+        em.fork(),
+        StaffTimeEntry,
+        { staffMemberId: staffMember.id, tenantId, organizationId, date: new Date(`${todayDate}T00:00:00.000Z`), deletedAt: null },
+        {
+          fields: ['id', 'date', 'taskId', 'timeProjectId', 'notes', 'startedAt', 'endedAt', 'durationMinutes', 'isBillable', 'lockedReportId'],
+          orderBy: { startedAt: 'asc', createdAt: 'asc', id: 'asc' },
+          limit: pageSize,
+          offset: todaysEntries.length,
+        },
+        { tenantId, organizationId },
+      )
+      todaysEntries.push(...page)
+      if (page.length < pageSize) break
+    }
 
     const recentEntries = await findWithDecryption(
       em.fork(),
@@ -351,7 +367,7 @@ export async function GET(req: Request) {
         deletedAt: null,
         taskId: { $ne: null },
       },
-      { orderBy: { date: 'desc' }, limit: 50 },
+      { fields: ['id', 'date', 'taskId'], orderBy: { date: 'desc', id: 'desc' }, limit: 50 },
       { tenantId, organizationId },
     )
     const recentTaskIds = pickRecentTaskIds(
@@ -370,18 +386,28 @@ export async function GET(req: Request) {
     )
     const tasks =
       referencedTaskIds.length > 0
-        ? await em.fork().find(StaffTimeTask, {
+        ? await findWithDecryption<StaffTimeTask>(
+          em.fork(),
+          StaffTimeTask,
+          {
             id: { $in: referencedTaskIds },
             tenantId,
             organizationId,
             deletedAt: null,
-          })
+          },
+          undefined,
+          { tenantId, organizationId },
+        )
         : []
     const taskById = new Map(tasks.map((task) => [task.id, task]))
-    const projectNameById = new Map(projects.map((project) => [project.id, project.name]))
+    const nameScope = { tenantId, organizationId, container, request: req }
+    const [projectNameById, memberNames] = await Promise.all([
+      localizedStaffNames(nameScope, 'staff_time_project', projects.map((project) => [project.id, project.name])),
+      localizedStaffNames(nameScope, 'staff_team_member', [[staffMember.id, staffMember.displayName]]),
+    ])
 
     const payload = {
-      staffMember: { id: staffMember.id, displayName: staffMember.displayName },
+      staffMember: { id: staffMember.id, displayName: memberNames.get(staffMember.id) ?? staffMember.displayName },
       today: todayDate,
       kpis,
       entries: todaysEntries.map((entry) => ({
@@ -423,7 +449,7 @@ export async function GET(req: Request) {
               })
         return {
           id: project.id,
-          name: project.name,
+          name: projectNameById.get(project.id) ?? project.name,
           code: project.code ?? null,
           color: project.color ?? null,
           customerName,
@@ -469,6 +495,7 @@ export async function GET(req: Request) {
       return NextResponse.json(err.body, { status: err.status })
     }
     logger.error('staff.timesheets.my-work failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.my_work_failed' })
     const { translate } = await resolveTranslations()
     return NextResponse.json(
       { error: translate('staff.time_tracking.myWork.errors.load', 'Failed to load your work summary.') },

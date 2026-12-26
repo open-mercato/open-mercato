@@ -2,7 +2,9 @@
 
 import type { ObjectPreviewProps } from '@open-mercato/shared/modules/messages/types'
 import { CalendarClock } from 'lucide-react'
-import { Badge } from '@open-mercato/ui/primitives/badge'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDateRange, leaveStatusBadgeVariant } from '../lib/leaveRequestHelpers'
 
 export function LeaveRequestPreview({
   snapshot,
@@ -19,13 +21,13 @@ export function LeaveRequestPreview({
     type?: string
   } | undefined
 
-  const title = previewData?.title || 'Leave Request'
-  const subtitle = previewData?.subtitle || (data ?
-    `${data.employeeName} - ${data.startDate} to ${data.endDate}` :
-    'Leave Request Details'
-  )
+  const t = useT()
+  const title = previewData?.title || t('staff.messageObjects.leaveRequest.title', 'Leave request')
+  const subtitle = previewData?.subtitle || (data
+    ? [data.employeeName, formatDateRange(data.startDate, data.endDate)].filter(Boolean).join(' - ')
+    : t('staff.leaveRequests.detail.summary', 'Request details'))
   const status = previewData?.status || data?.status
-  const statusColor = previewData?.statusColor || 'amber'
+  const statusId = status?.toLowerCase() ?? ''
 
   return (
     <div className="flex items-start gap-3 rounded-md border p-3 bg-muted/30">
@@ -34,9 +36,9 @@ export function LeaveRequestPreview({
         <div className="flex items-center gap-2 flex-wrap">
           <span className="font-medium text-sm">{title}</span>
           {actionRequired && (
-            <Badge variant="secondary" className="text-xs">
-              {actionLabel || 'Action Required'}
-            </Badge>
+            <StatusBadge variant="neutral" className="text-xs">
+              {actionLabel || t('staff.leaveRequests.actions.required', 'Action required')}
+            </StatusBadge>
           )}
         </div>
         {subtitle && (
@@ -46,14 +48,14 @@ export function LeaveRequestPreview({
         )}
         <div className="flex items-center gap-2 mt-2">
           {status && (
-            <Badge variant="outline" className="text-xs">
-              {status}
-            </Badge>
+            <StatusBadge variant={leaveStatusBadgeVariant(statusId)} className="text-xs">
+              {t(`staff.leaveRequests.status.${statusId}`, status)}
+            </StatusBadge>
           )}
           {data?.type && (
-            <Badge variant="secondary" className="text-xs">
+            <StatusBadge variant="neutral" className="text-xs">
               {data.type}
-            </Badge>
+            </StatusBadge>
           )}
         </div>
         {previewData?.metadata && Object.keys(previewData.metadata).length > 0 && (

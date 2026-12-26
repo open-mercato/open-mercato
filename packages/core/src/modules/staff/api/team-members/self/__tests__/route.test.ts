@@ -9,8 +9,10 @@ const mockRunStaffMutationGuards = jest.fn()
 const mockRunStaffMutationGuardAfterSuccess = jest.fn()
 
 const mockContainer = {
+  dispose: jest.fn(),
   resolve: jest.fn((token: string) => {
     if (token === 'commandBus') return { execute: mockExecute }
+    if (token === 'rbacService') return { userHasAllFeatures: jest.fn(async (_id: string, required: string[]) => required.includes('staff.my_availability.view')) }
     if (token === 'em') return {}
     return undefined
   }),
@@ -75,6 +77,21 @@ describe('staff team-members self route mutation guard', () => {
     mockRunStaffMutationGuards.mockResolvedValue({ ok: true, afterSuccessCallbacks: [] })
   })
 
+  it('uses the trusted actor and selected scope for the duplicate check', async () => {
+    const { POST } = await import('../route')
+    const auth = { sub: 'actor', tenantId: 'tenant-1', orgId: 'home' }
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: 'existing' })
+    const response = await POST(buildRequest(), { auth })
+    expect(response.status).toBe(409)
+    expect(mockGetAuthFromRequest).not.toHaveBeenCalled()
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(),
+      { userId: 'actor', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
+      undefined, { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
   it('blocks self-profile creation when the mutation guard denies the request', async () => {
     mockRunStaffMutationGuards.mockResolvedValueOnce({
       ok: false,
@@ -108,7 +125,9 @@ describe('staff team-members self route mutation guard', () => {
     const response = await postHandler(buildRequest())
 
     expect(response.status).toBe(201)
-    expect(mockExecute).toHaveBeenCalledWith('staff.team-members.create', expect.anything())
+    expect(mockExecute).toHaveBeenCalledWith('staff.team-members.create', expect.objectContaining({
+      input: expect.objectContaining({ selfServiceProfile: true, userId: 'user-1' }),
+    }))
     expect(mockRunStaffMutationGuardAfterSuccess).toHaveBeenCalledWith(
       [{ guard: {}, metadata: { lock: 'token' } }],
       expect.objectContaining({

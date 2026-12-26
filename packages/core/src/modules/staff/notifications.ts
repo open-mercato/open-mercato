@@ -46,11 +46,11 @@ export const notificationTypes: NotificationTypeDefinition[] = [
         id: 'view',
         labelKey: 'common.view',
         variant: 'outline',
-        href: '/backend/staff/leave-requests/{sourceEntityId}',
+        href: '/backend/staff/my-leave-requests/{sourceEntityId}',
         icon: 'external-link',
       },
     ],
-    linkHref: '/backend/staff/leave-requests/{sourceEntityId}',
+    linkHref: '/backend/staff/my-leave-requests/{sourceEntityId}',
     expiresAfterHours: 168, // 7 days
   },
   {
@@ -67,11 +67,11 @@ export const notificationTypes: NotificationTypeDefinition[] = [
         id: 'view',
         labelKey: 'common.view',
         variant: 'outline',
-        href: '/backend/staff/leave-requests/{sourceEntityId}',
+        href: '/backend/staff/my-leave-requests/{sourceEntityId}',
         icon: 'external-link',
       },
     ],
-    linkHref: '/backend/staff/leave-requests/{sourceEntityId}',
+    linkHref: '/backend/staff/my-leave-requests/{sourceEntityId}',
     expiresAfterHours: 168, // 7 days
   },
   {

@@ -137,12 +137,12 @@ export const openApi = createStaffCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(jobHistoryListItemSchema),
   create: {
-    schema: staffTeamMemberJobHistoryCreateSchema,
+    schema: staffTeamMemberJobHistoryCreateSchema.omit({ tenantId: true, organizationId: true }),
     responseSchema: z.object({ id: z.string().uuid().nullable() }),
     description: 'Adds a team member job history entry.',
   },
   update: {
-    schema: staffTeamMemberJobHistoryUpdateSchema,
+    schema: staffTeamMemberJobHistoryUpdateSchema.omit({ tenantId: true, organizationId: true }),
     responseSchema: defaultOkResponseSchema,
     description: 'Updates a team member job history entry.',
   },

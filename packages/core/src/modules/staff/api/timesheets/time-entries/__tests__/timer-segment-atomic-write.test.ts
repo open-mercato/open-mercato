@@ -20,6 +20,8 @@ let lastTrxFlushCount = 0
 
 const mockEm: Record<string, jest.Mock> = {
   fork: jest.fn(),
+  execute: jest.fn(async () => []),
+  isInTransaction: jest.fn(() => true),
   create: jest.fn((_cls: unknown, data: Record<string, unknown>) => ({
     id: 'segment-created',
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -35,10 +37,24 @@ const mockEm: Record<string, jest.Mock> = {
   }),
 }
 
+jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/commands/helpers'),
+  emitCrudSideEffects: jest.fn(async () => undefined),
+}))
+
+const mockCommandBus = {
+  async execute(id: string, args: { input: never; ctx: never }) {
+    const { saveTimeEntrySegment } = await import('../../../../commands/timesheets-segments')
+    expect(id).toBe(saveTimeEntrySegment.id)
+    return { result: await saveTimeEntrySegment.execute(args.input, args.ctx) }
+  },
+}
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => {
       if (token === 'em') return mockEm
+      if (token === 'commandBus') return mockCommandBus
       return null
     },
   })),
@@ -47,17 +63,18 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({
     sub: 'user-1',
-    tenantId: 'tenant-1',
-    orgId: 'org-1',
+    tenantId: '44444444-4444-4444-8444-444444444444',
+    orgId: '55555555-5555-4555-8555-555555555555',
     roles: ['admin'],
   })),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(async () => ({
-    tenantId: 'tenant-1',
-    selectedId: 'org-1',
-    filterIds: ['org-1'],
+    tenantId: '44444444-4444-4444-8444-444444444444',
+    selectedId: '55555555-5555-4555-8555-555555555555',
+    allowedIds: ['55555555-5555-4555-8555-555555555555'],
+    filterIds: ['55555555-5555-4555-8555-555555555555'],
   })),
 }))
 
@@ -68,7 +85,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
+  findOneWithDecryption: jest.fn((...args: unknown[]) => {
+    if (typeof (args[2] as { id?: unknown }).id === 'object') return null
+    return mockFindOneWithDecryption(...args)
+  }),
   findWithDecryption: jest.fn((...args: unknown[]) => mockFindWithDecryption(...args)),
 }))
 
@@ -104,8 +124,8 @@ const STAFF_MEMBER_ID = '33333333-3333-4333-8333-333333333333'
 function makeEntry(overrides: Record<string, unknown> = {}) {
   return {
     id: ENTRY_ID,
-    tenantId: 'tenant-1',
-    organizationId: 'org-1',
+    tenantId: '44444444-4444-4444-8444-444444444444',
+    organizationId: '55555555-5555-4555-8555-555555555555',
     staffMemberId: STAFF_MEMBER_ID,
     startedAt: null,
     endedAt: null,
@@ -156,7 +176,7 @@ describe('segment create atomic write (#2416)', () => {
   test('refuses a segment create when the parent was frozen before the write lock', async () => {
     mockFindOneWithDecryption.mockImplementation(async (_em, _cls, _where, opts) =>
       makeEntry(opts?.lockMode ? { lockedReportId: 'report-id' } : {}))
-    mockParseScopedCommandInput.mockReturnValue({ timeEntryId: ENTRY_ID })
+    mockParseScopedCommandInput.mockReturnValue({ timeEntryId: ENTRY_ID, startedAt: new Date() })
 
     const { POST } = await import('../[id]/segments/route')
     const response = await POST(request())
@@ -173,8 +193,8 @@ describe('segment create atomic write (#2416)', () => {
       return makeEntry()
     })
     mockParseScopedCommandInput.mockReturnValue({
-      tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      tenantId: '44444444-4444-4444-8444-444444444444',
+      organizationId: '55555555-5555-4555-8555-555555555555',
       timeEntryId: ENTRY_ID,
       startedAt: new Date('2026-01-01T08:00:00.000Z'),
       endedAt: null,
@@ -228,8 +248,8 @@ describe('segment edit atomic write (#2416)', () => {
         return {
           id: SEGMENT_ID,
           timeEntryId: ENTRY_ID,
-          tenantId: 'tenant-1',
-          organizationId: 'org-1',
+          tenantId: '44444444-4444-4444-8444-444444444444',
+          organizationId: '55555555-5555-4555-8555-555555555555',
           startedAt: new Date('2026-01-01T08:00:00.000Z'),
           endedAt: null,
           segmentType: 'work',
@@ -240,6 +260,7 @@ describe('segment edit atomic write (#2416)', () => {
       return null
     })
 
+    mockFindWithDecryption.mockImplementation(async () => [await mockFindOneWithDecryption(mockEm, StaffTimeEntrySegment)])
     const { PATCH } = await import('../[id]/segments/[segmentId]/route')
     const res = await PATCH(request())
     const body = (await res.json()) as Record<string, unknown>

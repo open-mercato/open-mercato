@@ -16,7 +16,10 @@ import {
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { loadAvailability } from './loadAvailability'
+import { reanchorRule } from '../lib/availabilitySchedule'
+import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
+import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -25,6 +28,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Tabs, TabsList, TabsTrigger } from '@open-mercato/ui/primitives/tabs'
 import { ComboboxInput, TimePicker } from '@open-mercato/ui/backend/inputs'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import { DictionaryEntrySelect, type DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import {
   createUnavailabilityReasonEntry,
@@ -108,6 +112,8 @@ export type AvailabilityRulesEditorProps = {
   mode?: 'availability' | 'unavailability'
   initialTimezone?: string
   rulesetId?: string | null
+  rulesetUpdatedAt?: string | null
+  onRulesetUpdated?: (next: { updatedAt: string; timezone: string }) => void
   onRulesetChange?: (rulesetId: string | null) => Promise<void>
   allowRuleSetDelete?: boolean
   buildScheduleItems: AvailabilityScheduleItemBuilder
@@ -318,7 +324,7 @@ function buildWeeklyDraft(rules: AvailabilityRule[]): WeeklyWindows {
   rules.forEach((rule) => {
     const window = resolveRuleWallWindow(rule)
     const repeat = window.repeat
-    if (repeat === 'once') return
+    if (repeat === 'once' || rule.kind === 'unavailability') return
     const windowValue = { start: window.start, end: window.end }
     if (repeat === 'daily') {
       for (let day = 0; day < 7; day += 1) {
@@ -342,6 +348,8 @@ export function AvailabilityRulesEditor({
   labelPrefix,
   mode: _mode = 'availability',
   initialTimezone,
+  rulesetUpdatedAt,
+  onRulesetUpdated,
   rulesetId,
   onRulesetChange,
   allowRuleSetDelete,
@@ -370,7 +378,6 @@ export function AvailabilityRulesEditor({
     }),
     [mutationContextId, retryLastMutation],
   )
-  const isReadOnly = Boolean(readOnly)
   const canManageUnavailability = allowUnavailability ?? true
   const dialogRef = React.useRef<HTMLDivElement | null>(null)
   const createRuleSetDialogRef = React.useRef<HTMLDivElement | null>(null)
@@ -380,6 +387,13 @@ export function AvailabilityRulesEditor({
   const [availabilityError, setAvailabilityError] = React.useState<string | null>(null)
   const [ruleSets, setRuleSets] = React.useState<AvailabilityRuleSet[]>([])
   const [ruleSetsLoading, setRuleSetsLoading] = React.useState(false)
+  const [ruleSetError, setRuleSetError] = React.useState<string | null>(null)
+  const [inheritedError, setInheritedError] = React.useState<string | null>(null)
+  const [inheritedLoading, setInheritedLoading] = React.useState(false)
+  const parentVersionRef = React.useRef(rulesetUpdatedAt)
+  React.useEffect(() => { parentVersionRef.current = rulesetUpdatedAt }, [rulesetUpdatedAt])
+  const isReadOnly = Boolean(readOnly || availabilityLoading || availabilityError || inheritedLoading
+    || inheritedError || ruleSetsLoading || ruleSetError || (subjectType === 'ruleset' && !rulesetUpdatedAt))
   const [bookedEvents, setBookedEvents] = React.useState<AvailabilityBookedEvent[]>([])
   const [bookedLoading, setBookedLoading] = React.useState(false)
   const [bookedError, setBookedError] = React.useState<string | null>(null)
@@ -457,22 +471,7 @@ export function AvailabilityRulesEditor({
   const effectiveRulesetId = selectedRulesetId
   const usingRuleSet = Boolean(effectiveRulesetId) && availabilityRules.length === 0 && !customOverridesEnabled
   const activeRules = usingRuleSet ? rulesetRules : availabilityRules
-  const scheduleRules = React.useMemo(() => {
-    const dateBlockers = new Set<string>()
-    activeRules.forEach((rule) => {
-      if (rule.kind !== 'unavailability') return
-      const window = resolveRuleWallWindow(rule)
-      if (window.repeat !== 'once') return
-      dateBlockers.add(window.dateKey)
-    })
-    if (!dateBlockers.size) return activeRules
-    return activeRules.filter((rule) => {
-      const window = resolveRuleWallWindow(rule)
-      if (window.repeat !== 'once') return true
-      if (rule.kind === 'unavailability') return true
-      return !dateBlockers.has(window.dateKey)
-    })
-  }, [activeRules])
+  const scheduleRules = activeRules
   const scheduleItems = React.useMemo(
     () => [
       ...buildScheduleItems({ availabilityRules: scheduleRules, bookedEvents, translate: t }),
@@ -578,75 +577,80 @@ export function AvailabilityRulesEditor({
     manageTitle: listLabels.unavailableReasonManageTitle,
   }), [listLabels])
 
+  const availabilityLoad = React.useRef(0)
+  const inheritedLoad = React.useRef(0)
   const refreshAvailability = React.useCallback(async () => {
+    const load = ++availabilityLoad.current
     if (!subjectId) return
     setAvailabilityLoading(true)
     setAvailabilityError(null)
+    const fallback = t(`${labelPrefix}.availability.error.load`, 'Failed to load availability.')
     try {
-      const params = new URLSearchParams({
-        page: '1',
-        pageSize: '100',
-        subjectType,
-        subjectIds: subjectId,
-      })
-      const call = await apiCall<{ items?: AvailabilityRule[] }>(`/api/planner/availability?${params.toString()}`)
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
-      setAvailabilityRules(items)
+      const items = await loadAvailability<AvailabilityRule>(subjectType, subjectId, fallback)
+      if (load === availabilityLoad.current) setAvailabilityRules(items)
     } catch (error) {
-      const message = error instanceof Error ? error.message : t(`${labelPrefix}.availability.error.load`, 'Failed to load availability.')
-      setAvailabilityError(message)
+      reportTelemetryError(error, { module: 'planner', code: 'planner.availability_load_failed' })
+      if (load === availabilityLoad.current) setAvailabilityError(error instanceof Error ? error.message : fallback)
     } finally {
-      setAvailabilityLoading(false)
+      if (load === availabilityLoad.current) setAvailabilityLoading(false)
     }
   }, [labelPrefix, subjectId, subjectType, t])
 
   const refreshRuleSetRules = React.useCallback(async () => {
+    const load = ++inheritedLoad.current
+    setInheritedError(null)
     if (!effectiveRulesetId) {
       setRulesetRules([])
+      setInheritedLoading(false)
       return
     }
+    setInheritedLoading(true)
     try {
-      const params = new URLSearchParams({
-        page: '1',
-        pageSize: '100',
-        subjectType: 'ruleset',
-        subjectIds: effectiveRulesetId,
-      })
-      const call = await apiCall<{ items?: AvailabilityRule[] }>(`/api/planner/availability?${params.toString()}`)
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
-      setRulesetRules(items)
-    } catch {
-      setRulesetRules([])
+      const items = await loadAvailability<AvailabilityRule>('ruleset', effectiveRulesetId, listLabels.ruleSetError)
+      if (load === inheritedLoad.current) setRulesetRules(items)
+    } catch (error) {
+      reportTelemetryError(error, { module: 'planner', code: 'planner.inherited_schedule_load_failed' })
+      if (load === inheritedLoad.current) setInheritedError(listLabels.ruleSetError)
+    } finally {
+      if (load === inheritedLoad.current) setInheritedLoading(false)
     }
-  }, [effectiveRulesetId])
+  }, [effectiveRulesetId, listLabels.ruleSetError])
 
   const refreshRuleSets = React.useCallback(async () => {
-    if (!onRulesetChange) return
+    if (!onRulesetChange && subjectType !== 'ruleset') return
     setRuleSetsLoading(true)
+    setRuleSetError(null)
     try {
       const params = new URLSearchParams({ page: '1', pageSize: '100' })
-      const call = await apiCall<{ items?: AvailabilityRuleSet[] }>(`/api/planner/availability-rule-sets?${params.toString()}`)
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
+      if (subjectType === 'ruleset') params.set('ids', subjectId)
+      const call = await apiCallOrThrow<{ items?: AvailabilityRuleSet[] }>(`/api/planner/availability-rule-sets?${params}`)
+      const items = call.result?.items
+      if (!Array.isArray(items)) throw new Error(listLabels.ruleSetError)
+      if (subjectType === 'ruleset') {
+        const parent = items.find((entry) => entry.id === subjectId)
+        const updatedAt = parent?.updatedAt ?? parent?.updated_at
+        if (!parent || !updatedAt) throw new Error(listLabels.ruleSetError)
+        parentVersionRef.current = updatedAt
+        onRulesetUpdated?.({ updatedAt, timezone: parent.timezone })
+      }
       if (!effectiveRulesetId || items.some((entry) => entry.id === effectiveRulesetId)) {
         setRuleSets(items)
         return
       }
-      const selectedParams = new URLSearchParams({
-        page: '1',
-        pageSize: '1',
-        ids: effectiveRulesetId,
-      })
-      const selectedCall = await apiCall<{ items?: AvailabilityRuleSet[] }>(
-        `/api/planner/availability-rule-sets?${selectedParams.toString()}`,
+      const selectedParams = new URLSearchParams({ page: '1', pageSize: '1', ids: effectiveRulesetId })
+      const selectedCall = await apiCallOrThrow<{ items?: AvailabilityRuleSet[] }>(
+        `/api/planner/availability-rule-sets?${selectedParams}`,
       )
-      const selected = Array.isArray(selectedCall.result?.items) ? selectedCall.result.items[0] : null
-      setRuleSets(selected ? [selected, ...items] : items)
-    } catch {
-      setRuleSets([])
+      const selected = selectedCall.result?.items?.[0]
+      if (!selected) throw new Error(listLabels.ruleSetError)
+      setRuleSets([selected, ...items])
+    } catch (error) {
+      reportTelemetryError(error, { module: 'planner', code: 'planner.ruleset_list_failed' })
+      setRuleSetError(listLabels.ruleSetError)
     } finally {
       setRuleSetsLoading(false)
     }
-  }, [effectiveRulesetId, onRulesetChange])
+  }, [effectiveRulesetId, listLabels.ruleSetError, onRulesetChange, onRulesetUpdated, subjectId, subjectType])
 
   const fetchUnavailabilityReasonOptions = React.useCallback(async () => {
     const entries = await loadUnavailabilityReasonEntries(subjectType)
@@ -701,8 +705,8 @@ export function AvailabilityRulesEditor({
   }, [refreshAvailability, refreshRuleSetRules, viewMode])
 
   React.useEffect(() => {
-    void refreshRuleSets()
-  }, [refreshRuleSets])
+    if (subjectType !== 'ruleset') void refreshRuleSets()
+  }, [refreshRuleSets, subjectType])
 
   React.useEffect(() => {
     viewModeRef.current = viewMode
@@ -745,6 +749,7 @@ export function AvailabilityRulesEditor({
       const items = await loadBookedEvents(range)
       setBookedEvents(Array.isArray(items) ? items : [])
     } catch (error) {
+      reportTelemetryError(error, { module: 'planner', code: 'planner.bookings_load_failed' })
       const message = error instanceof Error ? error.message : listLabels.scheduleError
       setBookedError(message)
     } finally {
@@ -794,8 +799,8 @@ export function AvailabilityRulesEditor({
   )
   const dateGroups = React.useMemo(() => groupRulesByDate(dateSpecificRules), [dateSpecificRules])
 
-  const isLoading = availabilityLoading || bookedLoading
-  const error = availabilityError ?? bookedError
+  const isLoading = availabilityLoading || bookedLoading || inheritedLoading
+  const error = availabilityError ?? inheritedError ?? ruleSetError ?? bookedError
 
   React.useEffect(() => {
     weeklyWindowsRef.current = weeklyWindows
@@ -835,7 +840,7 @@ export function AvailabilityRulesEditor({
   }, [])
 
   const saveWeeklyHours = React.useCallback(async (options?: { silentSuccess?: boolean; skipRefresh?: boolean }) => {
-    if (isReadOnly) return
+    if (isReadOnly || usingRuleSet || !weeklyDirtyRef.current) return
     const subjectForRules: AvailabilitySubjectType = usingRuleSet ? 'ruleset' : subjectType
     const subjectIdForRules = usingRuleSet ? (effectiveRulesetId ?? '') : subjectId
     if (!subjectIdForRules) return
@@ -846,12 +851,13 @@ export function AvailabilityRulesEditor({
     // detected, and refresh it afterwards because the server bumps the rule
     // set's `updated_at` on a successful replace (#2927).
     const parentRuleSet = subjectForRules === 'ruleset'
-      ? (ruleSets.find((entry) => entry.id === subjectIdForRules) ?? null)
+      ? { id: subjectIdForRules, name: '', timezone, updatedAt: parentVersionRef.current }
       : null
 
     const shouldSkipRefresh = Boolean(options?.skipRefresh)
     setIsWeeklyAutoSaving(options?.silentSuccess === true)
     try {
+      const savedKey = serializeWeeklyWindows(weeklyWindowsRef.current)
       const windows = buildWeeklyPayload(normalizeWeeklyWindows(weeklyWindowsRef.current))
       await runMutation({
         operation: () => withOptimisticLockForRuleSet(parentRuleSet, () => (
@@ -867,10 +873,10 @@ export function AvailabilityRulesEditor({
           }, { errorMessage: listLabels.saveWeeklyError })
         )),
         context: mutationContext,
-        mutationPayload: { action: 'save-weekly', subjectType: subjectForRules, subjectId: subjectIdForRules },
+        mutationPayload: { action: 'save-weekly', subjectType: subjectForRules, subjectId: subjectIdForRules, timezone, windows },
       })
-      lastSavedWeeklyKeyRef.current = weeklyKey
-      weeklyDirtyRef.current = false
+      lastSavedWeeklyKeyRef.current = savedKey
+      weeklyDirtyRef.current = serializeWeeklyWindows(weeklyWindowsRef.current) !== savedKey
       if (!options?.silentSuccess) {
         flash(listLabels.saveWeeklySuccess, 'success')
       }
@@ -886,6 +892,7 @@ export function AvailabilityRulesEditor({
       }
     } catch (error) {
       if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterRuleSetConflict })) return
+      reportTelemetryError(error, { module: 'planner', code: 'planner.weekly_save_failed' })
       const message = error instanceof Error ? error.message : listLabels.saveWeeklyError
       flash(message, 'error')
     } finally {
@@ -899,14 +906,12 @@ export function AvailabilityRulesEditor({
     refreshRuleSets,
     refreshAfterRuleSetConflict,
     effectiveRulesetId,
-    ruleSets,
     subjectId,
     subjectType,
     t,
     timezone,
     usingRuleSet,
     weeklyHasErrors,
-    weeklyKey,
     isReadOnly,
     mutationContext,
     runMutation,
@@ -936,7 +941,7 @@ export function AvailabilityRulesEditor({
   }, [])
 
   React.useEffect(() => {
-    if (usingRuleSet) return
+    if (isReadOnly || usingRuleSet || !weeklyDirtyRef.current) return
     if (weeklyHasErrors) return
     if (weeklyKey === lastSavedWeeklyKeyRef.current) return
     if (autoSaveTimerRef.current !== null) {
@@ -950,68 +955,44 @@ export function AvailabilityRulesEditor({
         window.clearTimeout(autoSaveTimerRef.current)
       }
     }
-  }, [queueWeeklySave, usingRuleSet, viewMode, weeklyHasErrors, weeklyKey])
+  }, [isReadOnly, queueWeeklySave, usingRuleSet, viewMode, weeklyHasErrors, weeklyKey])
 
   const persistTimezone = React.useCallback(async (nextTimezone: string) => {
-    if (isReadOnly) return
-    if (timezoneSaveInFlightRef.current) return
+    if (isReadOnly || usingRuleSet || timezoneSaveInFlightRef.current) return
     const trimmedTimezone = nextTimezone.trim() || 'UTC'
-    const rulesetTimezoneId = subjectType === 'ruleset' ? subjectId : effectiveRulesetId
     const rulesToUpdate = activeRules.filter((rule) => rule.timezone !== trimmedTimezone)
-    if (!rulesToUpdate.length && !rulesetTimezoneId) {
-      setTimezoneDirty(false)
-      return
-    }
     timezoneSaveInFlightRef.current = true
     try {
-      const updates: Array<Promise<unknown>> = []
-      rulesToUpdate.forEach((rule) => {
-        updates.push(withOptimisticLockForRule(rule, () => (
-          updateCrud('planner/availability', {
-            id: rule.id,
-            timezone: trimmedTimezone,
-          })
-        )))
+      await runMutation({
+        operation: async () => {
+          if (subjectType === 'ruleset') {
+            // The parent command re-anchors its child rules in the same transaction.
+            await withScopedApiRequestHeaders(buildOptimisticLockHeader(parentVersionRef.current), () =>
+              updateCrud('planner/availability-rule-sets', { id: subjectId, timezone: trimmedTimezone }))
+          } else {
+            for (const rule of rulesToUpdate) {
+              await withOptimisticLockForRule(rule, () => updateCrud('planner/availability', {
+                id: rule.id, timezone: trimmedTimezone, rrule: reanchorRule(rule, trimmedTimezone),
+              }))
+            }
+          }
+        },
+        context: mutationContext,
+        mutationPayload: { action: 'update-timezone', subjectType, subjectId, timezone: trimmedTimezone },
       })
-      if (rulesetTimezoneId) {
-        const ruleSet = ruleSets.find((entry) => entry.id === rulesetTimezoneId) ?? null
-        updates.push(withOptimisticLockForRuleSet(ruleSet, () => (
-          updateCrud('planner/availability-rule-sets', {
-            id: rulesetTimezoneId,
-            timezone: trimmedTimezone,
-          })
-        )))
-      }
-      if (updates.length) {
-        await runMutation({
-          operation: () => Promise.all(updates),
-          context: mutationContext,
-          mutationPayload: { action: 'update-timezone', timezone: trimmedTimezone },
-        })
-        await refreshAvailability()
-        await refreshRuleSetRules()
-      }
-      setTimezoneDirty(false)
+      if (subjectType === 'ruleset') await refreshRuleSets()
+      await refreshAvailability()
     } catch (error) {
-      const message = error instanceof Error ? error.message : listLabels.timezoneSaveError
-      flash(message, 'error')
-      setTimezoneDirty(false)
+      if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterRuleSetConflict })) return
+      reportTelemetryError(error, { module: 'planner', code: 'planner.timezone_save_failed' })
+      flash(error instanceof Error ? error.message : listLabels.timezoneSaveError, 'error')
+      await refreshAvailability()
     } finally {
+      setTimezoneDirty(false)
       timezoneSaveInFlightRef.current = false
     }
-  }, [
-    activeRules,
-    listLabels.timezoneSaveError,
-    refreshAvailability,
-    refreshRuleSetRules,
-    ruleSets,
-    effectiveRulesetId,
-    subjectId,
-    subjectType,
-    isReadOnly,
-    mutationContext,
-    runMutation,
-  ])
+  }, [activeRules, isReadOnly, usingRuleSet, listLabels.timezoneSaveError, mutationContext, refreshAfterRuleSetConflict,
+    refreshAvailability, refreshRuleSets, runMutation, subjectId, subjectType, t])
 
   React.useEffect(() => {
     if (!timezoneDirty) return
@@ -1031,17 +1012,17 @@ export function AvailabilityRulesEditor({
   }, [persistTimezone, timezone, timezoneDirty])
 
   const handleTimezoneChange = React.useCallback((nextTimezone: string) => {
-    if (isReadOnly) return
+    if (isReadOnly || usingRuleSet) return
     const trimmed = nextTimezone.trim()
     setTimezone(trimmed || 'UTC')
     setTimezoneDirty(true)
-  }, [canManageUnavailability, isReadOnly])
+  }, [usingRuleSet, isReadOnly])
 
   const handleCustomize = React.useCallback(async () => {
     if (isReadOnly) return
     if (!effectiveRulesetId) return
     try {
-      const creations = rulesetRules.map((rule) => createCrud('planner/availability', {
+      const creations = rulesetRules.map((rule) => ({
         subjectType,
         subjectId,
         timezone: rule.timezone,
@@ -1049,19 +1030,23 @@ export function AvailabilityRulesEditor({
         exdates: rule.exdates ?? [],
         kind: rule.kind ?? 'availability',
         note: rule.note ?? null,
+        unavailabilityReasonEntryId: resolveRuleReasonEntryId(rule),
+        unavailabilityReasonValue: resolveRuleReasonValue(rule),
       }))
       await runMutation({
-        operation: () => Promise.all(creations),
+        operation: () => Promise.all(creations.map((body) => createCrud('planner/availability', body))),
         context: mutationContext,
         mutationPayload: { action: 'customize', count: creations.length },
       })
       setCustomOverridesEnabled(true)
       await refreshAvailability()
     } catch (error) {
+      if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterRuleSetConflict })) return
+      reportTelemetryError(error, { module: 'planner', code: 'planner.custom_schedule_failed' })
       const message = error instanceof Error ? error.message : listLabels.saveWeeklyError
       flash(message, 'error')
     }
-  }, [effectiveRulesetId, listLabels.saveWeeklyError, refreshAvailability, rulesetRules, subjectId, subjectType, isReadOnly, mutationContext, runMutation])
+  }, [effectiveRulesetId, listLabels.saveWeeklyError, refreshAvailability, rulesetRules, subjectId, subjectType, isReadOnly, mutationContext, runMutation, refreshAfterRuleSetConflict, t])
 
   const handleResetToRuleSet = React.useCallback(async () => {
     if (isReadOnly) return
@@ -1091,10 +1076,12 @@ export function AvailabilityRulesEditor({
       setCustomOverridesEnabled(false)
       await refreshAvailability()
     } catch (error) {
+      if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterRuleSetConflict })) return
+      reportTelemetryError(error, { module: 'planner', code: 'planner.custom_schedule_failed' })
       const message = error instanceof Error ? error.message : listLabels.saveWeeklyError
       flash(message, 'error')
     }
-  }, [availabilityRules, confirm, effectiveRulesetId, listLabels.ruleSetConfirm, listLabels.saveWeeklyError, refreshAvailability, isReadOnly, mutationContext, runMutation])
+  }, [availabilityRules, confirm, effectiveRulesetId, listLabels.ruleSetConfirm, listLabels.saveWeeklyError, refreshAvailability, isReadOnly, mutationContext, runMutation, refreshAfterRuleSetConflict, t])
 
   const handleRuleSetChange = React.useCallback(async (nextId: string | null) => {
     if (isReadOnly) return
@@ -1123,9 +1110,14 @@ export function AvailabilityRulesEditor({
       await refreshAvailability()
     } catch (error) {
       setSelectedRulesetId(effectiveRulesetId)
-      throw error
+      if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterRuleSetConflict })) return
+      reportTelemetryError(error, { module: 'planner', code: 'planner.assignment_failed' })
+      flash(error instanceof Error ? error.message : listLabels.ruleSetError, 'error')
     }
   }, [
+    refreshAfterRuleSetConflict,
+    listLabels.ruleSetError,
+    t,
     availabilityRules,
     effectiveRulesetId,
     listLabels.saveWeeklyError,
@@ -1137,11 +1129,11 @@ export function AvailabilityRulesEditor({
   ])
 
   const handleDeleteRuleSet = React.useCallback(async () => {
-    if (isReadOnly || !onRulesetChange || !rulesetId) return
-    const selected = ruleSets.find((entry) => entry.id === rulesetId)
-    const name = selected?.name ?? rulesetId
+    if (isReadOnly || !onRulesetChange || !effectiveRulesetId) return
+    const selected = ruleSets.find((entry) => entry.id === effectiveRulesetId)
+    const name = selected?.name ?? effectiveRulesetId
     await deleteAvailabilityRuleSet({
-      ruleSetId: rulesetId,
+      ruleSetId: effectiveRulesetId,
       confirmDelete: () => confirm({
         title: listLabels.ruleSetDeleteConfirm.replace('{{name}}', name),
         confirmText: listLabels.ruleSetDeleteSubmit,
@@ -1167,6 +1159,7 @@ export function AvailabilityRulesEditor({
       onSuccess: () => flash(listLabels.ruleSetDeleteSuccess, 'success'),
       onError: (error) => {
         if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterRuleSetConflict })) return
+        reportTelemetryError(error, { module: 'planner', code: 'planner.ruleset_delete_failed' })
         logger.error('Failed to delete availability rule set', { err: error })
         const normalized = normalizeCrudServerError(error)
         flash(normalized.message ?? listLabels.ruleSetDeleteError, 'error')
@@ -1184,7 +1177,7 @@ export function AvailabilityRulesEditor({
     refreshAfterRuleSetConflict,
     refreshRuleSets,
     ruleSets,
-    rulesetId,
+    effectiveRulesetId,
     t,
     mutationContext,
     runMutation,
@@ -1255,15 +1248,24 @@ export function AvailabilityRulesEditor({
     }
     await refreshRuleSets()
     if (onRulesetChange) {
-      setSelectedRulesetId(id)
-      await onRulesetChange(id)
+      try {
+        await onRulesetChange(id)
+        setSelectedRulesetId(id)
+      } catch (error) {
+        setSelectedRulesetId(effectiveRulesetId)
+        if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterRuleSetConflict })) return
+        reportTelemetryError(error, { module: 'planner', code: 'planner.new_assignment_failed' })
+        throw error
+      }
       await refreshAvailability()
     }
     await refreshRuleSetRules()
     flash(listLabels.ruleSetCreateSuccess, 'success')
     setCreateRuleSetOpen(false)
   }, [
-    activeRules,
+    effectiveRulesetId,
+    refreshAfterRuleSetConflict,
+    t,
     listLabels.ruleSetCreateError,
     listLabels.ruleSetCreateSuccess,
     dateSpecificRules,
@@ -1304,7 +1306,7 @@ export function AvailabilityRulesEditor({
       setEditorReasonValue('')
     }
     setEditorOpen(true)
-  }, [isReadOnly])
+  }, [canManageUnavailability, isReadOnly])
 
   const handleEditorWindowChange = React.useCallback((index: number, window: TimeWindow) => {
     setEditorWindows((prev) => {
@@ -1351,7 +1353,7 @@ export function AvailabilityRulesEditor({
 
   const handleEditorSubmit = React.useCallback(async () => {
     if (isReadOnly) return
-    if (editorUnavailable && !canManageUnavailability) return
+    if (usingRuleSet || (editorUnavailable && !canManageUnavailability)) return
     const subjectForRules: AvailabilitySubjectType = usingRuleSet ? 'ruleset' : subjectType
     const subjectIdForRules = usingRuleSet ? (effectiveRulesetId ?? '') : subjectId
     if (!subjectIdForRules) return
@@ -1378,47 +1380,56 @@ export function AvailabilityRulesEditor({
           unavailabilityReasonEntryId: editorUnavailable ? reasonEntryId : null,
           unavailabilityReasonValue: editorUnavailable ? reasonValue : null,
         }
-        await withOptimisticLockForDateSpecific(editorRules, () => apiCallOrThrow('/api/planner/availability-date-specific', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }, { errorMessage: listLabels.saveDateError }))
+        if (subjectType === 'ruleset') payload.ruleSetUpdatedAt = parentVersionRef.current
+        const affected = dateSpecificRules.filter((rule) => dates.includes(resolveRuleWallWindow(rule).dateKey))
+        await runMutation({
+          operation: () => withOptimisticLockForDateSpecific(affected, () => apiCallOrThrow('/api/planner/availability-date-specific', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }, { errorMessage: listLabels.saveDateError })),
+          context: mutationContext,
+          mutationPayload: payload,
+        })
       } else {
-        const anchorFrom = new Date()
-        const rrules = validWindows.map((window) => buildZonedWeeklyRrule(editorWeekday, window.start, window.end, timezone, anchorFrom))
-        if (!rrules.every((rrule) => rrule !== null)) throw new Error(listLabels.saveDateError)
-        const rulesToDelete = editorRules
-        const uniqueRulesById = new Map(rulesToDelete.map((rule) => [rule.id, rule]))
-        await Promise.all(
-          Array.from(uniqueRulesById.values()).map((rule) => withOptimisticLockForRule(
-            rule,
-            () => deleteCrud('planner/availability', rule.id, { errorMessage: listLabels.saveDateError }),
-          )),
-        )
-
-        await Promise.all(rrules.map((rrule) => createCrud('planner/availability', {
-          subjectType: subjectForRules,
-          subjectId: subjectIdForRules,
-          timezone,
-          rrule,
-          exdates: [],
-          kind: 'availability',
-          note: null,
-        }, { errorMessage: listLabels.saveDateError })))
+        const next = cloneWeeklyWindows(weeklyWindowsRef.current)
+        next[editorWeekday] = validWindows
+        const payload = {
+          subjectType, subjectId, timezone, windows: buildWeeklyPayload(normalizeWeeklyWindows(next)),
+        }
+        await runMutation({
+          operation: () => withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(subjectType === 'ruleset' ? parentVersionRef.current : null),
+            () => apiCallOrThrow('/api/planner/availability-weekly', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            }, { errorMessage: listLabels.saveDateError }),
+          ),
+          context: mutationContext,
+          mutationPayload: payload,
+        })
+        weeklyDirtyRef.current = false
       }
+      if (subjectType === 'ruleset') await refreshRuleSets()
       flash(listLabels.saveDateSuccess, 'success')
       setEditorOpen(false)
       setEditorRules([])
       await refreshAvailability()
       await refreshRuleSetRules()
     } catch (error) {
-      if (surfaceRecordConflict(error, t)) return
+      if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterRuleSetConflict })) return
+      reportTelemetryError(error, { module: 'planner', code: 'planner.date_save_failed' })
       const message = error instanceof Error ? error.message : listLabels.saveDateError
       flash(message, 'error')
     }
   }, [
     editorDates,
-    editorRules,
+    dateSpecificRules,
+    runMutation,
+    mutationContext,
+    refreshRuleSets,
+    refreshAfterRuleSetConflict,
     editorScope,
     editorUnavailable,
     editorNote,
@@ -1441,6 +1452,34 @@ export function AvailabilityRulesEditor({
     isReadOnly,
     t,
   ])
+
+  const handleDeleteDate = React.useCallback(async (date: string, rules: AvailabilityRule[]) => {
+    if (usingRuleSet || isReadOnly) return
+    const accepted = await confirm({ title: listLabels.removeWindow, confirmText: listLabels.ruleSetDeleteSubmit, variant: 'destructive' })
+    if (!accepted) return
+    const payload = {
+      subjectType, subjectId, timezone, date, windows: [], kind: 'availability',
+      ruleSetUpdatedAt: subjectType === 'ruleset' ? parentVersionRef.current : undefined,
+    }
+    try {
+      await runMutation({
+        operation: () => withOptimisticLockForDateSpecific(rules, () => apiCallOrThrow('/api/planner/availability-date-specific', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }, { errorMessage: listLabels.saveDateError })),
+        context: mutationContext,
+        mutationPayload: payload,
+      })
+      if (subjectType === 'ruleset') await refreshRuleSets()
+      await refreshAvailability()
+    } catch (error) {
+      if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterRuleSetConflict })) return
+      reportTelemetryError(error, { module: 'planner', code: 'planner.date_delete_failed' })
+      flash(error instanceof Error ? error.message : listLabels.saveDateError, 'error')
+    }
+  }, [usingRuleSet, isReadOnly, confirm, listLabels, subjectType, subjectId, timezone, runMutation, mutationContext,
+    refreshRuleSets, refreshAvailability, t, refreshAfterRuleSetConflict])
 
   const handleSlotClick = React.useCallback((slot: ScheduleSlot) => {
     if (usingRuleSet || isReadOnly) return
@@ -1504,7 +1543,7 @@ export function AvailabilityRulesEditor({
           </div>
         </div>
 
-        <div className="mt-4 space-y-3 rounded-lg border bg-muted/30 p-3">
+        <div className="mt-4 space-y-3">
           {onRulesetChange ? (
             <div className="flex flex-wrap items-center gap-3">
               <label className="text-xs font-medium text-muted-foreground">
@@ -1546,7 +1585,7 @@ export function AvailabilityRulesEditor({
                   {listLabels.ruleSetReset}
                 </Button>
               ) : null}
-              {allowRuleSetDelete && rulesetId ? (
+              {allowRuleSetDelete && effectiveRulesetId ? (
                 <Button
                   type="button"
                   variant="destructive-outline"
@@ -1570,7 +1609,7 @@ export function AvailabilityRulesEditor({
                 suggestions={timezoneOptions}
                 placeholder={listLabels.timezonePlaceholder}
                 allowCustomValues
-                disabled={isReadOnly}
+                disabled={isReadOnly || usingRuleSet}
               />
             </div>
           </div>
@@ -1600,7 +1639,7 @@ export function AvailabilityRulesEditor({
                 timezone={timezone}
                 onRangeChange={setRange}
                 onViewChange={setScheduleView}
-                onTimezoneChange={handleTimezoneChange}
+                onTimezoneChange={isReadOnly || usingRuleSet ? undefined : handleTimezoneChange}
                 onItemClick={handleItemClick}
                 onSlotClick={handleSlotClick}
               />
@@ -1631,7 +1670,7 @@ export function AvailabilityRulesEditor({
                   {DAY_LABELS.map((day, index) => {
     const windows = weeklyWindows[index] ?? []
                     return (
-                      <div key={day.code} className="flex flex-wrap items-start gap-3 rounded-lg border bg-background p-3">
+                      <div key={day.code} className="flex flex-wrap items-start gap-3 border-b py-3 last:border-0">
                         <div className="flex w-10 justify-center">
                           <span className="flex h-8 w-8 items-center justify-center rounded-full bg-muted text-xs font-semibold">
                             {day.short}
@@ -1712,7 +1751,7 @@ export function AvailabilityRulesEditor({
                     const unavailableReason = resolveRuleReasonValue(unavailableRule)
                     const lockUnavailabilityActions = Boolean(unavailableRule) && !canManageUnavailability
                     return (
-                      <div key={date} className="flex flex-wrap items-start gap-3 rounded-lg border bg-background p-3">
+                      <div key={date} className="flex flex-wrap items-start gap-3 border-b py-3 last:border-0">
                         <div className="flex w-10 justify-center pt-1">
                           <span
                             className="flex h-8 w-8 items-center justify-center rounded-full bg-muted text-xs font-semibold"
@@ -1746,20 +1785,7 @@ export function AvailabilityRulesEditor({
                                 type="button"
                                 variant="outline"
                                 size="icon"
-                                onClick={async () => {
-                                  await runMutation({
-                                    operation: () => Promise.all(
-                                      rules.map((rule) => withOptimisticLockForRule(
-                                        rule,
-                                        () => deleteCrud('planner/availability', rule.id),
-                                      )),
-                                    ),
-                                    context: mutationContext,
-                                    mutationPayload: { action: 'delete-date-rules', count: rules.length },
-                                  })
-                                  await refreshAvailability()
-                                  await refreshRuleSetRules()
-                                }}
+                                onClick={() => void handleDeleteDate(date, rules)}
                                 disabled={usingRuleSet || isReadOnly || lockUnavailabilityActions}
                                 aria-label={listLabels.removeWindow}
                               >
@@ -1834,7 +1860,7 @@ export function AvailabilityRulesEditor({
                 label: listLabels.applyScopeLabel,
                 type: 'custom',
                 component: () => (
-                  <div className="rounded-lg border bg-muted/30 p-4">
+                  <div className="space-y-4">
                     <div className="space-y-4">
                       <div className="space-y-2">
                         <Tabs
@@ -1886,14 +1912,12 @@ export function AvailabilityRulesEditor({
                             htmlFor="availability-unavailable-toggle"
                             className="flex cursor-pointer items-start gap-2 pt-2 text-sm"
                           >
-                            <input
+                            <Checkbox
                               id="availability-unavailable-toggle"
-                              type="checkbox"
-                              className="mt-0.5 size-4"
                               checked={editorUnavailable}
                               disabled={!canManageUnavailability}
-                              onChange={(event) => {
-                                const checked = event.target.checked
+                              onCheckedChange={(value) => {
+                                const checked = value === true
                                 setEditorUnavailable(checked)
                                 if (!checked) {
                                   setEditorNote('')
@@ -1909,23 +1933,25 @@ export function AvailabilityRulesEditor({
                           </label>
                           {editorUnavailable ? (
                             <div className="space-y-3">
-                              <div className="space-y-2">
-                                <label className="text-xs font-medium text-muted-foreground">{listLabels.unavailableReasonLabel}</label>
-                                <DictionaryEntrySelect
-                                  value={editorReasonEntryId ?? undefined}
-                                  onChange={(next) => {
-                                    setEditorReasonEntryId(next ?? null)
-                                    setEditorReasonValue('')
-                                  }}
-                                  fetchOptions={fetchUnavailabilityReasonOptions}
-                                  createOption={createUnavailabilityReasonOption}
-                                  labels={unavailableReasonLabels}
-                                  selectClassName="w-full"
-                                  sortOptions="none"
-                                  manageHref="/backend/config/dictionaries"
-                                  disabled={!canManageUnavailability}
-                                />
-                              </div>
+                              {isClientModuleEnabled('dictionaries') !== false ? (
+                                <div className="space-y-2">
+                                  <label className="text-xs font-medium text-muted-foreground">{listLabels.unavailableReasonLabel}</label>
+                                  <DictionaryEntrySelect
+                                    value={editorReasonEntryId ?? undefined}
+                                    onChange={(next) => {
+                                      setEditorReasonEntryId(next ?? null)
+                                      setEditorReasonValue('')
+                                    }}
+                                    fetchOptions={fetchUnavailabilityReasonOptions}
+                                    createOption={createUnavailabilityReasonOption}
+                                    labels={unavailableReasonLabels}
+                                    selectClassName="w-full"
+                                    sortOptions="none"
+                                    manageHref="/backend/config/dictionaries"
+                                    disabled={!canManageUnavailability}
+                                  />
+                                </div>
+                              ) : null}
                               <div className="space-y-2">
                                 <label className="text-xs font-medium text-muted-foreground">{listLabels.unavailableNoteLabel}</label>
                                 <Input

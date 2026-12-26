@@ -93,7 +93,7 @@ export function TaskBoardScreen({
         hours: formatBoardMinutes(summary.loggedMinutes),
       }),
     ].filter((part): part is string => !!part && part.length > 0)
-    return parts.join(' · ')
+    return parts.join(', ')
   }, [projectName, summary, t])
 
   const activeFilterCount = countActiveBoardFilters(filters)

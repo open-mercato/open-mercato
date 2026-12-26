@@ -13,5 +13,6 @@ export type TimeTrackingSettingsTabContext = {
   moduleId: string
   canManage: boolean
   settings: TimeTrackingSettings
-  onSettingsSaved: (settings: TimeTrackingSettings) => void
+  settingsVersion?: string | null
+  onSettingsSaved: (settings: TimeTrackingSettings, version?: string | null) => void
 }

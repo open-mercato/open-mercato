@@ -65,6 +65,38 @@ describe('buildLeaveRequestFilters (#4739)', () => {
     jest.clearAllMocks()
   })
 
+  it('rejects unauthorized searches before reading any member data', async () => {
+    await expect(buildLeaveRequestFilters({ page: 1, pageSize: 50, search: 'Ada' }, createMockCtx()))
+      .rejects.toMatchObject({ status: 403 })
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+    expect(findWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('intersects an explicit manager member filter with a scoped name search', async () => {
+    const memberId = '22222222-2222-4222-8222-222222222222'
+    const ctx = createMockCtx({ canManage: true, foundMembers: [{ id: 'another-member' }] })
+    await expect(buildLeaveRequestFilters({ page: 1, pageSize: 50, memberId, search: 'Ada' }, ctx))
+      .resolves.toEqual({ id: NIL_UUID, member_id: memberId })
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(),
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null }),
+      { fields: ['id'] }, { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+  })
+
+  it('does not return personal requests when the search matches only a colleague', async () => {
+    const ctx = createMockCtx({ canViewSelf: true, memberRecord: { id: 'me' }, foundMembers: [{ id: 'colleague' }] })
+    await expect(buildLeaveRequestFilters({ page: 1, pageSize: 50, search: 'Ada' }, ctx))
+      .resolves.toEqual({ id: NIL_UUID, member_id: 'me' })
+  })
+
+  it('permits a manager API key without treating the key as a member user id', async () => {
+    const ctx = createMockCtx({ canManage: true })
+    ctx.auth = { ...ctx.auth!, sub: 'api_key:key', isApiKey: true }
+    await expect(buildLeaveRequestFilters({ page: 1, pageSize: 50 }, ctx)).resolves.toEqual({})
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+  })
+
   it('assigns NIL_UUID (not string sentinel __no_access__) when viewer has no manage access and no team-member record', async () => {
     const ctx = createMockCtx({
       canManage: false,

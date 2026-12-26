@@ -9,6 +9,10 @@ const tenantB = '99999999-9999-4999-8999-999999999999'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: async () => ({ selectedId: organizationId, filterIds: [organizationId] }),
+}))
+
 const configStore = new Map<string, unknown>()
 const storeKey = (tenantId: string | null | undefined, name: string) => `${tenantId ?? 'global'}::${name}`
 
@@ -42,7 +46,7 @@ const moduleConfigService = {
 }
 
 const defaultConfigService = moduleConfigService
-let activeConfigService: Pick<ModuleConfigService, 'getRecord' | 'setValue' | 'setTenantValues'> = defaultConfigService
+let activeConfigService: Pick<ModuleConfigService, 'getRecord' | 'setValue' | 'setTenantValues' | 'updateTenantRecordsAtomic'> = defaultConfigService
 
 let grantedFeatures: string[] = ['staff.timesheets.view', 'staff.timesheets.settings.manage']
 
@@ -124,6 +128,71 @@ describe('staff time tracking settings route', () => {
   afterAll(() => {
     registerMutationGuards([])
     registerApiInterceptors([])
+  })
+
+  it.each([
+    ['defaults.chainStartFromPreviousEnd', 200],
+    ['targets.dailyHours', 409],
+  ] as const)('compares a masked write with the concurrent update to %s', async (name, status) => {
+    const original = process.env.OM_OPTIMISTIC_LOCK
+    process.env.OM_OPTIMISTIC_LOCK = 'all'
+    try {
+      const version = (await GET(getRequest())).headers.get('x-om-optimistic-lock-updated-at')
+      const updatedAt = '2026-09-10T09:30:00.000Z'
+      const write = jest.fn()
+      activeConfigService = {
+        ...defaultConfigService,
+        async updateTenantRecordsAtomic(input) {
+          const records = [{
+            name, moduleId: input.mutations[0].moduleId, tenantId: tenantA, organizationId: null,
+            value: true, source: 'tenant' as const, updatedAt, createdAt: updatedAt,
+          }]
+          await input.beforeWrite?.({ maxUpdatedAt: updatedAt, records })
+          write(input.mutations.map(({ name: key }) => key))
+          return { maxUpdatedAt: updatedAt, records, touchedKeys: [] }
+        },
+      }
+      const request = putRequest(fullSettings, '?changedKeys=targets.dailyHours')
+      request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', version!)
+      expect((await PUT(request)).status).toBe(status)
+      if (status === 200) expect(write).toHaveBeenCalledWith(['targets.dailyHours'])
+      else expect(write).not.toHaveBeenCalled()
+    } finally {
+      if (original === undefined) delete process.env.OM_OPTIMISTIC_LOCK
+      else process.env.OM_OPTIMISTIC_LOCK = original
+    }
+  })
+
+  it('checks the version under the tenant lock before writing even one changed key', async () => {
+    const original = process.env.OM_OPTIMISTIC_LOCK
+    process.env.OM_OPTIMISTIC_LOCK = 'all'
+    try {
+      const firstRead = await GET(getRequest())
+      const version = firstRead.headers.get('x-om-optimistic-lock-updated-at')
+      expect(version).toBe('1970-01-01T00:00:00.000Z')
+      const updatedAt = '2026-09-10T09:30:00.000Z'
+      const write = jest.fn()
+      activeConfigService = {
+        ...defaultConfigService,
+        async updateTenantRecordsAtomic(input) {
+          expect(input.tenantId).toBe(tenantA)
+          expect(input.lockKey).toContain(tenantA)
+          expect(input.mutations.map(({ name }) => name)).toEqual(['targets.dailyHours'])
+          await input.beforeWrite?.({ maxUpdatedAt: updatedAt, records: [] })
+          write()
+          return { maxUpdatedAt: updatedAt, records: [], touchedKeys: [] }
+        },
+      }
+      const request = putRequest(fullSettings, '?changedKeys=targets.dailyHours')
+      request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', version!)
+      const response = await PUT(request)
+      expect(response.status).toBe(409)
+      expect(write).not.toHaveBeenCalled()
+      expect(setValueSpy).not.toHaveBeenCalled()
+    } finally {
+      if (original === undefined) delete process.env.OM_OPTIMISTIC_LOCK
+      else process.env.OM_OPTIMISTIC_LOCK = original
+    }
   })
 
   it('declares the feature guards required by the spec', () => {

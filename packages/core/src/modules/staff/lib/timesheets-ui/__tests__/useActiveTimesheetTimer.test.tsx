@@ -16,6 +16,11 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
 }))
 
+let mockScopeVersion = 0
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: () => mockScopeVersion,
+}))
+
 const apiCallMock = apiCall as jest.MockedFunction<typeof apiCall>
 
 function ok<T>(result: T) {
@@ -106,6 +111,31 @@ describe('useActiveTimesheetTimer', () => {
     expect(entriesUrl).not.toContain('to=')
   })
 
+  it('does not render a different organization or member from the fresh timer cache', async () => {
+    const { wrapper } = createWrapper()
+    apiCallMock.mockImplementation(async () => ok({
+      items: [{ id: 'timer', startedAt: '2026-07-01T10:00:00Z', endedAt: null }],
+    }))
+    const { result, rerender } = renderHook((member) => useActiveTimesheetTimer({ staffMemberId: member }), {
+      initialProps: 'first', wrapper,
+    })
+    await waitFor(() => expect(result.current.entryId).toBe('timer'))
+    try {
+      mockScopeVersion += 1
+      rerender('first')
+      expect(result.current.entryId).toBeNull()
+      await waitFor(() => expect(result.current.entryId).toBe('timer'))
+      apiCallMock.mockImplementation(async () => ok({ items: [] }))
+      rerender('second')
+      expect(result.current.entryId).toBeNull()
+      await waitFor(() => expect(result.current.isLoading).toBe(false))
+      expect(result.current.entryId).toBeNull()
+      expect(apiCallMock).toHaveBeenCalledTimes(3)
+    } finally {
+      mockScopeVersion = 0
+    }
+  })
+
   it('shares the revalidation window but allows forced refresh after mutations', async () => {
     setupRunningTimerResponses()
     const { queryClient, wrapper } = createWrapper()
@@ -115,7 +145,7 @@ describe('useActiveTimesheetTimer', () => {
     await waitFor(() => expect(result.current.entryId).toBe('entry-1'))
     await act(async () => {
       await queryClient.ensureQueryData({
-        queryKey: activeTimesheetTimerQueryKey(),
+        queryKey: activeTimesheetTimerQueryKey(0),
         queryFn: async () => {
           throw new Error('should reuse cache')
         },

@@ -16,6 +16,8 @@ import {
 } from '@open-mercato/core/helpers/integration/undoHarness'
 import { createTestCustomer, type TestCustomerFixture } from './fixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs', 'customers'] }
+
 /**
  * TC-STAFF-050: two concurrent undos of two stopped timers leave exactly one timer
  * running.

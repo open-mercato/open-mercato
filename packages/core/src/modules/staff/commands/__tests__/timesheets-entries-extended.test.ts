@@ -191,6 +191,9 @@ function matchesScope(row: { tenantId: string; organizationId: string }, where: 
 function makeEm(world: World, entities: Entities) {
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
+    transactional: jest.fn(async (run: (manager: unknown) => Promise<unknown>) => run(em)),
+    isInTransaction: jest.fn(() => true),
+    execute: jest.fn(async () => []),
     findOne: jest.fn(async (cls: unknown, where: Record<string, unknown>) => {
       if (cls === entities.StaffTimeProject) {
         return (

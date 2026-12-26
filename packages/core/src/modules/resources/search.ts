@@ -46,7 +46,7 @@ function formatSubtitle(...parts: Array<unknown>): string | undefined {
     .map((part) => part.trim())
     .filter(Boolean)
   if (text.length === 0) return undefined
-  return text.join(' · ')
+  return text.join(' / ')
 }
 
 function buildResourcePresenter(
@@ -102,6 +102,14 @@ function buildIndexSource(
 
 export const searchConfig: SearchModuleConfig = {
   entities: [
+    {
+      // Tag pickers need literal substring matches immediately after a write.
+      // Tags have no global search document or token indexing lifecycle.
+      entityId: 'resources:resources_resource_tag',
+      aclFeatures: ['resources.view'],
+      enabled: false,
+      fieldPolicy: { literalSearchFields: ['label', 'slug'] },
+    },
     {
       entityId: 'resources:resources_resource',
       aclFeatures: ['resources.view'],

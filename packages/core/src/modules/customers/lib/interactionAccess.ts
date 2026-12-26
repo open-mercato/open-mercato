@@ -1,3 +1,4 @@
+import { loadCustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -108,6 +109,14 @@ export type DescribeInteractionForUserResult = {
 }
 
 export interface CustomerInteractionAccess {
+  resolveCustomerLinks?(input: { tenantId: string; organizationId: string; ids: string[] }): Promise<StoredSyncedLinkedEntity[]>
+  readSyncSnapshot?(input: {
+    interactionId: string
+    tenantId: string
+    organizationId: string
+    includeDeleted?: boolean
+    em?: EntityManager
+  }): Promise<(StoredSyncedFieldsInput & { id: string; updatedAt: Date; deletedAt?: Date | null }) | null>
   resolvePersonLabels(input: { tenantId: string; organizationId: string; personIds: string[] }): Promise<Record<string, string>>
   describeForUser(input: DescribeInteractionForUserInput): Promise<DescribeInteractionForUserResult>
   toStoredSyncedFields(rowAndChanges: StoredSyncedFieldsInput): StoredSyncedFields
@@ -257,6 +266,39 @@ export function createCustomerInteractionAccess(
   canRead?: (input: DescribeInteractionForUserInput) => Promise<boolean>,
 ): CustomerInteractionAccess {
   return {
+    async resolveCustomerLinks({ tenantId, organizationId, ids }) {
+      if (!tenantId || !organizationId || !ids.length) return []
+      const scope = { tenantId, organizationId }
+      const customers = await findWithDecryption(em, CustomerEntity,
+        { ...scope, id: { $in: Array.from(new Set(ids)) }, kind: { $in: ['person', 'company'] }, deletedAt: null },
+        { fields: ['id', 'kind', 'displayName'] }, scope)
+      return customers.map(({ id, kind, displayName }) => ({ id, type: kind, label: displayName.trim().slice(0, 500) }))
+    },
+    async readSyncSnapshot({ interactionId, tenantId, organizationId, includeDeleted, em: transaction }) {
+      if (!interactionId || !tenantId || !organizationId) return null
+      const target = transaction ?? em.fork()
+      const scope = { tenantId, organizationId }
+      // A caller may have already loaded this record before acquiring the interaction lock.
+      const row = await findOneWithDecryption(target, CustomerInteraction, {
+        ...scope, id: interactionId, ...(!includeDeleted ? { deletedAt: null } : {}),
+      }, { refresh: true }, scope)
+      if (!row) return null
+      const customValues = await loadCustomFieldSnapshot(target, {
+        ...scope, entityId: 'customers:customer_interaction', recordId: interactionId,
+      })
+      return {
+        id: row.id, updatedAt: row.updatedAt, deletedAt: row.deletedAt,
+        entityId: typeof row.entity === 'string' ? row.entity : row.entity?.id ?? null,
+        interactionType: row.interactionType, title: row.title, body: row.body, status: row.status,
+        scheduledAt: row.scheduledAt, occurredAt: row.occurredAt, durationMinutes: row.durationMinutes,
+        allDay: row.allDay, timezone: row.timezone, location: row.location,
+        meetingUrl: row.meetingUrl, meetingProvider: row.meetingProvider, meetingDetails: row.meetingDetails,
+        participants: row.participants, linkedEntities: row.linkedEntities, dealId: row.dealId,
+        ownerUserId: row.ownerUserId, visibility: row.visibility, priority: row.priority,
+        recurrenceRule: row.recurrenceRule, recurrenceEnd: row.recurrenceEnd,
+        reminderMinutes: row.reminderMinutes, guestPermissions: row.guestPermissions, customValues,
+      }
+    },
     async resolvePersonLabels({ tenantId, organizationId, personIds }) {
       if (!tenantId || !organizationId || !personIds.length) return {}
       const scope = { tenantId, organizationId }

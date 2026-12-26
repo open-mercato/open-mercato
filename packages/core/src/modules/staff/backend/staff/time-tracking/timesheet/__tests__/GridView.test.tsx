@@ -151,14 +151,18 @@ describe('the grid keeps its look (W3)', () => {
     expect(firstCell().value).toBe('2')
   })
 
-  it('sums the entries of a cell, as it always has', () => {
+  it('opens the day instead of writing an aggregate back to a single entry', () => {
+    const onShowDay = jest.fn()
     renderGrid({
+      onShowDay,
       entries: [
         entry({ id: ENTRY_ID, durationMinutes: 30 }),
         entry({ id: `${ENTRY_ID}-b`, durationMinutes: 45 }),
       ],
     })
-    expect(firstCell().value).toBe('1.25')
+    const summary = screen.getByRole('button', { name: '1.25' })
+    fireEvent.click(summary)
+    expect(onShowDay).toHaveBeenCalledWith(MONDAY)
   })
 
   // The sticky Project column is `z-10`, the same as the app top bar
@@ -268,14 +272,15 @@ describe('project + task rows', () => {
     expect(rows[1].taskTitle).toBe('Cart migration')
   })
 
-  it('keeps task time out of the project row in task mode, and merges it in project mode', () => {
+  it('keeps task time out of the project row in both modes', () => {
     const entries = [entry({ id: ENTRY_ID, durationMinutes: 60 }), entry({ id: TASK_ENTRY_ID, taskId: TASK_ID, durationMinutes: 30 })]
     const taskCells = buildGridCells(entries, 'tasks')
     expect(taskCells.get(`${PROJECT_ID}|${MONDAY}`)?.minutes).toBe(60)
     expect(taskCells.get(`${PROJECT_ID}:${TASK_ID}|${MONDAY}`)?.minutes).toBe(30)
 
     const projectCells = buildGridCells(entries, 'projects')
-    expect(projectCells.get(`${PROJECT_ID}|${MONDAY}`)?.minutes).toBe(90)
+    expect(projectCells.get(`${PROJECT_ID}|${MONDAY}`)?.minutes).toBe(60)
+    expect(projectCells.get(`${PROJECT_ID}:${TASK_ID}|${MONDAY}`)?.minutes).toBe(30)
   })
 
   it('saves a task cell with its taskId through the single-entry route', async () => {

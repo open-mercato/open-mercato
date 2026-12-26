@@ -1,12 +1,13 @@
 /** @jest-environment node */
-import { inflateRawSync } from 'node:zlib'
-import { buildXlsx, buildSheetXml, columnName, XLSX_CONTENT_TYPE } from '../xlsx'
+import { crc32, inflateRawSync } from 'node:zlib'
+import { buildXlsx, buildXlsxAsync, buildSheetXml, columnName, worksheetName, XLSX_CONTENT_TYPE } from '../xlsx'
 import { buildPdf, encodePdfText, measureText, PDF_CONTENT_TYPE } from '../pdf'
 import {
   buildReportPdfLines,
   buildReportTable,
   normalizeReportExportFormat,
   serializeReportExport,
+  serializeReportExportAsync,
   type ReportExportInput,
 } from '../reportExport'
 import { buildReportRows, sumReportRowAmounts, sumReportRowAmountsExact, sumReportRowMinutes } from '../reportRows'
@@ -247,8 +248,14 @@ describe('XLSX writer', () => {
     expect(xml).toContain('A &amp; B &lt;c&gt;')
   })
 
-  it('emits a real ZIP whose parts inflate back to their XML', () => {
-    const file = serializeReportExport('xlsx', makeExportInput())
+  it('keeps worksheet names valid for spreadsheets and limits UTF-16 length', () => {
+    expect(worksheetName(" '[A]*?/:\\B' ")).toBe('AB')
+    expect(worksheetName('[]*/?:')).toBe('Sheet1')
+    expect(worksheetName('X'.repeat(30) + '💼')).toBe('X'.repeat(30))
+  })
+
+  it('emits a real ZIP whose parts inflate back to their XML', async () => {
+    const file = await serializeReportExportAsync('xlsx', makeExportInput())
     expect(file.contentType).toBe(XLSX_CONTENT_TYPE)
     expect(file.filename).toBe('RAP-2026-0042.xlsx')
     // Local file header signature, then the end-of-central-directory record.
@@ -268,8 +275,34 @@ describe('XLSX writer', () => {
     expect(inflated).toContain('spreadsheetml.sheet.main+xml')
   })
 
+  it('preserves worksheet bytes, size and checksum across streamed UTF-8 chunks', async () => {
+    const sheet = {
+      name: 'Report',
+      rows: Array.from({ length: 1800 }, (_, i) => [i, 'Projekt Łódź \u{1F4BC} & Co.']),
+    }
+    const file = await buildXlsxAsync(sheet)
+    let offset = 0
+    while (file.readUInt32LE(offset) === 0x04034b50) {
+      const length = file.readUInt32LE(offset + 18)
+      const nameLength = file.readUInt16LE(offset + 26)
+      const start = offset + 30 + nameLength + file.readUInt16LE(offset + 28)
+      const name = file.subarray(offset + 30, offset + 30 + nameLength).toString('utf8')
+      const data = inflateRawSync(file.subarray(start, start + length))
+      expect(file.readUInt32LE(offset + 14)).toBe(crc32(data))
+      expect(file.readUInt32LE(offset + 22)).toBe(data.length)
+      if (name === 'xl/worksheets/sheet1.xml') {
+        expect(data.toString('utf8')).toBe(buildSheetXml(sheet))
+        return
+      }
+      offset = start + length
+    }
+    throw new Error('Missing worksheet in streamed XLSX')
+  })
+
   it('carries the Polish description through the sheet part', () => {
     const file = buildXlsx({ name: 'RAP', rows: [['Opis'], ['Zamknięcie API koszyka']] })
+    expect(file.readUInt16LE(8)).toBe(0)
+    expect(file.toString('utf8')).toContain('Zamknięcie API koszyka')
     const eocdIndex = file.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
     expect(eocdIndex).toBeGreaterThan(0)
   })
@@ -596,14 +629,14 @@ describe('XLSX money cells keep exact amounts', () => {
     })
   }
 
-  it('writes an 18-decimal live amount and rate as exact text cells', () => {
-    const sheet = readSheetXml(serializeReportExport('xlsx', liveInput(18, EXACT_RATE)).body)
+  it('writes an 18-decimal live amount and rate as exact text cells', async () => {
+    const sheet = readSheetXml((await serializeReportExportAsync('xlsx', liveInput(18, EXACT_RATE))).body)
     expect(sheet).toContain(`<t xml:space="preserve">${EXACT_AMOUNT}</t>`)
     expect(sheet).toContain(`<t xml:space="preserve">${EXACT_RATE}</t>`)
     expect(sheet).not.toContain('184.68518518351853')
   })
 
-  it('writes an 18-decimal frozen amount and rate as exact text cells', () => {
+  it('writes an 18-decimal frozen amount and rate as exact text cells', async () => {
     const frozenEntries: ReportInputEntry[] = [
       {
         ...entries[0],
@@ -630,14 +663,14 @@ describe('XLSX money cells keep exact amounts', () => {
       amountDecimalPlaces: 18,
       rows: buildReportRows({ entries: frozenEntries, projects, directory, labels, amountDecimalPlaces: 18 }),
     })
-    const sheet = readSheetXml(serializeReportExport('xlsx', input).body)
+    const sheet = readSheetXml((await serializeReportExportAsync('xlsx', input)).body)
     expect(sheet).toContain(`<t xml:space="preserve">${EXACT_AMOUNT}</t>`)
     expect(sheet).toContain(`<t xml:space="preserve">${EXACT_RATE}</t>`)
     expect(sheet).not.toContain('184.68518518351853')
   })
 
-  it('keeps an amount a float holds exactly as a numeric cell', () => {
-    const sheet = readSheetXml(serializeReportExport('xlsx', liveInput(2, '123.4')).body)
+  it('keeps an amount a float holds exactly as a numeric cell', async () => {
+    const sheet = readSheetXml((await serializeReportExportAsync('xlsx', liveInput(2, '123.4'))).body)
     expect(sheet).toContain('<v>185.1</v>')
     expect(sheet).not.toContain('<t xml:space="preserve">185.10</t>')
   })

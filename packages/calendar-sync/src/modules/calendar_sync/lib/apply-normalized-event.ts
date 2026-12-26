@@ -1,3 +1,4 @@
+import { sanitizeExternalHttpUrl } from './external-url'
 import { resolvePersonLinks } from './person-links'
 import { findOneExternalEventForLink, findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
@@ -41,6 +42,7 @@ import {
   isEffectivelyPristine,
   isEligiblePrimaryLink,
   isUidStartCollision,
+  mergePersonLinks,
   linkMatchesInteractionMeetingKey,
   recoverPendingWriteMarker,
   selectBestPrimaryCandidate,
@@ -312,6 +314,33 @@ function mergeUserParticipant(
   return { participants: list, changed: true }
 }
 
+function reconcileProviderParticipants(
+  existing: InteractionSnapshotRow['participants'], userId: string, event: NormalizedCalendarEvent,
+  previousHashes: readonly string[] | null | undefined,
+) {
+  // A colleague's own calendar remains authoritative for their user RSVP.
+  // Remove only participants known to belong to the previous provider copy.
+  const previous = new Set(previousHashes)
+  const incoming = new Map(event.attendees.filter(a => !a.resource && !a.self)
+    .map(a => [a.email.trim().toLowerCase(), a]))
+  const participants = mergeUserParticipant(existing, userId, event).participants.filter(person => {
+    const email = typeof person.email === 'string' ? person.email.trim().toLowerCase() : null
+    if (!email) return true
+    if (person.userId) {
+      incoming.delete(email)
+      return true
+    }
+    return !incoming.has(email) && !previous.has(hashAttendeeEmail(email))
+  })
+  for (const [email, attendee] of incoming) {
+    participants.push({
+      email, name: attendee.name?.trim().slice(0, 200) || undefined,
+      role: attendee.organizer ? 'organizer' : 'attendee', rsvpStatus: attendee.status,
+    })
+  }
+  return participants
+}
+
 function participantPatch(row: InteractionSnapshotRow, userId: string, event: NormalizedCalendarEvent) {
   const merged = mergeUserParticipant(row.participants, userId, event)
   return merged.changed ? { participants: merged.participants } : null
@@ -359,7 +388,7 @@ async function upsertExternalEventRow(
       organizerEmail: event.organizer?.email ?? null,
       attendees,
       attendeeCount: attendees.filter((a) => !a.isResource).length,
-      htmlLink: event.htmlLink ?? null,
+      htmlLink: sanitizeExternalHttpUrl(event.htmlLink),
     })
     trx.persist(ext)
   } else {
@@ -379,7 +408,7 @@ async function upsertExternalEventRow(
     ext.organizerEmail = event.organizer?.email ?? null
     ext.attendees = attendees
     ext.attendeeCount = attendees.filter((a) => !a.isResource).length
-    ext.htmlLink = event.htmlLink ?? null
+    ext.htmlLink = sanitizeExternalHttpUrl(event.htmlLink)
     ext.updatedAt = new Date()
   }
   await trx.flush()
@@ -752,7 +781,7 @@ export async function applyNormalizedEvent(
           externalUpdatedAt: updatedAtDate,
           contentHash,
           attendeeEmailHashes: attendeeHashes,
-          htmlLink: event.htmlLink ?? null,
+          htmlLink: sanitizeExternalHttpUrl(event.htmlLink),
           lastSeenAt: now,
           lastError: uidCollisionError,
         })
@@ -773,7 +802,7 @@ export async function applyNormalizedEvent(
         link.externalUpdatedAt = updatedAtDate
         link.contentHash = contentHash
         link.attendeeEmailHashes = attendeeHashes
-        link.htmlLink = event.htmlLink ?? null
+        link.htmlLink = sanitizeExternalHttpUrl(event.htmlLink)
         link.lastSeenAt = now
         link.lastError = uidCollisionError
       }
@@ -1034,7 +1063,7 @@ async function tryAdoptOwnPush(
     link.externalVersion = event.version ?? null
     link.externalUpdatedAt = updatedAtDate
     link.externalStatus = event.status
-    link.htmlLink = event.htmlLink ?? link.htmlLink ?? null
+    link.htmlLink = sanitizeExternalHttpUrl(event.htmlLink ?? link.htmlLink)
     link.lastSeenAt = now
 
     if (link.state === 'deleting') {
@@ -1257,7 +1286,7 @@ async function placeExternal(
         externalUpdatedAt: updatedAtDate,
         contentHash,
         attendeeEmailHashes: attendeeHashes,
-        htmlLink: event.htmlLink ?? null,
+        htmlLink: sanitizeExternalHttpUrl(event.htmlLink),
         lastSeenAt: now,
         lastSyncedAt: now,
         lastError,
@@ -1278,7 +1307,7 @@ async function placeExternal(
       link.externalUpdatedAt = updatedAtDate
       link.contentHash = contentHash
       link.attendeeEmailHashes = attendeeHashes
-      link.htmlLink = event.htmlLink ?? null
+      link.htmlLink = sanitizeExternalHttpUrl(event.htmlLink)
       link.lastSeenAt = now
       link.lastSyncedAt = now
       link.lastError = lastError
@@ -1415,7 +1444,7 @@ async function attachToSharedInteraction(
         externalUpdatedAt: updatedAtDate,
         contentHash,
         attendeeEmailHashes: attendeeHashes,
-        htmlLink: event.htmlLink ?? null,
+        htmlLink: sanitizeExternalHttpUrl(event.htmlLink),
         lastSeenAt: now,
         lastSyncedAt: now,
       })
@@ -1436,7 +1465,7 @@ async function attachToSharedInteraction(
       link.externalUpdatedAt = updatedAtDate
       link.contentHash = contentHash
       link.attendeeEmailHashes = attendeeHashes
-      link.htmlLink = event.htmlLink ?? null
+      link.htmlLink = sanitizeExternalHttpUrl(event.htmlLink)
       link.detachedFromInteractionId = null
       link.statusAtDetach = null
       link.lastSeenAt = now
@@ -1939,6 +1968,15 @@ async function applyUpdateToExistingInteractionLink(
     })
   }
 
+  const eligible = getEligibleAttendees(event.attendees)
+  const matched = deps.personMatcher && eligible.length
+    ? normalizeMatchResult(await deps.personMatcher.matchPeopleByEmails({
+        tenantId: connection.tenantId, organizationId, emails: eligible.map(attendee => attendee.email),
+      }))
+    : new Map<string, string>()
+  const people = await resolvePersonLinks(deps.interactions, connection.tenantId, organizationId,
+    [...new Set(matched.values())], 'skipMissing')
+  const recurrence = event.recurrence?.find(line => /^RRULE:/i.test(line)) ?? event.recurrence?.[0]
   const conference = sanitizeConferenceData(event)
   const updatePatch: Record<string, unknown> = {
     title: event.title?.trim().slice(0, 500) || null,
@@ -1951,6 +1989,8 @@ async function applyUpdateToExistingInteractionLink(
     meetingUrl: conference.meetingUrl,
     meetingProvider: conference.meetingProvider,
     meetingDetails: conference.meetingDetails,
+    recurrenceRule: recurrence?.replace(/^RRULE:/i, '') ?? null,
+    recurrenceEnd: extractRecurrenceEnd(event.recurrence)?.toISOString() ?? null,
   }
 
   await executeInteractionUpdateWithWatermark(deps, {
@@ -1958,7 +1998,8 @@ async function applyUpdateToExistingInteractionLink(
     interactionId,
     updatePatch: current => ({
       ...updatePatch,
-      participants: mergeUserParticipant(current.participants, connection.userId, event).participants,
+      ...mergePersonLinks(current, people).patch,
+      participants: reconcileProviderParticipants(current.participants, connection.userId, event, link.attendeeEmailHashes),
     }),
     maxRetries: 1,
     expectedRow: row,
@@ -1967,8 +2008,13 @@ async function applyUpdateToExistingInteractionLink(
 
   await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
     if (fence) await checkHubFence(trx, fence)
-    const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+    await acquireInteractionLock(trx, interactionId)
+    const persisted = await trx.findOne(CalendarEventLink, {
+      id: link.id, deletedAt: null, interactionId, isPrimary: true,
+      tenantId: connection.tenantId, organizationId, state: 'linked',
+    })
     if (persisted) {
+      persisted.managedPersonIds = [...new Set([...(persisted.managedPersonIds ?? []), ...people.map(person => person.id)])]
       persisted.isPrivate = false
       persisted.lastError = persisted.lastError === 'privacy_changed_kept' ? null : persisted.lastError
       persisted.externalStatus = event.status
@@ -1976,7 +2022,7 @@ async function applyUpdateToExistingInteractionLink(
       persisted.externalVersion = event.version ?? null
       persisted.contentHash = contentHash
       persisted.attendeeEmailHashes = attendeeHashes
-      persisted.htmlLink = event.htmlLink ?? persisted.htmlLink ?? null
+      persisted.htmlLink = sanitizeExternalHttpUrl(event.htmlLink ?? persisted.htmlLink)
       persisted.startsAt = startDate
       persisted.lastSeenAt = now
       persisted.lastSyncedAt = now
@@ -1995,6 +2041,7 @@ export async function executeInteractionUpdateWithWatermark(
     interactionId: string
     updatePatch: (row: InteractionSnapshotRow) => Record<string, unknown> | null
     expectedRow: InteractionSnapshotRow
+    statusEdge?: 'cancelled' | 'live'
     fence?: HubFenceSpec
     maxRetries?: number
   },
@@ -2014,10 +2061,10 @@ export async function executeInteractionUpdateWithWatermark(
 
     try {
       await deps.commands.execute(
-        'customers.interactions.update',
+        input.statusEdge === 'cancelled' ? 'customers.interactions.cancel' : 'customers.interactions.update',
         {
           id: interactionId,
-          ...updatePatch,
+          ...(input.statusEdge === 'cancelled' ? {} : updatePatch),
           syncOrigin: 'calendar_sync',
         },
         {
@@ -2036,7 +2083,7 @@ export async function executeInteractionUpdateWithWatermark(
               organizationId,
               em: txEm,
             })
-            if (!lockedRow || lockedRow.deletedAt) return
+            if (!lockedRow || lockedRow.deletedAt) throw new CalendarHubConflictError()
             const lockedMs = (
               lockedRow.updatedAt instanceof Date ? lockedRow.updatedAt : new Date(lockedRow.updatedAt)
             ).getTime()
@@ -2044,6 +2091,19 @@ export async function executeInteractionUpdateWithWatermark(
               throw new CalendarHubConflictError()
             }
 
+            if (input.statusEdge) {
+              const status = await txEm.findOne(CalendarInteractionStatus, {
+                tenantId: connection.tenantId, organizationId, interactionId,
+              })
+              if (status?.statusPushPendingAt || (input.statusEdge === 'live' && (
+                lockedRow.status !== 'canceled' || status?.statusBasis !== 'cancelled'
+              ))) throw new CalendarHubConflictError()
+              await upsertInteractionStatus(txEm, {
+                tenantId: connection.tenantId, organizationId, interactionId,
+                statusBasis: input.statusEdge, basisUserOwned: false,
+                observedCanceled: input.statusEdge === 'cancelled',
+              })
+            }
             const primary = await txEm.findOne(CalendarEventLink, {
               tenantId: connection.tenantId,
               organizationId,
@@ -2290,29 +2350,10 @@ async function applyCancellationEdge(
   })
 
   if (pre.decision === 'cancel_interaction' || pre.decision === 'gone_and_cancel') {
-    await deps.commands.execute(
-      'customers.interactions.cancel',
-      { id: interactionId, syncOrigin: 'calendar_sync' },
-      {
-        tenantId: connection.tenantId,
-        organizationId,
-        userId: connection.userId,
-        syncOrigin: 'calendar_sync',
-        beforeTransactionalWrite: async (txEm) => {
-          await assertReadCommitted(txEm)
-          if (fence) await checkHubFence(txEm, fence)
-          await acquireInteractionLock(txEm, interactionId)
-          await upsertInteractionStatus(txEm, {
-            tenantId: connection.tenantId,
-            organizationId,
-            interactionId,
-            statusBasis: 'cancelled',
-            basisUserOwned: false,
-            observedCanceled: true,
-          })
-        },
-      },
-    )
+    await executeInteractionUpdateWithWatermark(deps, {
+      connection, interactionId, expectedRow: row, fence, maxRetries: 1,
+      statusEdge: 'cancelled', updatePatch: () => ({ status: 'canceled' }),
+    })
     return {
       action: pre.decision === 'gone_and_cancel' ? 'gone_unlinked' : 'cancelled_interaction',
       linkId: link.id,
@@ -2394,43 +2435,13 @@ async function applyRestoreEdge(
   const ended = endDate.getTime() < now.getTime()
   const restoredStatus = ended ? 'done' : 'planned'
 
-  await deps.commands.execute(
-    'customers.interactions.update',
-    {
-      id: interactionId,
+  await executeInteractionUpdateWithWatermark(deps, {
+    connection, interactionId, expectedRow: row, fence, maxRetries: 1, statusEdge: 'live',
+    updatePatch: () => ({
       status: restoredStatus,
       ...(restoredStatus === 'done' ? { occurredAt: startDate.toISOString() } : {}),
-      syncOrigin: 'calendar_sync',
-    },
-    {
-      tenantId: connection.tenantId,
-      organizationId,
-      userId: connection.userId,
-      syncOrigin: 'calendar_sync',
-      beforeTransactionalWrite: async (txEm) => {
-        await assertReadCommitted(txEm)
-        if (fence) await checkHubFence(txEm, fence)
-        await acquireInteractionLock(txEm, interactionId)
-        const locked = await deps.interactions.findById({
-          interactionId,
-          tenantId: connection.tenantId,
-          organizationId,
-          em: txEm,
-        })
-        if (!locked || locked.status !== 'canceled') {
-          throw new CalendarHubConflictError('Interaction is no longer canceled')
-        }
-        await upsertInteractionStatus(txEm, {
-          tenantId: connection.tenantId,
-          organizationId,
-          interactionId,
-          statusBasis: 'live',
-          basisUserOwned: false,
-          observedCanceled: false,
-        })
-      },
-    },
-  )
+    }),
+  })
 
   await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
     if (fence) await checkHubFence(trx, fence)

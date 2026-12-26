@@ -13,14 +13,29 @@ const mockFindOneWithDecryption = jest.fn()
 const mockEmitStaffEvent = jest.fn(async () => undefined)
 const mockEm: Record<string, jest.Mock> = {
   fork: jest.fn(),
+  execute: jest.fn(async () => []),
+  isInTransaction: jest.fn(() => true),
   flush: jest.fn(async () => undefined),
   create: jest.fn((_cls: unknown, data: Record<string, unknown>) => ({ id: SEGMENT_ID, ...data })),
   transactional: jest.fn(async (callback: (trx: unknown) => Promise<unknown>) => callback(mockEm)),
 }
 
+jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/commands/helpers'),
+  emitCrudSideEffects: jest.fn(async () => undefined),
+}))
+
+const mockCommandBus = {
+  async execute(id: string, args: { input: never; ctx: never }) {
+    const { saveTimeEntrySegment } = await import('../../../../commands/timesheets-segments')
+    expect(id).toBe(saveTimeEntrySegment.id)
+    return { result: await saveTimeEntrySegment.execute(args.input, args.ctx) }
+  },
+}
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (token: string) => (token === 'em' ? mockEm : null),
+    resolve: (token: string) => (token === 'em' ? mockEm : token === 'commandBus' ? mockCommandBus : null),
   })),
 }))
 
@@ -29,7 +44,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => ({ tenantId: TENANT_ID, selectedId: ORG_ID, filterIds: [ORG_ID] })),
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({ tenantId: TENANT_ID, selectedId: ORG_ID, allowedIds: [ORG_ID], filterIds: [ORG_ID] })),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -37,7 +52,11 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
+  findOneWithDecryption: jest.fn((...args: unknown[]) => {
+    if (typeof (args[2] as { id?: unknown }).id === 'object') return null
+    return mockFindOneWithDecryption(...args)
+  }),
+  findWithDecryption: jest.fn(async () => [segmentRow]),
 }))
 
 jest.mock('@open-mercato/core/modules/staff/lib/staffMemberResolver', () => ({

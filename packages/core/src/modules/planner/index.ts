@@ -7,6 +7,7 @@ export const metadata: ModuleInfo = {
   description: 'Availability schedules, rulesets, and shared planning rules.',
   author: 'Open Mercato Team',
   license: 'MIT',
+  optionalRequires: ['dictionaries'],
   ejectable: true,
 }
 

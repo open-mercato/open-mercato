@@ -1,3 +1,5 @@
+import { customerAssignmentFeatures } from '@open-mercato/core/helpers/customerReferences'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -12,15 +14,14 @@ import { Organization } from '@open-mercato/core/modules/directory/data/entities
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
-import {
-  resolveAuthActorId,
-  resolveCustomersRequestContext,
-  type CustomersRequestContext,
-} from '@open-mercato/core/modules/customers/lib/interactionRequestContext'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { resolveAssignableStaffContext } from '../../../lib/assignableStaffContext'
 import { StaffTeam, StaffTeamMember } from '../../../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('staff')
+type AssignableContext = Awaited<ReturnType<typeof resolveAssignableStaffContext>>
 
 const querySchema = z
   .object({
@@ -64,19 +65,20 @@ export const metadata = {
 }
 
 const assignableStaffFeatureAlternatives = [
-  ['customers.roles.view', 'customers.roles.manage'],
-  ['customers.roles.view', 'customers.activities.manage'],
-  ['customers.interactions.manage'],
+  [customerAssignmentFeatures.viewRoles, customerAssignmentFeatures.manageRoles],
+  [customerAssignmentFeatures.viewRoles, customerAssignmentFeatures.manageActivities],
+  [customerAssignmentFeatures.manageInteractions],
 ]
 
 async function resolveAssignableStaffFilter(
-  context: CustomersRequestContext,
+  context: AssignableContext,
   request: Request,
 ): Promise<ReturnType<typeof resolveOrganizationScopeFilter>['where'] | null> {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customers')) return null
   const { auth, container, em, scope } = context
   const rbac = container.resolve<RbacService | undefined>('rbacService')
   if (!rbac || isExplicitlyEmptyOrganizationScope(scope)) return null
-  const actorId = resolveAuthActorId(auth)
+  const actorId = auth.sub
   const orgFilter = resolveOrganizationScopeFilter(scope, auth)
   const tenantId = auth.tenantId
 
@@ -89,21 +91,21 @@ async function resolveAssignableStaffFilter(
     return null
   }
 
-  const calendarAccess = await rbac.resolveFeatureOrganizationAccess(actorId, ['customers.interactions.manage'], { tenantId })
+  const calendarAccess = await rbac.resolveFeatureOrganizationAccess(actorId, [customerAssignmentFeatures.manageInteractions], { tenantId })
   if (calendarAccess.unrestricted) return orgFilter.where
 
   const legacyView = await resolveFeatureCheckContext({
-    container, auth, request, requiredFeatures: ['customers.roles.view'],
+    container, auth, request, requiredFeatures: [customerAssignmentFeatures.viewRoles],
   })
   const legacyFilter = resolveOrganizationScopeFilter(legacyView.scope, auth)
-  const canViewRoles = !isExplicitlyEmptyOrganizationScope(legacyView.scope) && await rbac.userHasAllFeatures(actorId, ['customers.roles.view'], {
+  const canViewRoles = !isExplicitlyEmptyOrganizationScope(legacyView.scope) && await rbac.userHasAllFeatures(actorId, [customerAssignmentFeatures.viewRoles], {
     tenantId: legacyView.scope.tenantId ?? tenantId,
     organizationId: legacyView.organizationId,
   })
   const legacyScope = { tenantId, organizationId: legacyFilter.rbacOrganizationId }
   const canUseLegacyRoster = canViewRoles && (
-    await rbac.userHasAllFeatures(actorId, ['customers.roles.manage'], legacyScope)
-    || await rbac.userHasAllFeatures(actorId, ['customers.activities.manage'], legacyScope)
+    await rbac.userHasAllFeatures(actorId, [customerAssignmentFeatures.manageRoles], legacyScope)
+    || await rbac.userHasAllFeatures(actorId, [customerAssignmentFeatures.manageActivities], legacyScope)
   )
   if (canUseLegacyRoster && !legacyFilter.organizationIds) {
     return orgFilter.where
@@ -124,13 +126,14 @@ async function resolveAssignableStaffFilter(
   return organizationIds.length > 0 ? { organizationId: { $in: organizationIds } } : null
 }
 
-export async function GET(request: Request) {
+export async function GET(request: Request, route?: { auth?: AuthContext }) {
+  const container = await createRequestContainer()
   const { translate } = await resolveTranslations()
   try {
-    let context: CustomersRequestContext
+    let context: AssignableContext
     let organizationFilter: Awaited<ReturnType<typeof resolveAssignableStaffFilter>>
     try {
-      context = await resolveCustomersRequestContext(request)
+      context = await resolveAssignableStaffContext(request, container, route?.auth)
       organizationFilter = await resolveAssignableStaffFilter(context, request)
     } catch (error) {
       if (isCrudHttpError(error) && error.status < 500) throw error
@@ -157,123 +160,124 @@ export async function GET(request: Request) {
     const scope = { tenantId: auth.tenantId, organizationId: resolveOrganizationScopeFilter(context.scope, auth).rbacOrganizationId }
     const normalizedSearch = query.search?.trim().toLowerCase() ?? ''
 
-    const members = await findWithDecryption(
-      em,
-      StaffTeamMember,
-      {
-        tenantId: auth.tenantId,
-        ...organizationFilter,
-        deletedAt: null,
-        isActive: true,
-      },
-      { orderBy: { displayName: 'asc' } },
-      scope,
-    )
-
-    const userIds = Array.from(
-      new Set(
-        members
-          .map((member) => (typeof member.userId === 'string' && member.userId.trim().length > 0 ? member.userId : null))
-          .filter((value): value is string => typeof value === 'string'),
-      ),
-    )
-    const teamIds = Array.from(
-      new Set(
-        members
-          .map((member) => (typeof member.teamId === 'string' && member.teamId.trim().length > 0 ? member.teamId : null))
-          .filter((value): value is string => typeof value === 'string'),
-      ),
-    )
-
-    const [users, teams] = await Promise.all([
-      userIds.length > 0
-        ? findWithDecryption(
-            em,
-            User,
-            {
-              id: { $in: userIds },
-              deletedAt: null,
-              tenantId: auth.tenantId,
-              ...organizationFilter,
-            },
-            undefined,
-            scope,
-          )
-        : Promise.resolve([]),
-      teamIds.length > 0
-        ? findWithDecryption(
-            em,
-            StaffTeam,
-            {
-              id: { $in: teamIds },
-              deletedAt: null,
-              tenantId: auth.tenantId,
-              ...organizationFilter,
-            },
-            undefined,
-            scope,
-          )
-        : Promise.resolve([]),
-    ])
-
-    const userById = new Map(
-      users.map((user) => [
-        user.id,
+    const pageStart = (query.page - 1) * query.pageSize
+    const batchSize = 200
+    const pageItems: z.infer<typeof itemSchema>[] = []
+    const seen = new Set<string>()
+    for (let offset = 0; ; offset += batchSize) {
+      const members = await findWithDecryption(
+        em,
+        StaffTeamMember,
         {
-          id: user.id,
-          email: user.email ?? null,
+          tenantId: auth.tenantId,
+          ...organizationFilter,
+          deletedAt: null,
+          isActive: true,
         },
-      ]),
-    )
-    const teamById = new Map(
-      teams.map((team) => [
-        team.id,
-        {
-          id: team.id,
-          name: team.name ?? null,
-        },
-      ]),
-    )
+        { orderBy: { displayName: 'asc', id: 'asc' }, limit: batchSize, offset, disableIdentityMap: true },
+        scope,
+      )
 
-    const items = members
-      .filter((member) => typeof member.userId === 'string' && member.userId.trim().length > 0)
-      .map((member) => {
-        const userId = member.userId as string
-        const user = userById.get(userId) ?? { id: userId, email: null }
-        const team = member.teamId ? teamById.get(member.teamId) ?? null : null
-        return {
-          id: member.id,
-          teamMemberId: member.id,
-          userId,
-          displayName: member.displayName?.trim() || user.email || userId,
-          email: user.email,
-          teamName: team?.name ?? null,
-          user,
-          team,
-        }
-      })
-      .filter((item) => {
-        if (!normalizedSearch) return true
-        const haystack = [item.displayName, item.email, item.teamName]
-          .filter((value): value is string => typeof value === 'string' && value.length > 0)
-          .join(' ')
-          .toLowerCase()
-        return haystack.includes(normalizedSearch)
-      })
+      const userIds = Array.from(
+        new Set(
+          members
+            .map((member) => (typeof member.userId === 'string' && member.userId.trim().length > 0 ? member.userId : null))
+            .filter((value): value is string => typeof value === 'string'),
+        ),
+      )
+      const teamIds = Array.from(
+        new Set(
+          members
+            .map((member) => (typeof member.teamId === 'string' && member.teamId.trim().length > 0 ? member.teamId : null))
+            .filter((value): value is string => typeof value === 'string'),
+        ),
+      )
 
-    const deduped = Array.from(
-      items.reduce((acc, item) => {
-        if (!acc.has(item.userId)) {
-          acc.set(item.userId, item)
-        }
-        return acc
-      }, new Map<string, (typeof items)[number]>()),
-    ).map(([, item]) => item)
+      const [users, teams] = await Promise.all([
+        userIds.length > 0
+          ? findWithDecryption(
+              em,
+              User,
+              {
+                id: { $in: userIds },
+                deletedAt: null,
+                tenantId: auth.tenantId,
+              },
+              undefined,
+              scope,
+            )
+          : Promise.resolve([]),
+        teamIds.length > 0
+          ? findWithDecryption(
+              em,
+              StaffTeam,
+              {
+                id: { $in: teamIds },
+                deletedAt: null,
+                tenantId: auth.tenantId,
+                ...organizationFilter,
+              },
+              undefined,
+              scope,
+            )
+          : Promise.resolve([]),
+      ])
 
-    const start = (query.page - 1) * query.pageSize
+      const userById = new Map(
+        users.map((user) => [
+          user.id,
+          {
+            id: user.id,
+            email: user.email ?? null,
+          },
+        ]),
+      )
+      const teamById = new Map(
+        teams.map((team) => [
+          team.id,
+          {
+            id: team.id,
+            name: team.name ?? null,
+          },
+        ]),
+      )
+
+      const items = members
+        .filter((member) => typeof member.userId === 'string' && member.userId.trim().length > 0)
+        .map((member) => {
+          const userId = member.userId as string
+          const user = userById.get(userId) ?? { id: userId, email: null }
+          const team = member.teamId ? teamById.get(member.teamId) ?? null : null
+          return {
+            id: member.id,
+            teamMemberId: member.id,
+            userId,
+            displayName: member.displayName?.trim() || user.email || userId,
+            email: user.email,
+            teamName: team?.name ?? null,
+            user,
+            team,
+          }
+        })
+        .filter((item) => {
+          if (!normalizedSearch) return true
+          const haystack = [item.displayName, item.email, item.teamName]
+            .filter((value): value is string => typeof value === 'string' && value.length > 0)
+            .join(' ')
+            .toLowerCase()
+          return haystack.includes(normalizedSearch)
+        })
+
+      for (const item of items) {
+        if (seen.has(item.userId)) continue
+        seen.add(item.userId)
+        if (seen.size > pageStart && pageItems.length < query.pageSize) pageItems.push(item)
+      }
+      if (members.length < batchSize) break
+    }
     return NextResponse.json({
-      items: deduped.slice(start, start + query.pageSize),
-      total: deduped.length,
+      items: pageItems,
+      total: seen.size,
       page: query.page,
       pageSize: query.pageSize,
     })
@@ -287,6 +291,8 @@ export async function GET(request: Request) {
     logger.error('staff.assignable-team-members.get failed', { err: error })
     getTelemetryRuntime()?.reportError(error, { module: 'staff', code: 'staff.assignable_team_members_load_failed' })
     return NextResponse.json({ error: translate('customers.errors.assignable_staff_load_failed', 'Failed to load assignable staff') }, { status: 500 })
+  } finally {
+    await container.dispose()
   }
 }
 

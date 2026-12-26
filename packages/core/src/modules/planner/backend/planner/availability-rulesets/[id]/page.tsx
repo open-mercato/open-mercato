@@ -9,19 +9,12 @@ import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { AvailabilityRulesEditor, type AvailabilityScheduleItemBuilder } from '@open-mercato/core/modules/planner/components/AvailabilityRulesEditor'
+import { zonedDateKey } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
 import { extractCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields-client'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AvailabilityRuleSetForm, buildAvailabilityRuleSetPayload, type AvailabilityRuleSetFormValues } from '@open-mercato/core/modules/planner/components/AvailabilityRuleSetForm'
-
-const DAY_MS = 24 * 60 * 60 * 1000
-
-function toFullDayWindow(value: Date): { start: Date; end: Date } {
-  const start = new Date(value.getFullYear(), value.getMonth(), value.getDate())
-  const end = new Date(start.getTime() + DAY_MS)
-  return { start, end }
-}
 
 type RuleSetRecord = {
   id: string
@@ -108,6 +101,7 @@ export default function PlannerAvailabilityRuleSetDetailPage({ params }: { param
         }
       } catch (err) {
         if (!cancelled) {
+          reportTelemetryError(err, { module: 'planner', code: 'planner.ruleset_load_failed' })
           if ((err as { status?: number }).status === 404) {
             setIsNotFound(true)
           } else {
@@ -121,8 +115,12 @@ export default function PlannerAvailabilityRuleSetDetailPage({ params }: { param
     return () => { cancelled = true }
   }, [rulesetId, translate])
 
+  const handleRulesetUpdated = React.useCallback((next: { updatedAt: string; timezone: string }) => {
+    setInitialValues((previous) => previous ? { ...previous, ...next } : previous)
+  }, [])
+
   const handleSubmit = React.useCallback(async (values: AvailabilityRuleSetFormValues) => {
-    if (!rulesetId) return
+    if (!rulesetId || !canManageAvailability) return
     const timezone = typeof initialValues?.timezone === 'string' && initialValues.timezone.trim().length
       ? initialValues.timezone.trim()
       : 'UTC'
@@ -132,10 +130,10 @@ export default function PlannerAvailabilityRuleSetDetailPage({ params }: { param
     })
     flash(translate('planner.availabilityRuleSets.form.flash.updated', 'Schedule updated.'), 'success')
     router.push('/backend/planner/availability-rulesets')
-  }, [initialValues?.timezone, router, rulesetId, translate])
+  }, [canManageAvailability, initialValues?.timezone, router, rulesetId, translate])
 
   const handleDelete = React.useCallback(async () => {
-    if (!rulesetId) return
+    if (!rulesetId || !canManageAvailability) return
     // Let a non-ok DELETE (e.g. the 409 optimistic-lock conflict) propagate so
     // CrudForm surfaces the unified conflict bar and skips its success toast.
     // Swallowing the error here made CrudForm treat the delete as successful and
@@ -145,14 +143,13 @@ export default function PlannerAvailabilityRuleSetDetailPage({ params }: { param
     })
     flash(translate('planner.availabilityRuleSets.form.flash.deleted', 'Schedule deleted.'), 'success')
     router.push('/backend/planner/availability-rulesets')
-  }, [router, rulesetId, translate])
+  }, [canManageAvailability, router, rulesetId, translate])
 
-  const buildScheduleItems: AvailabilityScheduleItemBuilder = React.useCallback(({ availabilityRules, bookedEvents, translate: translateLabel }) => {
+  const buildScheduleItems: AvailabilityScheduleItemBuilder = React.useCallback(({ availabilityRules, translate: translateLabel }) => {
     const overrideExdates = Array.from(new Set(
       availabilityRules
-        .map((rule) => parseAvailabilityRuleWindow(rule))
-        .filter((window) => window.repeat === 'once')
-        .map((window) => toFullDayWindow(window.startAt).start.toISOString()),
+        .filter((rule) => rule.kind !== 'unavailability' && parseAvailabilityRuleWindow(rule).repeat === 'once')
+        .map((rule) => zonedDateKey(parseAvailabilityRuleWindow(rule).startAt, rule.timezone)),
     ))
     const availabilityItems = availabilityRules.map((rule) => {
       const window = parseAvailabilityRuleWindow(rule)
@@ -169,7 +166,6 @@ export default function PlannerAvailabilityRuleSetDetailPage({ params }: { param
             : 'Availability'
       const baseTitle = translateLabel(titleKey, fallback)
       const title = rule.note ? `${baseTitle}: ${rule.note}` : baseTitle
-      const windowTime = window.repeat === 'once' ? toFullDayWindow(window.startAt) : { start: window.startAt, end: window.endAt }
       const exdates = window.repeat === 'once'
         ? rule.exdates ?? []
         : [...(rule.exdates ?? []), ...overrideExdates]
@@ -177,8 +173,8 @@ export default function PlannerAvailabilityRuleSetDetailPage({ params }: { param
         id: rule.id,
         kind: isUnavailable ? 'exception' as const : 'availability' as const,
         title,
-        startsAt: windowTime.start,
-        endsAt: windowTime.end,
+        startsAt: window.startAt,
+        endsAt: window.endAt,
         metadata: { rule: { ...rule, exdates } },
       }
     })
@@ -190,6 +186,7 @@ export default function PlannerAvailabilityRuleSetDetailPage({ params }: { param
     { id: 'availability', label: translate('planner.availabilityRuleSets.tabs.availability', 'Availability') },
   ]), [translate])
 
+  const backHref = canManageAvailability ? '/backend/planner/availability-rulesets' : '/backend'
   const resolvedInitialValues = initialValues ?? {}
 
   if (isNotFound) {
@@ -198,7 +195,7 @@ export default function PlannerAvailabilityRuleSetDetailPage({ params }: { param
         <PageBody>
           <RecordNotFoundState
             label={translate('planner.availabilityRuleSets.form.errors.notFound', 'Schedule not found.')}
-            backHref="/backend/planner/availability-rulesets"
+            backHref={backHref}
             backLabel={translate('planner.availabilityRuleSets.actions.backToList', 'Back to schedules')}
           />
         </PageBody>
@@ -240,17 +237,20 @@ export default function PlannerAvailabilityRuleSetDetailPage({ params }: { param
           {activeTab === 'details' ? (
             <AvailabilityRuleSetForm
               title={translate('planner.availabilityRuleSets.form.editTitle', 'Edit schedule')}
-              backHref="/backend/planner/availability-rulesets"
-              cancelHref="/backend/planner/availability-rulesets"
+              backHref={backHref}
+              cancelHref={backHref}
+              readOnly={!canManageAvailability}
               initialValues={resolvedInitialValues}
               onSubmit={handleSubmit}
-              onDelete={handleDelete}
+              onDelete={canManageAvailability ? handleDelete : undefined}
               isLoading={!initialValues}
               loadingMessage={translate('planner.availabilityRuleSets.form.loading', 'Loading schedule...')}
             />
           ) : (
             <AvailabilityRulesEditor
               readOnly={!canManageAvailability}
+              rulesetUpdatedAt={initialValues?.updatedAt}
+              onRulesetUpdated={handleRulesetUpdated}
               subjectType="ruleset"
               subjectId={rulesetId ?? ''}
               initialTimezone={typeof initialValues?.timezone === 'string' ? initialValues.timezone : undefined}

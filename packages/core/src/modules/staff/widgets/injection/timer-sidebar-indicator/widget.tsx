@@ -66,7 +66,7 @@ const widget: InjectionWidgetModule = {
     id: 'staff.injection.timer-sidebar-indicator',
     title: 'Active timer indicator',
     description: 'Shows a pulsing indicator in the sidebar when a timesheet timer is running.',
-    features: ['staff.timesheets.manage_own'],
+    features: ['staff.timesheets.manage_own', 'staff.timesheets.view'],
   },
   Widget: TimerSidebarIndicator,
 }

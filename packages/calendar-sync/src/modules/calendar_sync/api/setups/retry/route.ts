@@ -1,3 +1,5 @@
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { calendarOrganizationId } from '../../../lib/organization'
 import { reportCalendarRouteError } from '../../../lib/route-errors'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
@@ -34,6 +36,9 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     }
     const parsed = calendarSetupRetrySchema.parse(await req.json())
     const container = await createRequestContainer()
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const organizationId = calendarOrganizationId(scope, auth)
+    if (!organizationId) throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
 
     const guardResult = await runRouteMutationGuards({
       container,
@@ -41,7 +46,8 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       auth: {
         userId: auth.sub,
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId,
+        organizationScope: scope,
       },
       input: {
         resourceKind: 'calendar_sync.channel_setup',
@@ -72,8 +78,8 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     const em = (container.resolve('em') as EntityManager).fork()
 
     const outcome = await runHubReadCommittedTx(em, async (trx) => {
-      const channel = await readChannelRow(trx, channelId, auth.tenantId!, LockMode.PESSIMISTIC_READ)
-      if (!channel || channel.userId !== auth.sub) {
+      const channel = await readChannelRow(trx, channelId, auth.tenantId!, LockMode.PESSIMISTIC_WRITE)
+      if (!channel || channel.userId !== auth.sub || (channel.organizationId && channel.organizationId !== organizationId)) {
         throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
       }
 
@@ -111,6 +117,9 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       )
 
       if (setup) {
+        if ((setup.organizationId && setup.organizationId !== organizationId) || (setup.userId && setup.userId !== auth.sub)) {
+          throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+        }
         setup.attempts = 0
         setup.lastAttemptAt = null
         setup.attemptToken = null
@@ -155,7 +164,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       ? Math.max(0, new Date(outcome.retryAfterAt).getTime() - nowMs)
       : undefined
     await enqueueLifecycleReconcile(
-      { channelId, tenantId: auth.tenantId },
+      { channelId, tenantId: auth.tenantId, organizationId },
       delayMs && delayMs > 0 ? { delayMs } : undefined,
     )
     await guardResult.runAfterSuccess()
@@ -178,7 +187,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
 }
 
 export const openApi = {
-  tags: ['Calendar Sync'],
+  tag: 'Calendar Sync',
   summary: 'Retry pending calendar discovery or organization pinning',
   methods: {
     POST: {

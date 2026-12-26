@@ -182,7 +182,7 @@ describe('calendar_sync.event_link.update command', () => {
 })
 
 describe('runOutboundSync', () => {
-  it('inserts new event, writes back conference URL, patches updates, and cancels/deletes cleanly', async () => {
+  it.each([false, true])('inserts, patches, cancels and deletes, with concurrent undo = %s', async (undo) => {
     const conn = Object.assign(new CalendarConnection(), {
       id: randomUUID(),
       tenantId: TENANT_ID,
@@ -215,7 +215,7 @@ describe('runOutboundSync', () => {
       instanceKey: '',
       stateChangedAt: new Date('2026-12-15T12:00:00.000Z'),
     })
-    const { em } = createMockDb(conn, [link])
+    const { em, store } = createMockDb(conn, [link])
     const fake = new FakeCalendarProviderAdapter()
 
     const interactionRow: Record<string, unknown> = {
@@ -320,19 +320,36 @@ describe('runOutboundSync', () => {
       }),
     }))
 
-    // 3. Cancel
+    // 3. Cancel after a newer watermark was already committed by another worker
+    const newerWatermark = new Date('2026-12-15T13:00:00.000Z')
+    link.syncedInteractionUpdatedAt = newerWatermark
     interactionRow.status = 'canceled'
     const r3 = await runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })
     expect(r3.action).toBe('cancelled_provider')
     expect(link.externalStatus).toBe('cancelled')
 
+    expect(link.syncedInteractionUpdatedAt).toEqual(newerWatermark)
     // 4. Delete flow
+    const copy = Object.assign(new CalendarEventLink(), link, {
+      id: randomUUID(), attendeeEmailHashes: [], isPrimary: false,
+    })
+    if (undo) {
+      jest.spyOn(fake, 'deleteEvent').mockImplementationOnce(async () => {
+        link.state = 'linked'
+        store.links.push(copy)
+      })
+    }
     interactionRow.deletedAt = new Date('2026-12-15T13:00:00.000Z')
     link.state = 'deleting'
     const r4 = await runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })
     expect(r4.action).toBe('deleted_provider')
     expect(link.state).toBe('unlinked')
     expect(link.unlinkReason).toBe('crm_delete')
+    if (undo) {
+      expect(copy).toMatchObject({ placement: 'external', interactionId: null, detachedFromInteractionId: null })
+      expect(copy.replaceNextAt).toBeInstanceOf(Date)
+      expect(deps.applyDeps.queues.enqueueReplace).toHaveBeenCalledWith(expect.objectContaining({ linkId: copy.id }))
+    }
   })
 
   it.each([
@@ -389,7 +406,7 @@ describe('runOutboundSync', () => {
 
 describe('calendar_sync.interaction-link response enricher', () => {
   it('enriches interactions in one batched query with sharedWith count', async () => {
-    const conn = Object.assign(new CalendarConnection(), { id: randomUUID() })
+    const conn = Object.assign(new CalendarConnection(), { id: randomUUID(), userId: USER_ID })
     const l1 = Object.assign(new CalendarEventLink(), {
       id: randomUUID(),
       tenantId: TENANT_ID,
@@ -422,7 +439,7 @@ describe('calendar_sync.interaction-link response enricher', () => {
     const enricher = enrichers[0]
     const enriched = await enricher.enrichMany!(
       [{ id: INTERACTION_ID }, { id: '99999999-9999-4999-8999-999999999999' }],
-      { em, tenantId: TENANT_ID, organizationId: ORG_ID } as never,
+      { em, tenantId: TENANT_ID, organizationId: ORG_ID, userId: USER_ID } as never,
     )
     expect(enriched[0]._calendarSync).toEqual({
       linked: true,
@@ -434,5 +451,9 @@ describe('calendar_sync.interaction-link response enricher', () => {
       sharedWith: 1,
     })
     expect(enriched[1]._calendarSync).toMatchObject({ linked: false, sharedWith: 0 })
+    const [colleague] = await enricher.enrichMany!([{ id: INTERACTION_ID }], {
+      em, tenantId: TENANT_ID, organizationId: ORG_ID, userId: randomUUID(),
+    } as never)
+    expect(colleague._calendarSync).toMatchObject({ linked: true, htmlLink: null, isOrganizer: false })
   })
 })

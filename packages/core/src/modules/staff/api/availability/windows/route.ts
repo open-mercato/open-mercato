@@ -1,3 +1,5 @@
+import { customerAssignmentFeatures } from '@open-mercato/core/helpers/customerReferences'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -23,7 +25,7 @@ import {
 } from '../../../lib/availabilityWindows'
 
 const logger = createLogger('staff').child({ component: 'api/availability/windows' })
-const CALENDAR_VIEW = 'customers.interactions.view'
+const CALENDAR_VIEW = customerAssignmentFeatures.viewInteractions
 const PLANNER_VIEW = 'planner.view'
 const LEAVE_MANAGE = 'staff.leave_requests.manage'
 const OWN_LEAVE_FEATURES = ['staff.my_leave_requests.view', 'staff.my_leave_requests.send', 'staff.leave_requests.send']
@@ -69,6 +71,7 @@ export async function GET(request: Request, context?: { auth?: AuthContext }) {
   const forbidden = () => NextResponse.json({ error: translate('staff.errors.forbidden', 'Forbidden') }, { status: 403 })
   const auth = context?.auth
   if (!auth?.sub || !auth.tenantId) return unauthorized()
+  if (hasEnabledModulesRegistry() && (!isModuleEnabled('planner') || !isModuleEnabled('customers'))) return forbidden()
 
   const parsed = staffAvailabilityWindowsQuerySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams))
   if (!parsed.success) {

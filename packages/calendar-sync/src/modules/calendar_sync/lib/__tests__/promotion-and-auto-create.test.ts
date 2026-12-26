@@ -24,7 +24,7 @@ jest.mock('../queues', () => ({
   enqueueInboundWork: jest.fn(async () => {}),
 }))
 
-import { enqueuePromote } from '../queues'
+import { enqueuePromote, enqueueInboundWork } from '../queues'
 
 describe('parseAttendeePersonName & autoCreatePeople', () => {
   it('splits multi-token display name on last space and falls back to email local part', () => {
@@ -110,6 +110,7 @@ describe('calendar_sync.external_event.promote command', () => {
     kind?: 'meeting' | 'focus_time' | 'out_of_office'
     shareEventDetails?: boolean
     viewerUserId?: string
+    onCreate?: (id: string) => void
   }) {
     const conn = Object.assign(new CalendarConnection(), {
       id: randomUUID(),
@@ -204,11 +205,15 @@ describe('calendar_sync.external_event.promote command', () => {
       container: {
         resolve: (key: string) => {
           if (key === 'em') return em
-          if (key === 'customerInteractionAccess') return { resolvePersonLabels: async () => ({ [PERSON_ID]: 'CRM attendee' }) }
+          if (key === 'customerInteractionAccess') return {
+            readSyncSnapshot: async () => null,
+            resolvePersonLabels: async () => ({ [PERSON_ID]: 'CRM attendee' }),
+          }
           if (key === 'commandBus') {
             return {
               execute: jest.fn(async (cmdId: string, payload: { input: { id?: string } }) => {
                 executed.push(cmdId)
+                if (cmdId === 'customers.interactions.create' && payload.input.id) opts.onCreate?.(payload.input.id)
                 return { result: { interactionId: payload.input.id ?? randomUUID() } }
               }),
             }
@@ -226,7 +231,7 @@ describe('calendar_sync.external_event.promote command', () => {
       organizationIds: [ORG_ID],
     }
 
-    return { conn, link, ext, ctx, executed }
+    return { conn, link, ext, ctx, executed, store }
   }
 
   it('rejects non-owner on private/unshared event with 403 details_hidden', async () => {
@@ -257,6 +262,26 @@ describe('calendar_sync.external_event.promote command', () => {
     }, fixture.ctx)).rejects.toMatchObject({ status: 404 })
     expect(fixture.link.placement).toBe('external')
     expect(fixture.executed).toEqual([])
+  })
+
+  it('releases the entire reservation when CRM creation fails with a sibling attached', async () => {
+    const failure = new Error('CRM rejected the meeting')
+    const siblingId = randomUUID()
+    const f = setupPromoteFixture({
+      onCreate(id) {
+        f.store.links.push(Object.assign(new CalendarEventLink(), f.link, {
+          id: siblingId, interactionId: id, isPrimary: false, state: 'linked',
+        }))
+        throw failure
+      },
+    })
+    await expect(promoteCmd.execute({ externalEventId: f.ext.id, entityId: PERSON_ID }, f.ctx)).rejects.toThrow(failure)
+    expect(f.store.links).toHaveLength(2)
+    for (const link of f.store.links) {
+      expect(link).toMatchObject({ state: 'linked', placement: 'external', isPrimary: false, interactionId: null })
+    }
+    expect(f.store.links[1].replaceNextAt).toBeInstanceOf(Date)
+    expect(enqueueInboundWork).toHaveBeenCalledWith(expect.objectContaining({ kind: 'replace', linkId: siblingId }))
   })
 
   it('undoes only the attached copy when a promotion joined a shared meeting', async () => {
@@ -351,6 +376,8 @@ describe('person-changed subscriber', () => {
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
       meetingKey: 'uid-match:',
+      icalUid: 'uid-match',
+      instanceKey: '',
       entityId: PERSON_ID,
       trigger: 'person_created',
     })

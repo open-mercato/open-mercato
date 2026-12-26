@@ -1,3 +1,4 @@
+import { acquireInteractionLock } from '../lib/meeting-locks'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { recoverInterruptedOperations } from '../lib/recovery'
 import { raw, type EntityManager } from '@mikro-orm/postgresql'
@@ -203,9 +204,13 @@ export default async function handle(
       link.connection.statusChangedAt.getTime() < abandonCutoff.getTime()
     const linkDeletingTooLong = link.stateChangedAt.getTime() < abandonCutoff.getTime()
     if (connInactiveTooLong || linkDeletingTooLong) {
+      const interactionId = link.interactionId
       const changed = await runHubReadCommittedTx(em.fork(), async (trx) => {
+        await acquireInteractionLock(trx, interactionId)
+        const current = await demotionDeps.interactions.findById({ ...scope, interactionId, includeDeleted: true, em: trx })
+        if (current && !current.deletedAt) return false
         const persisted = await trx.findOne(CalendarEventLink, {
-          ...scope,
+          ...scope, interactionId, stateChangedAt: link.stateChangedAt,
           id: link.id,
           deletedAt: null,
           state: 'deleting',

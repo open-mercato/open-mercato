@@ -1,3 +1,6 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveTimesheetOrganizationId } from '../../../lib/time-tracking/organizationScope'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isDeepStrictEqual } from 'node:util'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
@@ -6,6 +9,8 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -77,7 +82,7 @@ async function resolveSettingsContext(req: Request): Promise<SettingsContext> {
   return {
     container,
     tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId: resolveTimesheetOrganizationId(await resolveOrganizationScopeForRequest({ container, auth, request: req }), auth),
     actorId,
     translate,
   }
@@ -104,10 +109,13 @@ async function GET(req: Request) {
     })
     if (!interceptors.ok) return interceptors.response
 
+    let version: string | null = null
     const settings = await readTimeTrackingSettings(resolveConfigService(context), {
       tenantId: context.tenantId,
-    })
-    return interceptors.session.respond(200, settings)
+    }, (value) => { version = value })
+    const response = await interceptors.session.respond(200, settings)
+    response.headers.set(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME, version ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION)
+    return response
   } catch (err) {
     return errorResponse(err, 'staff.timesheets.settings.GET failed')
   }
@@ -280,8 +288,10 @@ async function PUT(req: Request) {
     }
 
     let settings: TimeTrackingSettings
-    if (effectiveChangedKeys) {
-      const writeKeys = new Set(effectiveChangedKeys.map(({ id }) => id))
+    let version: string | null = null
+    if (effectiveChangedKeys || configService.updateTenantRecordsAtomic) {
+      const keys = listTimeTrackingSettingKeys()
+      const writeKeys = new Set((effectiveChangedKeys ?? keys).map(({ id }) => id))
       if (guardPayload) {
         for (const { id } of listTimeTrackingSettingKeys()) {
           if (!isDeepStrictEqual(readTimeTrackingSettingValue(parsed, id), readTimeTrackingSettingValue(effective, id))) {
@@ -290,14 +300,38 @@ async function PUT(req: Request) {
         }
       }
       const updates = Object.fromEntries(Array.from(writeKeys, (id) => [id, readTimeTrackingSettingValue(effective, id)]))
-      if (configService.setTenantValues) {
+      if (configService.updateTenantRecordsAtomic) {
+        const moduleId = STAFF_TIME_TRACKING_MODULE_ID
+        const expected = readOptimisticLockExpected(req)
+        await configService.updateTenantRecordsAtomic({
+          tenantId: context.tenantId,
+          lockKey: `staff.time_tracking.settings:${context.tenantId}`,
+          keys: keys.map(({ id: name }) => ({ moduleId, name })),
+          mutations: Object.entries(updates).map(([name, value]) => ({ moduleId, name, value })),
+          beforeWrite: ({ maxUpdatedAt, records }) => {
+            // The token is the version of the entire settings document. A newer
+            // unrelated key is safe to retain when this write has an explicit mask.
+            if (effectiveChangedKeys && expected && maxUpdatedAt && records.length > 0) {
+              const baseline = Date.parse(expected)
+              const untouched = records.every((record) =>
+                !writeKeys.has(record.name) || Date.parse(record.updatedAt) <= baseline,
+              )
+              if (baseline < Date.parse(maxUpdatedAt) && untouched) return
+            }
+            assertOptimisticLock({
+              resourceKind: RESOURCE_KIND, resourceId: RESOURCE_ID, expected,
+              current: maxUpdatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+            })
+          },
+        })
+      } else if (configService.setTenantValues) {
         await configService.setTenantValues(STAFF_TIME_TRACKING_MODULE_ID, updates, context.tenantId)
       } else {
         for (const [name, value] of Object.entries(updates)) {
           await configService.setValue(STAFF_TIME_TRACKING_MODULE_ID, name, value, configScope)
         }
       }
-      settings = await readTimeTrackingSettings(configService, configScope)
+      settings = await readTimeTrackingSettings(configService, configScope, (value) => { version = value })
     } else {
       settings = await writeTimeTrackingSettings(configService, configScope, effective)
     }
@@ -310,9 +344,12 @@ async function PUT(req: Request) {
       settings,
     }, { persistent: true, ...organizationEventScope(context) }).catch((err) => {
       logger.error('staff.timesheets emit time_tracking.settings_updated failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_tracking_settings_updated_failed' })
     })
 
-    return session.respond(200, settings)
+    const response = await session.respond(200, settings)
+    if (version) response.headers.set(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME, version)
+    return response
   } catch (err) {
     return errorResponse(err, 'staff.timesheets.settings.PUT failed')
   }
@@ -330,6 +367,7 @@ async function errorResponse(err: unknown, message: string) {
     )
   }
   logger.error(message, { err })
+  getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.settings_failed' })
   return NextResponse.json(
     { error: translate('staff.errors.internal', 'Internal server error') },
     { status: 500 },

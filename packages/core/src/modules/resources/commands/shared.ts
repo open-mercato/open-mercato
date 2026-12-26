@@ -1,23 +1,97 @@
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { normalizeAuthorUserId } from '@open-mercato/shared/lib/commands/helpers'
+import { normalizeAuthorUserId, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
+import type { EntityClass, EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ResourcesResource } from '../data/entities'
 
 export { ensureOrganizationScope, ensureTenantScope, extractUndoPayload }
 
+type ResourceScope = { tenantId: string; organizationId: string }
+
+export function requireResourceRecordId(input: unknown): string {
+  const id = z.string().uuid().safeParse(requireId(input))
+  if (!id.success) throw new CrudHttpError(400, { error: 'Invalid record id' })
+  return id.data
+}
+
+export function ensureResourceScope(ctx: CommandRuntimeContext, target: ResourceScope): ResourceScope {
+  ensureTenantScope(ctx, target.tenantId)
+  ensureOrganizationScope(ctx, target.organizationId)
+  const { tenantId, organizationId } = target
+  const filter = ctx.organizationScope ? ctx.organizationScope.filterIds : ctx.organizationIds
+  if (!tenantId || !organizationId || ctx.organizationScope?.selectionRejected
+    || (ctx.organizationScope?.tenantId && ctx.organizationScope.tenantId !== tenantId)
+    || (ctx.tenantId && ctx.tenantId !== tenantId)
+    || (ctx.auth?.tenantId && ctx.auth.tenantId !== tenantId)
+    || (filter && !filter.includes(organizationId))
+    || (ctx.organizationScope?.allowedIds && !ctx.organizationScope.allowedIds.includes(organizationId))
+    || (ctx.organizationScope?.selectedId && ctx.organizationScope.selectedId !== organizationId)
+    || (ctx.selectedOrganizationId && ctx.selectedOrganizationId !== organizationId)) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+  return { tenantId, organizationId }
+}
+
+export async function findResourceRecord<TEntity extends ResourceScope>(
+  em: EntityManager,
+  entity: EntityClass<TEntity>,
+  ctx: CommandRuntimeContext,
+  id: string,
+  options: { snapshot?: ResourceScope; live?: boolean } = {},
+): Promise<TEntity | null> {
+  const scope = ctx.organizationScope
+  const tenantId = ctx.auth?.tenantId ?? scope?.tenantId ?? ctx.tenantId ?? (!ctx.auth ? options.snapshot?.tenantId : null)
+  const selected = ctx.selectedOrganizationId ?? scope?.selectedId ?? null
+  const filter = scope ? scope.filterIds : ctx.organizationIds
+  const allowed = scope?.allowedIds
+  const snapshot = options.snapshot && ensureResourceScope(ctx, options.snapshot)
+  if (!tenantId || scope?.selectionRejected || (scope?.tenantId && scope.tenantId !== tenantId)) return null
+  const organizationId = snapshot?.organizationId ?? selected
+  if (organizationId && ((filter && !filter.includes(organizationId)) || (allowed && !allowed.includes(organizationId)))) return null
+  const organizations = filter?.filter((org) => !allowed || allowed.includes(org)) ?? allowed
+  const where = {
+    id,
+    tenantId,
+    ...(organizationId ? { organizationId } : organizations ? { organizationId: { $in: organizations } } : {}),
+    ...(options.live ? { deletedAt: null } : {}),
+  }
+  if (!organizationId && !organizations && !scope && !ctx.auth?.isSuperAdmin) return null
+  const record = await findOneWithDecryption(em, entity, where as FilterQuery<TEntity>, undefined, { tenantId, organizationId })
+  if (record) {
+    ensureTenantScope(ctx, record.tenantId)
+    ensureOrganizationScope(ctx, record.organizationId)
+    if (snapshot) ensureSameScope(record, snapshot.organizationId, snapshot.tenantId)
+  }
+  return record
+}
+
 export async function requireResource(
   em: EntityManager,
   resourceId: string,
-  message = 'Resource not found',
+  target: ResourceScope,
 ): Promise<ResourcesResource> {
-  const resource = await em.findOne(ResourcesResource, { id: resourceId })
-  if (!resource) throw new CrudHttpError(404, { error: message })
+  const { tenantId, organizationId } = target
+  const resource = await findOneWithDecryption(
+    em, ResourcesResource, { id: resourceId, tenantId, organizationId, deletedAt: null },
+    undefined, { tenantId, organizationId },
+  )
+  if (!resource || resource.deletedAt) throw new CrudHttpError(404, { error: 'Resource not found' })
+  ensureSameScope(resource, organizationId, tenantId)
   return resource
+}
+
+export async function flushTagChange(em: EntityManager, duplicateMessage: string) {
+  try {
+    await em.flush()
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new CrudHttpError(409, { error: duplicateMessage })
+    throw error
+  }
 }
 
 export async function resolveResourceAuthorUserId(

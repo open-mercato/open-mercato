@@ -24,6 +24,8 @@ const mockEmFind = jest.fn()
 
 const mockEm = {
   fork: jest.fn(() => mockEm),
+  execute: jest.fn(async () => []),
+  transactional: jest.fn(async (run: (manager: unknown) => Promise<unknown>) => run(mockEm)),
   find: jest.fn((...args: unknown[]) => mockEmFind(...args)),
   findOne: jest.fn(async () => null),
 }

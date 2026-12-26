@@ -33,20 +33,21 @@ export type InteractionSnapshotRow = {
   dealId?: string | null
   ownerUserId?: string | null
   visibility?: string | null
-  priority?: string | null
+  priority?: number | string | null
   recurrenceRule?: string | null
   recurrenceEnd?: Date | string | null
   reminderMinutes?: number | null
   guestPermissions?: Record<string, unknown> | null
+  customValues?: Record<string, unknown> | null
   customFields?: Record<string, unknown> | null
 }
 
 export function mergePersonLinks(
   row: InteractionSnapshotRow,
-  people: readonly { type: 'person'; id: string; label: string }[],
+  people: readonly { type: 'person' | 'company'; id: string; label: string }[],
 ) {
   const linkedEntities = [...(row.linkedEntities ?? [])]
-  const personIds = new Set(linkedEntities.filter(link => link.type === 'person').map(link => link.id))
+  const personIds = new Set(linkedEntities.filter(link => link.type === 'person' || link.type === 'company').map(link => link.id))
   const addedPersonIds: string[] = []
   for (const person of people) {
     if (row.entityId === person.id || personIds.has(person.id)) continue

@@ -12,6 +12,9 @@ import { buildUpsertOptimisticLockHeader, extractOptimisticLockConflict } from '
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { FormFooter } from '@open-mercato/ui/backend/forms/FormFooter'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { FormField } from '@open-mercato/ui/primitives/form-field'
 import { TagsInput } from '@open-mercato/ui/backend/inputs/TagsInput'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -115,7 +118,10 @@ export function CalendarSyncOrgSettings() {
             }),
           )
           if (!isCurrent()) return
-          if (saved) setSettings((prev) => ({ ...prev, ...saved }))
+          if (saved) {
+            setSettings((prev) => ({ ...prev, ...saved }))
+            setAttendeeLimit(String(saved.autoCreateMaxAttendees ?? autoCreateMaxAttendees))
+          }
           if (saved?.resyncHint) {
             flash(
               t(
@@ -130,7 +136,10 @@ export function CalendarSyncOrgSettings() {
         },
       })
     } catch (err) {
-      if (extractOptimisticLockConflict(err)) return
+      if (extractOptimisticLockConflict(err)) {
+        surfaceRecordConflict(err, t, { onRefresh: () => { void load() } })
+        return
+      }
       flash(t('calendar_sync.errors.saveSettingsFailed', 'Failed to save calendar sync settings'), 'error')
     } finally {
       setSaving(false)
@@ -170,7 +179,7 @@ export function CalendarSyncOrgSettings() {
               {unconfiguredProviders.map((provider) => (
                 <li key={provider.providerKey} className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-foreground">
-                    {t(provider.suiteLabelKey, t('calendar_sync.editor.connectionLabel'))} · {t(provider.labelKey, t('calendar_sync.editor.connectionLabel'))}
+                    {t(provider.suiteLabelKey, t('calendar_sync.editor.connectionLabel'))} — {t(provider.labelKey, t('calendar_sync.editor.connectionLabel'))}
                   </span>
                   {canManageIntegrations ? (
                     <Link
@@ -187,80 +196,65 @@ export function CalendarSyncOrgSettings() {
         </Alert>
       ) : null}
 
-      <form onSubmit={handleSubmit} className="space-y-6 rounded-lg border border-border bg-card p-6">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="text-sm font-medium text-foreground">
-            {t('calendar_sync.settings.autoCreateEnabled', 'Auto-create CRM people from unknown attendees')}
-          </p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {t(
-              'calendar_sync.settings.autoCreateEnabledHelp',
-              'When enabled, non-private meetings with unknown attendees automatically create CRM Person records and log the meeting.',
-            )}
-          </p>
-        </div>
-        <Switch
-          checked={settings.autoCreateEnabled}
-          onCheckedChange={(checked) => setSettings((prev) => ({ ...prev, autoCreateEnabled: checked }))}
-          aria-label={t('calendar_sync.settings.autoCreateEnabled', 'Auto-create CRM people from unknown attendees')}
-        />
-      </div>
+      <form id="calendar-sync-settings" onSubmit={handleSubmit} className="space-y-6 rounded-lg border border-border bg-card p-6">
+        <FormField
+          orientation="horizontal"
+          label={t('calendar_sync.settings.autoCreateEnabled', 'Auto-create CRM people from unknown attendees')}
+          description={t('calendar_sync.settings.autoCreateEnabledHelp', 'When enabled, non-private meetings with unknown attendees automatically create CRM Person records and log the meeting.')}
+        >
+          <Switch
+            checked={settings.autoCreateEnabled}
+            onCheckedChange={(checked) => setSettings((prev) => ({ ...prev, autoCreateEnabled: checked }))}
+          />
+        </FormField>
 
-      {settings.autoCreateEnabled && settings.autoCreateExcludedDomains.length === 0 ? (
-        <Alert status="warning">
-          <AlertDescription>
-            {t(
-              'calendar_sync.settings.emptyExcludedDomainsWarning',
-              'No excluded domains configured. Add your internal company domains below so colleagues are not auto-created as CRM customers.',
-            )}
-          </AlertDescription>
-        </Alert>
-      ) : null}
+        {settings.autoCreateEnabled && settings.autoCreateExcludedDomains.length === 0 ? (
+          <Alert status="warning">
+            <AlertDescription>
+              {t('calendar_sync.settings.emptyExcludedDomainsWarning', 'No excluded domains configured. Add your internal company domains below so colleagues are not auto-created as CRM customers.')}
+            </AlertDescription>
+          </Alert>
+        ) : null}
 
-      <div className="space-y-2">
-        <label className="text-sm font-medium text-foreground">
-          {t('calendar_sync.settings.excludedDomains', 'Excluded email domains')}
-        </label>
-        <p className="text-xs text-muted-foreground">
-          {t('calendar_sync.settings.excludedDomainsHelp', 'Attendees on these domains are skipped during auto-creation (e.g. yourcompany.com).')}
-        </p>
-        <TagsInput
-          value={settings.autoCreateExcludedDomains}
-          onChange={(next) =>
-            setSettings((prev) => ({
-              ...prev,
-              autoCreateExcludedDomains: next.map((d) => d.trim().toLowerCase()).filter(Boolean),
-            }))
-          }
-          placeholder={t('calendar_sync.settings.excludedDomainsPlaceholder', 'Add domain and press Enter…')}
-        />
-      </div>
+        <FormField
+          id="calendar-sync-excluded-domains"
+          label={t('calendar_sync.settings.excludedDomains', 'Excluded email domains')}
+          description={t('calendar_sync.settings.excludedDomainsHelp', 'Attendees on these domains are skipped during auto-creation (e.g. yourcompany.com).')}
+        >
+          <TagsInput
+            value={settings.autoCreateExcludedDomains}
+            onChange={(next) =>
+              setSettings((prev) => ({
+                ...prev,
+                autoCreateExcludedDomains: next.map((d) => d.trim().toLowerCase()).filter(Boolean),
+              }))
+            }
+            placeholder={t('calendar_sync.settings.excludedDomainsPlaceholder', 'Add domain and press Enter…')}
+          />
+        </FormField>
 
-      <div className="space-y-2">
-        <label htmlFor="calendar-sync-max-attendees" className="text-sm font-medium text-foreground">
-          {t('calendar_sync.settings.maxAttendees', 'Maximum eligible attendees per meeting')}
-        </label>
-        <p className="text-xs text-muted-foreground">
-          {t('calendar_sync.settings.maxAttendeesHelp', 'Meetings with more eligible attendees than this limit will not auto-create people (1–100).')}
-        </p>
-        <Input
+        <FormField
           id="calendar-sync-max-attendees"
-          type="number"
-          min={1}
-          max={100}
+          label={t('calendar_sync.settings.maxAttendees', 'Maximum eligible attendees per meeting')}
+          description={t('calendar_sync.settings.maxAttendeesHelp', 'Meetings with more eligible attendees than this limit will not auto-create people (1–100).')}
           required
-          value={attendeeLimit}
-          onChange={(event) => setAttendeeLimit(event.target.value)}
-          className="max-w-36"
-        />
-      </div>
+        >
+          <Input
+            type="number"
+            min={1}
+            max={100}
+            required
+            value={attendeeLimit}
+            onChange={(event) => setAttendeeLimit(event.target.value)}
+            className="max-w-36"
+          />
+        </FormField>
 
-      <div className="flex justify-end border-t border-border pt-4">
-        <Button type="submit" disabled={saving}>
-          {t('calendar_sync.settings.save', 'Save settings')}
-        </Button>
-      </div>
+        <FormFooter
+          embedded
+          className="border-t border-border pt-4"
+          actions={{ submit: { pending: saving, label: t('calendar_sync.settings.save', 'Save settings') } }}
+        />
       </form>
     </div>
   )

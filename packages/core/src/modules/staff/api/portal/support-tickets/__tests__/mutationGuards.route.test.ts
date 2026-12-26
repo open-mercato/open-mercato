@@ -7,6 +7,8 @@ const mockRunRouteMutationGuards = jest.fn()
 const mockRunAfterSuccess = jest.fn()
 const mockExecute = jest.fn()
 const mockUpload = jest.fn()
+const mockValidateUpload = jest.fn()
+const mockReadUploadForm = jest.fn(async (request: Request) => request.formData())
 const mockLoadPortalAttachmentsApi = jest.fn()
 const mockEmitAttachmentActivity = jest.fn()
 
@@ -73,7 +75,7 @@ import { POST as uploadAttachment } from '../[id]/attachments/route'
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'commandBus') return { execute: mockExecute }
-    if (token === 'attachmentScopedUploadService') return { upload: mockUpload }
+    if (token === 'attachmentService') return { readUploadForm: mockReadUploadForm, validateUpload: mockValidateUpload, createScoped: mockUpload }
     return undefined
   }),
 }
@@ -110,8 +112,6 @@ beforeEach(() => {
   mockLoadOwnedTicket.mockResolvedValue({ task: { id: TASK_ID } })
   mockResolveCustomerDisplay.mockResolvedValue({ displayName: 'Acme', kind: 'company' })
   mockLoadPortalAttachmentsApi.mockResolvedValue({
-    isMultipartRequestWithinUploadLimit: () => true,
-    isScopedAttachmentUploadError: () => false,
   })
 })
 
@@ -195,6 +195,28 @@ describe('portal support ticket attachment upload', () => {
     return new Request(url, { method: 'POST', body: form })
   }
 
+  it('uses the bounded form reader and propagates oversized requests before running guards', async () => {
+    const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+    mockReadUploadForm.mockRejectedValueOnce(new CrudHttpError(413, { error: 'too large' }))
+    const response = await uploadAttachment(uploadRequest())
+    expect(response.status).toBe(413)
+    expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+    expect(mockUpload).not.toHaveBeenCalled()
+  })
+
+  it('checks the actual file size before materializing the file', async () => {
+    const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+    const file = new File(['hello'], 'test.txt')
+    const bytes = jest.spyOn(file, 'arrayBuffer')
+    mockReadUploadForm.mockResolvedValueOnce({ get: () => file } as unknown as FormData)
+    mockValidateUpload.mockImplementationOnce(() => { throw new CrudHttpError(413, { error: 'too large' }) })
+    const response = await uploadAttachment(uploadRequest())
+    expect(response.status).toBe(413)
+    expect(mockValidateUpload).toHaveBeenCalledWith({ fileSize: 5 })
+    expect(bytes).not.toHaveBeenCalled()
+    expect(mockUpload).not.toHaveBeenCalled()
+  })
+
   it('uploads under the guard-transformed file name and type for the owned task', async () => {
     passGuards({ fileName: 'document.png', mimeType: 'application/octet-stream', fileSize: 999999 })
     mockUpload.mockResolvedValue({ id: ATTACHMENT_ID, fileName: 'document.png' })
@@ -205,6 +227,8 @@ describe('portal support ticket attachment upload', () => {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         recordId: TASK_ID,
+        partitionCode: 'privateAttachments',
+        tags: ['customer-visible', 'customer-upload:' + CUSTOMER_USER_ID],
         fileName: 'document.png',
         declaredMimeType: 'application/octet-stream',
       }),

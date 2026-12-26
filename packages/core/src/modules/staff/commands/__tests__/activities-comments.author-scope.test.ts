@@ -204,7 +204,7 @@ describe.each<Kind>(['activity', 'comment'])('staff team-member %s authorUserId 
       const { em, ctx, created } = harness(kind, auth, [])
       await getCommand(kind, 'create').execute(createInput(kind, { authorUserId: targetId }), ctx)
       expect(created[0]).toMatchObject({ authorUserId: expectedAuthor })
-      expect(findOneWithDecryption).not.toHaveBeenCalled()
+      expect(jest.mocked(findOneWithDecryption).mock.calls.some(([, entity]) => entity === User)).toBe(false)
       expect(em.flush).toHaveBeenCalledTimes(1)
     })
   })
@@ -253,7 +253,7 @@ describe.each<Kind>(['activity', 'comment'])('staff team-member %s authorUserId 
       const { em, ctx, record } = harness(kind, { isSuperAdmin: true }, [])
       await getCommand(kind, 'update').execute({ id: recordId, body: 'Edited', authorUserId: authorId }, ctx)
       expect(record).toMatchObject({ body: 'Edited', authorUserId: authorId })
-      expect(findOneWithDecryption).not.toHaveBeenCalled()
+      expect(jest.mocked(findOneWithDecryption).mock.calls.some(([, entity]) => entity === User)).toBe(false)
       expect(em.flush).toHaveBeenCalledTimes(1)
     })
 

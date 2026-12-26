@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { ProgressService } from '../../progress/lib/progressService'
@@ -41,22 +42,26 @@ export default async function handle(
       hookIds: job.payload.hookIds ?? null,
     })
   } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'staff', code: 'staff.reapply_rounding_worker_failed' })
     const progressJobId = job.payload.progressJobId
     const progressService = progressJobId ? tryResolve<ProgressService>(container, 'progressService') : undefined
     if (!progressJobId || !progressService) throw error
     await progressService.failJob(
       progressJobId,
-      {
-        errorMessage:
-          error instanceof Error ? error.message : 'Reapplying the rounding rule failed',
-      },
+      { errorMessage: 'Reapplying the rounding rule failed' },
       {
         tenantId: job.payload.scope.tenantId,
         organizationId:
           job.payload.scope.organizationIds?.length === 1 ? job.payload.scope.organizationIds[0] : null,
         userId: job.payload.scope.userId ?? null,
       },
-    )
+    ).catch(progressError => {
+      getTelemetryRuntime()?.reportError(progressError, { module: 'staff', code: 'staff.reapply_rounding_progress_failed' })
+    })
     throw error
+  } finally {
+    await container.dispose().catch(disposeError => {
+      getTelemetryRuntime()?.reportError(disposeError, { module: 'staff', code: 'staff.reapply_rounding_dispose_failed' })
+    })
   }
 }

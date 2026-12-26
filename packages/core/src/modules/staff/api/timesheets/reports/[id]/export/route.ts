@@ -1,3 +1,6 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTimesheetAuditUserId } from '../../../../../lib/time-tracking/principal'
 /**
  * `GET /api/staff/timesheets/reports/[id]/export?format=pdf|csv|xlsx` — US-G4.
  *
@@ -33,7 +36,7 @@ import type { ReportGroup } from '../../../../../lib/timesheets-reports/reportTo
 import { formatReportPeriodDate } from '../../../../../lib/timesheets-reports/reportPeriod'
 import {
   normalizeReportExportFormat,
-  serializeReportExport,
+  serializeReportExportAsync,
   supportedReportExportFormats,
   type ReportExportLabels,
 } from '../../../../../lib/timesheets-reports/reportExport'
@@ -139,7 +142,7 @@ function stripAmounts(groups: readonly ReportGroup[]): ReportGroup[] {
     amount: 0,
     amountExact: '0',
     lines: group.lines.map(function strip(line): ReportGroup['lines'][number] {
-      return { ...line, rate: null, rateExact: null, amount: 0, amountExact: '0', children: line.children.map(strip) }
+      return { ...line, hasOverride: false, rate: null, rateExact: null, amount: 0, amountExact: '0', children: line.children.map(strip) }
     }),
   }))
 }
@@ -176,12 +179,18 @@ export async function GET(req: Request) {
     }
 
     const em = (container.resolve('em') as EntityManager).fork()
-    const report = await em.findOne(StaffTimeReport, {
-      id: reportId,
-      tenantId,
-      organizationId,
-      deletedAt: null,
-    })
+    const report = await findOneWithDecryption<StaffTimeReport>(
+      em,
+      StaffTimeReport,
+      {
+        id: reportId,
+        tenantId,
+        organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId, organizationId },
+    )
     if (!report) {
       throw new CrudHttpError(404, {
         error: translate('staff.time_tracking.reports.errors.notFound', 'Report not found or not accessible.'),
@@ -217,14 +226,14 @@ export async function GET(req: Request) {
     const periodFrom = formatReportPeriodDate(report.periodFrom) ?? ''
     const periodTo = formatReportPeriodDate(report.periodTo) ?? ''
 
-    const file = serializeReportExport(format, {
+    const file = await serializeReportExportAsync(format, {
       reference: report.reference,
       title: report.title,
       customerName: readCustomerName(report.customerSnapshot, report.title),
       periodLabel: `${periodFrom} – ${periodTo}`,
       issuedByLabel: null,
       issuedAtLabel: report.closedAt ? report.closedAt.toISOString().slice(0, 10) : null,
-      currencyCode: sheet.currencyCode,
+      currencyCode: canSeeMoney ? sheet.currencyCode : null,
       canSeeMoney,
       showRates: (report.showRates ?? true) && canSeeMoney,
       groups: canSeeMoney ? sheet.totals.groups : stripAmounts(sheet.totals.groups),
@@ -256,7 +265,7 @@ export async function GET(req: Request) {
           reportId: report.id,
           eventType: 'exported',
           reason: null,
-          actorUserId: typeof auth.sub === 'string' ? auth.sub : null,
+          actorUserId: resolveTimesheetAuditUserId(auth),
           metadata: { format, grouping: sheet.grouping, rowCount: rows.length },
           createdAt: new Date(),
         }),
@@ -266,6 +275,7 @@ export async function GET(req: Request) {
       // The caller already has a correct file; refusing it because the audit row
       // failed would be the wrong trade.
       logger.error('staff.timesheets.reports.export audit event failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.reports_export_audit_event_failed' })
     }
 
     void emitStaffEvent('staff.timesheets.time_report.exported', {
@@ -278,6 +288,7 @@ export async function GET(req: Request) {
       rowCount: rows.length,
     }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
       logger.error('staff.timesheets emit time_report.exported failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_report_exported_failed' })
     })
 
     // The after-pass cannot rewrite an export's bytes, so what it shapes is the
@@ -308,7 +319,7 @@ export async function GET(req: Request) {
       headers: {
         ...(intercepted.headers ?? {}),
         'content-type': contentType,
-        'content-disposition': `attachment; filename="${filename}"`,
+        'content-disposition': `attachment; filename="${filename.replace(/[^\x20-\x7e]|["\\/]/g, '_')}"`,
         'cache-control': 'no-store',
       },
     })
@@ -318,6 +329,7 @@ export async function GET(req: Request) {
     }
     const { translate } = await resolveTranslations()
     logger.error('staff.timesheets.reports.export failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.reports_export_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },

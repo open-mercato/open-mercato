@@ -9,6 +9,7 @@
  * the backoffice spots follow.
  */
 
+import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@open-mercato/ui/primitives/table'
 import * as React from 'react'
 import Link from 'next/link'
 import { ArrowLeft } from 'lucide-react'
@@ -182,36 +183,36 @@ export default function PortalTimeReportDetailPage({ params }: Props) {
               </p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-left text-muted-foreground">
-                      <th className="py-2 pr-4 font-medium">
+                <Table className="w-full text-sm">
+                  <TableHeader>
+                    <TableRow className="border-b border-border text-left text-muted-foreground">
+                      <TableHead className="py-2 pr-4 font-medium">
                         {t('staff.portal.timeReports.projectColumn', 'Project')}
-                      </th>
-                      <th className="py-2 pr-4 text-right font-medium">
+                      </TableHead>
+                      <TableHead className="py-2 pr-4 text-right font-medium">
                         {t('staff.portal.timeReports.billableHours', 'Billable hours')}
-                      </th>
-                      <th className="py-2 text-right font-medium">
+                      </TableHead>
+                      <TableHead className="py-2 text-right font-medium">
                         {t('staff.portal.timeReports.nonBillableHours', 'Non-billable hours')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {report.projects.map((line) => (
-                      <tr key={line.timeProjectId ?? line.projectName ?? 'unassigned'} className="border-b border-border/60">
-                        <td className="py-2 pr-4 text-foreground">
+                      <TableRow key={line.timeProjectId ?? line.projectName ?? 'unassigned'} className="border-b border-border/60">
+                        <TableCell className="py-2 pr-4 text-foreground">
                           {line.projectName ?? t('staff.portal.timeReports.projectUnassigned', 'Unassigned')}
-                        </td>
-                        <td className="py-2 pr-4 text-right tabular-nums">
+                        </TableCell>
+                        <TableCell className="py-2 pr-4 text-right tabular-nums">
                           {formatDuration(line.billableMinutes, 'hm')}
-                        </td>
-                        <td className="py-2 text-right tabular-nums">
+                        </TableCell>
+                        <TableCell className="py-2 text-right tabular-nums">
                           {formatDuration(line.nonbillableMinutes, 'hm')}
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
               </div>
             )}
           </PortalCard>

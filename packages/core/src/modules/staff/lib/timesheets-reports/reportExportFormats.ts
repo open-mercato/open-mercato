@@ -32,6 +32,7 @@ export type ReportExportFormatDefinition = {
   extension: string
   priority?: number
   serialize(input: ReportExportInput): SerializedReportExport
+  serializeAsync?(input: ReportExportInput): Promise<SerializedReportExport>
 }
 
 export const REPORT_EXPORT_FORMAT_REGISTRY_ID = extensionPoints.hosts.reportExportFormatRegistry.spotId

@@ -1,3 +1,6 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { NotificationSeverity } from '@open-mercato/shared/modules/notifications/types'
@@ -88,6 +91,8 @@ export function resolveBudgetThresholdSeverity(thresholdPercent: number): Notifi
 }
 
 export default async function handle(payload: TimeEntryWritePayload, ctx: ResolverContext) {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('notifications')) return
+  let releaseClaim: (() => Promise<boolean>) | undefined
   try {
     const timeEntryId = payload?.id ?? null
     const tenantId = payload?.tenantId ?? null
@@ -132,10 +137,8 @@ export default async function handle(payload: TimeEntryWritePayload, ctx: Resolv
 
     if (!evaluation.shouldPersistAlertedAt) return
 
-    // Compare-and-swap on the marker: the loser of a race between two concurrent
-    // entry writes stops here, so a threshold is announced exactly once. The marker
-    // is written before the alert, which makes this at-most-once by design — a
-    // repeated alert about the same crossing is worse than a missed retry.
+    // Only the worker that claims this band delivers the alert. Release the
+    // same band on failure so a persistent retry can deliver it.
     const claimed = await claimBudgetThresholdAlert({
       em,
       tenantId,
@@ -150,6 +153,11 @@ export default async function handle(payload: TimeEntryWritePayload, ctx: Resolv
     // The marker moved down (usage fell back under the band it was raised for) or
     // the budget was switched off. Nothing to announce; the reset is the point.
     if (thresholdPercent === null) return
+    releaseClaim = () => claimBudgetThresholdAlert({
+      em, tenantId, organizationId, timeProjectId: project.timeProjectId,
+      expectedAlertedAtPercent: evaluation.nextAlertedAtPercent,
+      nextAlertedAtPercent: project.budgetAlertedAtPercent,
+    })
 
     // This event is `clientBroadcast: true`, and the DOM Event Bridge filters only by
     // tenant and organization — every signed-in user of the organization receives the
@@ -223,6 +231,7 @@ export default async function handle(payload: TimeEntryWritePayload, ctx: Resolv
         scope,
       )
     } catch (err) {
+      if (!isCrudHttpError(err) || err.status !== 404) throw err
       logger.warn('Skipped the budget threshold notification for an out-of-scope project owner', {
         subscriber: metadata.id,
         timeProjectId: project.timeProjectId,
@@ -230,9 +239,16 @@ export default async function handle(payload: TimeEntryWritePayload, ctx: Resolv
       })
     }
   } catch (err) {
+    if (releaseClaim) {
+      await releaseClaim().catch(releaseError => {
+        getTelemetryRuntime()?.reportError(releaseError, { module: 'staff', code: 'staff.budget_claim_release_failed' })
+      })
+    }
     logger.error('Failed to evaluate the time project budget threshold', {
       subscriber: metadata.id,
       err,
     })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_project_budget_threshold_notification_failed' })
+    throw err
   }
 }

@@ -430,6 +430,22 @@ describe('planner availability routes — target organization permission check (
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
+  it('denies both writes for missing records with no managed target', async () => {
+    const id = '77777777-7777-4777-8777-777777777777'
+    selectedOrgId = orgA
+    hasEmployeeRole = false
+    const put = await putRule(makeRequest('availability', { id, note: 'Example' }, 'PUT'))
+    const remove = await deleteRule(makeRequest('availability?id=' + id, undefined, 'DELETE'))
+    expect([put.status, remove.status]).toEqual([403, 403])
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('permits a scoped planner API key without granting self-service', async () => {
+    const key = { auth: { sub: 'api_key:key', isApiKey: true, tenantId, orgId: orgA }, container: container as never }
+    await expect(staffResolveAvailabilityWriteAccess({ ...key, selectedOrganizationId: orgB })).resolves.toMatchObject({ canManageAll: true })
+    await expect(staffResolveAvailabilityWriteAccess({ ...key, selectedOrganizationId: orgA })).resolves.toMatchObject({ canManageAll: false, canManageSelf: false })
+  })
+
   it('fails closed on StaffTeamMember lookup when organizationId is null', async () => {
     memberRecords = [
       { id: selfMemberA, userId: actorId, tenantId, organizationId: orgA, deletedAt: null },
@@ -441,7 +457,7 @@ describe('planner availability routes — target organization permission check (
       organizationId: null,
     })
     expect(access.canManageAll).toBe(false)
-    expect(access.canManageSelf).toBe(true)
+    expect(access.canManageSelf).toBe(false)
     expect(access.memberId).toBeNull()
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })

@@ -702,6 +702,7 @@ export class CalendarExternalEvent {
 }
 
 @Entity({ tableName: 'calendar_sync_channel_setups' })
+@Index({ name: 'calendar_sync_channel_setups_scope_idx', properties: ['tenantId', 'organizationId'] })
 @Check({ name: 'calendar_sync_channel_setups_attempts_check', expression: '"attempts" >= 0' })
 @Index({
   name: 'calendar_sync_channel_setups_tenant_user_idx',
@@ -748,6 +749,7 @@ export class CalendarChannelSetup {
 }
 
 @Entity({ tableName: 'calendar_sync_series_identities' })
+@Index({ name: 'calendar_sync_series_identities_scope_idx', properties: ['tenantId', 'organizationId'] })
 @Index({
   name: 'calendar_sync_series_identities_pending_idx',
   expression:
@@ -792,6 +794,7 @@ export class CalendarSeriesIdentity {
 }
 
 @Entity({ tableName: 'calendar_sync_interaction_statuses' })
+@Index({ name: 'calendar_sync_interaction_statuses_scope_idx', properties: ['tenantId', 'organizationId'] })
 @Unique({
   name: 'calendar_sync_interaction_statuses_org_interaction_uq',
   properties: ['organizationId', 'interactionId'],

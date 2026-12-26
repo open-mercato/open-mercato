@@ -21,6 +21,11 @@ const CONN_ID = '55555555-5555-4555-8555-555555555555'
 
 function makeEm(channel: Record<string, unknown> | null, conn: CalendarConnection | null) {
   const em = {
+    find: jest.fn(async (entity: unknown, where: { id?: { $in: string[] }; $or?: { channelId: string; tenantId: string }[] }) => {
+      if (entity === CommunicationChannel && channel && where.id?.$in.includes(channel.id as string)) return [channel]
+      if (entity === CalendarConnection && conn && where.$or?.some((key) => key.channelId === conn.channelId && key.tenantId === conn.tenantId)) return [conn]
+      return []
+    }),
     findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
       if (entity === CommunicationChannel) {
         return channel && where.id === channel.id ? channel : null
@@ -65,6 +70,29 @@ describe('handleCalendarWebhookRequest', () => {
     expect(res.headers.get('connection')).toBe('close')
     expect(await res.json()).toEqual({ error: 'Treść żądania jest zbyt duża' })
     expect(parseNotification).not.toHaveBeenCalled()
+  })
+
+  it('bounds parser failures and batch size, verifies watch ids, and batches duplicate notifications', async () => {
+    const channel = {
+      id: CHANNEL_ID, tenantId: TENANT_ID,
+      channelState: { watchChannelId: CHANNEL_ID + '.active', pushTokenHash: sha256Hex('token') },
+    }
+    const em = makeEm(channel, Object.assign(new CalendarConnection(), { id: CONN_ID, tenantId: TENANT_ID, channelId: CHANNEL_ID }))
+    const enqueueInbound = jest.fn()
+    const req = (parseNotification: () => unknown) => handleCalendarWebhookRequest(
+      new Request('https://app.example.com/webhook', { method: 'POST' }), 'test',
+      { em, enqueueInbound, getAdapter: () => ({ parseNotification }) as CalendarProviderAdapter },
+    )
+    expect((await req(() => { throw new Error('Malformed input') })).status).toBe(400)
+    const good = { channelId: CHANNEL_ID + '.active', token: 'token' }
+    expect((await req(() => ({ kind: 'changes', items: Array(101).fill(good) }))).status).toBe(413)
+    expect(em.find).not.toHaveBeenCalled()
+    const stale = { ...good, channelId: CHANNEL_ID + '.expired' }
+    expect((await req(() => ({ kind: 'changes', items: [stale] }))).status).toBe(202)
+    expect(enqueueInbound).not.toHaveBeenCalled()
+    expect((await req(() => ({ kind: 'changes', items: [stale, good, good] }))).status).toBe(202)
+    expect(em.find).toHaveBeenCalledTimes(3)
+    expect(enqueueInbound).toHaveBeenCalledTimes(1)
   })
 
   it('returns 404 for unknown provider', async () => {
@@ -141,8 +169,7 @@ describe('handleCalendarWebhookRequest', () => {
 
     // Non-UUID channelId -> dropped before DB query, returns uniform 202 (never Postgres 22P02 500)
     enqueueInbound.mockClear()
-    const findOneSpy = jest.spyOn(em, 'findOne')
-    findOneSpy.mockClear()
+    jest.mocked(em.find).mockClear()
     const resNonUuid = await handleCalendarWebhookRequest(
       new Request('https://app.example.com/api/calendar_sync/webhook/google_calendar', { method: 'POST', body: '' }),
       'google_calendar',
@@ -160,8 +187,7 @@ describe('handleCalendarWebhookRequest', () => {
     )
     expect(resNonUuid.status).toBe(202)
     expect(enqueueInbound).not.toHaveBeenCalled()
-    expect(findOneSpy).not.toHaveBeenCalled()
-    findOneSpy.mockRestore()
+    expect(em.find).not.toHaveBeenCalled()
 
     // Spoofed token -> dropped, STILL returns uniform 202
     enqueueInbound.mockClear()

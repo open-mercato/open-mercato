@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { login } from "@open-mercato/core/modules/core/__integration__/helpers/auth";
+import { setAuthSessionCookies } from "@open-mercato/core/modules/core/__integration__/helpers/auth";
 import { getAuthToken } from "@open-mercato/core/modules/core/__integration__/helpers/api";
 import {
   createResourceFixture,
@@ -32,9 +32,10 @@ test.describe("TC-INT-007: Resource Detail Header Pattern", () => {
       token = await getAuthToken(request, "admin");
       resourceId = await createResourceFixture(request, token, resourceName);
 
-      await login(page, "admin");
+      await setAuthSessionCookies(page, token, { locale: "en" });
       await page.goto(
         `/backend/resources/resources/${encodeURIComponent(resourceId)}`,
+        { waitUntil: "commit" },
       );
 
       await expect(
@@ -67,18 +68,19 @@ test.describe("TC-INT-007: Resource Detail Header Pattern", () => {
       token = await getAuthToken(request, "admin");
       resourceId = await createResourceFixture(request, token, resourceName);
 
-      await login(page, "admin");
+      await setAuthSessionCookies(page, token, { locale: "en" });
       await page.goto(
         `/backend/resources/resources/${encodeURIComponent(resourceId)}`,
+        { waitUntil: "commit" },
       );
       await expect(
         page.getByRole("heading", { name: resourceName }),
       ).toBeVisible();
 
       const nameInput = page
-        .getByRole("textbox", { name: /Name|Nazwa|Nombre/i })
-        .first();
-      await expect(nameInput).toBeVisible();
+        .locator('[data-crud-field-id="name"]')
+        .getByRole("textbox");
+      await expect(nameInput).toHaveValue(resourceName);
       await nameInput.fill(updatedResourceName);
       await page
         .getByRole("button", { name: /^Save$/i })
@@ -88,7 +90,9 @@ test.describe("TC-INT-007: Resource Detail Header Pattern", () => {
       await expect(page).toHaveURL(/\/backend\/resources\/resources$/i);
       await page.goto(
         `/backend/resources/resources/${encodeURIComponent(resourceId)}`,
+        { waitUntil: "commit" },
       );
+      await expect(page.getByRole("heading", { name: updatedResourceName })).toBeVisible();
 
       const historyButton = page
         .getByRole("button", { name: versionHistoryTitleRegex })

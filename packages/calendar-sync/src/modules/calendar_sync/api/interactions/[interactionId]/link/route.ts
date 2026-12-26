@@ -1,3 +1,4 @@
+import { sanitizeExternalHttpUrl } from '../../../../lib/external-url'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { calendarOrganizationId } from '../../../../lib/organization'
@@ -47,10 +48,8 @@ async function authorizeInteractionAccess(
   const access = container.resolve<CustomerInteractionAccessService>('customerInteractionAccess', {
     allowUnregistered: true,
   })
-  if (!access) return null
-
-  const described = await access.describeForUser(input)
-  if (!described.visible) {
+  const described = await access?.describeForUser(input)
+  if (!described?.visible) {
     return NextResponse.json({ error: (await resolveTranslations()).t('calendar_sync.errors.interactionNotFound') }, { status: 404 })
   }
   if (described.baseKind !== 'meeting' && described.baseKind !== 'event') {
@@ -112,10 +111,13 @@ export async function GET(
     { populate: ['connection'] },
   )
 
-  const primary = links.find((l) => l.isPrimary) ?? links.find((l) => l.connection.userId === auth.sub) ?? null
+  const own = links.filter((link) => link.connection.userId === auth.sub && !link.connection.deletedAt)
+  const primary = own.find((link) => link.isPrimary) ?? own[0] ?? null
+  const readOnly = links.length > 0 && (!primary?.isPrimary || (primary.origin === 'provider' && !primary.isOrganizer))
   const defaultConn = userConnections.find((c) => c.status === 'active') ?? userConnections[0] ?? null
 
   return NextResponse.json({
+    readOnly,
     connections: userConnections
       .filter((c) => c.status === 'active')
       .map((c) => {
@@ -138,7 +140,7 @@ export async function GET(
           conferenceRequested: primary.conferenceRequested,
           conferencePending: primary.conferencePending,
           notifyAttendees: primary.notifyAttendees,
-          htmlLink: primary.htmlLink ?? null,
+          htmlLink: sanitizeExternalHttpUrl(primary.htmlLink),
           lastError: primary.lastError ?? null,
           updatedAt: primary.intentUpdatedAt.toISOString(),
         }

@@ -1,3 +1,5 @@
+import reauth, { metadata as reauthMeta } from '../../subscribers/channel-requires-reauth'
+import { metadata as deletedMeta } from '../../subscribers/channel-deleted'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createCustomerPersonEmailMatcher } from '@open-mercato/core/modules/customers/lib/personEmailMatcher'
@@ -129,7 +131,7 @@ it.each(['customers.person.created', 'customers.person.updated'])('looks up the 
     scope.tenantId, scope.organizationId, ...attendeeLookupCandidates('person@example.com'),
   ])
   expect(enqueuePromote).toHaveBeenCalledWith({
-    ...scope, meetingKey: 'meeting:', entityId: personId, trigger: 'person_created',
+    ...scope, meetingKey: 'meeting:', icalUid: 'meeting', instanceKey: '', entityId: personId, trigger: 'person_created',
   })
 })
 
@@ -159,4 +161,22 @@ it('matches attendees only after decrypting the promoted event in the job scope'
     if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
     else process.env.TENANT_DATA_ENCRYPTION = previous
   }
+})
+
+it.each([true, false])('keeps timed promotion keys intact with split fields %s', async split => {
+  const icalUid = 'provider:calendar:meeting'
+  const instanceKey = '2026-12-26T14:30:00Z'
+  const meetingKey = icalUid + ':' + instanceKey
+  const find = jest.fn(async () => [])
+  const payload = { ...scope, meetingKey, ...(split ? { icalUid, instanceKey } : {}) }
+  await promote({ payload } as never, { resolve: () => ({ fork: () => ({ find }) }) } as never)
+  expect(find).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ ...scope, icalUid, instanceKey }), expect.anything())
+})
+
+it('reconciles both reauthorization and channel deletion using distinct durable subscriptions', async () => {
+  expect(reauthMeta).toMatchObject({ event: 'communication_channels.channel.requires_reauth', persistent: true })
+  expect(deletedMeta.event).toBe('communication_channels.channel.deleted')
+  const payload = { ...scope, channelId: randomUUID() }
+  await reauth(payload)
+  expect(enqueueLifecycleReconcile).toHaveBeenCalledWith(payload)
 })

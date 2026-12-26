@@ -1,9 +1,12 @@
+import { isWithinAssignmentWindow, normalizeAssignmentGraceDays, toDayIndex } from '../time-tracking/projectAssignment'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { StaffTimeProjectMember, StaffTimesheetPreference } from '../../data/entities'
 
 export type TimesheetPreferenceScope = {
   tenantId: string
+  assignmentGraceDays?: number | null
+  now?: Date
   organizationId: string
 }
 
@@ -39,7 +42,7 @@ export async function isProjectAssignedToMember(
     {},
     scope,
   )
-  return membership != null
+  return membership != null && isWithinAssignmentWindow(membership, toDayIndex(scope.now ?? new Date())!, normalizeAssignmentGraceDays(scope.assignmentGraceDays))
 }
 
 export async function loadTimesheetPreference(
