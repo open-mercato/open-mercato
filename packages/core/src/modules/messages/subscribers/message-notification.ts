@@ -212,8 +212,10 @@ async function resolveNotificationRecipients(
           typeof row.recipientUserId === 'string'
           && row.recipientUserId.length > 0
           && row.recipientUserId !== SYSTEM_SENDER_USER_ID
-          && !visibleIds.has(row.recipientUserId)
         ) {
+          // Demote any BCC user ID that arrived in a legacy or replayed event payload
+          // so it is never included in `createBatch` / `notifications.notification.batch_created`.
+          visibleIds.delete(row.recipientUserId)
           bccIds.add(row.recipientUserId)
         }
       }
@@ -258,15 +260,23 @@ export default async function handle(payload: MessageSentPayload, ctx: ResolverC
     // Notify each BCC recipient individually so `notifications.notification.batch_created`
     // never broadcasts BCC user IDs or counts to `to`/`cc` or other BCC browsers over SSE.
     for (const bccRecipientUserId of bccRecipientUserIds) {
-      const bccInput = buildNotificationFromType(typeDef, {
-        recipientUserId: bccRecipientUserId,
-        titleVariables: variables,
-        bodyVariables: variables,
-        sourceEntityType: 'message',
-        sourceEntityId: payload.messageId,
-        linkHref: `/backend/messages/${payload.messageId}`,
-      })
-      await notificationService.create(bccInput, notificationScope)
+      try {
+        const bccInput = buildNotificationFromType(typeDef, {
+          recipientUserId: bccRecipientUserId,
+          titleVariables: variables,
+          bodyVariables: variables,
+          sourceEntityType: 'message',
+          sourceEntityId: payload.messageId,
+          linkHref: `/backend/messages/${payload.messageId}`,
+        })
+        await notificationService.create(bccInput, notificationScope)
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'messages',
+          code: 'messages.bcc_notification_failed',
+          attributes: { messageId: payload.messageId },
+        })
+      }
     }
   }
 

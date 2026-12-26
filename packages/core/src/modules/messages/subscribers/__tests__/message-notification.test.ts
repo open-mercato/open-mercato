@@ -518,4 +518,33 @@ describe('messages sent subscriber', () => {
     )
     expect(createMock).toHaveBeenCalledTimes(1)
   })
+
+  it('demotes BCC recipients present in legacy payloads and continues on per-BCC notification errors (#13961)', async () => {
+    const emFind = jest.fn(async () => [
+      { messageId: 'message-1', recipientUserId: 'u-bcc-1', recipientType: 'bcc', deletedAt: null },
+      { messageId: 'message-1', recipientUserId: 'u-bcc-2', recipientType: 'bcc', deletedAt: null },
+    ])
+    const ctxWithEmFind = {
+      resolve: jest.fn(() => ({ fork: () => ({ find: emFind }) })),
+    }
+    createMock.mockRejectedValueOnce(new Error('recipient out of scope')).mockResolvedValueOnce({})
+
+    await handle({
+      messageId: 'message-1',
+      senderUserId: 'sender-1',
+      recipientUserIds: ['u-to', 'u-bcc-1'],
+      sendViaEmail: true,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }, ctxWithEmFind)
+
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'messages.new' }),
+      expect.objectContaining({ recipientUserIds: ['u-to'] }),
+    )
+    expect(createMock).toHaveBeenCalledTimes(2)
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'u-to' }))
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'u-bcc-1' }))
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'u-bcc-2' }))
+  })
 })

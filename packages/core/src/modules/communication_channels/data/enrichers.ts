@@ -176,6 +176,8 @@ function redactBccValue(value: unknown, insideHeaders = false): unknown {
     return filtered.map((item) => redactBccValue(item, false))
   }
   if (!value || typeof value !== 'object') return value
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return value
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>)
       .filter(([key]) => key.toLowerCase() !== 'bcc')

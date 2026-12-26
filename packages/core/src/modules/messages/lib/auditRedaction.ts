@@ -139,21 +139,32 @@ function redactBccFromChanges(
   let changed = false
   const next: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(changes)) {
-    if (key === 'recipients' && isRecord(value)) {
+    if (key === 'recipients' && Array.isArray(value)) {
+      const directList = redactBccRecipientsList(value, viewerUserId)
+      if (directList.changed) {
+        changed = true
+        next[key] = directList.value
+        continue
+      }
+    } else if (key === 'recipients' && isRecord(value)) {
       const fromList = Array.isArray(value.from) ? redactBccRecipientsList(value.from, viewerUserId) : null
       const toList = Array.isArray(value.to) ? redactBccRecipientsList(value.to, viewerUserId) : null
-      if (fromList?.changed || toList?.changed) {
+      const oldList = Array.isArray(value.old) ? redactBccRecipientsList(value.old, viewerUserId) : null
+      const newList = Array.isArray(value.new) ? redactBccRecipientsList(value.new, viewerUserId) : null
+      if (fromList?.changed || toList?.changed || oldList?.changed || newList?.changed) {
         changed = true
         next[key] = {
           ...value,
           ...(fromList ? { from: fromList.value } : {}),
           ...(toList ? { to: toList.value } : {}),
+          ...(oldList ? { old: oldList.value } : {}),
+          ...(newList ? { new: newList.value } : {}),
         }
         continue
       }
     } else if (key.startsWith('recipients.') && isRecord(value)) {
-      const hiddenFrom = isHiddenBccRecipient(value.from, viewerUserId)
-      const hiddenTo = isHiddenBccRecipient(value.to, viewerUserId)
+      const hiddenFrom = isHiddenBccRecipient(value.from, viewerUserId) || isHiddenBccRecipient(value.old, viewerUserId)
+      const hiddenTo = isHiddenBccRecipient(value.to, viewerUserId) || isHiddenBccRecipient(value.new, viewerUserId)
       if (hiddenFrom || hiddenTo) {
         changed = true
         continue
