@@ -4,6 +4,13 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+<<<<<<< HEAD
+=======
+import {
+  isReservedStoragePath,
+  resolveStorageProviderRequest,
+} from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+>>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
 import { isS3KeyAddressableByScope, isS3KeyScopedToTenant } from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../lib/s3-driver'
@@ -55,6 +62,12 @@ export async function POST(req: Request) {
   }
 
   const { key, operation, expiresIn, contentType, size } = parsed.data
+  if (isReservedStoragePath(key)) {
+    return NextResponse.json(
+      { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
+      { status: 403 },
+    )
+  }
   const canAccessKey = operation === 'download'
     ? isS3KeyAddressableByScope(key, auth.orgId, auth.tenantId)
     : isS3KeyScopedToTenant(key, auth.orgId, auth.tenantId)
@@ -157,7 +170,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Invalid payload or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Key not scoped to this tenant', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Key not scoped to this tenant or targets a reserved system partition', schema: z.object({ error: z.string() }) },
       ],
     },
   },
