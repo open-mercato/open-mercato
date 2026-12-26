@@ -13,15 +13,20 @@ import {
   InventoryBalance,
   InventoryLot,
   InventoryMovement,
+  InventoryReservation,
   ProductInventoryProfile,
   Warehouse,
   WarehouseLocation,
   WarehouseZone,
 } from '../../data/entities'
-import { inventoryAdjustSchema, type InventoryImportApplyRowInput } from '../../data/validators'
+import { inventoryAdjustSchema, inventoryReceiveSchema, inventoryMoveSchema, type InventoryImportApplyRowInput } from '../../data/validators'
 import { emitWmsEvent } from '../../events'
 import { applyInventoryImport } from '../inventoryImportService'
-import '../../commands/inventory-actions'
+import { applyInventoryReceiveInTransaction, applyInventoryMoveInTransaction } from '../../commands/inventory-actions'
+import { verifyBalancesDetailed as verifyBalances, repairBalanceDrift } from '../inventoryReconciliation'
+import { resolveLowStockVariantIds } from '../lowStockBalanceFilter'
+import { computeLowStockCounts } from '../loadOperationalDashboard'
+import { WmsReservationService } from '../wmsReservationService'
 
 jest.mock('../../events', () => ({
   emitWmsEvent: jest.fn(async () => undefined),
@@ -115,6 +120,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
 
   async function onHand(catalogVariantId: string): Promise<number> {
     const balance = await entityManager().findOne(InventoryBalance, {
+      location: LOCATION_ID,
       organizationId: ORG,
       tenantId: TENANT,
       catalogVariantId,
@@ -155,7 +161,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
       dbName: database,
       user: username,
       password,
-      entities: [Warehouse, WarehouseZone, WarehouseLocation, InventoryLot, InventoryBalance, InventoryMovement, ProductInventoryProfile],
+      entities: [Warehouse, WarehouseZone, WarehouseLocation, InventoryLot, InventoryBalance, InventoryMovement, InventoryReservation, ProductInventoryProfile],
       debug: false,
       pool: { min: 0, max: CONTENDERS },
       driverOptions: { connectionTimeoutMillis: 5000 },
@@ -168,6 +174,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
         organization_id uuid not null,
         tenant_id uuid not null,
         product_id uuid not null,
+        is_active boolean not null default true,
         deleted_at timestamptz
       )
     `)
@@ -207,6 +214,296 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
       await postgres?.stop()
     }
   }, 30_000)
+
+  const scope = { tenantId: TENANT, organizationId: ORG }
+
+  function receive(row: InventoryImportApplyRowInput, referenceId = randomUUID() as string, receivedAt?: Date) {
+    const input = inventoryReceiveSchema.parse({
+      ...scope, ...row, performedBy: USER_ID, referenceType: 'manual', referenceId, receivedAt,
+    })
+    return entityManager().transactional((trx) => applyInventoryReceiveInTransaction(trx, buildCtx(), input))
+  }
+
+  async function createBin() {
+    const em = entityManager()
+    const location = em.create(WarehouseLocation, {
+      ...scope, warehouse: em.getReference(Warehouse, WAREHOUSE_ID), type: 'bin', code: randomUUID(),
+    })
+    await em.flush()
+    return location.id
+  }
+
+  function reconcile(importBatchId: string, rows: InventoryImportApplyRowInput[]) {
+    return applyInventoryImport(buildCtx(), {
+      ...scope, importBatchId, performedBy: USER_ID, mode: 'reconcile', rows, reason: 'Stocktake',
+    })
+  }
+
+  it('rounds an additive CSV receipt once, preserves retry identity and keeps absolute counts strict', async () => {
+    const row = await createImportRow(1, 1.00145)
+    const batch = randomUUID()
+    const original = await apply(batch, [row])
+    expect(original.summary.applied).toBe(1)
+    expect((await apply(batch, [row])).rows).toEqual(original.rows)
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(1.0015)
+    await expect(movementCount(batch)).resolves.toBe(1)
+    await expect(verifyBalances(entityManager(), scope, { catalogVariantId: row.catalogVariantId })).resolves.toEqual([])
+    await expect(reconcile(randomUUID(), [row])).rejects.toMatchObject({ status: 400, body: { error: 'quantity_invalid' } })
+  })
+
+  it('serializes independent stocktakes, rejects stale deltas and replays revalidated counts', async () => {
+    const row = await createImportRow(1, 5)
+    await apply(randomUUID(), [row])
+    const target = { ...row, quantity: 7, delta: 2 }
+    const batches = [randomUUID(), randomUUID()]
+    const bothReady = createDeferred()
+    let arrivals = 0
+    const original = SqlEntityManager.prototype.execute
+    jest.spyOn(SqlEntityManager.prototype, 'execute').mockImplementation(async function (
+      this: EntityManager, query: Parameters<typeof original>[0], ...args: unknown[]
+    ) {
+      const result = await (original as (...params: unknown[]) => Promise<unknown>).call(this, query, ...args)
+      if (typeof query === 'string' && query.includes('pg_try_advisory_xact_lock')) {
+        arrivals += 1
+        if (arrivals === 2) bothReady.resolve()
+        await bothReady.promise
+      }
+      return result
+    } as never)
+    const timeout = setTimeout(bothReady.resolve, 5000)
+    try {
+      const outcomes = await Promise.allSettled(batches.map((batch) => reconcile(batch, [target])))
+      expect(arrivals).toBe(2)
+      expect(outcomes.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+      const winner = outcomes.findIndex((result) => result.status === 'fulfilled')
+      await expect(reconcile(batches[winner], [target])).rejects.toMatchObject({
+        status: 400, body: { error: 'import_delta_tampering', expectedDelta: 0 },
+      })
+      const committed = await reconcile(batches[winner], [{ ...target, delta: 0 }])
+      expect(committed.summary.applied).toBe(1)
+      await expect(movementCount(batches[winner])).resolves.toBe(1)
+      await expect(onHand(row.catalogVariantId)).resolves.toBe(7)
+      await expect(reconcile(randomUUID(), [target, { ...target, rowNumber: 2 }].map((item) => ({ ...item, delta: 0 }))))
+        .rejects.toMatchObject({ body: { error: 'duplicate_row' } })
+    } finally {
+      clearTimeout(timeout)
+      bothReady.resolve()
+    }
+  }, CASE_TIMEOUT_MS)
+
+  it('repairs from the current ledger and reports a missing row without recreating it', async () => {
+    const row = await createImportRow(1, 10)
+    await receive(row)
+    const filter = { catalogVariantId: row.catalogVariantId }
+    const reader = entityManager()
+    await reader.nativeUpdate(InventoryBalance, { ...scope, ...filter }, { quantityOnHand: '9' })
+    const stale = await verifyBalances(reader, scope, filter)
+    expect(stale).toMatchObject([{ storedOnHand: 9, expectedOnHand: 10 }])
+    await receive({ ...row, quantity: 3 })
+    await expect(repairBalanceDrift(reader, scope, stale)).resolves.toBe(1)
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(13)
+    await expect(verifyBalances(reader, scope, filter)).resolves.toEqual([])
+    await reader.nativeUpdate(InventoryBalance, { ...scope, ...filter }, { deletedAt: new Date() })
+    const missing = await verifyBalances(reader, scope, filter)
+    expect(missing).toMatchObject([{ issue: 'missing_balance', balanceId: null, expectedOnHand: 13 }])
+    await expect(repairBalanceDrift(reader, scope, missing)).resolves.toBe(0)
+  })
+
+  it('keeps a reservation acquired after verification and reports an orphaned hold', async () => {
+    const row = await createImportRow(1, 5)
+    await receive(row)
+    const filter = { catalogVariantId: row.catalogVariantId }
+    const reader = entityManager()
+    await reader.nativeUpdate(InventoryBalance, { ...scope, ...filter }, { quantityOnHand: '6' })
+    const stale = await verifyBalances(reader, scope, filter)
+    await new WmsReservationService().reserveInTransaction(entityManager(), buildCtx(), {
+      ...scope, ...filter, warehouseId: WAREHOUSE_ID, sourceType: 'manual', sourceId: randomUUID(), quantity: 3,
+    })
+    await expect(repairBalanceDrift(reader, scope, stale)).resolves.toBe(1)
+    const current = await entityManager().findOneOrFail(InventoryBalance, { ...scope, ...filter })
+    expect(Number(current.quantityOnHand)).toBe(5)
+    expect(Number(current.quantityReserved)).toBe(3)
+    await reader.nativeUpdate(InventoryBalance, { ...scope, ...filter }, { deletedAt: new Date() })
+    await reader.nativeUpdate(InventoryMovement, { ...scope, ...filter }, { deletedAt: new Date() })
+    await expect(verifyBalances(reader, scope, filter)).resolves.toMatchObject([
+      { issue: 'missing_balance', balanceId: null, expectedOnHand: 0, expectedReserved: 3 },
+    ])
+  })
+
+  it('normalizes blank serials and refuses to repair ambiguous legacy records', async () => {
+    const row = await createImportRow(1, 2)
+    await receive(row)
+    await receive({ ...row, serialNumber: '', quantity: 3 })
+    const em = entityManager()
+    const filter = { catalogVariantId: row.catalogVariantId }
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(5)
+    const balance = await em.findOneOrFail(InventoryBalance, { ...scope, ...filter })
+    balance.quantityOnHand = '2'
+    em.create(InventoryBalance, {
+      ...scope, ...filter, warehouse: balance.warehouse, location: balance.location, quantityOnHand: '3', serialNumber: '',
+    })
+    await em.flush()
+    const ambiguous = await verifyBalances(em, scope, filter)
+    expect(ambiguous.map((item) => item.issue)).toEqual(['duplicate_balance', 'duplicate_balance'])
+    await expect(repairBalanceDrift(em, scope, ambiguous)).resolves.toBe(0)
+    await expect(receive(row)).rejects.toMatchObject({ status: 409, body: { error: 'duplicate_balance' } })
+    await expect(reconcile(randomUUID(), [row])).rejects.toMatchObject({ status: 409, body: { error: 'duplicate_balance' } })
+    expect(await em.count(InventoryMovement, { ...scope, ...filter })).toBe(2)
+    const balances = await entityManager().find(InventoryBalance, { ...scope, ...filter })
+    expect(balances.map((item) => Number(item.quantityOnHand)).sort((left, right) => left - right)).toEqual([2, 3])
+  })
+
+  it.each(['', '  '])('reuses a legacy blank serial (%j) for receipt replay and stocktakes', async (serialNumber) => {
+    const row = await createImportRow(1, 2)
+    const referenceId = randomUUID()
+    const first = await receive(row, referenceId)
+    const em = entityManager()
+    const filter = { ...scope, catalogVariantId: row.catalogVariantId }
+    const movement = await em.findOneOrFail(InventoryMovement, { ...filter, referenceId })
+    await em.nativeUpdate(InventoryBalance, filter, { serialNumber })
+    await em.nativeUpdate(InventoryMovement, { ...filter, referenceId }, {
+      serialNumber,
+      idempotencyKey: movement.idempotencyKey!.replace(referenceId, referenceId.toUpperCase()),
+    })
+
+    expect((await receive(row, referenceId)).movementId).toBe(first.movementId)
+    expect(await em.count(InventoryMovement, filter)).toBe(1)
+    expect(await em.count(InventoryBalance, filter)).toBe(1)
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(2)
+    const stocktake = await reconcile(randomUUID(), [{ ...row, quantity: 3, delta: 1 }])
+    expect(stocktake.summary.applied).toBe(1)
+    expect(await em.count(InventoryBalance, filter)).toBe(1)
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(3)
+    await expect(verifyBalances(entityManager(), scope, { catalogVariantId: row.catalogVariantId })).resolves.toEqual([])
+  })
+
+  it('replays a receipt across UUID spellings, including pre-normalization keys', async () => {
+    const row = await createImportRow(1, 2)
+    const referenceId = randomUUID()
+    const first = await receive(row, referenceId.toUpperCase())
+    const upperCaseRow = {
+      ...row,
+      warehouseId: row.warehouseId.toUpperCase(),
+      locationId: row.locationId.toUpperCase(),
+      catalogVariantId: row.catalogVariantId.toUpperCase(),
+    }
+    expect((await receive(upperCaseRow, referenceId)).movementId).toBe(first.movementId)
+    const em = entityManager()
+    const movement = await em.findOneOrFail(InventoryMovement, { ...scope, referenceId })
+    expect(movement.idempotencyKey).toContain(referenceId)
+    await em.nativeUpdate(InventoryMovement, { ...scope, referenceId }, {
+      idempotencyKey: movement.idempotencyKey!.replace(referenceId, referenceId.toUpperCase()),
+    })
+    const replay = await receive(row, referenceId)
+    expect(replay.movementId).toBe(first.movementId)
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(2)
+    await expect(em.count(InventoryMovement, { ...scope, referenceId })).resolves.toBe(1)
+  })
+
+  it('conserves the smallest stock unit in both directions', async () => {
+    const row = await createImportRow(1, 1)
+    await receive(row)
+    const bin = await createBin()
+    for (const [fromLocationId, toLocationId] of [[LOCATION_ID, bin], [bin, LOCATION_ID]]) {
+      const input = inventoryMoveSchema.parse({
+        ...scope, ...row, fromLocationId, toLocationId, quantity: '0.0001',
+        performedBy: USER_ID, referenceId: randomUUID(), reason: 'Transfer',
+      })
+      await entityManager().transactional((trx) => applyInventoryMoveInTransaction(trx, buildCtx(), input))
+      await expect(verifyBalances(entityManager(), scope, { catalogVariantId: row.catalogVariantId })).resolves.toEqual([])
+    }
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(1)
+  })
+
+  it.each(['fifo', 'lifo'] as const)('rotates current receipts after a bin empties, refills and transfers (%s)', async (strategy) => {
+    const row = await createImportRow(1, 2)
+    const second = await createBin()
+    const third = await createBin()
+    await receive(row, randomUUID(), new Date('2026-01-01'))
+    await reconcile(randomUUID(), [{ ...row, quantity: 0, delta: -2 }])
+    await receive({ ...row, locationId: second }, randomUUID(), new Date('2026-02-01'))
+    await receive(row, randomUUID(), new Date('2026-03-01'))
+    const move = inventoryMoveSchema.parse({
+      ...scope, ...row, fromLocationId: LOCATION_ID, toLocationId: third, quantity: 1,
+      performedBy: USER_ID, referenceId: randomUUID(), reason: 'Transfer',
+    })
+    await entityManager().transactional((trx) => applyInventoryMoveInTransaction(trx, buildCtx(), move))
+    const transfer = await entityManager().findOneOrFail(InventoryMovement, { ...scope, referenceId: move.referenceId })
+    expect(transfer.receivedAt).toEqual(new Date('2026-03-01'))
+    const result = await new WmsReservationService().reserveInTransaction(entityManager(), buildCtx(), {
+      ...scope,
+      warehouseId: WAREHOUSE_ID,
+      catalogVariantId: row.catalogVariantId,
+      sourceType: 'manual',
+      sourceId: randomUUID(),
+      strategy,
+      quantity: 2,
+    })
+    const bins = result.allocatedBuckets.map((bucket) => bucket.locationId)
+    expect(new Set(bins)).toEqual(new Set(strategy === 'fifo' ? [second] : [LOCATION_ID, third]))
+  })
+
+  it('does not resurrect a serial that has since been received in another bin', async () => {
+    const row = { ...await createImportRow(1, 1), serialNumber: randomUUID() }
+    const filter = { catalogVariantId: row.catalogVariantId }
+    const em = entityManager()
+    await receive(row)
+    await em.nativeUpdate(InventoryBalance, { ...scope, ...filter }, { quantityOnHand: '0' })
+    const stale = await verifyBalances(em, scope, filter)
+    expect(stale).toMatchObject([{ storedOnHand: 0, expectedOnHand: 1 }])
+    const locationId = await createBin()
+    await receive({ ...row, locationId })
+    await expect(repairBalanceDrift(em, scope, stale)).resolves.toBe(0)
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(0)
+    const active = await entityManager().find(InventoryBalance, { ...scope, ...filter, quantityOnHand: { $gt: '0' } })
+    expect(active).toHaveLength(1)
+    expect(active[0].location.id).toBe(locationId)
+    expect(Number(active[0].quantityOnHand)).toBe(1)
+  })
+
+  it.each(['transfer', 'adjust'])('consumes the oldest layer only once after mixing receipt dates (%s)', async (operation) => {
+    const row = await createImportRow(1, 1)
+    const mixed = await createBin()
+    const first = await createBin()
+    const second = await createBin()
+    const january = new Date('2026-01-01')
+    const march = new Date('2026-03-01')
+    await receive(row, randomUUID(), january)
+    await receive({ ...row, locationId: mixed, quantity: 2 }, randomUUID(), march)
+    async function move(fromLocationId: string, toLocationId: string) {
+      const input = inventoryMoveSchema.parse({
+        ...scope, ...row, fromLocationId, toLocationId, performedBy: USER_ID, referenceId: randomUUID(), reason: 'Transfer',
+      })
+      await entityManager().transactional((trx) => applyInventoryMoveInTransaction(trx, buildCtx(), input))
+      const posted = await entityManager().findOneOrFail(InventoryMovement, { ...scope, referenceId: input.referenceId })
+      return posted.receivedAt
+    }
+    await expect(move(LOCATION_ID, mixed)).resolves.toEqual(january)
+    if (operation === 'transfer') {
+      await expect(move(mixed, first)).resolves.toEqual(january)
+    } else {
+      const result = await reconcile(randomUUID(), [{ ...row, locationId: mixed, quantity: 2, delta: -1 }])
+      expect(result.summary.applied).toBe(1)
+    }
+    await expect(move(mixed, second)).resolves.toEqual(march)
+  })
+
+  it('excludes quarantined stock from both the dashboard and low stock filter', async () => {
+    const row = await createImportRow(1, 1)
+    const em = entityManager()
+    const { catalogVariantId } = row
+    const [{ product_id }] = await em.execute('select product_id from catalog_product_variants where id = ?', [catalogVariantId])
+    const profile = em.create(ProductInventoryProfile, {
+      ...scope, catalogProductId: product_id, catalogVariantId, defaultUom: 'pc', defaultStrategy: 'fifo', reorderPoint: '5',
+    })
+    const lot = em.create(InventoryLot, { ...scope, catalogVariantId, sku: 'Q', lotNumber: 'Held', status: 'quarantine' })
+    await em.flush()
+    await receive(row)
+    await receive({ ...row, lotId: lot.id, quantity: 20 })
+    const balances = await em.find(InventoryBalance, { ...scope, catalogVariantId }, { populate: ['warehouse', 'location', 'lot'] })
+    expect(computeLowStockCounts([profile], balances, WAREHOUSE_ID).lowStockCount).toBe(1)
+    await expect(resolveLowStockVariantIds(em, { ...scope, warehouseId: WAREHOUSE_ID }, 'belowReorder')).resolves.toContain(catalogVariantId)
+  })
 
   it('lets overlapping requests retry the lock and publishes one committed adjustment', async () => {
     const batch = randomUUID()
@@ -305,6 +602,17 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     await expect(onHand(second.catalogVariantId)).resolves.toBe(7)
   }, CASE_TIMEOUT_MS)
 
+  it('recognizes the legacy empty-serial fingerprint without conflating a real serial', async () => {
+    const batch = randomUUID()
+    const row = await createImportRow(1, 1)
+    const original = await apply(batch, [{ ...row, serialNumber: '' }])
+    expect((await apply(batch, [row])).rows).toEqual(original.rows)
+    await expect(apply(batch, [{ ...row, serialNumber: 'SN-1' }])).rejects.toMatchObject({
+      status: 409, body: { rows: [{ error: 'import_row_replay_mismatch' }] },
+    })
+    await expect(movementCount(batch)).resolves.toBe(1)
+  })
+
   it('replays a pre-upgrade movement with a random reference and a differently cased batch id', async () => {
     const batch = randomUUID()
     const first = await createImportRow(1, 2)
@@ -330,6 +638,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
       },
       ctx: buildCtx(),
     })
+    await entityManager().nativeUpdate(InventoryMovement, { ...scope, id: legacy.result.movementId }, { serialNumber: '' })
     const result = await apply(batch, [first, second])
 
     expect(result.summary).toEqual({ applied: 2, skipped: 0, failed: 0 })

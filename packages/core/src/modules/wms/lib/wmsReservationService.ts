@@ -38,7 +38,6 @@ import { emitWmsEvent } from '../events'
 import {
   InventoryBalance,
   InventoryLot,
-  InventoryMovement,
   InventoryReservation,
   ProductInventoryProfile,
   Warehouse,
@@ -56,6 +55,7 @@ import {
   sortBucketsForStrategy,
   type InventoryStrategyBucket,
 } from './inventoryPolicy'
+import { loadReceivedAtByBucket } from './inventoryReceiptAge'
 import { buildReservationIdempotencyKey } from './inventoryIdempotency'
 import { buildSqlInClause } from './sqlInClause'
 import { computeSellableQuantities } from './availabilityCalculation'
@@ -469,22 +469,6 @@ export function balanceHasEligibleLot(balance: InventoryBalance, now: Date): boo
   return isLotEligible(lot, now)
 }
 
-function buildBucketKey(input: {
-  warehouseId: string
-  locationId: string
-  catalogVariantId: string
-  lotId: string | null
-  serialNumber: string | null
-}): string {
-  return [
-    input.warehouseId,
-    input.locationId,
-    input.catalogVariantId,
-    input.lotId ?? '',
-    input.serialNumber ?? '',
-  ].join('::')
-}
-
 function serializeAllocationBuckets(buckets: AllocationBucket[]): Array<{ locationId: string; lotId: string | null; quantity: string }> {
   return buckets.map((bucket) => ({
     locationId: bucket.locationId,
@@ -553,61 +537,6 @@ async function listCandidateBalances(
     reservable.push(balance)
   }
   return reservable
-}
-
-async function loadReceivedAtByBucket(
-  em: EntityManager,
-  balances: InventoryBalance[],
-  scope: Scope,
-): Promise<Map<string, Date>> {
-  if (balances.length === 0) return new Map()
-  const locationIds = Array.from(
-    new Set(
-      balances.map((balance) => (typeof balance.location === 'string' ? balance.location : balance.location.id)),
-    ),
-  )
-  const warehouseId = typeof balances[0].warehouse === 'string' ? balances[0].warehouse : balances[0].warehouse.id
-  const catalogVariantId = balances[0].catalogVariantId
-  const movements = await findWithDecryption(
-    em,
-    InventoryMovement,
-    {
-      tenantId: scope.tenantId,
-      warehouse: warehouseId,
-      catalogVariantId,
-      deletedAt: null,
-      $or: [
-        { locationFrom: { $in: locationIds } },
-        { locationTo: { $in: locationIds } },
-      ],
-    },
-    {
-      orderBy: { receivedAt: 'asc' },
-    },
-    scope,
-  )
-  const map = new Map<string, Date>()
-  for (const movement of movements) {
-    const locationIdRaw = movement.locationTo ?? movement.locationFrom ?? null
-    const locationId =
-      typeof locationIdRaw === 'string'
-        ? locationIdRaw
-        : locationIdRaw?.id ?? null
-    if (!locationId) continue
-    const lotIdRaw = movement.lot ?? null
-    const lotId = typeof lotIdRaw === 'string' ? lotIdRaw : lotIdRaw?.id ?? null
-    const key = buildBucketKey({
-      warehouseId,
-      locationId,
-      catalogVariantId: movement.catalogVariantId,
-      lotId,
-      serialNumber: movement.serialNumber ?? null,
-    })
-    if (!map.has(key)) {
-      map.set(key, movement.receivedAt)
-    }
-  }
-  return map
 }
 
 type BalanceSortRow = InventoryStrategyBucket & { balance: InventoryBalance }
@@ -1028,7 +957,7 @@ export class WmsReservationService {
       }
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
       const balances = lockedBalances ?? await listCandidateBalances(innerTrx, ctx, input, scope)
-      const receiptMap = await loadReceivedAtByBucket(innerTrx, balances, scope)
+      const receiptMap = strategy === 'fefo' ? new Map<string, Date>() : await loadReceivedAtByBucket(innerTrx, balances, scope, strategy)
       const now = new Date()
       const ordered = sortBalancesForStrategy(
         balances.filter(

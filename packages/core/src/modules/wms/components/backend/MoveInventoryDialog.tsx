@@ -32,7 +32,9 @@ import {
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { buildInventoryMutationReferenceId, parseInventoryQuantity } from '../../lib/inventoryMutationUi'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { parseInventoryQuantity } from '../../lib/inventoryMutationUi'
+import { useInventoryMutationReference } from './useInventoryMutationReference'
 import {
   BalanceLookupError,
   fetchBalanceAvailable,
@@ -58,7 +60,6 @@ type MoveFormValues = {
   warehouseId: string
   fromLocationId: string
   toLocationId: string
-  quantity: number
   reasonCode: MoveReasonCode | ''
   notes: string
 }
@@ -71,6 +72,7 @@ type MoveInventoryDialogProps = {
   initialWarehouseId?: string
   initialFromLocationId?: string
   initialLotId?: string
+  initialSerialNumber?: string
   initialAvailable?: number | null
   lockSourceContext?: boolean
   movementType?: 'putaway' | 'transfer'
@@ -81,7 +83,6 @@ const EMPTY_FORM: MoveFormValues = {
   warehouseId: '',
   fromLocationId: '',
   toLocationId: '',
-  quantity: 1,
   reasonCode: '',
   notes: '',
 }
@@ -112,6 +113,7 @@ export function MoveInventoryDialog({
   initialWarehouseId,
   initialFromLocationId,
   initialLotId,
+  initialSerialNumber,
   initialAvailable,
   lockSourceContext = false,
   movementType = 'transfer',
@@ -119,6 +121,7 @@ export function MoveInventoryDialog({
   const t = useT()
   const queryClient = useQueryClient()
   const sourceLotRef = React.useRef<SourceLot | null>(null)
+  const { referenceFor, clearRejected } = useInventoryMutationReference(open)
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     retryLastMutation: () => Promise<boolean>
   }>({
@@ -174,7 +177,7 @@ export function MoveInventoryDialog({
   const [quantityInput, setQuantityInput] = React.useState('1')
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({})
   const [available, setAvailable] = React.useState<number | null>(null)
-  const [previewError, setPreviewError] = React.useState<string | null>(null)
+  const [previewError, setPreviewError] = React.useState(false)
   const [loadingPreview, setLoadingPreview] = React.useState(false)
   const [destAvailable, setDestAvailable] = React.useState<number | null>(null)
   const [loadingDestPreview, setLoadingDestPreview] = React.useState(false)
@@ -226,7 +229,7 @@ export function MoveInventoryDialog({
     setQuantityInput('1')
     setFieldErrors({})
     setAvailable(null)
-    setPreviewError(null)
+    setPreviewError(false)
     setLoadingPreview(false)
     setSubmitting(false)
     setOptionLabelByValue({})
@@ -266,11 +269,10 @@ export function MoveInventoryDialog({
       catalogVariantId,
       warehouseId,
       fromLocationId,
-      quantity: presetQuantity,
     })
     setQuantityInput(String(presetQuantity))
     setFieldErrors({})
-    setPreviewError(null)
+    setPreviewError(false)
     if (initialAvailable != null) {
       setAvailable(parseInventoryQuantity(initialAvailable))
     }
@@ -315,6 +317,13 @@ export function MoveInventoryDialog({
     registerOptionLabels,
   ])
 
+  const sourceSerial = initialSerialNumber?.trim() &&
+    form.catalogVariantId === initialCatalogVariantId?.trim() &&
+    form.warehouseId === initialWarehouseId?.trim() &&
+    form.fromLocationId === initialFromLocationId?.trim()
+    ? initialSerialNumber.trim()
+    : null
+  const sourceUnavailable = Boolean((sourceSerial || lockSourceContext) && (loadingPreview || previewError || available == null || available <= 0))
   const previewContextReady = Boolean(
     form.catalogVariantId.trim() &&
       form.warehouseId.trim() &&
@@ -326,57 +335,38 @@ export function MoveInventoryDialog({
       if (!open) return
       if (!previewContextReady) {
         setAvailable(null)
-        setPreviewError(null)
+        setPreviewError(false)
         setLoadingPreview(false)
       }
       return
     }
     let cancelled = false
     setLoadingPreview(true)
-    setPreviewError(null)
+    setPreviewError(false)
     void fetchBalanceAvailable({
       warehouseId: form.warehouseId.trim(),
       locationId: form.fromLocationId.trim(),
       catalogVariantId: form.catalogVariantId.trim(),
       lotId: resolveSourceLotId(sourceLotRef.current, form.catalogVariantId),
+      serialNumber: sourceSerial,
     })
       .then((value) => {
         if (cancelled) return
         setAvailable(value)
-        setPreviewError(null)
-        setForm((current) => {
-          const nextQuantity =
-            value > 0 && current.quantity > value
-              ? value
-              : current.quantity > 0
-                ? current.quantity
-                : 1
-          setQuantityInput(String(nextQuantity))
-          return {
-            ...current,
-            quantity: nextQuantity,
-          }
+        setPreviewError(false)
+        setQuantityInput((current) => {
+          const requested = parseQuantityInputForSubmit(current)
+          return requested != null && value > 0 && requested > value ? String(value) : current
         })
       })
       .catch((error: unknown) => {
         if (cancelled) return
         setAvailable(null)
-        if (error instanceof BalanceLookupError) {
-          setPreviewError(
-            t(
-              'wms.backend.inventory.move.errors.previewBalance',
-              'Failed to load available quantity.',
-            ),
-          )
-          return
+        if (!(error instanceof BalanceLookupError)) {
+          logger.error('fetchBalanceAvailable failed', { component: 'MoveInventoryDialog', err: error })
+          reportTelemetryError(error, { module: 'wms', code: 'wms.move_balance_load_failed' })
         }
-        logger.error('fetchBalanceAvailable failed', { component: 'MoveInventoryDialog', err: error })
-        setPreviewError(
-          t(
-            'wms.backend.inventory.move.errors.previewBalance',
-            'Failed to load available quantity.',
-          ),
-        )
+        setPreviewError(true)
       })
       .finally(() => {
         if (!cancelled) setLoadingPreview(false)
@@ -390,7 +380,7 @@ export function MoveInventoryDialog({
     form.warehouseId,
     open,
     previewContextReady,
-    t,
+    sourceSerial,
   ])
 
   const destPreviewContextReady = Boolean(
@@ -471,6 +461,7 @@ export function MoveInventoryDialog({
   const handleSubmit = React.useCallback(
     async (event?: React.FormEvent) => {
       event?.preventDefault()
+      if (submitting || sourceUnavailable) return
       const quantity = parseQuantityInputForSubmit(quantityInput)
       if (quantity == null) {
         setFieldErrors({
@@ -534,14 +525,16 @@ export function MoveInventoryDialog({
           reason,
           reasonCode: parsed.data.reasonCode,
           referenceType: 'manual',
-          referenceId: buildInventoryMutationReferenceId(),
           performedBy: access.userId,
           type: movementType,
         }
         const lotId = resolveSourceLotId(sourceLotRef.current, parsed.data.catalogVariantId)
         if (lotId) payload.lotId = lotId
+        if (sourceSerial) payload.serialNumber = sourceSerial
         if (notes) payload.metadata = { notes }
 
+        const referenceId = referenceFor(payload)
+        payload.referenceId = referenceId
         await runMutation({
           operation: async () => {
             const call = await apiCall<{ ok?: boolean; movementId?: string }>(
@@ -553,6 +546,7 @@ export function MoveInventoryDialog({
               },
             )
             if (!call.ok) {
+              clearRejected(referenceId, call.status)
               await raiseCrudError(
                 call.response,
                 t('wms.backend.inventory.move.errors.submit', 'Failed to move inventory.'),
@@ -586,13 +580,18 @@ export function MoveInventoryDialog({
       mutationContext,
       movementType,
       queryClient,
+      referenceFor,
+      clearRejected,
       runMutation,
+      sourceUnavailable,
+      sourceSerial,
+      submitting,
       t,
     ],
   )
 
   const sourceLocked = lockSourceContext
-  const submitDisabled = submitting || access.loading || !access.scopeReady
+  const submitDisabled = submitting || sourceUnavailable || access.loading || !access.scopeReady
 
   const handleDialogKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -827,10 +826,17 @@ export function MoveInventoryDialog({
                 <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                   {t('wms.backend.inventory.move.preview.title', 'Source availability')}
                 </p>
+                {sourceSerial ? (
+                  <p className="mt-2 text-sm">
+                    {t('wms.backend.inventory.balances.columns.serialNumber', 'Serial number')} {sourceSerial}
+                  </p>
+                ) : null}
                 <div className="mt-2 flex items-center gap-2">
                   <ArrowLeftRight className="size-4 text-muted-foreground" aria-hidden="true" />
                   {previewError ? (
-                    <p className="text-sm text-status-warning-text">{previewError}</p>
+                    <p className="text-sm text-status-warning-text">
+                      {t('wms.backend.inventory.move.errors.previewBalance', 'Failed to load available quantity.')}
+                    </p>
                   ) : loadingPreview && available == null ? (
                     <p className="text-sm text-muted-foreground">
                       {t('wms.backend.inventory.move.preview.loading', 'Refreshing availability…')}

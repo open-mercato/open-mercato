@@ -1,3 +1,7 @@
 {
-  "wms_sales.optionalRequires.notifications": "판매 주문 예약 부족 시 창고 담당자에게 알림"
+  "wms_sales.errors.ineligibleOrder": "이 주문은 예약을 다시 시도할 수 없습니다.",
+  "wms_sales.errors.reservationBusy": "재고 처리가 진행 중입니다. 예약을 다시 시도하세요.",
+  "wms_sales.optionalRequires.notifications": "판매 주문 예약 부족 시 창고 담당자에게 알림",
+  "wms_sales.stock.excess": "이 주문의 초과 예약 수량",
+  "wms_sales.stock.unitMismatch": "창고 재고 단위로의 환산을 확인하세요."
 }

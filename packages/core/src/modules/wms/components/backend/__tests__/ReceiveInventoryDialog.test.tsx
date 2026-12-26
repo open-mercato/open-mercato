@@ -4,10 +4,14 @@
 import * as React from 'react'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { buildInventoryMutationReferenceId } from '../../../lib/inventoryMutationUi'
 import { ReceiveInventoryDialog } from '../ReceiveInventoryDialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => (_key: string, fallback: string) => fallback ?? _key,
 }))
 
@@ -94,6 +98,14 @@ const buildAccess = (overrides: Record<string, unknown> = {}) => ({
   canRelease: true,
   ...overrides,
 })
+
+function fillReceipt() {
+  fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: '11111111-1111-4111-8111-111111111111' } })
+  fireEvent.change(screen.getByPlaceholderText('Select warehouse'), { target: { value: '22222222-2222-4222-8222-222222222222' } })
+  fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: '33333333-3333-4333-8333-333333333333' } })
+}
+
+const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Receive' }))
 
 describe('ReceiveInventoryDialog', () => {
   beforeEach(() => {
@@ -203,6 +215,125 @@ describe('ReceiveInventoryDialog', () => {
     await waitFor(() =>
       expect(flash).toHaveBeenCalledWith('Failed to receive inventory.', 'error'),
     )
+  })
+
+  it('keeps one receipt after response loss and starts a fresh reference on reopening', async () => {
+    jest.mocked(buildInventoryMutationReferenceId).mockReturnValueOnce('ref-first').mockReturnValueOnce('ref-next')
+    const receipts = new Set<string>()
+    mockRunMutation.mockImplementation(async ({ mutationPayload }: { mutationPayload: { referenceId: string } }) => {
+      receipts.add(mutationPayload.referenceId)
+      if (mockRunMutation.mock.calls.length === 1) throw new Error('Response lost')
+    })
+    const onOpenChange = jest.fn()
+    const dialog = (open: boolean) => <ReceiveInventoryDialog open={open} onOpenChange={onOpenChange} access={buildAccess()} />
+    const { rerender } = render(dialog(true))
+    fillReceipt()
+    submit()
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Response lost', 'error'))
+    const quantity = screen.getByDisplayValue('1')
+    fireEvent.change(quantity, { target: { value: '2' } })
+    submit()
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(expect.stringContaining('may have succeeded'), 'error'))
+    expect(mockRunMutation).toHaveBeenCalledTimes(1)
+    fireEvent.change(quantity, { target: { value: '1' } })
+    submit()
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(mockRunMutation.mock.calls[1][0].mutationPayload).toEqual(mockRunMutation.mock.calls[0][0].mutationPayload)
+    expect([...receipts]).toEqual(['ref-first'])
+    rerender(dialog(false))
+    rerender(dialog(true))
+    fillReceipt()
+    submit()
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(3))
+    expect([...receipts]).toEqual(['ref-first', 'ref-next'])
+  })
+
+  it('retains the original reference after a lost response followed by a rejected retry', async () => {
+    jest.mocked(buildInventoryMutationReferenceId).mockReturnValueOnce('ref-first')
+    mockRunMutation.mockImplementation(({ operation }: { operation: () => Promise<unknown> }) => operation())
+    jest.mocked(apiCall)
+      .mockRejectedValueOnce(new Error('Response lost'))
+      .mockResolvedValueOnce({ ok: false, status: 429, response: new Response(null, { status: 429 }), result: null, cacheStatus: null })
+      .mockResolvedValueOnce({ ok: true, status: 200, response: new Response(), result: {}, cacheStatus: null })
+    jest.mocked(raiseCrudError).mockRejectedValueOnce(new Error('Try later'))
+    const onOpenChange = jest.fn()
+    render(<ReceiveInventoryDialog open onOpenChange={onOpenChange} access={buildAccess()} />)
+    fillReceipt()
+    submit()
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Response lost', 'error'))
+    submit()
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Try later', 'error'))
+    fireEvent.change(screen.getByDisplayValue('1'), { target: { value: '2' } })
+    submit()
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(expect.stringContaining('may have succeeded'), 'error'))
+    expect(apiCall).toHaveBeenCalledTimes(2)
+    fireEvent.change(screen.getByDisplayValue('2'), { target: { value: '1' } })
+    submit()
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    const ids = jest.mocked(apiCall).mock.calls.map(([, options]) => JSON.parse(String(options?.body)).referenceId)
+    expect(ids).toEqual(['ref-first', 'ref-first', 'ref-first'])
+  })
+
+  it.each(['1,25', '1.25', '0,1250'])('keeps the typed receipt %s through submit', async (input) => {
+    const user = userEvent.setup()
+    mockRunMutation.mockResolvedValueOnce({})
+    render(<ReceiveInventoryDialog open onOpenChange={jest.fn()} access={buildAccess()} />)
+    fillReceipt()
+    const field = screen.getByDisplayValue('1') as HTMLInputElement
+    await user.clear(field)
+    await user.type(field, input)
+    expect(field.value).toBe(input)
+    submit()
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    expect(mockRunMutation.mock.calls[0][0].mutationPayload.quantity).toBe(Number(input.replace(',', '.')))
+  })
+
+  it.each(['', '0', '-1', '1,23456', '1..5', '1000000000000'])('never posts the previous quantity for %j', async (input) => {
+    render(<ReceiveInventoryDialog open onOpenChange={jest.fn()} access={buildAccess()} />)
+    fillReceipt()
+    const field = screen.getByDisplayValue('1')
+    fireEvent.change(field, { target: { value: '3' } })
+    fireEvent.change(field, { target: { value: input } })
+    fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true })
+    expect(await screen.findByText('Enter a positive quantity with up to four decimal places.')).toBeTruthy()
+    expect(mockRunMutation).not.toHaveBeenCalled()
+  })
+
+  it('steps down a fractional receipt without exceeding the storage scale', async () => {
+    mockRunMutation.mockResolvedValueOnce({})
+    render(<ReceiveInventoryDialog open onOpenChange={jest.fn()} access={buildAccess()} />)
+    fillReceipt()
+    fireEvent.change(screen.getByDisplayValue('1'), { target: { value: '2.3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Decrease quantity' }))
+    expect(screen.getByDisplayValue('1.3')).toBeTruthy()
+    submit()
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    expect(mockRunMutation.mock.calls[0][0].mutationPayload.quantity).toBe(1.3)
+  })
+
+  it.each([400, 409, 408, 500])('retains the reference only for uncertain HTTP %i outcomes', async (status) => {
+    jest.mocked(buildInventoryMutationReferenceId).mockReturnValueOnce('ref-first')
+    mockRunMutation.mockImplementation(({ operation }: { operation: () => Promise<unknown> }) => operation())
+    jest.mocked(apiCall)
+      .mockResolvedValueOnce({ ok: false, status, response: new Response(null, { status }), result: null, cacheStatus: null })
+      .mockResolvedValueOnce({ ok: true, status: 200, response: new Response(), result: {}, cacheStatus: null })
+    jest.mocked(raiseCrudError).mockRejectedValueOnce(new Error('Receipt failed'))
+    render(<ReceiveInventoryDialog open onOpenChange={jest.fn()} access={buildAccess()} />)
+    fillReceipt()
+    submit()
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Receipt failed', 'error'))
+    const rejected = status === 400 || status === 409
+    if (rejected) fireEvent.change(screen.getByDisplayValue('1'), { target: { value: '2' } })
+    submit()
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(2))
+    const [first, retry] = jest.mocked(apiCall).mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
+    expect(first.referenceId).toBe('ref-first')
+    if (rejected) {
+      expect(retry.quantity).toBe(2)
+      expect(retry.referenceId).not.toBe(first.referenceId)
+    } else {
+      expect(retry).toEqual(first)
+    }
   })
 
   it('requests only active locations for the receive destination picker (#12066)', async () => {

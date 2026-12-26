@@ -2,6 +2,7 @@ import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
+import { INVENTORY_BALANCES_MAX_PAGES, loadInventoryPages } from './inventoryBalancesLoader'
 import { CATALOG_VARIANT_LABELS_ENDPOINT } from './catalogVariantLookup'
 import {
   buildQuery,
@@ -435,32 +436,16 @@ export function mapLocationOptions(
 
 export async function loadAllLocations(
   warehouseId: string,
-  filters: { type?: string; search?: string },
+  filters: { type?: string; search?: string; id?: string; signal?: AbortSignal },
 ): Promise<LocationListRow[]> {
-  const items: LocationListRow[] = []
-  const pageSize = 100
-  let page = 1
-
-  // Short-page termination: `totalPages` derives from `total`, which is a
-  // display value that can be capped (OM_LIST_COUNT_CAP) — never a loop bound.
-  for (;;) {
-    const params = buildQuery({
-      page,
-      pageSize,
-      warehouseId,
-      type: filters.type,
-      search: filters.search?.trim() || undefined,
-    })
-    const call = await apiCall<PagedResponse<LocationListRow>>(`/api/wms/locations?${params}`)
-    if (!call.ok) break
-    const batch = call.result?.items ?? []
-    items.push(...batch)
-    if (batch.length < pageSize) break
-    if (page >= 10) break
-    page += 1
-  }
-
-  return items
+  const result = await loadInventoryPages<LocationListRow>('/api/wms/locations', {
+    warehouseId,
+    ...(filters.id ? { ids: filters.id } : {}),
+    ...(filters.type ? { type: filters.type } : {}),
+    ...(filters.search?.trim() ? { search: filters.search.trim() } : {}),
+  }, { sortField: 'code', signal: filters.signal })
+  if (!result.ok) throw new ScopeQueueError()
+  return result.items
 }
 
 export function filterLocationsByCodeRange(
@@ -694,67 +679,21 @@ export async function resolveAssigneeLabel(userId: string): Promise<string | nul
   return role ? `${email} (${role})` : email
 }
 
-export async function fetchCycleCountScopeEstimate(input: {
+type CycleCountScope = {
   warehouseId: string
   fromLocationId?: string | null
   toLocationId?: string | null
-}): Promise<{ expectedSkus: number; binCount: number }> {
-  const warehouseId = input.warehouseId.trim()
-  if (!warehouseId) return { expectedSkus: 0, binCount: 0 }
+  signal?: AbortSignal
+}
 
-  const bins = await loadAllLocations(warehouseId, { type: 'bin' })
-  const locationById = new Map(
-    bins
-      .map((location) => {
-        const id = location.id?.trim()
-        return id ? [id, location] as const : null
-      })
-      .filter((entry): entry is readonly [string, LocationListRow] => entry !== null),
-  )
-
-  const fromCode = input.fromLocationId ? locationById.get(input.fromLocationId.trim())?.code : undefined
-  const toCode = input.toLocationId ? locationById.get(input.toLocationId.trim())?.code : undefined
-  const scopedBins = filterLocationsByCodeRange(bins, fromCode, toCode)
-  const scopedBinIds = new Set(
-    scopedBins.map((location) => location.id?.trim()).filter((id): id is string => Boolean(id)),
-  )
-  const binCount = scopedBinIds.size
-
-  const variantIds = new Set<string>()
-  const pageSize = 100
-  let page = 1
-
-  // Short-page termination: `totalPages` derives from `total`, which is a
-  // display value that can be capped (OM_LIST_COUNT_CAP) — never a loop bound.
-  for (;;) {
-    const params = buildQuery({
-      page,
-      pageSize,
-      warehouseId,
-    })
-    const call = await apiCall<PagedResponse<{ catalog_variant_id?: string | null; location_id?: string | null; quantity_on_hand?: string | number | null }>>(
-      `/api/wms/inventory/balances?${params}`,
-    )
-    if (!call.ok) {
-      throw new ScopeEstimateError()
-    }
-
-    const batch = call.result?.items ?? []
-    for (const row of batch) {
-      const locationId = row.location_id?.trim()
-      const variantId = row.catalog_variant_id?.trim()
-      const onHand = Number(row.quantity_on_hand ?? 0)
-      if (!locationId || !variantId || !Number.isFinite(onHand) || onHand <= 0) continue
-      if (scopedBinIds.size > 0 && !scopedBinIds.has(locationId)) continue
-      variantIds.add(variantId)
-    }
-
-    if (batch.length < pageSize) break
-    if (page >= 10) break
-    page += 1
+export async function fetchCycleCountScopeEstimate(input: CycleCountScope): Promise<{ expectedSkus: number; binCount: number }> {
+  try {
+    const { items, binCount } = await loadCycleCountScope(input)
+    return { expectedSkus: new Set(items.map((item) => item.catalogVariantId)).size, binCount }
+  } catch (error) {
+    if (error instanceof ScopeQueueError) throw new ScopeEstimateError()
+    throw error
   }
-
-  return { expectedSkus: variantIds.size, binCount }
 }
 
 export type InventoryBalanceLookupRow = {
@@ -807,27 +746,22 @@ function selectBalanceLookupRow(
   )
 }
 
-export async function fetchBalanceAvailable(input: {
-  warehouseId: string
-  locationId: string
-  catalogVariantId: string
-  lotId?: string | null
-}): Promise<number> {
-  const params = buildQuery({
-    page: 1,
-    pageSize: 20,
-    warehouseId: input.warehouseId,
-    locationId: input.locationId,
-    catalogVariantId: input.catalogVariantId,
-    lotId: input.lotId?.trim() || undefined,
-  })
-  const call = await apiCall<PagedResponse<InventoryBalanceLookupRow>>(
-    `/api/wms/inventory/balances?${params}`,
-  )
-  if (!call.ok) {
+export async function fetchBalanceAvailable(input: BalanceOnHandScope): Promise<number> {
+  if (input.serialNumber !== undefined) {
+    const lotId = normalizeBalanceLotId(input.lotId)
+    const serialNumber = input.serialNumber?.trim() || null
+    const pageSize = 100
+    for (let page = 1; page <= INVENTORY_BALANCES_MAX_PAGES; page += 1) {
+      const items = await loadBalanceOnHandRows(input, page, pageSize)
+      const matches = items.filter((row) =>
+        (row.serial_number?.trim() || null) === serialNumber && normalizeBalanceLotId(row.lot_id) === lotId,
+      )
+      if (matches.length === 1) return readBalanceAvailable(matches[0])
+      if (matches.length > 1 || items.length < pageSize) break
+    }
     throw new BalanceLookupError()
   }
-  const row = selectBalanceLookupRow(call.result?.items ?? [], input.lotId)
+  const row = selectBalanceLookupRow(await loadBalanceOnHandRows(input), input.lotId)
   if (!row) return 0
   return readBalanceAvailable(row)
 }
@@ -957,96 +891,75 @@ export type ScopeQueueItem = {
   expectedOnHand: number
 }
 
-export async function buildCycleCountScopeQueue(input: {
-  warehouseId: string
-  fromLocationId?: string | null
-  toLocationId?: string | null
-}): Promise<ScopeQueueItem[]> {
+async function loadCycleCountBins(input: CycleCountScope): Promise<LocationListRow[]> {
+  const fromId = input.fromLocationId?.trim()
+  const toId = input.toLocationId?.trim()
+  const bins = await loadAllLocations(input.warehouseId.trim(), {
+    type: 'bin',
+    id: fromId === toId ? fromId : undefined,
+    signal: input.signal,
+  })
+  if (bins.some((bin) => !bin?.id?.trim() || !bin.code?.trim())) throw new ScopeQueueError()
+  const from = fromId ? bins.find((bin) => bin.id === fromId) : undefined
+  const to = toId ? bins.find((bin) => bin.id === toId) : undefined
+  if ((fromId && !from?.code?.trim()) || (toId && !to?.code?.trim())) throw new ScopeQueueError()
+  if (from && from === to) return [from]
+  return filterLocationsByCodeRange(bins, from?.code, to?.code)
+}
+
+async function loadCycleCountScope(input: CycleCountScope, onBinsLoaded?: (bins: LocationListRow[]) => void): Promise<{ items: ScopeQueueItem[]; binCount: number }> {
   const warehouseId = input.warehouseId.trim()
-  if (!warehouseId) return []
+  if (!warehouseId) return { items: [], binCount: 0 }
+  const bins = await loadCycleCountBins(input)
+  const binById = new Map<string, string>()
+  for (const bin of bins) {
+    const id = bin.id?.trim()
+    if (!id || !bin.code?.trim()) throw new ScopeQueueError()
+    binById.set(id, bin.code.trim())
+  }
+  onBinsLoaded?.(bins)
+  if (!binById.size) return { items: [], binCount: 0 }
 
-  const bins = await loadAllLocations(warehouseId, { type: 'bin' })
-  const binById = new Map(
-    bins
-      .map((b) => {
-        const id = b.id?.trim()
-        return id ? ([id, b] as const) : null
-      })
-      .filter((entry): entry is readonly [string, LocationListRow] => entry !== null),
-  )
-
-  const fromCode = input.fromLocationId?.trim()
-    ? binById.get(input.fromLocationId.trim())?.code
-    : undefined
-  const toCode = input.toLocationId?.trim()
-    ? binById.get(input.toLocationId.trim())?.code
-    : undefined
-
-  const scopedBins = filterLocationsByCodeRange(bins, fromCode, toCode)
-  const scopedBinIds = new Set(
-    scopedBins.map((b) => b.id?.trim()).filter((id): id is string => Boolean(id)),
-  )
-
-  if (scopedBinIds.size === 0) return []
-
-  type BalanceRow = {
+  type BalanceRow = InventoryBalanceLookupRow & {
     catalog_variant_id?: string | null
     location_id?: string | null
-    lot_id?: string | null
-    serial_number?: string | null
-    quantity_on_hand?: string | number | null
   }
+  const result = await loadInventoryPages<BalanceRow>('/api/wms/inventory/balances', {
+    warehouseId,
+    hideEmpty: 'true',
+    ...(bins.length === 1 && bins[0].id ? { locationId: bins[0].id } : {}),
+  }, { signal: input.signal })
+  if (!result.ok) throw new ScopeQueueError()
 
   const items: ScopeQueueItem[] = []
-  const pageSize = 100
-  let page = 1
-
-  // Short-page termination: `totalPages` derives from `total`, which is a
-  // display value that can be capped (OM_LIST_COUNT_CAP) — never a loop bound.
-  for (;;) {
-    const params = buildQuery({ page, pageSize, warehouseId })
-    const call = await apiCall<PagedResponse<BalanceRow>>(
-      `/api/wms/inventory/balances?${params}`,
-    )
-    if (!call.ok) throw new ScopeQueueError()
-
-    const batch = call.result?.items ?? []
-    for (const row of batch) {
-      const locationId = row.location_id?.trim()
-      const variantId = row.catalog_variant_id?.trim()
-      const lotId = row.lot_id?.trim() || null
-      const serialNumber = row.serial_number?.trim() || null
-      const onHand = Number(row.quantity_on_hand ?? 0)
-
-      if (!locationId || !variantId) continue
-      if (!scopedBinIds.has(locationId)) continue
-      if (!Number.isFinite(onHand) || onHand <= 0) continue
-
-      const bin = binById.get(locationId)
-      items.push({
-        locationId,
-        locationCode: bin?.code?.trim() ?? locationId,
-        catalogVariantId: variantId,
-        lotId,
-        serialNumber,
-        expectedOnHand: onHand,
-      })
-    }
-
-    if (batch.length < pageSize) break
-    if (page >= 20) break
-    page += 1
-  }
-
-  items.sort((a, b) => {
-    const cmp = a.locationCode.localeCompare(b.locationCode, undefined, {
-      numeric: true,
-      sensitivity: 'base',
+  for (const row of result.items) {
+    const locationId = row.location_id?.trim()
+    const variantId = row.catalog_variant_id?.trim()
+    const onHand = Number(row.quantity_on_hand)
+    if (!locationId || !variantId || row.quantity_on_hand == null || !Number.isFinite(onHand)) throw new ScopeQueueError()
+    const locationCode = binById.get(locationId)
+    if (!locationCode || onHand <= 0) continue
+    items.push({
+      locationId,
+      locationCode,
+      catalogVariantId: variantId,
+      lotId: row.lot_id?.trim() || null,
+      serialNumber: row.serial_number?.trim() || null,
+      expectedOnHand: onHand,
     })
-    return cmp !== 0 ? cmp : a.catalogVariantId.localeCompare(b.catalogVariantId)
-  })
+  }
+  items.sort((left, right) =>
+    compareLocationCodes(left.locationCode, right.locationCode) ||
+    left.catalogVariantId.localeCompare(right.catalogVariantId),
+  )
+  return { items, binCount: binById.size }
+}
 
-  return items
+export async function buildCycleCountScopeQueue(
+  input: CycleCountScope,
+  onBinsLoaded?: (bins: LocationListRow[]) => void,
+): Promise<ScopeQueueItem[]> {
+  return (await loadCycleCountScope(input, onBinsLoaded)).items
 }
 
 export async function fetchVariantReorderPoint(catalogVariantId: string): Promise<number> {
@@ -1150,6 +1063,8 @@ async function loadBalanceOnHandRows(input: BalanceOnHandScope, page = 1, pageSi
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId?.trim() || undefined,
     serialNumber: input.serialNumber?.trim() || undefined,
+    sortField: 'createdAt',
+    sortDir: 'asc',
   })
   const call = await apiCall<PagedResponse<InventoryBalanceLookupRow>>(
     `/api/wms/inventory/balances?${params}`,

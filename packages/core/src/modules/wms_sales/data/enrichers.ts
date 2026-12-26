@@ -3,7 +3,7 @@ import type { ResponseEnricher, EnricherContext } from '@open-mercato/shared/lib
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
 import { formatCatalogVariantLabel } from '@open-mercato/core/modules/wms/lib/inventoryDisplayUi'
-import { isBalanceLocationReservable } from '@open-mercato/core/modules/wms/lib/inventoryPolicy'
+import { isBalanceReservable } from '@open-mercato/core/modules/wms/lib/inventoryPolicy'
 import { resolvePrimaryWarehouseId } from '@open-mercato/core/modules/wms/lib/primaryWarehousePolicy'
 import { loadExplicitAssignments } from '@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment'
 import {
@@ -20,20 +20,20 @@ import {
   WMS_WAREHOUSE_CACHE_TAG,
 } from '@open-mercato/core/modules/wms/lib/enricherCacheTags'
 import { readWmsIntegrationToggle } from '@open-mercato/core/modules/wms/lib/wmsIntegrationToggles'
+import {
+  buildOrderStockDemand,
+  buildReservedQuantityByVariant,
+  demandFields,
+  loadOrderStockUnits,
+  resolveReservationStatus,
+  type ReservationStatus,
+  type SalesOrderLineRow,
+} from '../lib/orderStockDemand'
 
 type EnricherScope = EnricherContext & { em: EntityManager }
 type Scope = { organizationId: string; tenantId: string }
 
 type SalesOrderRecord = Record<string, unknown> & { id?: string }
-
-type SalesOrderLineRow = {
-  id?: string
-  order_id?: string | null
-  product_variant_id?: string | null
-  quantity?: string | number | null
-  line_number?: number | null
-  status?: string | null
-}
 
 type CatalogVariantRow = {
   id?: string
@@ -53,8 +53,6 @@ type ReservationSummaryItem = {
   variantSku: string | null
 }
 
-type ReservationStatus = 'unreserved' | 'partially_reserved' | 'fully_reserved'
-
 type SalesOrderWmsEnrichment = {
   _wms: {
     assignedWarehouseId: string | null
@@ -64,6 +62,8 @@ type SalesOrderWmsEnrichment = {
       catalogVariantId: string
       available: string
       reserved: string
+      excess?: string
+      unitMismatch?: boolean
     }>
     reservationSummary: {
       status: ReservationStatus
@@ -116,12 +116,6 @@ function formatQuantity(value: number): string {
   if (!Number.isFinite(value) || value === 0) return '0'
   const normalized = value.toFixed(4).replace(/\.?0+$/, '')
   return normalized.length > 0 ? normalized : '0'
-}
-
-function resolveReservationStatus(requiredQuantity: number, reservedQuantity: number): ReservationStatus {
-  if (requiredQuantity <= 0 || reservedQuantity <= 0) return 'unreserved'
-  if (reservedQuantity + 0.0001 < requiredQuantity) return 'partially_reserved'
-  return 'fully_reserved'
 }
 
 function buildReservationLabel(input: {
@@ -192,15 +186,20 @@ async function loadOrderLines(
   // resolves the base table via Mikro-ORM metadata.
   const container = context.container as { resolve: (name: string) => unknown }
   const queryEngine = container.resolve('queryEngine') as QueryEngine
-  const result = await queryEngine.query<SalesOrderLineRow>(E.sales.sales_order_line, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    filters: { order_id: { $in: orderIds } },
-    fields: ['id', 'order_id', 'product_variant_id', 'quantity', 'line_number', 'status'],
-    sort: [{ field: 'line_number', dir: 'asc' as never }],
-    page: { page: 1, pageSize: 5000 },
-  })
-  return result.items
+  const lines: SalesOrderLineRow[] = []
+  const pageSize = 100
+  for (let page = 1; ; page += 1) {
+    const result = await queryEngine.query<SalesOrderLineRow>(E.sales.sales_order_line, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      filters: { order_id: { $in: orderIds } },
+      fields: ['id', 'order_id', ...demandFields, 'line_number'],
+      sort: [{ field: 'line_number', dir: 'asc' as never }, { field: 'id', dir: 'asc' as never }],
+      page: { page, pageSize },
+    })
+    lines.push(...result.items)
+    if (result.items.length < pageSize || lines.length >= result.total) return lines
+  }
 }
 
 async function loadCatalogVariantLabelsByIds(
@@ -264,25 +263,28 @@ const salesOrderInventoryEnricher: ResponseEnricher<SalesOrderRecord, SalesOrder
     const em = context.em.fork()
     const scope = { organizationId: context.organizationId, tenantId: context.tenantId }
 
-    const lines = await loadOrderLines(context, orderIds, scope)
-
-    const variantIds = Array.from(
-      new Set(
-        lines
-          .map((line) => line.product_variant_id)
-          .filter((value): value is string => typeof value === 'string' && value.length > 0),
-      ),
-    )
+    const [lines, reservations] = await Promise.all([
+      loadOrderLines(context, orderIds, scope),
+      loadInventoryReservations(em, 'order', orderIds, scope),
+    ])
+    const activeReservationVariantIds = Array.from(new Set(
+      reservations.filter((row) => row.status === 'active').map((row) => row.catalogVariantId),
+    ))
+    const variantIds = new Set(activeReservationVariantIds)
+    for (const line of lines) {
+      if (line.product_variant_id) variantIds.add(line.product_variant_id)
+    }
 
     // inboundSummary is best-effort (raw ASN SQL); isolate so a missing table /
     // migration lag cannot reject the whole Promise.all and drop stock/reservation.
-    const [reservations, balances, primaryWarehouseId, explicitAssignments, inboundSummary] =
+    const [balances, primaryWarehouseId, explicitAssignments, inboundSummary, stockUnits, variantLabelsById] =
       await Promise.all([
-        loadInventoryReservations(em, 'order', orderIds, scope),
-        loadInventoryBalances(em, variantIds, scope),
+        loadInventoryBalances(em, Array.from(variantIds), scope),
         resolvePrimaryWarehouseId(em, scope),
         loadExplicitAssignments(em, orderIds, scope),
         loadInboundSummary(em, scope).catch(() => EMPTY_INBOUND_SUMMARY),
+        loadOrderStockUnits(em, scope, lines),
+        loadCatalogVariantLabelsByIds(context, activeReservationVariantIds, scope),
       ])
 
     const explicitWarehouseIdsByOrder = new Map<string, string>()
@@ -307,60 +309,46 @@ const salesOrderInventoryEnricher: ResponseEnricher<SalesOrderRecord, SalesOrder
     const warehouses = await loadWarehousesByIds(em, allRelevantWarehouseIds, scope)
     const warehouseNamesById = new Map(warehouses.map((w) => [w.id, w.name]))
 
-    const activeReservationVariantIds = Array.from(
-      new Set(
-        reservations
-          .filter((reservation) => reservation.status === 'active')
-          .map((reservation) => reservation.catalogVariantId)
-          .filter((value): value is string => typeof value === 'string' && value.length > 0),
-      ),
-    )
-    const variantLabelsById = await loadCatalogVariantLabelsByIds(
-      context,
-      activeReservationVariantIds,
-      scope,
-    )
-
+    const now = new Date()
     const variantAvailability = new Map<string, number>()
     const variantReserved = new Map<string, number>()
+    const warehouseAvailability = new Map<string, Map<string, number>>()
+    const warehouseReserved = new Map<string, Map<string, number>>()
     for (const balance of balances) {
-      // Staging/dock must not count toward Available (same rule as reserve path).
-      if (isBalanceLocationReservable(balance)) {
-        addToMap(
-          variantAvailability,
-          balance.catalogVariantId,
-          Number(balance.quantityOnHand) - Number(balance.quantityReserved) - Number(balance.quantityAllocated),
-        )
-      }
       addToMap(variantReserved, balance.catalogVariantId, balance.quantityReserved)
+      const warehouseId = typeof balance.warehouse === 'string' ? balance.warehouse : balance.warehouse?.id
+      if (warehouseId) {
+        const reserved = warehouseReserved.get(warehouseId) ?? new Map<string, number>()
+        addToMap(reserved, balance.catalogVariantId, balance.quantityReserved)
+        warehouseReserved.set(warehouseId, reserved)
+      }
+      if (!isBalanceReservable(balance, now)) continue
+      const available = Number(balance.quantityOnHand) - Number(balance.quantityReserved) - Number(balance.quantityAllocated)
+      if (available <= 0) continue
+      addToMap(variantAvailability, balance.catalogVariantId, available)
+      if (warehouseId) {
+        const quantities = warehouseAvailability.get(warehouseId) ?? new Map<string, number>()
+        addToMap(quantities, balance.catalogVariantId, available)
+        warehouseAvailability.set(warehouseId, quantities)
+      }
     }
 
-    const variantOrderBySalesOrder = new Map<string, string[]>()
-    const requiredBySalesOrder = new Map<string, number>()
-
+    const linesByOrder = new Map<string, SalesOrderLineRow[]>()
     for (const line of lines) {
       const orderId = extractOrderIdFromLine(line)
-      const variantId = line.product_variant_id ?? null
-      if (!orderId || !variantId) continue
-
-      const variantOrder = variantOrderBySalesOrder.get(orderId) ?? []
-      if (!variantOrder.includes(variantId)) {
-        variantOrder.push(variantId)
-        variantOrderBySalesOrder.set(orderId, variantOrder)
-      }
-      requiredBySalesOrder.set(orderId, (requiredBySalesOrder.get(orderId) ?? 0) + Number(line.quantity))
+      if (!orderId || !line.product_variant_id || (line.kind && line.kind !== 'product')) continue
+      const orderLines = linesByOrder.get(orderId) ?? []
+      orderLines.push(line)
+      linesByOrder.set(orderId, orderLines)
     }
 
     const activeReservationsBySalesOrder = new Map<string, WarehouseInventoryReservation[]>()
-    const reservedBySalesOrder = new Map<string, number>()
-
     for (const reservation of reservations) {
       if (reservation.status !== 'active') continue
       const orderId = reservation.sourceId
       const activeReservations = activeReservationsBySalesOrder.get(orderId) ?? []
       activeReservations.push(reservation)
       activeReservationsBySalesOrder.set(orderId, activeReservations)
-      reservedBySalesOrder.set(orderId, (reservedBySalesOrder.get(orderId) ?? 0) + Number(reservation.quantity))
     }
 
     return records.map((record) => {
@@ -377,7 +365,14 @@ const salesOrderInventoryEnricher: ResponseEnricher<SalesOrderRecord, SalesOrder
             .filter((value): value is string => typeof value === 'string' && value.length > 0),
         ),
       )
-      const variantIdsForOrder = variantOrderBySalesOrder.get(orderId) ?? []
+      const orderLines = linesByOrder.get(orderId) ?? []
+      const demand = buildOrderStockDemand(orderLines, stockUnits)
+      const held = buildReservedQuantityByVariant(reservationsForOrder)
+      const variantIdsForOrder = new Set<string>()
+      for (const line of orderLines) {
+        if (line.product_variant_id) variantIdsForOrder.add(line.product_variant_id)
+      }
+      for (const variantId of held.keys()) variantIdsForOrder.add(variantId)
 
       const explicitWarehouseId = explicitWarehouseIdsByOrder.get(orderId) ?? null
       const isExplicitlyAssigned = explicitWarehouseId !== null
@@ -407,16 +402,21 @@ const salesOrderInventoryEnricher: ResponseEnricher<SalesOrderRecord, SalesOrder
           assignedWarehouseId,
           assignedWarehouseName,
           isExplicitlyAssigned,
-          stockSummary: variantIdsForOrder.map((catalogVariantId) => ({
-            catalogVariantId,
-            available: formatQuantity(variantAvailability.get(catalogVariantId) ?? 0),
-            reserved: formatQuantity(variantReserved.get(catalogVariantId) ?? 0),
-          })),
+          stockSummary: Array.from(variantIdsForOrder, (catalogVariantId) => {
+            const available = explicitWarehouseId ? warehouseAvailability.get(explicitWarehouseId) : variantAvailability
+            const reserved = explicitWarehouseId ? warehouseReserved.get(explicitWarehouseId) : variantReserved
+            const unresolved = demand.unresolvedUnitVariantIds.has(catalogVariantId)
+            const excess = (held.get(catalogVariantId) ?? 0) - (demand.requiredByVariant.get(catalogVariantId) ?? 0)
+            return {
+              catalogVariantId,
+              available: formatQuantity(available?.get(catalogVariantId) ?? 0),
+              reserved: formatQuantity(reserved?.get(catalogVariantId) ?? 0),
+              ...(unresolved ? { unitMismatch: true } : {}),
+              ...(!unresolved && excess > 0.000001 ? { excess: formatQuantity(excess) } : {}),
+            }
+          }),
           reservationSummary: {
-            status: resolveReservationStatus(
-              requiredBySalesOrder.get(orderId) ?? 0,
-              reservedBySalesOrder.get(orderId) ?? 0,
-            ),
+            status: resolveReservationStatus(demand, held),
             reservationIds: reservationItems.map((item) => item.id),
             reservations: reservationItems,
           },

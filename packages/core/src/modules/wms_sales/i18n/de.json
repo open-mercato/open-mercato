@@ -1,3 +1,7 @@
 {
-  "wms_sales.optionalRequires.notifications": "Lagermitarbeiter über Fehlmengen bei Auftragsreservierungen benachrichtigen"
+  "wms_sales.errors.ineligibleOrder": "Für diesen Auftrag ist keine erneute Reservierung möglich.",
+  "wms_sales.errors.reservationBusy": "Die Bestandsverarbeitung ist ausgelastet. Bitte versuchen Sie die Reservierung erneut.",
+  "wms_sales.optionalRequires.notifications": "Lagermitarbeiter über Fehlmengen bei Auftragsreservierungen benachrichtigen",
+  "wms_sales.stock.excess": "Für diesen Auftrag zu viel reserviert",
+  "wms_sales.stock.unitMismatch": "Prüfen Sie die Umrechnung in die Lagereinheit."
 }

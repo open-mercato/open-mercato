@@ -2,7 +2,9 @@ import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleC
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { repairBalanceDrift, verifyBalances } from './lib/inventoryReconciliation'
+import { invalidateWmsAvailabilityCache } from './lib/availabilityCache'
+import { invalidateWmsInventoryEnricherCache } from './lib/invalidateInventoryEnricherCache'
+import { repairBalanceDrift, verifyBalancesDetailed } from './lib/inventoryReconciliation'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest)
@@ -34,7 +36,7 @@ const verifyBalancesCommand: ModuleCli = {
     try {
       const em = container.resolve<EntityManager>('em')
       const scope = { tenantId, organizationId }
-      const driftRows = await verifyBalances(em, scope, {
+      const driftRows = await verifyBalancesDetailed(em, scope, {
         warehouseId,
         catalogVariantId,
       })
@@ -49,6 +51,7 @@ const verifyBalancesCommand: ModuleCli = {
         console.log(
           JSON.stringify({
             balanceId: row.balanceId,
+            issue: row.issue,
             bucket: row.bucket,
             storedOnHand: row.storedOnHand,
             expectedOnHand: row.expectedOnHand,
@@ -65,7 +68,11 @@ const verifyBalancesCommand: ModuleCli = {
         return
       }
 
-      const repaired = await em.transactional(async (trx) => repairBalanceDrift(trx, scope, driftRows))
+      const repaired = await repairBalanceDrift(em, scope, driftRows)
+      if (repaired > 0) {
+        await invalidateWmsInventoryEnricherCache(container, tenantId, 'inventory')
+        await invalidateWmsAvailabilityCache(container, tenantId)
+      }
       console.log(`🔧 Repaired ${repaired} balance row(s).`)
     } finally {
       const disposable = container as unknown as { dispose?: () => Promise<void> }

@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { InventoryBalance, InventoryLot, ProductInventoryProfile, Warehouse, WarehouseLocation } from '../../data/entities'
+import { InventoryBalance, InventoryLot, InventoryMovement, ProductInventoryProfile, Warehouse, WarehouseLocation } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
   emitCrudSideEffects: jest.fn(async () => undefined),
@@ -30,10 +30,12 @@ const LOT_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
 type TrackingProfile = { trackLot: boolean; trackSerial: boolean } | null
 
-function createEm() {
-  const executeSql = jest.fn(async (sql: string) =>
-    typeof sql === 'string' && sql.includes('catalog_product_variants') ? [{ product_id: 'product-1' }] : undefined,
-  )
+function createEm(activeSerial = false) {
+  const executeSql = jest.fn(async (sql: string, _params?: unknown[]) => {
+    if (sql.includes('catalog_product_variants')) return [{ product_id: 'product-1' }]
+    if (activeSerial && sql.includes('quantity_on_hand > 0')) return [{ id: 'existing-unit' }]
+    return []
+  })
   const em = {
     create: jest.fn((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'generated-id', ...payload })),
     persist: jest.fn(),
@@ -87,6 +89,11 @@ type Bucket = ReturnType<typeof untrackedBucket> | null
 
 function mockLookups(profile: TrackingProfile, existingBucket: Bucket, bucketAfterLock: Bucket = existingBucket) {
   let balanceLookups = 0
+  findWithDecryption.mockImplementation(async (_em, entity, where) => {
+    if (entity !== InventoryBalance || !where.location) return []
+    const balance = balanceLookups++ === 0 ? existingBucket : bucketAfterLock
+    return balance ? [balance] : []
+  })
   findOneWithDecryption.mockImplementation(async (_em, entity) => {
     if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
     if (entity === WarehouseLocation) {
@@ -95,7 +102,6 @@ function mockLookups(profile: TrackingProfile, existingBucket: Bucket, bucketAft
     if (entity === ProductInventoryProfile && profile) {
       return { id: 'profile-1', tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID, ...profile }
     }
-    if (entity === InventoryBalance) return balanceLookups++ === 0 ? existingBucket : bucketAfterLock
     if (entity === InventoryLot) {
       return { id: LOT_ID, tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID, deletedAt: null }
     }
@@ -119,8 +125,9 @@ const cycleCount = {
 }
 const lotTracked = { trackLot: true, trackSerial: false }
 const serialTracked = { trackLot: false, trackSerial: true }
+const receive = { command: 'wms.inventory.receive', input: { ...baseInput, quantity: 1, referenceType: 'manual' } }
 
-async function run(target: typeof adjust | typeof cycleCount, overrides: Record<string, unknown>, em: ReturnType<typeof createEm>) {
+async function run(target: typeof adjust | typeof cycleCount | typeof receive, overrides: Record<string, unknown>, em: ReturnType<typeof createEm>) {
   return commandRegistry.get(target.command)!.execute({ ...target.input, ...overrides }, createCtx(em) as never)
 }
 
@@ -135,7 +142,41 @@ describe('wms inventory adjust / cycle-count lot and serial tracking', () => {
 
   beforeEach(() => {
     findOneWithDecryption.mockReset()
-    findWithDecryption.mockReset()
+    findWithDecryption.mockReset().mockResolvedValue([])
+  })
+
+  it.each([
+    [receive, 'quantity'],
+    [adjust, 'delta'],
+    [cycleCount, 'countedQuantity'],
+  ] as const)('locks and validates the serial before increasing stock through %s', async (target, field) => {
+    const em = createEm(true)
+    mockLookups(serialTracked, null)
+    await expect(run(target, { [field]: 1, serialNumber: ' SN-001 ' }, em)).rejects.toMatchObject({
+      status: 422, body: { error: 'duplicate_serial' },
+    })
+    const serialLocks = em.execute.mock.calls.filter(([sql]) => sql.includes('order by lock_key'))
+    expect(serialLocks).toHaveLength(1)
+    expect(serialLocks[0][1]).toEqual([`wms:active-serial:${ORG}:${TENANT}:${VARIANT_ID}:SN-001`])
+    expect(em.execute).toHaveBeenCalledWith(
+      expect.stringContaining('quantity_on_hand > 0'),
+      [ORG, TENANT, VARIANT_ID, 'SN-001'],
+    )
+    expect(em.create.mock.calls.filter(([entity]) => entity === InventoryMovement)).toHaveLength(0)
+  })
+
+  it.each([
+    [receive, { quantity: 2 }],
+    [receive, { quantity: 0.5 }],
+    [adjust, { delta: 2 }],
+    [cycleCount, { countedQuantity: 2 }],
+  ] as const)('refuses to create multiple or fractional units per serial through %s', async (target, overrides) => {
+    const em = createEm()
+    mockLookups(serialTracked, null)
+    await expect(run(target, { ...overrides, serialNumber: 'SN-001' }, em)).rejects.toMatchObject({
+      status: 422, body: { error: 'invalid_serial_quantity' },
+    })
+    expect(em.create.mock.calls.filter(([entity]) => entity === InventoryMovement)).toHaveLength(0)
   })
 
   it.each([
@@ -216,7 +257,6 @@ describe('wms inventory adjust / cycle-count lot and serial tracking', () => {
         }
         return null
       }
-      if (entity === InventoryBalance) return null
       return null
     })
 

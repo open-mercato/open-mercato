@@ -144,6 +144,9 @@ async function advanceToReviewStep(countedQuantity = '0', assigneeId?: string): 
   fireEvent.change(screen.getByPlaceholderText('Select location'), {
     target: { value: UUID_LOCATION },
   })
+  fireEvent.change(screen.getByRole('spinbutton'), {
+    target: { value: countedQuantity },
+  })
   await waitFor(() =>
     expect(
       (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
@@ -151,9 +154,6 @@ async function advanceToReviewStep(countedQuantity = '0', assigneeId?: string): 
   )
   await act(async () => {
     await Promise.resolve()
-  })
-  fireEvent.change(screen.getByRole('spinbutton'), {
-    target: { value: countedQuantity },
   })
   fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
 
@@ -180,6 +180,18 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
       result: { ok: true, adjustmentDelta: '0', movementId: null },
       response: { ok: true, status: 200 },
     })
+  })
+
+  it('localizes incomplete setup validation instead of showing raw zod messages', async () => {
+    render(<CycleCountWizardDialog open onOpenChange={jest.fn()} access={access} />)
+    await act(async () => { await Promise.resolve() })
+
+    fireEvent.submit(screen.getByRole('button', { name: 'Start counting' }).closest('form')!)
+
+    expect(await screen.findByText('Select a warehouse first.')).toBeTruthy()
+    expect(screen.getByText('Select zone')).toBeTruthy()
+    expect(screen.getByText('Enter a whole number of at least one.')).toBeTruthy()
+    expect(screen.queryByText(/Invalid UUID|Too small/)).toBeNull()
   })
 
   it('does not pre-fill the Reason field with the internal cycle_count code', async () => {
@@ -224,6 +236,7 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
     fireEvent.change(screen.getByPlaceholderText('Select location'), {
       target: { value: UUID_LOCATION },
     })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
     await waitFor(() =>
       expect(
         (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
@@ -343,6 +356,7 @@ describe('CycleCountWizardDialog reference id per posted line (issue #11344)', (
     await screen.findByPlaceholderText('Select lot (optional)')
     fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
     fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
     await waitFor(() =>
       expect((screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled).toBe(false),
     )

@@ -8,6 +8,8 @@ import {
   asnUpdateSchema,
   inventoryAdjustSchema,
   inventoryCycleCountSchema,
+  inventoryMoveSchema,
+  inventoryReceiveSchema,
   productInventoryProfileCreateSchema,
   putawayTaskCompleteSchema,
   putawayTaskCreateFromBalanceSchema,
@@ -29,6 +31,42 @@ describe('wms validator rules', () => {
     tenantId: '11111111-1111-4111-8111-111111111111',
     organizationId: '22222222-2222-4222-8222-222222222222',
   }
+
+  const stock = {
+    ...scoped,
+    warehouseId: '11111111-1111-4111-8111-111111111111',
+    locationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    catalogVariantId: '22222222-2222-4222-8222-222222222222',
+    reason: 'Stocktake',
+    referenceType: 'manual',
+    referenceId: '33333333-3333-4333-8333-333333333333',
+    performedBy: '44444444-4444-4444-8444-444444444444',
+  }
+
+  it.each([null, undefined, '', '  ', false, true, [], [1], '0x10', '1e-500', '1.00001'].map((countedQuantity) => ({ countedQuantity })))(
+    'rejects a count that cannot be represented as a stock quantity (%j)',
+    ({ countedQuantity }) => {
+      expect(inventoryCycleCountSchema.safeParse({ ...stock, countedQuantity }).success).toBe(false)
+    },
+  )
+
+  it.each([0, '0', '0.0000'])('keeps an explicit zero count (%j)', (countedQuantity) => {
+    expect(inventoryCycleCountSchema.parse({ ...stock, countedQuantity }).countedQuantity).toBe(0)
+  })
+
+  it('normalizes empty serials without changing meaningful serial case', () => {
+    const receive = (serialNumber: string) => inventoryReceiveSchema.parse({ ...stock, quantity: 1, serialNumber })
+    expect(receive('   ').serialNumber).toBeUndefined()
+    expect(receive(' Sn-A ').serialNumber).toBe('Sn-A')
+  })
+
+  it('rejects a self-transfer even with different UUID case and rejects sub-precision transfers', () => {
+    const move = { ...stock, fromLocationId: stock.locationId, toLocationId: stock.referenceId, quantity: 0.0001 }
+    expect(inventoryMoveSchema.safeParse(move).success).toBe(true)
+    expect(inventoryMoveSchema.safeParse({ ...move, toLocationId: stock.locationId.toUpperCase() }).success).toBe(false)
+    expect(inventoryMoveSchema.safeParse({ ...move, quantity: 0.00005 }).success).toBe(false)
+    expect(inventoryAdjustSchema.safeParse({ ...stock, delta: '-0.00005' }).success).toBe(false)
+  })
 
   it('rejects expiration tracking profiles unless FEFO is selected', () => {
     expect(() =>

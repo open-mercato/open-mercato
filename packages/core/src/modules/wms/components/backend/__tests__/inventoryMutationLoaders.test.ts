@@ -9,6 +9,7 @@ import {
   fetchBalanceAvailable,
   fetchBalanceOnHand,
   fetchCycleCountOnHand,
+  fetchCycleCountScopeEstimate,
   hasStagingLocations,
   loadAssigneeOptions,
   loadInventoryProfileForVariant,
@@ -82,6 +83,75 @@ describe('cycle count serial numbers (issue #11339)', () => {
     const queue = await buildCycleCountScopeQueue({ warehouseId: 'wh-1', fromLocationId: 'loc-1' })
 
     expect(queue.map((item) => item.serialNumber)).toEqual(['SN-1', null])
+  })
+})
+
+describe('cycle count range pagination', () => {
+  const locations = Array.from({ length: 1001 }, (_, index) => ({ id: 'loc-' + index, code: 'BIN-' + index }))
+  const balances = Array.from({ length: 2001 }, (_, index) => ({
+    location_id: index === 2000 ? 'loc-1000' : 'loc-0',
+    catalog_variant_id: 'sku-' + index,
+    quantity_on_hand: 1,
+  }))
+  const scope = { warehouseId: 'wh', fromLocationId: 'loc-1000', toLocationId: 'loc-1000' }
+
+  function mockPages(failedPage?: string) {
+    mockApiCall.mockReset()
+    mockApiCall.mockImplementation(async (url: string) => {
+      const params = new URLSearchParams(url.split('?')[1])
+      const offset = (Number(params.get('page')) - 1) * 100
+      const isLocation = url.startsWith('/api/wms/locations?')
+      if (offset === 100 && url.includes(failedPage ?? 'never')) {
+        return { ok: false, status: 500 } as ApiCallResult
+      }
+      return listResult((isLocation ? locations : balances).slice(offset, offset + 100))
+    })
+  }
+
+  it('resolves a single bin beyond 1,000 without opening the range', async () => {
+    mockPages()
+    await expect(fetchCycleCountScopeEstimate(scope)).resolves.toEqual({ expectedSkus: 1, binCount: 1 })
+    await expect(buildCycleCountScopeQueue(scope)).resolves.toEqual([
+      expect.objectContaining({ locationId: 'loc-1000', catalogVariantId: 'sku-2000' }),
+    ])
+    for (const [url] of mockApiCall.mock.calls) {
+      const params = new URLSearchParams(String(url).split('?')[1])
+      expect(params.get('pageSize')).toBe('100')
+      expect(params.get('warehouseId')).toBe('wh')
+      expect(params.get('sortDir')).toBe('asc')
+      if (String(url).includes('/locations?')) {
+        expect(params.get('ids')).toBe('loc-1000')
+      } else {
+        expect(params.get('locationId')).toBe('loc-1000')
+        expect(params.get('sortField')).toBe('createdAt')
+      }
+    }
+  })
+
+  it('uses the same complete balances for estimates and queues beyond 2,000', async () => {
+    mockPages()
+    const fullRange = { ...scope, fromLocationId: 'loc-0' }
+    await expect(fetchCycleCountScopeEstimate(fullRange)).resolves.toEqual({ expectedSkus: 2001, binCount: 1001 })
+    await expect(buildCycleCountScopeQueue(fullRange)).resolves.toHaveLength(2001)
+  })
+
+  it.each(['/locations?', '/balances?'])('rejects both views when page 2 fails on %s', async (endpoint) => {
+    mockPages(endpoint)
+    await expect(fetchCycleCountScopeEstimate(scope)).rejects.toMatchObject({ name: 'ScopeEstimateError' })
+    await expect(buildCycleCountScopeQueue(scope)).rejects.toMatchObject({ name: 'ScopeQueueError' })
+  })
+
+  it('rejects missing endpoints before reading balances', async () => {
+    mockPages()
+    const missing = { ...scope, toLocationId: 'removed' }
+    await expect(fetchCycleCountScopeEstimate(missing)).rejects.toMatchObject({ name: 'ScopeEstimateError' })
+    await expect(buildCycleCountScopeQueue(missing)).rejects.toMatchObject({ name: 'ScopeQueueError' })
+    expect(mockApiCall.mock.calls.some(([url]) => String(url).includes('/balances?'))).toBe(false)
+  })
+
+  it('rejects an incomplete page instead of interpreting it as an empty range', async () => {
+    mockApiCall.mockResolvedValueOnce({ ok: true, status: 200, result: {} } as ApiCallResult)
+    await expect(buildCycleCountScopeQueue(scope)).rejects.toMatchObject({ name: 'ScopeQueueError' })
   })
 })
 
@@ -376,6 +446,34 @@ describe('loadInventoryProfileForVariant', () => {
 })
 
 describe('fetchBalanceAvailable', () => {
+  const source = { warehouseId: 'wh-1', locationId: 'bin-1', catalogVariantId: 'variant-1', lotId: 'lot-a' }
+
+  it.each([false, true])('selects the exact serial with unnumbered stock present = %s', async (mixed) => {
+    const unnumbered = { lot_id: 'lot-a', serial_number: null, quantity_available: 3 }
+    mockApiCall.mockResolvedValue(listResult([
+      ...(mixed ? [unnumbered] : []),
+      { lot_id: 'lot-a', serial_number: 'SN-123', quantity_available: 1 },
+    ]))
+    await expect(fetchBalanceAvailable({ ...source, serialNumber: 'SN-123' })).resolves.toBe(1)
+    expect(mockApiCall).toHaveBeenCalledWith(expect.stringContaining('serialNumber=SN-123'))
+    if (mixed) await expect(fetchBalanceAvailable({ ...source, serialNumber: null })).resolves.toBe(3)
+  })
+
+  it('finds unnumbered stock behind a full page of serials without using the first serial', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(listResult(Array.from({ length: 100 }, (_, index) => ({
+        lot_id: 'lot-a', serial_number: 'SN-' + index, quantity_available: 1,
+      }))))
+      .mockResolvedValueOnce(listResult([{ lot_id: 'lot-a', serial_number: null, quantity_available: 3 }]))
+    await expect(fetchBalanceAvailable({ ...source, serialNumber: null })).resolves.toBe(3)
+    expect(mockApiCall).toHaveBeenLastCalledWith(expect.stringContaining('page=2'))
+  })
+
+  it('refuses to fall back to another serial in the same lot', async () => {
+    mockApiCall.mockResolvedValue(listResult([{ lot_id: 'lot-a', serial_number: 'SN-2', quantity_available: 1 }]))
+    await expect(fetchBalanceAvailable({ ...source, serialNumber: 'SN-123' })).rejects.toBeInstanceOf(BalanceLookupError)
+  })
+
   beforeEach(() => {
     mockApiCall.mockReset()
   })
