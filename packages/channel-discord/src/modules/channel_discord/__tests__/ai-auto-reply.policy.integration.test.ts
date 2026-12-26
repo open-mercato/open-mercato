@@ -221,13 +221,8 @@ describe('channel_discord auto-reply — the subscriber against the real runtime
   })
 
   function makeCtx() {
-    // The policy repository reads the override directly. The subscriber and
-    // outcome recorder each fork a manager for the same in-memory fixture.
-    const em = {
-      findOne: jest.fn(async () => null),
-      count: jest.fn(async () => 0),
-      fork: jest.fn().mockReturnThis(),
-    }
+    const forked = { findOne: jest.fn(async () => null), count: jest.fn(async () => 0) }
+    const em = { fork: () => forked, findOne: forked.findOne }
     const commandBus = { execute: jest.fn(async () => ({ result: { id: 'reply-msg', threadId: null } })) }
     const resolve = jest.fn((name: string) => {
       if (name === 'em') return em
@@ -235,7 +230,7 @@ describe('channel_discord auto-reply — the subscriber against the real runtime
       if (name === 'commandBus') return commandBus
       throw new Error(`no binding for ${name}`)
     })
-    return { ctx: { resolve }, commandBus }
+    return { ctx: { resolve }, commandBus, forked }
   }
 
   const payload = {
@@ -270,6 +265,36 @@ describe('channel_discord auto-reply — the subscriber against the real runtime
     expect(commandId).toBe('messages.messages.compose')
     expect(args.input.body).toBe(modelReply.reply)
     expect(args.input.visibility).toBe('public')
+  })
+
+  it('does not reply when the real runtime cannot read operator overrides', async () => {
+    findOne
+      .mockResolvedValueOnce({
+        id: 'c-1',
+        userId: null,
+        channelState: { aiAutoReplyEnabled: true, aiAgentId: CHANNEL_DISCORD_AUTO_REPLY_AGENT_ID },
+      })
+      .mockResolvedValueOnce({
+        id: 'm-1',
+        threadId: 'thread-1',
+        subject: 'Discord',
+        type: 'channel.discord',
+        body: 'What are your opening hours?',
+      })
+    const { ctx, commandBus, forked } = makeCtx()
+    forked.findOne.mockImplementationOnce(async () => {
+      throw new Error('[internal] Test operator override lookup unavailable')
+    })
+
+    await expect(handler(payload, ctx)).resolves.toBeUndefined()
+
+    expect(forked.findOne).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+      agentId: CHANNEL_DISCORD_AUTO_REPLY_AGENT_ID,
+      deletedAt: null,
+    }))
+    expect(commandBus.execute).not.toHaveBeenCalled()
   })
 
   it('no-ops when the configured agent is one the real policy refuses', async () => {
