@@ -53,6 +53,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
+import { checkAuthRateLimit } from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/magic-link/request'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -81,6 +82,7 @@ describe('customer /api/customer_accounts/magic-link/request — token delivery'
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+<<<<<<< HEAD
     expect(mockCreateToken).toHaveBeenCalledWith(userId, tenantId)
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
     expect(mockSendEmail).toHaveBeenCalledWith({
@@ -90,6 +92,16 @@ describe('customer /api/customer_accounts/magic-link/request — token delivery'
       email: 'buyer@example.com',
       rawToken: 'raw-one-time-token',
     })
+=======
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
+      compoundIdentifier: 'buyer@example.com',
+    }))
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.not.objectContaining({
+      accountConfig: expect.anything(),
+    }))
+    expect(mockEnqueue).toHaveBeenCalledTimes(1)
+    expect(mockEnqueue).toHaveBeenCalledWith({ email: 'buyer@example.com', tenantId, locale: 'en' })
+>>>>>>> 5c10918d63 (fix(auth): group IPv6 /64 prefixes and add per-account and recipient rate limits (#13907) (#14226))
   })
 
   it('never puts the raw token on the event bus', async () => {
@@ -108,8 +120,19 @@ describe('customer /api/customer_accounts/magic-link/request — token delivery'
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+<<<<<<< HEAD
     expect(mockCreateToken).not.toHaveBeenCalled()
     expect(mockSendEmail).not.toHaveBeenCalled()
+=======
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
+      compoundIdentifier: 'nobody@example.com',
+    }))
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.not.objectContaining({
+      accountConfig: expect.anything(),
+    }))
+    expect(mockEnqueue).toHaveBeenCalledTimes(1)
+    expect(mockEnqueue).toHaveBeenCalledWith({ email: 'nobody@example.com', tenantId, locale: 'en' })
+>>>>>>> 5c10918d63 (fix(auth): group IPv6 /64 prefixes and add per-account and recipient rate limits (#13907) (#14226))
   })
 
   it('logs, reports and still answers 200 when email delivery fails', async () => {
