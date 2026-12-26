@@ -1284,22 +1284,26 @@ export async function applyInventoryMoveInTransaction(
       location: { $in: [input.fromLocationId, input.toLocationId] },
       catalogVariantId: input.catalogVariantId,
       lot: input.lotId ?? null,
-      serialNumber: input.serialNumber ?? null,
+      ...inventorySerialFilter(input.serialNumber),
       deletedAt: null,
     },
     { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { createdAt: 'asc', id: 'asc' } },
     scope,
   )
-  const balanceLocationId = (balance: InventoryBalance) =>
-    typeof balance.location === 'string' ? balance.location : balance.location.id
-  const sourceBalance =
-    existingBalances.find((balance) => balanceLocationId(balance) === input.fromLocationId) ?? null
+  const balancesByLocation = new Map<string, InventoryBalance>()
+  for (const balance of existingBalances) {
+    const locationId = (typeof balance.location === 'string' ? balance.location : balance.location.id).toLowerCase()
+    if (balancesByLocation.has(locationId)) {
+      throw new CrudHttpError(409, { error: 'duplicate_balance' })
+    }
+    balancesByLocation.set(locationId, balance)
+  }
+  const sourceBalance = balancesByLocation.get(input.fromLocationId.toLowerCase())
   if (!sourceBalance) {
     throw new CrudHttpError(409, { error: 'insufficient_stock' })
   }
   const sourceBalanceAction = 'updated' as const
-  const existingTargetBalance =
-    existingBalances.find((balance) => balanceLocationId(balance) === input.toLocationId) ?? null
+  const existingTargetBalance = balancesByLocation.get(input.toLocationId.toLowerCase())
   let targetBalance: InventoryBalance
   let targetBalanceAction: 'created' | 'updated'
   if (existingTargetBalance) {
