@@ -1,3 +1,4 @@
+import { withQueueRotation } from '@open-mercato/enterprise-queue-encryption'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, rename, realpath, unlink } from 'node:fs/promises'
@@ -127,12 +128,17 @@ async function readLockRunId(path: string): Promise<string | undefined> {
 
 export function createEnterpriseRotationProtection(options: RotationCoordinatorOptions): RotationProtectionService {
   return {
+    queueGateVersion: 1,
+    async previewQueues(context) {
+      await withQueueRotation({ ...context, dryRun: true }, async () => {})
+    },
     async protect(context, operation) {
       const startedAt = Date.now()
       if (context.entityManager?.isInTransaction?.() || context.entityManager?.getTransactionContext?.()) throw new Error('[internal] ROTATION_ACTIVE_TRANSACTION_UNSUPPORTED')
       if (context.dryRun) throw new Error('[internal] ROTATION_MUTATING_COORDINATOR_IN_DRY_RUN')
       options.signal?.throwIfAborted()
       await options.assertEntitlement()
+      const runProtected = async () => {
       await ownerDirectory(options.artifactRoot); await ownerDirectory(options.trustRoot)
       const artifactRoot = await realpath(options.artifactRoot); const trustRoot = await realpath(options.trustRoot)
       const nested = relative(artifactRoot, trustRoot)
@@ -350,6 +356,9 @@ export function createEnterpriseRotationProtection(options: RotationCoordinatorO
         await lock.close()
         await unlink(lockPath)
       }
+      }
+      if (process.env.OM_ENABLE_ENTERPRISE_MODULES || context.queueHold) return withQueueRotation(context, runProtected)
+      return runProtected()
     },
   }
 }

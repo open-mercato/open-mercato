@@ -1,3 +1,4 @@
+import { withQueueRotation } from '@open-mercato/enterprise-queue-encryption'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -27,6 +28,10 @@ export function hasCommercialRotationRights(environment: NodeJS.ProcessEnv = pro
 
 export function createConfiguredRotationProtection(environment: NodeJS.ProcessEnv = process.env): RotationProtectionService {
   return {
+    queueGateVersion: 1,
+    async previewQueues(context) {
+      await withQueueRotation({ ...context, dryRun: true }, async () => {})
+    },
     async protect(context, operation) {
       const { translate } = await resolveTranslations()
       const presentation = createRotationPresentation(context, translate, environment)

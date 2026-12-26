@@ -49,6 +49,7 @@ import {
   QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS,
   QueuePayloadOpenError,
   createHostCodec,
+  protectedCoalesceKey,
   type StoredQueueJob,
 } from '@open-mercato/queue-provider-kit/payload-encryption'
 
@@ -946,9 +947,10 @@ export function createAsyncQueue<T = unknown>(
   }
 
   async function publish(data: T, options?: EnqueueOptions): Promise<string> {
-    const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
+    const requestedKey = resolveCoalesceKey(data, options, coalesceBy)
     const id = options?.jobId ?? crypto.randomUUID()
     const storedPayload = await payloadCodec.store(data, id)
+    const coalesceKey = protectedCoalesceKey(requestedKey, storedPayload)
     const queue = await getQueue()
     // When bullmq-otel handles propagation, don't also attach our carrier.
     const telemetry = await getQueueTelemetry()
@@ -996,7 +998,7 @@ export function createAsyncQueue<T = unknown>(
     bullWorker = new Worker<StoredQueueJob<T>>(
       name,
       async (job, token) => {
-        let jobData: ReturnType<typeof payloadCodec.open>
+        let jobData: Awaited<ReturnType<typeof payloadCodec.open>>
         try {
           jobData = await payloadCodec.open(job.data)
         } catch (error) {

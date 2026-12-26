@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { resolve as resolvePath } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -100,6 +101,12 @@ export async function queueProtection(): Promise<QueueProtection | undefined> {
     }).catch(() => { throw new Error('[internal] QUEUE_PROTECTION_NOT_READY') })
   }
   return host[slot]
+}
+
+export function protectedCoalesceKey<T>(key: string | undefined, stored: StoredPayload<T>): string | undefined {
+  if (!key || !stored.sealedPayload?.startsWith('omq:')) return key
+  const scope = stored.payload as StoredScope
+  return createHash('sha256').update(JSON.stringify([scope.tenantId, scope.organizationId, key])).digest('hex')
 }
 
 export function createHostCodec<T>(queue: string, provider: string) {

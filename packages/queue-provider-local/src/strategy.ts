@@ -45,6 +45,7 @@ import {
   QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS,
   QueuePayloadOpenError,
   createHostCodec,
+  protectedCoalesceKey,
   type StoredQueueJob,
 } from '@open-mercato/queue-provider-kit/payload-encryption'
 
@@ -707,9 +708,10 @@ export function createLocalQueue<T = unknown>(
     // Payload-free job type for the status dashboard (same contract as the async strategy).
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
     const metadata = jobType ? { ...(attributedMetadata ?? {}), jobType } : attributedMetadata
-    const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
+    const requestedKey = resolveCoalesceKey(data, options, coalesceBy)
     const id = options?.jobId ?? generateId()
     const storedPayload = await payloadCodec.store(data, id)
+    const coalesceKey = protectedCoalesceKey(requestedKey, storedPayload)
     const job: StoredJob<T> = {
       id,
       ...storedPayload,
@@ -1499,9 +1501,9 @@ export function createLocalQueue<T = unknown>(
     strategy: 'local',
     enqueue,
     process,
-    clear,
-    removeQueuedJobsByScope,
-    pruneFailed,
+    clear: () => payloadCodec.admit(baseDir, clear),
+    removeQueuedJobsByScope: scope => payloadCodec.admit(baseDir, () => removeQueuedJobsByScope(scope)),
+    pruneFailed: options => payloadCodec.admit(baseDir, () => pruneFailed(options)),
     close,
     getJobCounts,
     getProcessingStats,

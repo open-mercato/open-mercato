@@ -34,11 +34,15 @@ export type RotationProtectionContext = {
   dryRun: boolean
   entityManager: EntityManager
   previousKey: string | null
+  queueHold?: import('../maintenance/types').MaintenanceHold | null
+  discardQueueStdin?: boolean
   systemScopedEntityIds?: readonly string[]
   systemRotationMaps?: readonly ModuleEncryptionMap[]
 }
 
 export interface RotationProtectionService {
+  readonly queueGateVersion?: 1
+  previewQueues?(context: RotationProtectionContext): Promise<void>
   protect(
     context: RotationProtectionContext,
     operation: (providers?: RotationKeyProviders) => Promise<void>,

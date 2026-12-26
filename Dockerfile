@@ -162,6 +162,7 @@ COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-d
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
+COPY packages/enterprise-queue-encryption/package.json ./packages/enterprise-queue-encryption/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
 COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
@@ -391,6 +392,7 @@ COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-d
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY packages/enterprise-queue-kafka/package.json ./packages/enterprise-queue-kafka/
+COPY packages/enterprise-queue-encryption/package.json ./packages/enterprise-queue-encryption/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
 COPY packages/enterprise-queue-rabbitmq/package.json ./packages/enterprise-queue-rabbitmq/
 COPY packages/enterprise-rate-limit-aws-elasticache/package.json ./packages/enterprise-rate-limit-aws-elasticache/
