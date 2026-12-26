@@ -39,6 +39,7 @@ type EvidenceSubmissionRecord = {
   commodity: EudrCommodity
   productMappingId: string | null
   statementId: string | null
+  statementIsDraft?: boolean
   plotIds?: string[]
   originCountry: string | null
   geolocation: Record<string, unknown> | null
@@ -209,7 +210,7 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
         const { statementId } = items[0]
         const linked = statementId ? (await loadSubmissionStatements([statementId])).get(statementId) : null
         if (cancelled) return
-        setStatementStatus(linked?.status ?? null)
+        setStatementStatus(linked?.status ?? (items[0].statementIsDraft ? 'draft' : null))
         setRecord(items[0])
         setLockUpdatedAt(items[0].updatedAt ?? null)
       } catch {
