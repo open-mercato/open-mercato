@@ -47,6 +47,11 @@ type ScheduleSnapshot = {
   lastRunAt: Date | null
 }
 
+async function scheduleNotFoundError(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(404, { error: translate('scheduler.error.not_found', 'Schedule not found') })
+}
+
 /**
  * Load a schedule snapshot
  */
@@ -526,9 +531,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
     const em = ctx.container.resolve<EntityManager>('em').fork()
 
     const schedule = await em.findOne(ScheduledJob, { id: input.id, deletedAt: null })
-    if (!schedule) {
-      throw new Error('Schedule not found')
-    }
+    if (!schedule) throw await scheduleNotFoundError()
 
     if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
@@ -774,9 +777,7 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
     const em = ctx.container.resolve<EntityManager>('em').fork()
 
     const schedule = await em.findOne(ScheduledJob, { id: input.id, deletedAt: null })
-    if (!schedule) {
-      throw new Error('Schedule not found')
-    }
+    if (!schedule) throw await scheduleNotFoundError()
 
     if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
     if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
