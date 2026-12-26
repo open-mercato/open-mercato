@@ -2,7 +2,6 @@ import { LockMode, type FilterQuery, type RequiredEntityData } from '@mikro-orm/
 import { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { SsoConfig, ScimToken, SsoDomainProof } from '../data/entities'
 import type { SsoConfigAdminCreateInput, SsoConfigAdminUpdateInput, SsoConfigListQuery } from '../data/validators'
@@ -117,7 +116,6 @@ const inFlightDomainChecks = new Set<string>()
 export class SsoConfigService {
   constructor(
     private em: EntityManager,
-    private tenantEncryptionService: TenantDataEncryptionService,
     private ssoProviderRegistry: SsoProviderRegistry,
     private ssoAuthorizationService?: SsoAuthorizationService,
     private ssoDnsTxtResolver?: DnsTxtResolver,
@@ -203,13 +201,6 @@ export class SsoConfigService {
         appRoleMappings: input.appRoleMappings ?? {},
       } as SsoConfig, scope)
 
-      const encrypted = await this.tenantEncryptionService.encryptEntityPayload(
-        'SsoConfig',
-        { clientSecretEnc: input.clientSecret },
-        tenId,
-        orgId,
-      )
-
       const config = tx.create(SsoConfig, {
         name: input.name,
         tenantId: tenId,
@@ -217,7 +208,7 @@ export class SsoConfigService {
         protocol: input.protocol,
         issuer: input.issuer,
         clientId: input.clientId,
-        clientSecretEnc: encrypted.clientSecretEnc as string,
+        clientSecretEnc: input.clientSecret,
         allowedDomains: domains,
         jitEnabled: input.jitEnabled,
         autoLinkByEmail: input.autoLinkByEmail,
@@ -268,13 +259,7 @@ export class SsoConfigService {
       if (input.mfaAssuranceAmrValues !== undefined) config.mfaAssuranceAmrValues = normalizeAssuranceValues(input.mfaAssuranceAmrValues)
 
       if (input.clientSecret !== undefined) {
-        const encrypted = await this.tenantEncryptionService.encryptEntityPayload(
-          'SsoConfig',
-          { clientSecretEnc: input.clientSecret },
-          config.tenantId,
-          config.organizationId,
-        )
-        config.clientSecretEnc = encrypted.clientSecretEnc as string
+        config.clientSecretEnc = input.clientSecret
       }
 
       await tx.flush()
