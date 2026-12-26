@@ -579,6 +579,7 @@
   "wms.backend.inventory.import.errors.alreadyApplying": "This import is already running. Wait for it to finish before changing the rows.",
   "wms.backend.inventory.import.errors.apply": "Import failed.",
   "wms.backend.inventory.import.errors.csvFileRequired": "CSV file is required.",
+  "wms.backend.inventory.import.errors.csvFileTooLarge": "CSV file exceeds the maximum upload size.",
   "wms.backend.inventory.import.errors.file": "Choose a CSV file first.",
   "wms.backend.inventory.import.errors.jobNotFound": "Import job not found.",
   "wms.backend.inventory.import.errors.scope": "Select organization scope before importing.",

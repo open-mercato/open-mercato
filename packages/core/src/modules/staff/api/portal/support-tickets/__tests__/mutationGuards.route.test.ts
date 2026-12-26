@@ -69,6 +69,7 @@ jest.mock('../../../../lib/support/supportActivity', () => ({
 import { POST as createTicket } from '../route'
 import { POST as replyOnTicket } from '../[id]/messages/route'
 import { POST as uploadAttachment } from '../[id]/attachments/route'
+import * as uploadLimits from '@open-mercato/core/modules/attachments/lib/upload-limits'
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
@@ -110,7 +111,7 @@ beforeEach(() => {
   mockLoadOwnedTicket.mockResolvedValue({ task: { id: TASK_ID } })
   mockResolveCustomerDisplay.mockResolvedValue({ displayName: 'Acme', kind: 'company' })
   mockLoadPortalAttachmentsApi.mockResolvedValue({
-    isMultipartRequestWithinUploadLimit: () => true,
+    ...uploadLimits,
     isScopedAttachmentUploadError: () => false,
   })
 })
@@ -230,6 +231,93 @@ describe('portal support ticket attachment upload', () => {
     expect(mockUpload).not.toHaveBeenCalled()
     expect(mockRunAfterSuccess).not.toHaveBeenCalled()
     expect(mockEmitAttachmentActivity).not.toHaveBeenCalled()
+  })
+
+  describe('upload size limit (#13991)', () => {
+    const MAX_UPLOAD_MB = 1
+    const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+    const BOUNDARY = '----om-support-upload-limit'
+    const encoder = new TextEncoder()
+    const originalMaxUpload = process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
+
+    beforeAll(() => {
+      process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = String(MAX_UPLOAD_MB)
+    })
+
+    afterAll(() => {
+      if (originalMaxUpload === undefined) delete process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
+      else process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = originalMaxUpload
+    })
+
+    function chunkedUpload(fileBytes: number, headers: Record<string, string> = {}) {
+      const parts: Uint8Array[] = [encoder.encode(
+        `--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="scan.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+      )]
+      const chunkBytes = 64 * 1024
+      for (let sent = 0; sent < fileBytes; sent += chunkBytes) {
+        parts.push(new Uint8Array(Math.min(chunkBytes, fileBytes - sent)).fill(0x41))
+      }
+      parts.push(encoder.encode(`\r\n--${BOUNDARY}--\r\n`))
+      const totalBytes = parts.reduce((sum, part) => sum + part.byteLength, 0)
+      const progress = { pulledBytes: 0, totalBytes }
+      let index = 0
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (index >= parts.length) {
+            controller.close()
+            return
+          }
+          progress.pulledBytes += parts[index].byteLength
+          controller.enqueue(parts[index])
+          index += 1
+        },
+      })
+      const request = new Request(url, {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}`, ...headers },
+        body,
+        duplex: 'half',
+      } as RequestInit & { duplex: 'half' })
+      return { request, progress }
+    }
+
+    it('answers 413 for a chunked body over the limit and stops reading it near the limit', async () => {
+      passGuards()
+      const { request, progress } = chunkedUpload(MAX_UPLOAD_BYTES * 6)
+      expect(request.headers.get('content-length')).toBeNull()
+
+      const response = await uploadAttachment(request)
+
+      expect(response.status).toBe(413)
+      expect(await response.json()).toMatchObject({ ok: false, error: 'Attachment exceeds the maximum upload size.' })
+      expect(progress.pulledBytes).toBeLessThan(progress.totalBytes / 2)
+      expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+      expect(mockUpload).not.toHaveBeenCalled()
+    })
+
+    it('answers 413 from the declared length before reading the body', async () => {
+      passGuards()
+      const { request, progress } = chunkedUpload(1024, { 'content-length': String(MAX_UPLOAD_BYTES * 6) })
+
+      const response = await uploadAttachment(request)
+
+      expect(response.status).toBe(413)
+      expect(progress.pulledBytes).toBeLessThan(64 * 1024)
+      expect(mockUpload).not.toHaveBeenCalled()
+    })
+
+    it('still stores a chunked file within the limit with its exact bytes', async () => {
+      passGuards()
+      mockUpload.mockResolvedValue({ id: ATTACHMENT_ID, fileName: 'scan.bin' })
+      const fileBytes = MAX_UPLOAD_BYTES - 1024
+      const { request } = chunkedUpload(fileBytes)
+
+      const response = await uploadAttachment(request)
+
+      expect(response.status).toBe(201)
+      expect(mockUpload).toHaveBeenCalledTimes(1)
+      expect(mockUpload.mock.calls[0][0].buffer.length).toBe(fileBytes)
+    })
   })
 
   it('keeps the upload invocation open until activity delivery completes', async () => {
