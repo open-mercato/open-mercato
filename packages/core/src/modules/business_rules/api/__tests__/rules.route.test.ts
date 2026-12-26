@@ -542,6 +542,11 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(body.error).toBe(expected)
       expect(body.error).not.toBe(enStrings['business_rules.errors.duplicateRuleId'].replace('{{ruleId}}', 'QA_DUP_1'))
       expect(body.fieldErrors).toEqual({ ruleId: expected })
+      expect(mockEm.findOne).toHaveBeenCalledWith(
+        expect.anything(),
+        { ruleId: 'QA_DUP_1', tenantId: validTenantId, organizationId: validOrgId },
+        { fields: ['id', 'deletedAt'] },
+      )
       expect(mockLogger.error).not.toHaveBeenCalled()
     })
   })
@@ -790,6 +795,16 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       const expected = enStrings['business_rules.errors.duplicateDeletedRuleId'].replace('{{ruleId}}', 'RULE-DELETED')
       expect(body.error).toBe(expected)
       expect(body.fieldErrors).toEqual({ ruleId: expected })
+      expect(mockEm.findOne).toHaveBeenLastCalledWith(
+        expect.anything(),
+        {
+          ruleId: 'RULE-DELETED',
+          tenantId: validTenantId,
+          organizationId: validOrgId,
+          id: { $ne: existingRule.id },
+        },
+        { fields: ['id', 'deletedAt'] },
+      )
       expect(mockLogger.error).not.toHaveBeenCalled()
     })
 

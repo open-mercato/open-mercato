@@ -27,7 +27,7 @@ type Translator = Awaited<ReturnType<typeof resolveTranslations>>['t']
 
 async function hasDeletedRuleWithRuleId(
   container: Awaited<ReturnType<typeof createRequestContainer>>,
-  tenantId: string,
+  scope: { tenantId: string; organizationId: string },
   ruleId: string,
   excludeId: string | null,
 ): Promise<boolean> {
@@ -35,14 +35,25 @@ async function hasDeletedRuleWithRuleId(
   try {
     const em = container.resolve<EntityManager | undefined>('em')
     if (!em || typeof em.findOne !== 'function') return false
+    // Fork a clean EntityManager outside the rolled-back write transaction.
     const lookupEm = typeof em.fork === 'function' ? em.fork() : em
-    const existing = await lookupEm.findOne(BusinessRule, {
-      ruleId,
-      tenantId,
-      ...(excludeId ? { id: { $ne: excludeId } } : {}),
-    })
+    const existing = await lookupEm.findOne(
+      BusinessRule,
+      {
+        ruleId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        ...(excludeId ? { id: { $ne: excludeId } } : {}),
+      },
+      { fields: ['id', 'deletedAt'] },
+    )
     return Boolean(existing && existing.deletedAt != null)
-  } catch {
+  } catch (lookupError) {
+    logger.warn('Failed to inspect deleted rule conflict state', { err: lookupError })
+    getTelemetryRuntime()?.reportError(lookupError, {
+      module: 'business_rules',
+      code: 'business_rules.duplicate_lookup_failed',
+    })
     return false
   }
 }
@@ -129,6 +140,9 @@ export async function runBusinessRuleWrite(req: Request, commandId: keyof Return
         beforeTransactionalWrite: async (_em, effective) => {
           if (!isRecord(effective) || (isMember && effective.ruleSetId !== ruleSetId)
             || (operation !== 'create' && effective[idKey] !== resourceId)) throw forbidden()
+          if (typeof effective.ruleId === 'string') {
+            submittedRuleId = effective.ruleId
+          }
         },
       },
     })
@@ -155,7 +169,7 @@ export async function runBusinessRuleWrite(req: Request, commandId: keyof Return
         const excludeId = operation === 'update' && typeof resourceId === 'string' ? resourceId : null
         const isDeletedConflict = await hasDeletedRuleWithRuleId(
           container,
-          scope.tenantId,
+          scope,
           conflictingRuleId,
           excludeId,
         )

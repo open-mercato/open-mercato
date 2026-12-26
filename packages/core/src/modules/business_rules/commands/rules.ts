@@ -1,11 +1,13 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands/registry'
 import { assertFound, conflict } from '@open-mercato/shared/lib/crud/errors'
-import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { BusinessRule } from '../data/entities'
 import { createBusinessRuleSchema, updateBusinessRuleSchema, deleteRecordSchema } from '../data/validators'
 import { checkConfiguration, checkVersion, writeHandlers, finishWrite, previousFields, type WriteContext } from './shared'
 import { validateRule } from './rule-validation'
+
+const BUSINESS_RULE_UNIQUE_CONSTRAINT = 'business_rules_rule_id_tenant_id_unique'
 
 async function loadRule(state: WriteContext, id: string, deleted = false) {
   const { em, scope, lock, t } = state
@@ -45,7 +47,10 @@ async function update(state: WriteContext, input: Record<string, unknown>) {
     await state.em.persist(rule).flush()
   } catch (error) {
     if ((state.saved || state.expectedConfiguration) && isUniqueViolation(error)) {
-      throw conflict(state.t('business_rules.errors.undoConflict'))
+      const constraint = getUniqueViolationConstraint(error)
+      if (!constraint || constraint === BUSINESS_RULE_UNIQUE_CONSTRAINT) {
+        throw conflict(state.t('business_rules.errors.undoConflict'))
+      }
     }
     throw error
   }
