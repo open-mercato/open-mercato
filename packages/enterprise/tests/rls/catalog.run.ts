@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+<<<<<<< HEAD
+=======
+import { EntitySchema } from '@mikro-orm/core'
+import { sql } from 'kysely'
+>>>>>>> 0c535e44b2 (fix(db): repair read-replica routing for CRUD, search, and RLS recovery (#13663))
 import { Client, Pool, type PoolClient } from 'pg'
 import type { BoundaryClient } from '../../src/lib/rls/runtime/pool'
 import { quoteBoundaryIdentifier } from '../../src/lib/rls/runtime/config'
@@ -14,7 +20,15 @@ import { installDatabaseTransportBoundary } from '../../src/lib/rls/runtime/tran
 import { createTenantMigrationHooks } from '../../src/lib/rls/runtime/migrations'
 import { Migration20261113160000 } from '../../src/modules/tenant_boundaries/migrations/Migration20261113160000'
 import { registerDatabaseModuleDeclarations } from '@open-mercato/shared/lib/db/declarations'
+<<<<<<< HEAD
 import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
+=======
+import { registerOrmEntityOwnership } from '@open-mercato/shared/lib/db/entityOwnership'
+import { getOrm, registerOrmEntities } from '@open-mercato/shared/lib/db/mikro'
+import { hasRoutedReadsInScope, withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
+import { ReplicaAwarePostgreSqlDriver } from '@open-mercato/shared/lib/db/replica-driver'
+import { afterDatabaseMigrate, beforeDatabaseMigrate, registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
+>>>>>>> 0c535e44b2 (fix(db): repair read-replica routing for CRUD, search, and RLS recovery (#13663))
 import { currentTenantBoundaryScope, runWithTenantBoundary } from '../../src/lib/rls/runtime/scope'
 import { createPerJobWorkerHandler } from '../../../cli/src/lib/worker-job-handler'
 import { createEventBus } from '../../../events/src/bus'
@@ -466,6 +480,263 @@ try {
     await assert.rejects(withClient(admin, (client) => rollbackTenantTablePolicies(client, manifest, role)), /canonical/)
     await reconcile()
   })
+<<<<<<< HEAD
+=======
+
+  await check('an initially unreachable read replica drains, disposes, and re-registers its tenant-boundary pool before recovering', async () => {
+    let allowReplicaConnections = false
+    const activeSockets = new Set<net.Socket>()
+    const upstreamHost = runtimeUrl.hostname || '127.0.0.1'
+    const upstreamPort = Number(runtimeUrl.port || '5432')
+    const proxy = net.createServer((clientSocket) => {
+      activeSockets.add(clientSocket)
+      clientSocket.on('close', () => activeSockets.delete(clientSocket))
+      if (!allowReplicaConnections) {
+        clientSocket.destroy()
+        return
+      }
+      const upstream = net.createConnection({ host: upstreamHost, port: upstreamPort })
+      activeSockets.add(upstream)
+      upstream.on('close', () => activeSockets.delete(upstream))
+      clientSocket.on('error', () => upstream.destroy())
+      upstream.on('error', () => clientSocket.destroy())
+      clientSocket.pipe(upstream)
+      upstream.pipe(clientSocket)
+    })
+    await new Promise<void>((resolve, reject) => {
+      proxy.once('error', reject)
+      proxy.listen(0, '127.0.0.1', () => {
+        proxy.off('error', reject)
+        resolve()
+      })
+    })
+    const address = proxy.address()
+    assert.ok(address && typeof address === 'object')
+
+    const replicaUrl = new URL(runtimeUrl.toString())
+    replicaUrl.hostname = '127.0.0.1'
+    replicaUrl.port = String(address.port)
+
+    type ReplicaRecordRow = { id: string; tenantId: string; label: string }
+    const replicaProbe = new EntitySchema<ReplicaRecordRow>({
+      name: 'RlsCatalogReplicaProbeRecord',
+      tableName: 'records',
+      schema,
+      properties: {
+        id: { type: 'uuid', primary: true },
+        tenantId: { type: 'uuid', fieldName: 'tenant_id' },
+        label: { type: 'string' },
+      },
+    })
+
+    const previousEnvironment = process.env
+    const ormStatesKey = Symbol.for('@open-mercato/shared.ormStates')
+    const runtimeStateKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+    const observedReplicaPools: Array<{ pool: { ended?: boolean }; disposed: boolean }> = []
+    let orm: Awaited<ReturnType<typeof getOrm>> | undefined
+
+    try {
+      delete (globalThis as Record<symbol, unknown>)[ormStatesKey]
+      delete (globalThis as Record<symbol, unknown>)[runtimeStateKey]
+      process.env = {
+        NODE_ENV: 'test',
+        OM_LOG_LEVEL: 'error',
+        DATABASE_URL: runtimeUrl.toString(),
+        DATABASE_READ_URL: replicaUrl.toString(),
+        DATABASE_READ_SOURCES: 'api',
+        DATABASE_READ_FAILURE_COOLDOWN_MS: '60000',
+        DB_POOL_ACQUIRE_TIMEOUT: '2000',
+        OM_TENANT_RLS: 'on',
+        OM_TENANT_RLS_POOL_MODE: 'direct',
+        OM_TENANT_RLS_SCHEMA: schema,
+        OM_TENANT_RLS_MANIFEST: manifestPath,
+        OM_TENANT_RLS_MAINTENANCE_DATABASE_URL: maintenanceUrl.toString(),
+      }
+      registerOrmEntities([replicaProbe])
+
+      const baseAdapter = createTenantBoundaryAdapter(
+        { enabled: true, poolMode: 'direct', schema, manifestPath },
+        process.env,
+        `${suffix}-replica-recovery`,
+      )
+      registerDatabaseRuntimeAdapter(Object.freeze({
+        ...baseAdapter,
+        configurePool: (pool, descriptor) => {
+          const lifecycle = baseAdapter.configurePool(pool, descriptor)
+          if (descriptor.id !== 'replica:0') return lifecycle
+          const record = { pool: pool as { ended?: boolean }, disposed: false }
+          observedReplicaPools.push(record)
+          return Object.freeze({
+            ready: () => lifecycle.ready(),
+            dispose: () => {
+              lifecycle.dispose()
+              record.disposed = true
+            },
+          })
+        },
+      }))
+
+      orm = await getOrm()
+      assert.ok(orm.driver instanceof ReplicaAwarePostgreSqlDriver)
+      const [replica] = orm.driver.readReplicas()
+      assert.ok(replica)
+      assert.equal(replica.health.status, 'cooling')
+      assert.equal(observedReplicaPools.length, 1)
+
+      // While the replica is cooling after failed readiness, reads fall back to primary with tenant RLS intact.
+      await runWithTenantBoundary({ kind: 'tenant', source: 'api', tenantId: tenantA }, async () => {
+        await withReadReplica(async () => {
+          const em = orm!.em.fork({ clear: true, freshEventManager: true })
+          const rows = await em.find(replicaProbe, {})
+          assert.deepEqual(rows.map((row) => row.label), ['A'])
+          const ro = await sql<{ ro: string }>`select current_setting('transaction_read_only') as ro`.execute(
+            em.getKysely({ type: 'read' }),
+          )
+          assert.equal(ro.rows[0]?.ro, 'off')
+          assert.equal(hasRoutedReadsInScope(), false)
+        }, { source: 'api' })
+      })
+
+      // Bring the replica online and run the recovery probe: old pool must drain and dispose before re-registration.
+      allowReplicaConnections = true
+      await replica.health.probe()
+      assert.equal(replica.health.status, 'healthy')
+      assert.equal(observedReplicaPools.length, 2)
+      assert.notEqual(observedReplicaPools[0].pool, observedReplicaPools[1].pool)
+      assert.equal(observedReplicaPools[0].pool.ended, true)
+      assert.equal(observedReplicaPools[0].disposed, true)
+
+      // Recovered replica serves read-only sessions and strictly enforces tenant RLS boundaries.
+      for (const [tenantId, expectedLabels] of [[tenantA, ['A']], [tenantB, ['B']]] as const) {
+        await runWithTenantBoundary({ kind: 'tenant', source: 'api', tenantId }, async () => {
+          await withReadReplica(async () => {
+            const em = orm!.em.fork({ clear: true, freshEventManager: true })
+            const ro = await sql<{ ro: string }>`select current_setting('transaction_read_only') as ro`.execute(
+              em.getKysely({ type: 'read' }),
+            )
+            assert.equal(ro.rows[0]?.ro, 'on')
+            const rows = await em.find(replicaProbe, {})
+            assert.deepEqual(rows.map((row) => row.label), expectedLabels)
+            assert.equal(hasRoutedReadsInScope(), true)
+          }, { source: 'api' })
+        })
+      }
+
+      // Absent tenant scope fails closed on the recovered replica as well.
+      await withReadReplica(async () => {
+        const em = orm!.em.fork({ clear: true, freshEventManager: true })
+        const rows = await em.find(replicaProbe, {})
+        assert.deepEqual(rows, [])
+      }, { source: 'api' })
+    } finally {
+      if (orm) {
+        await orm.close(true)
+        const states = (globalThis as Record<symbol, { runtime?: { disposeReplicaPools?: () => void; lifecycle?: { dispose(): void } } }>)[ormStatesKey]
+        states?.runtime?.disposeReplicaPools?.()
+        states?.runtime?.lifecycle?.dispose()
+      }
+      delete (globalThis as Record<symbol, unknown>)[ormStatesKey]
+      delete (globalThis as Record<symbol, unknown>)[runtimeStateKey]
+      process.env = previousEnvironment
+      for (const socket of activeSockets) socket.destroy()
+      await new Promise<void>((resolve) => proxy.close(() => resolve()))
+    }
+  })
+
+  await check('default startup and migration accept standalone ORM and SQL-only tables and reject inventory drift', async () => {
+    class CustomerCanary {}
+    class StandaloneRecord {}
+    class UnownedRecord {}
+
+    const fixtures = [
+      [CustomerCanary, 'customer_entities'],
+      [StandaloneRecord, 'inventory_orm_records'],
+      [UnownedRecord, 'inventory_unowned_records'],
+    ] as const
+    for (const [entity, tableName] of fixtures) {
+      new EntitySchema({
+        class: entity, schema, tableName,
+        properties: {
+          id: { type: 'uuid', primary: true },
+          tenantId: { type: 'uuid', fieldName: 'tenant_id' },
+        },
+      })
+    }
+
+    const inventorySchema = quoteBoundaryIdentifier(schema)
+    const sqlTable = `${inventorySchema}.inventory_sql_records`
+    const unownedTable = `${inventorySchema}.inventory_unowned_records`
+    const columns = '(id uuid primary key, tenant_id uuid not null)'
+    await admin.query(`drop table ${relation}`)
+    for (const table of [`${inventorySchema}.customer_entities`, `${inventorySchema}.inventory_orm_records`, sqlTable]) {
+      await admin.query(`create table ${table} ${columns}`)
+      await admin.query(`grant select, insert, update, delete on ${table} to ${quoteRole}`)
+    }
+    await admin.query(`alter table ${inventorySchema}.customer_entities owner to ${quoteBoundaryIdentifier(maintenanceRole)}`)
+
+    const sqlStorage = {
+      schema, table: 'inventory_sql_records', tenantColumn: 'tenant_id', tenantType: 'uuid', tenantNullable: false,
+      classification: 'deferred', reason: 'Disposable standalone SQL storage',
+    } as const
+    registerDatabaseModuleDeclarations([{ moduleId: 'inventory_sql_fixture', declarations: { storageTables: [sqlStorage] } }])
+    registerOrmEntities([CustomerCanary, StandaloneRecord, UnownedRecord])
+    registerOrmEntityOwnership([
+      { entity: CustomerCanary, moduleId: 'customers', source: 'package', exportName: 'CustomerCanary' },
+      { entity: StandaloneRecord, moduleId: 'inventory_orm_fixture', source: 'app', exportName: 'StandaloneRecord' },
+    ])
+
+    const previousEnvironment = process.env
+    process.env = {
+      NODE_ENV: 'test', OM_LOG_LEVEL: 'error', DATABASE_URL: runtimeUrl.toString(),
+      OM_TENANT_RLS: 'on', OM_TENANT_RLS_POOL_MODE: 'direct', OM_TENANT_RLS_SCHEMA: schema,
+      OM_TENANT_RLS_MAINTENANCE_DATABASE_URL: maintenanceUrl.toString(),
+    }
+    try {
+      registerTenantBoundaryRuntime()
+      await beforeDatabaseMigrate()
+      await afterDatabaseMigrate()
+
+      await admin.query(`create table ${unownedTable} ${columns}`)
+      await assert.rejects(beforeDatabaseMigrate(), /unclassified tenant-bearing tables:.*inventory_unowned_records/)
+      await assert.rejects(getOrm(), /unclassified tenant-bearing entity/)
+      await admin.query(`drop table ${unownedTable}`)
+      registerOrmEntities([CustomerCanary, StandaloneRecord])
+
+      await admin.query(`alter table ${sqlTable} alter column tenant_id type text using tenant_id::text`)
+      await assert.rejects(beforeDatabaseMigrate(), /table metadata differs/)
+      await assert.rejects(getOrm(), /table metadata differs/)
+      await admin.query(`alter table ${sqlTable} alter column tenant_id type uuid using tenant_id::uuid`)
+      await admin.query(`alter table ${sqlTable} alter column tenant_id drop not null`)
+      await assert.rejects(beforeDatabaseMigrate(), /table metadata differs/)
+      await assert.rejects(getOrm(), /table metadata differs/)
+      await admin.query(`alter table ${sqlTable} alter column tenant_id set not null`)
+
+      await beforeDatabaseMigrate()
+      const orm = await getOrm()
+      try {
+        assert.equal(orm.getMetadata().get(StandaloneRecord).tableName, 'inventory_orm_records')
+      } finally {
+        await orm.close(true)
+      }
+
+      registerDatabaseModuleDeclarations([{ moduleId: 'inventory_conflicting_fixture', declarations: {
+        storageTables: [{ ...sqlStorage, table: 'customer_entities' }],
+      } }])
+      const conflicting = createTenantBoundaryAdapter({ enabled: true, poolMode: 'direct', schema }, process.env, `${suffix}-conflict`)
+      const pool = new Pool({ connectionString: runtimeUrl.toString(), max: 1, connectionTimeoutMillis: 5_000 })
+      const lifecycle = conflicting.configurePool(pool, { id: 'conflicting-inventory', purpose: 'runtime', tables: 'primary' })
+      try {
+        await assert.rejects(lifecycle.ready(), /conflicts with a built-in table owner/)
+        await assert.rejects(conflicting.beforeMigrate!(), /conflicts with a built-in table owner/)
+      } finally {
+        await pool.end()
+        lifecycle.dispose()
+      }
+    } finally {
+      process.env = previousEnvironment
+    }
+  })
+>>>>>>> 0c535e44b2 (fix(db): repair read-replica routing for CRUD, search, and RLS recovery (#13663))
 } finally {
   await runtime.end()
   if (!maintenance.ended) await maintenance.end()

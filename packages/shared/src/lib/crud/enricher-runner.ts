@@ -21,6 +21,7 @@ import {
   withTelemetrySpan,
 } from '../telemetry/runtime'
 import { authorizeFeatures } from '../../security/featurePolicy'
+import { hasRoutedReadsInScope } from '../db/read-routing-state'
 
 const logger = createLogger('shared').child({ component: 'umes' })
 
@@ -551,7 +552,7 @@ export async function applyResponseEnrichers<T extends Record<string, unknown>>(
 
       if (execution.ok) {
         currentItems = execution.value
-        if (shouldUseCache && cacheKey) {
+        if (shouldUseCache && cacheKey && !hasRoutedReadsInScope()) {
           const envelope = buildCacheEnvelope(inputItems, execution.value)
           if (envelope) {
             await writeEnricherCache(
@@ -652,7 +653,7 @@ export async function applyResponseEnricherToRecord<T extends Record<string, unk
 
       if (execution.ok) {
         currentRecord = execution.value
-        if (shouldUseCache && cacheKey) {
+        if (shouldUseCache && cacheKey && !hasRoutedReadsInScope()) {
           const envelope = buildCacheEnvelope([inputRecord], [execution.value])
           if (envelope) {
             await writeEnricherCache(
