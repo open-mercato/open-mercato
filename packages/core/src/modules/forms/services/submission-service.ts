@@ -781,7 +781,7 @@ export class SubmissionService {
           tenantId: args.tenantId,
           deletedAt: null,
         },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
       if (!submission) {
         throw new SubmissionServiceError('NOT_FOUND', 'Submission not found.', 404)
@@ -832,7 +832,7 @@ export class SubmissionService {
       if (args.submitMetadata) submission.submitMetadata = args.submitMetadata
       await trx.flush()
       return submission
-    })
+    }, { clear: true })
 
     await this.safeEmit('forms.submission.submitted', { submissionId: result.id }, {
       tenantId: result.tenantId,

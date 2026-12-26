@@ -62,7 +62,8 @@ class TransactionalFakeEntityManager {
   transactionalCalls = 0
   flushCountInActiveTx = 0
   failFlushOnCallInTx: number | null = null
-  recordedLockModes: Array<{ entity: string; lockMode: unknown }> = []
+  recordedLockModes: Array<{ entity: string; lockMode: unknown; refresh?: boolean }> = []
+  recordedTransactionalOptions: Array<Record<string, unknown> | undefined> = []
   private readonly parent: TransactionalFakeEntityManager | null
 
   constructor(
@@ -112,11 +113,11 @@ class TransactionalFakeEntityManager {
   async findOne<T>(
     entity: { name: string },
     where: Record<string, unknown>,
-    opts?: { lockMode?: unknown },
+    opts?: { lockMode?: unknown; refresh?: boolean },
   ): Promise<T | null> {
     if (opts?.lockMode !== undefined) {
       const root = this.parent ?? this
-      root.recordedLockModes.push({ entity: entity.name, lockMode: opts.lockMode })
+      root.recordedLockModes.push({ entity: entity.name, lockMode: opts.lockMode, refresh: opts.refresh })
     }
     const table = this.entityToTable(entity.name)
     const list = this.tables.get(table) ?? []
@@ -130,9 +131,13 @@ class TransactionalFakeEntityManager {
     return list.filter((row) => matchRow(row, where)) as unknown as T[]
   }
 
-  async transactional<T>(callback: (trx: TransactionalFakeEntityManager) => Promise<T>): Promise<T> {
+  async transactional<T>(
+    callback: (trx: TransactionalFakeEntityManager) => Promise<T>,
+    options?: Record<string, unknown>,
+  ): Promise<T> {
     const root = this.parent ?? this
     root.transactionalCalls += 1
+    root.recordedTransactionalOptions.push(options)
     root.flushCountInActiveTx = 0
     const workingTables = this.snapshotTables()
     const trx = new TransactionalFakeEntityManager(workingTables, root)
@@ -501,7 +506,7 @@ describe('public submission submit response-limit atomicity (#13995)', () => {
     expect(rejectedSub?.status).toBe('draft')
     expect(rejectedSub?.submittedBy ?? null).toBeNull()
     expect((await fixture.readInvitation(visitor2.invitation.id))?.status).toBe('started')
-    expect(emittedSubmissionEvents.filter((e) => e.eventId === 'forms.submission.submitted')).toHaveLength(1)
+    expect(emittedSubmissionEvents.filter((event) => event.eventId === 'forms.submission.submitted')).toHaveLength(1)
   })
 
   it('rolls back responseCount when the shared submit transaction fails on flush', async () => {
@@ -525,13 +530,14 @@ describe('public submission submit response-limit atomicity (#13995)', () => {
     expect(res.status).toBe(500)
     expect((await fixture.readDistribution())?.responseCount).toBe(0)
     expect((await fixture.readSubmission(visitor.view.submission.id))?.status).toBe('draft')
-    expect(emittedSubmissionEvents.filter((e) => e.eventId === 'forms.submission.submitted')).toHaveLength(0)
+    expect(emittedSubmissionEvents.filter((event) => event.eventId === 'forms.submission.submitted')).toHaveLength(0)
   })
 
   it('reuses a caller transaction in reserveResponseSlot without opening a nested transaction', async () => {
     const fixture = await createFixture(2)
     activeEm.transactionalCalls = 0
     activeEm.recordedLockModes = []
+    activeEm.recordedTransactionalOptions = []
 
     await activeEm.transactional(async (trx) => {
       await activeDistributionService.reserveResponseSlot(
@@ -544,16 +550,18 @@ describe('public submission submit response-limit atomicity (#13995)', () => {
     expect(activeEm.recordedLockModes).toContainEqual({
       entity: 'FormDistribution',
       lockMode: LockMode.PESSIMISTIC_WRITE,
+      refresh: true,
     })
     expect((await fixture.readDistribution())?.responseCount).toBe(1)
 
-    // Backward-compatible standalone call still opens its own transaction.
+    // Backward-compatible standalone call still opens its own isolated transaction.
     await activeDistributionService.reserveResponseSlot({
       distributionId: fixture.distributionId,
       organizationId: ORG_ID,
       tenantId: TENANT_ID,
     })
     expect(activeEm.transactionalCalls).toBe(2)
+    expect(activeEm.recordedTransactionalOptions[1]).toEqual({ clear: true })
     expect((await fixture.readDistribution())?.responseCount).toBe(2)
   })
 

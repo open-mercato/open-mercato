@@ -123,21 +123,33 @@ test.describe('TC-FORMS-SEC-13995: atomic distribution response limit on public 
           'repeated 422 submits of a finished submission must not consume response slots',
         ).toBe(1)
 
-        // A second honest visitor can still submit cleanly -> 200 and counter moves to 2.
+        // A second honest visitor submits concurrently 3 times for the same
+        // submission — exactly 1 must succeed (200) and 2 must be rejected with
+        // 422 INVALID_STATUS, moving the counter from 1 to 2.
         const honest2 = await startPublicSubmissionOrThrow(anonymous, {
           slug: slug1,
           clientIp: uniqueClientIp(),
         })
-        const honest2Res = await publicSubmit(anonymous, {
-          submissionId: honest2.submissionId,
-          accessToken: honest2.accessToken,
-          baseRevisionId: honest2.revisionId,
-          clientIp: uniqueClientIp(),
-        })
+        const sameSubmissionResults = await Promise.all(
+          Array.from({ length: 3 }, async () => {
+            const res = await publicSubmit(anonymous, {
+              submissionId: honest2.submissionId,
+              accessToken: honest2.accessToken,
+              baseRevisionId: honest2.revisionId,
+              clientIp: uniqueClientIp(),
+            })
+            const body = await readJsonSafe<{ error?: string }>(res)
+            return { status: res.status(), error: body?.error ?? null }
+          }),
+        )
         expect(
-          honest2Res.status(),
-          `second honest visitor submit must succeed with 200 (got ${honest2Res.status()}: ${await honest2Res.text()})`,
-        ).toBe(200)
+          sameSubmissionResults.filter((result) => result.status === 200).length,
+          `expected exactly 1 concurrent submit of the same submission to succeed (results: ${JSON.stringify(sameSubmissionResults)})`,
+        ).toBe(1)
+        expect(
+          sameSubmissionResults.filter((result) => result.status === 422 && result.error === 'INVALID_STATUS').length,
+          `expected 2 concurrent duplicate submits of the same submission to return 422 INVALID_STATUS (results: ${JSON.stringify(sameSubmissionResults)})`,
+        ).toBe(2)
         expect((await readDistribution(request, adminToken as string, dist1.id))?.responseCount).toBe(2)
       })
 
@@ -161,7 +173,7 @@ test.describe('TC-FORMS-SEC-13995: atomic distribution response limit on public 
 
       await withCredentialIsolatedRequest(async (anonymous) => {
         const startedRuns: PublicStartResult[] = []
-        for (let i = 0; i < 8; i += 1) {
+        for (let index = 0; index < 8; index += 1) {
           startedRuns.push(
             await startPublicSubmissionOrThrow(anonymous, {
               slug: slug2,
@@ -183,8 +195,8 @@ test.describe('TC-FORMS-SEC-13995: atomic distribution response limit on public 
           }),
         )
 
-        const succeeded = results.filter((r) => r.status === 200)
-        const rejectedGone = results.filter((r) => r.status === 410 && r.error === 'GONE')
+        const succeeded = results.filter((result) => result.status === 200)
+        const rejectedGone = results.filter((result) => result.status === 410 && result.error === 'GONE')
         expect(
           succeeded.length,
           `expected exactly 3 parallel submits to succeed (results: ${JSON.stringify(results)})`,

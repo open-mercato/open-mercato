@@ -370,7 +370,7 @@ export class DistributionService {
           tenantId: args.tenantId,
           deletedAt: null,
         },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
       if (!distribution) {
         throw new DistributionServiceError('NOT_FOUND', 'Distribution not found.', 404)
@@ -384,7 +384,7 @@ export class DistributionService {
       return
     }
     const em = this.emFactory()
-    await em.transactional(reserve)
+    await em.transactional(reserve, { clear: true })
   }
 
   // --------------------------------------------------------------------------
