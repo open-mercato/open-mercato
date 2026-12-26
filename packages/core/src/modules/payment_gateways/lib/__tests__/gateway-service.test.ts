@@ -31,6 +31,7 @@ function makeTransaction(status: UnifiedPaymentStatus, capturedAmount = '0.0000'
     unifiedStatus: status,
     amount: '100.0000',
     capturedAmount,
+    refundedAmount: '0',
     gatewayMetadata: {},
     gatewayRefundId: null,
     organizationId: scope.organizationId,
@@ -601,6 +602,50 @@ describe('payment gateway service — status-machine guard (#3271)', () => {
     expect(firstKey).toEqual(expect.any(String))
     expect(secondKey).toEqual(expect.any(String))
     expect(secondKey).not.toBe(firstKey)
+  })
+})
+
+describe('payment gateway service — cumulative refund ceiling (#13996)', () => {
+  beforeAll(() => {
+    setGlobalEventBus({ emit: async () => {} })
+  })
+
+  beforeEach(() => {
+    clearGatewayAdapters()
+    findOneMock.mockReset()
+  })
+
+  afterEach(() => {
+    clearGatewayAdapters()
+  })
+
+  it('rejects a second partial refund that would push the running total past the captured amount', async () => {
+    const transaction = makeTransaction('captured', '100.0000')
+    const { service, refundFn } = buildService(transaction, {})
+    refundFn.mockResolvedValue({ status: 'partially_refunded', refundedAmount: 60, refundId: 're_a' })
+
+    await service.refundPayment(transaction.id, 60, 'return', scope, 'refund-a')
+    await expect(service.refundPayment(transaction.id, 61, 'return', scope, 'refund-b')).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'payment_refund_ceiling_exceeded' },
+    })
+
+    expect(refundFn).toHaveBeenCalledTimes(1)
+    expect(transaction.refundedAmount).toBe('60')
+  })
+
+  it('releases the reservation when the provider call fails so the amount stays refundable', async () => {
+    const transaction = makeTransaction('captured', '100.0000')
+    const { service, refundFn } = buildService(transaction, {})
+    refundFn
+      .mockRejectedValueOnce(new Error('provider timeout'))
+      .mockResolvedValueOnce({ status: 'refunded', refundedAmount: 100, refundId: 're_retry' })
+
+    await expect(service.refundPayment(transaction.id, 60, 'return', scope, 'refund-fails')).rejects.toThrow('provider timeout')
+    expect(transaction.refundedAmount).toBe('0')
+
+    await service.refundPayment(transaction.id, 100, 'return', scope, 'refund-retry')
+    expect(transaction.refundedAmount).toBe('100')
   })
 })
 
