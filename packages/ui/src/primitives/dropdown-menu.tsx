@@ -5,6 +5,13 @@ import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu'
 import { Check, ChevronRight } from 'lucide-react'
 
 import { cn } from '@open-mercato/shared/lib/utils'
+import {
+  PopupOwnerProvider,
+  markClosingPopupEscapeEvent,
+  useMergedRef,
+  usePopupLayerRef,
+  usePopupOwnerRef,
+} from '../hooks/closingPopupEscape'
 
 /**
  * Action menu opened from a button: plain items, checkbox items, a radio
@@ -26,8 +33,22 @@ import { cn } from '@open-mercato/shared/lib/utils'
  * ```
  */
 
-const DropdownMenu = DropdownMenuPrimitive.Root
-const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
+const DropdownMenu = (props: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) => (
+  <PopupOwnerProvider>
+    <DropdownMenuPrimitive.Root {...props} />
+  </PopupOwnerProvider>
+)
+DropdownMenu.displayName = DropdownMenuPrimitive.Root.displayName
+
+const DropdownMenuTrigger = React.forwardRef<
+  React.ElementRef<typeof DropdownMenuPrimitive.Trigger>,
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Trigger>
+>((props, ref) => {
+  const ownerRef = usePopupOwnerRef()
+  const mergedRef = useMergedRef(ref, ownerRef)
+  return <DropdownMenuPrimitive.Trigger ref={mergedRef} {...props} />
+})
+DropdownMenuTrigger.displayName = DropdownMenuPrimitive.Trigger.displayName
 const DropdownMenuGroup = DropdownMenuPrimitive.Group
 const DropdownMenuPortal = DropdownMenuPrimitive.Portal
 const DropdownMenuSub = DropdownMenuPrimitive.Sub
@@ -42,18 +63,31 @@ const ITEM =
 const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
->(({ className, sideOffset = 4, align = 'start', ...props }, ref) => (
-  <DropdownMenuPrimitive.Portal>
-    <DropdownMenuPrimitive.Content
-      ref={ref}
-      sideOffset={sideOffset}
-      align={align}
-      data-slot="dropdown-menu-content"
-      className={cn(SURFACE, 'max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto', className)}
-      {...props}
-    />
-  </DropdownMenuPrimitive.Portal>
-))
+>(({ className, sideOffset = 4, align = 'start', onEscapeKeyDown, ...props }, ref) => {
+  const ownerRef = usePopupOwnerRef()
+  const contentRef = React.useRef<HTMLElement | null>(null)
+  const mergedRef = usePopupLayerRef(ref, contentRef, ownerRef)
+  const handleEscapeKeyDown = React.useCallback(
+    (event: KeyboardEvent) => {
+      onEscapeKeyDown?.(event)
+      markClosingPopupEscapeEvent(event, contentRef.current, ownerRef?.current)
+    },
+    [onEscapeKeyDown, ownerRef],
+  )
+  return (
+    <DropdownMenuPrimitive.Portal>
+      <DropdownMenuPrimitive.Content
+        ref={mergedRef}
+        sideOffset={sideOffset}
+        align={align}
+        onEscapeKeyDown={handleEscapeKeyDown}
+        data-slot="dropdown-menu-content"
+        className={cn(SURFACE, 'max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto', className)}
+        {...props}
+      />
+    </DropdownMenuPrimitive.Portal>
+  )
+})
 DropdownMenuContent.displayName = 'DropdownMenuContent'
 
 type ItemProps = React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Item> & {
@@ -148,11 +182,29 @@ DropdownMenuSubTrigger.displayName = 'DropdownMenuSubTrigger'
 const DropdownMenuSubContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.SubContent>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.SubContent>
->(({ className, ...props }, ref) => (
-  <DropdownMenuPrimitive.Portal>
-    <DropdownMenuPrimitive.SubContent ref={ref} data-slot="dropdown-menu-sub-content" className={cn(SURFACE, className)} {...props} />
-  </DropdownMenuPrimitive.Portal>
-))
+>(({ className, onEscapeKeyDown, ...props }, ref) => {
+  const ownerRef = usePopupOwnerRef()
+  const contentRef = React.useRef<HTMLElement | null>(null)
+  const mergedRef = usePopupLayerRef(ref, contentRef, ownerRef)
+  const handleEscapeKeyDown = React.useCallback(
+    (event: KeyboardEvent) => {
+      onEscapeKeyDown?.(event)
+      markClosingPopupEscapeEvent(event, contentRef.current, ownerRef?.current)
+    },
+    [onEscapeKeyDown, ownerRef],
+  )
+  return (
+    <DropdownMenuPrimitive.Portal>
+      <DropdownMenuPrimitive.SubContent
+        ref={mergedRef}
+        onEscapeKeyDown={handleEscapeKeyDown}
+        data-slot="dropdown-menu-sub-content"
+        className={cn(SURFACE, className)}
+        {...props}
+      />
+    </DropdownMenuPrimitive.Portal>
+  )
+})
 DropdownMenuSubContent.displayName = 'DropdownMenuSubContent'
 
 export {
