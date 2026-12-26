@@ -105,7 +105,19 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     expect(apiCallMock).toHaveBeenCalledWith('/api/ledger/account-types?pageSize=1')
   })
 
-  it.each(['replayed', 'expired'])('retries a lost import after throttling and reconciles the %s receipt', async (outcome) => {
+  it('does not offer a retry when the key lookup failed before submission', async () => {
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ledger/idempotency') throw new TypeError('Failed to fetch')
+      return totalsResponse(0)
+    })
+    renderWithProviders(<LedgerAccountsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: IMPORT_LABEL }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Could not import the default chart of accounts', 'error'))
+    expect(apiCallMock.mock.calls.some(([url]) => url.endsWith('import-default-chart-of-accounts'))).toBe(false)
+    expect(await screen.findByRole('button', { name: IMPORT_LABEL })).toBeVisible()
+  })
+
+  it.each(['replayed', 'expired', 'truncated'])('retries a lost import after throttling and reconciles the %s receipt', async (outcome) => {
     const keys: string[] = []
     apiCallMock.mockImplementation(async (url: string, options?: { headers: Record<string, string> }) => {
       if (url === '/api/ledger/idempotency') {
@@ -113,6 +125,7 @@ describe('ledger accounts page: import default chart of accounts action', () => 
       }
       if (url === '/api/ledger/accounts/import-default-chart-of-accounts') {
         keys.push(options!.headers['Idempotency-Key'])
+        if (keys.length === 1 && outcome === 'truncated') return { ok: true, status: 200, result: null }
         if (keys.length === 1) throw new TypeError('Failed to fetch')
         if (keys.length === 2) return { ok: false, status: 429, result: { error: 'Too many requests' } }
         if (outcome === 'expired') {

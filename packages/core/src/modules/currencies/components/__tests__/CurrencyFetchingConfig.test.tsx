@@ -8,12 +8,18 @@ import CurrencyFetchingConfig from '../CurrencyFetchingConfig'
 
 let mockScope = 1
 let mockFeatures: string[] = []
+let mockPolicyReady = true
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockScope,
 }))
 
+jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/frontend/organizationEvents'),
+  getCurrentOrganizationScopeVersion: () => mockScope,
+}))
+
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
-  useBackendChrome: () => ({ payload: { grantedFeatures: mockFeatures } }),
+  useBackendChromePolicy: () => ({ state: mockPolicyReady ? 'ready' : 'pending', features: mockFeatures }),
 }))
 
 const apiCallMock = jest.fn()
@@ -109,6 +115,7 @@ describe('CurrencyFetchingConfig', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockScope = 1
+    mockPolicyReady = true
     mockFeatures = ['currencies.fetch.manage']
     runMutationMock.mockImplementation(({ operation }: { operation: () => unknown }) => operation())
   })
@@ -123,6 +130,37 @@ describe('CurrencyFetchingConfig', () => {
     fireEvent.click(provider)
     expect(apiCallMock).toHaveBeenCalledTimes(1)
     expect(runMutationMock).not.toHaveBeenCalled()
+  })
+
+  it('waits for the new organization policy before enabling a manager', async () => {
+    mockPolicyReady = false
+    apiCallMock.mockResolvedValue({ result: { configs: [enabledNbp] } })
+    const { rerender } = renderWithProviders(<CurrencyFetchingConfig />)
+    expect(await screen.findByRole('switch')).toBeDisabled()
+    expect(runMutationMock).not.toHaveBeenCalled()
+    mockPolicyReady = true
+    mockFeatures = ['currencies.*']
+    apiCallMock.mockResolvedValue({ result: { configs: [enabledNbp, disabledNbpAverage, disabledRaiffeisen] } })
+    rerender(<CurrencyFetchingConfig />)
+    expect((await screen.findAllByRole('switch'))[0]).toBeEnabled()
+  })
+
+  it('cancels a guarded fetch if the organization changes while the guard is pending', async () => {
+    apiCallMock.mockResolvedValue({ result: { configs: [enabledNbp, disabledNbpAverage, disabledRaiffeisen] } })
+    let finishGuard!: () => void
+    const guard = new Promise<void>((resolve) => { finishGuard = resolve })
+    runMutationMock.mockImplementationOnce(async ({ operation, isCurrent }: { operation: () => unknown; isCurrent?: () => boolean }) => {
+      await guard
+      if (isCurrent?.() === false) throw new DOMException('Aborted', 'AbortError')
+      return operation()
+    })
+    renderWithProviders(<CurrencyFetchingConfig />)
+    fireEvent.click(await screen.findByRole('button', { name: 'currencies.fetch.fetch_now' }))
+    expect(runMutationMock).toHaveBeenCalledTimes(1)
+    mockScope += 1
+    await act(async () => { finishGuard() })
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+    expect(flashMock).not.toHaveBeenCalled()
   })
 
   it('discards the previous selection and never initializes providers for All', async () => {

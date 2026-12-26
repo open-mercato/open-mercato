@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { clearVersionedPreference, readVersionedPreference, writeVersionedPreference } from '@open-mercato/shared/lib/browser/versionedPreference'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 
@@ -29,8 +30,11 @@ export async function submitAccountIntent<Result>(
 ): Promise<Result> {
   let key = readPendingKey(slot)
   if (!key) {
-    const { ok, result } = await apiCall<KeyParameters>('/api/ledger/idempotency', { cache: 'no-store' })
-    if (!ok || !result?.epoch || !result.issueDate) throw createCrudFormError(unavailable)
+    const version = getCurrentOrganizationScopeVersion()
+    const call = await apiCall<KeyParameters>('/api/ledger/idempotency', { cache: 'no-store' }).catch(() => null)
+    if (version !== getCurrentOrganizationScopeVersion()) throw new DOMException('[internal] Organization changed', 'AbortError')
+    const result = call?.result
+    if (!call?.ok || !result?.epoch || !result.issueDate) throw createCrudFormError(unavailable)
     if (!slot) {
       if (!result.keyRequired) return send({})
       throw createCrudFormError(unavailable)
@@ -87,6 +91,7 @@ export function useChartImport(slot: string | null, organizationId: string | nul
         )
         const result = call.result
         if (call.ok && result?.ok) return result
+        if (call.ok) throw new TypeError('[internal] Incomplete chart import receipt')
         if (call.status === 409 && !result?.ok && result?.error === 'idempotency_key_expired' &&
             result.outcome?.status === 200 && organizationId && result.outcome.reference === organizationId) {
           return null

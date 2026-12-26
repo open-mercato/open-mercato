@@ -221,6 +221,7 @@ test.describe('TC-SIGP-003: sales invoice GL posting settings browser UI', () =>
       await page.getByRole('button', { name: /save settings/i }).first().click();
       const staleResponse = await staleResponsePromise;
       expect(staleResponse.status(), 'stale browser save should return 409').toBe(409);
+      await expect(page.getByTestId('record-conflict-banner')).toBeVisible();
 
       // Confirm the newer API value (`roundingAccountId`) was preserved.
       const afterConflict = await readJsonSafe<{ roundingAccountId: string | null; postingEnabled: boolean }>(

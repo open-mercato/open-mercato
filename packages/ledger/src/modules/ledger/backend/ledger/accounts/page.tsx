@@ -16,6 +16,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 import { workspaceStorageKey } from '@open-mercato/ui/backend/utils/workspaceStorage'
@@ -231,6 +232,8 @@ export default function LedgerAccountsPage() {
   // `api/accounts/import-default-chart-of-accounts/route.ts`'s own doc
   // comment). There is no per-row `resourceId` for this page-level action.
   const handleImportDefaultChartOfAccounts = React.useCallback(async () => {
+    const version = getCurrentOrganizationScopeVersion()
+    const isCurrent = () => version === getCurrentOrganizationScopeVersion()
     const confirmed = readPendingKey(importSlot) || await confirmDialog({
       title: t('ledger.accounts.list.confirmImport', 'Import the default chart of accounts?'),
       description: t(
@@ -239,10 +242,11 @@ export default function LedgerAccountsPage() {
         DEFAULT_CHART_COUNTS,
       ),
     })
-    if (!confirmed) return
+    if (!confirmed || !isCurrent()) return
 
     try {
       const result = await runMutation({
+        isCurrent,
         operation: () => submitChartImport(),
         context: {
           formId: mutationContextId,
@@ -252,6 +256,7 @@ export default function LedgerAccountsPage() {
         },
       })
 
+      if (!isCurrent()) return
       flash(
         result === null
           ? t('ledger.accounts.flash.importConfirmed', 'The previous chart import succeeded.')
@@ -263,6 +268,7 @@ export default function LedgerAccountsPage() {
       )
       setReloadToken((token) => token + 1)
     } catch (error) {
+      if (!isCurrent()) return
       setReloadToken((token) => token + 1)
       // The command's own refusal (e.g. a non-empty chart of accounts) comes
       // back as `{ error: '<translated message>' }` with a 409 status (see
