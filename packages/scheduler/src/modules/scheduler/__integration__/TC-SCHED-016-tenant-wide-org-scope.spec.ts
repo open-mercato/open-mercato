@@ -239,12 +239,21 @@ test.describe('TC-SCHED-016: tenant-wide schedule mutations require all-organiza
         })
         expect(disableOwnOrgRes.status(), 'org-limited admin PUT own Org A schedule should succeed').toBe(200)
 
-        // (c) All-organizations non-superadmin can trigger, update/disable, and delete tenant-wide schedules.
+        // (c) All-organizations non-superadmin (home org, non-home Org B, and __all__) and superadmin
+        // can trigger, update/disable, and delete tenant-wide schedules.
+        const resolvedOrgBId = orgBId!
         const triggerAllOrgsHome = await apiRequest(isolated, 'POST', SCHEDULER_TRIGGER_PATH, {
           token: allOrgsToken,
           data: { id: resolvedTenantSchedId },
         })
         await expectAuthorizedTriggerResponse(triggerAllOrgsHome, 'all-org admin (home org) trigger tenant-wide')
+
+        const triggerAllOrgsSwitched = await apiRequest(isolated, 'POST', SCHEDULER_TRIGGER_PATH, {
+          token: allOrgsToken,
+          headers: { cookie: `om_selected_org=${encodeURIComponent(resolvedOrgBId)}` },
+          data: { id: resolvedTenantSchedId },
+        })
+        await expectAuthorizedTriggerResponse(triggerAllOrgsSwitched, 'all-org admin (switched Org B) trigger tenant-wide')
 
         const triggerAllOrgsCookie = await apiRequest(isolated, 'POST', SCHEDULER_TRIGGER_PATH, {
           token: allOrgsToken,
@@ -255,10 +264,18 @@ test.describe('TC-SCHED-016: tenant-wide schedule mutations require all-organiza
 
         const disableAllOrgsRes = await apiRequest(isolated, 'PUT', SCHEDULER_JOBS_PATH, {
           token: allOrgsToken,
+          headers: { cookie: `om_selected_org=${encodeURIComponent(resolvedOrgBId)}` },
           data: { id: resolvedTenantSchedId, isEnabled: false },
         })
-        expect(disableAllOrgsRes.status(), 'all-org admin PUT tenant-wide schedule should return 200').toBe(200)
+        expect(disableAllOrgsRes.status(), 'all-org admin PUT tenant-wide schedule (non-home Org B) should return 200').toBe(200)
         expect((await getScheduleJobById(isolated, allOrgsToken, resolvedTenantSchedId))?.isEnabled).toBe(false)
+
+        const reenableSuperadminRes = await apiRequest(isolated, 'PUT', SCHEDULER_JOBS_PATH, {
+          token: superadminToken,
+          data: { id: resolvedTenantSchedId, isEnabled: true },
+        })
+        expect(reenableSuperadminRes.status(), 'superadmin PUT tenant-wide schedule should return 200').toBe(200)
+        expect((await getScheduleJobById(isolated, superadminToken, resolvedTenantSchedId))?.isEnabled).toBe(true)
 
         const deleteAllOrgsRes = await apiRequest(isolated, 'DELETE', SCHEDULER_JOBS_PATH, {
           token: allOrgsToken,

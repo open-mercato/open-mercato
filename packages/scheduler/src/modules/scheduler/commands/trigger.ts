@@ -156,11 +156,10 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
             if (!featureAccess.unrestricted) {
               return refusedTrigger(input.id, 'forbidden')
             }
-          } catch (error) {
+          } catch {
             const message = 'Tenant-wide trigger organization scope check failed'
             const code = 'scheduler.tenant_wide_trigger_scope_check_failed'
             logger.error(message, {
-              err: error,
               code,
               scheduleId: schedule.id,
             })
@@ -173,7 +172,7 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
                 (schedule.targetType === 'command' ? schedule.targetCommand : schedule.targetQueue) ?? null,
               outcome: 'failed',
               queueJobId: null,
-              error: error instanceof Error ? error.message : null,
+              error: message,
             }
           }
         }

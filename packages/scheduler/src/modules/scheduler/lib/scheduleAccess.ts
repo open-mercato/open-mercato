@@ -84,6 +84,9 @@ export function hasAllOrganizationsAccess(
 ): boolean {
   if (actor?.isSuperAdmin === true) return true
   if (scope) {
+    if (!scope.tenantId) {
+      return false
+    }
     const normalizedFilterIds = normalizeOrganizationIds(scope.filterIds)
     const normalizedAllowedIds = normalizeOrganizationIds(scope.allowedIds)
     if (

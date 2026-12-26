@@ -452,7 +452,11 @@ describe('scheduler.jobs.trigger', () => {
 
     const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
 
-    expect(result).toMatchObject({ outcome: 'failed', queueJobId: null, error: 'rbac outage' })
+    expect(result).toMatchObject({
+      outcome: 'failed',
+      queueJobId: null,
+      error: 'Tenant-wide trigger organization scope check failed',
+    })
     expect(mockReportError).toHaveBeenCalledWith(
       new Error('Tenant-wide trigger organization scope check failed'),
       { module: 'scheduler', code: 'scheduler.tenant_wide_trigger_scope_check_failed' },

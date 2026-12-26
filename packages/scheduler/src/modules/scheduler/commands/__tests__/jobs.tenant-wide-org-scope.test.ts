@@ -293,16 +293,18 @@ describe('scheduler.jobs tenant-wide organization scope authorization (issue #13
     expect(em.flush).not.toHaveBeenCalled()
   })
 
-  it('also protects a non-system row with null organizationId even when scopeType is not tenant (fail-closed)', async () => {
+  it('also protects a non-system row with null or blank organizationId even when scopeType is not tenant (fail-closed)', async () => {
     const { update, del } = loadCommands()
-    const inconsistentRow = makeSchedule({ scopeType: 'organization', organizationId: null })
-    const em = makeEm(inconsistentRow)
-    const ctx = makeCtx(em, {
-      organizationScope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A] },
-    })
+    for (const orgId of [null, '', '   ']) {
+      const inconsistentRow = makeSchedule({ scopeType: 'organization', organizationId: orgId })
+      const em = makeEm(inconsistentRow)
+      const ctx = makeCtx(em, {
+        organizationScope: { tenantId: TENANT_A, selectedId: ORG_A, filterIds: [ORG_A], allowedIds: [ORG_A] },
+      })
 
-    await expect(update.execute({ id: JOB_ID, isEnabled: false }, ctx)).rejects.toMatchObject({ status: 403 })
-    await expect(del.execute({ id: JOB_ID }, ctx)).rejects.toMatchObject({ status: 403 })
-    expect(em.flush).not.toHaveBeenCalled()
+      await expect(update.execute({ id: JOB_ID, isEnabled: false }, ctx)).rejects.toMatchObject({ status: 403 })
+      await expect(del.execute({ id: JOB_ID }, ctx)).rejects.toMatchObject({ status: 403 })
+      expect(em.flush).not.toHaveBeenCalled()
+    }
   })
 })
