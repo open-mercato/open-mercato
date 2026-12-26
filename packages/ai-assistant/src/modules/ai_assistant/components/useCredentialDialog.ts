@@ -57,8 +57,10 @@ export function useCredentialDialog(open: boolean, clear: () => void) {
   }, [open, reset])
 
   const copy = async (value: string | null, setCopied: (copied: boolean) => void) => {
-    const controller = request.current
-    if (!value || !controller) return
+    if (!open || !value) return
+    // Copy Config also works before generation. Reset cancels either operation.
+    const controller = request.current ?? new AbortController()
+    request.current = controller
     try {
       await navigator.clipboard.writeText(value)
       if (controller.signal.aborted) return

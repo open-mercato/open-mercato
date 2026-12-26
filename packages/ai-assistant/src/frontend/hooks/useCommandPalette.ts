@@ -24,7 +24,7 @@ import type {
 } from '../types'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { apiFetch } from '@open-mercato/ui/backend/utils/api'
-import { COMMAND_PALETTE_SHORTCUT, AI_CHAT_SHORTCUT } from '../constants'
+import { AI_CHAT_SHORTCUT } from '../constants'
 import { filterTools } from '../utils/toolMatcher'
 import { useMcpTools } from './useMcpTools'
 import { useRecentActions } from './useRecentActions'
@@ -263,103 +263,6 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
     return filterTools(tools, query)
   }, [tools, state.inputValue])
 
-  // Listen for global open-chat event (from settings page, etc.)
-  useEffect(() => {
-    const handleOpenChat = () => {
-      setState((prev) => ({
-        ...prev,
-        isOpen: true,
-        phase: 'chatting',
-        page: 'tool-chat',
-        inputValue: '',
-        mode: 'chat',
-      }))
-    }
-
-    window.addEventListener('om:open-ai-chat', handleOpenChat)
-    return () => window.removeEventListener('om:open-ai-chat', handleOpenChat)
-  }, [])
-
-  // Keyboard shortcut handler
-  useEffect(() => {
-    if (disableKeyboardShortcut) return
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      // Open directly to AI chat mode with Cmd+J or Ctrl+J (only if enabled)
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        event.key.toLowerCase() === AI_CHAT_SHORTCUT.key
-      ) {
-        // Skip if AI assistant is disabled (but allow closing if already open)
-        if (!isAiAssistantEnabled && !state.isOpen) {
-          return
-        }
-        event.preventDefault()
-        if (state.isOpen) {
-          // Already open - close it
-          setState((prev) => ({
-            ...prev,
-            isOpen: false,
-            phase: 'idle',
-            inputValue: '',
-            page: 'home',
-            selectedIndex: 0,
-            mode: 'commands',
-          }))
-          setSelectedTool(null)
-          setMessages([])
-          setPendingToolCalls([])
-        } else {
-          // Open directly in chatting phase
-          setState((prev) => ({
-            ...prev,
-            isOpen: true,
-            phase: 'chatting',
-            page: 'tool-chat',
-            inputValue: '',
-            mode: 'chat',
-          }))
-        }
-      }
-
-      // Escape - reset or close
-      if (event.key === 'Escape' && state.isOpen) {
-        event.preventDefault()
-        if (state.phase !== 'idle') {
-          // Reset to idle
-          setState((prev) => ({
-            ...prev,
-            phase: 'idle',
-            inputValue: '',
-            page: 'home',
-            selectedIndex: 0,
-            mode: 'commands',
-          }))
-          setSelectedTool(null)
-          setMessages([])
-          setPendingToolCalls([])
-        } else {
-          // Close palette
-          setState((prev) => ({
-            ...prev,
-            isOpen: false,
-            phase: 'idle',
-            inputValue: '',
-            page: 'home',
-            selectedIndex: 0,
-            mode: 'commands',
-          }))
-          setSelectedTool(null)
-          setMessages([])
-          setPendingToolCalls([])
-        }
-      }
-    }
-
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [state.isOpen, state.phase, state.inputValue, disableKeyboardShortcut, isAiAssistantEnabled])
-
   // Actions
   const open = useCallback(() => {
     setState((prev) => ({ ...prev, isOpen: true }))
@@ -421,6 +324,33 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
     setIsSessionAuthorized(false)
     setAgentStatus({ type: 'idle' })
   }, [stopStream, updateOpencodeSessionId])
+
+  useEffect(() => {
+    window.addEventListener('om:open-ai-chat', openChat)
+    return () => window.removeEventListener('om:open-ai-chat', openChat)
+  }, [openChat])
+
+  useEffect(() => {
+    if (disableKeyboardShortcut) return
+
+    // Keyboard dismissals must cancel requests and clear streaming state just
+    // like the buttons, including when focus has left the disabled chat input.
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === AI_CHAT_SHORTCUT.key) {
+        if (!isAiAssistantEnabled && !state.isOpen) return
+        event.preventDefault()
+        if (state.isOpen) close()
+        else openChat()
+      } else if (event.key === 'Escape' && state.isOpen) {
+        event.preventDefault()
+        if (state.phase === 'idle') close()
+        else reset()
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [close, disableKeyboardShortcut, isAiAssistantEnabled, openChat, reset, state.isOpen, state.phase])
 
   useEffect(() => {
     close()
