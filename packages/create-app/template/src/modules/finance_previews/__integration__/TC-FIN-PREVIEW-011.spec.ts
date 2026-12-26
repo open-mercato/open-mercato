@@ -171,6 +171,47 @@ test('FX preview rejects a closed next period and posts replacement plus reversi
   ).toBe(0)
 })
 
+test('FX preview posts the difference of the displayed carrying amounts', async ({ page }) => {
+  await openWorkflow(page, 's51')
+  const root = page.getByTestId('operations-fx')
+  await input(page, 'operations-fx-form', 'arOpen').fill('1.05')
+  await input(page, 'operations-fx-form', 'apOpen').fill('1.05')
+  await input(page, 'operations-fx-form', 'apBooked').fill('4.28')
+  await submit(page, 'operations-fx-form', 'Przelicz podgląd')
+  await expect(root.getByText(/0,07/).first()).toBeVisible()
+  await root.getByRole('button', { name: 'Zaksięguj wycenę i odwrócenie', exact: true }).click()
+  const run = await page.evaluate(() => JSON.parse(
+    sessionStorage.getItem('finance-preview-operations-fx-v1') ?? '{}',
+  ).runs.at(-1))
+  expect(run).toMatchObject({ gain: 0.07, loss: 0.07 })
+  expect(run.journal).toEqual(expect.arrayContaining([
+    expect.objectContaining({ account: '201', debit: 0.07 }),
+    expect.objectContaining({ account: '202', credit: 0.07 }),
+  ]))
+})
+
+test('allocating an entire receipt to overpayment leaves the invoice open', async ({ page }) => {
+  await openWorkflow(page, 's52')
+  const root = page.getByTestId('operations-bank')
+  await submit(page, 'operations-bank-statement', 'Sprawdź i zatwierdź wyciąg')
+  await root.getByRole('row', { name: /FS\/2026\/091.*Nord GmbH/ })
+    .getByRole('button', { name: 'Dopasuj', exact: true }).click()
+  await input(page, 'operations-bank-match', 'settled').fill('3000')
+  await input(page, 'operations-bank-match', 'overpayment').fill('13020')
+  await submit(page, 'operations-bank-match', 'Pokaż dekret rozliczenia')
+  await expect(root.getByText(/Jeśli cała wpłata jest nadpłatą/).first()).toBeVisible()
+  await input(page, 'operations-bank-match', 'settled').fill('0')
+  await submit(page, 'operations-bank-match', 'Pokaż dekret rozliczenia')
+  await root.getByRole('button', { name: 'Potwierdź dopasowanie', exact: true }).click()
+  await page.reload()
+  const matches = await page.evaluate(() => JSON.parse(
+    sessionStorage.getItem('finance-preview-operations-bank-v1') ?? '{}',
+  ).matches)
+  expect(matches).toEqual([expect.objectContaining({ id: 'eur', remaining: 8000, overpayment: 13020, gainLoss: 0 })])
+  expect(matches[0].journal).toContainEqual(expect.objectContaining({ account: '249', credit: 13020 }))
+  expect(matches[0].journal).not.toContainEqual(expect.objectContaining({ account: '201' }))
+})
+
 test('bank matching books a partial EUR payment and separates PLN overpayment from receivables', async ({
   page,
 }) => {
