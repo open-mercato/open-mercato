@@ -29,18 +29,34 @@ export function readStripeSessionIdHint(payload: Record<string, unknown> | null)
   return null
 }
 
-export async function verifyStripeWebhook(input: VerifyWebhookInput): Promise<WebhookEvent> {
-  const stripe = new Stripe(input.credentials.secretKey as string)
+function readHeader(headers: Record<string, string | string[] | undefined>, name: string): string | undefined {
+  const lower = name.toLowerCase()
+  const value = headers[name] ?? headers[lower] ?? Object.entries(headers).find(([key]) => key.toLowerCase() === lower)?.[1]
+  if (Array.isArray(value)) return value[0]
+  return value
+}
 
-  const signature = input.headers['stripe-signature'] as string
-  if (!signature) {
+function resolveWebhookSecret(credentials: Record<string, unknown>): string | null {
+  const secret = credentials.webhookSecret
+  if (typeof secret === 'string' && secret.trim().length > 0) return secret.trim()
+  return null
+}
+
+export async function verifyStripeWebhook(input: VerifyWebhookInput): Promise<WebhookEvent> {
+  const webhookSecret = resolveWebhookSecret(input.credentials)
+  if (!webhookSecret) {
+    throw new Error('Missing Stripe webhook signing secret')
+  }
+
+  const signature = readHeader(input.headers, 'stripe-signature')
+  if (!signature || signature.trim().length === 0) {
     throw new Error('Missing stripe-signature header')
   }
 
-  const event = stripe.webhooks.constructEvent(
+  const event = Stripe.webhooks.constructEvent(
     typeof input.rawBody === 'string' ? input.rawBody : input.rawBody.toString('utf-8'),
     signature,
-    input.credentials.webhookSecret as string,
+    webhookSecret,
   )
 
   return {
