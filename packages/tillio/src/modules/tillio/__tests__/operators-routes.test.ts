@@ -173,4 +173,17 @@ describe('Tillio operator API diagnostics', () => {
     })
     expect(JSON.stringify(body)).not.toContain(providerMessage)
   })
+
+  it('reports a changed environment as drift that can only be force-detached', async () => {
+    detachOperator.mockRejectedValue(new TillioRevocationFailedError(false, undefined, true))
+
+    const response = await DELETE(
+      new Request('http://localhost/api/tillio/operators/ringostat-1', { method: 'DELETE' }),
+      { params: { id: 'ringostat-1' } },
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(502)
+    expect(body).toMatchObject({ ok: false, code: 'environment_drift', section: 'operator', canForce: true })
+  })
 })
