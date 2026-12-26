@@ -33,6 +33,7 @@ export const metadata = {
 const ALLOWED_ROUTE_CONTEXT_FIELDS = new Set(['kind', 'entity_id', 'product_id'])
 const RECORD_POLICY_TARGETS = new Map([
   ['attachments', 'attachments:attachment'],
+  ['customer_interactions', 'customers:customer_interaction'],
   ['staff_time_entries', 'staff:staff_time_entry'],
   ['staff_time_projects', 'staff:staff_time_project'],
   ['staff_time_reports', 'staff:staff_time_report'],
@@ -223,16 +224,16 @@ export async function GET(req: Request) {
           ...queryOptions,
           organizationId,
           organizationIds: undefined,
-          omitAutomaticTenantOrgScope: true,
         }
         const scopeFilters = { tenant_id: tenantId, organization_id: organizationId }
         const remaining = pageSize - rows.length
         if (access.authorizeIds) {
+          const ownerScopedOptions = { ...scopedOptions, omitAutomaticTenantOrgScope: true }
           const candidateFilters = ids.length ? { id: { $in: ids } } : {}
           let lastId: string | undefined
           while (rows.length < pageSize) {
             const candidates = await qe.query<{ id: string }>(entityId, {
-              ...scopedOptions,
+              ...ownerScopedOptions,
               // Candidate enumeration only reads/filters/sorts by id; label projection keeps decryption (#5845).
               fields: ['id'],
               decryptEncryptedFields: false,
@@ -244,7 +245,7 @@ export async function GET(req: Request) {
             const authorizedIds = await access.authorizeIds(candidates.items.map(({ id }) => id))
             if (authorizedIds.length) {
               const result = await qe.query<Record<string, unknown>>(entityId, {
-                ...scopedOptions,
+                ...ownerScopedOptions,
                 filters: { $and: [scopeFilters, filters, { id: { $in: authorizedIds } }] },
                 page: { page: 1, pageSize: pageSize - rows.length },
               })
