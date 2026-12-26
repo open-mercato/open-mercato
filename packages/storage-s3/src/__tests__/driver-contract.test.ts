@@ -236,7 +236,13 @@ describeStorageDriverContract({
       {
         settings: {},
         config: { bucket: 'conformance-bucket', region: 'eu-central-1' },
-        rawConfig: { bucket: 'conformance-bucket', region: 'eu-central-1' },
+        rawConfig: {
+          bucket: 'conformance-bucket',
+          region: 'eu-central-1',
+          accessKeyId: 'conformance-ak',
+          secretAccessKey: 'conformance-sk',
+          credentialSource: 'tenant_integration',
+        },
       },
       {
         logger: {
@@ -276,6 +282,9 @@ describe('@open-mercato/storage-s3 package metadata and driver definition', () =
       'forcePathStyle',
       'credentialsEnvPrefix',
     ])
+    expect(
+      validated.driver.configFields.find((f) => f.key === 'credentialsEnvPrefix')?.superAdminOrAllowlistedOnly,
+    ).toBe(true)
 
     const exportsMap = packageJson.exports as Record<string, unknown>
     expect(exportsMap['./package.json']).toBe('./package.json')
@@ -610,7 +619,7 @@ describe('storageProviderService.forProvider("s3", { scope }) Marketplace creden
     })
   })
 
-  it('keeps operator-managed manifest S3 partitions with workload_identity and credentialsEnvPrefix working when no marketplace credentials exist', async () => {
+  it('refuses operator AWS identity for non-superadmin scoped S3 without allowlist and allows superadmin or explicit allowlists', async () => {
     resetStorageProviderManifestForTests()
     resetStorageHostForTests()
 
@@ -633,39 +642,90 @@ describe('storageProviderService.forProvider("s3", { scope }) Marketplace creden
       integrationCredentialsService: asValue({ resolve: resolveCredentials }),
     })
 
-    const envWithOperatorPrefix = {
-      ...baseEnv,
-      OPERATOR_S3_ACCESS_KEY_ID: 'OP_AKIA',
-      OPERATOR_S3_SECRET_ACCESS_KEY: 'OP_SECRET',
-    }
     const prevKey = process.env.OPERATOR_S3_ACCESS_KEY_ID
     const prevSecret = process.env.OPERATOR_S3_SECRET_ACCESS_KEY
+    const prevAllowedPrefixes = process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES
+    const prevAllowAmbient = process.env.OM_STORAGE_S3_ALLOW_AMBIENT_AUTH
+    const prevAllowedBuckets = process.env.OM_STORAGE_S3_ALLOWED_BUCKETS
     process.env.OPERATOR_S3_ACCESS_KEY_ID = 'OP_AKIA'
     process.env.OPERATOR_S3_SECRET_ACCESS_KEY = 'OP_SECRET'
+    delete process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES
+    delete process.env.OM_STORAGE_S3_ALLOW_AMBIENT_AUTH
+    delete process.env.OM_STORAGE_S3_ALLOWED_BUCKETS
 
     try {
-      const service = createStorageProviderService({ env: envWithOperatorPrefix })
+      const restrictedService = createStorageProviderService({ env: baseEnv })
       await runWithRequestScopeContainer(requestScope, async () => {
-        const workloadClient = await service.forProvider('s3', { scope })
+        // Normal scoped caller with no marketplace creds cannot fall back to default AWS chain
+        await expect(restrictedService.forProvider('s3', { scope })).rejects.toMatchObject({
+          code: 'permission_denied',
+        })
+        // Normal scoped caller cannot request ambient auth or unallowlisted prefix
+        await expect(
+          restrictedService.forProvider('s3', { scope, config: { authMode: 'ambient', bucket: 'operator-bucket' } }),
+        ).rejects.toMatchObject({ code: 'permission_denied' })
+        await expect(
+          restrictedService.forProvider('s3', { scope, config: { credentialsEnvPrefix: 'OPERATOR_S3' } }),
+        ).rejects.toMatchObject({ code: 'permission_denied' })
+        expect(s3ClientConfigs).toHaveLength(0)
+
+        // Superadmin can use operator credentials
+        const superClient = await restrictedService.forProvider('s3', {
+          scope,
+          isSuperAdmin: true,
+        })
+        expect(s3ClientConfigs.at(-1)?.credentials).toBeUndefined()
+        await expect(superClient.probe()).resolves.toEqual({ ok: true })
+      })
+
+      // Explicit operator allowlist enables scoped prefix/ambient usage for operator default bucket only
+      process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES = 'OPERATOR_S3'
+      process.env.OM_STORAGE_S3_ALLOW_AMBIENT_AUTH = 'true'
+      process.env.OM_STORAGE_S3_ALLOWED_BUCKETS = 'operator-bucket'
+      const allowlistedEnv = {
+        ...baseEnv,
+        OPERATOR_S3_ACCESS_KEY_ID: 'OP_AKIA',
+        OPERATOR_S3_SECRET_ACCESS_KEY: 'OP_SECRET',
+        OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPERATOR_S3',
+        OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+        OM_STORAGE_S3_ALLOWED_BUCKETS: 'operator-bucket',
+      }
+      const allowlistedService = createStorageProviderService({ env: allowlistedEnv })
+      await runWithRequestScopeContainer(requestScope, async () => {
+        const workloadClient = await allowlistedService.forProvider('s3', { scope })
         expect(resolveCredentials).toHaveBeenCalledWith('storage_s3', scope)
         expect(s3ClientConfigs.at(-1)?.credentials).toBeUndefined()
         await expect(workloadClient.probe()).resolves.toEqual({ ok: true })
 
-        const envPrefixClient = await service.forProvider('s3', {
+        const envPrefixClient = await allowlistedService.forProvider('s3', {
           scope,
-          config: { credentialsEnvPrefix: 'OPERATOR_S3' },
+          config: { credentialsEnvPrefix: 'OPERATOR_S3', bucket: 'operator-bucket' },
         })
         expect(s3ClientConfigs.at(-1)?.credentials).toEqual({
           accessKeyId: 'OP_AKIA',
           secretAccessKey: 'OP_SECRET',
         })
         await expect(envPrefixClient.probe()).resolves.toEqual({ ok: true })
+
+        // Unallowlisted bucket override is still rejected
+        await expect(
+          allowlistedService.forProvider('s3', {
+            scope,
+            config: { credentialsEnvPrefix: 'OPERATOR_S3', bucket: 'other-backup-bucket' },
+          }),
+        ).rejects.toMatchObject({ code: 'permission_denied' })
       })
     } finally {
       if (prevKey === undefined) delete process.env.OPERATOR_S3_ACCESS_KEY_ID
       else process.env.OPERATOR_S3_ACCESS_KEY_ID = prevKey
       if (prevSecret === undefined) delete process.env.OPERATOR_S3_SECRET_ACCESS_KEY
       else process.env.OPERATOR_S3_SECRET_ACCESS_KEY = prevSecret
+      if (prevAllowedPrefixes === undefined) delete process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES
+      else process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES = prevAllowedPrefixes
+      if (prevAllowAmbient === undefined) delete process.env.OM_STORAGE_S3_ALLOW_AMBIENT_AUTH
+      else process.env.OM_STORAGE_S3_ALLOW_AMBIENT_AUTH = prevAllowAmbient
+      if (prevAllowedBuckets === undefined) delete process.env.OM_STORAGE_S3_ALLOWED_BUCKETS
+      else process.env.OM_STORAGE_S3_ALLOWED_BUCKETS = prevAllowedBuckets
     }
   })
 

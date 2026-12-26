@@ -1,12 +1,18 @@
 import { z } from 'zod'
 import {
   STORAGE_DRIVER_CONTRACT_VERSION,
+  StorageDriverError,
   defineStorageDriver,
   type StorageConfigFieldDescriptor,
   type StorageCredentialMode,
   type StorageDriverDefinition,
 } from '@open-mercato/shared/lib/storage/storage-driver'
-import type { StorageProviderStaticDescriptor } from '@open-mercato/shared/lib/storage/storage-host'
+import {
+  isAmbientAuthAllowed,
+  isBucketAllowedForOperatorCredentials,
+  readAllowedCredentialPrefixes,
+  type StorageProviderStaticDescriptor,
+} from '@open-mercato/shared/lib/storage/storage-host'
 import { s3StorageConfigurationSchema } from './modules/storage_s3/data/validators'
 import {
   S3StorageDriver,
@@ -59,6 +65,7 @@ export const S3_STORAGE_CONFIG_FIELDS: readonly StorageConfigFieldDescriptor[] =
   Object.freeze({
     key: 'credentialsEnvPrefix',
     type: 'text',
+    superAdminOrAllowlistedOnly: true,
     labelKey: 'attachments.partitions.form.s3CredsPrefixLabel',
     defaultLabel: 'Credentials Env Prefix',
     helpKey: 'attachments.partitions.form.s3CredsPrefixHelp',
@@ -111,6 +118,9 @@ function mergeS3SettingsAndConfig(
   config: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
   const definedConfig = stripUndefinedEntries(config)
+  if (definedConfig.credentialSource !== 'tenant_integration') {
+    delete definedConfig.credentialSource
+  }
   const hasConfigCredentials = Boolean(
     definedConfig.credentialSource === 'tenant_integration' ||
       definedConfig.credentialsEnvPrefix ||
@@ -215,12 +225,94 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
     configSchema: s3StorageConfigurationSchema,
     validateConfig(context) {
       const merged = mergeS3SettingsAndConfig(context.settings, context.config)
+      const env = context.env ?? process.env
+      const isScoped = Boolean(context.scope || merged.tenantId || merged.organizationId)
+      const isOperatorAuthorized = context.isSuperAdmin === true
+      if (isOperatorAuthorized && merged.credentialSource !== 'tenant_integration') {
+        merged.credentialSource = 'operator'
+      }
+      const configPrefix =
+        typeof context.config.credentialsEnvPrefix === 'string'
+          ? context.config.credentialsEnvPrefix.trim()
+          : ''
+      const configAuthMode =
+        typeof context.config.authMode === 'string' ? context.config.authMode.trim() : ''
+      const effectivePrefix =
+        typeof merged.credentialsEnvPrefix === 'string' ? merged.credentialsEnvPrefix.trim() : ''
+      const effectiveAuthMode =
+        typeof merged.authMode === 'string' ? merged.authMode.trim() : ''
+      const hasAccessKey = typeof merged.accessKeyId === 'string' && merged.accessKeyId.trim().length > 0
+      const bucket = typeof merged.bucket === 'string' ? merged.bucket.trim() : ''
+      const bucketPolicy = { defaultBucket: context.settings.bucket }
+
+      // At `configured` stage, inspect only caller/partition-supplied fields so
+      // deployment-level settings.authMode does not pre-empt tenant Marketplace
+      // credential enhancement. At `resolved` stage, inspect the final merged config.
+      const prefixToCheck = context.stage === 'configured' ? configPrefix : effectivePrefix
+      const authModeToCheck = context.stage === 'configured' ? configAuthMode : effectiveAuthMode
+
+      if (isScoped && !isOperatorAuthorized) {
+        if (prefixToCheck) {
+          if (!readAllowedCredentialPrefixes('s3', env).includes(prefixToCheck)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              'S3 credentialsEnvPrefix requires superadmin privileges or an operator-declared allowlist.',
+            )
+          }
+          if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, env, bucketPolicy)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              'S3 bucket override is not allowed with operator credentials.',
+            )
+          }
+        }
+        if (authModeToCheck === 'ambient') {
+          if (!isAmbientAuthAllowed('s3', env)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              'Ambient AWS credentials are not allowed for scoped S3 storage.',
+            )
+          }
+          if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, env, bucketPolicy)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              'S3 bucket override is not allowed with operator credentials.',
+            )
+          }
+        }
+        if (context.stage === 'resolved' && !hasAccessKey && !effectivePrefix) {
+          if (
+            !isAmbientAuthAllowed('s3', env) ||
+            (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, env, bucketPolicy))
+          ) {
+            throw new StorageDriverError(
+              'permission_denied',
+              'Scoped S3 storage requires explicit access keys and cannot use the default AWS credential chain.',
+            )
+          }
+        }
+      }
+
+      // When at `configured` stage and operator settings carry authMode/prefix
+      // while caller config did not, strip settings-only ambient/prefix before
+      // calling validateS3StorageConfiguration so tenant Marketplace enhancement can run.
+      const validationTarget =
+        context.stage === 'configured' && isScoped && !isOperatorAuthorized
+          ? {
+              ...merged,
+              ...(!configAuthMode ? { authMode: undefined } : {}),
+              ...(!configPrefix ? { credentialsEnvPrefix: undefined } : {}),
+            }
+          : merged
+
       return validateS3StorageConfiguration({
         driverKey: S3_STORAGE_DRIVER_KEY,
-        config: merged,
+        config: validationTarget,
         partitionCode: context.partitionCode ?? context.namespace,
         scope: context.scope,
         stage: context.stage,
+        operatorDefaultBucket: context.settings.bucket,
+        env,
       })
     },
     normalizeBinding(input) {
@@ -232,8 +324,12 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
         merged.organizationId = host.scope.organizationId
         merged.tenantId = host.scope.tenantId
       }
+      if (host.isSuperAdmin === true && merged.credentialSource !== 'tenant_integration') {
+        merged.credentialSource = 'operator'
+      }
       return new S3StorageDriver({
         ...merged,
+        ...(settings.bucket ? { operatorDefaultBucket: settings.bucket } : {}),
         env: host.env,
       })
     },

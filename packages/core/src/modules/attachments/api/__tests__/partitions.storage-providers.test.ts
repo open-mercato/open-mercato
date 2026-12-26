@@ -347,7 +347,7 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
     expect((await entRes.json()).code).toBe('EDITION_UNAVAILABLE')
   })
 
-  it('enforces credentialsEnvPrefix allowlist / superadmin check for Enterprise providers', async () => {
+  it('enforces credentialsEnvPrefix and bucket allowlist / superadmin check for Enterprise providers', async () => {
     // Non-superadmin without allowlist -> 403
     const denied = await POST(
       makeReq('POST', {
@@ -359,8 +359,20 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
     )
     expect(denied.status).toBe(403)
 
-    // Allowlisted prefix -> 201
+    // Allowlisted prefix without allowlisted bucket -> still 403
     process.env.OM_STORAGE_CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES = 'TEAM_A_R2'
+    const bucketDenied = await POST(
+      makeReq('POST', {
+        code: 'r2docs',
+        title: 'R2 Docs',
+        storageDriver: 'cloudflare-r2',
+        configJson: { bucket: 'b1', credentialsEnvPrefix: 'TEAM_A_R2' },
+      }),
+    )
+    expect(bucketDenied.status).toBe(403)
+
+    // Allowlisted prefix + allowlisted bucket -> 201
+    process.env.OM_STORAGE_R2_ALLOWED_BUCKETS = 'b1'
     const allowed = await POST(
       makeReq('POST', {
         code: 'r2docs',
@@ -393,6 +405,7 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
   })
 
   it('enforces atomic remote binding guard on PUT while allowing metadata edits and local-to-cloud upgrades', async () => {
+    process.env.OM_STORAGE_R2_ALLOWED_BUCKETS = 'bucket-a,bucket-b,bucket-c'
     const partId = '11111111-1111-4111-8111-111111111111'
     store.partitions.push({
       id: partId,
@@ -555,6 +568,7 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
   })
 
   it('allows local->cloud upgrade when only historical legacyPublic attachments exist and re-checks optimistic lock inside transaction', async () => {
+    process.env.OM_STORAGE_R2_ALLOWED_BUCKETS = 'bucket-legacy'
     const partId = '33333333-3333-4333-8333-333333333333'
     const row: PartitionRow = {
       id: partId,

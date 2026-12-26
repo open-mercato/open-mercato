@@ -288,10 +288,130 @@ describe('storage-host', () => {
     expect(secretRes.status).toBe(400)
     expect(secretRes.code).toBe('SECRET_FIELD_FORBIDDEN')
 
-    const okRes = await validatePartitionProviderConfig('open-mercato/gcs', { bucket: 'my-gcs-bucket' }, {
+    const nonSuperBucketRes = await validatePartitionProviderConfig('open-mercato/gcs', { bucket: 'my-gcs-bucket' }, {
       env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' },
     })
-    expect(okRes.ok).toBe(true)
-    expect(okRes.canonicalDriverKey).toBe('gcs')
+    expect(nonSuperBucketRes.ok).toBe(false)
+    expect(nonSuperBucketRes.status).toBe(403)
+    expect(nonSuperBucketRes.code).toBe('FORBIDDEN_CONFIG_FIELD')
+    expect(nonSuperBucketRes.fieldErrors?.['configJson.bucket']).toBeTruthy()
+
+    const allowlistedBucketRes = await validatePartitionProviderConfig('open-mercato/gcs', { bucket: 'my-gcs-bucket' }, {
+      env: { OM_ENABLE_ENTERPRISE_MODULES: 'true', OM_STORAGE_GCS_ALLOWED_BUCKETS: 'my-gcs-bucket' },
+    })
+    expect(allowlistedBucketRes.ok).toBe(true)
+    expect(allowlistedBucketRes.canonicalDriverKey).toBe('gcs')
+
+    const superAdminBucketRes = await validatePartitionProviderConfig('open-mercato/gcs', { bucket: 'my-gcs-bucket' }, {
+      isSuperAdmin: true,
+      env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' },
+    })
+    expect(superAdminBucketRes.ok).toBe(true)
+    expect(superAdminBucketRes.canonicalDriverKey).toBe('gcs')
+  })
+
+  it('restricts S3 authMode, credentialsEnvPrefix, forged credentialSource, and operator bucket overrides for non-superadmins', async () => {
+    registerLegacyStorageDriver('s3', () => makeDummyInstance('s3', 'open-mercato/s3'))
+    const s3Env = { OM_ENABLE_STORAGE_S3: 'true' }
+
+    // Normal org admin is rejected with 403 for authMode, credentialsEnvPrefix, and forged credentialSource
+    const ambientDenied = await validatePartitionProviderConfig(
+      's3',
+      { authMode: 'ambient', bucket: 'operator-backup-bucket', region: 'eu-central-1' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(ambientDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(ambientDenied.fieldErrors?.['configJson.authMode']).toBeTruthy()
+
+    const prefixDenied = await validatePartitionProviderConfig(
+      's3',
+      { credentialsEnvPrefix: 'OM_BACKUP_S3', bucket: 'operator-backup-bucket' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(prefixDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(prefixDenied.fieldErrors?.['configJson.credentialsEnvPrefix']).toBeTruthy()
+
+    const sourceDenied = await validatePartitionProviderConfig(
+      's3',
+      { credentialSource: 'operator', bucket: 'operator-backup-bucket' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(sourceDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(sourceDenied.fieldErrors?.['configJson.credentialSource']).toBeTruthy()
+
+    // Allowlisted prefix STILL rejects unallowlisted bucket override
+    const prefixBucketDenied = await validatePartitionProviderConfig(
+      's3',
+      { credentialsEnvPrefix: 'TEAM_S3', bucket: 'operator-backup-bucket' },
+      {
+        isSuperAdmin: false,
+        env: { ...s3Env, OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3' },
+      },
+    )
+    expect(prefixBucketDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(prefixBucketDenied.fieldErrors?.['configJson.bucket']).toBeTruthy()
+
+    // Allowlisted prefix + allowlisted bucket succeeds
+    const prefixAndBucketAllowed = await validatePartitionProviderConfig(
+      's3',
+      { credentialsEnvPrefix: 'TEAM_S3', bucket: 'team-bucket' },
+      {
+        isSuperAdmin: false,
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'team-bucket',
+        },
+      },
+    )
+    expect(prefixAndBucketAllowed).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    // Allowlisted ambient auth + operator default bucket succeeds
+    const ambientAllowed = await validatePartitionProviderConfig(
+      's3',
+      { authMode: 'ambient', bucket: 'default-op-bucket' },
+      {
+        isSuperAdmin: false,
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+          STORAGE_S3_BUCKET: 'default-op-bucket',
+        },
+      },
+    )
+    expect(ambientAllowed).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    // Control: normal org admin S3 partition without authMode/credentialsEnvPrefix is allowed (uses tenant Marketplace keys)
+    const tenantBucketOk = await validatePartitionProviderConfig(
+      's3',
+      { bucket: 'tenant-owned-bucket', region: 'eu-central-1' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(tenantBucketOk).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    // Control: superadmin can save authMode and credentialsEnvPrefix
+    const superAdminOk = await validatePartitionProviderConfig(
+      's3',
+      { authMode: 'ambient', bucket: 'operator-bucket', region: 'eu-central-1' },
+      { isSuperAdmin: true, env: s3Env },
+    )
+    expect(superAdminOk).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    // Runtime resolveStorageProvider refuses previously saved partitions even with trustedPartitionConfig: true
+    await expect(
+      resolveStorageProvider('s3', {
+        env: s3Env,
+        trustedPartitionConfig: true,
+        config: { authMode: 'ambient', bucket: 'operator-backup-bucket' },
+      }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+
+    await expect(
+      resolveStorageProvider('s3', {
+        env: s3Env,
+        trustedPartitionConfig: true,
+        config: { credentialsEnvPrefix: 'OM_BACKUP_S3', bucket: 'operator-backup-bucket' },
+      }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
   })
 })

@@ -8,6 +8,9 @@ import {
   registerExternalCredentialEnhancer,
 } from '@open-mercato/core/modules/attachments/lib/drivers'
 import {
+  isAmbientAuthAllowed,
+  isBucketAllowedForOperatorCredentials,
+  readAllowedCredentialPrefixes,
   registerStorageCredentialEnhancer,
   registerStorageProviderMetadata,
   type StorageCredentialEnhancer,
@@ -55,12 +58,73 @@ function registerCredentialEnhancer(
   resolveCredentials: (scope: { tenantId: string; organizationId: string }) => Promise<Record<string, unknown> | null>,
 ) {
   const enhancer: StorageCredentialEnhancer = async (config, scope) => {
-    const scopedConfig = {
-      ...config,
+    const rawCredentialSource = config.credentialSource
+    if (rawCredentialSource !== undefined && rawCredentialSource !== 'tenant_integration') {
+      throw new StorageDriverError(
+        'permission_denied',
+        '[internal] Partition S3 configuration cannot declare operator credentialSource',
+      )
+    }
+
+    const sanitizedConfig: Record<string, unknown> = { ...config }
+    if (sanitizedConfig.credentialSource !== 'tenant_integration') {
+      delete sanitizedConfig.credentialSource
+    }
+
+    const scopedConfig: Record<string, unknown> = {
+      ...sanitizedConfig,
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
     }
-    if (config.credentialsEnvPrefix || config.accessKeyId || config.authMode) return scopedConfig
+
+    const bucket = typeof sanitizedConfig.bucket === 'string' ? sanitizedConfig.bucket.trim() : undefined
+
+    if (sanitizedConfig.credentialsEnvPrefix !== undefined && sanitizedConfig.credentialsEnvPrefix !== null && sanitizedConfig.credentialsEnvPrefix !== '') {
+      const prefix = typeof sanitizedConfig.credentialsEnvPrefix === 'string' ? sanitizedConfig.credentialsEnvPrefix.trim() : ''
+      if (!prefix || !readAllowedCredentialPrefixes('s3', process.env).includes(prefix)) {
+        throw new StorageDriverError(
+          'permission_denied',
+          '[internal] S3 credentialsEnvPrefix requires superadmin privileges or an operator-declared allowlist',
+        )
+      }
+      if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, process.env)) {
+        throw new StorageDriverError(
+          'permission_denied',
+          '[internal] S3 bucket override is not allowed with operator credentials',
+        )
+      }
+      return scopedConfig
+    }
+
+    if (sanitizedConfig.authMode !== undefined && sanitizedConfig.authMode !== null && sanitizedConfig.authMode !== '') {
+      const authMode = typeof sanitizedConfig.authMode === 'string' ? sanitizedConfig.authMode.trim() : ''
+      if (authMode === 'ambient') {
+        if (!isAmbientAuthAllowed('s3', process.env)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] Ambient AWS credentials are not allowed for scoped S3 storage',
+          )
+        }
+        if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, process.env)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 bucket override is not allowed with operator credentials',
+          )
+        }
+        return scopedConfig
+      }
+      if (authMode !== 'access_keys') {
+        throw new StorageDriverError(
+          'permission_denied',
+          '[internal] Unsupported authMode for scoped S3 storage',
+        )
+      }
+      if (sanitizedConfig.accessKeyId && sanitizedConfig.secretAccessKey) {
+        return scopedConfig
+      }
+    }
+
+    if (sanitizedConfig.accessKeyId) return scopedConfig
     let creds: Record<string, unknown> | null
     try {
       creds = await resolveCredentials(scope)
@@ -76,18 +140,18 @@ function registerCredentialEnhancer(
       logger.debug('No marketplace credentials found for scope', { tenantId: scope.tenantId, organizationId: scope.organizationId })
       return scopedConfig
     }
-    const tenantConfig = buildTenantS3DriverConfig(creds, scope, config.bucket)
+    const tenantConfig = buildTenantS3DriverConfig(creds, scope, sanitizedConfig.bucket)
     if (!tenantConfig) {
       throw new StorageDriverError('invalid_config', '[internal] Tenant S3 storage requires explicit access keys')
     }
     logger.debug('Injecting marketplace credentials into S3 driver config')
     return {
       ...tenantConfig,
-      bucket: config.bucket ?? tenantConfig.bucket,
-      region: config.region ?? tenantConfig.region,
-      endpoint: config.endpoint ?? tenantConfig.endpoint,
-      forcePathStyle: config.forcePathStyle ?? tenantConfig.forcePathStyle,
-      ...(config.pathPrefix !== undefined ? { pathPrefix: config.pathPrefix } : {}),
+      bucket: sanitizedConfig.bucket ?? tenantConfig.bucket,
+      region: sanitizedConfig.region ?? tenantConfig.region,
+      endpoint: sanitizedConfig.endpoint ?? tenantConfig.endpoint,
+      forcePathStyle: sanitizedConfig.forcePathStyle ?? tenantConfig.forcePathStyle,
+      ...(sanitizedConfig.pathPrefix !== undefined ? { pathPrefix: sanitizedConfig.pathPrefix } : {}),
     }
   }
 

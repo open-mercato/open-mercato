@@ -7,6 +7,9 @@ afterEach(() => {
   else process.env.OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS = previousInternal
   delete process.env.OM_TEST_STORAGE_ACCESS_KEY_ID
   delete process.env.OM_TEST_STORAGE_SECRET_ACCESS_KEY
+  delete process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES
+  delete process.env.OM_STORAGE_S3_ALLOW_AMBIENT_AUTH
+  delete process.env.OM_STORAGE_S3_ALLOWED_BUCKETS
 })
 
 it.each([
@@ -55,10 +58,43 @@ it('supports configured environment credentials without copying them', () => {
   } })).toBe(true)
 })
 
-it('preserves operator-managed scoped configurations with ambient auth, omitted keys, and credentialsEnvPrefix', () => {
+it('rejects unallowlisted scoped ambient auth, omitted keys, and credentialsEnvPrefix unless operator-authorized or allowlisted', () => {
   process.env.OM_TEST_STORAGE_ACCESS_KEY_ID = 'test-key'
   process.env.OM_TEST_STORAGE_SECRET_ACCESS_KEY = 'test-secret'
   const scope = { tenantId: 'tenant', organizationId: 'organization' }
+
+  // Rejected without operator credentialSource or explicit allowlists
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', authMode: 'ambient', ...scope },
+  })).toBe(false)
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', ...scope },
+  })).toBe(false)
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', credentialsEnvPrefix: 'OM_TEST_STORAGE', ...scope },
+  })).toBe(false)
+
+  // Accepted with explicit operator provenance
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', ...scope, credentialSource: 'operator' },
+  })).toBe(true)
+
+  // Accepted when operator allowlists prefix/ambient + bucket
+  process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES = 'OM_TEST_STORAGE'
+  process.env.OM_STORAGE_S3_ALLOW_AMBIENT_AUTH = 'true'
+  process.env.OM_STORAGE_S3_ALLOWED_BUCKETS = 'example'
   expect(validateS3StorageConfiguration({
     driverKey: 's3',
     stage: 'resolved',
@@ -69,14 +105,16 @@ it('preserves operator-managed scoped configurations with ambient auth, omitted 
     driverKey: 's3',
     stage: 'resolved',
     scope,
-    config: { bucket: 'example', ...scope, credentialSource: 'operator' },
+    config: { bucket: 'example', credentialsEnvPrefix: 'OM_TEST_STORAGE', ...scope },
   })).toBe(true)
+
+  // Unallowlisted bucket is still rejected
   expect(validateS3StorageConfiguration({
     driverKey: 's3',
     stage: 'resolved',
     scope,
-    config: { bucket: 'example', credentialsEnvPrefix: 'OM_TEST_STORAGE', ...scope },
-  })).toBe(true)
+    config: { bucket: 'other-bucket', credentialsEnvPrefix: 'OM_TEST_STORAGE', ...scope },
+  })).toBe(false)
 })
 
 it.each([

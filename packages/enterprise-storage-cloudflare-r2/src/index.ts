@@ -45,6 +45,10 @@ export const CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV =
   'OM_STORAGE_R2_ALLOWED_CREDENTIAL_PREFIXES' as const
 export const CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS =
   'OM_STORAGE_CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES' as const
+export const CLOUDFLARE_R2_ALLOWED_BUCKETS_ENV =
+  'OM_STORAGE_R2_ALLOWED_BUCKETS' as const
+export const CLOUDFLARE_R2_ALLOWED_BUCKETS_ENV_ALIAS =
+  'OM_STORAGE_CLOUDFLARE_R2_ALLOWED_BUCKETS' as const
 
 export type CloudflareR2Jurisdiction = (typeof CLOUDFLARE_R2_JURISDICTIONS)[number]
 
@@ -66,6 +70,7 @@ export const CLOUDFLARE_R2_CONFIG_FIELDS: readonly StorageConfigFieldDescriptor[
   Object.freeze({
     key: 'bucket',
     type: 'text',
+    superAdminOrAllowlistedOnly: true,
     labelKey: 'attachments.partitions.form.bucketLabel',
     defaultLabel: 'Bucket',
     placeholderKey: 'attachments.partitions.form.bucketPlaceholder',
@@ -197,6 +202,43 @@ const credentialsEnvPrefixSchema = z
     'credentialsEnvPrefix must start with an uppercase letter and contain only A-Z, 0-9, and _',
   )
 
+function parseAllowedCloudflareR2Buckets(raw: string | undefined): string[] {
+  if (!raw) return []
+  const buckets: string[] = []
+  const seen = new Set<string>()
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const parsed = bucketSchema.safeParse(trimmed)
+    if (!parsed.success) {
+      throw new StorageDriverError(
+        'invalid_settings',
+        `Invalid bucket "${trimmed}" in ${CLOUDFLARE_R2_ALLOWED_BUCKETS_ENV}.`,
+      )
+    }
+    if (!seen.has(parsed.data)) {
+      seen.add(parsed.data)
+      buckets.push(parsed.data)
+    }
+  }
+  return buckets
+}
+
+function readCloudflareR2AllowedBucketsFromEnv(
+  env: Record<string, string | undefined>,
+): string[] {
+  const merged = new Set<string>()
+  for (const envName of [
+    CLOUDFLARE_R2_ALLOWED_BUCKETS_ENV,
+    CLOUDFLARE_R2_ALLOWED_BUCKETS_ENV_ALIAS,
+  ]) {
+    for (const bucket of parseAllowedCloudflareR2Buckets(env[envName])) {
+      merged.add(bucket)
+    }
+  }
+  return [...merged]
+}
+
 export const cloudflareR2SettingsSchema = z
   .object({
     accountId: z.preprocess(optionalTrimmedString, accountIdSchema.optional()),
@@ -213,6 +255,22 @@ export const cloudflareR2SettingsSchema = z
         .refine(isValidHttpUrl, 'OM_STORAGE_R2_ENDPOINT must be a valid HTTP(S) URL')
         .optional(),
     ),
+    allowedBuckets: z
+      .union([
+        z.array(bucketSchema),
+        z.string().transform((raw, ctx) => {
+          try {
+            return parseAllowedCloudflareR2Buckets(raw)
+          } catch (error) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: error instanceof Error ? error.message : 'Invalid allowedBuckets',
+            })
+            return z.NEVER
+          }
+        }),
+      ])
+      .optional(),
     allowedCredentialPrefixes: z
       .union([
         z.array(credentialsEnvPrefixSchema),
@@ -339,6 +397,11 @@ export function readCloudflareR2SettingsFromEnv(
     env[CLOUDFLARE_R2_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS]?.trim(),
   ].filter((part): part is string => Boolean(part))
   const rawAllowedPrefixes = rawAllowedParts.length > 0 ? rawAllowedParts.join(',') : undefined
+  const rawAllowedBucketParts = [
+    env[CLOUDFLARE_R2_ALLOWED_BUCKETS_ENV]?.trim(),
+    env[CLOUDFLARE_R2_ALLOWED_BUCKETS_ENV_ALIAS]?.trim(),
+  ].filter((part): part is string => Boolean(part))
+  const rawAllowedBuckets = rawAllowedBucketParts.length > 0 ? rawAllowedBucketParts.join(',') : undefined
   return {
     accountId: env.OM_STORAGE_R2_ACCOUNT_ID?.trim() || undefined,
     bucket: env.OM_STORAGE_R2_BUCKET?.trim() || undefined,
@@ -348,6 +411,7 @@ export function readCloudflareR2SettingsFromEnv(
     jurisdiction: env.OM_STORAGE_R2_JURISDICTION?.trim().toLowerCase() || undefined,
     pathPrefix: env.OM_STORAGE_R2_PATH_PREFIX?.trim() || undefined,
     endpoint: env.OM_STORAGE_R2_ENDPOINT?.trim() || undefined,
+    allowedBuckets: rawAllowedBuckets || undefined,
     allowedCredentialPrefixes: rawAllowedPrefixes || undefined,
     timeoutMs: env.OM_STORAGE_R2_TIMEOUT_MS?.trim() || undefined,
     allowInternalEndpoints: allowInternal,
@@ -621,6 +685,22 @@ export class CloudflareR2StorageDriver implements StorageDriverInstance {
         'Cloudflare R2 requires a bucket in partition/caller config or OM_STORAGE_R2_BUCKET.',
         { missing: ['OM_STORAGE_R2_BUCKET'] },
       )
+    }
+
+    if (config.bucket && config.bucket !== settings.bucket && options.isSuperAdmin !== true) {
+      const envDefaultBucket =
+        env.OM_STORAGE_R2_BUCKET?.trim() || env.OM_STORAGE_CLOUDFLARE_R2_BUCKET?.trim()
+      const mergedAllowedBuckets = new Set<string>([
+        ...(settings.allowedBuckets ?? []),
+        ...readCloudflareR2AllowedBucketsFromEnv(env),
+        ...(envDefaultBucket ? [envDefaultBucket] : []),
+      ])
+      if (!mergedAllowedBuckets.has(config.bucket)) {
+        throw new StorageDriverError(
+          'permission_denied',
+          `Cloudflare R2 bucket override "${config.bucket}" requires superadmin privileges or an allowlisted bucket in ${CLOUDFLARE_R2_ALLOWED_BUCKETS_ENV}.`,
+        )
+      }
     }
 
     const jurisdiction: CloudflareR2Jurisdiction =
@@ -1062,10 +1142,6 @@ export const cloudflareR2StorageDriver: StorageDriverDefinition<
   },
   create({ settings, rawConfig }, host: StorageDriverHost): StorageDriverInstance {
     assertEnterpriseStorageEnabled(host.env, CLOUDFLARE_R2_PACKAGE_NAME)
-    const privilegedHost = host as StorageDriverHost & {
-      readonly isSuperAdmin?: boolean
-      readonly trustedPartitionConfig?: boolean
-    }
     return new CloudflareR2StorageDriver({
       settings,
       config: rawConfig,
@@ -1073,8 +1149,7 @@ export const cloudflareR2StorageDriver: StorageDriverDefinition<
       scope: host.scope ?? null,
       namespace: host.namespace ?? host.partitionCode,
       logger: host.logger,
-      isSuperAdmin:
-        privilegedHost.isSuperAdmin === true || privilegedHost.trustedPartitionConfig === true,
+      isSuperAdmin: host.isSuperAdmin === true,
     })
   },
 })

@@ -42,6 +42,8 @@ export const GCS_PROVIDER_ID = 'open-mercato/gcs' as const
 export const GCS_DRIVER_KEY = 'gcs' as const
 export const GCS_ALLOWED_CREDENTIAL_PREFIXES_ENV =
   'OM_STORAGE_GCS_ALLOWED_CREDENTIAL_PREFIXES' as const
+export const GCS_ALLOWED_BUCKETS_ENV =
+  'OM_STORAGE_GCS_ALLOWED_BUCKETS' as const
 export const DEFAULT_GCS_TIMEOUT_MS = 30_000
 export const DEFAULT_GCS_SIGNED_URL_EXPIRES_SECONDS = 900
 export const MAX_GCS_SIGNED_URL_EXPIRES_SECONDS = 7 * 24 * 60 * 60
@@ -71,6 +73,7 @@ export const GCS_CONFIG_FIELDS: readonly StorageConfigFieldDescriptor[] = Object
   Object.freeze({
     key: 'bucket',
     type: 'text',
+    superAdminOrAllowlistedOnly: true,
     labelKey: 'attachments.partitions.form.bucketLabel',
     defaultLabel: 'Bucket',
     placeholderKey: 'attachments.partitions.form.bucketPlaceholder',
@@ -204,6 +207,28 @@ const credentialsEnvPrefixSchema = z
     'credentialsEnvPrefix must start with an uppercase letter and contain only A-Z, 0-9, and _',
   )
 
+function parseAllowedGcsBuckets(raw: string | undefined): string[] {
+  if (!raw) return []
+  const buckets: string[] = []
+  const seen = new Set<string>()
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const parsed = bucketSchema.safeParse(trimmed)
+    if (!parsed.success) {
+      throw new StorageDriverError(
+        'invalid_settings',
+        `Invalid bucket "${trimmed}" in ${GCS_ALLOWED_BUCKETS_ENV}.`,
+      )
+    }
+    if (!seen.has(parsed.data)) {
+      seen.add(parsed.data)
+      buckets.push(parsed.data)
+    }
+  }
+  return buckets
+}
+
 export const gcsSettingsSchema = z.object({
   bucket: z.preprocess(optionalTrimmedString, bucketSchema.optional()),
   projectId: z.preprocess(optionalTrimmedString, z.string().min(1).optional()),
@@ -219,6 +244,23 @@ export const gcsSettingsSchema = z.object({
       )
       .optional(),
   ),
+  allowedBuckets: z
+    .union([
+      z.array(bucketSchema),
+      z.string().transform((raw, ctx) => {
+        try {
+          return parseAllowedGcsBuckets(raw)
+        } catch (error) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              error instanceof Error ? error.message : 'Invalid allowedBuckets',
+          })
+          return z.NEVER
+        }
+      }),
+    ])
+    .optional(),
   allowedCredentialPrefixes: z
     .union([
       z.array(credentialsEnvPrefixSchema),
@@ -306,12 +348,14 @@ export function readGcsSettingsFromEnv(
 ): Record<string, unknown> {
   const allowInternal = isAllowInternalStorageEndpointsEnabled(env)
   const rawAllowedPrefixes = env[GCS_ALLOWED_CREDENTIAL_PREFIXES_ENV]?.trim()
+  const rawAllowedBuckets = env[GCS_ALLOWED_BUCKETS_ENV]?.trim()
   return {
     bucket: env.OM_STORAGE_GCS_BUCKET?.trim() || undefined,
     projectId: env.OM_STORAGE_GCS_PROJECT_ID?.trim() || undefined,
     keyFile: env.OM_STORAGE_GCS_KEY_FILE?.trim() || undefined,
     pathPrefix: env.OM_STORAGE_GCS_PATH_PREFIX?.trim() || undefined,
     endpoint: env.OM_STORAGE_GCS_ENDPOINT?.trim() || undefined,
+    allowedBuckets: rawAllowedBuckets || undefined,
     allowedCredentialPrefixes: rawAllowedPrefixes || undefined,
     timeoutMs: env.OM_STORAGE_GCS_TIMEOUT_MS?.trim() || undefined,
     allowInternalEndpoints: allowInternal,
@@ -811,6 +855,21 @@ export class GcsStorageDriver implements StorageDriverInstance {
         'Google Cloud Storage requires a bucket in partition/caller config or OM_STORAGE_GCS_BUCKET.',
         { missing: ['OM_STORAGE_GCS_BUCKET'] },
       )
+    }
+
+    if (config.bucket && config.bucket !== settings.bucket && options.isSuperAdmin !== true) {
+      const envDefaultBucket = env.OM_STORAGE_GCS_BUCKET?.trim()
+      const mergedAllowedBuckets = new Set<string>([
+        ...(settings.allowedBuckets ?? []),
+        ...parseAllowedGcsBuckets(env[GCS_ALLOWED_BUCKETS_ENV]),
+        ...(envDefaultBucket ? [envDefaultBucket] : []),
+      ])
+      if (!mergedAllowedBuckets.has(config.bucket)) {
+        throw new StorageDriverError(
+          'permission_denied',
+          `Google Cloud Storage bucket override "${config.bucket}" requires superadmin privileges or an allowlisted bucket in ${GCS_ALLOWED_BUCKETS_ENV}.`,
+        )
+      }
     }
 
     const endpoint = settings.endpoint ? trimTrailingSlashes(settings.endpoint) : undefined
@@ -1572,10 +1631,6 @@ export function createGcsStorageDriverDefinition(
     },
     async create({ settings, rawConfig }, host: StorageDriverHost): Promise<StorageDriverInstance> {
       assertEnterpriseStorageEnabled(host.env, GCS_PACKAGE_NAME)
-      const hostWithPrivilege = host as StorageDriverHost & {
-        readonly isSuperAdmin?: boolean
-        readonly trustedPartition?: boolean
-      }
       return GcsStorageDriver.create({
         settings,
         config: rawConfig,
@@ -1583,8 +1638,7 @@ export function createGcsStorageDriverDefinition(
         scope: host.scope ?? null,
         namespace: host.namespace ?? host.partitionCode,
         logger: host.logger,
-        isSuperAdmin:
-          hostWithPrivilege.isSuperAdmin === true || hostWithPrivilege.trustedPartition === true,
+        isSuperAdmin: host.isSuperAdmin === true,
         storageFactory: overrides.storageFactory,
         lookupHost: overrides.lookupHost,
       })

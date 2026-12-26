@@ -212,6 +212,8 @@ export interface StorageDriverDefinition<TSettings = unknown, TConfig = Record<s
     readonly partitionCode?: string
     readonly scope?: Readonly<StorageDriverScope>
     readonly stage: 'configured' | 'resolved'
+    readonly isSuperAdmin?: boolean
+    readonly env?: Record<string, string | undefined>
   }): boolean
   /**
    * Optional binding normalizer for atomic remote-binding conflict detection.
