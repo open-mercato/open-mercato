@@ -146,7 +146,6 @@ function findRawEncryptedValue(payload: Record<string, unknown>, snakeColumn: st
 
 export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
   const dropped = new Set<string>()
-  const encryptedColumnsCache = new Map<string, string[]>()
   const dekCache = new Map<string | null, string | null>()
   const loadedCustomFieldDefs: CustomFieldDefIndex = new Map()
   const loadedCustomFieldEntityIds = new Set<string>()
@@ -186,30 +185,29 @@ export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
     return row
   }
 
-  const loadEncryptedColumns = async (
-    service: TenantDataEncryptionService,
-    entityId: string,
-    tenantId: string | null,
-    organizationId: string | null,
-  ): Promise<string[] | null> => {
-    if (typeof service.getEncryptedFieldNames !== 'function') return null
-    const cacheKey = `${entityId}|${tenantId ?? ''}|${organizationId ?? ''}`
-    const cached = encryptedColumnsCache.get(cacheKey)
-    if (cached !== undefined) return cached
-    const fields = await service.getEncryptedFieldNames(entityId, tenantId, organizationId, {
-      ignoreRuntimeHealth: true,
-      em: options.em,
-    })
-    const normalized = fields.map(toSnakeCase)
-    encryptedColumnsCache.set(cacheKey, normalized)
-    return normalized
-  }
-
   const encryptRows = async (entityId: string, table: string, rows: SqlRow[]): Promise<SqlRow[]> => {
     if (!rows.length || !isTenantDataEncryptionEnabled()) return rows
     const service = options.service
     if (!service) {
       throw new Error('[internal] perfSeed: tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
+    }
+
+    const batchEncryptedColumnsCache = new Map<string, string[]>()
+    const loadEncryptedColumns = async (
+      tenantId: string | null,
+      organizationId: string | null,
+    ): Promise<string[] | null> => {
+      if (typeof service.getEncryptedFieldNames !== 'function') return null
+      const cacheKey = `${entityId}|${tenantId ?? ''}|${organizationId ?? ''}`
+      const cached = batchEncryptedColumnsCache.get(cacheKey)
+      if (cached !== undefined) return cached
+      const fields = await service.getEncryptedFieldNames(entityId, tenantId, organizationId, {
+        ignoreRuntimeHealth: true,
+        em: options.em,
+      })
+      const normalized = fields.map(toSnakeCase)
+      batchEncryptedColumnsCache.set(cacheKey, normalized)
+      return normalized
     }
 
     const rowColumns: Array<{
@@ -221,7 +219,7 @@ export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
     let allEmpty = true
     for (const row of rows) {
       const { tenantId, organizationId } = readScope(row)
-      const columns = await loadEncryptedColumns(service, entityId, tenantId, organizationId)
+      const columns = await loadEncryptedColumns(tenantId, organizationId)
       if (columns === null || columns.length > 0) {
         allEmpty = false
       }

@@ -3,7 +3,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 const insertRowsMock = jest.fn()
-const loadTableColumnsMock = jest.fn()
+const inspectTableSchemasMock = jest.fn()
+const selectRowsByIdsMock = jest.fn()
 const captureTableCountsMock = jest.fn()
 const verifySeedMock = jest.fn()
 const ensurePerfPipelinesMock = jest.fn()
@@ -18,7 +19,8 @@ jest.mock('../insert', () => {
   return {
     ...actual,
     insertRows: (...args: unknown[]) => insertRowsMock(...args),
-    loadTableColumns: (...args: unknown[]) => loadTableColumnsMock(...args),
+    inspectTableSchemas: (...args: unknown[]) => inspectTableSchemasMock(...args),
+    selectRowsByIds: (...args: unknown[]) => selectRowsByIdsMock(...args),
     withPerfSeedLock: async (_db: unknown, _scope: unknown, _outDir: string, run: () => Promise<number>) => run(),
   }
 })
@@ -57,6 +59,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { legacySeedRecordId, seedRecordId } from '../generator'
 import { PERF_V1 } from '../profile'
 import { runPerfSeed, SEED_PERF_EXIT } from '../run'
 import { defaultSeedDictionaries, placeholderIds, placeholderPipelines } from '../setup'
@@ -101,8 +104,13 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
     ensurePerfTagsMock.mockResolvedValue(FIXTURE_TAGS)
     loadSeedDictionariesMock.mockResolvedValue(FIXTURE_DICTIONARIES)
     loadCustomFieldDefIndexMock.mockResolvedValue(new Map())
-    loadTableColumnsMock.mockResolvedValue(new Map())
+    inspectTableSchemasMock.mockResolvedValue({
+      columns: new Map(),
+      jsonbColumns: new Map(),
+      softDeleteTables: new Set(),
+    })
     insertRowsMock.mockResolvedValue(undefined)
+    selectRowsByIdsMock.mockResolvedValue([])
     verifySeedMock.mockResolvedValue({ ok: true, failures: [], checked: { counts: 12, rows: 20 } })
   })
 
@@ -153,7 +161,7 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
       expect(firstErrors.some((line) => line.includes('--resume'))).toBe(true)
       expect(first.dispose).toHaveBeenCalledTimes(1)
       const partialState = await readSeedState(outDir)
-      expect(partialState?.nextEntityIndex).toBe(4)
+      expect(partialState?.progress.nextEntityIndex).toBe(4)
       expect(partialState?.insertFinishedAt).toBeNull()
 
       await writeFile(ownersFile, JSON.stringify({ owners: [{ userId: TEST_ORG_ID }] }))
@@ -169,7 +177,8 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
         now: () => now,
         cwd: tempDir,
       })).toBe(SEED_PERF_EXIT.usage)
-      expect(rejections).toEqual([expect.stringContaining('Checkpoint owners')])
+      expect(rejections).toEqual([expect.stringContaining('Checkpoint inputs changed')])
+      expect(rejections[0]).toContain('owners')
       expect(insertRowsMock).not.toHaveBeenCalled()
       expect(await readSeedState(outDir)).toEqual(partialState)
       await writeFile(ownersFile, JSON.stringify({ owners: [{ userId: TEST_TENANT_ID }] }))
@@ -196,7 +205,7 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
       expect(second.dispose).toHaveBeenCalledTimes(1)
 
       const finalState = await readSeedState(outDir)
-      expect(finalState?.nextEntityIndex).toBe(10)
+      expect(finalState?.progress.nextEntityIndex).toBe(10)
       expect(finalState?.insertFinishedAt).not.toBeNull()
 
       const manifest = JSON.parse(await readFile(path.join(outDir, 'manifest.json'), 'utf8'))
@@ -259,6 +268,110 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
       })
       expect(failCode).toBe(SEED_PERF_EXIT.verifyFailed)
       expect(verifyErrors.some((line) => line.includes('verification failed'))).toBe(true)
+      expect(fake.dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects pre-migration checkpoints before opening the database and detects legacy IDs on --allow-non-empty', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'perf-seed-upgrade-'))
+    const ownersFile = path.join(tempDir, 'owners.json')
+    const legacyOutDir = path.join(tempDir, 'legacy-out')
+    const freshOutDir = path.join(tempDir, 'fresh-out')
+    await writeFile(ownersFile, JSON.stringify({ owners: [{ userId: TEST_TENANT_ID }] }))
+    try {
+      const { mkdir } = await import('node:fs/promises')
+      await mkdir(legacyOutDir, { recursive: true })
+      await writeFile(
+        path.join(legacyOutDir, STATE_FILE_NAME),
+        JSON.stringify({
+          version: 1,
+          identity: {
+            profile: 'perf-v1',
+            tier: 'XS',
+            seed: 42,
+            anchor: '2026-11-26',
+            scale: 0.005,
+            tenantId: TEST_TENANT_ID,
+            organizationId: TEST_ORG_ID,
+            entityCount: 10,
+          },
+          nextEntityIndex: 4,
+          counts: emptyManifestCounts(),
+          baseline: emptyManifestCounts(),
+          startedAt: '2026-11-26T10:00:00Z',
+          updatedAt: '2026-11-26T10:01:00Z',
+          insertFinishedAt: null,
+        }),
+      )
+
+      const legacyErrors: string[] = []
+      const createContainerSpy = jest.fn()
+      const legacyCode = await runPerfSeed(
+        [
+          '--tenant', TEST_TENANT_ID,
+          '--org', TEST_ORG_ID,
+          '--tier', 'XS',
+          '--scale', '0.005',
+          '--anchor', '2026-11-26',
+          '--owners-file', ownersFile,
+          '--out-dir', legacyOutDir,
+          '--resume',
+        ],
+        {
+          createContainer: createContainerSpy,
+          seedDictionaries: async () => undefined,
+          ensureCustomFieldDefinitions: async () => undefined,
+          writeLine: () => undefined,
+          writeError: (line) => legacyErrors.push(line),
+          now: () => now,
+          cwd: tempDir,
+        },
+      )
+      expect(legacyCode).toBe(SEED_PERF_EXIT.usage)
+      expect(legacyErrors.some((line) => line.includes('Pre-migration seed checkpoint'))).toBe(true)
+      expect(createContainerSpy).not.toHaveBeenCalled()
+
+      // Fresh run with --allow-non-empty checks both current UUIDv5 and legacy SHA-1 entity-0 IDs
+      const scope = { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID }
+      const expectedCurrentId = seedRecordId({ profile: PERF_V1, seed: 42, scope }, 'entity', 0)
+      const expectedLegacyId = legacySeedRecordId({ profile: PERF_V1, seed: 42, scope }, 'entity', 0)
+      captureTableCountsMock.mockResolvedValueOnce({ ...emptyManifestCounts(), customer_entities: 10 })
+      selectRowsByIdsMock.mockResolvedValueOnce([{ id: expectedLegacyId }])
+
+      const collisionErrors: string[] = []
+      const fake = makeFakeContainer()
+      const collisionCode = await runPerfSeed(
+        [
+          '--tenant', TEST_TENANT_ID,
+          '--org', TEST_ORG_ID,
+          '--tier', 'XS',
+          '--scale', '0.005',
+          '--anchor', '2026-11-26',
+          '--owners-file', ownersFile,
+          '--out-dir', freshOutDir,
+          '--allow-non-empty',
+        ],
+        {
+          createContainer: async () => fake.container as unknown as never,
+          seedDictionaries: async () => undefined,
+          ensureCustomFieldDefinitions: async () => undefined,
+          writeLine: () => undefined,
+          writeError: (line) => collisionErrors.push(line),
+          now: () => now,
+          cwd: tempDir,
+        },
+      )
+      expect(collisionCode).toBe(SEED_PERF_EXIT.usage)
+      expect(selectRowsByIdsMock).toHaveBeenCalledWith(
+        expect.anything(),
+        'customer_entities',
+        scope,
+        [expectedCurrentId, expectedLegacyId],
+      )
+      expect(collisionErrors.some((line) => line.includes('This profile and seed already have rows in the selected scope'))).toBe(true)
+      expect(insertRowsMock).not.toHaveBeenCalled()
       expect(fake.dispose).toHaveBeenCalledTimes(1)
     } finally {
       await rm(tempDir, { recursive: true, force: true })

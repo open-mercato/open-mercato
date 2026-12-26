@@ -11,7 +11,7 @@ import {
   ENTITY_STATUS_DEFAULTS,
   TEMPERATURE_DEFAULTS,
 } from '../dictionaryDefaults'
-import { deterministicUuid } from './prng'
+import { seedRecordId as sharedSeedRecordId } from '@open-mercato/shared/lib/perfSeed'
 import { TAG_COLORS, TAG_KINDS, TAG_WORDS, type PerfProfile } from './profile'
 import type { AppearanceRef, PipelineRef, SeedDictionaries, SeedScope } from './types'
 
@@ -211,10 +211,10 @@ export function defaultSeedDictionaries(): SeedDictionaries {
 
 export function placeholderPipelines(profile: PerfProfile, namespace: string): PipelineRef[] {
   return profile.pipelines.map((spec, pipelineIndex) => ({
-    id: deterministicUuid(namespace, 'pipeline', pipelineIndex),
+    id: sharedSeedRecordId(namespace, 'pipeline', pipelineIndex),
     name: spec.name,
     stages: spec.stages.map((stage, order) => ({
-      id: deterministicUuid(namespace, 'stage', pipelineIndex, order),
+      id: sharedSeedRecordId(namespace, 'stage', pipelineIndex, order),
       name: stage.name,
       order,
     })),
@@ -222,5 +222,5 @@ export function placeholderPipelines(profile: PerfProfile, namespace: string): P
 }
 
 export function placeholderIds(namespace: string, kind: string, count: number): string[] {
-  return Array.from({ length: count }, (_, position) => deterministicUuid(namespace, kind, position))
+  return Array.from({ length: count }, (_, position) => sharedSeedRecordId(namespace, kind, position))
 }
