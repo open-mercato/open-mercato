@@ -69,7 +69,7 @@ export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
     tableColumns: options.tableColumns,
     customFields: {
       definitions: options.customFieldDefs,
-      loadDefinitions: options.em
+      loadDefinitions: options.customFieldDefs === undefined && options.em
         ? (entityIds) => loadCustomFieldDefIndex(options.em!, options.scope, entityIds)
         : undefined,
       rowId: options.customFieldRowId,

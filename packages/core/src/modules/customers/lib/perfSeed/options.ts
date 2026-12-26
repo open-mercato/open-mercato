@@ -3,8 +3,8 @@ import {
   formatSeedPerfUsage,
   parseSeedPerfOptions as parseSharedSeedPerfOptions,
   readOwnersFile,
+  type BaseSeedPerfOptions,
   type ParseOptionsResult as SharedParseOptionsResult,
-  type SeedPerfOptions as SharedSeedPerfOptions,
   type SeedPerfOptionsConfig,
 } from '@open-mercato/shared/lib/perfSeed'
 import { PERF_PROFILE_IDS, type PerfProfileId } from './profile'
@@ -21,7 +21,7 @@ export const CUSTOMERS_PERF_OPTIONS_CONFIG: SeedPerfOptionsConfig<PerfProfileId>
 
 export const SEED_PERF_USAGE = formatSeedPerfUsage(CUSTOMERS_PERF_OPTIONS_CONFIG)
 
-export type SeedPerfOptions = SharedSeedPerfOptions<PerfProfileId>
+export type SeedPerfOptions = BaseSeedPerfOptions<PerfProfileId>
 
 export type ParseOptionsResult = SharedParseOptionsResult<SeedPerfOptions>
 
