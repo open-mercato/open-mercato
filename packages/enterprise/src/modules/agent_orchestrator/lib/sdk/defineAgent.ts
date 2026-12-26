@@ -35,6 +35,13 @@ export {
 } from './integrityCheckers'
 import type { JsonSchemaNode } from './outcomeSchema'
 import type { AgentTokenUsage, FileAgentFile } from '../tokens/types'
+import {
+  assertNotReservedCustomAgentId,
+  CUSTOM_AGENT_ID_PREFIX,
+  type AgentDefinitionSource,
+} from './agentDefinitionSource'
+
+export { CUSTOM_AGENT_ID_PREFIX, type AgentDefinitionSource }
 
 const logger = createLogger('agent_orchestrator').child({ component: 'define-agent' })
 
@@ -301,12 +308,13 @@ export interface AgentRegistryEntry {
   /** File-plane opt-in (#12). OpenCode file agents only; undefined for native agents. */
   files?: FileAgentFilesConfig
   /**
-   * Where the agent is authored: `'file'` for an `agents/<id>/` directory, `'code'`
-   * (or undefined) for `defineAgent`. Independent of `runtime` — a file agent runs
-   * natively by default — so UI and APIs that show file-only surfaces (Files, Token
+   * Where the agent is authored: `'file'` for an `agents/<id>/` directory, `'ui'`
+   * for a cockpit-authored `custom.<slug>` agent, or `'code'` (or undefined) for
+   * `defineAgent`. Independent of `runtime` — a file agent runs natively by
+   * default — so UI and APIs that show file-only surfaces (Files, Token
    * calculator) key on this, never on `runtime`.
    */
-  definitionSource?: 'code' | 'file'
+  definitionSource?: AgentDefinitionSource
   /**
    * Baked token-usage estimate of the agent's construction files. File-defined
    * (`definitionSource: 'file'`) agents only; undefined for code agents.
@@ -367,6 +375,7 @@ function resolveDefinedAgentRuntime(
 }
 
 export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
+  assertNotReservedCustomAgentId(input.id)
   if (registry.has(input.id)) {
     throw new Error(`[internal] duplicate agent id "${input.id}"`)
   }
@@ -479,6 +488,7 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
  * Same dup-id guard as `defineAgent`.
  */
 export function registerFileAgent(entry: AgentRegistryEntry): void {
+  assertNotReservedCustomAgentId(entry.id)
   if (registry.has(entry.id)) {
     throw new Error(`[internal] duplicate agent id "${entry.id}"`)
   }

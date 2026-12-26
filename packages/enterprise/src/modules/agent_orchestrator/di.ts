@@ -48,6 +48,7 @@ import {
   verifyIdJagAssertion,
 } from './lib/identity/agentAuthMdService'
 import { AgentRuntimeService } from './lib/runtime/agentRuntime'
+import { AGENT_REGISTRY_DI_KEY, createAgentRegistryService } from './lib/sdk/agentRegistry'
 import { createAiAgentRunDispatcher } from './lib/runtime/aiAgentRunDispatcher'
 import { AI_AGENT_RUN_DISPATCHER_DI_KEY } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-run-dispatcher'
 import { warnIfAgentInvokeEnforcementDisabled } from './lib/access/agentInvokeAccess'
@@ -168,6 +169,15 @@ function registerLegacy(container: AppContainer) {
       verifyAssertion: verifyIdJagAssertion,
       register: registerAgentViaIdJag.bind(null, container),
     })).scoped()).resolve(container)),
+    // Scoped async agent registry (UI-defined agents spec Phase 0): wraps static
+    // code/file agents today and merges org-scoped DB definitions in Phase 1+.
+    // Lazy getters ensure zero DB queries or timers run during DI registration.
+    [AGENT_REGISTRY_DI_KEY]: asScopedService((scope) =>
+      createAgentRegistryService({
+        getEm: () => scope.resolve<EntityManager>('em', { allowUnregistered: true }) ?? null,
+        getCache: () => scope.resolve<CacheStrategy>('cache', { allowUnregistered: true }) ?? null,
+      }),
+    ),
     // CLASSIC injection mode resolves deps by parameter name — destructure the
     // real dependency names (not a `cradle` param) and use .proxy() so the
     // cradle is passed and deps resolve lazily (matches sales/di.ts).

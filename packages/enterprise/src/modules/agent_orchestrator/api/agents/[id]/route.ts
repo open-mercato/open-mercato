@@ -3,10 +3,10 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
-import { getAgentEntry, ensureAgentsLoaded, type AgentRegistryEntry } from '../../../lib/sdk/defineAgent'
+import type { AgentRegistryEntry } from '../../../lib/sdk/defineAgent'
+import { getStaticAgent, resolveAgentRegistry } from '../../../lib/sdk/agentRegistry'
 import { resolveAgentDefinitionSource } from '../../../lib/sdk/agentDefinitionSource'
 import { getSkillEntry, ensureSkillsLoaded } from '../../../lib/sdk/defineSkill'
 import { getAgentSkill } from '../../../lib/runtime/fileAgentSkills'
@@ -17,6 +17,7 @@ import { agentTypeSchema } from '../../../data/validators'
 import { integrityRuleListItemSchema, listIntegrityRules } from '../../../lib/guardrails/integrity/ruleList'
 import { resolveIntegritySet } from '../../../lib/guardrails/integrity/integritySets'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { loadInvokerAcl } from '../../../lib/access/agentInvokeAccess'
 import { invokerFromAuth } from '../../../lib/access/invokeDenial'
@@ -96,18 +97,14 @@ const errorSchema = z.object({ error: z.string() })
 
 const AGENTS_MANAGE_FEATURE = 'agent_orchestrator.agents.manage'
 
-type RouteContext = { params: Promise<{ id: string }> }
-
-type RequestAuth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+type RouteContext = { params: Promise<{ id: string }>; auth?: AuthContext | null }
 
 async function loadPrincipalForManager(
-  req: Request,
   container: AwilixContainer,
-  auth: RequestAuth,
+  auth: NonNullable<AuthContext>,
+  organizationId: string | null,
   entry: Pick<AgentRegistryEntry, 'id' | 'principal'>,
 ): Promise<AgentPrincipalSummary | undefined> {
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = scope?.selectedId ?? null
   const acl = await loadInvokerAcl(container, invokerFromAuth(auth), { tenantId: auth.tenantId ?? null, organizationId })
   if (!authorizeFeatures([AGENTS_MANAGE_FEATURE], { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin })) {
     return undefined
@@ -118,11 +115,22 @@ async function loadPrincipalForManager(
 }
 
 export async function GET(req: Request, ctx: RouteContext) {
-  const auth = await getAuthFromRequest(req)
+  const auth = ctx.auth ?? null
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { id } = await ctx.params
-  await Promise.all([ensureAgentsLoaded(), ensureSkillsLoaded()])
-  const entry = getAgentEntry(id)
+  const container = await createRequestContainer()
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const organizationId = scope?.selectedId ?? null
+  const [entry] = await Promise.all([
+    auth.tenantId && organizationId
+      ? resolveAgentRegistry(container).get(
+          id,
+          { tenantId: auth.tenantId, organizationId },
+          { includeSensitive: false, allowStale: true },
+        )
+      : getStaticAgent(id),
+    ensureSkillsLoaded(),
+  ])
   if (!entry) return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
 
   // Tenant presentation overrides + the row's lock version (best-effort — never
@@ -130,13 +138,12 @@ export async function GET(req: Request, ctx: RouteContext) {
   let icon: string | null = null
   let tags: string[] = []
   let iconUpdatedAt: string | null = null
-  const container = await createRequestContainer()
   if (auth.tenantId) {
     try {
-      const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+      const presentationOrgId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
       const em = (container.resolve('em') as EntityManager).fork()
-      const row = organizationId
-        ? await getAgentSettingRow(em, { tenantId: auth.tenantId, organizationId }, entry.id)
+      const row = presentationOrgId
+        ? await getAgentSettingRow(em, { tenantId: auth.tenantId, organizationId: presentationOrgId }, entry.id)
         : null
       if (row) {
         icon = isAgentIconName(row.icon) ? row.icon : null
@@ -149,7 +156,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       iconUpdatedAt = null
     }
   }
-  const principal = await loadPrincipalForManager(req, container, auth, entry)
+  const principal = await loadPrincipalForManager(container, auth, organizationId, entry)
   const skillDetails = entry.skills.map((skillId) => {
     const skill = getSkillEntry(skillId)
     if (skill) {

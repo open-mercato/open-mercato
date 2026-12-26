@@ -2,12 +2,12 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { getAgentEntry, ensureAgentsLoaded } from '../../../../lib/sdk/defineAgent'
+import { resolveAgentRegistry } from '../../../../lib/sdk/agentRegistry'
 import { writeAgentSettingAtomically } from '../../../../lib/settings/agentSettings'
 import { agentIconWriteSchema } from '../../../../data/validators'
 import { AGENT_ICON_NAMES } from '../../../../data/agentIcons'
@@ -25,18 +25,35 @@ const responseSchema = z.object({
 
 const errorSchema = z.object({ error: z.string() })
 
-type RouteContext = { params: Promise<{ id: string }> }
+type RouteContext = { params: Promise<{ id: string }>; auth?: AuthContext | null }
 
 export async function PUT(req: Request, ctx: RouteContext) {
-  const auth = await getAuthFromRequest(req)
+  const auth = ctx.auth ?? null
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 400 })
   }
   const { id } = await ctx.params
 
-  await ensureAgentsLoaded()
-  if (!getAgentEntry(id)) return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
+  const container = await createRequestContainer()
+  let organizationId: string | null = null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
+    }
+    throw err
+  }
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant scope required' }, { status: 400 })
+  }
+
+  const entry = await resolveAgentRegistry(container).get(id, {
+    tenantId: auth.tenantId,
+    organizationId,
+  })
+  if (!entry) return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
 
   const parsed = agentIconWriteSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) {
@@ -46,11 +63,6 @@ export async function PUT(req: Request, ctx: RouteContext) {
     )
   }
 
-  const container = await createRequestContainer()
-  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
-  if (!organizationId) {
-    return NextResponse.json({ error: 'Tenant scope required' }, { status: 400 })
-  }
   const em = (container.resolve('em') as EntityManager).fork()
   try {
     const saved = await writeAgentSettingAtomically(em, {
@@ -83,6 +95,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Missing agent_orchestrator.agents.manage', schema: errorSchema },
         { status: 404, description: 'Unknown agent id', schema: errorSchema },
         { status: 409, description: 'Optimistic lock conflict', schema: errorSchema },
+        {
+          status: 422,
+          description: 'Selected organization is no longer available',
+          schema: z.object({ error: z.string(), code: z.literal('organization_selection_invalid') }),
+        },
       ],
     },
   },

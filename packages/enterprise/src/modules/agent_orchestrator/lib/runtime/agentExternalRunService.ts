@@ -20,7 +20,8 @@ import type { ClaimExternalAgentRunInput, ClaimExternalAgentRunResult } from '..
 import type { AgentSettledResult, GuardResults } from '../../data/validators'
 import { deriveEnvelopeConfidence } from '../../data/proposalEnvelope'
 import { emitAgentOrchestratorEvent } from '../../events'
-import { ensureAgentsLoaded, getAgentEntry, type AgentRegistryEntry } from '../sdk/defineAgent'
+import type { AgentRegistryEntry } from '../sdk/defineAgent'
+import { resolveAgentRegistry } from '../sdk/agentRegistry'
 import { GuardrailService, persistVerdict, GUARDRAIL_SET_VERSION } from '../guardrails/guardrailService'
 import { readCheckRuleId } from '../guardrails/integrity/summary'
 import { withAuditedCommand, withRuntimeAuditWrite } from '../identity/agentWriteScope'
@@ -413,9 +414,14 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     }
   }
 
-  private async entryFor(run: Pick<AgentRun, 'agentId'>): Promise<AgentRegistryEntry | undefined> {
-    await ensureAgentsLoaded()
-    return getAgentEntry(run.agentId)
+  private async entryFor(
+    run: Pick<AgentRun, 'agentId' | 'tenantId' | 'organizationId'>,
+  ): Promise<AgentRegistryEntry | undefined> {
+    const agentRegistry = resolveAgentRegistry(this.container)
+    return agentRegistry.get(run.agentId, {
+      tenantId: run.tenantId,
+      organizationId: run.organizationId,
+    })
   }
 
   private async externalRefFor(run: ExternalRunHead): Promise<ExternalRunRef | null> {

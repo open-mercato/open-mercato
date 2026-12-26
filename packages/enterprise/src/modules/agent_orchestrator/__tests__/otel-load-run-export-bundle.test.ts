@@ -15,8 +15,17 @@ import {
   loadRunExportBundle,
 } from '../lib/trace/otel/loadRunExportBundle'
 
+const mockEnsureAgentsLoaded = jest.fn(async () => undefined)
+const mockGetAgentEntry = jest.fn((id: string) => (id === 'deals.health_check' ? { id, label: 'Deal health check' } : undefined))
+const mockReportError = jest.fn()
+
 jest.mock('../lib/sdk/defineAgent', () => ({
-  getAgentEntry: jest.fn((id: string) => (id === 'deals.health_check' ? { id, label: 'Deal health check' } : undefined)),
+  ensureAgentsLoaded: () => mockEnsureAgentsLoaded(),
+  getAgentEntry: (id: string) => mockGetAgentEntry(id),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
 }))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -290,6 +299,12 @@ function buildTables(runOverrides: Row = {}): Map<EntityClass, Row[]> {
 }
 
 describe('loadRunExportBundle', () => {
+  beforeEach(() => {
+    mockEnsureAgentsLoaded.mockReset().mockResolvedValue(undefined)
+    mockGetAgentEntry.mockReset().mockImplementation((id: string) => (id === 'deals.health_check' ? { id, label: 'Deal health check' } : undefined))
+    mockReportError.mockReset()
+  })
+
   it('returns null for an unknown, malformed or still-running run', async () => {
     const { em } = createFakeEm(buildTables({ status: 'running' }))
     await expect(loadRunExportBundle(em, RUN_ID)).resolves.toBeNull()
@@ -425,5 +440,64 @@ describe('loadRunExportBundle', () => {
     expect(container.resolve).toHaveBeenCalledWith('em')
     expect(fork).toHaveBeenCalled()
     expect(bundle?.run.id).toBe(RUN_ID)
+  })
+
+  it('exports the bundle with agentId fallback and reports the error when agentRegistry.get rejects', async () => {
+    const { em } = createFakeEm(buildTables())
+    const lookupError = new Error('registry lookup failed')
+    const agentRegistry = {
+      get: jest.fn(async () => {
+        throw lookupError
+      }),
+      getDraft: jest.fn(async () => undefined),
+      list: jest.fn(async () => []),
+      invalidate: jest.fn(async () => undefined),
+    }
+    const container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'em') return { fork: () => em }
+        if (name === 'agentRegistry') return agentRegistry
+        return undefined
+      }),
+    }
+
+    const bundle = await loadRunExportBundle(container, RUN_ID)
+    expect(bundle).not.toBeNull()
+    expect(bundle?.run.id).toBe(RUN_ID)
+    expect(bundle?.agentLabel).toBe('deals.health_check')
+    expect(bundle?.spans.map((item) => item.id)).toEqual(['span-llm', 'span-tool'])
+    expect(agentRegistry.get).toHaveBeenCalledWith('deals.health_check', { tenantId: TENANT, organizationId: ORG })
+    expect(mockReportError).toHaveBeenCalledWith(lookupError, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.otel_export_agent_label_failed',
+      attributes: {
+        runId: RUN_ID,
+        agentId: 'deals.health_check',
+        tenantId: TENANT,
+        organizationId: ORG,
+      },
+    })
+  })
+
+  it('exports the bundle with agentId fallback when default registry bootstrap rejects', async () => {
+    const { em } = createFakeEm(buildTables())
+    const bootstrapError = new Error('ensureAgentsLoaded failed')
+    mockEnsureAgentsLoaded.mockRejectedValueOnce(bootstrapError)
+
+    const bundle = await loadRunExportBundle(em, RUN_ID)
+    expect(bundle).not.toBeNull()
+    expect(bundle?.run.id).toBe(RUN_ID)
+    expect(bundle?.agentLabel).toBe('deals.health_check')
+    expect(bundle?.spans.map((item) => item.id)).toEqual(['span-llm', 'span-tool'])
+    expect(mockReportError).toHaveBeenCalledWith(bootstrapError, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.otel_export_agent_label_failed',
+      attributes: {
+        runId: RUN_ID,
+        agentId: 'deals.health_check',
+        tenantId: TENANT,
+        organizationId: ORG,
+      },
+    })
   })
 })

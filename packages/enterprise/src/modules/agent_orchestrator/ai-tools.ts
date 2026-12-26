@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { defineAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-tool-definition'
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
-import { DELEGATE_TOOL_ID, getAgentEntry, ensureAgentsLoaded } from './lib/sdk/defineAgent'
+import { DELEGATE_TOOL_ID, ensureAgentsLoaded } from './lib/sdk/defineAgent'
+import { getStaticAgent, resolveAgentRegistry } from './lib/sdk/agentRegistry'
 import type { AgentRuntimeService } from './lib/runtime/agentRuntime'
 import type { AgentRunSessionStore } from './lib/runtime/agentRunSessionStore'
 import { getAgentSkill, getAgentSkillScript } from './lib/runtime/fileAgentSkills'
@@ -95,12 +96,13 @@ const delegateAgentTool: AiToolDefinition = {
       return { ok: false as const, agentId, error: DELEGATE_NO_ACTIVE_RUN_CODE }
     }
     const parentAgentId = activeRun.agentId
-    await ensureAgentsLoaded()
-    const parentEntry = getAgentEntry(parentAgentId)
+    const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+    const agentRegistry = resolveAgentRegistry(ctx.container)
+    const parentEntry = await agentRegistry.get(parentAgentId, scope)
     if (!parentEntry || !parentEntry.subAgents.includes(agentId)) {
       return { ok: false as const, agentId, error: DELEGATE_SUB_AGENT_NOT_ALLOWED_CODE }
     }
-    const entry = getAgentEntry(agentId)
+    const entry = await agentRegistry.get(agentId, scope)
     if (!entry) {
       return { ok: false as const, agentId, error: `unknown sub-agent "${agentId}"` }
     }
@@ -215,8 +217,13 @@ const submitOutcomeTool: AiToolDefinition = {
     if (!agentId) {
       return { ok: false as const, code: 'no_active_run' as const, error: 'no active run for this session' }
     }
-    await ensureAgentsLoaded()
-    const entry = getAgentEntry(agentId)
+    const entry =
+      ctx.tenantId && ctx.organizationId
+        ? await resolveAgentRegistry(ctx.container).get(agentId, {
+            tenantId: ctx.tenantId,
+            organizationId: ctx.organizationId,
+          })
+        : await getStaticAgent(agentId)
     if (!entry) {
       return { ok: false as const, code: 'no_active_run' as const, error: 'active agent is no longer registered' }
     }
