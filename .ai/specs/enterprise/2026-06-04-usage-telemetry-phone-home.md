@@ -1,7 +1,7 @@
 # Usage Telemetry & "Phone Home" Verification
 
 **Date:** 2026-06-04
-**Status:** Draft
+**Status:** Superseded by [`2026-12-11-om-core-call-home-telemetry.md`](2026-12-11-om-core-call-home-telemetry.md) (never implemented)
 **Edition:** Enterprise (client ships as OSS package; central admin module is a separate commercial repo)
 **Scope:** Outbound usage telemetry client (monorepo OSS package) + central ingestion/admin module (separate npm package, separate repo)
 
@@ -394,3 +394,6 @@ None.
 ## Changelog
 ### 2026-06-04
 - Initial specification.
+
+### 2026-12-11
+- Superseded by `2026-12-11-om-core-call-home-telemetry.md` (Telemetry system as receiver, opt-out default, IP + URL for licence checks, error reporting).
