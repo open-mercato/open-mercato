@@ -26,6 +26,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   WorkflowInstance,
   WorkflowBranchInstance,
+  type WorkflowBranchInstanceStatus,
   WorkflowDefinition,
   StepInstance,
   UserTask,
@@ -64,56 +65,119 @@ export interface ResumeBranchOptions {
   /** Step instance to exit (the paused step's instance) before the branch advances past it. */
   exitStepInstanceId?: string | null
   exitOutput?: any
+  /** When true and `exitStepInstanceId` is provided, refuse to resume if no matching ACTIVE step exists. */
+  requireActiveExitStep?: boolean
+  /** Optional `StepInstance.stepType` filter applied when loading `exitStepInstanceId`. */
+  expectedStepType?: string
+  /** Branch statuses eligible to resume (defaults to `['PAUSED', 'WAITING_FOR_ACTIVITIES']`). */
+  expectedBranchStatuses?: WorkflowBranchInstanceStatus[]
 }
 
+const DEFAULT_RESUMABLE_BRANCH_STATUSES: WorkflowBranchInstanceStatus[] = [
+  'PAUSED',
+  'WAITING_FOR_ACTIVITIES',
+]
+
 /**
- * Resume a single paused/waiting branch: optionally merge data into its
- * namespace, exit its paused step instance, and mark it ACTIVE. The caller then
- * re-enters `executeWorkflow` (FORKED mode) so the interleaved loop advances the
- * branch and, if it is the last to arrive, fires the JOIN.
+ * Resume a single paused/waiting branch: lock the parent instance and branch
+ * row (strictly `WorkflowInstance` -> `WorkflowBranchInstance` -> `StepInstance`
+ * to match the executor lock order), optionally merge data into its namespace,
+ * exit its paused step instance, and mark it ACTIVE. The caller then re-enters
+ * `executeWorkflow` (FORKED mode) so the interleaved loop advances the branch
+ * and, if it is the last to arrive, fires the JOIN.
  *
- * Idempotent: a re-delivered signal/timer/task on an already-ACTIVE or terminal
- * branch is a no-op. Returns false when there is nothing to resume.
+ * Idempotent: concurrent or stale re-deliveries of a signal/timer/task on an
+ * already-ACTIVE, advanced, or terminal branch/instance are no-ops returning
+ * `false`.
  */
 export async function resumeBranch(
   em: EntityManager,
   options: ResumeBranchOptions,
 ): Promise<boolean> {
-  const branch = await em.findOne(WorkflowBranchInstance, {
-    id: options.branchInstanceId,
-    workflowInstanceId: options.instanceId,
-    tenantId: options.tenantId,
-    organizationId: options.organizationId,
-  })
+  const allowedStatuses = options.expectedBranchStatuses ?? DEFAULT_RESUMABLE_BRANCH_STATUSES
 
-  if (!branch) return false
-  if (branch.status !== 'PAUSED' && branch.status !== 'WAITING_FOR_ACTIVITIES') {
-    // Already active or terminal — re-delivery; nothing to do.
-    return false
-  }
-
-  const now = new Date()
-  if (options.contextMerge) {
-    branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
-  }
-
-  if (options.exitStepInstanceId) {
-    const stepInstance = await em.findOne(StepInstance, {
-      id: options.exitStepInstanceId,
-      workflowInstanceId: options.instanceId,
-      status: 'ACTIVE',
-    })
-    if (stepInstance) {
-      await stepHandler.exitStep(em, stepInstance, options.exitOutput)
+  const run = async (trx: EntityManager): Promise<boolean> => {
+    // Lock parent instance first to keep lock order identical to `executeWorkflow`,
+    // `resumeBranchAfterActivities`, `condition-handler`, and `completeWorkflow('CANCELLED')`,
+    // and to wait for in-flight fork/pause transactions before checking branch status.
+    const instance = await trx.findOne(
+      WorkflowInstance,
+      {
+        id: options.instanceId,
+        tenantId: options.tenantId,
+        organizationId: options.organizationId,
+      },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
+    if (!instance || instance.status !== 'FORKED') {
+      return false
     }
+
+    const branch = await trx.findOne(
+      WorkflowBranchInstance,
+      {
+        id: options.branchInstanceId,
+        workflowInstanceId: options.instanceId,
+        tenantId: options.tenantId,
+        organizationId: options.organizationId,
+      },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
+
+    if (!branch) return false
+    if (!allowedStatuses.includes(branch.status)) {
+      // Already active or terminal — re-delivery; nothing to do.
+      return false
+    }
+
+    let stepInstance: StepInstance | null = null
+    if (options.exitStepInstanceId) {
+      stepInstance = await trx.findOne(
+        StepInstance,
+        {
+          id: options.exitStepInstanceId,
+          workflowInstanceId: options.instanceId,
+          branchInstanceId: options.branchInstanceId,
+          tenantId: options.tenantId,
+          organizationId: options.organizationId,
+          status: 'ACTIVE',
+          ...(options.expectedStepType ? { stepType: options.expectedStepType } : {}),
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (options.requireActiveExitStep && !stepInstance) {
+        return false
+      }
+    }
+
+    const now = new Date()
+    if (options.contextMerge) {
+      branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
+    }
+
+    if (stepInstance) {
+      await stepHandler.exitStep(trx, stepInstance, options.exitOutput)
+    }
+
+    branch.status = 'ACTIVE'
+    branch.pendingTransition = null
+    branch.updatedAt = now
+    await trx.flush()
+
+    return true
   }
 
-  branch.status = 'ACTIVE'
-  branch.pendingTransition = null
-  branch.updatedAt = now
-  await em.flush()
-
-  return true
+  const transactionalEm = em as EntityManager & {
+    isInTransaction?: () => boolean
+    transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
+  }
+  if (typeof transactionalEm.isInTransaction === 'function' && transactionalEm.isInTransaction()) {
+    return run(em)
+  }
+  if (typeof transactionalEm.transactional === 'function') {
+    return transactionalEm.transactional(run)
+  }
+  return run(em)
 }
 
 interface ParallelContext {

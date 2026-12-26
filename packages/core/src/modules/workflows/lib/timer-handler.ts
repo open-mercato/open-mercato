@@ -57,27 +57,45 @@ export async function fireTimer(
   const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
 
   // Branch-scoped timer: the instance is FORKED and the branch is PAUSED at the
-  // WAIT_FOR_TIMER step. Resume just that branch, then drive the parallel loop.
+  // WAIT_FOR_TIMER step. Atomically claim and resume the branch plus record
+  // TIMER_FIRED inside one transaction so duplicate deliveries write nothing,
+  // then drive the parallel loop after commit.
   if (branchInstanceId) {
-    await eventLogger.logWorkflowEvent(em, {
-      workflowInstanceId: instanceId,
-      stepInstanceId,
-      branchInstanceId,
-      eventType: 'TIMER_FIRED',
-      eventData: { firedAt: new Date().toISOString(), branch: true },
-      userId,
-      tenantId,
-      organizationId,
-    })
+    const firedAt = new Date().toISOString()
     const { resumeBranch } = await import('./parallel-handler')
-    const resumed = await resumeBranch(em, {
-      instanceId,
-      branchInstanceId,
-      tenantId,
-      organizationId,
-      exitStepInstanceId: stepInstanceId,
-      exitOutput: { firedAt: new Date().toISOString() },
+    const transactionalEm = em as EntityManager & {
+      transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
+    }
+    const runInTx = <T>(cb: (trx: EntityManager) => Promise<T>): Promise<T> =>
+      typeof transactionalEm.transactional === 'function' ? transactionalEm.transactional(cb) : cb(em)
+
+    const resumed = await runInTx(async (trx) => {
+      const didResume = await resumeBranch(trx, {
+        instanceId,
+        branchInstanceId,
+        tenantId,
+        organizationId,
+        exitStepInstanceId: stepInstanceId,
+        exitOutput: { firedAt },
+        requireActiveExitStep: Boolean(stepInstanceId),
+        expectedStepType: 'WAIT_FOR_TIMER',
+        expectedBranchStatuses: ['PAUSED'],
+      })
+      if (!didResume) return false
+
+      await eventLogger.logWorkflowEvent(trx, {
+        workflowInstanceId: instanceId,
+        stepInstanceId,
+        branchInstanceId,
+        eventType: 'TIMER_FIRED',
+        eventData: { firedAt, branch: true },
+        userId,
+        tenantId,
+        organizationId,
+      })
+      return true
     })
+
     if (resumed) {
       await workflowExecutor.executeWorkflow(em, container, instanceId, { userId })
     }

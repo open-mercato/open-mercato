@@ -644,5 +644,104 @@ describe('WAIT_FOR_TIMER step', () => {
       expect(instance.status).toBe('PAUSED')
       expect(busEmit.mock.calls.filter((call: unknown[]) => call[0] === 'workflows.instance.paused')).toHaveLength(1)
     })
+
+    describe('branch-scoped timers', () => {
+      const branchInstanceId = '00000000-0000-4000-8000-000000000099'
+
+      test('claims the branch before logging TIMER_FIRED inside one transaction and resumes after commit', async () => {
+        const order: string[] = []
+        const parallelHandler = await import('../parallel-handler')
+        const resumeSpy = jest.spyOn(parallelHandler, 'resumeBranch').mockImplementation(async () => {
+          order.push('resumeBranch')
+          return true
+        })
+        mockLogWorkflowEvent.mockImplementation(async () => {
+          order.push('logWorkflowEvent')
+        })
+        mockExecuteWorkflow.mockImplementation(async () => {
+          order.push('executeWorkflow')
+        })
+
+        try {
+          await fireTimer(mockEm, mockContainer, {
+            instanceId,
+            stepInstanceId: 'step-instance-1',
+            branchInstanceId,
+            userId: 'user-1',
+            tenantId,
+            organizationId,
+          })
+
+          expect(order).toEqual(['resumeBranch', 'logWorkflowEvent', 'executeWorkflow'])
+          expect(resumeSpy).toHaveBeenCalledWith(
+            mockEm,
+            expect.objectContaining({
+              instanceId,
+              branchInstanceId,
+              tenantId,
+              organizationId,
+              exitStepInstanceId: 'step-instance-1',
+              requireActiveExitStep: true,
+              expectedStepType: 'WAIT_FOR_TIMER',
+              expectedBranchStatuses: ['PAUSED'],
+            }),
+          )
+          expect(mockLogWorkflowEvent).toHaveBeenCalledWith(
+            mockEm,
+            expect.objectContaining({
+              workflowInstanceId: instanceId,
+              stepInstanceId: 'step-instance-1',
+              branchInstanceId,
+              eventType: 'TIMER_FIRED',
+              eventData: expect.objectContaining({ branch: true }),
+            }),
+          )
+        } finally {
+          resumeSpy.mockRestore()
+        }
+      })
+
+      test('does not log TIMER_FIRED or call executeWorkflow when resumeBranch declines', async () => {
+        const parallelHandler = await import('../parallel-handler')
+        const resumeSpy = jest.spyOn(parallelHandler, 'resumeBranch').mockResolvedValueOnce(false)
+
+        try {
+          await fireTimer(mockEm, mockContainer, {
+            instanceId,
+            stepInstanceId: 'step-instance-1',
+            branchInstanceId,
+            tenantId,
+            organizationId,
+          })
+
+          expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+          expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+        } finally {
+          resumeSpy.mockRestore()
+        }
+      })
+
+      test('propagates audit failure from the transaction without calling executeWorkflow', async () => {
+        const parallelHandler = await import('../parallel-handler')
+        const resumeSpy = jest.spyOn(parallelHandler, 'resumeBranch').mockResolvedValueOnce(true)
+        mockLogWorkflowEvent.mockRejectedValueOnce(new Error('branch audit failed'))
+
+        try {
+          await expect(
+            fireTimer(mockEm, mockContainer, {
+              instanceId,
+              stepInstanceId: 'step-instance-1',
+              branchInstanceId,
+              tenantId,
+              organizationId,
+            }),
+          ).rejects.toThrow('branch audit failed')
+
+          expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+        } finally {
+          resumeSpy.mockRestore()
+        }
+      })
+    })
   })
 })

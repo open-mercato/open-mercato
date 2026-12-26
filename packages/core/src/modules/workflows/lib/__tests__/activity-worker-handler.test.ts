@@ -283,4 +283,43 @@ describe('Activity Worker Handler (registry dispatch)', () => {
       jest.useRealTimers()
     }
   })
+
+  test('forwards branchInstanceId to fireTimer for kind: timer payloads', async () => {
+    const timerHandler = await import('../timer-handler')
+    const fireTimerSpy = jest.spyOn(timerHandler, 'fireTimer').mockResolvedValueOnce(undefined)
+    try {
+      const handler = createActivityWorkerHandler(mockEm, mockContainer)
+      await handler(
+        {
+          id: 'job-timer-1',
+          payload: {
+            kind: 'timer',
+            workflowInstanceId: 'inst-1',
+            stepInstanceId: 'step-1',
+            branchInstanceId: 'branch-1',
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+            userId: 'user-1',
+          },
+          createdAt: new Date().toISOString(),
+        } as never,
+        jobCtx,
+      )
+
+      expect(fireTimerSpy).toHaveBeenCalledWith(
+        mockEm,
+        mockContainer,
+        expect.objectContaining({
+          instanceId: 'inst-1',
+          stepInstanceId: 'step-1',
+          branchInstanceId: 'branch-1',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          userId: 'user-1',
+        }),
+      )
+    } finally {
+      fireTimerSpy.mockRestore()
+    }
+  })
 })

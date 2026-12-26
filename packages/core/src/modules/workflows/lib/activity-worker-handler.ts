@@ -104,6 +104,7 @@ export function createActivityWorkerHandler(
         await fireTimer(em, container, {
           instanceId: payload.workflowInstanceId,
           stepInstanceId: payload.stepInstanceId,
+          branchInstanceId: payload.branchInstanceId,
           tenantId: payload.tenantId,
           organizationId: payload.organizationId,
           userId: payload.userId,
