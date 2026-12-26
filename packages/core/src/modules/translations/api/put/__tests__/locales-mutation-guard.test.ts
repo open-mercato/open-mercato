@@ -10,6 +10,9 @@ const translateMock = jest.fn((key: string, fallback?: string) => fallback ?? ke
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'moduleConfigService') return { setValue: (...args: unknown[]) => setValueMock(...args) }
+    if (name === 'rbacService') {
+      return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+    }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }

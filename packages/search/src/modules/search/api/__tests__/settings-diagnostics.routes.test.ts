@@ -61,6 +61,9 @@ beforeEach(() => {
       if (name === 'embeddingProviderProbe') return { checkAvailability: mockProbe }
       if (name === 'vectorDrivers') return []
       if (name === 'moduleConfigService') return { setValue: mockSaveSettings }
+      if (name === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+      }
       throw new Error(`[internal] unexpected service ${name}`)
     },
     dispose: jest.fn(),

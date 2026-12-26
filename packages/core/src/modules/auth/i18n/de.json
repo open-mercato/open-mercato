@@ -545,6 +545,7 @@
   "auth.email.resetPassword.preview": "Passwort zurücksetzen",
   "auth.email.resetPassword.subject": "Passwort zurücksetzen",
   "auth.email.resetPassword.title": "Passwort zurücksetzen",
+  "auth.errors.tenantWideWriteRequiresAllOrganizations": "Diese mandantenweite Einstellung kann nur mit Zugriff auf alle Organisationen geändert werden.",
   "auth.login.brandName": "Open Mercato",
   "auth.login.errors.crossSiteRequest": "Diese Anmeldeanfrage stammt nicht von dieser Anwendung. Öffne die Anmeldeseite und versuche es erneut.",
   "auth.login.errors.generic": "Es ist ein Fehler aufgetreten. Bitte versuche es erneut.",

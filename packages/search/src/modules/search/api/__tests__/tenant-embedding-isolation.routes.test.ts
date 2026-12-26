@@ -62,7 +62,15 @@ function requestContainer(root: AppContainer, configs: Map<string, EmbeddingProv
       setValue: async (_module: string, _key: string, value: EmbeddingProviderConfig, scope: { tenantId: string }) => { configs.set(scope.tenantId, value) },
     }),
     em: asValue({ transactional: async (callback: () => Promise<void>) => callback() }),
+<<<<<<< HEAD
     rbacService: asValue({ loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }) }),
+=======
+    rbacService: asValue({
+      loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }),
+      loadOrganizationAcls: async () => new Map([[null, { isSuperAdmin: true, features: ['*'], organizations: null }]]),
+      resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+    }),
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
   })
   return { container, getValue, getRecord }
 }

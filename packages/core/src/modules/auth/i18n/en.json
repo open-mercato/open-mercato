@@ -545,6 +545,7 @@
   "auth.email.resetPassword.preview": "Reset your password",
   "auth.email.resetPassword.subject": "Reset your password",
   "auth.email.resetPassword.title": "Reset your password",
+  "auth.errors.tenantWideWriteRequiresAllOrganizations": "Changing this tenant-wide setting requires access to all organizations.",
   "auth.login.brandName": "Open Mercato",
   "auth.login.errors.crossSiteRequest": "This sign-in request did not come from this application. Open the sign-in page and try again.",
   "auth.login.errors.generic": "An error occurred. Please try again.",
