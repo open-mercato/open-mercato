@@ -90,6 +90,7 @@ export async function PUT(request: Request, context?: WorkflowRouteAuth) {
     container,
     request,
     { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId },
+    metadata.PUT.requireFeatures,
     TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY,
     parsed.data,
     input => {
@@ -124,6 +125,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload', schema: workflowErrorSchema },
         { status: 409, description: 'The settings were changed since they were loaded', schema: workflowErrorSchema },
         { status: 401, description: 'Missing authentication', schema: workflowErrorSchema },
+        { status: 403, description: 'Management access to all organizations is required', schema: workflowErrorSchema },
         { status: 503, description: 'Settings storage unavailable', schema: workflowErrorSchema },
       ],
     },

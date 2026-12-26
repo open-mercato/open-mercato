@@ -679,6 +679,7 @@
   "auth.email.resetPassword.preview": "Passwort zurücksetzen",
   "auth.email.resetPassword.subject": "Passwort zurücksetzen",
   "auth.email.resetPassword.title": "Passwort zurücksetzen",
+  "auth.errors.tenantWideWriteRequiresAllOrganizations": "Diese mandantenweite Einstellung kann nur mit Zugriff auf alle Organisationen geändert werden.",
   "auth.login.brandName": "Open Mercato",
   "auth.login.demoAccounts.fill": "{email} eintragen",
   "auth.login.demoAccounts.password": "Passwort: {password}",

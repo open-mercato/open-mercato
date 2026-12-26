@@ -828,6 +828,7 @@ export const workflowSafeCommandListResponseSchema = z.object({
 })
 
 export const workflowCommandSettingsResponseSchema = z.object({
+  canManage: z.boolean().optional().describe('The caller can change workflow commands in every organization'),
   updatedAt: z.string().optional(),
   configured: z.boolean().describe('False when the tenant has never saved the setting and the answers are the grandfathered defaults'),
   items: z.array(workflowSafeCommandSchema),

@@ -4,6 +4,7 @@ import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { NextResponse } from 'next/server'
 import { reportErrorSafely } from './report-error-safely'
@@ -71,10 +72,29 @@ export async function readWorkflowSettings(
   }
 }
 
+export async function canWriteWorkflowSettings(
+  container: AwilixContainer | null,
+  userId: string,
+  tenantId: string,
+  features: readonly string[],
+): Promise<boolean> {
+  if (!container) return false
+  try {
+    await requireTenantWideWriteAccess({ container, userId, tenantId, features })
+    return true
+  } catch (error) {
+    if (!isCrudHttpError(error) || error.status !== 403) {
+      reportErrorSafely(error, { module: 'workflows', code: 'workflows.settings_access_failed' })
+    }
+    return false
+  }
+}
+
 export async function writeWorkflowSettings(
   container: AwilixContainer | null,
   request: Request,
   auth: { sub: string; tenantId: string; orgId?: string | null },
+  features: readonly string[],
   key: string,
   payload: Record<string, unknown>,
   resolveValue: (payload: Record<string, unknown>, current: unknown) => unknown,
@@ -84,6 +104,7 @@ export async function writeWorkflowSettings(
   const resourceKind = 'workflows.' + key
   try {
     if (!container) return settingsUnavailable()
+    await requireTenantWideWriteAccess({ container, userId: auth.sub, tenantId, features })
     const service = container.resolve<ModuleConfigService>('moduleConfigService')
     if (!service) return settingsUnavailable()
     const guard = await runRouteMutationGuards({

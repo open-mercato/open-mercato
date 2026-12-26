@@ -667,6 +667,7 @@ const BOOTSTRAP_GENERATED_ENTRIES = [
   'web-research-adapters.generated',
   'command-interceptors.generated',
   'interceptors.generated',
+  'enrichers.generated',
   'workflows.generated',
   'events.generated',
   'crud-form-section-facts.generated',
@@ -1790,6 +1791,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     webResearchModule,
     commandInterceptorsModule,
     interceptorsModule,
+    enrichersModule,
     workflowsModule,
     eventsModule,
     crudFormSectionModule,
@@ -1810,6 +1812,14 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       { interceptorEntries: [] },
       (error) => {
         getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.api_interceptors_load_failed' })
+        throw error
+      },
+    ),
+    loadOptionalGeneratedModule(
+      path.join(generatedDir, 'enrichers.generated.ts'),
+      { enricherEntries: [] },
+      (error) => {
+        getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.response_enrichers_load_failed' })
         throw error
       },
     ),
@@ -1860,6 +1870,9 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     // execute CRUD routes in-process, so leaving interceptorEntries empty silently
     // bypasses module API interceptors on MCP tool calls.
     interceptorEntries: (interceptorsModule.interceptorEntries ?? []) as BootstrapData['interceptorEntries'],
+    // Response enrichers populate watchedTables for post-commit presence invalidation
+    // in worker/scheduler/CLI processes and provide intentional CRUD-read parity with HTTP.
+    enricherEntries: (enrichersModule.enricherEntries ?? []) as BootstrapData['enricherEntries'],
     // Empty UI-related data - not needed for CLI
     dashboardWidgetEntries: [],
     injectionWidgetEntries: [],

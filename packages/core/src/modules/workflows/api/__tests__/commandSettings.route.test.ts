@@ -42,10 +42,13 @@ const OTHER_TENANT_ID = '11111111-2222-4333-8444-eeeeeeeeeeee'
 let stored: Record<string, unknown>
 let moduleConfigService: { getValue: jest.Mock; setValue: jest.Mock }
 
-function useContainer(): void {
+function useContainer(unrestricted = true): void {
   createRequestContainer.mockResolvedValue({
     resolve: (token: string) => {
       if (token === 'moduleConfigService') return moduleConfigService
+      if (token === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted, filterOrganizationIds: () => [] }) }
+      }
       throw new Error(`[internal] unexpected DI token ${token}`)
     },
   })
@@ -102,6 +105,16 @@ afterEach(() => {
 })
 
 describe('GET /api/workflows/command-settings', () => {
+  test('a limited manager can read the catalogue but cannot change tenant settings', async () => {
+    useContainer(false)
+    const response = await getCommandSettings(getRequest())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ canManage: false, items: expect.any(Array) })
+    const write = await putCommandSettings(putRequest({ enabledCommandIds: [] }))
+    expect(write.status).toBe(403)
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
   test('pairs the fresh tenant value and version without consulting the stale cache', async () => {
     registerCatalogue()
     const updatedAt = '2026-07-29T14:00:00.000Z'
@@ -109,6 +122,7 @@ describe('GET /api/workflows/command-settings', () => {
     Object.assign(moduleConfigService, { getScopedRecordFresh })
     stored[TENANT_ID] = ['sales.orders.update']
     const body = await (await getCommandSettings(getRequest())).json()
+    expect(body.canManage).toBe(true)
     expect(body.updatedAt).toBe(updatedAt)
     expect(body.items).toMatchObject([
       { commandId: 'sales.orders.update', enabled: false },

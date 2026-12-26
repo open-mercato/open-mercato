@@ -20,7 +20,7 @@
  */
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { readWorkflowSettings, reportSettingsUnavailable, writeWorkflowSettings } from '../../lib/settings-write'
+import { canWriteWorkflowSettings, readWorkflowSettings, reportSettingsUnavailable, writeWorkflowSettings } from '../../lib/settings-write'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { workflowRouteAuth, type WorkflowRouteAuth } from '../../lib/route-context'
@@ -69,6 +69,7 @@ export async function GET(request: Request, context?: WorkflowRouteAuth) {
 
   return NextResponse.json({
     updatedAt,
+    canManage: await canWriteWorkflowSettings(container, auth.sub, auth.tenantId, metadata.PUT.requireFeatures),
     configured: stored !== null,
     items: resolveWorkflowCommandCatalogue(
       catalogue,
@@ -116,6 +117,7 @@ export async function PUT(request: Request, context?: WorkflowRouteAuth) {
     container,
     request,
     { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId },
+    metadata.PUT.requireFeatures,
     UPDATE_ENTITY_ENABLED_COMMANDS_KEY,
     parsed.data,
     (input, current) => {
@@ -126,7 +128,7 @@ export async function PUT(request: Request, context?: WorkflowRouteAuth) {
       return mergeEnabledCommandIds(checked.data.enabledCommandIds, parseStoredEnabledCommandIds(current), catalogue)
     },
     (value, version) => ({
-      ...version, ok: true, configured: true,
+      ...version, ok: true, canManage: true, configured: true,
       items: resolveWorkflowCommandCatalogue(catalogue, { enabledCommandIds: parseStoredEnabledCommandIds(value) ?? [] }),
     }),
   )
@@ -155,6 +157,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload or unknown command id', schema: workflowErrorSchema },
         { status: 409, description: 'The settings were changed since they were loaded', schema: workflowErrorSchema },
         { status: 401, description: 'Missing authentication', schema: workflowErrorSchema },
+        { status: 403, description: 'Management access to all organizations is required', schema: workflowErrorSchema },
         { status: 503, description: 'Settings storage unavailable', schema: workflowErrorSchema },
       ],
     },

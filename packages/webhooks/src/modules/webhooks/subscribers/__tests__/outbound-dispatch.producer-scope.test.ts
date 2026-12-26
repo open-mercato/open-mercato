@@ -468,10 +468,8 @@ describe('outbound dispatch through a real producer', () => {
       expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
         ...scope, recipientUserId,
       }), scope)
-      const deliveries = jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
-        delivery.eventId, delivery.webhook.id,
-      ])
-      expect(deliveries).toEqual([['notifications.created', 'matching'], [NOTIFICATION_SSE_EVENTS.CREATED, 'matching']])
+      // Notification creation system events are excluded from workflow/webhook triggers.
+      expect(createWebhookDelivery).not.toHaveBeenCalled()
 
       await bus.emit('test.tenant.announced', {}, { tenantId: scope.tenantId })
       const tenantWide = jest.mocked(createWebhookDelivery).mock.calls
