@@ -381,7 +381,6 @@ async function verifyApplyRowDeltas(
   scope: ImportScope,
   mode: InventoryImportMode,
   rows: InventoryImportApplyRowInput[],
-  recordedRows: () => Promise<Map<number, string>>,
 ): Promise<InventoryImportApplyRowInput[]> {
   if (mode === 'additive') {
     // Additive mode: the delta posted to the ledger always equals the row's
@@ -418,10 +417,6 @@ async function verifyApplyRowDeltas(
     })) ?? 0
     const serverDelta = decimalToNumber(subtractDecimals(row.quantity, currentOnHand))
     if (Math.abs(serverDelta - row.delta) > 0.000001) {
-      if ((await recordedRows()).has(row.rowNumber)) {
-        recalculated.push(row)
-        continue
-      }
       throw new CrudHttpError(400, {
         error: 'import_delta_tampering',
         rowNumber: row.rowNumber,
@@ -853,18 +848,19 @@ export async function applyInventoryImport(
     tenantId: input.tenantId,
     organizationId: input.organizationId,
   }
-  let legacyMovementIdsByRow: Promise<Map<number, string>> | undefined
-  const recordedRows = () => legacyMovementIdsByRow ??= loadLegacyImportRowMovementIds(em, scope, input.importBatchId)
-  const applyRows = await verifyApplyRowDeltas(em, scope, mode, input.rows, recordedRows)
+  const applyRows = await verifyApplyRowDeltas(em, scope, mode, input.rows)
   const resultRows: InventoryImportApplyResult['rows'] = []
   let applied = 0
   let skipped = 0
   let failed = 0
 
+  let legacyMovementIdsByRow: Promise<Map<number, string>> | undefined
+
   for (const row of applyRows) {
     try {
+      legacyMovementIdsByRow ??= loadLegacyImportRowMovementIds(em, scope, input.importBatchId)
       const referenceId = buildImportRowReferenceId(input.importBatchId, row.rowNumber)
-      const legacyMovementId = (await recordedRows()).get(row.rowNumber)
+      const legacyMovementId = (await legacyMovementIdsByRow).get(row.rowNumber)
       const lockKey = buildImportRowLockKey(scope, input.importBatchId, row.rowNumber)
       const fingerprint = fingerprintImportRow(row, mode)
 

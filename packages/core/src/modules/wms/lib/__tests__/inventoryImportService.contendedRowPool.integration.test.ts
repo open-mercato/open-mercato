@@ -239,7 +239,7 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     })
   }
 
-  it('serializes independent stocktakes and recognizes a committed row before checking stale deltas', async () => {
+  it('serializes independent stocktakes, rejects stale deltas and replays revalidated counts', async () => {
     const row = await createImportRow(1, 5)
     await apply(randomUUID(), [row])
     const target = { ...row, quantity: 7, delta: 2 }
@@ -264,7 +264,10 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
       expect(arrivals).toBe(2)
       expect(outcomes.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
       const winner = outcomes.findIndex((result) => result.status === 'fulfilled')
-      const committed = await reconcile(batches[winner], [target])
+      await expect(reconcile(batches[winner], [target])).rejects.toMatchObject({
+        status: 400, body: { error: 'import_delta_tampering', expectedDelta: 0 },
+      })
+      const committed = await reconcile(batches[winner], [{ ...target, delta: 0 }])
       expect(committed.summary.applied).toBe(1)
       await expect(movementCount(batches[winner])).resolves.toBe(1)
       await expect(onHand(row.catalogVariantId)).resolves.toBe(7)
