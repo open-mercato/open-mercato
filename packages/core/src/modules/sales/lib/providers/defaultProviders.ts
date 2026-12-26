@@ -53,8 +53,6 @@ const cashOnDeliverySettings = z.object({
 
 const stripeSettings = z.object({
   publishableKey: z.string().trim().min(1).max(200).optional(),
-  secretKey: z.string().trim().min(1).max(200).optional(),
-  webhookSecret: z.string().trim().max(200).optional(),
   applicationFeePercent: z.coerce.number().min(0).max(100).default(0),
   applicationFeeFlat: z.coerce.number().min(0).default(0),
   captureMethod: z.enum(['automatic', 'manual']).default('automatic'),
@@ -102,9 +100,7 @@ const stripeProvider: PaymentProvider = {
   description: 'Card payments processed via Stripe with optional application fee.',
   settings: {
     fields: [
-      { key: 'publishableKey', label: 'Publishable key', type: 'secret', required: true },
-      { key: 'secretKey', label: 'Secret key', type: 'secret', required: true },
-      { key: 'webhookSecret', label: 'Webhook secret', type: 'secret' },
+      { key: 'publishableKey', label: 'Publishable key', type: 'text' },
       { key: 'applicationFeePercent', label: 'Application fee (%)', type: 'number' },
       { key: 'applicationFeeFlat', label: 'Application fee (flat)', type: 'number' },
       {
@@ -124,15 +120,26 @@ const stripeProvider: PaymentProvider = {
   calculate: ({ document, context, settings }) => {
     const parsed = stripeSettings.safeParse(settings ?? {})
     if (!parsed.success) return { adjustments: [] }
+<<<<<<< HEAD
     const { applicationFeeFlat, applicationFeePercent } = parsed.data
     const total = document.totals.grandTotalGrossAmount ?? 0
     const amount = Math.max(0, applicationFeeFlat + (applicationFeePercent / 100) * Math.max(total, 0))
+=======
+    const { applicationFeeFlat, applicationFeePercent, captureMethod } = parsed.data
+    const total = exactOr(document.totals.grandTotalGrossAmountExact, document.totals.grandTotalGrossAmount, toDecimal(0))
+    const amount = toDecimal(applicationFeeFlat).plus(percentOf(applicationFeePercent, nonNegative(total)))
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
     return createSurchargeAdjustment({
       providerKey: 'stripe',
       label: 'Stripe processing fee',
       currencyCode: context.currencyCode,
       amount,
+<<<<<<< HEAD
       metadata: parsed.data,
+=======
+      decimalPlaces: context.amountDecimalPlaces,
+      metadata: { applicationFeeFlat, applicationFeePercent, captureMethod },
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
     })
   },
 }
