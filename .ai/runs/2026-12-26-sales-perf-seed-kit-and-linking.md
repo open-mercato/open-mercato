@@ -29,20 +29,22 @@
 
 ## Progress
 
+PR: #14392
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Migrate infrastructure to shared perfSeed kit
 
-- [ ] 1.1 Migrate `types.ts`, `prng.ts`, `options.ts`, `state.ts`, `insert.ts`, `encryption.ts`, and `catalog.ts` onto `@open-mercato/shared/lib/perfSeed`
-- [ ] 1.2 Add `--link-existing`, `--customers-catalog`, and `--catalog-catalog` options in `options.ts`
+- [x] 1.1 Migrate `types.ts`, `prng.ts`, `options.ts`, `state.ts`, `insert.ts`, `encryption.ts`, and `catalog.ts` onto `@open-mercato/shared/lib/perfSeed` — `0edde33b875`
+- [x] 1.2 Add `--link-existing`, `--customers-catalog`, and `--catalog-catalog` options in `options.ts` — `0edde33b875`
 
 ### Phase 2: Add `--link-existing` loader and generator wiring
 
-- [ ] 2.1 Implement `links.ts` with deterministic scoped customer/product loaders, decryption, and upstream catalog extraction
-- [ ] 2.2 Wire `referenceMode`, linked pools, `inputsChecksum` fingerprinting, and `manifest.json` `linkedReferences` into `generator.ts`, `state.ts`, `catalog.ts`, `verify.ts`, and `run.ts`
+- [x] 2.1 Implement `links.ts` with deterministic scoped customer/product loaders, decryption, and upstream catalog extraction — `0edde33b875`
+- [x] 2.2 Wire `referenceMode`, linked pools, `inputsChecksum` fingerprinting, and `manifest.json` `linkedReferences` into `generator.ts`, `state.ts`, `catalog.ts`, `verify.ts`, and `run.ts` — `0edde33b875`
 
 ### Phase 3: Tests, documentation, and verification
 
-- [ ] 3.1 Update existing unit tests and add `links.test.ts` covering standalone and `--link-existing` modes
-- [ ] 3.2 Update `.ai/specs/2026-12-21-sales-performance-seeding.md` and `packages/core/src/modules/sales/AGENTS.md`
-- [ ] 3.3 Run scoped validation checks and `sales seed-perf --dry-run` smoke check
+- [x] 3.1 Update existing unit tests and add `links.test.ts` covering standalone and `--link-existing` modes — `0edde33b875`
+- [x] 3.2 Update `.ai/specs/2026-12-21-sales-performance-seeding.md` and `packages/core/src/modules/sales/AGENTS.md` — `0edde33b875`
+- [x] 3.3 Run scoped validation checks and `sales seed-perf --dry-run` smoke check — `0edde33b875`
