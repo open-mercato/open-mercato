@@ -28,6 +28,10 @@ administrators modify account authority or replace a role or user ACL.
 - `RbacService.loadAcl` and `loadAclWithEntityManager` accept an optional
   `tenantWide` scope flag that returns only the grants effective in every
   organization. `organizationId: null` still merges the features of all roles.
+- Role deletion and role renaming check the role's stored ACL against the
+  actor's ceiling after the role writer lock, the same check a role ACL
+  replacement makes. Super administrators and actors whose grants cover the
+  role are unaffected; saving a role without changing its name is not gated.
 - User and role deletes use one canonical identifier for target authorization,
   mutation guards, and command execution. A query ID, a body ID, or matching
   IDs are accepted.
@@ -53,6 +57,8 @@ within the actor's ceiling and uses a separately created tenant to confirm that
 a denied cross-tenant update and delete leave the target record intact.
 
 The command replay authorization suite covers the ceiling on sensitive user undo.
+`roles.grant-ceiling.test.ts` covers role delete and rename above and within
+the actor's ceiling, including super administrators and roles without an ACL.
 
 `TC-AUTH-grant-target-organizations.spec.ts` covers user ACL, role ACL and role
 assignment for an administrator whose features differ between organizations, plus

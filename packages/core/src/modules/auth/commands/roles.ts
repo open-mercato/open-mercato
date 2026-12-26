@@ -97,6 +97,33 @@ function resolveActorTenantScope(ctx: CommandRuntimeContext): string | null {
   return normalizeTenantId(auth.tenantId ?? null) ?? null
 }
 
+async function assertActorCanManageRoleGrants(em: EntityManager, ctx: CommandRuntimeContext, role: Role): Promise<void> {
+  if (!ctx.auth || ctx.systemActor === true) return
+  const tenantId = role.tenantId ? String(role.tenantId) : null
+  const organizationId = tenantId && ctx.auth.tenantId === tenantId
+    ? ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
+    : null
+  const acl = await findOneWithDecryption(
+    em,
+    RoleAcl,
+    { role, tenantId, deletedAt: null } as FilterQuery<RoleAcl>,
+    {},
+    { tenantId, organizationId: null },
+  )
+  if (!acl) return
+  await assertActorCanGrantAcl({
+    em,
+    rbacService: ctx.container.resolve<RbacService>('rbacService'),
+    actorUserId: ctx.auth.sub,
+    tenantId,
+    organizationId,
+    features: acl.featuresJson,
+    isSuperAdmin: acl.isSuperAdmin,
+    organizations: acl.organizationsJson ?? null,
+    grantee: 'role',
+  })
+}
+
 function assertRoleTenantInScope(actorTenantScope: string | null, targetTenantId: unknown): void {
   if (!actorTenantScope) return
   const targetTenant = normalizeTenantId(targetTenantId) ?? null
@@ -449,6 +476,7 @@ const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
                 error: translate('auth.roles.errors.nameChangeBlockedByAssignments', 'Role name cannot be changed while users are assigned'),
               })
             }
+            await assertActorCanManageRoleGrants(em, ctx, current)
           }
         }
         const wantsTenantChange = parsed.tenantId !== undefined && parsed.tenantId !== current.tenantId
@@ -709,6 +737,7 @@ const deleteRoleCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       await lockRoleWriterAuthorizationState(em, [id])
       const activeAssignments = await em.count(UserRole, { role, deletedAt: null })
       if (activeAssignments > 0) throw new CrudHttpError(400, { error: 'Role has assigned users' })
+      await assertActorCanManageRoleGrants(em, ctx, role)
       await em.nativeDelete(RoleAcl, { role: id })
       deleted = await de.deleteOrmEntity({
         entity: Role,
