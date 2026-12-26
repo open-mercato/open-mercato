@@ -769,6 +769,7 @@
   "auth.profile.timeZone.preview": "현재 시간",
   "auth.profile.timeZone.previewAfterSave": "저장하면 조직 시간대로 표시됩니다.",
   "auth.profile.timeZone.profileGroup": "프로필",
+  "auth.profile.timeZone.retry": "다시 시도",
   "auth.profile.timeZone.save": "시간대 저장",
   "auth.profile.timeZone.saved": "시간대를 저장했습니다.",
   "auth.profile.title": "프로필",
