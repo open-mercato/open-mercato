@@ -8,6 +8,7 @@ type ClosingPopupEscapeRecord = {
 }
 
 const closingPopupEscapeRecords = new WeakMap<Event, ClosingPopupEscapeRecord>()
+const popupLayerOwnerRefs = new WeakMap<Element, { current: Node | null }>()
 
 const PopupOwnerRefContext = React.createContext<React.MutableRefObject<HTMLElement | null> | null>(null)
 
@@ -37,6 +38,31 @@ export function useMergedRef<T extends HTMLElement>(
     },
     [forwardedRef, localRef],
   )
+}
+
+export function usePopupLayerRef<T extends HTMLElement>(
+  forwardedRef: React.Ref<T> | undefined,
+  contentRef: React.MutableRefObject<HTMLElement | null>,
+  ownerRef: React.MutableRefObject<HTMLElement | null> | null | undefined,
+): React.RefCallback<T> {
+  return React.useCallback(
+    (node: T | null) => {
+      if (typeof forwardedRef === 'function') {
+        forwardedRef(node)
+      } else if (forwardedRef && typeof forwardedRef === 'object') {
+        ;(forwardedRef as React.MutableRefObject<T | null>).current = node
+      }
+      contentRef.current = node
+      if (node && ownerRef) {
+        popupLayerOwnerRefs.set(node, ownerRef)
+      }
+    },
+    [forwardedRef, contentRef, ownerRef],
+  )
+}
+
+export function registerPopupLayerOwner(layer: Element, owner: Node | null): void {
+  popupLayerOwnerRefs.set(layer, { current: owner })
 }
 
 export function markClosingPopupEscapeEvent(
@@ -78,4 +104,29 @@ export function isClosingPopupEscapeForContainer(
     return record.layer.contains(eventTarget)
   }
   return true
+}
+
+export function isTargetInsideOwnedClosingPopup(
+  eventTarget: EventTarget | null,
+  currentTarget: EventTarget | null,
+): boolean {
+  if (typeof Element === 'undefined' || typeof Node === 'undefined') {
+    return false
+  }
+  if (!(eventTarget instanceof Element) || !(currentTarget instanceof Node)) {
+    return false
+  }
+  let cursor: Element | null = eventTarget
+  while (cursor) {
+    const ownerRef = popupLayerOwnerRefs.get(cursor)
+    if (ownerRef) {
+      if (cursor.getAttribute('data-state') !== 'closed') {
+        return false
+      }
+      const ownerNode = ownerRef.current
+      return ownerNode ? currentTarget.contains(ownerNode) : currentTarget.contains(cursor)
+    }
+    cursor = cursor.parentElement
+  }
+  return false
 }

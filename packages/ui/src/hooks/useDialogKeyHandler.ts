@@ -1,7 +1,10 @@
 'use client'
 
 import * as React from 'react'
-import { isClosingPopupEscapeForContainer } from './closingPopupEscape'
+import {
+  isClosingPopupEscapeForContainer,
+  isTargetInsideOwnedClosingPopup,
+} from './closingPopupEscape'
 
 type Options = {
   onConfirm?: () => void
@@ -75,10 +78,15 @@ export function useDialogKeyHandler({ onConfirm, onCancel, disabled }: Options):
         if (event.repeat || event.nativeEvent?.isComposing) {
           return
         }
-        if (isFromPortaledDescendant(event)) {
+        const insideOwnedClosingPopup = isTargetInsideOwnedClosingPopup(event.target, event.currentTarget)
+        if (isFromPortaledDescendant(event) && !insideOwnedClosingPopup) {
           return
         }
-        if ((event.defaultPrevented || event.nativeEvent?.defaultPrevented) && !isTargetInsideSelectTrigger(event)) {
+        if (
+          (event.defaultPrevented || event.nativeEvent?.defaultPrevented)
+          && !isTargetInsideSelectTrigger(event)
+          && !insideOwnedClosingPopup
+        ) {
           return
         }
         event.preventDefault()

@@ -10,6 +10,7 @@ import {
   PopupOwnerProvider,
   markClosingPopupEscapeEvent,
   useMergedRef,
+  usePopupLayerRef,
   usePopupOwnerRef,
 } from '../hooks/closingPopupEscape'
 
@@ -39,12 +40,22 @@ export type SelectTriggerProps = React.ComponentPropsWithoutRef<typeof SelectPri
 const SelectTrigger = React.forwardRef<
   React.ElementRef<typeof SelectPrimitive.Trigger>,
   SelectTriggerProps
->(({ className, size, children, ...props }, ref) => {
+>(({ className, size, children, onKeyDown, ...props }, ref) => {
   const ownerRef = usePopupOwnerRef()
   const mergedRef = useMergedRef(ref, ownerRef)
+  const handleKeyDown = React.useCallback(
+    (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      onKeyDown?.(event)
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent?.isComposing) {
+        event.preventDefault()
+      }
+    },
+    [onKeyDown],
+  )
   return (
     <SelectPrimitive.Trigger
       ref={mergedRef}
+      onKeyDown={handleKeyDown}
       className={cn(selectTriggerVariants({ size }), className)}
       data-slot="select-trigger"
       {...props}
@@ -132,7 +143,7 @@ const SelectContent = React.forwardRef<
 >(({ className, children, position = 'popper', sideOffset = 4, onEscapeKeyDown, ...props }, ref) => {
   const ownerRef = usePopupOwnerRef()
   const contentRef = React.useRef<HTMLElement | null>(null)
-  const mergedRef = useMergedRef(ref, contentRef)
+  const mergedRef = usePopupLayerRef(ref, contentRef, ownerRef)
   const handleEscapeKeyDown = React.useCallback(
     (event: KeyboardEvent) => {
       onEscapeKeyDown?.(event)

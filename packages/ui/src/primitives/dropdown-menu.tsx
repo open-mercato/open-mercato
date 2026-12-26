@@ -9,6 +9,7 @@ import {
   PopupOwnerProvider,
   markClosingPopupEscapeEvent,
   useMergedRef,
+  usePopupLayerRef,
   usePopupOwnerRef,
 } from '../hooks/closingPopupEscape'
 
@@ -65,7 +66,7 @@ const DropdownMenuContent = React.forwardRef<
 >(({ className, sideOffset = 4, align = 'start', onEscapeKeyDown, ...props }, ref) => {
   const ownerRef = usePopupOwnerRef()
   const contentRef = React.useRef<HTMLElement | null>(null)
-  const mergedRef = useMergedRef(ref, contentRef)
+  const mergedRef = usePopupLayerRef(ref, contentRef, ownerRef)
   const handleEscapeKeyDown = React.useCallback(
     (event: KeyboardEvent) => {
       onEscapeKeyDown?.(event)
@@ -184,7 +185,7 @@ const DropdownMenuSubContent = React.forwardRef<
 >(({ className, onEscapeKeyDown, ...props }, ref) => {
   const ownerRef = usePopupOwnerRef()
   const contentRef = React.useRef<HTMLElement | null>(null)
-  const mergedRef = useMergedRef(ref, contentRef)
+  const mergedRef = usePopupLayerRef(ref, contentRef, ownerRef)
   const handleEscapeKeyDown = React.useCallback(
     (event: KeyboardEvent) => {
       onEscapeKeyDown?.(event)

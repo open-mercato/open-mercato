@@ -5,7 +5,7 @@ import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { Dialog, DialogContent, DialogTitle } from '../../primitives/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../primitives/select'
 import { useDialogKeyHandler } from '../useDialogKeyHandler'
-import { markClosingPopupEscapeEvent } from '../closingPopupEscape'
+import { markClosingPopupEscapeEvent, registerPopupLayerOwner } from '../closingPopupEscape'
 
 function makeEvent(
   key: string,
@@ -544,6 +544,122 @@ describe('useDialogKeyHandler', () => {
     trigger.focus()
     fireEvent.keyDown(trigger, { key: 'Enter', metaKey: true })
     expect(onConfirm).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  })
+
+  it('submits on Ctrl+Enter while an owned Radix SelectContent is still mounted during its exit animation', async () => {
+    const pointerCaptureTarget = Element.prototype as Element & {
+      hasPointerCapture?: (pointerId: number) => boolean
+      releasePointerCapture?: (pointerId: number) => void
+      scrollIntoView?: () => void
+    }
+    pointerCaptureTarget.hasPointerCapture ??= () => false
+    pointerCaptureTarget.releasePointerCapture ??= () => undefined
+    pointerCaptureTarget.scrollIntoView ??= () => undefined
+
+    const originalGetComputedStyle = window.getComputedStyle
+    const getComputedStyleSpy = jest.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const baseStyle = originalGetComputedStyle.call(window, element, pseudo)
+      if (element instanceof Element && element.getAttribute('role') === 'listbox') {
+        return new Proxy(baseStyle, {
+          get(target, prop) {
+            if (prop === 'animationName') {
+              return element.getAttribute('data-state') === 'closed' ? 'exit' : 'enter'
+            }
+            const value = Reflect.get(target, prop)
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        })
+      }
+      return baseStyle
+    })
+
+    const onConfirm = jest.fn()
+
+    function TestReopenDealDialog() {
+      const [stageId, setStageId] = React.useState('')
+      const handleKeyDown = useDialogKeyHandler({
+        onConfirm,
+        disabled: stageId === '',
+      })
+
+      return (
+        <I18nProvider locale="en" dict={{}}>
+          <Dialog open>
+            <DialogContent onKeyDown={handleKeyDown}>
+              <DialogTitle>Reopen deal</DialogTitle>
+              <Select value={stageId} onValueChange={setStageId}>
+                <SelectTrigger aria-label="Open stage">
+                  <SelectValue placeholder="Select a stage" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="qualification">Qualification</SelectItem>
+                </SelectContent>
+              </Select>
+            </DialogContent>
+          </Dialog>
+        </I18nProvider>
+      )
+    }
+
+    try {
+      render(<TestReopenDealDialog />)
+      const stageTrigger = screen.getByRole('combobox', { name: 'Open stage' })
+      fireEvent.pointerDown(stageTrigger, { button: 0, ctrlKey: false })
+      fireEvent.click(stageTrigger)
+
+      const qualificationOption = await screen.findByRole('option', { name: 'Qualification' })
+      fireEvent.pointerUp(qualificationOption)
+      fireEvent.click(qualificationOption)
+
+      await waitFor(() => {
+        const listbox = document.querySelector('[role="listbox"]')
+        expect(listbox).not.toBeNull()
+        expect(listbox?.getAttribute('data-state')).toBe('closed')
+      })
+
+      fireEvent.keyDown(qualificationOption, { key: 'Enter', ctrlKey: true })
+      expect(onConfirm).toHaveBeenCalledTimes(1)
+    } finally {
+      getComputedStyleSpy.mockRestore()
+    }
+  })
+
+  it('ignores Ctrl+Enter from a closing popup owned outside the dialog or an open popup', () => {
+    const onConfirm = jest.fn()
+    const dialog = document.createElement('div')
+    const ownedTrigger = document.createElement('button')
+    dialog.appendChild(ownedTrigger)
+    document.body.appendChild(dialog)
+
+    const externalTrigger = document.createElement('button')
+    document.body.appendChild(externalTrigger)
+
+    const externalClosingLayer = document.createElement('div')
+    externalClosingLayer.setAttribute('data-state', 'closed')
+    const externalOption = document.createElement('div')
+    externalClosingLayer.appendChild(externalOption)
+    document.body.appendChild(externalClosingLayer)
+    registerPopupLayerOwner(externalClosingLayer, externalTrigger)
+
+    const ownedOpenLayer = document.createElement('div')
+    ownedOpenLayer.setAttribute('data-state', 'open')
+    const openOption = document.createElement('div')
+    ownedOpenLayer.appendChild(openOption)
+    document.body.appendChild(ownedOpenLayer)
+    registerPopupLayerOwner(ownedOpenLayer, ownedTrigger)
+
+    try {
+      const { result } = renderHook(() => useDialogKeyHandler({ onConfirm }))
+      result.current(makeEvent('Enter', { ctrlKey: true, currentTarget: dialog, target: externalOption }))
+      result.current(makeEvent('Enter', { ctrlKey: true, currentTarget: dialog, target: openOption }))
+      expect(onConfirm).not.toHaveBeenCalled()
+    } finally {
+      dialog.remove()
+      externalTrigger.remove()
+      externalClosingLayer.remove()
+      ownedOpenLayer.remove()
+    }
   })
 
   it('closes only an open Radix Select on first Escape while preserving edits, and closes the Dialog on second Escape', async () => {

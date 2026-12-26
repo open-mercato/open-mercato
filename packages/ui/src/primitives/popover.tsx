@@ -7,6 +7,7 @@ import {
   PopupOwnerProvider,
   markClosingPopupEscapeEvent,
   useMergedRef,
+  usePopupLayerRef,
   usePopupOwnerRef,
 } from '../hooks/closingPopupEscape'
 
@@ -48,7 +49,7 @@ export const PopoverContent = React.forwardRef<
 >(({ className, align = 'start', sideOffset = 4, onEscapeKeyDown, ...props }, ref) => {
   const ownerRef = usePopupOwnerRef()
   const contentRef = React.useRef<HTMLElement | null>(null)
-  const mergedRef = useMergedRef(ref, contentRef)
+  const mergedRef = usePopupLayerRef(ref, contentRef, ownerRef)
   const handleEscapeKeyDown = React.useCallback(
     (event: KeyboardEvent) => {
       onEscapeKeyDown?.(event)
