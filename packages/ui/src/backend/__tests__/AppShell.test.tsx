@@ -398,6 +398,42 @@ describe('AppShell', () => {
     expect(screen.getByTestId('injection-spot:backend:layout:footer')).toBeInTheDocument()
   })
 
+  it('hides global chrome but keeps page content and layout injection spots in embedded mode', () => {
+    renderWithProviders(
+      <AppShell
+        email="demo@example.com"
+        groups={groups}
+        version="1.2.3"
+        rightHeaderSlot={<span>Account menu</span>}
+        embedded
+      >
+        <div>Child content</div>
+      </AppShell>,
+      { dict },
+    )
+
+    expect(screen.getByText('Child content')).toBeInTheDocument()
+    expect(screen.getByTestId('appshell-root')).toHaveAttribute('data-embedded', 'true')
+    expect(screen.queryByText('Account menu')).not.toBeInTheDocument()
+    expect(screen.queryByRole('complementary')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Terms' })).not.toBeInTheDocument()
+    expect(screen.getByRole('main')).toBeInTheDocument()
+    expect(screen.getByTestId('injection-spot:backend:layout:footer')).toBeInTheDocument()
+  })
+
+  it('keeps global chrome when embedded mode is off', () => {
+    renderWithProviders(
+      <AppShell email="demo@example.com" groups={groups} rightHeaderSlot={<span>Account menu</span>}>
+        <div>Child content</div>
+      </AppShell>,
+      { dict },
+    )
+
+    expect(screen.getByTestId('appshell-root')).not.toHaveAttribute('data-embedded')
+    expect(screen.getByText('Account menu')).toBeInTheDocument()
+    expect(screen.getAllByRole('complementary').length).toBeGreaterThan(0)
+  })
+
   it.each([
     ['internal-file', '/api/attachments/file/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
     ['internal-image-query', '/api/attachments/image/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/acme.svg?width=320&height=320'],

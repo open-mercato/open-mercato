@@ -6,6 +6,12 @@ export const features = [
         module: 'directory',
         dependsOn: ['directory.tenants.view'],
     },
+    {
+        id: 'directory.tenants.purge',
+        title: 'Permanently purge tenants',
+        module: 'directory',
+        dependsOn: ['directory.tenants.manage'],
+    },
     { id: 'directory.organizations.view', title: 'View organizations', module: 'directory' },
     {
         id: 'directory.organizations.manage',

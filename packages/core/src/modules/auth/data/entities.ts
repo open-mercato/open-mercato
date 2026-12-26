@@ -310,6 +310,47 @@ export class PasswordReset {
   deletedAt?: Date | null
 }
 
+@Entity({ tableName: 'login_tokens' })
+@Index({ name: 'login_tokens_expires_at_idx', properties: ['expiresAt'] })
+@Index({ name: 'login_tokens_tenant_id_idx', properties: ['tenantId'] })
+export class LoginToken {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @ManyToOne(() => User)
+  user!: User
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ type: 'text', unique: true })
+  token!: string
+
+  @Property({ name: 'expires_at', type: Date })
+  expiresAt!: Date
+
+  @Property({ name: 'used_at', type: Date, nullable: true })
+  usedAt?: Date | null
+
+  @Property({ name: 'session_expires_at', type: Date, nullable: true })
+  sessionExpiresAt?: Date | null
+
+  @Property({ name: 'embedded', type: 'boolean', default: false })
+  embedded: boolean = false
+
+  @Property({ name: 'redirect_path', type: 'text', nullable: true })
+  redirectPath?: string | null
+
+  @Property({ name: 'issued_by', type: 'text', nullable: true })
+  issuedBy?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
 // RBAC: Role-level ACL
 @Entity({ tableName: 'role_acls' })
 // Uniqueness is enforced by a partial unique index (`role_acls_active_unique_idx`)

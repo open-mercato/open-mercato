@@ -11,6 +11,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { TranslateFn, TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { stripBasePath, withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 const logger = createLogger('ui').child({ component: 'apiFetch' })
 
@@ -122,7 +123,11 @@ export async function withScopedApiHeaders<T>(headers: Record<string, string>, r
 }
 
 function readPathname(): string {
-  return typeof window !== 'undefined' ? window.location?.pathname ?? '' : ''
+  return typeof window !== 'undefined' ? stripBasePath(window.location?.pathname ?? '') : ''
+}
+
+function applyBasePathToInput(input: RequestInfo | URL): RequestInfo | URL {
+  return typeof input === 'string' ? withBasePath(input) : input
 }
 
 // `/start` is the anonymous landing/dashboard page and, like `/login`, runs a
@@ -172,17 +177,18 @@ function recordSessionRefreshAttempt(target: string): void {
 
 export function redirectToSessionRefresh() {
   if (typeof window === 'undefined') return
-  const current = window.location.pathname + window.location.search
+  const appPathname = stripBasePath(window.location.pathname)
+  const current = appPathname + window.location.search
   // Avoid redirect loops if already on an auth/session route
-  if (window.location.pathname.startsWith('/api/auth')) return
+  if (appPathname.startsWith('/api/auth')) return
   // Portal routes have their own customer auth — never redirect to staff login
-  if (/\/[^/]+\/portal(\/|$)/.test(window.location.pathname)) return
+  if (/\/[^/]+\/portal(\/|$)/.test(appPathname)) return
   if (recentlyAttemptedSessionRefresh(current)) return
   recordSessionRefreshAttempt(current)
   try {
     flash(translateAuthNotice('ui.auth.sessionExpired', 'Session expired. Redirecting to sign in…'), 'warning')
     setTimeout(() => {
-      window.location.href = `/api/auth/session/refresh?redirect=${encodeURIComponent(current)}`
+      window.location.href = withBasePath(`/api/auth/session/refresh?redirect=${encodeURIComponent(current)}`)
     }, 20)
   } catch {
     // no-op
@@ -303,7 +309,7 @@ export async function apiFetch(
   const requestPathname = readPathname()
   const requestScopeVersion = getCurrentOrganizationScopeVersion()
   const operationOwner = getOperationStorageKey()
-  const res = await baseFetch(input, mergedInit)
+  const res = await baseFetch(applyBasePathToInput(input), mergedInit)
   const responsePathname = readPathname()
   const onLoginPage = isLoginPathname(requestPathname) || isLoginPathname(responsePathname)
   const onPortalRoute = isPortalPathname(requestPathname) || isPortalPathname(responsePathname)

@@ -1,3 +1,4 @@
+import { stripBasePath } from '@open-mercato/shared/lib/url/basePath'
 import { matchRoutePattern } from '@open-mercato/shared/lib/guided-tours/route-pattern'
 import type { GuidedTourListItem } from '../../data/validators'
 import { GUIDED_TOUR_START_EVENT, readGuidedTourStartDetail } from './start-event'
@@ -77,7 +78,7 @@ export function installStandaloneLaunchers(options: LauncherOptions): () => void
     if (!active || options.isRunning()) return
     const resumable = pickResumableTour(tours)
     if (resumable) {
-      if (canResumeOnPath(resumable, win.location.pathname)) options.start(resumable)
+      if (canResumeOnPath(resumable, stripBasePath(win.location.pathname))) options.start(resumable)
       return
     }
     const tour = pickAutoStartTour(tours)

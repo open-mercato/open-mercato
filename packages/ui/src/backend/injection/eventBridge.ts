@@ -5,6 +5,7 @@ import { subscribeOrganizationScopeChanged } from '@open-mercato/shared/lib/fron
 import { APP_EVENT_DOM_NAME, BRIDGE_RECONNECTED_EVENT_ID } from './useAppEvent'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 const logger = createLogger('ui').child({ component: 'EventBridge' })
 
@@ -95,7 +96,7 @@ export function useEventBridge(): void {
       if (sourceRef.current) return
 
       try {
-        const source = new EventSource(SSE_ENDPOINT, { withCredentials: true })
+        const source = new EventSource(withBasePath(SSE_ENDPOINT), { withCredentials: true })
         sourceRef.current = source
         connectedScopeSignature.current = readScopeCookieSignature()
 

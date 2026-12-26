@@ -28,6 +28,7 @@ import { LoginBrandPanel } from '@open-mercato/core/modules/auth/components/Logi
 import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
 import { withTenantHintPath } from '../lib/tenantHint'
+import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 /**
  * The tenant hint that survives an in-app bounce back to a bare `/login`.
@@ -403,7 +404,7 @@ export default function LoginPage({ branding, demoMode: initialDemoMode }: Login
       if (requiredRoles.length) form.set('requireRole', requiredRoles.join(','))
       const redirectParam = searchParams.get('redirect')
       if (redirectParam) form.set('redirect', redirectParam)
-      const res = await fetch('/api/auth/login', { method: 'POST', body: form })
+      const res = await fetch(withBasePath('/api/auth/login'), { method: 'POST', body: form })
       if (res.redirected) {
         clearAllOperations()
         clearAllPerspectiveState()

@@ -25,12 +25,13 @@ import {
   readUniqueSessionCookieFromStore,
 } from './cookies'
 import { isSuperAdminAuth } from './superAdmin'
+import { stripBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 export { isSuperAdminAuth }
 
 function readRequestPathname(req: Request): string | null {
   try {
-    return new URL(req.url).pathname
+    return stripBasePath(new URL(req.url).pathname)
   } catch {
     return null
   }

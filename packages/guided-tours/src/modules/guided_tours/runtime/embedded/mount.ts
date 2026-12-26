@@ -1,3 +1,4 @@
+import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -41,7 +42,7 @@ export function mountEmbeddedRuntime(
   options: EmbeddedRuntimeOptions,
 ): GuidedTourRuntimeCleanup {
   const win = window
-  const navigate = options.navigate ?? ((path: string) => win.location.assign(path))
+  const navigate = options.navigate ?? ((path: string) => win.location.assign(withBasePath(path)))
   const store = createHighlightStore()
   const container = win.document.createElement('div')
   container.setAttribute('data-slot', 'guided-tour-embedded-root')
