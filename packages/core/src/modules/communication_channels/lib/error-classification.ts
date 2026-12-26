@@ -83,6 +83,11 @@ const TRANSIENT_CODE_PATTERNS = [
   /\b(421|450|451|452)\b/,
 ]
 
+export function outboundStatusHints(status: unknown): { transient?: boolean } {
+  if (typeof status !== 'number' || status < 400 || status > 599) return {}
+  return { transient: TRANSIENT_STATUS_CODES.has(status) }
+}
+
 export function classifyOutboundError(error: unknown): ErrorClassification {
   if (!error) {
     return { transient: false, message: 'Unknown error' }

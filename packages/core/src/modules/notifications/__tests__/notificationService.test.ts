@@ -1,3 +1,5 @@
+import * as deliveryStrategies from '../lib/deliveryStrategies'
+import { NotificationPreference } from '../data/entities'
 import {
   Kysely,
   PostgresAdapter,
@@ -174,6 +176,32 @@ describe('notification service', () => {
     )
   })
 
+  it.each([100, 1000])('batches preference lookups for %i recipients and preserves individual opt-outs', async (size) => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const recipientUserIds = Array.from({ length: size }, (_, index) => `user-${index}`)
+    const strategies = jest.spyOn(deliveryStrategies, 'getNotificationDeliveryStrategies').mockReturnValue(
+      ['in_app', 'email', 'push'].map((id) => ({ id, priority: 0, deliver: jest.fn() })),
+    )
+    em.find.mockResolvedValueOnce([{ userId: 'user-0', channel: 'email' }]).mockResolvedValue([])
+    em.create.mockImplementation((_entity, data: Notification) => ({ ...data, id: data.recipientUserId }))
+    try {
+      const service = createNotificationService({ em, eventBus })
+      const rows = await service.createBatch({ type: 'test.broadcast', title: 'Broadcast', recipientUserIds }, baseCtx)
+      expect(em.find).toHaveBeenCalledTimes(Math.ceil(size / 200))
+      expect(em.find).toHaveBeenCalledWith(NotificationPreference, {
+        tenantId: baseCtx.tenantId,
+        notificationTypeId: 'test.broadcast',
+        enabled: false,
+        userId: { $in: recipientUserIds.slice(0, 200) },
+      }, expect.anything())
+      expect(rows[0].channels).toEqual(['in_app', 'push'])
+      expect(rows[size - 1].channels).toEqual(['in_app', 'email', 'push'])
+    } finally {
+      strategies.mockRestore()
+    }
+  })
+
   it('creates a notification and emits event', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
@@ -293,6 +321,8 @@ describe('notification service', () => {
     const notification = await service.create({
       ...baseNotificationInput,
       body: 'Updated body',
+      data: { record: 'current' },
+      pushOptions: { badge: 2 },
       groupKey: 'system:record:1',
     }, baseCtx)
 
@@ -300,6 +330,11 @@ describe('notification service', () => {
     expect(em.create).not.toHaveBeenCalled()
     expect(notification.status).toBe('unread')
     expect(notification.body).toBe('Updated body')
+    expect(notification.data).toEqual({ record: 'current' })
+    expect(notification.pushOptions).toEqual({ badge: 2 })
+    await service.create({ ...baseNotificationInput, groupKey: 'system:record:1' }, baseCtx)
+    expect(notification.data).toBeNull()
+    expect(notification.pushOptions).toBeNull()
     expect(em.flush).toHaveBeenCalled()
     expect(eventBus.emit).toHaveBeenCalledWith(
       NOTIFICATION_EVENTS.CREATED,

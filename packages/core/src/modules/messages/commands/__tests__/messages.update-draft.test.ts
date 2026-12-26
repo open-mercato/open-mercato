@@ -266,6 +266,108 @@ describe('messages.messages.update_draft command send transition', () => {
     expect(emitMessagesEventMock).not.toHaveBeenCalled()
   })
 
+  it('restores all delivery addresses, sending mode and mailbox atomically when undoing a scheduled edit', async () => {
+    const scheduledAt = new Date(Date.now() + 3_600_000)
+    const { command, draft, emFork, ctx } = createHarness({
+      visibility: 'public',
+      status: 'scheduled',
+      scheduledAt,
+      externalEmail: 'original@example.com',
+      senderChannelId: mailboxId,
+    })
+    const audience = [
+      { id: 'to-id', email: 'original@example.com', role: 'to', name: 'Original' },
+      { id: 'cc-id', email: 'copy@example.com', role: 'cc', name: 'Copy' },
+      { id: 'bcc-id', email: 'blind@example.com', role: 'bcc', name: null },
+    ]
+    findWithDecryptionMock.mockImplementation(async (_manager: unknown, entity: unknown) =>
+      entity === MessageExternalParticipant ? audience : [],
+    )
+    const edit = updateInput({
+      isDraft: undefined,
+      externalEmails: ['edited@example.com'],
+      sendSeparately: true,
+      senderChannelId: null,
+    })
+    const { before } = await command.prepare(edit, ctx)
+    await command.execute(edit, ctx)
+    expect(draft).toMatchObject({ externalEmail: 'edited@example.com', emailSendSeparately: true, senderChannelId: null })
+    emFork.create.mockClear()
+    emFork.commit.mockClear()
+
+    await command.undo({ ctx, logEntry: { payload: { undo: { before } } } })
+
+    expect(draft).toMatchObject({
+      externalEmail: 'original@example.com',
+      emailSendSeparately: false,
+      senderChannelId: mailboxId,
+      scheduledAt,
+      status: 'scheduled',
+    })
+    expect(emFork.nativeDelete).toHaveBeenLastCalledWith(MessageExternalParticipant, { messageId, tenantId, organizationId })
+    const restored = emFork.create.mock.calls.filter(([entity]) => entity === MessageExternalParticipant).map(([, row]) => row)
+    expect(restored).toMatchObject(audience.map((recipient) => ({
+      ...recipient, messageId, tenantId, organizationId, deliveryStatus: null,
+    })))
+    expect(emFork.commit).toHaveBeenCalledTimes(1)
+    expect(emFork.create.mock.invocationCallOrder[2]).toBeLessThan(emFork.commit.mock.invocationCallOrder[0])
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+  })
+
+  it('leaves the edited scheduled message intact when an older snapshot omits the original audience', async () => {
+    const { command, draft, emFork, ctx } = createHarness({
+      visibility: 'public',
+      status: 'scheduled',
+      externalEmail: 'edited@example.com',
+    })
+    const before = { message: { ...draft, externalEmail: 'original@example.com' }, recipients: [], objects: [], attachmentIds: [] }
+    await expect(command.undo({ ctx, logEntry: { payload: { undo: { before } } } })).rejects.toMatchObject({ status: 409 })
+    expect(draft.externalEmail).toBe('edited@example.com')
+    expect(emFork.nativeDelete).not.toHaveBeenCalled()
+    expect(emFork.rollback).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears a stored mailbox on save and sends the reopened draft through the platform', async () => {
+    const { command, draft, ctx } = createHarness({
+      visibility: 'public',
+      externalEmail: 'original@example.com',
+      sourceEntityType: 'communication_channels.send_as_user',
+      sourceEntityId: mailboxId,
+      senderChannelId: mailboxId,
+    })
+
+    await command.execute(updateInput({ isDraft: undefined, senderChannelId: null }), ctx)
+    expect(draft).toMatchObject({ senderChannelId: null, sourceEntityType: null, sourceEntityId: null, isDraft: true })
+    await command.execute(updateInput(), ctx)
+
+    expect(draft).toMatchObject({ emailDeliveryRoute: 'system', isDraft: false })
+    expect(handOffMessageToSenderMock).not.toHaveBeenCalled()
+    expect(assertExternalEmailBudgetMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an empty address list and body only after cancelling the schedule', async () => {
+    const { command, draft, emFork, ctx } = createHarness({
+      visibility: 'public',
+      status: 'scheduled',
+      scheduledAt: new Date(Date.now() + 3_600_000),
+      externalEmail: 'original@example.com',
+      externalName: 'Original',
+    })
+
+    await expect(command.execute(updateInput({ isDraft: undefined, externalEmails: [] }), ctx)).rejects.toMatchObject({ status: 422 })
+    await expect(command.execute(updateInput({ isDraft: undefined, body: '' }), ctx)).rejects.toThrow('body is required')
+    expect(emFork.flush).not.toHaveBeenCalled()
+    await command.execute(updateInput({ isDraft: undefined, externalEmails: [], body: '', scheduledAt: null }), ctx)
+
+    expect(draft).toMatchObject({
+      isDraft: true, status: 'draft', body: '', scheduledAt: null, externalEmail: null, externalName: null, externalEmailHash: null,
+    })
+    expect(emFork.nativeDelete).toHaveBeenCalledWith(MessageExternalParticipant, { messageId, tenantId, organizationId, role: 'to' })
+    expect(emFork.create).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+    await expect(command.execute(updateInput({ body: 'Restored' }), ctx)).rejects.toMatchObject({ status: 422 })
+  })
+
   it('refuses to reopen a mailbox send by undoing an older draft edit', async () => {
     const { command, draft, emFork, ctx } = createHarness({ visibility: 'public', externalEmail: 'customer@example.com' })
     emFork.findOne.mockResolvedValueOnce(draft)

@@ -405,6 +405,27 @@ describe('useNotificationsPoll transport', () => {
 })
 
 describe('useNotificationsSse transport', () => {
+  it('updates the latest group and applies a remote read once without a new-item pulse', async () => {
+    listItems = [makeNotification('group', 'read')]
+    unreadCountValue = 0
+    const { result, unmount } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    function emit(notification: NotificationDto) {
+      window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+        detail: { id: 'notifications.notification.created', payload: { notification } },
+      }))
+    }
+    const refreshed = { ...makeNotification('group', 'unread'), title: 'Updated' }
+    act(() => { emit(refreshed); emit(refreshed) })
+    expect(result.current.notifications).toEqual([refreshed])
+    expect(result.current.unreadCount).toBe(1)
+    expect(result.current.hasNew).toBe(false)
+    act(() => { emit({ ...refreshed, status: 'read' }) })
+    expect(result.current.notifications[0].status).toBe('read')
+    expect(result.current.unreadCount).toBe(0)
+    unmount()
+  })
+
   it('keeps optimistic insert, deduplicates, pulses, avoids refetch loops, and falls back when payload lacks id', async () => {
     const counts: number[] = []
     const unsub = subscribeNotificationCountChanged((count) => counts.push(count))

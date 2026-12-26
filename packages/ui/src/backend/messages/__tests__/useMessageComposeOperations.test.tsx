@@ -140,6 +140,14 @@ describe('draft operations external addresses', () => {
     expect(request.payload).not.toHaveProperty('isDraft')
   })
 
+  it('sends an explicit clear when switching a saved mailbox draft to the platform sender', () => {
+    const { result } = renderHook(() => useSendDraftOperation({
+      ...buildParams({ ...publicDraft, defaultValues: { senderChannelId: 'mailbox-1' } }),
+      messageId: 'draft-1',
+    }))
+    expect(result.current.buildRequest({ attachmentIds: [] }).payload).toMatchObject({ isDraft: false, senderChannelId: null })
+  })
+
   it('sends a saved draft with every address and validates the whole list', () => {
     const { result } = renderHook(() => useSendDraftOperation({ ...buildParams(publicDraft), messageId: 'draft-1' }))
 

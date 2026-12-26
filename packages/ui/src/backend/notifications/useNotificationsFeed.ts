@@ -33,7 +33,7 @@ export type UseNotificationsFeedOptions = {
 export type UseNotificationsFeedInternal = {
   result: UseNotificationsFeedResult
   fetchNotifications: () => Promise<void>
-  recordOptimisticNotification: (notification: NotificationDto) => void
+  recordOptimisticNotification: (notification: NotificationDto, previous?: NotificationDto) => void
   lastIdRef: React.MutableRefObject<string | null>
   seenIdsRef: React.MutableRefObject<Set<string>>
   setNotifications: React.Dispatch<React.SetStateAction<NotificationDto[]>>
@@ -104,15 +104,16 @@ export function useNotificationsFeed(
     seen.add(id)
   }, [])
 
-  const recordOptimisticNotification = React.useCallback((notification: NotificationDto) => {
+  const recordOptimisticNotification = React.useCallback((notification: NotificationDto, previous?: NotificationDto) => {
     const atSeq = fetchSeqRef.current
     const remaining = optimisticEntriesRef.current.filter((entry) => entry.notification.id !== notification.id)
     remaining.unshift({ notification, atSeq })
     optimisticEntriesRef.current = remaining.slice(0, MAX_NOTIFICATIONS)
     recordSeenId(notification.id)
-    if (notification.status === 'unread') {
+    const delta = Number(notification.status === 'unread') - Number(previous?.status === 'unread')
+    if (delta !== 0) {
       optimisticUnreadRevisionRef.current += 1
-      setLocalUnreadCount((prev) => prev + 1)
+      setLocalUnreadCount((prev) => Math.max(0, prev + delta))
     }
     setIsLoading(false)
   }, [recordSeenId, setLocalUnreadCount])
@@ -175,10 +176,11 @@ export function useNotificationsFeed(
       if (notifResult.ok && notifResult.result) {
         const fetched = Array.isArray(notifResult.result.items) ? notifResult.result.items : []
         const fetchedIds = new Set(fetched.map((item) => item.id))
-        const missingOptimistic = pendingOptimistic
-          .map((entry) => entry.notification)
-          .filter((item) => !fetchedIds.has(item.id))
-        const merged = [...missingOptimistic, ...fetched].slice(0, MAX_NOTIFICATIONS)
+        const pendingIds = new Set(pendingOptimistic.map((entry) => entry.notification.id))
+        const merged = [
+          ...pendingOptimistic.map((entry) => entry.notification),
+          ...fetched.filter((item) => !pendingIds.has(item.id)),
+        ].slice(0, MAX_NOTIFICATIONS)
 
         if (
           initialFetchDoneRef.current

@@ -69,8 +69,8 @@ describe('emailDeliveryStrategy', () => {
     expect(sendEmailMock).not.toHaveBeenCalled()
   })
 
-  it('absorbs send failures (dispatcher must not retry on email errors)', async () => {
-    sendEmailMock.mockRejectedValue(new Error('SMTP down'))
-    await expect(emailDeliveryStrategy.deliver(ctx())).resolves.toBeUndefined()
+  it('reports handoff failures to the persistent dispatcher', async () => {
+    sendEmailMock.mockRejectedValueOnce(new Error('SMTP down'))
+    await expect(emailDeliveryStrategy.deliver(ctx())).rejects.toThrow('SMTP down')
   })
 })

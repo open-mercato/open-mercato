@@ -548,6 +548,28 @@ describe('sendSystemEmail', () => {
       })
     })
 
+    it('retains the retry deadline only for temporary SMTP refusals in a recipient split', async () => {
+      const retryAt = new Date('2027-01-01T10:00:00Z')
+      const sendMessage = jest.fn().mockResolvedValue({
+        externalMessageId: 'email-1',
+        status: 'failed',
+        error: 'refused',
+        retryAt,
+        metadata: { rejected: ['b@example.com', 'c@example.com'], rejectedTransient: ['B@example.com'] },
+      })
+      const container = buildContainer({ fork: {}, sendMessage, credentials: null })
+      await expect(sendSystemEmail(container as never, {
+        ...payload, recipients: ['a@example.com', 'b@example.com', 'c@example.com'],
+      })).resolves.toEqual({
+        accepted: ['a@example.com'],
+        rejected: [
+          { address: 'b@example.com', error: 'refused', transient: true, retryAt },
+          { address: 'c@example.com', error: 'refused' },
+        ],
+        retryAt,
+      })
+    })
+
     it('still throws when the adapter accepted nobody', async () => {
       const sendMessage = jest.fn().mockResolvedValue({
         externalMessageId: '',
@@ -605,6 +627,22 @@ describe('sendSystemEmail', () => {
         expect.objectContaining({ to: 'user@example.com', tenantId: 'tenant-1' }),
         expect.objectContaining({ bodyFormat: 'html', html: expect.stringContaining('<div>Hello</div>') }),
       )
+    })
+
+    it('keeps header-bearing sends synchronous so custom headers reach the adapter', async () => {
+      process.env.OM_SYSTEM_EMAIL_DELIVERY = 'queued'
+      const sendMessage = jest.fn().mockResolvedValue({ status: 'sent' })
+      const convertOutbound = jest.fn().mockResolvedValue({ content: { text: 'Hello' } })
+      const container = buildContainer({ fork: { findOne: jest.fn().mockResolvedValue(null) }, sendMessage, convertOutbound, credentials: null })
+      const headers = { 'X-Email-Reference': 'test-1' }
+      await sendSystemEmail(container as never, {
+        to: 'user@example.com', tenantId: 'tenant-1', subject: 'Hello', text: 'Hello',
+        from: 'from@example.com', headers,
+      })
+      expect(enqueueSystemEmailDeliveryMock).not.toHaveBeenCalled()
+      expect(convertOutbound).toHaveBeenCalledWith(expect.objectContaining({
+        channelMetadata: expect.objectContaining({ headers }),
+      }))
     })
 
     it('keeps a per-call sync override synchronous', async () => {

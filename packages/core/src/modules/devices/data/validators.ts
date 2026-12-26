@@ -65,6 +65,7 @@ export const deactivateDeviceCommandSchema = z.object({
     .object({
       hash: z.string().regex(/^[a-f0-9]{64}$/),
       updatedAt: z.coerce.date().nullable(),
+      provider: z.string().min(1).max(32).optional(),
     })
     .optional(),
 })

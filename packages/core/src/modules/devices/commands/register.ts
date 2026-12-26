@@ -72,9 +72,9 @@ const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: st
               if (parsed.clientAppVersion !== undefined) device.clientAppVersion = parsed.clientAppVersion ?? null
               if (parsed.osVersion !== undefined) device.osVersion = parsed.osVersion ?? null
               if (parsed.locale !== undefined) device.locale = parsed.locale ?? null
+              if (parsed.pushProvider != null) device.pushProvider = parsed.pushProvider
               if (hasPushToken) {
                 device.pushToken = parsed.pushToken ?? null
-                device.pushProvider = parsed.pushProvider ?? device.pushProvider ?? null
                 device.pushTokenUpdatedAt = now
               }
               device.lastSeenAt = now
@@ -90,7 +90,7 @@ const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: st
                 osVersion: parsed.osVersion ?? null,
                 locale: parsed.locale ?? null,
                 pushToken: hasPushToken ? parsed.pushToken ?? null : null,
-                pushProvider: hasPushToken ? parsed.pushProvider ?? null : null,
+                pushProvider: parsed.pushProvider ?? null,
                 pushTokenUpdatedAt: hasPushToken ? now : null,
                 lastSeenAt: now,
               })

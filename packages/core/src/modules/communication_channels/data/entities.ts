@@ -699,6 +699,12 @@ export class SystemEmailDelivery {
   @Property({ name: 'attempts', type: 'int', default: 0 })
   attempts: number = 0
 
+  @Property({ name: 'claimed_until', type: Date, nullable: true })
+  claimedUntil?: Date | null
+
+  @Property({ name: 'next_attempt_at', type: Date, nullable: true })
+  nextAttemptAt?: Date | null
+
   @Property({ name: 'recipient', type: 'text', nullable: true })
   recipient?: string | null
 

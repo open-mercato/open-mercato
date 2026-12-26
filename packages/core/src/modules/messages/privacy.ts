@@ -30,7 +30,7 @@ export const privacy: PrivacyModuleDeclaration = {
       retentionPolicy: {
         mode: 'operational',
         scheduleKeys: ['messages:retention-prune'],
-        reason: 'Message records follow the controller lifecycle. Expired message access tokens are pruned on schedule.',
+        reason: 'Message records and recipient delivery claims follow the controller lifecycle. Expired message access tokens are pruned on schedule.',
       },
       subjectKinds: ['auth:user', 'customers:person', 'customer_accounts:user'],
       identifierKinds: ['user_id', 'person_id', 'portal_user_id', 'email'],

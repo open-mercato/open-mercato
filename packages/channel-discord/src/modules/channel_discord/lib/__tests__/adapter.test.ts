@@ -71,6 +71,34 @@ const credentials = {
 afterEach(() => setDiscordRestClient(null))
 
 describe('DiscordChannelAdapter.sendMessage', () => {
+  it.each(['timeout', 'server error', 'lost body'])('holds an ambiguous Discord creation for reconciliation after a %s', async (failure) => {
+    const transport = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      if (failure === 'timeout') throw new DOMException('response lost', 'TimeoutError')
+      if (failure === 'lost body') return new Response('', { status: 200 })
+      return new Response('unavailable', { status: 503 })
+    })
+    try {
+      const result = await getDiscordChannelAdapter().sendMessage({
+        conversationId: 'discord-channel',
+        content: { text: 'one submission' },
+        credentials,
+        metadata: { deliveryId: '550e8400-e29b-41d4-a716-446655440010' },
+        scope: { organizationId: 'o', tenantId: 't' },
+      })
+      expect(transport).toHaveBeenCalledTimes(1)
+      const posted = JSON.parse(String(transport.mock.calls[0][1]?.body))
+      expect(posted).toMatchObject({ enforce_nonce: true, nonce: 'VQ6EAOKbQdSnFkRmVUQAEA' })
+      expect(result).toMatchObject({
+        status: 'failed',
+        error: 'delivery_outcome_unknown',
+        transient: false,
+        metadata: { deliveryOutcome: 'unknown', nonce: posted.nonce },
+      })
+    } finally {
+      transport.mockRestore()
+    }
+  })
+
   it('builds a REST createMessage request against the resolved channel id', async () => {
     const { captured } = stubRest()
     const adapter = getDiscordChannelAdapter()

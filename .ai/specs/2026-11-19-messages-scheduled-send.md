@@ -197,6 +197,8 @@ Same env pattern as `import-history-limits.ts`; commented entry in `apps/mercato
 
 ## Migration & Compatibility
 
+The delivery corrections in #14418 add a nullable `message_recipients.email_claimed_at`. Only a successful handoff sets `email_sent_at`. Omitted PATCH fields keep their former meaning. A draft can explicitly clear the sender with `senderChannelId: null`, clear the audience with `externalEmails: []` and cancel the deadline with `scheduledAt: null`. Save draft cancels an active schedule. Undo restores the audience and sender from the new draft snapshot. Reject an older external undo record when the intended recipients cannot be reconstructed.
+
 - **Schema:** two nullable columns + partial index; `status` is `text`, the new value needs no DDL. Existing rows unaffected.
 - **Contracts:** `MessageStatus` gains a value (additive; consumers that switch exhaustively on it — `api/route.ts` folder switch uses `never` checks — are updated in the same change). Compose/PATCH/list schemas additive; `sendAsUser` input additive; new event and queue.
 - **Wall-time helper move:** old import paths kept as `@deprecated` re-exports for ≥ 1 minor; `UPGRADE_NOTES.md` entry.
@@ -416,3 +418,8 @@ Decisions taken while implementing, with their reasons. Where they differ from t
 - Delivery route: new column `messages.email_delivery_route` (`Migration20261126120000`), recorded with the participants' `pending` status by compose, reply, forward, draft "Send now", the release flip, the mailbox hand-off and the conversation fallback subscriber. The retry tick and the email worker deliver platform email only for `system`; legacy single-address messages keep their send. Messages without email delivery keep participants without status.
 - A committed mailbox link is the hand-off: a queue failure is reported (`communication_channels.outbound_enqueue_failed`) and the retry tick dispatches it, instead of failing the send or reverting the release.
 - Release errors are reported with `reportError` (`messages.scheduled_release_handoff_failed`, `…_announce_failed`, `…_notify_failed`).
+
+### 2026-12-26 — Delivery corrections (#14418)
+
+- Restore external participants, separate-send mode and the sender together. Check the saved draft again before release.
+- Cover editing, undo, invalid scheduled state and explicit cancellation in `TC-API-MSG-14418`. Exercise recipient claim expiry, notification replay and synchronous provider rejection in the worker suites.

@@ -29,6 +29,7 @@
   "push_notifications.deliveries.status.sent": "Sent",
   "push_notifications.deliveries.status.skipped": "Skipped",
   "push_notifications.deliveries.title": "Push deliveries",
+  "push_notifications.errors.enqueue_failed": "Could not queue the push for any matching device.",
   "push_notifications.errors.forbidden": "Access denied",
   "push_notifications.errors.invalid_id": "Invalid delivery id",
   "push_notifications.errors.invalid_payload": "Invalid request",
@@ -76,5 +77,6 @@
   "push_notifications.types.admin_custom_silent.body": "Background update.",
   "push_notifications.types.admin_custom_silent.label": "Admin silent message",
   "push_notifications.types.admin_custom_silent.title": "Silent message",
-  "push_notifications.warnings.no_matching_devices_in_scope": "No push-capable devices matched this recipient in the selected scope, so nothing was sent."
+  "push_notifications.warnings.no_matching_devices_in_scope": "No push-capable devices matched this recipient in the selected scope, so nothing was sent.",
+  "push_notifications.warnings.partial_enqueue_failure": "Queued the push for {enqueued} of {matched} devices. Check the delivery log before retrying."
 }

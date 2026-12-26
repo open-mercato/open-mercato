@@ -133,17 +133,14 @@ it('resumes history by message ID after a reordered slice and retries the failed
     pendingPageProgress: { consumedIds: ['first', 'second'] },
   })
 
-  const retry = await adapter.applyPushNotification({
+  await expect(adapter.applyPushNotification({
     credentials,
     scope,
     channelState: state(first.nextCursor),
     notification: { emailAddress: credentials.email, historyId: '200' },
-  })
-  expect(messageIds(retry)).toEqual([])
-  expect(retry.hasMore).toBe(true)
-  expect(state(retry.nextCursor).historyId).toBe('100')
+  })).rejects.toMatchObject({ status: 503 })
 
-  const last = await adapter.fetchHistory({ ...historyInput, channelState: state(retry.nextCursor) })
+  const last = await adapter.fetchHistory({ ...historyInput, channelState: state(first.nextCursor) })
   expect(messageIds(last)).toEqual(['third', 'fourth'])
   expect(last.hasMore).toBe(false)
   expect(state(last.nextCursor)).toEqual({ historyId: '200', lastSyncedAt: expect.any(String) })

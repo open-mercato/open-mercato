@@ -134,7 +134,7 @@ describe('fanOutPushDeliveries', () => {
   it('skips entirely (no device load) when the tenant has no active push channel', async () => {
     const { em } = makeEm([])
     const result = await fanOutPushDeliveries({ em: em as never, resolve, ...baseArgs })
-    expect(result).toEqual({ enqueued: 0 })
+    expect(result).toEqual({ matched: 0, enqueued: 0, failed: 0 })
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
     expect(enqueueMock).not.toHaveBeenCalled()
   })
@@ -143,7 +143,7 @@ describe('fanOutPushDeliveries', () => {
     const { em } = makeEm([makeChannel()])
     findWithDecryptionMock.mockResolvedValue([])
     const result = await fanOutPushDeliveries({ em: em as never, resolve, ...baseArgs })
-    expect(result).toEqual({ enqueued: 0 })
+    expect(result).toEqual({ matched: 0, enqueued: 0, failed: 0 })
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
@@ -179,7 +179,7 @@ describe('fanOutPushDeliveries', () => {
       makeDevice({ id: 'dev-expo', pushProvider: 'expo' }),
     ] as never)
     const result = await fanOutPushDeliveries({ em: em as never, resolve, ...baseArgs })
-    expect(result).toEqual({ enqueued: 2 })
+    expect(result).toEqual({ matched: 2, enqueued: 2, failed: 0 })
     expect(created.map((row) => row.user_device_id)).toEqual(['dev-apns', 'dev-fcm'])
     expect(created.map((row) => row.provider)).toEqual(['apns', 'fcm'])
   })
@@ -203,7 +203,7 @@ describe('fanOutPushDeliveries', () => {
     ] as never)
     enqueueMock.mockResolvedValueOnce('job-1').mockRejectedValueOnce(new Error('broker down'))
     const result = await fanOutPushDeliveries({ em: em as never, resolve, ...baseArgs })
-    expect(result).toEqual({ enqueued: 1 })
+    expect(result).toEqual({ matched: 2, enqueued: 1, failed: 1 })
     // Every device is inserted `pending`; the enqueue failure transitions only the failed row.
     expect(created.map((row) => row.status)).toEqual(['pending', 'pending'])
     // The second device's enqueue rejected → a single grouped UPDATE flips it to `failed`.
@@ -214,6 +214,15 @@ describe('fanOutPushDeliveries', () => {
       ['id', 'in', ['del-2']],
       ['status', '=', 'pending'],
     ])
+  })
+
+  it('reports the full audience when all queue admissions fail', async () => {
+    const { em, captured } = makeEm([makeChannel()])
+    findWithDecryptionMock.mockResolvedValue([makeDevice(), makeDevice({ id: 'dev-2' })] as never)
+    enqueueMock.mockRejectedValue(new Error('broker down'))
+    const result = await fanOutPushDeliveries({ em: em as never, resolve, ...baseArgs, notificationId: null })
+    expect(result).toEqual({ matched: 2, enqueued: 0, failed: 2 })
+    expect(captured.updates[0].wheres).toContainEqual(['id', 'in', ['del-1', 'del-2']])
   })
 
   it('reuses the upstream copy for default-locale devices and translates for other locales', async () => {
@@ -247,7 +256,7 @@ describe('fanOutPushDeliveries', () => {
       notificationId: null,
       payload: { data: { type: 'sync.data.updated' }, silent: true },
     })
-    expect(result).toEqual({ enqueued: 1 })
+    expect(result).toEqual({ matched: 1, enqueued: 1, failed: 0 })
     expect(created[0].silent).toBe(true)
     expect(created[0].notification_id).toBeNull()
     expect(resolveCopyMock).not.toHaveBeenCalled()

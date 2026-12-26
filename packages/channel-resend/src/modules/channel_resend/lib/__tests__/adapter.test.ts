@@ -306,6 +306,17 @@ describe('ResendChannelAdapter', () => {
     expect(payload.headers).toBeUndefined()
   })
 
+  it.each([[503, true], [429, true], [400, false]] as const)('uses HTTP %i for retry classification', async (statusCode, transient) => {
+    sendMock.mockResolvedValueOnce({ error: { message: 'Backend busy', statusCode } })
+    const result = await getResendChannelAdapter().sendMessage({
+      content: { text: 'Hello' },
+      credentials: { apiKey: 'key', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: ['user@example.com'], subject: 'Hello' },
+    })
+    expect(result).toMatchObject({ status: 'failed', transient })
+  })
+
   it('returns a failed result when Resend reports an error', async () => {
     sendMock.mockResolvedValueOnce({ error: { message: 'bad domain' } })
     const adapter = getResendChannelAdapter()

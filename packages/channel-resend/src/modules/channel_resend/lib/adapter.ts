@@ -1,3 +1,4 @@
+import { outboundStatusHints } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
 import { normalizeEnvString, resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
 import { Resend } from 'resend'
 import type {
@@ -128,7 +129,12 @@ class ResendChannelAdapter implements ChannelAdapter {
     const result = await client.emails.send(payload)
     const errorMessage = resolveResendErrorMessage(result)
     if (errorMessage) {
-      return { externalMessageId: '', status: 'failed', error: `RESEND_SEND_FAILED: ${errorMessage}` }
+      return {
+        externalMessageId: '',
+        status: 'failed',
+        error: `RESEND_SEND_FAILED: ${errorMessage}`,
+        ...outboundStatusHints(result.error?.statusCode),
+      }
     }
     const sentId = (result as ResendSendResult).data?.id
     return {

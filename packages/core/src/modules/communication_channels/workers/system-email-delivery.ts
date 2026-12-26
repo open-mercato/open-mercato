@@ -11,12 +11,15 @@ import { COMMUNICATION_CHANNELS_QUEUES } from '../lib/queue'
 import { deliverSystemEmail, type SystemEmailBody } from '../lib/system-email'
 import { resolveSystemEmailProvider } from '../lib/system-email-provider-config'
 import {
+  clearedSystemEmailContent,
   computeSystemEmailBackoffMs,
   enqueueSystemEmailDeliveryJob,
   purgeSystemEmailDeliveryContent,
   resolveSystemEmailMaxAttempts,
   type SystemEmailDeliveryJob,
 } from '../lib/system-email-queue'
+
+const CLAIM_DURATION_MS = 5 * 60_000
 
 const logger = createLogger('communication_channels').child({ component: 'system-email-delivery' })
 
@@ -79,20 +82,62 @@ export default async function handle(
   const delivery = await findOneWithDecryption(
     em,
     SystemEmailDelivery,
-    { id: deliveryId, tenantId: scope.tenantId },
+    { id: deliveryId, tenantId: scope.tenantId, organizationId: scope.organizationId },
     undefined,
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
   if (!delivery || delivery.status !== 'pending') return
 
-  const attempt = delivery.attempts + 1
+  const attempt = job.payload.attempt ?? delivery.attempts + 1
+  const now = new Date()
+  const retryDelay = (delivery.nextAttemptAt?.getTime() ?? 0) - now.getTime()
+  if (attempt === delivery.attempts && delivery.nextAttemptAt && !delivery.claimedUntil) {
+    await enqueueSystemEmailDeliveryJob({ deliveryId, scope, attempt: attempt + 1 }, Math.max(0, retryDelay))
+    return
+  }
+  if (attempt !== delivery.attempts + 1) return
+  const wait = Math.max(retryDelay, (delivery.claimedUntil?.getTime() ?? 0) - now.getTime())
+  if (wait > 0) {
+    await enqueueSystemEmailDeliveryJob(job.payload, wait)
+    return
+  }
+  const claimedUntil = new Date(now.getTime() + CLAIM_DURATION_MS)
+  const claim = {
+    id: deliveryId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    status: 'pending' as const,
+    attempts: delivery.attempts,
+  }
+  const claimed = await em.nativeUpdate(SystemEmailDelivery, {
+    ...claim,
+    claimedUntil: delivery.claimedUntil ?? null,
+    nextAttemptAt: delivery.nextAttemptAt ?? null,
+  }, { claimedUntil })
+  if (!claimed) return
+
+  const settle = async (): Promise<boolean> => {
+    const closed = delivery.status !== 'pending'
+    const updated = await em.nativeUpdate(SystemEmailDelivery, { ...claim, claimedUntil }, {
+      status: delivery.status,
+      providerKey: delivery.providerKey,
+      attempts: attempt,
+      sentAt: delivery.sentAt ?? null,
+      lastError: delivery.lastError ?? null,
+      claimedUntil: null,
+      nextAttemptAt: closed ? null : delivery.nextAttemptAt,
+      updatedAt: new Date(),
+      ...(closed ? clearedSystemEmailContent : {}),
+    })
+    return updated === 1
+  }
   delivery.providerKey = delivery.providerKey ?? resolveSystemEmailProvider()
   const containerProxy = { resolve: ctx.resolve.bind(ctx) }
   let delivered: { providerKey: string }
   try {
     delivered = await deliverSystemEmail(containerProxy as never, toPayload(delivery), toBody(delivery))
   } catch (error) {
-    await recordFailedAttempt(em, delivery, job.payload, attempt, error)
+    await recordFailedAttempt(settle, delivery, job.payload, attempt, error)
     return
   }
 
@@ -102,11 +147,11 @@ export default async function handle(
   delivery.sentAt = new Date()
   delivery.lastError = null
   purgeSystemEmailDeliveryContent(delivery)
-  await em.flush()
+  await settle()
 }
 
 async function recordFailedAttempt(
-  em: EntityManager,
+  settle: () => Promise<boolean>,
   delivery: SystemEmailDelivery,
   { deliveryId, scope }: SystemEmailDeliveryJob,
   attempt: number,
@@ -121,7 +166,12 @@ async function recordFailedAttempt(
 
   const maxAttempts = resolveSystemEmailMaxAttempts()
   if (classification.transient && attempt < maxAttempts) {
-    await em.flush()
+    const retryAt = error instanceof Error && 'retryAt' in error && error.retryAt instanceof Date
+      ? error.retryAt.getTime()
+      : 0
+    const delay = Math.max(computeSystemEmailBackoffMs(attempt), retryAt - Date.now())
+    delivery.nextAttemptAt = new Date(Date.now() + delay)
+    if (!(await settle())) return
     logger.warn('transient system email failure; re-enqueueing', {
       deliveryId,
       attempt,
@@ -130,14 +180,14 @@ async function recordFailedAttempt(
     })
     await enqueueSystemEmailDeliveryJob(
       { deliveryId, scope, attempt: attempt + 1 },
-      computeSystemEmailBackoffMs(attempt),
+      delay,
     )
     return
   }
 
   delivery.status = 'failed'
   purgeSystemEmailDeliveryContent(delivery)
-  await em.flush()
+  if (!(await settle())) return
   logger.error('giving up on system email delivery', {
     deliveryId,
     attempt,

@@ -127,10 +127,57 @@ describe('IMAP default path stays unchanged', () => {
     })
     expect(selectCalls).toHaveLength(1)
     expect(statusCalls).toHaveLength(0)
-    expect(fetchCalls).toEqual([{ range: '10:*', opts: { limit: 201 } }])
+    expect(fetchCalls).toEqual([{ range: '10:*', opts: { limit: 201, expectedUidValidity: 7 } }])
     expect(decodeState(page.nextCursor)).toEqual({ uidValidity: 7, uidNext: 12, lastFolder: 'INBOX' })
     expect(page.sourceIssues).toBeUndefined()
     expect(page.messages.map((message) => message.externalMessageId)).toEqual(['a@x', 'b@x'])
+  })
+})
+
+describe('IMAP INBOX fallback identities', () => {
+  it('uses the same identity for poll and import and a new one when a UID is reused', async () => {
+    const adapter = getImapChannelAdapter()
+    const ids: string[] = []
+    for (const uidValidity of [5, 6]) {
+      const { searchCalls, fetchCalls } = fakeClient({
+        inbox: { uidValidity, uidNext: 8 },
+        messages: { INBOX: [{ uid: 7, messageId: null }] },
+        search: { INBOX: [7] },
+      })
+      const poll = await adapter.fetchHistory({
+        credentials, scope, conversationId: 'inbox', channelState: { uidValidity, uidNext: 7 },
+      })
+      const backlog = await adapter.importHistory({ credentials, scope, sinceDays: 30 })
+      expect(searchCalls[0].expectedUidValidity).toBe(uidValidity)
+      expect(fetchCalls.map((call) => call.opts?.expectedUidValidity)).toEqual([uidValidity, uidValidity])
+      expect(poll.messages[0].channelMetadata?.legacyExternalMessageId).toBe('imap:7@alice@example.com')
+      expect(poll.messages[0].externalMessageId).toBe(backlog.messages[0].externalMessageId)
+      ids.push(poll.messages[0].externalMessageId)
+    }
+    expect(ids).toEqual(['imap:INBOX:5:7@alice@example.com', 'imap:INBOX:6:7@alice@example.com'])
+  })
+
+  it('rejects a resumed import if the mailbox was replaced between pages', async () => {
+    const previous = process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+    process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = '1'
+    try {
+      const adapter = getImapChannelAdapter()
+      const selectedValidity = { INBOX: 5 }
+      fakeClient({
+        inbox: { uidValidity: 5, uidNext: 9 },
+        messages: { INBOX: [{ uid: 7, messageId: null }, { uid: 8, messageId: null }] },
+        search: { INBOX: [7, 8] },
+        selectedValidity,
+      })
+      const input = { credentials, scope, sinceDays: 30 }
+      const first = await adapter.importHistory(input)
+      expect(decodeState(first.nextCursor).uidValidity).toBe(5)
+      selectedValidity.INBOX = 6
+      await expect(adapter.importHistory({ ...input, cursor: first.nextCursor })).rejects.toBeInstanceOf(ImapUidValidityChangedError)
+    } finally {
+      if (previous === undefined) delete process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL
+      else process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL = previous
+    }
   })
 })
 

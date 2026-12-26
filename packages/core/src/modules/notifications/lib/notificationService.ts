@@ -41,6 +41,7 @@ import { getNotificationDeliveryStrategies } from './deliveryStrategies'
 import { resolveEffectiveChannels } from './shouldDeliver'
 import {
   createNotificationPreferenceService,
+  loadBroadcastPreferences,
   type NotificationPreferenceService,
 } from './notificationPreferenceService'
 import { inAppVisibleFilter, inAppVisibleSql, isInAppVisible } from './notificationVisibility'
@@ -164,6 +165,8 @@ function applyNotificationContent(
   notification.sourceEntityId = input.sourceEntityId
   notification.linkHref = linkHref
   notification.groupKey = input.groupKey
+  notification.data = input.data ?? null
+  notification.pushOptions = input.pushOptions ?? null
   notification.channels = channels
   notification.expiresAt = input.expiresAt ? new Date(input.expiresAt) : null
   notification.tenantId = ctx.tenantId
@@ -396,7 +399,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     content: NotificationContentInput,
     recipientUserId: string,
     scopeCtx: NotificationServiceContext,
-    preferences: NotificationPreferenceService = createNotificationPreferenceService({ em: rootEm.fork() }),
+    preferences: Pick<NotificationPreferenceService, 'isChannelEnabled'> = createNotificationPreferenceService({ em: rootEm.fork() }),
     typeOverrides?: NotificationTypeOverrides | null,
   ): Promise<string[] | null> => {
     const registeredChannels = getNotificationDeliveryStrategies().map((strategy) => strategy.id)
@@ -432,10 +435,16 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     recipientUserIds: string[],
     scopeCtx: NotificationServiceContext,
   ): Promise<Array<{ recipientUserId: string; channels: string[] | null }>> => {
-    const preferences = createNotificationPreferenceService({ em: rootEm.fork() })
+    if (getNotificationDeliveryStrategies().length === 0) {
+      return recipientUserIds.map((recipientUserId) => ({ recipientUserId, channels: null }))
+    }
     // Stored overrides are per-type (not per-recipient) — read once for the whole broadcast.
     const typeOverrides =
       (await getNotificationTypeOverrides(rootEm.fork(), scopeCtx.tenantId, [content.type])).get(content.type) ?? null
+    const mandatory = typeOverrides?.nonOptOut ?? getNotificationType(content.type)?.nonOptOut
+    const preferences = mandatory
+      ? createNotificationPreferenceService({ em: rootEm.fork() })
+      : await loadBroadcastPreferences(rootEm.fork(), scopeCtx.tenantId, content.type, recipientUserIds)
     const resolved: Array<{ recipientUserId: string; channels: string[] | null }> = []
     for (const recipientUserId of recipientUserIds) {
       resolved.push({

@@ -225,6 +225,12 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       })
     }
 
+    const legacyId = extractStringFromMeta(input.message.channelMetadata, 'legacyExternalMessageId')
+    if (legacyId) {
+      const duplicate = await findLegacyInboundCopy(em, input, legacyId)
+      if (duplicate) return duplicate
+    }
+
     // (1b) Spec B § Sent-folder dedup.
     //
     // When an outbound message lands in the user's IMAP Sent folder (or
@@ -971,6 +977,41 @@ function persistHubRecords(
   })
   em.persist(channelLink)
   return { externalMessage, channelLink }
+}
+
+async function findLegacyInboundCopy(
+  em: EntityManager,
+  input: IngestInboundMessageInput,
+  legacyId: string,
+): Promise<IngestInboundMessageResult | null> {
+  const { scope, message } = input
+  const stored = await findOneWithDecryption(
+    em, ExternalMessage,
+    { ...scope, channelId: input.channelId, externalMessageId: legacyId, direction: 'inbound' },
+    undefined, scope,
+  )
+  if (
+    !stored ||
+    stored.senderIdentifier !== message.senderIdentifier ||
+    stored.providerTimestamp?.getTime() !== message.providerTimestamp?.getTime()
+  ) return null
+  const link = await findOneWithDecryption(
+    em, MessageChannelLink,
+    { ...scope, externalMessageId: stored.id, direction: 'inbound', providerKey: input.providerKey },
+    { fields: ['id', 'messageId', 'channelPayload'] }, scope,
+  )
+  const payload = link?.channelPayload
+  if (!link || !payload || payload.messageId !== legacyId) return null
+  if (['subject', 'text', 'html'].some((key) => (payload[key] ?? null) !== (message.channelPayload[key] ?? null))) return null
+  return {
+    status: 'duplicate',
+    externalMessageId: stored.id,
+    externalConversationId: stored.conversationId,
+    conversationId: stored.conversationId,
+    existingDirection: stored.direction,
+    messageId: link.messageId,
+    channelLinkId: link.id,
+  }
 }
 
 /**

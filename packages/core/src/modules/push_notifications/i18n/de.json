@@ -29,6 +29,7 @@
   "push_notifications.deliveries.status.sent": "Gesendet",
   "push_notifications.deliveries.status.skipped": "Übersprungen",
   "push_notifications.deliveries.title": "Push-Zustellungen",
+  "push_notifications.errors.enqueue_failed": "Die Push-Nachricht konnte für keines der passenden Geräte in die Warteschlange gestellt werden.",
   "push_notifications.errors.forbidden": "Zugriff verweigert",
   "push_notifications.errors.invalid_id": "Ungültige Zustellungs-ID",
   "push_notifications.errors.invalid_payload": "Ungültige Anfrage",
@@ -76,5 +77,6 @@
   "push_notifications.types.admin_custom_silent.body": "Hintergrund-Update.",
   "push_notifications.types.admin_custom_silent.label": "Stille Admin-Nachricht",
   "push_notifications.types.admin_custom_silent.title": "Stille Nachricht",
-  "push_notifications.warnings.no_matching_devices_in_scope": "Kein push-fähiges Gerät dieses Empfängers passte zum ausgewählten Bereich, daher wurde nichts gesendet."
+  "push_notifications.warnings.no_matching_devices_in_scope": "Kein push-fähiges Gerät dieses Empfängers passte zum ausgewählten Bereich, daher wurde nichts gesendet.",
+  "push_notifications.warnings.partial_enqueue_failure": "Die Push-Nachricht wurde für {enqueued} von {matched} Geräten in die Warteschlange gestellt. Prüfen Sie vor einem erneuten Versuch das Zustellprotokoll."
 }

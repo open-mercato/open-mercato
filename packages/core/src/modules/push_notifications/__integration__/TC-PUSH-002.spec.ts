@@ -6,7 +6,7 @@ const SEND_PATH = '/api/push_notifications/custom-send'
 // A well-formed v4 UUID with no registered devices — the send resolves but fans out to nobody.
 const RECIPIENT_NO_DEVICES = '22222222-2222-4222-8222-222222222222'
 
-type SendResponse = { enqueued?: number; warning?: string }
+type SendResponse = { enqueued?: number; matched?: number; failed?: number; warning?: string }
 
 test.describe('TC-PUSH-002: Admin custom push send', () => {
   test('admin sends a custom push; with no recipient devices it enqueues nothing (200)', async ({ request }) => {
@@ -21,6 +21,8 @@ test.describe('TC-PUSH-002: Admin custom push send', () => {
     const json = await readJsonSafe<SendResponse>(res)
     // Wiring smoke: route → guard → service → fan-out runs end-to-end. No devices ⇒ enqueued 0.
     expect(json?.enqueued).toBe(0)
+    expect(json?.matched).toBe(0)
+    expect(json?.failed).toBe(0)
     expect(json?.warning).toBe('no_matching_devices_in_scope')
   })
 

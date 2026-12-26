@@ -29,6 +29,7 @@
   "push_notifications.deliveries.status.sent": "Wysłane",
   "push_notifications.deliveries.status.skipped": "Pominięte",
   "push_notifications.deliveries.title": "Dostarczenia push",
+  "push_notifications.errors.enqueue_failed": "Nie udało się dodać powiadomienia do kolejki dla żadnego z pasujących urządzeń.",
   "push_notifications.errors.forbidden": "Brak dostępu",
   "push_notifications.errors.invalid_id": "Nieprawidłowy identyfikator dostarczenia",
   "push_notifications.errors.invalid_payload": "Nieprawidłowe żądanie",
@@ -76,5 +77,6 @@
   "push_notifications.types.admin_custom_silent.body": "Aktualizacja w tle.",
   "push_notifications.types.admin_custom_silent.label": "Ciche powiadomienie administratora",
   "push_notifications.types.admin_custom_silent.title": "Ciche powiadomienie",
-  "push_notifications.warnings.no_matching_devices_in_scope": "Żadne urządzenie odbiorcy obsługujące powiadomienia push nie pasowało do wybranego zakresu, więc nic nie wysłano."
+  "push_notifications.warnings.no_matching_devices_in_scope": "Żadne urządzenie odbiorcy obsługujące powiadomienia push nie pasowało do wybranego zakresu, więc nic nie wysłano.",
+  "push_notifications.warnings.partial_enqueue_failure": "Dodano powiadomienie do kolejki dla {enqueued} z {matched} urządzeń. Przed ponowną próbą sprawdź dziennik dostarczeń."
 }

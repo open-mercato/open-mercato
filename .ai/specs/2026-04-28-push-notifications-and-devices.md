@@ -108,7 +108,7 @@ Each adapter maps its provider's permanent-token errors to the **uniform `device
 | Provider | Permanent-token errors → `device_unregistered` |
 |---|---|
 | FCM | `messaging/registration-token-not-registered`, `messaging/invalid-registration-token` |
-| APNs | `Unregistered` (410), `BadDeviceToken` (400) |
+| APNs | `Unregistered` or a bare 410. Keep the device on `BadDeviceToken` (400) because the APNs environment may be misconfigured. |
 | Expo | `DeviceNotRegistered` (receipt phase), malformed `!Expo.isExpoPushToken` |
 
 ### Design Decisions
@@ -293,7 +293,7 @@ Schemas live in each module's `data/validators.ts` (zod); every route exports `o
 | `GET|PUT /api/notifications/preferences` | `notifications.manage_preferences` | PUT sends only the diff; `setPreferences` refuses opt-out rows for `nonOptOut` types |
 | `GET|PUT /api/notifications/admin/preferences?userId=` | `notifications.manage_user_preferences` | Target gated by `assertActorCanAccessUserTarget` (tenant **and** org) |
 | `GET /api/push_notifications/deliveries[/:id]` | `push_notifications.view_deliveries` | Read-only; never exposes the full token |
-| `POST /api/push_notifications/custom-send` | `push_notifications.send_custom` | Returns `200` + `enqueued: 0` + `no_matching_devices_in_scope` on the no-op branch |
+| `POST /api/push_notifications/custom-send` | `push_notifications.send_custom` | Returns `matched`, `enqueued`, `failed`. HTTP 200 for zero queued jobs, 201 otherwise. See the queue outcomes below. |
 | `POST /api/communication_channels/channels/connect/tenant-credentials` | `communication_channels.connect_tenant_channel` | The only path that connects a push provider |
 
 ```ts
@@ -316,6 +316,12 @@ const UpdatePreferencesSchema = z.object({
 ```
 
 ## Migration & Backward Compatibility
+
+The dispatcher stores internal completion markers and temporary leases by channel in nullable `notifications.delivery_state`. Existing rows begin with no recorded handoff. A failed strategy can retry independently of successful channels. No provider request runs inside a row lock. A grouped refresh replaces both data and push options, preserving the existing rule that a refresh does not dispatch again. Broadcasts read preferences in scoped batches of up to 200 recipients and apply the existing eligibility gate.
+
+**Push delivery and registration (#14418).** A provider can be registered before its token arrives, including on re-registration. A later token-only update retains it. Jobs skip a changed or cleared provider and device deactivation checks the sent provider under the same lock as the token generation. The provider guard is optional for older internal callers. The receipt sweep filters by adapter capability before limiting the batch and stores pending cleanup in the existing response JSON. It retries failed cleanup on subsequent sweeps, up to three failures per receipt, without polling the provider again. Only confirmed deactivations count toward the removal total. No migration or backfill is required.
+
+**Custom push queue outcomes (#14418).** The existing HTTP statuses and `enqueued` field remain stable. The optional `matched` and `failed` fields count eligible devices and failed queue admissions. No matches still return `warning: no_matching_devices_in_scope`. Partial admission returns `warning: partial_enqueue_failure` and total queue failure returns `error: enqueue_failed`. The send form shows the corresponding warning or error. Review the delivery log and retry only failed devices.
 
 **Purely additive across every contract surface** in `BACKWARD_COMPATIBILITY.md`. Nothing is removed, renamed, or narrowed, so no deprecation bridge is required — with one deprecation and one intentional corrective behavior change, both below.
 
@@ -373,6 +379,7 @@ Integration specs are colocated in `__integration__/`, self-contained (fixtures 
 | `TC-NOTIF-011..014` | Type catalogue, preferences round-trip, `data`/`pushOptions` payload, in-app/email opt-out + per-send channel targeting |
 | `TC-PUSH-001..003` | Delivery-log ACL/scoping/token secrecy; admin custom send; real pipeline → `sent` (org propagation) via `push_stub` |
 | `TC-PUSH-004..009` | Real adapters: `unregistered` → `failed` + device soft-deleted; `fail` → `MAX_ATTEMPTS` → `expired`, device survives; silent → data-only; `pushOptions` round-trip; Expo async receipt → device pruned; admin send page → delivery log |
+| `TC-DEV-007`, `TC-PUSH-002`, `TC-PUSH-010..011` | Provider-only registration, no-match counts, stale receipts, token-only update, targeted custom send and provider switch before queue consumption |
 | `TC-CHANNEL-PUSH-001..004` | Each adapter registered and reachable through the real credential-connect route (fcm carries two: per-user refusal + tenant-wide connect) |
 | `TC-CHANNEL-PUSH-005..007` | Each **real** adapter drives a delivery to `sent` and records a correct provider-native message (`aps.badge`, `apns-push-type: background`, `android.notification.channelId`, Expo `sound`/`priority`) |
 
@@ -495,6 +502,9 @@ The sibling `.meta.ts` (`requiredEnvVars: ['OM_PUSH_FAKE_PROVIDERS']`) already s
 | A fake push provider *server* | Rejected on testing grounds (§ Alternatives Considered). The stronger case would be **product**: giving a downstream mobile app a live endpoint to develop against. Revisit on that basis. |
 
 ## Changelog
+
+### 2026-12-26
+- #14418 preserves provider-only registrations, skips stale provider jobs, tracks receipt cleanup separately and reports custom push queue outcomes. Clarified APNs token retention.
 
 ### 2026-12-09
 - Device command replay now checks the current device owner through the existing super-admin target guard for undo and redo. API integration regressions cover denied writes without side effects, allowed targets, tenant/org isolation and owner promotion between execution and replay (#12015).

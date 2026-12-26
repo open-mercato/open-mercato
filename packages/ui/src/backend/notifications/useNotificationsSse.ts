@@ -29,6 +29,9 @@ export function useNotificationsSse(): UseNotificationsSseResult {
     dispatchNotifications,
   } = useNotificationsFeed()
 
+  const currentItems = React.useRef(result.notifications)
+  currentItems.current = result.notifications
+
   useAppEvent(
     'notifications.notification.created',
     (event: AppEventPayload) => {
@@ -38,14 +41,19 @@ export function useNotificationsSse(): UseNotificationsSseResult {
         void fetchNotifications()
         return
       }
-      if (notification.id === lastIdRef.current) return
+      const previous = currentItems.current.find((item) => item.id === notification.id)
+      const identical = previous && JSON.stringify(previous) === JSON.stringify(notification)
+      if (identical && notification.id === lastIdRef.current) return
       const alreadySeen = seenIdsRef.current.has(notification.id)
-      lastIdRef.current = notification.id
-      setNotifications((prev) => [notification, ...prev.filter((item) => item.id !== notification.id)].slice(0, MAX_NOTIFICATIONS))
-      if (!alreadySeen) {
-        recordOptimisticNotification(notification)
-        triggerPulse()
+      if (alreadySeen && !previous) {
+        void fetchNotifications()
+        return
       }
+      lastIdRef.current = notification.id
+      currentItems.current = [notification, ...currentItems.current.filter((item) => item.id !== notification.id)].slice(0, MAX_NOTIFICATIONS)
+      setNotifications(currentItems.current)
+      if (!identical) recordOptimisticNotification(notification, previous)
+      if (!alreadySeen) triggerPulse()
       dispatchNotifications([notification])
     },
     [

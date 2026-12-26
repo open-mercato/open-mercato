@@ -29,6 +29,7 @@
   "push_notifications.deliveries.status.sent": "Enviado",
   "push_notifications.deliveries.status.skipped": "Omitido",
   "push_notifications.deliveries.title": "Envíos push",
+  "push_notifications.errors.enqueue_failed": "No se pudo poner la notificación en cola para ningún dispositivo coincidente.",
   "push_notifications.errors.forbidden": "Acceso denegado",
   "push_notifications.errors.invalid_id": "ID de envío no válido",
   "push_notifications.errors.invalid_payload": "Solicitud no válida",
@@ -76,5 +77,6 @@
   "push_notifications.types.admin_custom_silent.body": "Actualización en segundo plano.",
   "push_notifications.types.admin_custom_silent.label": "Mensaje silencioso de administrador",
   "push_notifications.types.admin_custom_silent.title": "Mensaje silencioso",
-  "push_notifications.warnings.no_matching_devices_in_scope": "Ningún dispositivo con capacidad de push de este destinatario coincidió con el ámbito seleccionado, por lo que no se envió nada."
+  "push_notifications.warnings.no_matching_devices_in_scope": "Ningún dispositivo con capacidad de push de este destinatario coincidió con el ámbito seleccionado, por lo que no se envió nada.",
+  "push_notifications.warnings.partial_enqueue_failure": "La notificación se puso en cola para {enqueued} de {matched} dispositivos. Consulta el registro de entregas antes de volver a intentarlo."
 }

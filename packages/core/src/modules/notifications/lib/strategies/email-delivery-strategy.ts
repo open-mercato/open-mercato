@@ -22,7 +22,8 @@ function debug(msg: string, fields?: Record<string, unknown>): void {
 export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
   id: EMAIL_CHANNEL,
   defaultEnabled: true,
-  isConfigured: (ctx: NotificationDeliveryContext) => ctx.deliveryConfig.strategies.email.enabled === true,
+  isConfigured: (ctx: NotificationDeliveryContext) =>
+    ctx.deliveryConfig.strategies.email.enabled === true && Boolean(ctx.recipient.email && ctx.panelLink),
   async deliver(ctx: NotificationDeliveryContext) {
     const { notification, recipient, panelLink, title, body, actionLinks, deliveryConfig, t } = ctx
     if (!recipient?.email || !panelLink) {
@@ -41,25 +42,20 @@ export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
       footer: t('notifications.delivery.email.footer', 'Open Mercato notifications'),
     }
 
-    try {
-      debug('sending email', { to: recipient.email, from: deliveryConfig.strategies.email.from, subject })
-      await sendEmail({
-        to: recipient.email,
-        subject,
-        from: deliveryConfig.strategies.email.from,
-        replyTo: deliveryConfig.strategies.email.replyTo,
-        tenantId: notification.tenantId,
-        organizationId: notification.organizationId ?? null,
-        react: NotificationEmail({
-          title,
-          body,
-          actions: actionLinks,
-          panelUrl: panelLink,
-          copy,
-        }),
-      })
-    } catch (error) {
-      logger.error('email delivery failed', { error })
-    }
+    await sendEmail({
+      to: recipient.email,
+      subject,
+      from: deliveryConfig.strategies.email.from,
+      replyTo: deliveryConfig.strategies.email.replyTo,
+      tenantId: notification.tenantId,
+      organizationId: notification.organizationId ?? null,
+      react: NotificationEmail({
+        title,
+        body,
+        actions: actionLinks,
+        panelUrl: panelLink,
+        copy,
+      }),
+    })
   },
 }

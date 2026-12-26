@@ -12,6 +12,7 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import type { CustomSendResponse } from '../../../data/validators'
 
 type KeyValue = { key: string; value: string }
 
@@ -33,11 +34,19 @@ type FormValues = {
 
 const DELIVERIES_HREF = '/backend/push_notifications'
 const FORM_ID = 'push-custom-send-form'
+const visibleOnly = { field: 'mode', equals: 'visible' } as const
 // Radix Select forbids an empty-string item value, so "all devices" uses a sentinel that we map
 // back to '' (the form value that means "fan out to every push-capable device").
 const ALL_DEVICES = '__all__'
 
 type DeviceOption = { id: string; label: string; platform: string }
+type RegisteredDevice = {
+  id: string
+  deviceId: string
+  platform: string
+  pushProvider?: string | null
+  pushTokenUpdatedAt?: string | null
+}
 // Reported up to the page so the (custom) submit button can disable when there is nothing to send to.
 type DeviceState = { userId: string; count: number; loading: boolean }
 
@@ -70,7 +79,7 @@ function DeviceField({ value, setValue, setFormValue, values, onState }: CrudCus
     let cancelled = false
     setLoading(true)
     const params = new URLSearchParams({ userId, pageSize: '50' })
-    apiCall<{ items?: Array<{ id: string; deviceId: string; platform: string; pushProvider?: string | null }> }>(
+    apiCall<{ items?: RegisteredDevice[] }>(
       `/api/devices/admin/devices?${params.toString()}`,
       { headers: { 'x-om-forbidden-redirect': '0' } },
       { fallback: null },
@@ -80,9 +89,8 @@ function DeviceField({ value, setValue, setFormValue, values, onState }: CrudCus
         if (cancelled) return
         const items = (call && call.ok ? call.result?.items : []) ?? []
         const opts = items
-          .filter((d): d is { id: string; deviceId: string; platform: string; pushProvider?: string | null } =>
-            !!d && typeof d.id === 'string' && !!d.pushProvider)
-          .map((d) => ({ id: d.id, label: `${d.deviceId} · ${d.platform}${d.pushProvider ? ` · ${d.pushProvider}` : ''}`, platform: d.platform }))
+          .filter((device) => typeof device?.id === 'string' && device.pushProvider && device.pushTokenUpdatedAt !== null)
+          .map((device) => ({ id: device.id, label: `${device.deviceId} · ${device.platform} · ${device.pushProvider}`, platform: device.platform }))
         setDevices(opts)
         if (selected && !opts.some((o) => o.id === selected)) setValue('')
       })
@@ -202,8 +210,6 @@ export default function PushCustomSendPage() {
     })
   }, [])
 
-  const visibleOnly = { field: 'mode', equals: 'visible' } as const
-
   const fields = React.useMemo<CrudField[]>(() => [
     { id: 'userId', label: t('push_notifications.send.userId'), type: 'combobox', required: true, description: t('push_notifications.send.userIdHint'), loadOptions: loadUserOptions },
     { id: 'deviceId', label: t('push_notifications.send.device'), type: 'custom', component: (props) => <DeviceField {...props} onState={reportDeviceState} /> },
@@ -281,7 +287,7 @@ export default function PushCustomSendPage() {
             // Silent hides the title field; the API still needs one, so use a stable label for the log.
             const title = silent ? (values.title ?? '').trim() || 'Silent push' : (values.title ?? '').trim()
 
-            await apiCallOrThrow('/api/push_notifications/custom-send', {
+            const { result } = await apiCallOrThrow<CustomSendResponse>('/api/push_notifications/custom-send', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({
@@ -294,7 +300,15 @@ export default function PushCustomSendPage() {
                 pushOptions: hasOptions ? pushOptions : undefined,
               }),
             })
-            flash(t('push_notifications.send.success'), 'success')
+            if (!result?.enqueued || result.error) {
+              flash(result?.message ?? t('push_notifications.errors.send_failed'), result?.warning ? 'warning' : 'error')
+              return
+            }
+            if (result.warning) {
+              flash(result.message ?? t('push_notifications.errors.send_failed'), 'warning')
+            } else {
+              flash(t('push_notifications.send.success'), 'success')
+            }
             router.push(DELIVERIES_HREF)
             } finally {
               setSubmitting(false)

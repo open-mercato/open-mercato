@@ -410,6 +410,30 @@ describe('deliverOutboundMessageCommand — participants', () => {
     }
   })
 
+  it('holds a failed link with an unknown provider outcome on redelivery', async () => {
+    const link = { id: 'link-1', deliveryStatus: 'pending', channelMetadata: { subject: 'Hi' } }
+    const { ctx, adapter } = makeCtx({
+      status: 'failed',
+      error: 'delivery_outcome_unknown',
+      transient: false,
+      metadata: { messageId: 'sent@example.com', deliveryOutcome: 'unknown' },
+    })
+    const input = { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } }
+    primeFinds(link, participants)
+    await expect(deliverOutboundMessageCommand.execute(input, ctx)).resolves.toMatchObject({
+      status: 'failed', transient: false, participantDelivery: { nextAttemptAt: null },
+    })
+    expect(link).toMatchObject({
+      deliveryStatus: 'failed',
+      channelMetadata: { lastError: 'delivery_outcome_unknown', messageId: 'sent@example.com' },
+    })
+    primeFinds(link, [])
+    await expect(deliverOutboundMessageCommand.execute(input, ctx)).resolves.toMatchObject({
+      status: 'not_due', channelLinkId: 'link-1',
+    })
+    expect(adapter.sendMessage).toHaveBeenCalledTimes(1)
+  })
+
   it('uses the retry time the provider asked for', async () => {
     const retryAt = new Date(Date.now() + 3_600_000)
     const link: Record<string, unknown> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: { subject: 'Hi' } }
@@ -418,7 +442,7 @@ describe('deliverOutboundMessageCommand — participants', () => {
 
     await deliverOutboundMessageCommand.execute({ messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } }, ctx)
 
-    expect(participantUpdates(em)[0][2]).toMatchObject({ nextAttemptAt: retryAt })
+    expect(participantUpdates(em).map(([, , data]) => data.nextAttemptAt)).toEqual(participants.map(() => retryAt))
   })
 
   it('skips a link whose participants are all settled or held by another delivery', async () => {

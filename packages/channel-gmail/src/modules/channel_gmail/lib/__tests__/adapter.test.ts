@@ -652,6 +652,22 @@ describe('GmailChannelAdapter.sendMessage', () => {
     })
   })
 
+  it.each([
+    new GmailApiError('delivery_outcome_unknown', 599, 'delivery_outcome_unknown', { transient: false }),
+    new GmailApiError('server error', 503, 'unavailable', { transient: true }),
+    new Error('connection closed'),
+  ])('retains the submitted Message-ID when acceptance cannot be confirmed (%s)', async (failure) => {
+    setGmailApiClient(buildSendApi({
+      sendRawMessage: async () => { throw failure },
+    }))
+    expect(await getGmailChannelAdapter().sendMessage(sendInput)).toMatchObject({
+      status: 'failed',
+      transient: false,
+      error: 'delivery_outcome_unknown',
+      metadata: { deliveryOutcome: 'unknown', messageId: expect.any(String) },
+    })
+  })
+
   it('works with a client that cannot read headers', async () => {
     setGmailApiClient(buildSendApi())
     const result = await getGmailChannelAdapter().sendMessage(sendInput)
@@ -1166,8 +1182,8 @@ describe('GmailChannelAdapter.fetchHistory', () => {
     // Cursor stays pinned to the start historyId — it must NOT advance to 201
     // and skip the failed message.
     expect(decoded.historyId).toBe('100')
-    // hub re-enqueues immediately so the failed message is retried next tick.
-    expect(page.hasMore).toBe(true)
+    expect(decoded.pendingPageProgress.consumedIds).toEqual(['gm-1'])
+    expect(page.hasMore).toBe(false)
   })
 
   it('multi-page drain: walks nextPageToken across pages without dropping messages', async () => {
@@ -1235,7 +1251,7 @@ describe('GmailChannelAdapter.fetchHistory', () => {
     expect(decoded.historyId).toBe('201')
   })
 
-  it('L3 across pages: a transient failure restarts the window without a forward page-token skip', async () => {
+  it('resumes the failed history page on a scheduled poll', async () => {
     const api: GmailApiClient = {
       ...emptyApi(),
       listHistory: async (_auth, params) => {
@@ -1266,8 +1282,8 @@ describe('GmailChannelAdapter.fetchHistory', () => {
     expect(page.messages).toHaveLength(1)
     const decoded = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8'))
     expect(decoded.historyId).toBe('100')
-    expect(decoded.pendingHistoryPageToken).toBeUndefined()
-    expect(page.hasMore).toBe(true)
+    expect(decoded.pendingHistoryPageToken).toBe('page-2')
+    expect(page.hasMore).toBe(false)
   })
 
   it('L3 first-page retry: a pinned history snapshot (no page token) re-enters the fallback scan instead of bootstrapping', async () => {
@@ -1330,15 +1346,12 @@ describe('GmailChannelAdapter.fetchHistory', () => {
         }
       },
       getMessageRaw: async (_auth, id) => {
-        if (id === 'gm-2') throw new GmailApiError('server boom', 500, 'server')
+        if (id === 'gm-2' && listCalls === 1) throw new GmailApiError('server boom', 500, 'server')
         return buildRawResponse(id, 'gm-t-1')
       },
     }
     setGmailApiClient(api)
     const adapter = getGmailChannelAdapter()
-    // Tick 1: history.list 404 → first fallback page hard-fails on gm-2. Only
-    // the snapshot is pinned; the cursor must NOT advance past the unprocessed
-    // messages.
     const first = await adapter.fetchHistory!({
       conversationId: 'inbox',
       credentials: userCredentials,
@@ -1346,7 +1359,7 @@ describe('GmailChannelAdapter.fetchHistory', () => {
       ...({ channelState: { historyId: '100' } } as unknown as Record<string, unknown>),
     } as Parameters<NonNullable<ReturnType<typeof getGmailChannelAdapter>['fetchHistory']>>[0])
     expect(first.messages).toHaveLength(1)
-    expect(first.hasMore).toBe(true)
+    expect(first.hasMore).toBe(false)
     const firstDecoded = JSON.parse(Buffer.from(first.nextCursor!, 'base64').toString('utf-8'))
     expect(firstDecoded.historyId).toBeUndefined()
     expect(firstDecoded.pendingMessagesPageToken).toBeUndefined()
@@ -1364,6 +1377,7 @@ describe('GmailChannelAdapter.fetchHistory', () => {
     } as Parameters<NonNullable<ReturnType<typeof getGmailChannelAdapter>['fetchHistory']>>[0])
     expect(listCalls).toBe(listAfterFirst + 1)
     expect(getProfileCalls).toBe(profileAfterFirst)
+    expect(second.messages[0].channelMetadata?.gmailMessageId).toBe('gm-2')
     expect(second.messages).toHaveLength(1)
   })
 })
@@ -1691,43 +1705,38 @@ describe('GmailChannelAdapter.importHistory', () => {
     expect(listCalls[0].pageToken).toBeUndefined()
   })
 
-  it('skips messages that are gone or transiently unreadable without aborting the sweep', async () => {
-    process.env.OM_CHANNEL_GMAIL_IMPORT_CONCURRENCY = '1'
-    const listCalls: ListCall[] = []
-    setGmailApiClient(
-      buildImportApi({
-        listCalls,
-        pages: [
-          {
-            messages: [
-              { id: 'gone', threadId: 't1' },
-              { id: 'broken', threadId: 't1' },
-              { id: 'ok', threadId: 't1' },
-            ],
-          },
-        ],
-        getMessageRaw: async (_auth, messageId) => {
-          if (messageId === 'gone') throw new GmailApiError('not found', 404, 'not found')
-          if (messageId === 'broken') throw new GmailApiError('server error', 500, 'server error')
-          return {
-            id: messageId,
-            threadId: 't1',
-            labelIds: ['INBOX'],
-            raw: encodeBase64Url(buildRawMime(`${messageId}@gmail.com`, 'body')),
-          }
-        },
-      }),
-    )
-
-    const page = await getGmailChannelAdapter().importHistory({
-      credentials: userCredentials,
-      scope,
-      sinceDays: 30,
+  it('checkpoints vanished and imported references, then retries a temporary failure exactly once', async () => {
+    const reads: string[] = []
+    setGmailApiClient({
+      ...emptyApi(),
+      listMessages: async () => ({ messages: ['gone', 'ok', 'retry'].map((id) => ({ id, threadId: 't1' })) }),
+      getMessageRaw: async (_auth, id) => {
+        reads.push(id)
+        if (id === 'gone') throw new GmailApiError('not found', 404, 'not found')
+        if (id === 'retry' && reads.length === 3) throw new GmailApiError('temporary', 503, 'unavailable')
+        return buildRawResponse(id, 't1')
+      },
     })
+    const adapter = getGmailChannelAdapter()
+    const input = { credentials: userCredentials, scope, sinceDays: 30 }
+    const first = await adapter.importHistory(input)
+    expect(first.messages.map((message) => message.channelMetadata?.gmailMessageId)).toEqual(['ok'])
+    expect(first.hasMore).toBe(true)
+    const second = await adapter.importHistory({ ...input, cursor: first.nextCursor })
+    expect(second.messages.map((message) => message.channelMetadata?.gmailMessageId)).toEqual(['retry'])
+    expect(second.hasMore).toBe(false)
+    expect(reads).toEqual(['gone', 'ok', 'retry', 'retry'])
+  })
 
-    expect(page.messages).toHaveLength(1)
-    expect(page.messages[0].channelMetadata?.gmailMessageId).toBe('ok')
-    expect(page.hasMore).toBe(false)
+  it('fails the import when the first RAW request is unavailable', async () => {
+    const error = new GmailApiError('temporary', 503, 'unavailable')
+    setGmailApiClient({
+      ...emptyApi(),
+      listMessages: async () => ({ messages: [{ id: 'retry', threadId: 't1' }] }),
+      getMessageRaw: async () => { throw error },
+    })
+    await expect(getGmailChannelAdapter().importHistory({ credentials: userCredentials, scope, sinceDays: 30 }))
+      .rejects.toBe(error)
   })
 
   it('aborts the page when the grant is no longer valid', async () => {

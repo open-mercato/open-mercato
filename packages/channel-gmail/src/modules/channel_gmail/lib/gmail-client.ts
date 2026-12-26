@@ -44,6 +44,7 @@ const GMAIL_UPLOAD_MIN_BYTES_PER_SECOND = 512 * 1024
 type GmailRequestInit = GmailRequestOptions & {
   rawBody?: { body: Uint8Array; contentType: string }
   maxResponseBytes?: number
+  messageSend?: boolean
 }
 
 function buildMultipartSendBody(input: GmailSendRawInput): { body: Uint8Array; contentType: string } {
@@ -280,18 +281,23 @@ class FetchGmailApiClient implements GmailApiClient {
         return await this.requestJson<GmailSendResponse>(auth, url, 'POST', {
           raw: input.rawBase64Url,
           threadId: input.threadId,
-        })
+        }, { messageSend: true })
       }
       const url = new URL(`${GMAIL_UPLOAD_BASE}/users/me/messages/send`)
       url.searchParams.set('uploadType', 'multipart')
       const rawBody = buildMultipartSendBody(input)
       return await this.requestJson<GmailSendResponse>(auth, url, 'POST', undefined, {
         rawBody,
+        messageSend: true,
         timeoutMs:
           resolveGmailRequestTimeoutMs() +
           Math.ceil(rawBody.body.byteLength / GMAIL_UPLOAD_MIN_BYTES_PER_SECOND) * 1000,
       })
     } catch (error) {
+      if (!(error instanceof GmailApiError) || error.status === 408 || error.status >= 500) {
+        const status = error instanceof GmailApiError ? error.status : 599
+        throw new GmailApiError('delivery_outcome_unknown', status, 'delivery_outcome_unknown', { transient: false })
+      }
       throw asMessageTooLarge(error)
     }
   }
@@ -381,7 +387,7 @@ class FetchGmailApiClient implements GmailApiClient {
           'request timed out',
           { transient: true },
         )
-        if (attempt === maxRetries) throw timeoutError
+        if (options?.messageSend || attempt === maxRetries) throw timeoutError
         lastError = timeoutError
         await sleep(computeBackoff(attempt))
         attempt += 1
@@ -405,7 +411,7 @@ class FetchGmailApiClient implements GmailApiClient {
         detail,
         { transient, retryAt },
       )
-      if (!transient || attempt === maxRetries) {
+      if (!transient || attempt === maxRetries || (options?.messageSend && res.status >= 500)) {
         throw apiError
       }
       lastError = apiError

@@ -189,6 +189,7 @@ async function claimOutboundDeliveryLink(
         AND tenant_id = ?::uuid
         AND ((?::uuid IS NULL AND organization_id IS NULL) OR organization_id = ?::uuid)
         AND delivery_status IN ('pending', 'failed')
+        AND (delivery_status <> 'failed' OR channel_metadata->>'lastError' IS DISTINCT FROM 'delivery_outcome_unknown')
         AND (
           (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata->>'deliveryClaimExpiresAt' END) IS NULL
           OR (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata->>'deliveryClaimExpiresAt' END) <= ?::text
@@ -372,6 +373,10 @@ const deliverOutboundMessageCommand: CommandHandler<
 
     if (link && DELIVERED_LINK_STATUSES.includes(link.deliveryStatus)) {
       return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+    }
+
+    if (link?.deliveryStatus === 'failed' && link.channelMetadata?.lastError === 'delivery_outcome_unknown' && !input.acceptedDelivery) {
+      return { status: 'not_due', messageId: message.id, channelLinkId: link.id }
     }
 
     const routing = await resolveOutboundRouting(em, { message, link, scope: dscope })
@@ -959,7 +964,7 @@ const deliverOutboundMessageCommand: CommandHandler<
           tenantId: input.scope.tenantId,
           organizationId: channel.organizationId ?? input.scope.tenantId,
         },
-        metadata: converted.metadata,
+        metadata: isProviderNativeChannel ? { ...converted.metadata, deliveryId: link.id } : converted.metadata,
       })
 
       const resultMetadata = sendResult.metadata as Record<string, unknown> | undefined
