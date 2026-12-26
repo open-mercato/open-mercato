@@ -743,7 +743,7 @@
   "wms.backend.inventory.receive.dialog.title": "재고 입고 (사전 출하 통지 없음)",
   "wms.backend.inventory.receive.errors.lot": "재고 로트를 해결하지 못했습니다.",
   "wms.backend.inventory.receive.errors.lotRequired": "이 변형에는 로트 번호가 필요합니다.",
-  "wms.backend.inventory.receive.errors.quantityPositive": "수량은 0보다 커야 합니다.",
+  "wms.backend.inventory.receive.errors.quantityPositive": "소수점 이하 네 자리까지 양수를 입력하세요.",
   "wms.backend.inventory.receive.errors.serialRequired": "이 변형에는 일련번호가 필요합니다.",
   "wms.backend.inventory.receive.errors.submit": "재고 수령에 실패했습니다.",
   "wms.backend.inventory.receive.flash.success": "입고된 재고",

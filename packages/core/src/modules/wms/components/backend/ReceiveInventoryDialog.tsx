@@ -31,8 +31,10 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
-import { addDecimals, decimalToNumber } from '@open-mercato/shared/lib/decimal'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { addDecimals } from '@open-mercato/shared/lib/decimal'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatLocaleNumberInput, parseLocaleDecimal } from '@open-mercato/shared/lib/number'
+import { inventoryQuantitySchema } from '../../data/validators'
 import { useInventoryMutationReference } from './useInventoryMutationReference'
 import {
   loadCatalogVariantOptions,
@@ -55,7 +57,7 @@ type ReceiveFormValues = {
   warehouseId: string
   locationId: string
   lotNumber: string
-  quantity: number
+  quantity: string
   referenceType: ReceiveReferenceType
   notes: string
   serialNumber: string
@@ -77,7 +79,7 @@ const EMPTY_FORM: ReceiveFormValues = {
   warehouseId: '',
   locationId: '',
   lotNumber: '',
-  quantity: 1,
+  quantity: '1',
   referenceType: 'manual',
   notes: '',
   serialNumber: '',
@@ -94,6 +96,7 @@ export function ReceiveInventoryDialog({
   onSuccess,
 }: ReceiveInventoryDialogProps) {
   const t = useT()
+  const locale = useLocale()
   const queryClient = useQueryClient()
   const formRef = React.useRef<HTMLFormElement>(null)
   const { referenceFor, clearRejected } = useInventoryMutationReference(open)
@@ -115,7 +118,7 @@ export function ReceiveInventoryDialog({
         locationId: z.string().uuid(),
         lotNumber: z.string().trim().max(120).optional(),
         quantity: z.coerce.number().positive({
-          message: t('wms.backend.inventory.receive.errors.quantityPositive', 'Quantity must be greater than zero.'),
+          message: t('wms.backend.inventory.receive.errors.quantityPositive', 'Enter a positive quantity with up to four decimal places.'),
         }),
         referenceType: z.enum(RECEIVE_REFERENCE_TYPES),
         notes: z.string().trim().max(500).optional(),
@@ -126,6 +129,8 @@ export function ReceiveInventoryDialog({
 
   const [submitting, setSubmitting] = React.useState(false)
   const [form, setForm] = React.useState<ReceiveFormValues>(EMPTY_FORM)
+  const parsedQuantity = inventoryQuantitySchema.safeParse(parseLocaleDecimal(form.quantity, locale))
+  const quantity = parsedQuantity.success && parsedQuantity.data > 0 ? parsedQuantity.data : null
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({})
   const [optionLabelByValue, setOptionLabelByValue] = React.useState<Record<string, string>>({})
   const [trackingProfile, setTrackingProfile] = React.useState<{
@@ -279,6 +284,7 @@ export function ReceiveInventoryDialog({
       event?.preventDefault()
       const parsed = receiveFormSchema.safeParse({
         ...form,
+        quantity,
         lotNumber: form.lotNumber.trim() || undefined,
         notes: form.notes.trim() || undefined,
         serialNumber: form.serialNumber.trim() || undefined,
@@ -388,6 +394,7 @@ export function ReceiveInventoryDialog({
       form,
       mutationContext,
       onSuccess,
+      quantity,
       queryClient,
       receiveFormSchema,
       referenceFor,
@@ -413,14 +420,11 @@ export function ReceiveInventoryDialog({
     [closeDialog, handleSubmit, submitting],
   )
 
-  const adjustQuantity = React.useCallback((step: 1 | -1) => {
-    setForm((current) => {
-      if (current.quantity >= 1e12) return current
-      const next = decimalToNumber(addDecimals(current.quantity, step))
-      return { ...current, quantity: next < 1 ? 1 : next }
-    })
-    setFieldErrors({})
-  }, [])
+  const adjustQuantity = (step: 1 | -1) => {
+    if (quantity === null) return
+    const next = inventoryQuantitySchema.safeParse(addDecimals(quantity, step).toFixed())
+    if (next.success && next.data > 0) patchForm({ quantity: formatLocaleNumberInput(next.data, locale) })
+  }
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : closeDialog())}>
@@ -584,20 +588,15 @@ export function ReceiveInventoryDialog({
                     size="sm"
                     aria-label={t('wms.backend.inventory.receive.form.decrease', 'Decrease quantity')}
                     onClick={() => adjustQuantity(-1)}
-                    disabled={submitting || form.quantity <= 1}
+                    disabled={submitting || quantity === null || quantity <= 1}
                   >
                     <Minus className="size-4" />
                   </IconButton>
                   <Input
                     type="text"
                     inputMode="decimal"
-                    value={String(form.quantity)}
-                    onChange={(event) => {
-                      const parsed = Number(event.target.value.trim())
-                      if (Number.isFinite(parsed) && parsed > 0) {
-                        patchForm({ quantity: parsed })
-                      }
-                    }}
+                    value={form.quantity}
+                    onChange={(event) => patchForm({ quantity: event.target.value })}
                     className="h-8 w-auto min-w-0 flex-1 border-0 bg-transparent p-0 shadow-none focus-visible:ring-0"
                     inputClassName="text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                     disabled={submitting}
@@ -608,7 +607,7 @@ export function ReceiveInventoryDialog({
                     size="sm"
                     aria-label={t('wms.backend.inventory.receive.form.increase', 'Increase quantity')}
                     onClick={() => adjustQuantity(1)}
-                    disabled={submitting}
+                    disabled={submitting || quantity === null || quantity >= 1e12 - 1}
                   >
                     <Plus className="size-4" />
                   </IconButton>

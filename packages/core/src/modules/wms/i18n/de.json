@@ -743,7 +743,7 @@
   "wms.backend.inventory.receive.dialog.title": "Bestand empfangen (ohne Lieferavis)",
   "wms.backend.inventory.receive.errors.lot": "Chargenzuordnung konnte nicht aufgelöst werden.",
   "wms.backend.inventory.receive.errors.lotRequired": "Chargennummer ist für diese Variante erforderlich.",
-  "wms.backend.inventory.receive.errors.quantityPositive": "Die Menge muss größer als null sein.",
+  "wms.backend.inventory.receive.errors.quantityPositive": "Geben Sie eine positive Menge mit bis zu vier Nachkommastellen ein.",
   "wms.backend.inventory.receive.errors.serialRequired": "Seriennummer ist für diese Variante erforderlich.",
   "wms.backend.inventory.receive.errors.submit": "Wareneingang konnte nicht gebucht werden.",
   "wms.backend.inventory.receive.flash.success": "Wareneingang gebucht",

@@ -743,7 +743,7 @@
   "wms.backend.inventory.receive.dialog.title": "Recibir inventario (sin aviso de envío)",
   "wms.backend.inventory.receive.errors.lot": "No se pudo resolver el lote de inventario.",
   "wms.backend.inventory.receive.errors.lotRequired": "El número de lote es obligatorio para esta variante.",
-  "wms.backend.inventory.receive.errors.quantityPositive": "La cantidad debe ser mayor que cero.",
+  "wms.backend.inventory.receive.errors.quantityPositive": "Introduce una cantidad positiva con hasta cuatro decimales.",
   "wms.backend.inventory.receive.errors.serialRequired": "El número de serie es obligatorio para esta variante.",
   "wms.backend.inventory.receive.errors.submit": "No se pudo recibir la mercancía.",
   "wms.backend.inventory.receive.flash.success": "Mercancía recibida",

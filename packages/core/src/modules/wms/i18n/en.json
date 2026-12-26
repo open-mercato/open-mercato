@@ -743,7 +743,7 @@
   "wms.backend.inventory.receive.dialog.title": "Receive inventory (no ASN)",
   "wms.backend.inventory.receive.errors.lot": "Failed to resolve inventory lot.",
   "wms.backend.inventory.receive.errors.lotRequired": "Lot number is required for this variant.",
-  "wms.backend.inventory.receive.errors.quantityPositive": "Quantity must be greater than zero.",
+  "wms.backend.inventory.receive.errors.quantityPositive": "Enter a positive quantity with up to four decimal places.",
   "wms.backend.inventory.receive.errors.serialRequired": "Serial number is required for this variant.",
   "wms.backend.inventory.receive.errors.submit": "Failed to receive inventory.",
   "wms.backend.inventory.receive.flash.success": "Inventory received",

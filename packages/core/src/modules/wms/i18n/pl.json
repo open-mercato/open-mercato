@@ -743,7 +743,7 @@
   "wms.backend.inventory.receive.dialog.title": "Przyjmij towar (bez ASN)",
   "wms.backend.inventory.receive.errors.lot": "Nie udało się rozpoznać partii zapasu.",
   "wms.backend.inventory.receive.errors.lotRequired": "Numer partii jest wymagany dla tego wariantu.",
-  "wms.backend.inventory.receive.errors.quantityPositive": "Ilość musi być większa od zera.",
+  "wms.backend.inventory.receive.errors.quantityPositive": "Wpisz dodatnią ilość z maksymalnie czterema miejscami po przecinku.",
   "wms.backend.inventory.receive.errors.serialRequired": "Numer seryjny jest wymagany dla tego wariantu.",
   "wms.backend.inventory.receive.errors.submit": "Nie udało się przyjąć towaru.",
   "wms.backend.inventory.receive.flash.success": "Towar przyjęty",

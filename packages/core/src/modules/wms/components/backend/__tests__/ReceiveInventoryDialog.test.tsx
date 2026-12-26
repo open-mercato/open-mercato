@@ -11,6 +11,7 @@ import { ReceiveInventoryDialog } from '../ReceiveInventoryDialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => (_key: string, fallback: string) => fallback ?? _key,
 }))
 
@@ -271,6 +272,31 @@ describe('ReceiveInventoryDialog', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
     const ids = jest.mocked(apiCall).mock.calls.map(([, options]) => JSON.parse(String(options?.body)).referenceId)
     expect(ids).toEqual(['ref-first', 'ref-first', 'ref-first'])
+  })
+
+  it.each(['1,25', '1.25', '0,1250'])('keeps the typed receipt %s through submit', async (input) => {
+    const user = userEvent.setup()
+    mockRunMutation.mockResolvedValueOnce({})
+    render(<ReceiveInventoryDialog open onOpenChange={jest.fn()} access={buildAccess()} />)
+    fillReceipt()
+    const field = screen.getByDisplayValue('1') as HTMLInputElement
+    await user.clear(field)
+    await user.type(field, input)
+    expect(field.value).toBe(input)
+    submit()
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    expect(mockRunMutation.mock.calls[0][0].mutationPayload.quantity).toBe(Number(input.replace(',', '.')))
+  })
+
+  it.each(['', '0', '-1', '1,23456', '1..5', '1000000000000'])('never posts the previous quantity for %j', async (input) => {
+    render(<ReceiveInventoryDialog open onOpenChange={jest.fn()} access={buildAccess()} />)
+    fillReceipt()
+    const field = screen.getByDisplayValue('1')
+    fireEvent.change(field, { target: { value: '3' } })
+    fireEvent.change(field, { target: { value: input } })
+    fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true })
+    expect(await screen.findByText('Enter a positive quantity with up to four decimal places.')).toBeTruthy()
+    expect(mockRunMutation).not.toHaveBeenCalled()
   })
 
   it('steps down a fractional receipt without exceeding the storage scale', async () => {
