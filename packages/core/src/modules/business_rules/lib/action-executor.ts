@@ -67,13 +67,13 @@ export interface ActionContext extends EvaluationContext {
   tenantId?: string
   organizationId?: string
   executedBy?: string | null
-  /** @deprecated Pass runtime dependencies via the `deps` parameter of `executeActions`/`executeAction`. */
+  /** @deprecated earliest-removal=0.14.0 Pass runtime dependencies via the `deps` parameter of `executeActions`/`executeAction`. */
   em?: PostgreSqlEntityManager
-  /** @deprecated Pass runtime dependencies via the `deps` parameter of `executeActions`/`executeAction`. */
+  /** @deprecated earliest-removal=0.14.0 Pass runtime dependencies via the `deps` parameter of `executeActions`/`executeAction`. */
   openMercatoEndpointOptions?: OpenMercatoEndpointOption[]
-  /** @deprecated Pass runtime dependencies via the `deps` parameter of `executeActions`/`executeAction`. */
+  /** @deprecated earliest-removal=0.14.0 Pass runtime dependencies via the `deps` parameter of `executeActions`/`executeAction`. */
   ruleAuthorId?: string | null
-  /** @deprecated Pass runtime dependencies via the `deps` parameter of `executeActions`/`executeAction`. */
+  /** @deprecated earliest-removal=0.14.0 Pass runtime dependencies via the `deps` parameter of `executeActions`/`executeAction`. */
   rbacService?: RbacService
   [key: string]: any
 }

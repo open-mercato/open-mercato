@@ -456,7 +456,7 @@ export function createActivityWorkerHandler(
     }
 
     /**
-     * @deprecated Drain bridge for the `workflow-invoke-agent` queue cutover.
+     * @deprecated earliest-removal=0.14.0 Drain bridge for the `workflow-invoke-agent` queue cutover.
      * `executeInvokeAgent` now enqueues to the dedicated 'workflow-invoke-agent'
      * queue; this branch only drains invoke_agent jobs enqueued before the
      * cutover deploy. Retained for >=1 minor version per BACKWARD_COMPATIBILITY.md;
