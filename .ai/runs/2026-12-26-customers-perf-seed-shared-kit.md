@@ -61,6 +61,6 @@ Migrate `packages/core/src/modules/customers/lib/perfSeed/` onto the shared `@op
 
 ### Phase 3: Tests, docs, and validation
 
-- [ ] 3.1 Update `customers/lib/perfSeed/__tests__/` unit tests and verify `TC-CUSTOMERS-SEED-001.spec.ts` compatibility
-- [ ] 3.2 Update `.ai/specs/2026-12-21-customers-performance-seeding.md` and `packages/core/src/modules/customers/AGENTS.md`
-- [ ] 3.3 Run scoped validation and `customers seed-perf --dry-run` smoke check
+- [x] 3.1 Update `customers/lib/perfSeed/__tests__/` unit tests and verify `TC-CUSTOMERS-SEED-001.spec.ts` compatibility — a8f6462b447
+- [x] 3.2 Update `.ai/specs/2026-12-21-customers-performance-seeding.md` and `packages/core/src/modules/customers/AGENTS.md` — f0cb76f4a96
+- [x] 3.3 Run scoped validation and `customers seed-perf --dry-run` smoke check — f0cb76f4a96
