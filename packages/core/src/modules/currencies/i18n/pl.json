@@ -50,6 +50,7 @@
   "currencies.fetch.provider_nbp_description": "Kursy kupna/sprzedaży z tabeli C NBP",
   "currencies.fetch.provider_raiffeisen": "Raiffeisen Bank Polska",
   "currencies.fetch.provider_raiffeisen_description": "4 główne waluty (EUR, USD, CHF, GBP) z kursami kupna/sprzedaży",
+  "currencies.fetch.select_organization": "Wybierz jedną organizację, aby skonfigurować pobieranie kursów walut.",
   "currencies.fetch.sync_deleted": "Pominięto usunięte kursy. Aby je przywrócić, cofnij usunięcie.",
   "currencies.fetch.sync_error": "Nie udało się pobrać kursów",
   "currencies.fetch.sync_no_pairs": "Skonfiguruj parę walut obsługiwaną przez tego dostawcę.",

@@ -1,6 +1,9 @@
 'use client'
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -58,6 +61,14 @@ function extractApiErrorMessage(err: unknown, fallback: string): string {
 }
 
 export default function CurrencyFetchingConfig() {
+  const scopeVersion = useOrganizationScopeVersion()
+  const { payload } = useBackendChrome()
+  const canManage = hasFeature(payload?.grantedFeatures, 'currencies.fetch.manage')
+  return <ScopedCurrencyFetchingConfig key={scopeVersion} canManage={canManage} />
+}
+
+function ScopedCurrencyFetchingConfig({ canManage }: { canManage: boolean }) {
+  const [requiresOrganization, setRequiresOrganization] = useState(false)
   const t = useT()
   const locale = useLocale()
   const [configs, setConfigs] = useState<FetchConfig[]>([])
@@ -143,6 +154,7 @@ export default function CurrencyFetchingConfig() {
     setInitializing(true)
     try {
       for (const provider of providers) {
+        if (!mountedRef.current) return
         await createProviderConfig(provider)
       }
       // Reload configs after initialization
@@ -160,10 +172,13 @@ export default function CurrencyFetchingConfig() {
 
   const loadConfigs = useCallback(async () => {
     try {
-      const { result } = await apiCall('/api/currencies/fetch-configs')
+      const { result } = await apiCall<{ configs: FetchConfig[]; requiresOrganization?: boolean }>('/api/currencies/fetch-configs')
+      if (!mountedRef.current) return
+      setRequiresOrganization(Boolean(result?.requiresOrganization))
+      if (result?.requiresOrganization) return
 
       if (result?.configs) {
-        const existingConfigs = result.configs as FetchConfig[]
+        const existingConfigs = result.configs
         reconcileConfigs(existingConfigs)
 
         // Check if we need to initialize any missing providers
@@ -173,7 +188,7 @@ export default function CurrencyFetchingConfig() {
         )
 
         // Auto-initialize missing providers
-        if (missingProviders.length > 0) {
+        if (canManage && missingProviders.length > 0) {
           await initializeMissingProviders(missingProviders)
         }
       }
@@ -182,7 +197,7 @@ export default function CurrencyFetchingConfig() {
     } finally {
       setLoading(false)
     }
-  }, [availableProviders, initializeMissingProviders, reconcileConfigs, t])
+  }, [availableProviders, canManage, initializeMissingProviders, reconcileConfigs, t])
 
   const applyConfigPatch = useCallback(async (
     configId: string,
@@ -389,6 +404,10 @@ export default function CurrencyFetchingConfig() {
     return ''
   }
 
+  if (requiresOrganization) {
+    return <Alert status="information">{t('currencies.fetch.select_organization')}</Alert>
+  }
+
   if (loading || initializing) {
     return (
       <section className="space-y-3 rounded-lg border bg-background p-4">
@@ -434,6 +453,8 @@ export default function CurrencyFetchingConfig() {
               </div>
 
               <Switch
+                disabled={!canManage}
+                aria-label={getProviderName(config.provider)}
                 checked={config.isEnabled}
                 onCheckedChange={() => toggleEnabled(config.id, config.isEnabled, config.updatedAt)}
               />
@@ -447,6 +468,7 @@ export default function CurrencyFetchingConfig() {
                       {t('currencies.fetch.sync_time')}:
                     </label>
                     <TimeInput
+                      disabled={!canManage}
                       value={syncTimeValue}
                       onChange={(time) => updateSyncTime(config.id, time, config.updatedAt)}
                     />
@@ -465,7 +487,7 @@ export default function CurrencyFetchingConfig() {
                   <Button
                     type="button"
                     onClick={() => fetchNow(config.provider)}
-                    disabled={fetching === config.provider}
+                    disabled={!canManage || fetching === config.provider}
                     size="default"
                     className="ml-auto min-w-32"
                   >
@@ -502,12 +524,14 @@ export default function CurrencyFetchingConfig() {
             <p className="text-sm text-muted-foreground">
               {t('currencies.fetch.no_providers')}
             </p>
-            <Button
-              type="button"
-              onClick={() => initializeMissingProviders(availableProviders)}
-            >
-              {t('currencies.fetch.initialize_providers')}
-            </Button>
+            {canManage && (
+              <Button
+                type="button"
+                onClick={() => initializeMissingProviders(availableProviders)}
+              >
+                {t('currencies.fetch.initialize_providers')}
+              </Button>
+            )}
           </div>
         )}
       </div>

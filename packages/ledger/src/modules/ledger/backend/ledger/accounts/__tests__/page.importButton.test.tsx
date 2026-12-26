@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 
 // When the "Import default chart of accounts" action is offered (spec,
 // Backend Pages; R3): only after both the accounts total and the
@@ -112,7 +113,7 @@ describe('ledger accounts page: import default chart of accounts action', () => 
       }
       if (url === '/api/ledger/accounts/import-default-chart-of-accounts') {
         keys.push(options!.headers['Idempotency-Key'])
-        if (keys.length === 1) throw new Error('lost response')
+        if (keys.length === 1) throw new TypeError('Failed to fetch')
         if (keys.length === 2) return { ok: false, status: 429, result: { error: 'Too many requests' } }
         if (outcome === 'expired') {
           return { ok: false, status: 409, result: { error: 'idempotency_key_expired', outcome: { status: 200, reference: 'org' } } }
@@ -123,7 +124,11 @@ describe('ledger accounts page: import default chart of accounts action', () => 
     })
     const first = renderWithProviders(<LedgerAccountsPage />)
     fireEvent.click(await screen.findByRole('button', { name: IMPORT_LABEL }))
-    await waitFor(() => expect(keys).toHaveLength(1))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(
+      'The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.',
+      'error',
+    ))
+    expect(keys).toHaveLength(1)
     first.unmount()
 
     const second = renderWithProviders(<LedgerAccountsPage />)

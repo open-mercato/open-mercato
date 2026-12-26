@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireFetchScope } from '../../lib/fetchScope'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -39,7 +42,7 @@ function normalizeFetchDateSentinel(value: unknown): unknown {
 
 export async function POST(req: NextRequest) {
   const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -62,14 +65,12 @@ export async function POST(req: NextRequest) {
 
   const container = await createRequestContainer()
   try {
+    const scope = await requireFetchScope(container, req, auth)
+    const { tenantId, organizationId } = scope
     const guardResult = await runRouteMutationGuards({
       container,
       req,
-      auth: {
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
-        userId: auth.sub,
-      },
+      auth: scope,
       input: {
         resourceKind: 'currencies.fetch_rates',
         resourceId: null,
@@ -97,7 +98,7 @@ export async function POST(req: NextRequest) {
 
     const result = await fetchService.fetchRatesForDate(
       fetchDate,
-      { tenantId: auth.tenantId, organizationId: auth.orgId },
+      { tenantId, organizationId },
       {
         ...(input.providers && input.providers.length > 0 ? { providers: input.providers } : {}),
         translate,
@@ -108,11 +109,11 @@ export async function POST(req: NextRequest) {
       ? input.providers
       : Object.keys(result.byProvider)
 
-    const allConfigs = providerSources.length > 0 ? await em.find(CurrencyFetchConfig, {
-      tenantId: auth.tenantId,
+    const allConfigs = providerSources.length > 0 ? await findWithDecryption(em, CurrencyFetchConfig, {
+      tenantId,
+      organizationId,
       provider: { $in: providerSources },
-      organizationId: auth.orgId,
-    }) : []
+    }, undefined, { tenantId, organizationId }) : []
     const configMap = new Map(allConfigs.map((c) => [c.provider, c]))
 
     for (const providerSource of providerSources) {
@@ -150,6 +151,7 @@ export async function POST(req: NextRequest) {
     await guardResult.runAfterSuccess()
     return NextResponse.json(result)
   } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     logger.error('Fetch rates request failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'currencies', code: 'currencies.fetch_rates_failed' })
     const failureMessage = translate(

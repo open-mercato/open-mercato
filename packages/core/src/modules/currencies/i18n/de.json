@@ -50,6 +50,7 @@
   "currencies.fetch.provider_nbp_description": "Kauf-/Verkaufskurse aus NBP-Tabelle C",
   "currencies.fetch.provider_raiffeisen": "Raiffeisen Bank Polen",
   "currencies.fetch.provider_raiffeisen_description": "4 Hauptwährungen (EUR, USD, CHF, GBP) mit Kauf-/Verkaufskursen",
+  "currencies.fetch.select_organization": "Wählen Sie eine Organisation aus, um den Wechselkursabruf zu konfigurieren.",
   "currencies.fetch.sync_deleted": "Gelöschte Kurse wurden übersprungen. Mit „Rückgängig“ können Sie sie wiederherstellen.",
   "currencies.fetch.sync_error": "Fehler beim Abrufen der Kurse",
   "currencies.fetch.sync_no_pairs": "Richten Sie ein von diesem Anbieter unterstütztes Währungspaar ein.",

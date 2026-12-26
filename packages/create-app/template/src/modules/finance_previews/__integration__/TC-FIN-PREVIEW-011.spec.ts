@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 
 const keys = ['asset', 'cost', 'revenue', 'fx', 'bank'].map(
@@ -6,6 +7,7 @@ const keys = ['asset', 'cost', 'revenue', 'fx', 'bank'].map(
 )
 async function openWorkflow(page: Page, screenId: string) {
   await login(page, 'superadmin')
+  await page.context().addCookies([{ name: ENTERPRISE_GDPR_NOTICE_ACK_COOKIE, value: 'ack', url: new URL(page.url()).origin }])
   await page.goto('/backend/finance-preview')
   await expect(page.getByTestId('finance-preview')).toHaveAttribute(
     'aria-busy',

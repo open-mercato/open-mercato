@@ -6,6 +6,16 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import CurrencyFetchingConfig from '../CurrencyFetchingConfig'
 
+let mockScope = 1
+let mockFeatures: string[] = []
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: () => mockScope,
+}))
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures: mockFeatures } }),
+}))
+
 const apiCallMock = jest.fn()
 const flashMock = jest.fn()
 const runMutationMock = jest.fn(({ operation }: { operation: () => unknown }) => operation())
@@ -98,7 +108,36 @@ const disabledNbpAverage = {
 describe('CurrencyFetchingConfig', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockScope = 1
+    mockFeatures = ['currencies.fetch.manage']
     runMutationMock.mockImplementation(({ operation }: { operation: () => unknown }) => operation())
+  })
+
+  it('does not initialize or edit providers without manage rights', async () => {
+    mockFeatures = ['currencies.fetch.view']
+    apiCallMock.mockResolvedValue({ result: { configs: [enabledNbp] } })
+    renderWithProviders(<CurrencyFetchingConfig />)
+    const provider = await screen.findByRole('switch')
+    expect(provider).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'currencies.fetch.fetch_now' })).toBeDisabled()
+    fireEvent.click(provider)
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+    expect(runMutationMock).not.toHaveBeenCalled()
+  })
+
+  it('discards the previous selection and never initializes providers for All', async () => {
+    mockFeatures = ['currencies.*']
+    let resolvePrevious!: (response: unknown) => void
+    apiCallMock.mockImplementationOnce(() => new Promise((resolve) => { resolvePrevious = resolve }))
+    apiCallMock.mockResolvedValue({ result: { configs: [enabledNbp], requiresOrganization: true } })
+    const { rerender } = renderWithProviders(<CurrencyFetchingConfig />)
+    mockScope += 1
+    rerender(<CurrencyFetchingConfig />)
+    expect(await screen.findByText('currencies.fetch.select_organization')).toBeVisible()
+    await act(async () => { resolvePrevious({ result: { configs: [] } }) })
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+    expect(runMutationMock).not.toHaveBeenCalled()
   })
 
   describe('design-system + i18n cleanup (#3192)', () => {

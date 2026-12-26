@@ -84,13 +84,15 @@ export default function CreateLedgerAccountPage() {
               slot,
               t('ledger.idempotency.errors.storageUnavailable', 'Could not save this request for retry. Check your connection and browser storage.'),
               async (headers) => {
+                const outcomeUnknown = t(
+                  'ledger.idempotency.errors.outcomeUnknown',
+                  'The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.',
+                )
                 try {
                   const { result } = await createCrud<{ id: string }>('ledger/accounts', payload, { headers })
-                  if (!result?.id) throw createCrudFormError(t(
-                    'ledger.idempotency.errors.outcomeUnknown',
-                    'The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.',
-                  ))
+                  if (!result?.id) throw createCrudFormError(outcomeUnknown)
                 } catch (error) {
+                  if (error instanceof TypeError) throw createCrudFormError(outcomeUnknown)
                   await reconcileExpiredAccount(error, organizationId, tenantId)
                 }
               },

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import {
   createOrganizationFixture,
@@ -62,6 +63,7 @@ async function loginAsUser(page: Page, email: string, password: string): Promise
     data: form.toString(),
   });
   expect(response.ok(), `login should succeed for ${email}`).toBeTruthy();
+  await page.context().addCookies([{ name: ENTERPRISE_GDPR_NOTICE_ACK_COOKIE, value: 'ack', url: new URL(response.url()).origin }]);
   await page.goto('/backend', { waitUntil: 'domcontentloaded' });
   await page.waitForURL(/\/backend(?:\/.*)?$/, { timeout: 10_000 }).catch(() => undefined);
 }
@@ -168,7 +170,7 @@ test.describe('TC-SIGP-003: sales invoice GL posting settings browser UI', () =>
 
       const receivableInput = page.getByLabel(/receivable account/i);
       const vatInput = page.getByLabel(/output vat account/i);
-      const postingCheckbox = page.getByLabel(/prepare this organization for sales invoice posting/i);
+      const postingCheckbox = page.getByRole('checkbox', { name: /prepare this organization for sales invoice posting/i });
 
       await expect(receivableInput).toBeVisible({ timeout: 10_000 });
       await receivableInput.click();

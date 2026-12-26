@@ -276,7 +276,10 @@ export default function LedgerAccountsPage() {
         flash(serverMessage, 'error')
         return
       }
-      flash(t('ledger.accounts.flash.importError', 'Could not import the default chart of accounts'), 'error')
+      const message = error instanceof TypeError
+        ? t('ledger.idempotency.errors.outcomeUnknown', 'The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.')
+        : t('ledger.accounts.flash.importError', 'Could not import the default chart of accounts')
+      flash(message, 'error')
     }
   }, [t, confirmDialog, mutationContextId, retryLastMutation, runMutation, importSlot, submitChartImport])
 
@@ -331,7 +334,7 @@ export default function LedgerAccountsPage() {
           searchPlaceholder={t('ledger.accounts.list.searchPlaceholder', 'Search accounts…')}
           actions={
             canManage ? (
-              <div className="flex items-center gap-2">
+              <>
                 {chartIsEmpty || pendingImport ? (
                   <Button type="button" variant="outline" onClick={handleImportDefaultChartOfAccounts} disabled={importing} aria-busy={importing}>
                     {importing ? <Spinner size="sm" /> : <Upload className="size-4" />}
@@ -346,7 +349,7 @@ export default function LedgerAccountsPage() {
                     {t('ledger.accounts.list.actions.create', 'New account')}
                   </Link>
                 </Button>
-              </div>
+              </>
             ) : undefined
           }
           rowActions={(row) => (

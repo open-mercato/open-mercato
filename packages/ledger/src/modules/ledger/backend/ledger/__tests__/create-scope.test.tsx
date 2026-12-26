@@ -59,11 +59,11 @@ it('reuses the pending key after a lost response and reload, but starts a fresh 
   mockScope.tenantId = 'tenant'
   mockParameters.mockResolvedValue({ ok: true, result: { keyRequired: true, issueDate: '2026-03-01', epoch: '7' } })
   jest.mocked(createCrud)
-    .mockRejectedValueOnce(new Error('lost response'))
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
     .mockRejectedValueOnce({ status: 401, error: 'Unauthorized' })
   const submit = () => mockForm.onSubmit?.({ number: ' 456 ', accountTypeId: 'type', description: 'Private description' })
   const first = render(<CreateAccountPage />)
-  await expect(submit()).rejects.toThrow('lost response')
+  await expect(submit()).rejects.toThrow('ledger.idempotency.errors.outcomeUnknown')
   expect(JSON.stringify(localStorage)).not.toContain('Private description')
   first.unmount()
   const second = render(<CreateAccountPage />)

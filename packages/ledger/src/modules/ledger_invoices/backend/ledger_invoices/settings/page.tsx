@@ -127,7 +127,7 @@ export default function SalesInvoiceGlPostingSettingsPage() {
             id: 'roundingAccountId',
             type: 'combobox',
             label: t('ledger_invoices.settings.form.field.roundingAccount', 'Rounding account'),
-            helpText: t(
+            description: t(
               'ledger_invoices.settings.form.field.roundingAccountHelp',
               'Needed only for foreign-currency invoices that leave a rounding difference.',
             ),
@@ -149,7 +149,7 @@ export default function SalesInvoiceGlPostingSettingsPage() {
               'ledger_invoices.settings.form.field.postingEnabled',
               'Prepare this organization for sales invoice posting',
             ),
-            helpText: t(
+            description: t(
               'ledger_invoices.settings.form.field.postingEnabledHelp',
               'Invoice posting is not available yet. Saving these settings does not create journal entries.',
             ),
