@@ -40,7 +40,7 @@ function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
   }
   return {
     tenantId: scope.tenantId,
-    $or: [{ organizationId: scope.organizationId }, { organizationId: null }],
+    $and: [{ $or: [{ organizationId: scope.organizationId }, { organizationId: null }] }],
   }
 }
 
