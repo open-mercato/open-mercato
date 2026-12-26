@@ -66,7 +66,7 @@ Eliminate four duplicate-delivery race conditions in `@open-mercato/core` (`work
 
 ### Phase 1: Branch Timer & Parallel Resume Race
 
-- [ ] 1.1 Harden branch timer and parallel branch resume claim with unit and Postgres tests
+- [x] 1.1 Harden branch timer and parallel branch resume claim with unit and Postgres tests — 4df6e81a97f
 
 ### Phase 2: Error Handler & Sub-Workflow Parent Resume Races
 
