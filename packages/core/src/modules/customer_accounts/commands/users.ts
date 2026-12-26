@@ -116,7 +116,13 @@ const updateUser: CommandHandler<unknown, AdminMutationResult> = {
       const updatedAt = nextUserVersion(currentVersion)
       const updates: Record<string, unknown> = { updatedAt }
       if (isActive !== undefined) updates.isActive = isActive
-      if (lockedUntil !== undefined) updates.lockedUntil = lockedUntil ? new Date(lockedUntil) : null
+      if (lockedUntil !== undefined) {
+        const nextLockedUntil = lockedUntil ? new Date(lockedUntil) : null
+        updates.lockedUntil = nextLockedUntil
+        if (!nextLockedUntil || nextLockedUntil.getTime() <= Date.now()) {
+          updates.failedLoginAttempts = 0
+        }
+      }
       if (personEntityId !== undefined && personEntityId !== user.personEntityId) updates.personEntityId = personEntityId
       if (customerEntityId !== undefined && customerEntityId !== user.customerEntityId) updates.customerEntityId = customerEntityId
       await tx.nativeUpdate(CustomerUser, { ...scope, id }, updates)
