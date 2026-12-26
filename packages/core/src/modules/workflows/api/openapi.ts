@@ -371,9 +371,8 @@ export const userTaskCompleteResponseSchema = z.object({
  * routes speak the portal convention (`{ ok, … }`, page/pageSize paging) that
  * every other `customer_accounts` portal route already speaks, and keeping the
  * two shapes apart means a future change to one cannot silently reshape the
- * other. The ROW projection is deliberately shared — a task is the same record
- * whoever reads it, and a divergent portal projection is how a field ends up
- * exposed on one surface and not the other.
+ * other. Portal routes allow only customer-facing fields. A completion receipt
+ * can additionally confirm the authenticated assignee's own ID.
  */
 export const portalTaskErrorSchema = z
   .object({
@@ -441,7 +440,9 @@ export const portalTaskCompleteRequestSchema = completeTaskRequestSchema
 
 export const portalTaskCompleteResponseSchema = z.object({
   ok: z.literal(true),
-  task: portalTaskRowSchema.nullable(),
+  task: portalTaskRowSchema.extend({
+    completedBy: z.string().optional().describe('Present for the authenticated assignee’s own completion'),
+  }).nullable(),
 })
 
 export const advanceWorkflowRequestSchema = z.object({

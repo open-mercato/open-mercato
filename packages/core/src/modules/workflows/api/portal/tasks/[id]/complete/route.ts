@@ -126,7 +126,11 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
 
     return NextResponse.json({
       ok: true,
-      task: updated ? serializePortalUserTask(updated) : null,
+      task: updated ? {
+        ...serializePortalUserTask(updated),
+        // Confirm this assignee's own completion without exposing staff or other customers.
+        ...(updated.completedBy === auth.sub ? { completedBy: auth.sub } : {}),
+      } : null,
     })
   } catch (error) {
     // The caller is the assignee (the predicate admitted them as `actable`), so

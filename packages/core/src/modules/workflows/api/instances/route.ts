@@ -31,9 +31,9 @@ import {
   workflowInstanceResponseSchema,
   workflowBackgroundStartSchema,
   paginationSchema,
+  validateStartResponseSchema,
 } from '../openapi'
 import type * as WorkflowExecutor from '../../lib/workflow-executor'
-import { WorkflowExecutionError } from '../../lib/workflow-executor'
 import { scheduleBackgroundWorkflow } from '../../lib/background-execution'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWorkflowDefinition } from '../../lib/find-definition'
@@ -47,6 +47,7 @@ import { stripReservedSubWorkflowLabels } from '../../lib/sub-workflow-labels'
 const logger = createLogger('workflows')
 
 const BUSINESS_KEY_ERROR_REASONS = new Set(['empty', 'tooLong', 'dryRun'])
+const startRefusalDetailsSchema = validateStartResponseSchema.omit({ canStart: true })
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['workflows.instances.view'] },
@@ -245,9 +246,10 @@ export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
  * Start a new workflow instance
  */
 export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
+  let workflowExecutor: typeof WorkflowExecutor | undefined
   try {
     const container = await createRequestContainer()
-    const workflowExecutor = container.resolve<typeof WorkflowExecutor>('workflowExecutor')
+    workflowExecutor = container.resolve<typeof WorkflowExecutor>('workflowExecutor')
     const em = container.resolve('em')
     const auth = await workflowRouteAuth(request, context)
 
@@ -413,10 +415,10 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
     )
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
-    logger.error('Error starting workflow', { err: error })
 
-    // Handle specific errors
-    if (error instanceof WorkflowExecutionError) {
+    // The route and DI registration can load separate copies of the executor.
+    // Only the constructor that issued the error can identify a public refusal.
+    if (workflowExecutor?.WorkflowExecutionError && error instanceof workflowExecutor.WorkflowExecutionError) {
       if (error.code === 'DEFINITION_NOT_FOUND') {
         return NextResponse.json(
           { error: error.message },
@@ -447,17 +449,19 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
         )
       }
       if (error.code === 'START_PRE_CONDITIONS_FAILED') {
+        const details = startRefusalDetailsSchema.safeParse(error.details)
         return NextResponse.json(
           {
             error: error.message,
             code: error.code,
-            details: error.details,
+            details: details.success ? details.data : undefined,
           },
           { status: 422 }
         )
       }
     }
 
+    logger.error('Error starting workflow', { err: error })
     reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances.post' })
     return NextResponse.json(
       { error: 'Failed to start workflow' },
@@ -571,6 +575,15 @@ export const openApi = {
           status: 404,
           description: 'Workflow definition not found',
           schema: z.object({ error: z.string() }),
+        },
+        {
+          status: 422,
+          description: 'A required start precondition failed',
+          schema: z.object({
+            error: z.string(),
+            code: z.literal('START_PRE_CONDITIONS_FAILED'),
+            details: startRefusalDetailsSchema.optional(),
+          }),
         },
         {
           status: 500,

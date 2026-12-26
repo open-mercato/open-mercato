@@ -56,7 +56,8 @@ for (const { keyKind, floating } of [
         token: ownerToken, data: {},
       })
       expect(issued.status()).toBe(200)
-      const body = await readJsonSafe<{ secret?: string; sessionToken?: string }>(issued)
+      const body = await readJsonSafe<{ secret?: string; sessionToken?: string; organizationId?: string | null }>(issued)
+      if (keyKind === 'mcp') expect(body?.organizationId).toBe(floating ? null : organizationId)
       let secret = body?.secret
       if (keyKind === 'session') {
         expect(body?.sessionToken).toMatch(/^sess_[a-f0-9]{32}$/)

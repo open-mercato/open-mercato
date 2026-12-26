@@ -4,7 +4,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
+import { getAiKeyOwnerAuth, getAiRequestContainer } from '../request-scope'
 import { createApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getUserRoleIds } from '../../lib/user-role-ids'
@@ -30,7 +30,7 @@ const bodySchema = z.object({
  * user's effective ACL.
  */
 export async function POST(req: NextRequest) {
-  const auth = await getAiRequestAuth(req)
+  const auth = await getAiKeyOwnerAuth(req)
   if (!auth?.sub) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }

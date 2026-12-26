@@ -926,7 +926,7 @@ function ScopedCheckoutDemoPage({ scopeVersion }: { scopeVersion: number }) {
                           <SelectContent>
                             {['USD', 'EUR', 'GBP', 'PLN'].map((code) => (
                               <SelectItem key={code} value={code}>
-                                {code} – {new Intl.DisplayNames([locale], { type: 'currency' }).of(code)}
+                                {code} - {new Intl.DisplayNames([locale], { type: 'currency' }).of(code)}
                               </SelectItem>
                             ))}
                           </SelectContent>

@@ -12,13 +12,23 @@ export function getAiRequestContainer(request: Request) {
   return created
 }
 
-export async function getAiRequestAuth(request: Request, includeFilters = false) {
+export function getAiRequestAuth(request: Request, includeFilters = false) {
+  return resolveAiAuth(request, includeFilters ? 'filtered' : 'active')
+}
+
+export function getAiKeyOwnerAuth(request: Request) {
+  return resolveAiAuth(request, 'key-owner')
+}
+
+async function resolveAiAuth(request: Request, mode: 'active' | 'filtered' | 'key-owner') {
   const auth = await getAuthFromRequest(request)
   if (!auth) return null
   const container = await getAiRequestContainer(request)
   const context = { container, auth, request }
-  const orgId = await resolveAuthorizedOrganizationIdForRequest(context)
-  const scope = includeFilters ? await resolveOrganizationScopeForRequest(context) : null
+  const authorizedOrgId = await resolveAuthorizedOrganizationIdForRequest(context)
+  const scope = mode === 'active' ? null : await resolveOrganizationScopeForRequest(context)
   if (scope?.selectionRejected || scope?.filterIds?.length === 0) return null
+  const preserveFloatingOwner = mode === 'key-owner' && auth.orgId === null && !scope?.selectedId
+  const orgId = preserveFloatingOwner ? null : authorizedOrgId
   return { ...auth, orgId, ...(scope ? { filterIds: scope.filterIds } : {}) }
 }

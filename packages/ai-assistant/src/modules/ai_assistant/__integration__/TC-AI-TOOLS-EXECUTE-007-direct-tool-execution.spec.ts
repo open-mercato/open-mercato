@@ -13,7 +13,7 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
  * Contract notes verified against the route handlers (the issue's guesses were wrong):
  *   - execute body fields are `toolName` + `args` (NOT `name` / `input`);
  *     success is 200 `{ success: true, result }`.
- *   - a missing `toolName` -> 400 `{ error: 'toolName is required' }`.
+ *   - a missing `toolName` -> 400 `{ error: 'Invalid tool request' }`.
  *   - an unknown tool -> 400 `{ success: false, error: 'Tool "<n>" not found' }`
  *     (NOT a typed `code`; the errorCode only selects 400 vs 403 internally).
  *   - both routes require `ai_assistant.view`; the per-tool `requiredFeatures` are
@@ -47,7 +47,7 @@ test.describe('TC-AI-TOOLS-EXECUTE-007: Direct tool execution', () => {
     // Missing toolName -> 400 with the route-level message.
     const missing = await apiRequest(request, 'POST', EXECUTE, { token: adminToken, data: {} });
     expect(missing.status()).toBe(400);
-    expect((await readJsonSafe<{ error?: string }>(missing))?.error).toBe('toolName is required');
+    expect(await readJsonSafe(missing)).toEqual({ error: 'Invalid tool request' });
 
     // Unknown tool -> 400 { success: false, error: '... not found' }.
     const unknown = await apiRequest(request, 'POST', EXECUTE, {

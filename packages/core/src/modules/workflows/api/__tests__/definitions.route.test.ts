@@ -592,6 +592,20 @@ describe('Workflow Definitions API', () => {
       expect(data.error).toContain('already exists')
     })
 
+    test('accepts and persists both populated and empty Studio effective dates on create', async () => {
+      mockEm.findOne.mockResolvedValue(null)
+      mockEm.create.mockImplementation((_entity: unknown, data: unknown) => data)
+      const effectiveFrom = '2026-03-15T00:00:00.000Z'
+      const response = await createDefinition(new NextRequest('http://localhost/api/workflows/definitions', {
+        method: 'POST',
+        body: JSON.stringify({ ...validDefinition, effectiveFrom, effectiveTo: null }),
+      }))
+      expect(response.status).toBe(201)
+      expect(mockEm.create.mock.calls[0][1]).toMatchObject({
+        effectiveFrom: new Date(effectiveFrom), effectiveTo: null,
+      })
+    })
+
     test('records the author, so the definition-author principal fallback is not dead on arrival', async () => {
       mockEm.findOne.mockResolvedValue(null)
       mockEm.create.mockImplementation((_entity: any, data: any) => data)

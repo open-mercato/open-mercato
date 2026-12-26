@@ -1312,6 +1312,8 @@ export const createWorkflowDefinitionInputSchema = z.object({
   enabled: z.boolean().default(true).optional(),
   kind: workflowKindSchema.optional(),
   lifecycle: workflowLifecycleSchema.optional(),
+  effectiveFrom: dateOrNull.optional(),
+  effectiveTo: dateOrNull.optional(),
   grantedFeatures: workflowGrantedFeaturesSchema,
 }).strict()
 

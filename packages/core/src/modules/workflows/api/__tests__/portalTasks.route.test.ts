@@ -361,10 +361,14 @@ describe('completion', () => {
 
   test('the assignee completes their own task', async () => {
     taskRow = makeTask()
+    completeUserTask.mockImplementationOnce(async () => {
+      taskRow = makeTask({ status: 'COMPLETED', completedBy: PORTAL_SUB })
+    })
 
     const response = await runComplete({ formData: { confirmed: true } })
 
     expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ task: { status: 'COMPLETED', completedBy: PORTAL_SUB } })
     expect(completeUserTask).toHaveBeenCalledWith(
       mockEm,
       expect.anything(),
@@ -375,6 +379,21 @@ describe('completion', () => {
         scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
       }),
     )
+  })
+
+  test('portal reads and completion receipts omit other actors', async () => {
+    taskRow = makeTask()
+    completeUserTask.mockImplementationOnce(async () => {
+      taskRow = makeTask({ status: 'COMPLETED', completedBy: 'internal-actor' })
+    })
+
+    const receipt = await (await runComplete()).json()
+    const detail = await (await runDetail()).json()
+    const list = await (await runList()).json()
+    for (const task of [receipt.task, detail.task, list.tasks[0]]) {
+      expect(task.id).toBe(TASK_ID)
+      expect(task).not.toHaveProperty('completedBy')
+    }
   })
 
   test('an unbound task cannot be completed and nothing is written', async () => {

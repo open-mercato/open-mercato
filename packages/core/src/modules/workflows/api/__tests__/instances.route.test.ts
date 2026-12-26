@@ -953,6 +953,52 @@ describe('Workflow Instances API', () => {
       expect(data.details).toBeDefined()
     })
 
+    test('uses the injected executor error type for a refused start', async () => {
+      // The app container and route can be bundled separately.
+      class InjectedExecutionError extends Error {
+        readonly code = 'START_PRE_CONDITIONS_FAILED'
+        readonly details = {
+          workflowId: 'checkout',
+          errors: [{ ruleId: 'check-stock', code: 'RULE_NOT_FOUND', message: 'Rule missing' }],
+          validatedRules: [],
+          internal: 'not public',
+        }
+      }
+      const error = new InjectedExecutionError('Cannot start workflow')
+      mockContainer.resolve.mockReturnValueOnce({
+        WorkflowExecutionError: InjectedExecutionError,
+        startOrReuseWorkflow: jest.fn().mockRejectedValue(error),
+      })
+
+      const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout' }),
+      }))
+
+      expect(response.status).toBe(422)
+      expect(await response.json()).toEqual({
+        error: 'Cannot start workflow',
+        code: 'START_PRE_CONDITIONS_FAILED',
+        details: { workflowId: 'checkout', errors: error.details.errors, validatedRules: [] },
+      })
+    })
+
+    test('does not expose errors merely sharing an executor error name and code', async () => {
+      const error = Object.assign(new Error('Internal failure'), {
+        name: 'WorkflowExecutionError',
+        code: 'DEFINITION_NOT_FOUND',
+      })
+      jest.mocked(workflowExecutor.startOrReuseWorkflow).mockRejectedValueOnce(error)
+
+      const response = await startInstance(new NextRequest('http://localhost/api/workflows/instances', {
+        method: 'POST',
+        body: JSON.stringify({ workflowId: 'checkout' }),
+      }))
+
+      expect(response.status).toBe(500)
+      expect(await response.json()).toEqual({ error: 'Failed to start workflow' })
+    })
+
     test('should handle workflow definition not found', async () => {
       const error = new workflowExecutor.WorkflowExecutionError(
         'Workflow definition not found',

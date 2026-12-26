@@ -141,6 +141,8 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
         kind: input.kind ?? 'workflow',
         lifecycle: input.lifecycle ?? 'published',
         enabled: input.enabled ?? true,
+        effectiveFrom: input.effectiveFrom ?? null,
+        effectiveTo: input.effectiveTo ?? null,
         grantedFeatures: grantedFeatures.length ? grantedFeatures : null,
         ...scope,
         createdBy: userId,
