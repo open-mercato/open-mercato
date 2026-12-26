@@ -95,27 +95,6 @@ Environment variables:
 | `EMAIL_FROM` | Default sender fallback. |
 | `ADMIN_EMAIL` | Final sender fallback and operational admin recipient. |
 
-### System Email Provider Config Resolver & Test-Send Budget Contract
-
-`SystemEmailProviderConfigResolver` (`@open-mercato/core/modules/communication_channels/lib/system-email-provider-config`) exposes an additive optional hook for operator-credential classification:
-
-```ts
-export type SystemEmailProviderConfigResolver = {
-  providerKey: string
-  isConfigured: () => boolean
-  resolveCredentials: (ctx: { fromAddress: string }) => Record<string, unknown>
-  usesOperatorCredentials?: (credentials: Record<string, unknown>) => boolean
-}
-```
-
-- `isOperatorEmailCredentials(providerKey, credentials)` determines whether a channel's resolved credentials belong to the deployment operator rather than a tenant:
-  1. If no resolver is registered for `providerKey`, returns `false`.
-  2. If the registered resolver provides `usesOperatorCredentials`, delegates directly to it (built-in providers: `channel_resend` compares `credentials.apiKey` against `RESEND_API_KEY` via SHA-256 + `timingSafeEqual` in `matchesOperatorEmailSecret`; `channel_smtp` compares `credentials.password` against `SMTP_PASSWORD`; `channel_ses` always returns `true` for ambient IAM credentials; `__test_seed__` matches `credentials.testSeed === true`).
-  3. Fallback when a resolver omits `usesOperatorCredentials`: only when `resolver.isConfigured()` is true, resolves the operator env preset and compares normalized secret keys (`apiKey`, `password`, `secret`, `token`, `accessToken`, `clientSecret`, `privateKey`) in constant time; for `{ testSeed: true }` matches the marker; otherwise treats secret-less ambient-auth presets as operator credentials.
-- `POST /api/communication_channels/channels/[id]/test-send` enforces outbound email controls on email channels (excluding `provider-native` channels such as Discord):
-  - **Operator-credential recipient restriction (`403`):** When `isOperatorEmailCredentials(channel.providerKey, credentials)` is true, the recipient must match the authenticated caller's own email address (case-insensitive; resolved from `auth.email`, or from the tenant-scoped `User` record for user-bound API keys). Third-party recipients and unowned API keys fail with localized `403` (`communication_channels.errors.testSendOperatorOwnEmailOnly`) before consuming external email budget. Transient caller-email lookup failures fail closed with `503`.
-  - **External email budget reservation (`429` / `503`):** Before calling `adapter.convertOutbound` / `adapter.sendMessage`, the route resolves `EXTERNAL_EMAIL_BUDGET_SERVICE` (`externalEmailBudget`) via `tryResolve` and reserves `{ tenantId, userId }` (supporting session users and UUID API-key subjects). Exhausted budgets return `429` with the budget service's `Retry-After` / rate-limit headers without sending; missing budget service, non-UUID subjects, or unexpected reservation errors fail closed with `503`.
-
 ## Migration & Backward Compatibility
 
 - Existing `sendEmail()` imports continue to work.
@@ -124,8 +103,6 @@ export type SystemEmailProviderConfigResolver = {
 - `shared` no longer contains provider delivery code or provider dependencies.
 - SES is additive through `@open-mercato/channel-ses`; generic SMTP is additive through `@open-mercato/channel-smtp`.
 - `@open-mercato/channel-imap`'s `isInternalHost` and `resolveSafeHostAddress` keep their existing import paths and behaviour; both now delegate to `@open-mercato/shared/lib/host-pinning`.
-- `SystemEmailProviderConfigResolver.usesOperatorCredentials`, `isOperatorEmailCredentials`, and `matchesOperatorEmailSecret` are strictly additive. Existing third-party resolvers that omit `usesOperatorCredentials` remain source- and runtime-compatible and automatically fall back to constant-time secret-field comparison (or ambient-auth detection when `isConfigured()` is true and the preset has no secret fields).
-- On `POST /api/communication_channels/channels/[id]/test-send`, enforcing the tenant external email budget (`429` / fail-closed `503`) and restricting operator-credential channels to the caller's own email (`403`) is a security-hardening change that closes an unlimited outbound relay bypass; tenants wishing to test-send to arbitrary recipients must configure tenant-owned provider credentials, and non-email / `provider-native` channels remain unaffected.
 - Inbox Ops inbound/reply Resend webhook behavior is unchanged.
 
 ### Operator-backed sender restriction (#9111)
@@ -159,9 +136,7 @@ the vulnerable behavior. See the [sender compatibility record](../../upgrade-not
 - SMTP `validateCredentials` tests cover the per-field shape errors, the loopback-host and cleartext refusals firing at save time without dialling the relay, and the auth/unreachable classification that never echoes the relay banner back to the client.
 - SMTP integration coverage (`TC-CHANNEL-SMTP-001`) drives the real connect routes: the per-user route refuses the tenant-scoped provider with 403 `provider_is_tenant_scoped`, and the tenant route returns 422 field errors for empty credentials, a loopback relay host and cleartext transport. Every case fails validation, so the spec creates no channel and needs no teardown.
 - Shared host-pinning tests cover the SSRF classifier (including obfuscated IPv4 encodings) and connect-time pinning against DNS rebinding.
-- Communication hub tests cover system email dispatch through the adapter registry and pre-tenant env fallback.
-- Channel `test-send` unit tests (`test-send/__tests__/route.test.ts`, `system-email-provider-config.test.ts`, and `channel-{resend,ses,smtp}/lib/__tests__/system-email-config.test.ts`) and Playwright integration coverage (`TC-CHANNEL-EMAIL-13919-test-send-budget.spec.ts`) cover external email budget reservation (`429`/`503` fail-closed, shared ledger with `POST /api/messages`), operator-credential own-email restriction (`403` before budget charge, case-insensitive self-send `200`), tenant-owned credential allowance, and provider-native channel exemption.
-- The SMTP operator-sender integration test resolves real environment credentials through the hub and real adapter, asserting an explicit hostile caller From is replaced before the fake transport sends. Provider tests cover forged stored senders, per-message display/list/CRLF overrides, missing operator sender and independently owned credentials.
+- Communication hub tests cover system email dispatch through the adapter registry and pre-tenant env fallback. The SMTP operator-sender integration test resolves real environment credentials through the hub and real adapter, asserting an explicit hostile caller From is replaced before the fake transport sends. Provider tests cover forged stored senders, per-message display/list/CRLF overrides, missing operator sender and independently owned credentials.
 - Auth reset tests cover the reset handler through the Communications Hub with an in-memory adapter, including instance credentials for superadmins, scoped credentials for other users, and the generic response when the grant check fails.
 - Browser integration coverage visits `/start` at desktop and mobile widths and verifies the onboarding CTA, disabled superadmin control, connected database state, responsive layout, and absence of browser errors.
 - Run focused package tests/typechecks, `yarn check:dep-versions`, generated registry refresh, and the full contrib gate before moving the draft PR toward review.
@@ -186,7 +161,6 @@ the vulnerable behavior. See the [sender compatibility record](../../upgrade-not
 
 ## Changelog
 
-- 2026-12-23: Enforced `EXTERNAL_EMAIL_BUDGET_SERVICE` reservation (`429`/`503`) and operator-credential own-email restriction (`403`) on `POST /api/communication_channels/channels/[id]/test-send` (#13919), adding the optional `usesOperatorCredentials` hook on `SystemEmailProviderConfigResolver` with constant-time secret-comparison fallback and provider registrations in `channel-resend`, `channel-smtp`, `channel-ses`, and `__test_seed__`.
 - 2026-11-27: Route superadmin password-reset and invitation emails through the instance provider.
 - 2026-06-03: Updated spec to use Communications Hub system email transport with Resend default and SES as an external provider package.
 - 2026-09-17: Added `@open-mercato/channel-smtp` (provider key `smtp`) as a third outbound provider for generic SMTP relays, and hoisted the host:port SSRF guard into `@open-mercato/shared/lib/host-pinning` so it is shared with `@open-mercato/channel-imap` rather than duplicated.

@@ -16,16 +16,13 @@ import {
 } from '../../lib/deliveryConfig'
 import {
   NOTIFICATION_SETTINGS_RESOURCE_KIND,
+  requireResolvedNotificationTenantScope,
   runGuardedNotificationWrite,
 } from '../../lib/routeHelpers'
 
-<<<<<<< HEAD
-=======
-import { readNotificationDeliverySettings, saveVersionedNotificationDeliverySettings } from '../../lib/deliverySettings'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['notifications.manage'] },
   POST: { requireAuth: true, requireFeatures: ['notifications.manage'] },
@@ -83,29 +80,22 @@ export async function POST(req: Request) {
   // and delivery settings are instance-global anyway — reading it here keeps that caller working
   // while a genuinely tenant-less principal still fails the guard below.
   const actorTenantId = (auth as { actorTenantId?: string | null }).actorTenantId ?? null
+  const tenantId = auth.tenantId ?? actorTenantId ?? ''
+  const scopeError = await requireResolvedNotificationTenantScope({ tenantId })
+  if (scopeError) return scopeError
 
   const container = await createRequestContainer()
   try {
-<<<<<<< HEAD
-=======
     await requireTenantWideWriteAccess({
       container,
       userId: auth.sub,
       tenantId,
       features: ['notifications.manage'],
     })
-    const instanceConfig = await resolveNotificationDeliveryConfig(container)
-    if (!isAllowedNotificationAppUrl(parsed.data.appUrl, instanceConfig)) {
-      return NextResponse.json(
-        { error: t('notifications.delivery.settings.invalid', 'Invalid delivery settings') },
-        { status: 400 },
-      )
-    }
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
     const guarded = await runGuardedNotificationWrite(
       container,
       {
-        tenantId: auth.tenantId ?? actorTenantId ?? '',
+        tenantId,
         organizationId: auth.orgId ?? null,
         userId: auth.sub ?? null,
       },
@@ -125,12 +115,7 @@ export async function POST(req: Request) {
     if (!guarded.ok) return guarded.response
     return NextResponse.json({ ok: true, settings: guarded.result })
   } catch (error) {
-<<<<<<< HEAD
-=======
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
-    const conflict = notificationCrudErrorResponse(error)
-    if (conflict) return conflict
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
     return await toRouteErrorResponse(error, {
       request: req,
       module: 'notifications',

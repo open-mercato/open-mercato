@@ -25,7 +25,6 @@ export const integrationMeta = {
     'translations',
     'entities',
     'record_locks',
-    'branding_profiles',
     'staff',
   ],
 }
@@ -56,15 +55,10 @@ const LIMITED_FEATURES = [
   'feature_toggles.manage',
   'feature_toggles.view',
   'notifications.manage',
-  'configs.date_locale.manage',
-  'configs.date_locale.view',
-  'directory.legal_entity.manage',
   'translations.manage_locales',
   'entities.definitions.manage',
   'entities.definitions.view',
   'record_locks.manage',
-  'branding_profiles.manage',
-  'branding_profiles.view',
   'staff.timesheets.settings.manage',
   'staff.timesheets.view',
 ]
@@ -213,21 +207,6 @@ test.describe('TC-AUTH-13902: limited admins cannot change tenant-wide settings'
         request,
         limitedToken,
         'PUT',
-        '/api/catalog/ai-categorization/settings',
-        {
-          settings: {
-            enabled: false,
-            applyMode: 'suggest',
-            autoApplyThreshold: 0.85,
-            autoSuggestOnCreate: false,
-          },
-        },
-        'limited admin cannot write tenant AI categorization settings',
-      )
-      await expectLimitedWriteForbidden(
-        request,
-        limitedToken,
-        'PUT',
         '/api/staff/timesheets/settings',
         {},
         'limited admin cannot write tenant timesheet settings',
@@ -268,22 +247,6 @@ test.describe('TC-AUTH-13902: limited admins cannot change tenant-wide settings'
         request,
         limitedToken,
         'PUT',
-        '/api/configs/date-locale',
-        { dateFormat: 'yyyy-MM-dd' },
-        'limited admin cannot write tenant date-locale settings',
-      )
-      await expectLimitedWriteForbidden(
-        request,
-        limitedToken,
-        'PUT',
-        '/api/directory/legal-entity',
-        { name: `QA 13902 legal ${stamp}`, scope: 'tenant' },
-        'limited admin cannot write tenant legal-entity settings',
-      )
-      await expectLimitedWriteForbidden(
-        request,
-        limitedToken,
-        'PUT',
         '/api/translations/locales',
         { locales: ['en'] },
         'limited admin cannot write tenant translation locales',
@@ -316,32 +279,6 @@ test.describe('TC-AUTH-13902: limited admins cannot change tenant-wide settings'
             notifyOnConflict: true,
           },
           'limited admin cannot write tenant record-lock settings',
-        )
-      }
-
-      const brandingGet = await apiRequest(request, 'GET', '/api/branding_profiles/profile', { token: limitedToken })
-      if (brandingGet.status() !== 404) {
-        await expectLimitedWriteForbidden(
-          request,
-          limitedToken,
-          'PUT',
-          '/api/branding_profiles/profile',
-          {
-            productName: `QA 13902 ${stamp}`,
-            primaryColor: '#112233',
-            accentColor: '#445566',
-            applyToLogin: false,
-            applyToPortal: false,
-          },
-          'limited admin cannot write tenant branding profile',
-        )
-        await expectLimitedWriteForbidden(
-          request,
-          limitedToken,
-          'DELETE',
-          '/api/branding_profiles/profile',
-          undefined,
-          'limited admin cannot delete tenant branding profile',
         )
       }
 

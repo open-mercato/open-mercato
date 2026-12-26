@@ -34,12 +34,7 @@ import {
   alignCapturedAmountWithStatus,
   alignRefundedAmountWithStatus,
   assertCaptureWithinRemainingExact,
-<<<<<<< HEAD
-=======
-  assertNothingCapturedBeforeCancel,
   assertRefundWithinRemainingExact,
-  hasCapturedOrReservedFunds,
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
   releaseCaptureAmountExact,
   releaseRefundAmountExact,
   reserveCaptureAmountExact,

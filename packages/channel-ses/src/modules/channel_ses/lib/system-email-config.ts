@@ -6,6 +6,5 @@ export function registerSesSystemEmailConfigResolver(): void {
     providerKey: 'ses',
     isConfigured: () => Boolean(readSesEnvPreset()),
     resolveCredentials: ({ fromAddress }) => readSesEnvPreset() ?? { fromAddress },
-    usesOperatorCredentials: () => true,
   })
 }

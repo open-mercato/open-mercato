@@ -40,11 +40,6 @@
   "communication_channels.errors.reassignRedoConflict": "No se pudo rehacer esta reasignación de forma segura. Se conservó la asignación actual.",
   "communication_channels.errors.reassignUndoConflict": "Esta conversación se reasignó de nuevo después de este cambio. Se rechazó deshacer para conservar la asignación más reciente.",
   "communication_channels.errors.setPrimaryDisconnected": "Este canal está desconectado. Vuelve a conectarlo antes de establecerlo como principal.",
-<<<<<<< HEAD
-=======
-  "communication_channels.errors.setPrimaryUnsupportedType": "Solo los canales de correo electrónico pueden establecerse como principales.",
-  "communication_channels.errors.testSendOperatorOwnEmailOnly": "Los envíos de prueba en canales que usan credenciales de correo del operador solo pueden dirigirse a tu propia dirección de correo electrónico.",
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
   "communication_channels.errors.threadNotFound": "Hilo no encontrado",
   "communication_channels.errors.undoBlockedPrimaryConflict": "Otro canal es ahora el principal para este usuario. Configúralo como no principal antes de restaurar el canal desconectado como principal.",
   "communication_channels.infoPanel.aria": "Información del canal",

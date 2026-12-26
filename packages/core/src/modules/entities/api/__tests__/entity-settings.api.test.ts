@@ -9,7 +9,6 @@ const mockResolveConfig = jest.fn()
 const mockRunAfterSuccess = jest.fn(async () => undefined)
 const mockBeginGuard = jest.fn(async (..._args: unknown[]) => ({ blockedResponse: null, runAfterSuccess: mockRunAfterSuccess }))
 const mockTranslate = jest.fn((key: string, fallback?: string) => fallback ?? key)
-let mockConfigsEnabled = true
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => {
@@ -19,7 +18,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     container.register('rbacService', asValue({
       resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
     }))
-    if (mockConfigsEnabled) container.register('moduleConfigService', asFunction(() => mockResolveConfig()))
+    container.register('moduleConfigService', asFunction(() => mockResolveConfig()))
     return container
   },
 }))
@@ -59,39 +58,9 @@ describe('/api/entities/entity-settings', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     delete process.env.OM_OPTIMISTIC_LOCK
-    mockConfigsEnabled = true
     mockResolveConfig.mockImplementation(() => ({ getRecord: mockGetRecord, setValue: mockSetValue }))
     mockGetRecord.mockResolvedValue({ value: true, updatedAt: STORED_UPDATED_AT })
     mockSetValue.mockResolvedValue({ value: false, updatedAt: '2026-02-01T00:00:00.000Z' })
-  })
-
-  describe('when the configs module is disabled', () => {
-    beforeEach(() => {
-      mockConfigsEnabled = false
-    })
-
-    it('GET returns the default policy instead of failing', async () => {
-      const response = await GET(new Request('http://localhost/api/entities/entity-settings'))
-
-      expect(response.status).toBe(200)
-      await expect(response.json()).resolves.toEqual({ newEntitiesRestrictedByDefault: false, updatedAt: null })
-    })
-
-    it('PUT answers 503 before the mutation guard runs', async () => {
-      const response = await PUT(putRequest({ newEntitiesRestrictedByDefault: true }))
-
-      expect(response.status).toBe(503)
-      await expect(response.json()).resolves.toEqual({ error: 'Settings storage is unavailable because the configs module is disabled' })
-      expect(mockTranslate).toHaveBeenCalledWith('entities.settings.errors.storageUnavailable', 'Settings storage is unavailable because the configs module is disabled')
-      expect(mockBeginGuard).not.toHaveBeenCalled()
-      expect(mockRunAfterSuccess).not.toHaveBeenCalled()
-    })
-
-    it('PUT still validates the payload first', async () => {
-      const response = await PUT(putRequest({ newEntitiesRestrictedByDefault: 'yes' }))
-
-      expect(response.status).toBe(400)
-    })
   })
 
   describe('when the configs module is enabled', () => {

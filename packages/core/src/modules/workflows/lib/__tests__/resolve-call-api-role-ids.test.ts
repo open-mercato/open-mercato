@@ -2,20 +2,12 @@
  * @jest-environment node
  *
  * Regression tests for resolveCallApiRoleIds — the CALL_API role resolver
-<<<<<<< HEAD
- * must resolve roles from the workflow instance's triggering user
- * (metadata.initiatedBy) when available, and only fall back to the
- * definition author for instances with no human initiator. This prevents
- * privilege escalation where any user with `workflows.instances.create`
- * could run an admin-authored workflow's CALL_API step with admin roles.
-=======
  * must honor definition grants and otherwise use a manual initiator's roles.
  * Instances with no initiator, or with an unattended marker, must not fall
  * back to the author. Trigger/error-handler/process markers require a
  * definition grant. This prevents privilege escalation where any user with
  * `workflows.instances.create` could run an admin-authored workflow's
  * CALL_API step with admin roles.
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
  */
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -226,11 +218,7 @@ describe('resolveCallApiRoleIds', () => {
     expect(findOneCalls().some((call) => call.entity === 'User' && call.filter.id === AUTHOR_ID)).toBe(false)
   })
 
-<<<<<<< HEAD
-  test('falls back to the definition author for event-triggered instances with no initiator', async () => {
-=======
   test('refuses legacy instances with no initiator instead of using the author', async () => {
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
     setupCommonStubs({ authorRoleIds: ['role-admin'] })
 
     const result = await resolveCallApiRoleIds({}, {
@@ -382,9 +370,6 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
     expect(userId).toBe(PRINCIPAL_ID)
   })
 
-<<<<<<< HEAD
-  test('REGRESSION: without a grant, INVOKE_AGENT keeps the initiator → author chain', async () => {
-=======
   test('an event-triggered INVOKE_AGENT requires a provisioned workflow grant', async () => {
     const instance = {
       id: 'inst-event',
@@ -402,7 +387,6 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
   })
 
   test('REGRESSION: without a grant, INVOKE_AGENT uses the initiator and refuses a missing one', async () => {
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
     setupCommonStubs()
 
     expect(

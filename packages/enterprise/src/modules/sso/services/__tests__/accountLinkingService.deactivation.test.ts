@@ -107,6 +107,7 @@ describe('SCIM deactivation enforcement during account linking', () => {
       em as unknown as EntityManager,
       { resolve: () => ({ handleCallback: async () => payload }) } as never,
       accountLinkingService,
+      {} as never,
       authService as never,
       { invalidateUserCache: jest.fn() } as never,
     )

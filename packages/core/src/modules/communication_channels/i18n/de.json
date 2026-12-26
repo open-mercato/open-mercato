@@ -40,11 +40,6 @@
   "communication_channels.errors.reassignRedoConflict": "Diese Neuzuweisung konnte nicht sicher wiederholt werden. Die aktuelle Zuweisung wurde beibehalten.",
   "communication_channels.errors.reassignUndoConflict": "Diese Unterhaltung wurde nach dieser Änderung erneut zugewiesen. Das Rückgängigmachen wurde abgelehnt, damit die neuere Zuweisung erhalten bleibt.",
   "communication_channels.errors.setPrimaryDisconnected": "Dieser Kanal ist getrennt. Verbinde ihn erneut, bevor du ihn als primär festlegst.",
-<<<<<<< HEAD
-=======
-  "communication_channels.errors.setPrimaryUnsupportedType": "Nur E-Mail-Kanäle können als primär festgelegt werden.",
-  "communication_channels.errors.testSendOperatorOwnEmailOnly": "Test-E-Mails über Kanäle mit Betreiber-Zugangsdaten dürfen nur an Ihre eigene E-Mail-Adresse gesendet werden.",
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
   "communication_channels.errors.threadNotFound": "Thread nicht gefunden",
   "communication_channels.errors.undoBlockedPrimaryConflict": "Ein anderer Kanal ist jetzt für diesen Benutzer als primär festgelegt. Setze ihn auf nicht-primär, bevor du den getrennten Kanal wieder als primär festlegst.",
   "communication_channels.infoPanel.aria": "Kanalinfo",

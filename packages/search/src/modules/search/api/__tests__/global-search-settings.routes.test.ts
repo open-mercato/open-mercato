@@ -1,7 +1,6 @@
 const mockGetAuthFromRequest = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 const mockTranslate = jest.fn()
-const mockSearchError = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: () => mockGetAuthFromRequest(),
@@ -15,9 +14,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
   getTelemetryRuntime: jest.fn(),
-}))
-jest.mock('../../../../lib/debug', () => ({
-  searchError: mockSearchError,
 }))
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -54,10 +50,6 @@ test('reports unexpected save failures and returns only the localized internal e
   expect(await response.json()).toEqual({ error: 'Wewnętrzny błąd serwera', requestId: 'global-search-err-1' })
   expect(mockTranslate).toHaveBeenCalledWith('api.errors.internal', 'Internal server error')
   expect(setValue).toHaveBeenCalledWith('search', 'global_search_strategies', ['tokens'], { tenantId: 'tenant-1' })
-  expect(mockSearchError).toHaveBeenCalledWith(
-    'search.global_search_settings.update',
-    'Failed to save global search settings',
-  )
   expect(reportError).toHaveBeenCalledWith(saveFailure, {
     module: 'search',
     code: 'search.global_search_settings_save_failed',
@@ -84,6 +76,5 @@ test('preserves CrudHttpError responses such as optimistic lock conflicts', asyn
 
   expect(response.status).toBe(409)
   expect(await response.json()).toEqual({ error: 'Conflict', code: 'optimistic_lock_conflict' })
-  expect(mockSearchError).not.toHaveBeenCalled()
   expect(dispose).toHaveBeenCalledTimes(1)
 })

@@ -31,17 +31,12 @@ const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'moduleConfigService' && configsEnabled) return { getValue: getValueMock, setValue: setValueMock }
     if (name === 'cache') return cache
-<<<<<<< HEAD
-    if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
-=======
     if (name === 'rbacService') {
       return {
         userHasAllFeatures: userHasAllFeaturesMock,
-        getGrantedFeatures: getGrantedFeaturesMock,
         resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
       }
     }
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }

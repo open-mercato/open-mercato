@@ -99,29 +99,7 @@ describe('staff time tracking settings route', () => {
   beforeEach(() => {
     configStore.clear()
     setValueSpy.mockClear()
-<<<<<<< HEAD
     container.resolve.mockClear()
-=======
-    setTenantValuesSpy.mockClear()
-    container.resolve.mockReset()
-    container.resolve.mockImplementation((name: string) => {
-      if (name === 'moduleConfigService') return activeConfigService
-      if (name === 'em') return {}
-      if (name === 'rbacService') {
-        return {
-          getGrantedFeatures: async () => grantedFeatures,
-          userHasAllFeatures: async (_u: string, required: string[]) =>
-            required.every((feature: string) =>
-              (grantedFeatures ?? []).some((grant: string) =>
-                grant === '*' || grant === feature || (grant.endsWith('.*') && feature.startsWith(grant.slice(0, -1))),
-              ),
-            ),
-          resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
-        }
-      }
-      throw new Error(`[internal] Unexpected container resolve: ${name}`)
-    })
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
     registerMutationGuards([])
     grantedFeatures = ['staff.timesheets.view', 'staff.timesheets.settings.manage']
     authValue = { tenantId: tenantA, sub: userId, orgId: organizationId }
@@ -168,9 +146,9 @@ describe('staff time tracking settings route', () => {
   })
 
   it('rejects a caller limited to some organizations', async () => {
+    const originalResolve = container.resolve.getMockImplementation()
     container.resolve.mockImplementation((name: string) => {
-      if (name === 'moduleConfigService') return activeConfigService
-      if (name === 'em') return {}
+      if (name === 'moduleConfigService') return moduleConfigService
       if (name === 'rbacService') {
         return {
           getGrantedFeatures: async () => grantedFeatures,
@@ -180,10 +158,13 @@ describe('staff time tracking settings route', () => {
       }
       throw new Error(`[internal] Unexpected container resolve: ${name}`)
     })
-    const response = await PUT(putRequest(fullSettings))
-    expect(response.status).toBe(403)
-    expect(setTenantValuesSpy).not.toHaveBeenCalled()
-    expect(setValueSpy).not.toHaveBeenCalled()
+    try {
+      const response = await PUT(putRequest(fullSettings))
+      expect(response.status).toBe(403)
+      expect(setValueSpy).not.toHaveBeenCalled()
+    } finally {
+      if (originalResolve) container.resolve.mockImplementation(originalResolve)
+    }
   })
 
   it('round-trips a write through a subsequent read', async () => {
