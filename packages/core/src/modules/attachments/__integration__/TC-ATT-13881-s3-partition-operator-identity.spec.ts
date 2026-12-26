@@ -15,7 +15,7 @@ type PartitionItem = {
 }
 
 type StorageProviderCatalogResponse = {
-  providers?: Array<{ driverKey: string; status: string }>
+  items?: Array<{ driverKey: string; status: string }>
 }
 
 test.describe('TC-ATT-13881: S3 partition operator AWS identity restriction', () => {
@@ -61,7 +61,7 @@ test.describe('TC-ATT-13881: S3 partition operator AWS identity restriction', ()
       const catalogRes = await apiRequest(request, 'GET', '/api/storage-providers', adminOpts)
       expect(catalogRes.status()).toBe(200)
       const catalog = await readJsonSafe<StorageProviderCatalogResponse>(catalogRes)
-      const s3Entry = catalog?.providers?.find((p) => p.driverKey === 's3')
+      const s3Entry = catalog?.items?.find((p) => p.driverKey === 's3')
       const s3Ready = s3Entry?.status === 'ready'
 
       // 2. Always-active check on local driver: restricted credential fields cannot be smuggled into configJson
