@@ -36,7 +36,7 @@ function hasChangedDestination(
   incoming: Record<string, unknown>,
   existing: Record<string, unknown>,
 ): boolean {
-  const destinationKeys = new Set((schema?.fields ?? []).filter((field) => field.type === 'url').map((field) => field.key))
+  const destinationKeys = new Set((schema?.fields ?? []).filter((field) => field.type === 'url' || field.destination === true).map((field) => field.key))
   for (const key of new Set([...Object.keys(existing), ...Object.keys(incoming)])) {
     const normalizedKey = key
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')

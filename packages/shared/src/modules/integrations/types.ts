@@ -82,6 +82,11 @@ export interface IntegrationCredentialFieldBase {
   helpTextKey?: string
   helpDetails?: IntegrationCredentialWebhookHelp
   visibleWhen?: CredentialFieldVisibleWhen
+  /**
+   * Marks the field as part of where stored secrets are sent (e.g. a bucket or
+   * region). Changing it while keeping a masked secret requires re-entering the secret.
+   */
+  destination?: boolean
 }
 
 export interface IntegrationCredentialFieldText extends IntegrationCredentialFieldBase {
