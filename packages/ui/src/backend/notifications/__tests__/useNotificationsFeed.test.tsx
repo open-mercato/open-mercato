@@ -530,6 +530,27 @@ describe('useNotificationsSse transport', () => {
     expect(result.current.unreadCount).toBe(1)
   })
 
+  it('reconciles the global count when a burst during bulk read fills the visible page', async () => {
+    listItems = [makeNotification('existing')]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const response = deferApiResult()
+    jest.mocked(apiCallOrThrow).mockReturnValueOnce(response.promise)
+    const request = result.current.markAllRead()
+    await flushMicrotasks()
+    const arrivals = Array.from({ length: 51 }, (_, index) => makeNotification(`arrival-${index}`))
+    for (const notification of arrivals) deliverNotification(notification)
+    listItems = arrivals.slice().reverse().slice(0, 50)
+    unreadCountValue = arrivals.length
+    await act(async () => {
+      response.resolve({ ok: true, result: { ok: true } } as MockApiResult)
+      await request
+    })
+    expect(result.current.notifications).toEqual(listItems)
+    expect(result.current.unreadCount).toBe(51)
+  })
+
   it('restores a notification after a fresh list reports the provisional action was rolled back', async () => {
     const original = makeNotification('action', 'read')
     listItems = [{ ...original, status: 'actioned', actionTaken: 'accepted' }]

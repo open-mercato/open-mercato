@@ -92,7 +92,7 @@ export function useNotificationsFeed(
     dismiss,
     dismissUndo,
     undoDismiss,
-    markAllRead,
+    markAllRead: markCurrentItemsRead,
     markAsReadRef,
     dismissRef,
   } = useNotificationActions(notifications, setNotifications, setLocalUnreadCount, liveItemsRef)
@@ -267,6 +267,14 @@ export function useNotificationsFeed(
   React.useEffect(() => {
     fetchNotificationsRef.current = fetchNotifications
   }, [fetchNotifications])
+
+  const markAllRead = React.useCallback(async () => {
+    await markCurrentItemsRead()
+    const visible = liveItemsRef?.current
+    if (visible?.length === MAX_NOTIFICATIONS && visible.some((item) => item.status === 'unread')) {
+      await fetchNotifications()
+    }
+  }, [markCurrentItemsRead, liveItemsRef, fetchNotifications])
 
   const refresh = React.useCallback(() => {
     void fetchNotifications()
