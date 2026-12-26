@@ -52,9 +52,9 @@ Eliminate unconditional pre-`LIMIT` `LEFT JOIN entity_indexes AS ei` in `HybridQ
 
 ### Phase 1: Core HybridQueryEngine Path A & Path B1 Routing, Unit Tests & Docs
 
-- [ ] 1.1 Add Path A (pruned) and Path B1 (deferred) routing + dataShape telemetry in engine.ts
-- [ ] 1.2 Update Kysely test double, existing test assertions, and add unit tests in query_index/__tests__/
-- [ ] 1.3 Update hybrid-query-engine.mdx docs and stale comment in large-in-filter.pg.test.ts
+- [x] 1.1 Add Path A (pruned) and Path B1 (deferred) routing + dataShape telemetry in engine.ts — 43d7b245231
+- [x] 1.2 Update Kysely test double, existing test assertions, and add unit tests in query_index/__tests__/ — f231776deed
+- [x] 1.3 Update hybrid-query-engine.mdx docs and stale comment in large-in-filter.pg.test.ts — cf0e6ae16ac
 
 ### Phase 2: PostgreSQL Parity & EXPLAIN (ANALYZE, BUFFERS) Integration Suite
 
