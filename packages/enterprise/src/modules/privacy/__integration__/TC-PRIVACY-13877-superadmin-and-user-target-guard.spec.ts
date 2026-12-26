@@ -76,7 +76,6 @@ async function createOrgAdminActor(
 async function createVerifiedPrivacyRemovalRequest(input: {
   request: APIRequestContext
   token: string
-  tenantId?: string
   organizationId: string
   targetUserId: string
   cleanup: Cleanup
@@ -86,7 +85,6 @@ async function createVerifiedPrivacyRemovalRequest(input: {
     token: input.token,
     headers: { 'Idempotency-Key': reference },
     data: {
-      ...(input.tenantId ? { tenantId: input.tenantId } : {}),
       organizationId: input.organizationId,
       requestedRight: 'removal',
       controllerReference: reference,
@@ -152,17 +150,6 @@ test('TC-PRIVACY-13877: privacy module erasure returns 403 for org admin targeti
       roles: [superAdminRoleId],
     })
     cleanup.unshift(() => deleteUserIfExists(request, superToken, targetSuperAdminId))
-
-    const secondSuperEmail = `qa-prv-13877-sa2-${randomUUID().slice(0, 8)}@example.com`
-    const secondSuperPassword = `Aa123!${randomUUID()}`
-    const secondSuperId = await createUserFixture(request, superToken, {
-      email: secondSuperEmail,
-      password: secondSuperPassword,
-      organizationId: orgA.id,
-      roles: [superAdminRoleId],
-    })
-    cleanup.unshift(() => deleteUserIfExists(request, superToken, secondSuperId))
-    const secondSuperToken = await getAuthToken(request, secondSuperEmail, secondSuperPassword)
 
     const basicRoleId = await createRoleFixture(request, superToken, {
       name: `qa-prv-13877-basic-${randomUUID().slice(0, 12)}`,
@@ -366,26 +353,59 @@ test('TC-PRIVACY-13877: privacy module erasure returns 403 for org admin targeti
     await drainIntegrationQueue('data-exit-run')
     expect((await getRunDetail(request, superToken, validRunId)).body?.run.status).toBe('completed')
 
-    // 5. Approve & retry parity in privacy module: superadmin submits pending removal of targetSuperAdminId,
-    //    org admin gets 403 on /actions/approve and /actions/retry, second superadmin approves cleanly
-    await requireTwoPersonErasureApproval(orgA.tenantId, cleanup)
+    // 5. Approve & retry parity in a fresh tenant where requireTwoPersonErasureApproval is seeded
+    //    BEFORE any data_exit/privacy call (avoids moduleConfigService negative cache from earlier steps).
+    const approvalOrg = await createIsolatedErasureOrganization(request, superToken, cleanup)
+    await requireTwoPersonErasureApproval(approvalOrg.tenantId, cleanup)
+
+    const approvalOrgAdmin = await createOrgAdminActor(request, superToken, approvalOrg, sharedFeatures, cleanup)
+    const approvalSaRoleId = await createSuperAdminRoleFixture(request, superToken, approvalOrg.tenantId, cleanup)
+    const approvalTargetSaId = await createUserFixture(request, superToken, {
+      email: `qa-prv-13877-sa-approval-target-${randomUUID().slice(0, 8)}@example.com`,
+      password: `Aa123!${randomUUID()}`,
+      organizationId: approvalOrg.id,
+      roles: [approvalSaRoleId],
+    })
+    cleanup.unshift(() => deleteUserIfExists(request, superToken, approvalTargetSaId))
+
+    const approvalSecondSaEmail = `qa-prv-13877-sa-approval-approver-${randomUUID().slice(0, 8)}@example.com`
+    const approvalSecondSaPassword = `Aa123!${randomUUID()}`
+    const approvalSecondSaId = await createUserFixture(request, superToken, {
+      email: approvalSecondSaEmail,
+      password: approvalSecondSaPassword,
+      organizationId: approvalOrg.id,
+      roles: [approvalSaRoleId],
+    })
+    cleanup.unshift(() => deleteUserIfExists(request, superToken, approvalSecondSaId))
+    const approvalSecondSaToken = await getAuthToken(request, approvalSecondSaEmail, approvalSecondSaPassword)
+
+    const approvalReq = await createVerifiedPrivacyRemovalRequest({
+      request,
+      token: approvalOrgAdmin.token,
+      organizationId: approvalOrg.id,
+      targetUserId: approvalTargetSaId,
+      cleanup,
+    })
 
     const saPreviewRes = await apiRequest(
       request,
       'POST',
-      `/api/privacy/requests/${superAdminReq.requestId}/actions/preview`,
+      `/api/privacy/requests/${approvalReq.requestId}/actions/preview`,
       { token: superToken, data: { action: 'anonymize' } },
     )
     expect(saPreviewRes.status()).toBe(200)
-    const saPreview = (await readJsonSafe<{ planReference: string }>(saPreviewRes))!
+    const saPreview = (await readJsonSafe<{ planReference: string; requiresIndependentApproval: boolean }>(
+      saPreviewRes,
+    ))!
+    expect(saPreview.requiresIndependentApproval).toBe(true)
 
     const saReviewRes = await apiRequest(
       request,
       'POST',
-      `/api/privacy/requests/${superAdminReq.requestId}/actions/review`,
+      `/api/privacy/requests/${approvalReq.requestId}/actions/review`,
       {
         token: superToken,
-        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: superAdminReq.updatedAt },
+        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: approvalReq.updatedAt },
         data: { action: 'anonymize', planReference: saPreview.planReference },
       },
     )
@@ -397,7 +417,7 @@ test('TC-PRIVACY-13877: privacy module erasure returns 403 for org admin targeti
     const saConfirmRes = await apiRequest(
       request,
       'POST',
-      `/api/privacy/requests/${superAdminReq.requestId}/actions/confirm`,
+      `/api/privacy/requests/${approvalReq.requestId}/actions/confirm`,
       {
         token: superToken,
         headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: saReview.requestVersion },
@@ -405,18 +425,17 @@ test('TC-PRIVACY-13877: privacy module erasure returns 403 for org admin targeti
       },
     )
     expect(saConfirmRes.status()).toBe(202)
-    const saRunId = expectId(
-      (await readJsonSafe<{ runId?: string }>(saConfirmRes))?.runId,
-      'Expected superadmin privacy erasure run ID',
-    )
+    const saConfirmed = (await readJsonSafe<{ runId?: string; linkedRunStatus?: string }>(saConfirmRes))!
+    const saRunId = expectId(saConfirmed.runId, 'Expected superadmin privacy erasure run ID')
     cleanup.unshift(() => cleanupRun(request, superToken, saRunId))
+    expect(saConfirmed.linkedRunStatus).toBe('pending_approval')
 
     // Org admin cannot approve linked superadmin erasure run
     const orgApproveRes = await apiRequest(
       request,
       'POST',
-      `/api/privacy/requests/${superAdminReq.requestId}/actions/approve`,
-      { token: orgAdmin.token, data: { runId: saRunId, approvalProof: 'v1.any.proof' } },
+      `/api/privacy/requests/${approvalReq.requestId}/actions/approve`,
+      { token: approvalOrgAdmin.token, data: { runId: saRunId, approvalProof: 'v1.any.proof' } },
     )
     expect(orgApproveRes.status()).toBe(403)
     expect(await readJsonSafe(orgApproveRes)).toMatchObject({ code: 'approval_forbidden' })
@@ -425,14 +444,14 @@ test('TC-PRIVACY-13877: privacy module erasure returns 403 for org admin targeti
     await withClient(async (client) => {
       await client.query("update data_exit_runs set status = 'incomplete' where id = $1", [saRunId])
       await client.query("update privacy_requests set linked_run_status = 'incomplete' where id = $1", [
-        superAdminReq.requestId,
+        approvalReq.requestId,
       ])
     })
     const orgRetryRes = await apiRequest(
       request,
       'POST',
-      `/api/privacy/requests/${superAdminReq.requestId}/actions/retry`,
-      { token: orgAdmin.token, data: { runId: saRunId } },
+      `/api/privacy/requests/${approvalReq.requestId}/actions/retry`,
+      { token: approvalOrgAdmin.token, data: { runId: saRunId } },
     )
     expect(orgRetryRes.status()).toBe(403)
     expect(await readJsonSafe(orgRetryRes)).toMatchObject({ code: 'forbidden' })
@@ -441,14 +460,14 @@ test('TC-PRIVACY-13877: privacy module erasure returns 403 for org admin targeti
     await withClient(async (client) => {
       await client.query("update data_exit_runs set status = 'pending_approval' where id = $1", [saRunId])
       await client.query("update privacy_requests set linked_run_status = 'pending_approval' where id = $1", [
-        superAdminReq.requestId,
+        approvalReq.requestId,
       ])
     })
     const secondSaPreviewRes = await apiRequest(
       request,
       'POST',
       `/api/data_exit/runs/${saRunId}/approval-preview`,
-      { token: secondSuperToken, data: {} },
+      { token: approvalSecondSaToken, data: {} },
     )
     expect(secondSaPreviewRes.status()).toBe(200)
     const secondSaPreview = (await readJsonSafe<{ planHash: string }>(secondSaPreviewRes))!
@@ -456,8 +475,8 @@ test('TC-PRIVACY-13877: privacy module erasure returns 403 for org admin targeti
     const secondSaApproveRes = await apiRequest(
       request,
       'POST',
-      `/api/privacy/requests/${superAdminReq.requestId}/actions/approve`,
-      { token: secondSuperToken, data: { runId: saRunId, approvalProof: secondSaPreview.planHash } },
+      `/api/privacy/requests/${approvalReq.requestId}/actions/approve`,
+      { token: approvalSecondSaToken, data: { runId: saRunId, approvalProof: secondSaPreview.planHash } },
     )
     expect(secondSaApproveRes.status()).toBe(200)
     await drainIntegrationQueue('data-exit-run')

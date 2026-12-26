@@ -8,6 +8,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { PrivacySubject } from '@open-mercato/shared/modules/privacy'
+import type { SubjectErasurePreviewBlocker } from './subjectErasurePlanner'
 import { DataExitError } from './tableJsonExporter'
 
 const AUTH_USER_SUBJECT_KIND = 'auth:user'
@@ -54,12 +55,12 @@ export function extractAuthUserTargetIds(input: {
   const ids = new Set<string>()
   for (const subject of input.subjects ?? []) {
     if (subject.kind !== AUTH_USER_SUBJECT_KIND) continue
-    const trimmed = typeof subject.id === 'string' ? subject.id.trim() : ''
+    const trimmed = typeof subject.id === 'string' ? subject.id.trim().toLowerCase() : ''
     if (UUID_RE.test(trimmed)) ids.add(trimmed)
   }
   for (const key of input.subjectKeys ?? []) {
     if (typeof key !== 'string' || !key.startsWith(AUTH_USER_SUBJECT_KEY_PREFIX)) continue
-    const trimmed = key.slice(AUTH_USER_SUBJECT_KEY_PREFIX.length).trim()
+    const trimmed = key.slice(AUTH_USER_SUBJECT_KEY_PREFIX.length).trim().toLowerCase()
     if (UUID_RE.test(trimmed)) ids.add(trimmed)
   }
   return Array.from(ids)
@@ -124,10 +125,14 @@ async function resolveAllowedOrganizationIds(input: {
 }): Promise<string[] | null> {
   const hasAclRestriction = !isUnrestrictedOrgList(input.aclOrganizations)
   const hasOperatorRestriction = !isUnrestrictedOrgList(input.operatorAllowedOrganizations)
+  const resolveBoundFeatureAccess = input.rbacService.resolveFeatureOrganizationAccessWithEntityManager
+  const hasFeatureAccessResolver =
+    typeof resolveBoundFeatureAccess === 'function' ||
+    typeof input.rbacService.resolveFeatureOrganizationAccess === 'function'
   const needsFeatureCheck =
     Boolean(input.requiredFeatures?.length) &&
     Boolean(input.actorTenantId) &&
-    typeof input.rbacService.resolveFeatureOrganizationAccess === 'function'
+    hasFeatureAccessResolver
 
   let tenantOrgs: TenantOrganizationRow[] | null = null
   let tenantOrgsLoaded = false
@@ -152,11 +157,20 @@ async function resolveAllowedOrganizationIds(input: {
   }
 
   if (needsFeatureCheck) {
-    const featureAccess = await input.rbacService.resolveFeatureOrganizationAccess(
-      input.actorUserId,
-      input.requiredFeatures!,
-      { tenantId: input.actorTenantId },
-    )
+    const featureAccess =
+      typeof resolveBoundFeatureAccess === 'function'
+        ? await resolveBoundFeatureAccess.call(
+            input.rbacService,
+            input.em,
+            input.actorUserId,
+            input.requiredFeatures!,
+            { tenantId: input.actorTenantId },
+          )
+        : await input.rbacService.resolveFeatureOrganizationAccess(
+            input.actorUserId,
+            input.requiredFeatures!,
+            { tenantId: input.actorTenantId },
+          )
     if (!featureAccess.unrestricted) {
       const orgs = await ensureTenantOrgs()
       if (orgs !== null && typeof featureAccess.filterOrganizationIds === 'function') {
@@ -183,7 +197,7 @@ function extractCrudHttpErrorMessage(body: unknown): string | undefined {
  * Enforces the same super-admin protection and tenant/organization user target
  * access checks used by `auth` user deletion (`assertActorCanModifySuperAdminUserTarget`
  * and `assertActorCanAccessUserTarget`) for every `auth:user` subject entering
- * Data Exit or Privacy subject erasure preview, submit, approve, or retry.
+ * Data Exit or Privacy subject erasure preview, submit, approve, reject, or retry.
  */
 export async function assertOperatorCanEraseAuthUserTargets(
   input: AssertOperatorCanEraseAuthUserTargetsInput,
@@ -226,18 +240,17 @@ export async function assertOperatorCanEraseAuthUserTargets(
         })
 
   const actorIsSuperAdmin = !apiKey && acl?.isSuperAdmin === true
+  if (actorIsSuperAdmin) return
 
-  const allowedIds = actorIsSuperAdmin
-    ? null
-    : await resolveAllowedOrganizationIds({
-        em: guardEm,
-        rbacService,
-        actorUserId,
-        actorTenantId,
-        aclOrganizations: acl?.organizations,
-        operatorAllowedOrganizations: input.operator.allowedOrganizationIds,
-        requiredFeatures: input.requiredFeatures,
-      })
+  const allowedIds = await resolveAllowedOrganizationIds({
+    em: guardEm,
+    rbacService,
+    actorUserId,
+    actorTenantId,
+    aclOrganizations: acl?.organizations,
+    operatorAllowedOrganizations: input.operator.allowedOrganizationIds,
+    requiredFeatures: input.requiredFeatures,
+  })
 
   for (const targetUserId of targetUserIds) {
     try {
@@ -245,7 +258,7 @@ export async function assertOperatorCanEraseAuthUserTargets(
         em: guardEm,
         rbacService,
         actorUserId,
-        actorIsSuperAdmin,
+        actorIsSuperAdmin: false,
         tenantId: actorTenantId,
         organizationId: actorOrganizationId,
         targetUserId,
@@ -254,7 +267,7 @@ export async function assertOperatorCanEraseAuthUserTargets(
         em: guardEm,
         rbacService,
         actorUserId,
-        actorIsSuperAdmin,
+        actorIsSuperAdmin: false,
         tenantId: actorTenantId,
         organizationId: actorOrganizationId,
         organizationScope: { allowedIds },
@@ -271,4 +284,75 @@ export async function assertOperatorCanEraseAuthUserTargets(
       throw error
     }
   }
+}
+
+/**
+ * Worker-side preflight TOCTOU guard: before locking or mutating any data,
+ * re-verifies that the originating requester (and independent approver, when
+ * present) is still authorized to erase every `auth:user` target — blocking
+ * targets promoted to superadmin or moved outside the caller's organizations
+ * after submission/approval.
+ */
+export async function verifyWorkerAuthUserErasureTargets(input: {
+  container: AwilixContainer
+  em: EntityManager
+  tenantId: string
+  organizationId: string | null
+  requestedByUserId: string | null
+  approvedByUserId: string | null
+  subjects?: ReadonlyArray<Pick<PrivacySubject, 'kind' | 'id'>>
+  subjectKeys?: readonly string[]
+  requiredFeatures?: readonly string[]
+}): Promise<SubjectErasurePreviewBlocker[]> {
+  const targetUserIds = extractAuthUserTargetIds({
+    subjects: input.subjects,
+    subjectKeys: input.subjectKeys,
+  })
+  if (targetUserIds.length === 0) return []
+
+  const actorIds = Array.from(
+    new Set(
+      [input.requestedByUserId, input.approvedByUserId]
+        .map((id) => normalizeNullableString(id))
+        .filter((id): id is string => id !== null),
+    ),
+  )
+
+  const makeBlockers = (): SubjectErasurePreviewBlocker[] =>
+    targetUserIds.map((id) => ({
+      classId: 'auth.users',
+      moduleId: 'auth',
+      table: 'users',
+      count: 1,
+      reason: 'protected_principal',
+      subject: { kind: AUTH_USER_SUBJECT_KIND, id },
+      retainedUntil: null,
+      canFallbackAnonymize: false,
+      detailKey: 'data_exit.erasure.blockers.protectedPrincipal',
+    }))
+
+  if (actorIds.length === 0) return makeBlockers()
+
+  for (const actorUserId of actorIds) {
+    try {
+      await assertOperatorCanEraseAuthUserTargets({
+        container: input.container,
+        em: input.em,
+        operator: {
+          actorUserId,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        },
+        subjects: targetUserIds.map((id) => ({ kind: AUTH_USER_SUBJECT_KIND, id })),
+        requiredFeatures: input.requiredFeatures,
+      })
+    } catch (error) {
+      if (error instanceof DataExitError && (error.code === 'erasure_forbidden' || error.code === 'not_found')) {
+        return makeBlockers()
+      }
+      throw error
+    }
+  }
+
+  return []
 }

@@ -97,7 +97,7 @@ test('TC-DXERASURE-13877: org admin gets 403 erasing superadmin or out-of-org/or
     ]
     const orgAdmin = await createOrgAdminActor(request, superToken, orgA, orgAdminFeatures, cleanup)
 
-    // Disposable superadmin in orgA (and a second superadmin so two-person approval can also be tested)
+    // Disposable superadmin in orgA
     const superAdminRoleId = await createSuperAdminRoleFixture(request, superToken, orgA.tenantId, cleanup)
     const targetSuperAdminEmail = `qa-13877-sa-target-${randomUUID().slice(0, 8)}@example.com`
     const targetSuperAdminPassword = `Aa123!${randomUUID()}`
@@ -108,17 +108,6 @@ test('TC-DXERASURE-13877: org admin gets 403 erasing superadmin or out-of-org/or
       roles: [superAdminRoleId],
     })
     cleanup.unshift(() => deleteUserIfExists(request, superToken, targetSuperAdminId))
-
-    const secondSuperAdminEmail = `qa-13877-sa-approver-${randomUUID().slice(0, 8)}@example.com`
-    const secondSuperAdminPassword = `Aa123!${randomUUID()}`
-    const secondSuperAdminId = await createUserFixture(request, superToken, {
-      email: secondSuperAdminEmail,
-      password: secondSuperAdminPassword,
-      organizationId: orgA.id,
-      roles: [superAdminRoleId],
-    })
-    cleanup.unshift(() => deleteUserIfExists(request, superToken, secondSuperAdminId))
-    const secondSuperToken = await getAuthToken(request, secondSuperAdminEmail, secondSuperAdminPassword)
 
     // Regular non-superadmin users: in orgA, in orgB, and org-less tenant-wide (organization_id = null)
     const basicRoleId = await createRoleFixture(request, superToken, {
@@ -269,17 +258,39 @@ test('TC-DXERASURE-13877: org admin gets 403 erasing superadmin or out-of-org/or
     await drainIntegrationQueue('data-exit-run')
     expect((await getRunDetail(request, superToken, validOrgRunId)).body?.run.status).toBe('completed')
 
-    // 5. Two-person approval & retry: superadmin submits pending erasure of targetSuperAdminId in orgA,
-    //    org admin gets 403 on approval-preview, approve, and retry; second superadmin succeeds.
-    await requireTwoPersonErasureApproval(orgA.tenantId, cleanup)
+    // 5. Two-person approval & retry in a fresh tenant where requireTwoPersonErasureApproval is seeded
+    //    BEFORE any data_exit call (avoids moduleConfigService negative cache from earlier steps).
+    const approvalOrg = await createIsolatedErasureOrganization(request, superToken, cleanup)
+    await requireTwoPersonErasureApproval(approvalOrg.tenantId, cleanup)
+
+    const approvalOrgAdmin = await createOrgAdminActor(request, superToken, approvalOrg, orgAdminFeatures, cleanup)
+    const approvalSaRoleId = await createSuperAdminRoleFixture(request, superToken, approvalOrg.tenantId, cleanup)
+    const approvalTargetSaId = await createUserFixture(request, superToken, {
+      email: `qa-13877-sa-approval-target-${randomUUID().slice(0, 8)}@example.com`,
+      password: `Aa123!${randomUUID()}`,
+      organizationId: approvalOrg.id,
+      roles: [approvalSaRoleId],
+    })
+    cleanup.unshift(() => deleteUserIfExists(request, superToken, approvalTargetSaId))
+
+    const approvalSecondSaEmail = `qa-13877-sa-approval-approver-${randomUUID().slice(0, 8)}@example.com`
+    const approvalSecondSaPassword = `Aa123!${randomUUID()}`
+    const approvalSecondSaId = await createUserFixture(request, superToken, {
+      email: approvalSecondSaEmail,
+      password: approvalSecondSaPassword,
+      organizationId: approvalOrg.id,
+      roles: [approvalSaRoleId],
+    })
+    cleanup.unshift(() => deleteUserIfExists(request, superToken, approvalSecondSaId))
+    const approvalSecondSaToken = await getAuthToken(request, approvalSecondSaEmail, approvalSecondSaPassword)
 
     const saPreviewRes = await apiRequest(request, 'POST', '/api/data_exit/subjects/erasure/preview', {
       token: superToken,
       data: {
-        tenantId: orgA.tenantId,
-        organizationId: orgA.id,
+        tenantId: approvalOrg.tenantId,
+        organizationId: approvalOrg.id,
         mode: 'anonymize',
-        target: { subjects: [{ kind: 'auth:user', id: targetSuperAdminId }] },
+        target: { subjects: [{ kind: 'auth:user', id: approvalTargetSaId }] },
       },
     })
     expect(saPreviewRes.status()).toBe(200)
@@ -291,42 +302,47 @@ test('TC-DXERASURE-13877: org admin gets 403 erasing superadmin or out-of-org/or
     const saSubmitRes = await apiRequest(request, 'POST', '/api/data_exit/subjects/erasure', {
       token: superToken,
       data: {
-        tenantId: orgA.tenantId,
-        organizationId: orgA.id,
+        tenantId: approvalOrg.tenantId,
+        organizationId: approvalOrg.id,
         mode: 'anonymize',
-        target: { subjects: [{ kind: 'auth:user', id: targetSuperAdminId }] },
+        target: { subjects: [{ kind: 'auth:user', id: approvalTargetSaId }] },
         planHash: saPreview.planHash,
         confirmationText: saPreview.confirmationPhrase,
       },
     })
     expect(saSubmitRes.status()).toBe(202)
-    const saRunId = expectId(
-      (await readJsonSafe<{ runId?: string }>(saSubmitRes))?.runId,
-      'Expected superadmin erasure run ID',
-    )
+    const saSubmitted = (await readJsonSafe<{ runId?: string; status?: string }>(saSubmitRes))!
+    const saRunId = expectId(saSubmitted.runId, 'Expected superadmin erasure run ID')
     cleanup.unshift(() => cleanupRun(request, superToken, saRunId))
+    expect(saSubmitted.status).toBe('pending_approval')
 
-    // Org admin cannot approval-preview or approve the pending superadmin erasure run
+    // Org admin cannot approval-preview, approve, or reject the pending superadmin erasure run
     const orgApprovalPreviewRes = await apiRequest(
       request,
       'POST',
       `/api/data_exit/runs/${saRunId}/approval-preview`,
-      { token: orgAdmin.token, data: {} },
+      { token: approvalOrgAdmin.token, data: {} },
     )
     expect(orgApprovalPreviewRes.status()).toBe(403)
 
     const orgApproveRes = await apiRequest(request, 'POST', `/api/data_exit/runs/${saRunId}/approve`, {
-      token: orgAdmin.token,
+      token: approvalOrgAdmin.token,
       data: { freshPlanHash: saPreview.planHash, confirmationText: saPreview.confirmationPhrase },
     })
     expect(orgApproveRes.status()).toBe(403)
+
+    const orgRejectRes = await apiRequest(request, 'POST', `/api/data_exit/runs/${saRunId}/reject`, {
+      token: approvalOrgAdmin.token,
+      data: { reasonCode: 'other' },
+    })
+    expect(orgRejectRes.status()).toBe(403)
 
     // Simulate incomplete state and verify org admin cannot retry the superadmin erasure run either
     await withClient((client) =>
       client.query("update data_exit_runs set status = 'incomplete' where id = $1", [saRunId]),
     )
     const orgRetryRes = await apiRequest(request, 'POST', `/api/data_exit/runs/${saRunId}/retry`, {
-      token: orgAdmin.token,
+      token: approvalOrgAdmin.token,
       data: {},
     })
     expect(orgRetryRes.status()).toBe(403)
@@ -339,7 +355,7 @@ test('TC-DXERASURE-13877: org admin gets 403 erasing superadmin or out-of-org/or
       request,
       'POST',
       `/api/data_exit/runs/${saRunId}/approval-preview`,
-      { token: secondSuperToken, data: {} },
+      { token: approvalSecondSaToken, data: {} },
     )
     expect(secondSaApprovalPreviewRes.status()).toBe(200)
     const secondSaApprovalPreview = (await readJsonSafe<{ planHash: string; confirmationPhrase: string }>(
@@ -347,7 +363,7 @@ test('TC-DXERASURE-13877: org admin gets 403 erasing superadmin or out-of-org/or
     ))!
 
     const secondSaApproveRes = await apiRequest(request, 'POST', `/api/data_exit/runs/${saRunId}/approve`, {
-      token: secondSuperToken,
+      token: approvalSecondSaToken,
       data: {
         freshPlanHash: secondSaApprovalPreview.planHash,
         confirmationText: secondSaApprovalPreview.confirmationPhrase,
@@ -361,16 +377,16 @@ test('TC-DXERASURE-13877: org admin gets 403 erasing superadmin or out-of-org/or
     const targetRow = await withClient((client) =>
       client.query<{ anonymized_at: Date | null }>(
         'select anonymized_at from users where id = $1',
-        [targetSuperAdminId],
+        [approvalTargetSaId],
       ),
     )
     expect(targetRow.rows[0]?.anonymized_at).not.toBeNull()
 
-    // Ensure other-org and org-less targets remain completely untouched
+    // Ensure original orgA superadmin, other-org, and org-less targets remain completely untouched
     const untouchedRows = await withClient((client) =>
       client.query<{ id: string; anonymized_at: Date | null; deleted_at: Date | null }>(
         'select id, anonymized_at, deleted_at from users where id = any($1::uuid[])',
-        [[otherOrgUserId, orglessUserId]],
+        [[targetSuperAdminId, otherOrgUserId, orglessUserId]],
       ),
     )
     for (const row of untouchedRows.rows) {

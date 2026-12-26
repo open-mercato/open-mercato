@@ -98,6 +98,7 @@ export type ErasureExecutorDeps = {
   resolveHandler?: (dataClass: RegisteredPrivacyClass) => PrivacyOperationHandler | null
   now?: () => Date
   config?: DataExitRuntimeConfig
+  verifyPreflightTargets?: () => Promise<SubjectErasurePreviewBlocker[]>
   beginEffects?: (checkpoint: DataExitErasureCheckpoint) => Promise<boolean>
   ownerReceiptTransaction?: (receiptId: string) => PrivacyEraseReceiptTransaction
   onCheckpoint?: (state: {
@@ -425,6 +426,22 @@ export async function executeSubjectErasure(
     Object.keys(checkpoint.ownerReceipts?.lock ?? {}).length,
   )
   if (!hasOwnerReceipts && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0) {
+    const targetAuthBlockers = deps.verifyPreflightTargets ? await deps.verifyPreflightTargets() : []
+    if (targetAuthBlockers.length > 0) {
+      const effectsUncertain = checkpoint.effectsStarted === true
+      return {
+        status: effectsUncertain ? 'incomplete' : 'refused',
+        items: orderedItemArray(),
+        checkpoint,
+        scrubbedSubjectRequest: effectsUncertain ? null : scrubSubjectRequestPii(input.subjectRequest),
+        report: null,
+        reportExpiresAt: effectsUncertain ? erasureReportExpiry(config, nowFn()) : null,
+        blockers: targetAuthBlockers,
+        errorCode: 'erasure_refused_preflight',
+        totals: { deleted: 0, anonymized: 0, retained: 0, files: 0, records: 0 },
+      }
+    }
+
     const preflight = await previewSubjectErasure(
       {
         container: deps.container,

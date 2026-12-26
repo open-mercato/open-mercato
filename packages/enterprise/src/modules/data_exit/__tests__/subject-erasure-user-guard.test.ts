@@ -5,7 +5,11 @@ import * as apiContextMod from '../lib/apiContext'
 import { createDataExitSubjectErasureDelegate } from '../lib/subjectErasureDelegate'
 import * as subjectErasureServiceMod from '../lib/subjectErasureService'
 import { createDataExitSubjectErasureService } from '../lib/subjectErasureService'
-import { assertOperatorCanEraseAuthUserTargets } from '../lib/subjectErasureUserGuard'
+import {
+  assertOperatorCanEraseAuthUserTargets,
+  extractAuthUserTargetIds,
+  verifyWorkerAuthUserErasureTargets,
+} from '../lib/subjectErasureUserGuard'
 import { buildSubjectPrivacyRegistry } from '../lib/subjectRegistry'
 import { POST as previewPost } from '../api/subjects/erasure/preview/route'
 import { POST as submitPost } from '../api/subjects/erasure/route'
@@ -13,6 +17,7 @@ import { POST as batchPreviewPost } from '../api/subjects/erasure/batch/preview/
 import { POST as batchSubmitPost } from '../api/subjects/erasure/batch/route'
 import { POST as approvalPreviewPost } from '../api/runs/[id]/approval-preview/route'
 import { POST as approvePost } from '../api/runs/[id]/approve/route'
+import { POST as rejectPost } from '../api/runs/[id]/reject/route'
 import { POST as retryPost } from '../api/runs/[id]/retry/route'
 import type { DataExitRun } from '../data/entities'
 import type { DataExitSubjectActor } from '../../../lib/data-exit-subject-contract'
@@ -746,5 +751,129 @@ describe('subject erasure auth:user target guards (#13877)', () => {
     )
     expect(resRetry.status).toBe(403)
     expect(await resRetry.json()).toMatchObject({ code: 'erasure_forbidden' })
+
+    loadRunSpy.mockResolvedValue(pendingRun)
+    const resReject = await rejectPost(
+      new Request(`http://localhost/api/data_exit/runs/${RUN_ID}/reject`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reasonCode: 'other' }),
+      }),
+      { params: Promise.resolve({ id: RUN_ID }) },
+    )
+    expect(resReject.status).toBe(403)
+    expect(await resReject.json()).toMatchObject({ code: 'erasure_forbidden' })
+  })
+
+  it('prefers transaction-bound resolveFeatureOrganizationAccessWithEntityManager and deduplicates mixed-case UUIDs', async () => {
+    const { container, em, rbacService } = createGuardHarness()
+    const boundFeatureSpy = jest.fn(async () => ({
+      unrestricted: false,
+      filterOrganizationIds: (orgs: Array<{ id: string }>) => orgs.filter((o) => o.id === ORG_A).map((o) => o.id),
+    }))
+    ;(rbacService as Record<string, unknown>).resolveFeatureOrganizationAccessWithEntityManager = boundFeatureSpy
+
+    expect(
+      extractAuthUserTargetIds({
+        subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_A.toUpperCase() }],
+        subjectKeys: [`subject:auth:user:${TARGET_USER_ORG_A.toLowerCase()}`],
+      }),
+    ).toEqual([TARGET_USER_ORG_A.toLowerCase()])
+
+    await expect(
+      assertOperatorCanEraseAuthUserTargets({
+        container,
+        em,
+        operator: {
+          actorUserId: MIXED_ROLE_ADMIN_ID,
+          actorTenantId: TENANT_A,
+          actorOrganizationId: ORG_A,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+        },
+        subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_B }],
+        requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+      }),
+    ).rejects.toMatchObject({ code: 'erasure_forbidden' })
+
+    expect(boundFeatureSpy).toHaveBeenCalledTimes(1)
+    expect(rbacService.resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+  })
+
+  it('refuses worker execution on preflight TOCTOU when target was promoted to superadmin or moved out of org after submission', async () => {
+    const { container, em } = createGuardHarness()
+
+    // Non-superadmin requester targeting a user who is now a superadmin -> blocked before any lock/write
+    const promotedBlockers = await verifyWorkerAuthUserErasureTargets({
+      container,
+      em,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      requestedByUserId: ORG_ADMIN_ID,
+      approvedByUserId: null,
+      subjects: [{ kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A }],
+      requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+    })
+    expect(promotedBlockers).toEqual([
+      expect.objectContaining({
+        classId: 'auth.users',
+        reason: 'protected_principal',
+        subject: { kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A },
+        canFallbackAnonymize: false,
+      }),
+    ])
+
+    // Non-superadmin requester targeting a user now in another org -> blocked
+    const movedBlockers = await verifyWorkerAuthUserErasureTargets({
+      container,
+      em,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      requestedByUserId: ORG_ADMIN_ID,
+      approvedByUserId: null,
+      subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_B }],
+      requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+    })
+    expect(movedBlockers).toHaveLength(1)
+
+    // Superadmin requester with non-superadmin approver targeting a superadmin -> blocked
+    const mixedApprovalBlockers = await verifyWorkerAuthUserErasureTargets({
+      container,
+      em,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      requestedByUserId: SUPERADMIN_ACTOR_ID,
+      approvedByUserId: SECOND_ORG_ADMIN_ID,
+      subjects: [{ kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A }],
+      requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+    })
+    expect(mixedApprovalBlockers).toHaveLength(1)
+
+    // Valid controls: superadmin requester for superadmin, org admin requester for in-org non-superadmin -> empty blockers
+    await expect(
+      verifyWorkerAuthUserErasureTargets({
+        container,
+        em,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        requestedByUserId: SUPERADMIN_ACTOR_ID,
+        approvedByUserId: null,
+        subjects: [{ kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A }],
+        requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+      }),
+    ).resolves.toEqual([])
+
+    await expect(
+      verifyWorkerAuthUserErasureTargets({
+        container,
+        em,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        requestedByUserId: ORG_ADMIN_ID,
+        approvedByUserId: null,
+        subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_A }],
+        requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+      }),
+    ).resolves.toEqual([])
   })
 })

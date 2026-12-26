@@ -748,6 +748,20 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       if (isApiKeyOperator(operator) || !operator.actorUserId.trim()) {
         throw new DataExitError('api_key_approval_forbidden', 'API keys cannot reject erasure requests.')
       }
+      const subjectRequest = await loadDecryptedRunSubjectRequest(run)
+      const mode: PrivacyEraseMode = run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
+      const policy: PrivacyHardDeletePolicy = run.erasurePolicy ?? 'strict'
+      await assertOperatorCanEraseAuthUserTargets({
+        container: deps.container,
+        em: deps.em,
+        operator,
+        subjects: subjectRequest?.subjects,
+        subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+        requiredFeatures: [
+          'data_exit.subject_erasure_approve',
+          ...requiredFeaturesForErasureMode(mode, policy),
+        ],
+      })
       const now = nowFn()
       const updated = await rejectErasureRun(deps.em, run.id, {
         rejectorUserId: operator.actorUserId,
