@@ -15,7 +15,9 @@ import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-merc
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { extensionPoints } from '@open-mercato/cart/modules/cart/extension-points'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
@@ -44,7 +46,7 @@ const PROPOSALS_VIEW_FEATURE = 'cart.proposals.view'
 const REPRICE_CONTEXT_ID = 'cart-admin-detail:reprice'
 const REPRICEABLE_STATUSES = new Set(['active', 'abandoned'])
 
-type CartLineRow = {
+export type CartLineRow = {
   id: string
   name: string
   sku?: string | null
@@ -53,19 +55,20 @@ type CartLineRow = {
   unitPriceOverride?: { amount: string; currencyCode: string; basis: string } | null
 }
 
-type CartApproval = {
+export type CartApproval = {
   id: string
   status: string
   amountGross: string
   currencyCode: string
+  qualifies?: boolean
 } | null
 
-type CartApprovalRequest = {
+export type CartApprovalRequest = {
   requestable: boolean
   notRequestableReason: 'company_required' | null
 } | null
 
-type MergeLogRow = {
+export type MergeLogRow = {
   id: string
   strategy: string
   createdAt: string
@@ -73,16 +76,18 @@ type MergeLogRow = {
   proposalCartId: string | null
 }
 
-type WarningRow = { code: string; lineId?: string; message: string }
+export type WarningRow = { code: string; lineId?: string; message: string }
 
-type CartAdminDetail = {
+export type CartAdminDetail = {
   id: string
   updatedAt: string
   status: string
   kind: string
   channel: string
   currencyCode: string
+  storeId?: string | null
   customerId: string | null
+  customerUserId?: string | null
   customerName: string | null
   email: string | null
   note: string | null
@@ -95,7 +100,7 @@ type CartAdminDetail = {
   expiresAt?: string | null
 }
 
-type CartAdminDetailResponse = {
+export type CartAdminDetailResponse = {
   cart: CartAdminDetail
   approval: CartApproval
   mergeLogEntries: MergeLogRow[]
@@ -104,6 +109,16 @@ type CartAdminDetailResponse = {
 
 type CartRepriceResponse = {
   warnings?: WarningRow[]
+}
+
+export type CartDetailInjectionContext = {
+  cartId: string
+  resourceKind: 'cart.cart'
+  resourceId: string
+  cart: CartAdminDetail
+  approval: CartApproval
+  mergeLogEntries: MergeLogRow[]
+  reload: () => void
 }
 
 type LoadState =
@@ -202,6 +217,20 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
   })
 
   const readyCart = state.kind === 'ready' ? state.data.cart : null
+
+  const injectionContext = React.useMemo<CartDetailInjectionContext | null>(() => {
+    if (state.kind !== 'ready' || state.data.cart.id.toLowerCase() !== cartId.toLowerCase()) return null
+    const { cart, approval, mergeLogEntries } = state.data
+    return {
+      cartId: cart.id,
+      resourceKind: 'cart.cart',
+      resourceId: cart.id,
+      cart,
+      approval,
+      mergeLogEntries,
+      reload,
+    }
+  }, [cartId, reload, state])
 
   const handleReprice = React.useCallback(async () => {
     if (!readyCart || isRepricing) return
@@ -374,10 +403,23 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
         }
         description={translateCartEnum(CART_KIND_LABELS, cart.kind, t)}
         actions={
-          showReprice ? (
-            <Button type="button" disabled={!canRepriceNow} onClick={() => void handleReprice()}>
-              {t('cart.admin.detail.actions.reprice', 'Re-price')}
-            </Button>
+          showReprice || injectionContext ? (
+            <>
+              {injectionContext ? (
+                <InjectionSpot
+                  key={cart.id}
+                  spotId={extensionPoints.hosts.cartHeaderActions.spotId}
+                  context={injectionContext}
+                  data={state.data}
+                  disabled={isRepricing}
+                />
+              ) : null}
+              {showReprice ? (
+                <Button type="button" disabled={!canRepriceNow} onClick={() => void handleReprice()}>
+                  {t('cart.admin.detail.actions.reprice', 'Re-price')}
+                </Button>
+              ) : null}
+            </>
           ) : undefined
         }
       />
@@ -492,6 +534,16 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
             </div>
           )}
         </section>
+
+        {injectionContext ? (
+          <InjectionSpot
+            key={cart.id}
+            spotId={extensionPoints.hosts.cartSections.spotId}
+            context={injectionContext}
+            data={state.data}
+            disabled={isRepricing}
+          />
+        ) : null}
       </PageBody>
     </Page>
   )

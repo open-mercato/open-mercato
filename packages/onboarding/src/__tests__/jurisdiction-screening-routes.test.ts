@@ -105,6 +105,11 @@ jest.mock('@open-mercato/onboarding/modules/onboarding/events', () => ({
 import { POST, openApi as startOpenApi } from '../modules/onboarding/api/post/onboarding'
 import { GET, openApi as verifyOpenApi } from '../modules/onboarding/api/get/onboarding/verify'
 import {
+  GET as GET_VERIFY_CONFIRM,
+  POST as POST_VERIFY_CONFIRM,
+  openApi as verifyConfirmOpenApi,
+} from '../modules/onboarding/api/verify/route'
+import {
   DEFAULT_JURISDICTION_BLOCKED_KEY,
   DEFAULT_JURISDICTION_BLOCKED_MESSAGE,
   DEFAULT_JURISDICTION_UNAVAILABLE_KEY,
@@ -320,11 +325,61 @@ describe('onboarding routes enforce jurisdiction screening before write boundari
     expect(mockEmitOnboardingEvent).not.toHaveBeenCalled()
   })
 
+  it('blocks direct GET and POST /api/onboarding/verify for restricted pending requests before provisioning', async () => {
+    process.env[ONBOARDING_JURISDICTION_RULES_ENV] = JSON.stringify([
+      { id: 'synthetic-tld', kind: 'tld', value: 'blocked', message: 'Custom English compliance notice.' },
+    ])
+    mockFindByToken.mockResolvedValue({
+      id: 'req-pending-confirm-1',
+      email: 'pending@corp.blocked',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+      organizationName: 'Analytical Engines',
+      status: 'pending',
+      expiresAt: new Date(Date.now() + 60_000),
+      tenantId: null,
+      organizationId: null,
+      processingStartedAt: null,
+    })
+
+    const getRes = await GET_VERIFY_CONFIRM(new Request(`${BASE_URL}/api/onboarding/verify?token=${TOKEN}`))
+    expect(getRes.status).toBe(403)
+    expect(getRes.headers.get('content-language')).toBe('en')
+    expect(await getRes.json()).toEqual({ ok: false, error: 'Custom English compliance notice.' })
+
+    const postRes = await POST_VERIFY_CONFIRM(
+      new Request(`${BASE_URL}/api/onboarding/verify`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', host: new URL(BASE_URL).host },
+        body: JSON.stringify({
+          token: TOKEN,
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          organizationName: 'Analytical Engines',
+          password: 'Str0ng!Passw0rd',
+          confirmPassword: 'Str0ng!Passw0rd',
+          locale: 'pl',
+        }),
+      }),
+    )
+    expect(postRes.status).toBe(403)
+    expect(postRes.headers.get('content-language')).toBe('en')
+    expect(await postRes.json()).toEqual({ ok: false, error: 'Custom English compliance notice.' })
+    expect(mockStartProcessing).not.toHaveBeenCalled()
+    expect(mockSetupInitialTenant).not.toHaveBeenCalled()
+  })
+
   it('documents 403 and 503 outcomes in OpenAPI metadata for both routes', () => {
     expect(startOpenApi.methods?.POST?.errors?.map((item) => item.status)).toEqual(
       expect.arrayContaining([403, 503]),
     )
     expect(verifyOpenApi.methods?.GET?.errors?.map((item) => item.status)).toEqual(
+      expect.arrayContaining([403, 503]),
+    )
+    expect(verifyConfirmOpenApi.methods?.GET?.errors?.map((item) => item.status)).toEqual(
+      expect.arrayContaining([403, 503]),
+    )
+    expect(verifyConfirmOpenApi.methods?.POST?.errors?.map((item) => item.status)).toEqual(
       expect.arrayContaining([403, 503]),
     )
   })

@@ -155,6 +155,7 @@ describe('deliver notification subscriber', () => {
     getNotificationDeliveryStrategies.mockReturnValue([emailDeliveryStrategy])
     findOneWithDecryption
       .mockResolvedValueOnce(notification)
+      .mockResolvedValueOnce({ id: notification.recipientUserId })
       .mockResolvedValueOnce({ email: 'user@example.com', name: 'User' })
 
     const em = {}
@@ -192,6 +193,50 @@ describe('deliver notification subscriber', () => {
     )
   })
 
+  it('skips every channel when the recipient was deactivated or deleted after creation (#13980)', async () => {
+    const customStrategy: NotificationDeliveryStrategy = { id: 'push', deliver: jest.fn() }
+    resolveNotificationDeliveryConfig.mockResolvedValue(baseConfig)
+    resolveNotificationPanelUrl.mockReturnValue('https://app.example.com/backend/notifications')
+    getNotificationDeliveryStrategies.mockReturnValue([emailDeliveryStrategy, customStrategy])
+    findOneWithDecryption
+      .mockResolvedValueOnce(notification)
+      .mockResolvedValueOnce(null)
+
+    const { default: handle } = await import('../subscribers/deliver-notification')
+
+    await handle(
+      {
+        notificationId: notification.id,
+        recipientUserId: notification.recipientUserId,
+        tenantId: notification.tenantId,
+        organizationId: null,
+      },
+      {
+        resolve: (name: string) => {
+          if (name === 'em') return {}
+          throw new Error(`Missing dependency: ${name}`)
+        },
+      }
+    )
+
+    expect(findOneWithDecryption).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        id: notification.recipientUserId,
+        tenantId: notification.tenantId,
+        deletedAt: null,
+        isConfirmed: true,
+      }),
+      undefined,
+      expect.anything(),
+    )
+    expect(sendEmail).not.toHaveBeenCalled()
+    expect(NotificationEmail).not.toHaveBeenCalled()
+    expect(customStrategy.deliver).not.toHaveBeenCalled()
+  })
+
   it('executes enabled custom delivery strategies', async () => {
     const customStrategy: NotificationDeliveryStrategy = {
       id: 'webhook',
@@ -211,6 +256,7 @@ describe('deliver notification subscriber', () => {
     getNotificationDeliveryStrategies.mockReturnValue([customStrategy])
     findOneWithDecryption
       .mockResolvedValueOnce(notification)
+      .mockResolvedValueOnce({ id: notification.recipientUserId })
       .mockResolvedValueOnce({ email: 'user@example.com', name: 'User' })
 
     const em = {}
@@ -257,6 +303,7 @@ describe('deliver notification subscriber', () => {
     getNotificationDeliveryStrategies.mockReturnValue([emailDeliveryStrategy])
     findOneWithDecryption
       .mockResolvedValueOnce(notificationWithActionHref)
+      .mockResolvedValueOnce({ id: notificationWithActionHref.recipientUserId })
       .mockResolvedValueOnce({ email: 'user@example.com', name: 'User' })
 
     const em = {}
@@ -307,6 +354,7 @@ describe('deliver notification subscriber', () => {
     getNotificationDeliveryStrategies.mockReturnValue([emailDeliveryStrategy])
     findOneWithDecryption
       .mockResolvedValueOnce(notificationWithUnsafeHref)
+      .mockResolvedValueOnce({ id: notificationWithUnsafeHref.recipientUserId })
       .mockResolvedValueOnce({ email: 'user@example.com', name: 'User' })
 
     const em = {}
@@ -356,6 +404,7 @@ describe('deliver notification subscriber', () => {
     getNotificationDeliveryStrategies.mockReturnValue([emailDeliveryStrategy])
     findOneWithDecryption
       .mockResolvedValueOnce(notification)
+      .mockResolvedValueOnce({ id: notification.recipientUserId })
       .mockResolvedValueOnce({ email: 'user@example.com', name: 'User' })
 
     const em = {}
