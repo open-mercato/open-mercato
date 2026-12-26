@@ -9,7 +9,7 @@ on:
         type: string
         default: main
       auto_delete_after_hours:
-        description: "Delete preview this many hours after creation, regardless of activity (whole hours, 1–8760)"
+        description: "Delete preview this many hours after creation, regardless of activity (whole hours, 1–168)"
         required: true
         type: number
         default: 24
@@ -27,8 +27,6 @@ jobs:
     outputs:
       sandbox_id: ${{ steps.sandbox.outputs.sandbox_id }}
       preview_url: ${{ steps.preview.outputs.preview_url }}
-      admin_email: ${{ steps.preview.outputs.admin_email }}
-      admin_password: ${{ steps.preview.outputs.admin_password }}
     env:
       MERCATO_API_TOKEN: ${{ secrets.MERCATO_API_TOKEN }}
       BRANCH: ${{ inputs.branch }}
@@ -48,8 +46,8 @@ jobs:
           set -euo pipefail
           : "${MERCATO_API_TOKEN:?Set the MERCATO_API_TOKEN repository secret with sandbox:read and sandbox:write scopes}"
           git check-ref-format "refs/heads/$BRANCH"
-          if [[ ! "$AUTO_DELETE_AFTER_HOURS" =~ ^[1-9][0-9]{0,3}$ ]] || (( AUTO_DELETE_AFTER_HOURS > 8760 )); then
-            echo "::error::auto_delete_after_hours must be a whole number from 1 to 8760"
+          if [[ ! "$AUTO_DELETE_AFTER_HOURS" =~ ^[1-9][0-9]{0,3}$ ]] || (( AUTO_DELETE_AFTER_HOURS > 168 )); then
+            echo "::error::auto_delete_after_hours must be a whole number from 1 to 168"
             exit 1
           fi
           printf 'AUTO_DELETE_MINUTES=%s\n' "$((AUTO_DELETE_AFTER_HOURS * 60))" >> "$GITHUB_ENV"
@@ -107,11 +105,8 @@ jobs:
 
           admin_email=preview@example.com
           admin_password="Preview-$(openssl rand -hex 16)!"
-          {
-            echo "PREVIEW_URL=$preview_url"
-            echo "PREVIEW_ADMIN_EMAIL=$admin_email"
-            echo "PREVIEW_ADMIN_PASSWORD=$admin_password"
-          } >> "$GITHUB_ENV"
+          echo "::add-mask::$admin_password"
+          echo "PREVIEW_URL=$preview_url" >> "$GITHUB_ENV"
 
           sandbox_exec bash -euo pipefail -c '
             cd /workspace/apps/mercato
@@ -201,16 +196,14 @@ jobs:
         run: |
           set -euo pipefail
           echo "preview_url=$PREVIEW_URL" >> "$GITHUB_OUTPUT"
-          echo "admin_email=$PREVIEW_ADMIN_EMAIL" >> "$GITHUB_OUTPUT"
-          echo "admin_password=$PREVIEW_ADMIN_PASSWORD" >> "$GITHUB_OUTPUT"
 
           {
-            echo "## Preview Data"
+            echo "## Preview"
             printf -- '- Sandbox ID: `%s`\n' "$SANDBOX_ID"
             printf -- '- Shared preview: %s\n' "$PREVIEW_URL"
-            printf -- '- Superadmin email: `%s`\n' "$PREVIEW_ADMIN_EMAIL"
-            printf -- '- Superadmin password: `%s`\n' "$PREVIEW_ADMIN_PASSWORD"
             printf -- '- Preview will be deleted %s hours after creation.\n' "$AUTO_DELETE_AFTER_HOURS"
+            echo
+            echo "Sign-in: ask a trusted maintainer to retrieve the password using the private procedure in .github/QA-DEPLOYMENT.md."
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Cleanup failed preview

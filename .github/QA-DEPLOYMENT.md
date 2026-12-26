@@ -14,10 +14,39 @@ QA is not a merge gate for PRs into `main`. A PR merges when required CI is gree
 
 ## Overview
 
-There are two ways to get a QA environment:
+There are three ways to get a QA environment:
 
 1. **Dynamic preview deployments** — automatic, per-PR environments for core contributors (described below).
-2. **Slot-based deployments** — manual, shared `qa1`/`qa2`/`qa3`/`qa4` environments available to anyone (described further down).
+2. **On-demand sandbox previews** — disposable previews created by `.github/workflows/preview-deploy.yml` (described below).
+3. **Slot-based deployments** — manual, shared `qa1`/`qa2`/`qa3`/`qa4` environments available to anyone (described further down).
+
+---
+
+## On-Demand Sandbox Previews (`preview-deploy.yml`)
+
+The **Deploy Preview Environment** workflow creates a disposable sandbox from a selected branch. Its expiration defaults to 24 hours and is limited to **168 hours (7 days)**.
+
+The run summary contains the sandbox ID and restricted preview URL, but never the superadmin email or password. Sign in with `preview@example.com`. The workflow generates a random password and keeps it only in the sandbox's `/workspace/apps/mercato/.env` file as `OM_INIT_SUPERADMIN_PASSWORD`.
+
+### Retrieve the password privately
+
+A reviewer who does not have sandbox API access should ask a trusted maintainer to retrieve the password and share it through the team's approved private credential-sharing channel. Never put it in a GitHub comment, issue, workflow log, or job summary.
+
+The maintainer needs a locally provisioned `MERCATO_API_TOKEN` with `sandbox:read` and `sandbox:write` scopes, loaded from the approved secret store. Use the sandbox ID shown in the workflow summary:
+
+```bash
+: "${MERCATO_API_TOKEN:?Load a sandbox:read and sandbox:write token from the approved secret store first}"
+SANDBOX_ID="<sandbox id from the workflow summary>"
+
+npx --yes "mercato-sandbox@0.1.7" sandbox exec "$SANDBOX_ID" -- \
+  bash -euo pipefail -c '
+    password="$(sed -n "s/^OM_INIT_SUPERADMIN_PASSWORD=//p" /workspace/apps/mercato/.env)"
+    test -n "$password"
+    printf "%s\n" "$password"
+  '
+```
+
+The CLI returns the password to the maintainer's local terminal. Send it to the reviewer only through the approved private channel.
 
 ---
 
