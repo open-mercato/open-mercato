@@ -46,34 +46,6 @@ export interface NotificationPreferenceServiceDeps {
   em: EntityManager
 }
 
-export async function loadBroadcastPreferences(
-  em: EntityManager,
-  tenantId: string,
-  typeId: string,
-  userIds: string[],
-): Promise<Pick<NotificationPreferenceService, 'isChannelEnabled'>> {
-  const disabled = new Map<string, Set<string>>()
-  const batchSize = 200
-  for (let offset = 0; offset < userIds.length; offset += batchSize) {
-    const rows = await em.find(NotificationPreference, {
-      tenantId,
-      notificationTypeId: typeId,
-      userId: { $in: userIds.slice(offset, offset + batchSize) },
-      enabled: false,
-    }, { fields: ['userId', 'channel'] })
-    for (const { userId, channel } of rows) {
-      const channels = disabled.get(userId) ?? new Set<string>()
-      channels.add(channel)
-      disabled.set(userId, channels)
-    }
-  }
-  return {
-    async isChannelEnabled(scope, requestedType, channel) {
-      return scope.tenantId === tenantId && requestedType === typeId && !disabled.get(scope.userId)?.has(channel)
-    },
-  }
-}
-
 export function createNotificationPreferenceService(
   deps: NotificationPreferenceServiceDeps,
 ): NotificationPreferenceService {

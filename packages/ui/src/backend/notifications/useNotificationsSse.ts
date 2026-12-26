@@ -4,7 +4,7 @@ import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injec
 import type { NotificationDto } from '@open-mercato/shared/modules/notifications/types'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '../injection/useAppEvent'
 import { useAppEventCoalesced } from '../injection/useAppEventCoalesced'
-import { MAX_NOTIFICATIONS, useNotificationsFeed, type UseNotificationsFeedResult } from './useNotificationsFeed'
+import { MAX_NOTIFICATIONS, shouldKeepCurrentNotification, useNotificationsFeed, type UseNotificationsFeedResult } from './useNotificationsFeed'
 
 type NotificationCreatedPayload = {
   recipientUserId?: string
@@ -54,14 +54,7 @@ export function useNotificationsSse(): UseNotificationsSseResult {
       }
       if (isOffPageRead(notification)) return
       const previous = currentItems.current.find((item) => item.id === notification.id)
-      if (previous) {
-        const incomingGeneration = Date.parse(notification.createdAt)
-        const currentGeneration = Date.parse(previous.createdAt)
-        if (
-          incomingGeneration < currentGeneration
-          || (incomingGeneration === currentGeneration && notification.status === 'unread' && previous.status !== 'unread')
-        ) return
-      }
+      if (shouldKeepCurrentNotification(previous, notification)) return
       const identical = previous && JSON.stringify(previous) === JSON.stringify(notification)
       if (notification.status === 'read' && previous && (notification.readAt || previous.status === 'unread')) {
         if (identical) return

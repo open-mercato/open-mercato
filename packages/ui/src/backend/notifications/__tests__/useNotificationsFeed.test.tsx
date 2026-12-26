@@ -482,6 +482,58 @@ describe('useNotificationsSse transport', () => {
     }
   })
 
+  it('retains the local read through an older list response before the read event arrives', async () => {
+    listItems = [makeNotification('newest'), makeNotification('older')]
+    unreadCountValue = 2
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const refresh = deferRefresh()
+    act(() => { result.current.refresh() })
+    await act(async () => { await result.current.markAsRead('older') })
+    await act(async () => {
+      refresh.list.resolve({ ok: true, result: { items: listItems } } as MockApiResult)
+      refresh.count.resolve({ ok: true, result: { unreadCount: 2 } } as MockApiResult)
+      refresh.confirmedCount.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+    })
+    expect(result.current.unreadCount).toBe(1)
+    const beforeEcho = result.current.notifications[1].status
+    const read = { ...makeNotification('older', 'read'), readAt: '2026-12-19T10:01:00.000Z' }
+    deliverNotification(read)
+    expect(result.current.unreadCount).toBe(1)
+    expect(beforeEcho).toBe('read')
+    expect(result.current.notifications).toEqual([listItems[0], read])
+  })
+
+  it('does not undo a completed action when its read arrives late', async () => {
+    const original = makeNotification('action')
+    const actioned = { ...original, status: 'actioned' as const, actionTaken: 'accepted' }
+    listItems = [actioned]
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    deliverNotification({ ...original, status: 'read', readAt: '2026-12-19T10:01:00.000Z' })
+    expect(result.current.notifications).toEqual([actioned])
+    expect(result.current.unreadCount).toBe(0)
+  })
+
+  it('accepts a refreshed group from the list when its earlier read arrived during the request', async () => {
+    const original = makeNotification('group')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const refresh = deferRefresh()
+    act(() => { result.current.refresh() })
+    deliverNotification({ ...original, status: 'read', readAt: '2026-12-19T10:01:00.000Z' })
+    const updated = { ...original, title: 'Updated group', createdAt: '2026-12-19T10:02:00.000Z' }
+    await act(async () => {
+      refresh.list.resolve({ ok: true, result: { items: [updated] } } as MockApiResult)
+      refresh.count.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+      refresh.confirmedCount.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+    })
+    expect(result.current.notifications).toEqual([updated])
+    expect(result.current.unreadCount).toBe(1)
+  })
+
   it('preserves order and count when the read response and its echo overtake a stale refresh', async () => {
     listItems = [makeNotification('newest'), makeNotification('older')]
     unreadCountValue = 2

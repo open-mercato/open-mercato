@@ -234,7 +234,7 @@ describe('notification service', () => {
     expect(createdEvents).toEqual(['user-active'])
   })
 
-  it.each([100, 1000])('batches preference lookups for %i recipients and preserves individual opt-outs', async (size) => {
+  it.each([100, 1001])('batches preference lookups for %i recipients and preserves individual opt-outs', async (size) => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
     const recipientUserIds = Array.from({ length: size }, (_, index) => `user-${index}`)

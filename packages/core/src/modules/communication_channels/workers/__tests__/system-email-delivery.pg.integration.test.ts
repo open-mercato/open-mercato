@@ -36,21 +36,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   },
 }))
 
-const manualDatabaseUrl = process.env.OM_SYSTEM_EMAIL_LEASE_TEST_DATABASE_URL
-const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' || manualDatabaseUrl ? describe : describe.skip
-
-function validateFixtureDatabaseUrl(value: string) {
-  const url = new URL(value)
-  if (
-    !['postgres:', 'postgresql:'].includes(url.protocol)
-    || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-    || url.search
-    || url.pathname !== '/system_email_lease_test'
-  ) {
-    throw new Error('[internal] System email claim regression requires an empty loopback PostgreSQL test database')
-  }
-  return value
-}
+const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 function deferred<Value>() {
   let resolve: (value: Value) => void = () => { throw new Error('[internal] Deferred promise is not ready') }
@@ -124,18 +110,13 @@ describeWithPostgres('system email delivery claims against disposable PostgreSQL
   }
 
   beforeAll(async () => {
-    let clientUrl: string
-    if (manualDatabaseUrl) {
-      clientUrl = validateFixtureDatabaseUrl(manualDatabaseUrl)
-    } else {
-      const { GenericContainer, Wait } = await import('testcontainers')
-      postgres = await new GenericContainer('postgres:16')
-        .withEnvironment({ POSTGRES_DB: 'system_email_lease_test', POSTGRES_USER: 'fixture', POSTGRES_PASSWORD: 'fixture' })
-        .withExposedPorts(5432)
-        .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
-        .start()
-      clientUrl = `postgresql://fixture:fixture@${postgres.getHost()}:${postgres.getMappedPort(5432)}/system_email_lease_test`
-    }
+    const { GenericContainer, Wait } = await import('testcontainers')
+    postgres = await new GenericContainer('postgres:16')
+      .withEnvironment({ POSTGRES_DB: 'system_email_lease_test', POSTGRES_USER: 'fixture', POSTGRES_PASSWORD: 'fixture' })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
+      .start()
+    const clientUrl = `postgresql://fixture:fixture@${postgres.getHost()}:${postgres.getMappedPort(5432)}/system_email_lease_test`
     orm = await MikroORM.init<PostgreSqlDriver, EntityManager<PostgreSqlDriver>>({
       driver: PostgreSqlDriver,
       clientUrl,
@@ -158,9 +139,8 @@ describeWithPostgres('system email delivery claims against disposable PostgreSQL
     mockAfterRead.mockResolvedValue(undefined)
   })
 
-  afterEach(async () => {
+  afterEach(() => {
     jest.restoreAllMocks()
-    if (orm) await manager().nativeDelete(SystemEmailDelivery, {})
   })
 
   afterAll(async () => {
