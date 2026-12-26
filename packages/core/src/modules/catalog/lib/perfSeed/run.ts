@@ -1,22 +1,30 @@
-import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import {
+  countByColumnValues,
+  insertRows,
+  inspectTableSchemas,
+  SEED_PERF_EXIT,
+  withPerfSeedLock,
+  type PerfSeedDatabase,
+  type PerfSeedDb,
+  type TableSchemaInfo,
+} from '@open-mercato/shared/lib/perfSeed'
 import { buildCatalog, buildManifest } from './catalog'
-import { createRowEncryptor, type RowEncryptor } from './encryption'
+import { createRowEncryptor, resolvePerfEncryptionService, type RowEncryptor } from './encryption'
 import {
   buildProductBatch,
   buildServiceBatch,
   ENCRYPTION_ENTITY_BY_TABLE,
   idNamespace,
   parseAnchorDate,
+  productSku,
   resolveProductCount,
   resolveServiceCount,
+  seedRecordId,
   type GeneratedProductBatch,
 } from './generator'
-import { insertRows, loadTableColumns, type PerfSeedDatabase, type PerfSeedDb } from './insert'
 import { parseSeedPerfOptions, SEED_PERF_USAGE, type SeedPerfOptions } from './options'
 import { PERF_PROFILES, type PerfProfile } from './profile'
 import {
@@ -30,11 +38,18 @@ import {
 import {
   advanceProductState,
   advanceServiceState,
+  checkFreshCollisionGuard,
+  checkInputsChecksumGuard,
+  checkNonEmptyGuard,
+  computeInputsChecksum,
   createInitialState,
   decideResume,
+  markInsertFinished,
   pendingBatchRanges,
   readSeedState,
-  writeJsonAtomic,
+  resolveResumeAnchor,
+  writeCatalog,
+  writeManifest,
   writeSeedState,
   type SeedIdentity,
   type SeedState,
@@ -49,12 +64,7 @@ import {
 } from './types'
 import { captureTableCounts, verifySeed } from './verify'
 
-export const SEED_PERF_EXIT = {
-  ok: 0,
-  usage: 2,
-  verifyFailed: 3,
-  resumable: 4,
-} as const
+export { SEED_PERF_EXIT }
 
 export type PerfSeedDeps = {
   createContainer: () => Promise<AppContainer>
@@ -107,13 +117,13 @@ export function formatProgressLine(input: {
   ].join(' | ')
 }
 
-function identityFor(options: SeedPerfOptions, productCount: number, serviceCount: number): SeedIdentity {
+function identityFor(options: SeedPerfOptions, anchor: string, productCount: number, serviceCount: number): SeedIdentity {
   return {
     suite: 'catalog',
     profile: options.profile,
     tier: options.tier,
     seed: options.seed,
-    anchor: options.anchor,
+    anchor,
     scale: options.scale,
     tenantId: options.tenantId,
     organizationId: options.organizationId,
@@ -162,17 +172,6 @@ function runDryRun(options: SeedPerfOptions, profile: PerfProfile, deps: PerfSee
   return SEED_PERF_EXIT.ok
 }
 
-function resolveEncryptionService(container: AppContainer, em: EntityManager): TenantDataEncryptionService | null {
-  try {
-    if (container.hasRegistration('tenantEncryptionService')) {
-      return container.resolve('tenantEncryptionService') as TenantDataEncryptionService
-    }
-  } catch {
-    return resolveTenantEncryptionService(em)
-  }
-  return resolveTenantEncryptionService(em)
-}
-
 async function insertProductBatch(db: PerfSeedDb, encryptor: RowEncryptor, batch: GeneratedProductBatch): Promise<void> {
   const encrypted = new Map<string, Awaited<ReturnType<RowEncryptor['encryptRows']>>>()
   for (const table of PRODUCT_BATCH_TABLES) {
@@ -202,13 +201,6 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
   }
   const options = parsed.options
   const profile = PERF_PROFILES[options.profile]
-  let anchorDate: Date
-  try {
-    anchorDate = parseAnchorDate(options.anchor)
-  } catch {
-    deps.writeError(`[catalog:seed-perf] --anchor: invalid date ${options.anchor}`)
-    return SEED_PERF_EXIT.usage
-  }
 
   if (options.dryRun) {
     try {
@@ -221,178 +213,276 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
 
   const productCount = resolveProductCount(profile, options.tier, options.scale)
   const serviceCount = resolveServiceCount(profile, productCount)
-  const identity = identityFor(options, productCount, serviceCount)
 
-  let existing: SeedState | null
+  let preflightState: SeedState | null
   try {
-    existing = await readSeedState(options.outDir)
+    preflightState = await readSeedState(options.outDir)
   } catch (error) {
     deps.writeError(`[catalog:seed-perf] cannot read seed state: ${errorMessage(error)}`)
     return SEED_PERF_EXIT.usage
   }
-  const decision = decideResume(existing, identity, options.resume)
-  if (decision.kind === 'error') {
-    deps.writeError(`[catalog:seed-perf] ${decision.message}`)
+  const preflightAnchor = resolveResumeAnchor(preflightState, options)
+  try {
+    parseAnchorDate(preflightAnchor)
+  } catch {
+    deps.writeError(`[catalog:seed-perf] --anchor: invalid date ${preflightAnchor}`)
     return SEED_PERF_EXIT.usage
   }
-  if (decision.kind === 'fresh' && decision.notice) deps.writeLine(`[catalog:seed-perf] ${decision.notice}`)
+  const preflightIdentity = identityFor(options, preflightAnchor, productCount, serviceCount)
+  const preflightDecision = decideResume(preflightState, preflightIdentity, options.resume)
+  if (preflightDecision.kind === 'error') {
+    deps.writeError(`[catalog:seed-perf] ${preflightDecision.message}`)
+    return SEED_PERF_EXIT.usage
+  }
 
   const scope: SeedScope = { tenantId: options.tenantId, organizationId: options.organizationId }
   const container = await deps.createContainer()
   try {
     const em = (container.resolve('em') as EntityManager).fork()
     const db = em.getKysely<PerfSeedDatabase>()
-    const encryptionService = resolveEncryptionService(container, em)
-    const encryptionEnabled = isTenantDataEncryptionEnabled()
-    deps.writeLine(
-      `[catalog:seed-perf] profile=${options.profile} tier=${options.tier} scale=${options.scale} products=${productCount} services=${serviceCount} seed=${options.seed} anchor=${options.anchor} encryption=${encryptionEnabled ? 'on' : 'off'} out=${options.outDir}`,
-    )
 
-    let state: SeedState
-    let ctx: GeneratorContext
-    let encryptor: RowEncryptor
+    let lockResult: number | null
     try {
-      if (encryptionEnabled && !encryptionService) {
-        throw new Error('tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
-      }
-      const baseline = decision.kind === 'resume' ? decision.state.baseline : await captureTableCounts(db, { scope })
-      if (decision.kind !== 'resume' && baseline.products > 0 && !options.allowNonEmpty) {
-        deps.writeError(
-          `[catalog:seed-perf] target tenant/org already contains ${baseline.products} catalog_products; seed-perf is intended for dedicated test tenants. Pass --allow-non-empty to seed into a non-empty tenant or --resume to continue an interrupted run.`,
-        )
-        return SEED_PERF_EXIT.usage
-      }
-
-      const namespace = idNamespace({ profile, seed: options.seed, scope })
-      await em.transactional(async (transactionalEm) => {
-        await deps.seedUnits(transactionalEm, scope)
-      })
-      const optionSchemas = await ensurePerfOptionSchemas(em, scope, profile, namespace, anchorDate)
-      const categoryTree = await ensurePerfCategories(em, scope, profile, namespace, anchorDate)
-      const tags = await ensurePerfTags(em, scope, profile, namespace, anchorDate)
-      const priceKinds = await ensurePerfPriceKinds(em, scope, profile, namespace, anchorDate)
-      const channelIds = buildChannelIds(namespace, profile)
-      const tableColumns = await loadTableColumns(db, [...ALL_CATALOG_SEED_TABLES])
-
-      ctx = {
-        profile,
-        tier: options.tier,
-        seed: options.seed,
-        anchor: anchorDate,
-        scale: options.scale,
-        scope,
-        productCount,
-        serviceCount,
-        refs: {
-          ...categoryTree,
-          tags,
-          priceKinds,
-          optionSchemas,
-          channelIds,
-        },
-      }
-      encryptor = createRowEncryptor({
-        service: encryptionService,
-        em,
-        scope,
-        tableColumns,
-      })
-
-      if (decision.kind === 'resume') {
-        state = decision.state
-        deps.writeLine(
-          `[catalog:seed-perf] resuming at product ${state.nextProductIndex}/${productCount}, service ${state.nextServiceIndex}/${serviceCount}`,
-        )
-      } else {
-        state = createInitialState(identity, baseline, now())
-        state.counts.categories = categoryTree.categories.length
-        state.counts.tags = tags.length
-        state.counts.optionSchemas = optionSchemas.length
-        await writeSeedState(options.outDir, state)
-      }
-    } catch (error) {
-      deps.writeError(`[catalog:seed-perf] setup failed: ${errorMessage(error)}`)
-      return SEED_PERF_EXIT.resumable
-    }
-
-    const startedAtMs = now().getTime()
-    let processedThisRun = 0
-    try {
-      for (const { start, end } of pendingBatchRanges(state.nextProductIndex, productCount, options.batch)) {
-        const batch = buildProductBatch(ctx, start, end)
-        await insertProductBatch(db, encryptor, batch)
-        state = advanceProductState(state, end, productBatchCounts(batch), now())
-        await writeSeedState(options.outDir, state)
-        processedThisRun += end - start
-        deps.writeLine(
-          formatProgressLine({
-            done: end,
-            total: productCount,
-            counts: state.counts,
-            elapsedMs: now().getTime() - startedAtMs,
-            processedThisRun,
-          }),
-        )
-      }
-      for (const { start, end } of pendingBatchRanges(state.nextServiceIndex, serviceCount, options.batch)) {
-        const serviceRows = buildServiceBatch(ctx, start, end)
-        await insertServiceBatch(db, encryptor, serviceRows)
-        state = advanceServiceState(state, end, serviceRows.length, now())
-        await writeSeedState(options.outDir, state)
-      }
-      if (!state.insertFinishedAt) {
-        state = { ...state, insertFinishedAt: now().toISOString() }
-        await writeSeedState(options.outDir, state)
-      }
-    } catch (error) {
-      deps.writeError(
-        `[catalog:seed-perf] insert failed at product ${state.nextProductIndex}, service ${state.nextServiceIndex}: ${errorMessage(error)}`,
-      )
-      deps.writeError('[catalog:seed-perf] re-run the same command with --resume to continue from the checkpoint')
-      return SEED_PERF_EXIT.resumable
-    }
-
-    for (const column of encryptor.droppedColumns()) {
-      deps.writeLine(
-        `[catalog:seed-perf] warning: encryption produced column ${column} that does not exist in the table; it was not written`,
-      )
-    }
-
-    try {
-      const manifest = buildManifest(ctx, state.counts, { startedAt: state.startedAt, finishedAt: now() })
-      await writeJsonAtomic(path.join(options.outDir, 'manifest.json'), manifest)
-      await writeJsonAtomic(path.join(options.outDir, 'catalog.json'), buildCatalog(ctx))
-      deps.writeLine(`[catalog:seed-perf] wrote manifest.json and catalog.json to ${options.outDir}`)
-    } catch (error) {
-      deps.writeError(`[catalog:seed-perf] writing manifest/catalog failed: ${errorMessage(error)}`)
-      return SEED_PERF_EXIT.resumable
-    }
-
-    let result: Awaited<ReturnType<typeof verifySeed>>
-    try {
-      result = await verifySeed({
-        ctx,
+      lockResult = await withPerfSeedLock(
         db,
-        em: em.fork(),
-        service: encryptionService,
-        expected: state.counts,
-        baseline: state.baseline,
-      })
+        { moduleName: 'catalog', scope, outDir: options.outDir },
+        async () => {
+          let existing: SeedState | null
+          try {
+            existing = await readSeedState(options.outDir)
+          } catch (error) {
+            deps.writeError(`[catalog:seed-perf] cannot read seed state: ${errorMessage(error)}`)
+            return SEED_PERF_EXIT.usage
+          }
+
+          const effectiveAnchor = resolveResumeAnchor(existing, options)
+          let anchorDate: Date
+          try {
+            anchorDate = parseAnchorDate(effectiveAnchor)
+          } catch {
+            deps.writeError(`[catalog:seed-perf] --anchor: invalid date ${effectiveAnchor}`)
+            return SEED_PERF_EXIT.usage
+          }
+          const identity = identityFor(options, effectiveAnchor, productCount, serviceCount)
+          const decision = decideResume(existing, identity, options.resume)
+          if (decision.kind === 'error') {
+            deps.writeError(`[catalog:seed-perf] ${decision.message}`)
+            return SEED_PERF_EXIT.usage
+          }
+          if (decision.kind === 'fresh' && decision.notice) {
+            deps.writeLine(`[catalog:seed-perf] ${decision.notice}`)
+          }
+
+          const encryptionService = resolvePerfEncryptionService(container, em)
+          const encryptionEnabled = isTenantDataEncryptionEnabled()
+          deps.writeLine(
+            `[catalog:seed-perf] profile=${options.profile} tier=${options.tier} scale=${options.scale} products=${productCount} services=${serviceCount} seed=${options.seed} anchor=${effectiveAnchor} encryption=${encryptionEnabled ? 'on' : 'off'} out=${options.outDir}`,
+          )
+
+          let state: SeedState
+          let ctx: GeneratorContext
+          let encryptor: RowEncryptor
+          let tableSchema: TableSchemaInfo
+          try {
+            if (encryptionEnabled && !encryptionService) {
+              throw new Error('tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
+            }
+            tableSchema = await inspectTableSchemas(db, [...ALL_CATALOG_SEED_TABLES])
+            const baseline = decision.kind === 'resume'
+              ? decision.state.baseline
+              : await captureTableCounts(db, { scope }, tableSchema)
+            const nonEmptyCheck = checkNonEmptyGuard({
+              decisionKind: decision.kind,
+              existingCount: baseline.products,
+              allowNonEmpty: options.allowNonEmpty,
+              tableLabel: 'catalog_products',
+            })
+            if (!nonEmptyCheck.ok) {
+              deps.writeError(`[catalog:seed-perf] ${nonEmptyCheck.message}`)
+              return SEED_PERF_EXIT.usage
+            }
+
+            if (decision.kind === 'fresh') {
+              const probeProductId = seedRecordId({ profile, seed: options.seed, scope }, 'product', 0)
+              const collisionCount = await countByColumnValues(
+                db,
+                'catalog_products',
+                'id',
+                scope,
+                [probeProductId],
+                { schema: tableSchema },
+              )
+              const collisionCheck = checkFreshCollisionGuard({
+                decisionKind: 'fresh',
+                existingRowCount: collisionCount,
+                conflictingKeys: [productSku(0)],
+              })
+              if (!collisionCheck.ok) {
+                deps.writeError(`[catalog:seed-perf] ${collisionCheck.message}`)
+                return SEED_PERF_EXIT.usage
+              }
+            }
+
+            const namespace = idNamespace({ profile, seed: options.seed, scope })
+            await em.transactional(async (transactionalEm) => {
+              await deps.seedUnits(transactionalEm, scope)
+            })
+            const optionSchemas = await ensurePerfOptionSchemas(em, scope, profile, namespace, anchorDate)
+            const categoryTree = await ensurePerfCategories(em, scope, profile, namespace, anchorDate)
+            const tags = await ensurePerfTags(em, scope, profile, namespace, anchorDate)
+            const priceKinds = await ensurePerfPriceKinds(em, scope, profile, namespace, anchorDate)
+            const channelIds = buildChannelIds(namespace, profile)
+
+            const refs = {
+              ...categoryTree,
+              tags,
+              priceKinds,
+              optionSchemas,
+              channelIds,
+            }
+            const inputsChecksum = computeInputsChecksum({
+              refs,
+              encryptionEnabled,
+            })
+            const checksumCheck = checkInputsChecksumGuard({
+              decisionKind: decision.kind,
+              savedChecksum: decision.kind === 'resume' ? decision.state.inputsChecksum : undefined,
+              currentChecksum: inputsChecksum,
+              detail: 'catalog refs or encryption setting',
+            })
+            if (!checksumCheck.ok) {
+              deps.writeError(`[catalog:seed-perf] ${checksumCheck.message}`)
+              return SEED_PERF_EXIT.usage
+            }
+
+            ctx = {
+              profile,
+              tier: options.tier,
+              seed: options.seed,
+              anchor: anchorDate,
+              scale: options.scale,
+              scope,
+              productCount,
+              serviceCount,
+              refs,
+            }
+            encryptor = createRowEncryptor({
+              service: encryptionService,
+              em,
+              scope,
+              schema: tableSchema,
+            })
+
+            if (decision.kind === 'resume') {
+              state = decision.state
+              deps.writeLine(
+                `[catalog:seed-perf] resuming at product ${state.progress.nextProductIndex}/${productCount}, service ${state.progress.nextServiceIndex}/${serviceCount}`,
+              )
+            } else {
+              state = createInitialState(identity, baseline, inputsChecksum, now())
+              state.counts.categories = categoryTree.categories.length
+              state.counts.tags = tags.length
+              state.counts.optionSchemas = optionSchemas.length
+              await writeSeedState(options.outDir, state)
+            }
+          } catch (error) {
+            deps.writeError(`[catalog:seed-perf] setup failed: ${errorMessage(error)}`)
+            return SEED_PERF_EXIT.resumable
+          }
+
+          const startedAtMs = now().getTime()
+          let processedThisRun = 0
+          try {
+            for (const { start, end } of pendingBatchRanges(state.progress.nextProductIndex, productCount, options.batch)) {
+              const batch = buildProductBatch(ctx, start, end)
+              await insertProductBatch(db, encryptor, batch)
+              state = advanceProductState(state, end, productBatchCounts(batch), now())
+              await writeSeedState(options.outDir, state)
+              processedThisRun += end - start
+              deps.writeLine(
+                formatProgressLine({
+                  done: end,
+                  total: productCount,
+                  counts: state.counts,
+                  elapsedMs: now().getTime() - startedAtMs,
+                  processedThisRun,
+                }),
+              )
+            }
+            for (const { start, end } of pendingBatchRanges(state.progress.nextServiceIndex, serviceCount, options.batch)) {
+              const serviceRows = buildServiceBatch(ctx, start, end)
+              await insertServiceBatch(db, encryptor, serviceRows)
+              state = advanceServiceState(state, end, serviceRows.length, now())
+              await writeSeedState(options.outDir, state)
+            }
+            if (!state.insertFinishedAt) {
+              state = markInsertFinished(state, now())
+              await writeSeedState(options.outDir, state)
+            }
+          } catch (error) {
+            deps.writeError(
+              `[catalog:seed-perf] insert failed at product ${state.progress.nextProductIndex}, service ${state.progress.nextServiceIndex}: ${errorMessage(error)}`,
+            )
+            deps.writeError('[catalog:seed-perf] re-run the same command with --resume to continue from the checkpoint')
+            return SEED_PERF_EXIT.resumable
+          }
+
+          for (const column of encryptor.droppedColumns()) {
+            deps.writeLine(
+              `[catalog:seed-perf] warning: encryption produced column ${column} that does not exist in the table; it was not written`,
+            )
+          }
+
+          try {
+            const manifest = buildManifest(ctx, state.counts, { startedAt: state.startedAt, finishedAt: now() })
+            await writeManifest(options.outDir, manifest)
+            await writeCatalog(options.outDir, buildCatalog(ctx))
+            deps.writeLine(`[catalog:seed-perf] wrote manifest.json and catalog.json to ${options.outDir}`)
+          } catch (error) {
+            deps.writeError(`[catalog:seed-perf] writing manifest/catalog failed: ${errorMessage(error)}`)
+            return SEED_PERF_EXIT.resumable
+          }
+
+          let result: Awaited<ReturnType<typeof verifySeed>>
+          try {
+            result = await verifySeed({
+              ctx,
+              db,
+              em: em.fork(),
+              service: encryptionService,
+              expected: state.counts,
+              baseline: state.baseline,
+              schema: tableSchema,
+            })
+          } catch (error) {
+            deps.writeError(`[catalog:seed-perf] verification could not run: ${errorMessage(error)}`)
+            return SEED_PERF_EXIT.verifyFailed
+          }
+          if (!result.ok) {
+            deps.writeError(`[catalog:seed-perf] verification failed (${result.failures.length} problems):`)
+            for (const failure of result.failures.slice(0, 50)) deps.writeError(`[catalog:seed-perf]   ${failure}`)
+            return SEED_PERF_EXIT.verifyFailed
+          }
+          deps.writeLine(
+            `[catalog:seed-perf] verification passed (${result.checked.counts} table counts, ${result.checked.rows} sampled rows)`,
+          )
+          deps.writeLine(`[catalog:seed-perf] next: yarn mercato search reindex --tenant ${scope.tenantId} --org ${scope.organizationId} --force`)
+          deps.writeLine(`[catalog:seed-perf] then: yarn mercato query_index reindex --tenant ${scope.tenantId} --force`)
+          return SEED_PERF_EXIT.ok
+        },
+      )
     } catch (error) {
-      deps.writeError(`[catalog:seed-perf] verification could not run: ${errorMessage(error)}`)
-      return SEED_PERF_EXIT.verifyFailed
+      deps.writeError(`[catalog:seed-perf] lock acquisition failed: ${errorMessage(error)}`)
+      return SEED_PERF_EXIT.resumable
     }
-    if (!result.ok) {
-      deps.writeError(`[catalog:seed-perf] verification failed (${result.failures.length} problems):`)
-      for (const failure of result.failures.slice(0, 50)) deps.writeError(`[catalog:seed-perf]   ${failure}`)
-      return SEED_PERF_EXIT.verifyFailed
+
+    if (lockResult === null) {
+      deps.writeError(
+        '[catalog:seed-perf] another catalog seed-perf run is already active for this tenant/org or output directory; wait for it to finish and retry.',
+      )
+      return SEED_PERF_EXIT.resumable
     }
-    deps.writeLine(
-      `[catalog:seed-perf] verification passed (${result.checked.counts} table counts, ${result.checked.rows} sampled rows)`,
-    )
-    deps.writeLine(`[catalog:seed-perf] next: yarn mercato search reindex --tenant ${scope.tenantId} --org ${scope.organizationId} --force`)
-    deps.writeLine(`[catalog:seed-perf] then: yarn mercato query_index reindex --tenant ${scope.tenantId} --force`)
-    return SEED_PERF_EXIT.ok
+    return lockResult
   } finally {
     await container.dispose?.()
   }

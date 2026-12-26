@@ -1,7 +1,7 @@
+import { PERF_TIERS, type PerfTier } from '@open-mercato/shared/lib/perfSeed'
 import type { CatalogPriceDisplayMode, CatalogProductOptionSchema } from '../../data/types'
 
-export const PERF_TIERS = ['XS', 'S', 'M', 'L'] as const
-export type PerfTier = (typeof PERF_TIERS)[number]
+export { PERF_TIERS, type PerfTier }
 
 export const PERF_PROFILE_IDS = ['perf-v1'] as const
 export type PerfProfileId = (typeof PERF_PROFILE_IDS)[number]

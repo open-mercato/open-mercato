@@ -1,6 +1,14 @@
+import {
+  createRng,
+  createSeedNamespace,
+  formatAnchorDate,
+  parseAnchorDate,
+  seedRecordId as sharedSeedRecordId,
+  zipfWeights,
+  type Rng,
+} from '@open-mercato/shared/lib/perfSeed'
 import { E as CoreEntities } from '#generated/entities.ids.generated'
 import type { CatalogProductType } from '../../data/types'
-import { createRng, deterministicUuid, zipfWeights, type Rng } from './prng'
 import {
   DESCRIPTION_CLAUSES,
   PRODUCT_ADJECTIVES,
@@ -41,26 +49,19 @@ export function resolveServiceCount(profile: PerfProfile, productCount: number):
   return Math.max(1, Math.round(productCount * profile.serviceRatio))
 }
 
-export function parseAnchorDate(value: string): Date {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
-  if (!match) throw new Error(`[internal] Invalid anchor date: ${value}`)
-  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
-  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
-    throw new Error(`[internal] Invalid anchor date: ${value}`)
-  }
-  return date
-}
-
-export function formatAnchorDate(date: Date): string {
-  return date.toISOString().slice(0, 10)
-}
+export { formatAnchorDate, parseAnchorDate }
 
 export function idNamespace(ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>): string {
-  return `catalog|${ctx.profile.id}|${ctx.seed}|${ctx.scope.tenantId}|${ctx.scope.organizationId}`
+  return createSeedNamespace({
+    suite: 'catalog',
+    profile: ctx.profile.id,
+    seed: ctx.seed,
+    scope: ctx.scope,
+  })
 }
 
 export function seedRecordId(ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>, ...parts: Array<string | number>): string {
-  return deterministicUuid(idNamespace(ctx), ...parts)
+  return sharedSeedRecordId(idNamespace(ctx), ...parts)
 }
 
 function rngFor(ctx: Pick<GeneratorContext, 'profile' | 'seed'>, ...parts: Array<string | number>): Rng {
@@ -231,19 +232,8 @@ export function sampleVariantCount(rng: Rng, profile: PerfProfile): { bucketInde
 
 function pickDistinctZipf(rng: Rng, size: number, exponent: number, count: number): number[] {
   if (size <= 0 || count <= 0) return []
-  const target = Math.min(size, count)
   const weights = zipfWeights(size, exponent)
-  const picked: number[] = []
-  let attempts = 0
-  while (picked.length < target && attempts < target * 25) {
-    const candidate = rng.weighted(weights)
-    if (!picked.includes(candidate)) picked.push(candidate)
-    attempts += 1
-  }
-  for (let fallback = 0; picked.length < target && fallback < size; fallback += 1) {
-    if (!picked.includes(fallback)) picked.push(fallback)
-  }
-  return picked
+  return rng.distinctIndices(size, count, () => rng.weighted(weights))
 }
 
 export function planProduct(ctx: GeneratorContext, index: number): ProductPlan {
