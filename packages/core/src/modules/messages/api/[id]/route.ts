@@ -13,6 +13,13 @@ import { buildResolvedMessageActions } from '../../lib/actions'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../../lib/constants'
 import { getMessageObjectType } from '../../lib/message-objects-registry'
 import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
+<<<<<<< HEAD
+=======
+import {
+  resolveMessageObjectPresentationWithVisibility,
+  resolveMessageViewerFeatures,
+} from '../../lib/objectPresentation'
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
   canPostToChannelThread,
@@ -152,6 +159,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const readAt = autoMarkRead ? new Date() : recipient?.readAt ?? null
 
   const objects = await em.find(MessageObject, { messageId: params.id })
+<<<<<<< HEAD
   const objectPreviews = await Promise.all(
     objects.map(async (item): Promise<MessageObjectPreviewPayload> => {
       const objectType = getMessageObjectType(item.entityModule, item.entityType)
@@ -166,6 +174,16 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
         return null
       }
     }),
+=======
+  const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, scope)
+  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentationWithVisibility(
+    item, scope, ctx.container, grantedFeatures, { loadPreview: true, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
+  )))
+  const visibleObjectIds = new Set(
+    objects
+      .filter((_, index) => objectPreviews[index]?.visible)
+      .map((item) => item.id),
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
   )
   const allRecipients = await em.find(MessageRecipient, { messageId: params.id, deletedAt: null })
 
@@ -253,7 +271,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const senderEmail = senderUser?.email ?? null
 
   const messageType = getMessageTypeOrDefault(message.type)
-  const resolvedActionData = buildResolvedMessageActions(message, objects)
+  const resolvedActionData = buildResolvedMessageActions(message, objects, {
+    visibleObjectIds,
+    omitDisallowedMessageCommands: true,
+  })
 
   if (autoMarkRead) {
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -328,8 +349,13 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       actionRequired: item.actionRequired,
       actionType: item.actionType,
       actionLabel: item.actionLabel,
+<<<<<<< HEAD
       snapshot: item.entitySnapshot,
       preview: objectPreviews[index] ?? null,
+=======
+      snapshot: objectPreviews[index]?.snapshot ?? null,
+      preview: objectPreviews[index]?.preview ?? null,
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
     })),
     thread: actorVisibleThreadMessages.map((threadMessage) => {
       const sender = threadSenderMap.get(threadMessage.senderUserId)
