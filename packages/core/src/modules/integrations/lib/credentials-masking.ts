@@ -114,8 +114,9 @@ export function maskSecretCredentials(
 /**
  * Reverse of {@link maskSecretCredentials} for the save path. The exact mask
  * sentinel and explicitly listed omitted secret fields mean "leave unchanged".
- * Explicit values win over the list, including an empty string used to clear a
- * secret, while plain omission retains the full-replacement contract.
+ * Explicit values win over the list (including an empty string used to clear an
+ * optional secret; required secret fields reject explicit empty/null values in
+ * schema validation), while plain omission retains the full-replacement contract.
  */
 export function mergeMaskedSecretCredentials(
   schema: IntegrationCredentialsSchema | undefined,

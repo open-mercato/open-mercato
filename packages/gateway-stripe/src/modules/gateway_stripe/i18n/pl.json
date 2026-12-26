@@ -27,6 +27,8 @@
   "gateway_stripe.description": "Akceptuj płatności kartą, Apple Pay, Google Pay i przelewy bankowe przez Stripe.",
   "gateway_stripe.feature.configure": "Konfiguracja ustawień Stripe",
   "gateway_stripe.feature.view": "Podgląd konfiguracji Stripe",
+  "gateway_stripe.health.secretKeyMissing": "Klucz tajny Stripe nie jest skonfigurowany.",
+  "gateway_stripe.health.webhookSecretMissing": "Sekret podpisu webhooka Stripe nie jest skonfigurowany.",
   "gateway_stripe.payments.description": "Dokończ płatność poniżej bez opuszczania tej strony.",
   "gateway_stripe.payments.failed": "Stripe nie mógł potwierdzić płatności.",
   "gateway_stripe.payments.helper": "Użyj kart testowych Stripe albo portfeli skonfigurowanych dla tego konta.",

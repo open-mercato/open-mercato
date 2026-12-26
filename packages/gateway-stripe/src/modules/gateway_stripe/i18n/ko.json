@@ -27,6 +27,8 @@
   "gateway_stripe.description": "Stripe를 통해 카드 결제, Apple Pay, Google Pay, 계좌 이체를 받으세요.",
   "gateway_stripe.feature.configure": "Stripe 설정 구성",
   "gateway_stripe.feature.view": "Stripe 구성 보기",
+  "gateway_stripe.health.secretKeyMissing": "Stripe 비밀 키가 구성되어 있지 않습니다.",
+  "gateway_stripe.health.webhookSecretMissing": "Stripe 웹훅 서명 시크릿이 구성되어 있지 않습니다.",
   "gateway_stripe.payments.description": "이 페이지를 벗어나지 않고 아래에서 결제를 완료하세요.",
   "gateway_stripe.payments.failed": "Stripe가 결제를 확인하지 못했습니다.",
   "gateway_stripe.payments.helper": "이 계정에 구성된 Stripe 테스트 모드 카드나 지갑을 사용하세요.",

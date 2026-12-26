@@ -243,7 +243,9 @@ export function collectCredentialFieldValidationErrors(
     }
 
     const normalizedValue = typeof value === 'string' ? value : ''
+    const isWhitespaceOnly = normalizedValue.length > 0 && normalizedValue.trim().length === 0
     const isPreservedSecret = field.type === 'secret'
+      && !isWhitespaceOnly
       && Object.prototype.hasOwnProperty.call(preservedSecretFields, field.key)
       && Boolean(preservedSecretFields[field.key])
 

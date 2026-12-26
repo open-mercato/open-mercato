@@ -261,6 +261,14 @@ describe('collectCredentialFieldValidationErrors', () => {
     expect(
       collectCredentialFieldValidationErrors(
         conditionalSchema,
+        { mode: 'a', secretA: '   ', fromAddress: 'ok@example.com' },
+        { requireAllVisibleFields: true, preservedSecretFields: { secretA: true } },
+      ),
+    ).toEqual({ secretA: 'Secret A is required.' })
+
+    expect(
+      collectCredentialFieldValidationErrors(
+        conditionalSchema,
         { mode: 'b', emailB: 'x', fromAddress: 'ok@example.com' },
         { requireAllVisibleFields: true },
       ),

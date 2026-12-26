@@ -11,6 +11,12 @@ jest.mock('stripe', () => {
   return { __esModule: true, default: StripeMock }
 })
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+
 import Stripe from 'stripe'
 import { stripeHealthCheck } from '../lib/health'
 

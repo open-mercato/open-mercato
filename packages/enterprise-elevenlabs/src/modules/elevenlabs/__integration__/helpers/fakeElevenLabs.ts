@@ -171,7 +171,7 @@ export async function configureElevenLabs(
 export async function resetElevenLabs(request: APIRequestContext, token: string): Promise<void> {
   await apiRequest(request, 'PUT', '/api/integrations/elevenlabs/credentials', {
     token,
-    data: { credentials: { apiKey: null, region: 'default', postCallWebhookSecret: null, toolSecret: null, testApiBaseUrl: null } },
+    data: { credentials: {} },
   }).catch(() => undefined)
   await apiRequest(request, 'PUT', '/api/integrations/elevenlabs/state', { token, data: { isEnabled: false } }).catch(() => undefined)
 }

@@ -1,4 +1,5 @@
 import Stripe from 'stripe'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 export interface HealthCheckResult {
   status: 'healthy' | 'unhealthy'
@@ -16,21 +17,23 @@ function readNonEmptyString(value: unknown): string | null {
 export const stripeHealthCheck = {
   async check(credentials: Record<string, unknown>): Promise<HealthCheckResult> {
     try {
-      const secretKey = readNonEmptyString(credentials.secretKey)
+      const secretKey = readNonEmptyString(credentials?.secretKey)
       if (!secretKey) {
+        const { translate } = await resolveTranslations()
         return {
           status: 'unhealthy',
-          message: 'Stripe secret key is not configured.',
+          message: translate('gateway_stripe.health.secretKeyMissing', 'Stripe secret key is not configured.'),
           details: { error: 'Missing Stripe secret key', missingCredential: 'secretKey' },
           checkedAt: new Date(),
         }
       }
 
-      const webhookSecret = readNonEmptyString(credentials.webhookSecret)
+      const webhookSecret = readNonEmptyString(credentials?.webhookSecret)
       if (!webhookSecret) {
+        const { translate } = await resolveTranslations()
         return {
           status: 'unhealthy',
-          message: 'Stripe webhook signing secret is not configured.',
+          message: translate('gateway_stripe.health.webhookSecretMissing', 'Stripe webhook signing secret is not configured.'),
           details: { error: 'Missing Stripe webhook signing secret', missingCredential: 'webhookSecret' },
           checkedAt: new Date(),
         }
