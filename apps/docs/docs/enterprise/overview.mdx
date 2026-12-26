@@ -9,6 +9,7 @@ Open Mercato Enterprise Edition adds capabilities designed for teams running hig
 
 - **Advanced collaboration controls** such as record locks and conflict handling for concurrent editors.
 - **Security controls** such as hardened password change, multi-factor authentication (MFA), and sudo re-authentication.
+- **[Access Scopes](./access-scopes/)** for record-level access inside a tenant: per-feature company scope, data restrictions, owner/team/reporting-line rules, record sharing, and masked or read-only fields with audited reveal. Inert until an administrator configures it.
 - **[Single sign-on and directory sync](./sso/)** with OIDC identity providers, SCIM 2.0 provisioning, and group-to-role mapping.
 - **PostgreSQL row-level security (RLS)** (`tenant_boundaries`) adds an opt-in database-level tenant boundary (`OM_TENANT_RLS=on`) alongside application tenant filters, RBAC, and encryption, using a restricted runtime login, a separate privileged maintenance role, and a reviewed table manifest starting with the `customer_entities` canary.
 - **Enterprise-grade controls** for operating larger organizations with stronger safety rails.

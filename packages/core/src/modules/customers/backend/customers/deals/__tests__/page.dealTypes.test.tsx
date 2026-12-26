@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import CustomersDealsPage from '../page'
 import messages from '../../../../i18n/en.json'
@@ -19,9 +19,11 @@ const mockReadDealTypes = jest.fn()
 const mockReportError = jest.fn()
 let mockScopeVersion = 0
 let mockSearch = ''
+let mockUseRealDataTable = false
 const mockDealListUrls: string[] = []
 const mockTokens = ['renewal', 'Renewal', 'none', 'Renewal', null]
-const captured = { columns: [] as TestColumn[] }
+const captured = { columns: [] as TestColumn[], externalPopover: false, exportUrl: '' }
+const mockFilterWidgets: Array<{ filters: Array<{ id: string; label: string; type: string; strategy: string; options: Array<{ value: string; label: string }> }> }> = []
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
@@ -34,11 +36,21 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   withDataTableNamespaces: <TRecord,>(record: TRecord) => record,
-  DataTable: ({ data, columns }: { data: TestRow[]; columns: TestColumn[] }) => {
+  DataTable: (props: { data: TestRow[]; columns: TestColumn[]; actions?: React.ReactNode; advancedFilter: { externalPopover: boolean }; exporter: { view: { getUrl: (format: string) => string } } }) => {
+    const { data, columns, actions, advancedFilter, exporter } = props
+    if (mockUseRealDataTable) {
+      const { DataTable } = jest.requireActual('@open-mercato/ui/backend/DataTable')
+      return <DataTable {...props} />
+    }
+    captured.externalPopover = advancedFilter.externalPopover
+    captured.exportUrl = exporter.view.getUrl('csv')
     captured.columns = columns
     const column = columns.find((entry) => entry.accessorKey === 'dealType')
-    return data.map((original) => <div data-testid="deal-type-cell" key={original.id}>{column?.cell({ row: { original } })}</div>)
+    return <>{actions}{data.map((original) => <div data-testid="deal-type-cell" key={original.id}>{column?.cell({ row: { original } })}</div>)}</>
   },
+}))
+jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
+  useInjectionDataWidgets: (spotId: string) => ({ widgets: spotId.endsWith(':filters') ? mockFilterWidgets : [] }),
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: async (url: string) => {
@@ -57,7 +69,10 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => '' }))
-jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({ useCustomFieldDefs: () => ({ data: [] }) }))
+jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
+  useCustomFieldDefs: () => ({ data: [] }),
+  useCustomFieldDefinitionsPayload: () => ({ data: [] }),
+}))
 jest.mock('../../../../components/DealsKpiStrip', () => ({ DealsKpiStrip: () => null }))
 jest.mock('../pipeline/components/ViewTabsRow', () => ({ ViewTabsRow: () => null }))
 jest.mock('../components/ReassignOwnerDialog', () => ({ ReassignOwnerDialog: () => null }))
@@ -68,9 +83,11 @@ const items = [
 ]
 
 beforeEach(() => {
+  mockFilterWidgets.length = 0
   captured.columns = []
   mockScopeVersion = 0
   mockSearch = ''
+  mockUseRealDataTable = false
   mockDealListUrls.length = 0
   mockReadDealTypes.mockReset()
   mockReportError.mockReset()
@@ -155,4 +172,40 @@ it('keeps reloaded exclusions and a literal JSON-looking token selectable and se
   })
   const listQuery = new URLSearchParams(mockDealListUrls[mockDealListUrls.length - 1].split('?')[1])
   expect([...listQuery.values()]).toEqual(expect.arrayContaining(['[ "renewal" ]', JSON.stringify(['retired_a', 'retired_b'])]))
+})
+
+it('renders injected server controls with the external popover and applies them to list and export requests', async () => {
+  mockReadDealTypes.mockResolvedValue({ items })
+  mockFilterWidgets.push({ filters: [{ id: 'accessScopeView', label: 'Access view', type: 'select', strategy: 'server', options: [{ value: 'mine', label: 'Mine' }] }] })
+  renderWithProviders(<CustomersDealsPage />, { dict: messages })
+  expect(captured.externalPopover).toBe(true)
+  fireEvent.focus(await screen.findByLabelText('Access view'))
+  fireEvent.click(await screen.findByRole('option', { name: 'Mine' }))
+  await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.get('accessScopeView')).toBe('mine'))
+  expect(new URL(captured.exportUrl, 'http://localhost').searchParams.get('accessScopeView')).toBe('mine')
+  fireEvent.click(screen.getByRole('button', { name: 'Clear value' }))
+  await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.has('accessScopeView')).toBe(false))
+})
+
+it('preserves the real table search, advanced filters and selection actions with injected controls', async () => {
+  mockUseRealDataTable = true
+  mockReadDealTypes.mockResolvedValue({ items })
+  mockFilterWidgets.push({ filters: [{ id: 'accessScopeView', label: 'Access view', type: 'select', strategy: 'server', options: [{ value: 'mine', label: 'Mine' }] }] })
+  renderWithProviders(<CustomersDealsPage />, { dict: messages })
+
+  const search = await screen.findByPlaceholderText(messages['customers.deals.list.searchPlaceholder'])
+  expect(screen.getByLabelText('Access view')).toBeInTheDocument()
+  fireEvent.change(search, { target: { value: 'renewal' } })
+  await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.get('search')).toBe('renewal'), { timeout: 3000 })
+  fireEvent.click(screen.getByTestId('advanced-filter-trigger'))
+  expect(await screen.findByRole('dialog')).toBeInTheDocument()
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select all rows' }))
+  expect(await screen.findByRole('button', { name: 'Reassign owner' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  fireEvent.focus(screen.getByLabelText('Access view'))
+  fireEvent.click(await screen.findByRole('option', { name: 'Mine' }))
+  await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.get('accessScopeView')).toBe('mine'))
+  expect(screen.getByPlaceholderText(messages['customers.deals.list.searchPlaceholder'])).toHaveValue('renewal')
 })

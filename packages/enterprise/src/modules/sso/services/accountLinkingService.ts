@@ -15,6 +15,7 @@ import { lockUserRoleWriterAuthorizationState } from '@open-mercato/core/modules
 import { isSsoUserDeactivated } from '../lib/deactivation'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { SsoRoleAssignmentSyncHook } from '../lib/role-assignment-sync-hook'
 
 const logger = createLogger('sso').child({ component: 'account-linking' })
 
@@ -35,6 +36,7 @@ export class AccountLinkingService {
   constructor(
     private em: EntityManager,
     private ssoAuthorizationService?: SsoAuthorizationService,
+    private roleAssignmentSyncHook?: SsoRoleAssignmentSyncHook,
   ) {}
 
   async resolveUser(
@@ -413,6 +415,8 @@ export class AccountLinkingService {
       em.persist(grant)
     }
 
+    const removedRoleIds: string[] = []
+
     // Remove stale SSO-sourced roles
     for (const grant of toRemove) {
       const userRole = await em.findOne(UserRole, {
@@ -421,6 +425,7 @@ export class AccountLinkingService {
         deletedAt: null,
       } as FilterQuery<UserRole>)
       if (userRole) {
+        removedRoleIds.push(grant.roleId)
         em.remove(userRole)
       }
       em.remove(grant)
@@ -428,11 +433,21 @@ export class AccountLinkingService {
 
     // Clean up orphaned soft-deleted UserRole rows (ghost rows from previous soft-delete logic)
     for (const userRole of softDeletedUserRoles) {
+      removedRoleIds.push(String(userRole.role?.id ?? userRole.role))
       em.remove(userRole)
     }
 
     if (toAdd.length > 0 || toRemove.length > 0 || softDeletedUserRoles.length > 0) {
       await em.flush()
+    }
+
+    if (removedRoleIds.length > 0 && this.roleAssignmentSyncHook) {
+      await this.roleAssignmentSyncHook.syncSsoGrants({
+        em,
+        tenantId: resolvedTenantId,
+        userId: String(user.id),
+        removedRoleIds,
+      })
     }
   }
 

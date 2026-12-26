@@ -53,6 +53,7 @@ const resolveOrganizationScopeForRequestMock = jest.fn()
 
 const em = {
   getConnection: () => ({ execute: executeMock }),
+  getKysely: () => ({}),
 }
 
 let exchangeRateServiceStub: Record<string, unknown> = {}
@@ -81,6 +82,24 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 jest.mock('../../../../lib/dealStatusVocabulary', () => ({
   resolveDealStatusVocabulary: (...args: unknown[]) => resolveDealStatusVocabularyMock(...args),
 }))
+
+const resolveRouteRecordReadGuardMock = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/access/route', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/access/route')
+  return {
+    ...actual,
+    resolveRouteRecordReadGuard: (...args: unknown[]) => resolveRouteRecordReadGuardMock(...args),
+    compileRowAccessPredicatePositional: jest.fn(() => ({ sql: '"customer_deals"."owner_user_id" = ?', parameters: [userId] })),
+  }
+})
+
+const inactiveGuard = {
+  isActive: false,
+  subject: null,
+  access: { fieldHook: null },
+  rowPredicate: jest.fn(async () => null),
+}
 
 import { GET } from '../route'
 
@@ -210,6 +229,7 @@ describe('customers deals summary route', () => {
     jest.clearAllMocks()
     executeMock.mockReset().mockResolvedValue([])
     getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+    resolveRouteRecordReadGuardMock.mockReturnValue(inactiveGuard)
     resolveOrganizationScopeForRequestMock.mockResolvedValue({ tenantId, filterIds: [organizationId] })
     resolveDealStatusVocabularyMock.mockResolvedValue({
       vocabulary: { won: ['win', 'won'], lost: ['lost', 'loose'], closed: ['closed'] },
@@ -269,6 +289,46 @@ describe('customers deals summary route', () => {
 
     expect(response.status).toBe(200)
     expect(aggregatesStarted).toBe(true)
+  })
+
+  it('counts only the deals the caller may read when record access narrows deals', async () => {
+    executeMock.mockResolvedValue([])
+    const rowPredicate = jest.fn(async () => ({}))
+    resolveRouteRecordReadGuardMock.mockReturnValue({
+      isActive: true,
+      subject: { kind: 'user', tenantId },
+      access: { fieldHook: null },
+      rowPredicate,
+    })
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
+
+    expect(response.status).toBe(200)
+    expect(rowPredicate).toHaveBeenCalledWith('customers:customer_deal', 'customer_deals')
+    expect(executeMock).toHaveBeenCalledTimes(5)
+    for (const queryCall of executeMock.mock.calls) {
+      expect(String(queryCall[0])).toContain('("customer_deals"."owner_user_id" = ?)')
+      expect(queryCall[1]).toContain(userId)
+    }
+  })
+
+  it('refuses the summary when the caller may not read the aggregated deal value', async () => {
+    const validateQuery = jest.fn(async () => {
+      throw Object.assign(new Error('denied'), { code: 'ACCESS_FIELD_QUERY_DENIED' })
+    })
+    resolveRouteRecordReadGuardMock.mockReturnValue({
+      isActive: true,
+      subject: { kind: 'user', tenantId },
+      access: { fieldHook: { validateQuery } },
+      rowPredicate: jest.fn(async () => null),
+    })
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual(expect.objectContaining({ code: 'ACCESS_FIELD_QUERY_DENIED' }))
+    expect(validateQuery).toHaveBeenCalledWith('customers:customer_deal', expect.anything(), expect.objectContaining({ aggregate: ['value_amount'] }))
+    expect(executeMock).not.toHaveBeenCalled()
   })
 
   it('passes built-in aliases to summary queries so historical won rows agree with other readers', async () => {

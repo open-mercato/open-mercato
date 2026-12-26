@@ -31,7 +31,7 @@ const sharedAuthorizationRunners = [
 
 const realmService = { reason: 'Persistence-aware realm authorization entrypoint.' }
 const grantComputation = { reason: 'Computes grantable or missing features from a proposed or resolved grant array.' }
-const LOW_LEVEL_MATCHER_CEILING = 11
+const LOW_LEVEL_MATCHER_CEILING = 13
 const lowLevelMatcherAllowlist: Record<string, { reason: string; issue?: string }> = {
   'packages/core/src/modules/auth/services/rbacService.ts': realmService,
   'packages/core/src/modules/customer_accounts/services/customerRbacService.ts': realmService,
@@ -49,6 +49,12 @@ const lowLevelMatcherAllowlist: Record<string, { reason: string; issue?: string 
   },
   'packages/enterprise/src/modules/agent_orchestrator/lib/identity/toolAclGrantIntersection.ts': {
     reason: 'Intersects resolved grants. Tool decisions stay in resolveEffectiveToolAcl.ts and authorizeFeatures.',
+  },
+  'packages/enterprise/src/modules/access_scopes/lib/resolution.ts': {
+    reason: 'Decides which loaded scope grant covers a feature. The live subject decision stays in enterpriseRbacService.ts.',
+  },
+  'packages/enterprise/src/modules/access_scopes/lib/grantAssembly.ts': {
+    reason: 'Assembles per-feature grant sets from loaded scope grants. Live decisions go through enterpriseRbacService.ts.',
   },
 }
 

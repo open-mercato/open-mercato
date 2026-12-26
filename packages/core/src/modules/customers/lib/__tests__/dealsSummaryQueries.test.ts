@@ -103,6 +103,34 @@ describe('loadDealsSummaryQueryRows', () => {
     expect(result.attentionCount).toBe('4')
   })
 
+  it('narrows every summary query with the record-access fragment and binds its parameters after the scope', async () => {
+    const executeMock = jest.fn().mockResolvedValue([])
+    const em = { getConnection: () => ({ execute: executeMock }) } as unknown as CoreEntityManager
+    const ownerId = '44444444-4444-4444-8444-444444444444'
+
+    await loadDealsSummaryQueryRows({
+      em,
+      tenantId,
+      organizationIds: [organizationId],
+      currentQuarter,
+      previousQuarter,
+      seriesStart: new Date('2025-09-01T00:00:00.000Z'),
+      accessFragment: { sql: '"customer_deals"."owner_user_id" = ?', parameters: [ownerId] },
+    })
+
+    expect(executeMock).toHaveBeenCalledTimes(5)
+    for (const queryCall of executeMock.mock.calls) {
+      expect(normalizedSql(queryCall)).toContain('customer_deals.deleted_at IS NULL AND ("customer_deals"."owner_user_id" = ?)')
+      const sql = String(queryCall[0])
+      const values = queryCall[1] as unknown[]
+      expect((sql.match(/\?/g) ?? []).length).toBe(values.length)
+    }
+    const [pipeline, , , inflow, attention] = executeMock.mock.calls
+    expect(pipeline[1].slice(4)).toEqual([tenantId, organizationId, ownerId, 'open', 'in_progress'])
+    expect(inflow[1]).toEqual([tenantId, organizationId, ownerId, '2025-09-01T00:00:00.000Z'])
+    expect(attention[1]).toEqual([tenantId, organizationId, ownerId, expect.any(String)])
+  })
+
   it('rejects an empty organization scope before querying', async () => {
     const executeMock = jest.fn()
     const em = {
