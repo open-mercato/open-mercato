@@ -176,7 +176,6 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
   if (execution.workflowInstanceId) return
   if (execution.status === 'failed' || execution.status === 'cancelled') return
 
-<<<<<<< HEAD
   const scope = { tenantId: execution.tenantId, organizationId: execution.organizationId }
   const decrypted = await findOneWithDecryption(em, ProcessInstance, { id: execution.id, ...scope }, undefined, scope)
   if (!decrypted) return
@@ -194,9 +193,9 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
   // The workflow definition owns the EXECUTION identity: core provisions a
   // least-privilege principal from its `grantedFeatures` and every run acts as
   // that principal regardless of who started it. `initiatedBy` here is the
-  // INVOKER — provenance for the audit trail, never an ACL identity, and null for
-  // a schedule or event entry which has no human behind it.
-  const initiatedBy = parseTriggeredByUser(decrypted.triggeredBy)
+  // INVOKER — provenance for the audit trail, never an ACL identity, and a
+  // non-user `process:<executionId>` marker for schedule/event runs.
+  const initiatedBy = resolveProcessInitiatedBy(decrypted.triggeredBy, decrypted.id)
 
   let instanceId: string
   let instanceVersion: number | undefined
@@ -207,7 +206,7 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
       // Ties the instance back to the execution that claimed the idempotency key,
       // so the pair can be reconciled without a temporal lookup in either direction.
       correlationKey: `process_execution:${decrypted.id}`,
-      ...(initiatedBy ? { metadata: { initiatedBy } } : {}),
+      metadata: { initiatedBy },
       tenantId: decrypted.tenantId,
       organizationId: decrypted.organizationId,
     })
@@ -224,7 +223,7 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
   await em.flush()
 
   try {
-    await workflowExecutor.executeWorkflow(em, container, instanceId, initiatedBy ? { userId: initiatedBy } : undefined)
+    await workflowExecutor.executeWorkflow(em, container, instanceId, { userId: initiatedBy })
   } catch (error) {
     // The executor persists instance failure itself and emits
     // workflows.instance.failed — the subscriber owns the projection flip.
@@ -234,59 +233,4 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
       error: error instanceof Error ? error.message : String(error),
     })
   }
-=======
-    const initiatedBy = resolveProcessInitiatedBy(execution.triggeredBy, execution.id)
-    if (execution.workflowInstanceId) {
-      if (!execution.startEventPublishedAt) return null
-      return { instanceId: execution.workflowInstanceId, initiatedBy }
-    }
-
-    const definition = execution.processDefinitionId
-      ? await findOneWithDecryption(trx, ProcessDefinition, { id: execution.processDefinitionId, ...scope }, undefined, scope)
-      : null
-    if (!definition) return markFailedBeforeStart(execution, 'Process definition missing')
-    if (!workflowExecutor) {
-      const { t } = await resolveTranslations()
-      return markFailedBeforeStart(
-        execution,
-        t('agent_orchestrator.errors.workflowsModuleDisabled', 'Workflows module is not enabled'),
-      )
-    }
-
-    let instance: Awaited<ReturnType<WorkflowExecutorLike['startWorkflow']>>
-    try {
-      instance = await workflowExecutor.startWorkflow(trx, {
-        workflowId: definition.workflowId,
-        initialContext: (execution.input ?? {}) as Record<string, unknown>,
-        correlationKey: `process_execution:${execution.id}`,
-        metadata: { initiatedBy },
-        deferLifecycleEventsUntilCommit: true,
-        ...scope,
-      }, container)
-    } catch (error) {
-      if (
-        error instanceof Error && error.name === 'WorkflowExecutionError'
-        && 'code' in error && typeof error.code === 'string' && rejectedStarts.has(error.code)
-      ) return markFailedBeforeStart(execution, error.message)
-      throw error
-    }
-
-    execution.workflowInstanceId = instance.id
-    if (instance.version != null) execution.workflowVersion = String(instance.version)
-    if (instance.currentStepId) execution.currentStage = instance.currentStepId
-    execution.lastActivityAt = new Date()
-    return { instanceId: instance.id, initiatedBy }
-  })
-
-  if (!start) return
-  if ('failed' in start) {
-    await emitFailedBeforeStart(start.failed)
-    return
-  }
-  if (!workflowExecutor) throw new Error('[internal] Cannot advance linked process without the workflow executor')
-  await workflowExecutor.executeWorkflow(em.fork(), container, start.instanceId, {
-    initialExecutionOnly: true,
-    userId: start.initiatedBy,
-  })
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
 }

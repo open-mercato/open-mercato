@@ -4,12 +4,8 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-<<<<<<< HEAD
-=======
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 import {
   resolveGlobalSearchStrategiesResult,
   saveGlobalSearchStrategies,
@@ -85,31 +81,21 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   try {
-<<<<<<< HEAD
-    await saveGlobalSearchStrategies(container, parsed.data.enabledStrategies, {
-      scope: { tenantId: auth.tenantId },
-=======
     await requireTenantWideWriteAccess({
       container,
       userId: auth.sub,
       tenantId: auth.tenantId,
       features: ['search.manage'],
     })
-    const scope = { tenantId: auth.tenantId }
-    const current = await resolveGlobalSearchStrategiesResult(container, {
-      defaultValue: DEFAULT_GLOBAL_SEARCH_STRATEGIES,
-      scope,
-    })
-    await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: 'search.global_search_settings',
-      resourceId: `${auth.tenantId ?? 'instance'}:${GLOBAL_SEARCH_STRATEGIES_KEY}`,
-      current: current.updatedAt,
-      request: req,
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
+    await saveGlobalSearchStrategies(container, parsed.data.enabledStrategies, {
+      scope: { tenantId: auth.tenantId },
     })
 
     return NextResponse.json({ ok: true, enabledStrategies: parsed.data.enabledStrategies })
   } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status })
+    }
     return await toRouteErrorResponse(error, {
       request: req,
       module: 'search',

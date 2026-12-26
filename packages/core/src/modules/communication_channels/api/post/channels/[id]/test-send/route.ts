@@ -29,12 +29,7 @@ import {
   validateOutboundRecipient,
 } from '../../../../../lib/outbound-recipient'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
-<<<<<<< HEAD
-=======
-import { resolveChannelCredentials } from '../../../../../lib/channel-credentials'
-import { isChannelEmailDeliveryDisabled } from '../../../../../lib/email-delivery-policy'
 import { isOperatorEmailCredentials } from '../../../../../lib/system-email-provider-config'
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
 
 type RbacServiceLike = {
   loadAcl: (
@@ -416,10 +411,7 @@ export const openApi = {
         { status: 422, description: 'Invalid request body' },
         { status: 429, description: 'External email budget exhausted' },
         { status: 502, description: 'Provider error' },
-<<<<<<< HEAD
-=======
         { status: 503, description: 'Email delivery or external email budget unavailable' },
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
       ],
     },
   },

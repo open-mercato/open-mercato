@@ -99,29 +99,7 @@ describe('staff time tracking settings route', () => {
   beforeEach(() => {
     configStore.clear()
     setValueSpy.mockClear()
-<<<<<<< HEAD
     container.resolve.mockClear()
-=======
-    setTenantValuesSpy.mockClear()
-    container.resolve.mockReset()
-    container.resolve.mockImplementation((name: string) => {
-      if (name === 'moduleConfigService') return activeConfigService
-      if (name === 'em') return {}
-      if (name === 'rbacService') {
-        return {
-          getGrantedFeatures: async () => grantedFeatures,
-          userHasAllFeatures: async (_u: string, required: string[]) =>
-            required.every((feature: string) =>
-              (grantedFeatures ?? []).some((grant: string) =>
-                grant === '*' || grant === feature || (grant.endsWith('.*') && feature.startsWith(grant.slice(0, -1))),
-              ),
-            ),
-          resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
-        }
-      }
-      throw new Error(`[internal] Unexpected container resolve: ${name}`)
-    })
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
     registerMutationGuards([])
     grantedFeatures = ['staff.timesheets.view', 'staff.timesheets.settings.manage']
     authValue = { tenantId: tenantA, sub: userId, orgId: organizationId }

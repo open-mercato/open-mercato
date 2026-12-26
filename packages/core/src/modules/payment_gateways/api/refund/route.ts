@@ -119,12 +119,8 @@ export const openApi = {
       responses: [
         { status: 200, description: 'Payment refunded' },
         { status: 400, description: 'Amount has more decimal places than the transaction currency supports' },
-<<<<<<< HEAD
-        { status: 409, description: 'Invalid payment status transition' },
-=======
         { status: 404, description: 'Transaction not found' },
         { status: 409, description: 'Invalid payment status transition, cumulative refund ceiling exceeded, or conflicting refund operation' },
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
         { status: 422, description: 'Invalid payload' },
         { status: 502, description: 'Gateway provider error' },
       ],
