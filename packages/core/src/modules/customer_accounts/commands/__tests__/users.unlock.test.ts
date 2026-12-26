@@ -25,7 +25,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ translate: (_k: string, fallback?: string) => fallback ?? _k }),
+  resolveTranslations: async () => ({ translate: (_key: string, fallback?: string) => fallback ?? _key }),
 }))
 
 jest.mock('../../events', () => ({
@@ -62,7 +62,7 @@ describe('customer_accounts.user.update admin unlock (#13956)', () => {
       scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
       actorId: 'admin-1',
       em,
-      translate: (_k: string, fallback?: string) => fallback ?? _k,
+      translate: (_key: string, fallback?: string) => fallback ?? _key,
     })
     mockFindOneWithDecryption.mockResolvedValue({
       id: USER_ID,

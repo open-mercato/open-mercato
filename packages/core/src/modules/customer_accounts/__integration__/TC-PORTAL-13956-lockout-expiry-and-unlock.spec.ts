@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
@@ -7,7 +8,7 @@ import {
   deleteCustomerUserFixture,
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 
-type AdminUserDetail = { ok?: boolean; lockedUntil?: string | null; failedLoginAttempts?: number }
+type AdminUserDetail = { ok?: boolean; lockedUntil?: string | null; updatedAt?: string }
 
 function login(request: APIRequestContext, email: string, password: string, tenantId: string): Promise<APIResponse> {
   return request.post('/api/customer_accounts/login', {
@@ -40,7 +41,7 @@ async function expireLock(userId: string): Promise<void> {
 }
 
 test.describe('TC-PORTAL-13956: Portal login lockout counter resets after expiry and on admin unlock', () => {
-  test('one wrong password after lockout expiry does not re-lock, five new failures do re-lock, and admin unlock clears the counter', async ({
+  test('one wrong password after lockout expiry does not re-lock, concurrent post-expiry failures count atomically, and admin unlock clears the counter', async ({
     request,
   }) => {
     const adminToken = await getAuthToken(request, 'admin')
@@ -53,7 +54,7 @@ test.describe('TC-PORTAL-13956: Portal login lockout counter resets after expiry
       const wrongPassword = `${user.password}-wrong`
 
       // 1. Five wrong passwords lock the account
-      for (let i = 0; i < 5; i += 1) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
         const res = await login(request, user.email, wrongPassword, tenantId)
         expect(res.status()).toBe(401)
       }
@@ -77,17 +78,22 @@ test.describe('TC-PORTAL-13956: Portal login lockout counter resets after expiry
       expect(resetAfterSuccess.failedLoginAttempts).toBe(0)
       expect(resetAfterSuccess.lockedUntil).toBeNull()
 
-      // 3. Control: five wrong passwords after expiry DO re-lock the account
-      for (let i = 0; i < 5; i += 1) {
+      // 3. Concurrency + control: four concurrent wrong passwords immediately after expiry
+      // reset the expired lock once and count all four atomically; the fifth re-locks
+      for (let attempt = 0; attempt < 5; attempt += 1) {
         expect((await login(request, user.email, wrongPassword, tenantId)).status()).toBe(401)
       }
       await expireLock(user.id)
-      for (let i = 1; i <= 4; i += 1) {
-        expect((await login(request, user.email, wrongPassword, tenantId)).status()).toBe(401)
-        const stepState = await readUserLockState(user.id)
-        expect(stepState.failedLoginAttempts).toBe(i)
-        expect(stepState.lockedUntil).toBeNull()
+      const concurrentAfterExpiry = await Promise.all(
+        Array.from({ length: 4 }, () => login(request, user.email, wrongPassword, tenantId)),
+      )
+      for (const response of concurrentAfterExpiry) {
+        expect(response.status()).toBe(401)
       }
+      const afterConcurrent = await readUserLockState(user.id)
+      expect(afterConcurrent.failedLoginAttempts).toBe(4)
+      expect(afterConcurrent.lockedUntil).toBeNull()
+
       expect((await login(request, user.email, wrongPassword, tenantId)).status()).toBe(401)
       const relockedState = await readUserLockState(user.id)
       expect(relockedState.failedLoginAttempts).toBe(5)
@@ -99,13 +105,12 @@ test.describe('TC-PORTAL-13956: Portal login lockout counter resets after expiry
         token: adminToken,
       })
       expect(beforeUnlockRes.status()).toBe(200)
-      const beforeUnlock = await readJsonSafe<AdminUserDetail & { updatedAt?: string }>(beforeUnlockRes)
+      const beforeUnlock = await readJsonSafe<AdminUserDetail>(beforeUnlockRes)
+      expect(beforeUnlock?.updatedAt).toBeTruthy()
 
       const unlockRes = await apiRequest(request, 'PUT', `/api/customer_accounts/admin/users/${user.id}`, {
         token: adminToken,
-        ...(beforeUnlock?.updatedAt
-          ? { headers: { 'x-om-ext-optimistic-lock-expected-updated-at': beforeUnlock.updatedAt } }
-          : {}),
+        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: beforeUnlock!.updatedAt! },
         data: { lockedUntil: null },
       })
       expect(unlockRes.status()).toBe(200)
