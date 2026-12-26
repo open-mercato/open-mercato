@@ -183,6 +183,7 @@ Fully implemented and deployed. Canonical files live in [`implemented/`](impleme
 
 | SPEC | Date | Title | Description |
 | --- | --- | --- | --- |
+| [Sales billing terms comparison](2026-12-15-sales-quote-contract-billing-comparison.md) | 2026-12-15 | Quote, signed terms, and order billing basis | Read-only comparison after quote conversion |
 | [SPEC-001](implemented/SPEC-001-2026-01-21-ui-reusable-components.md) | 2026-01-21 | UI Reusable Components | Library of reusable UI components and patterns |
 | [SPEC-002](implemented/SPEC-002-2026-01-23-messages-module.md) | 2026-01-23 | Messages Module | Internal messaging and communication system |
 | [SPEC-003](implemented/SPEC-003-2026-01-23-notifications-module.md) | 2026-01-23 | Notifications Module | User notification system with multiple channels |
