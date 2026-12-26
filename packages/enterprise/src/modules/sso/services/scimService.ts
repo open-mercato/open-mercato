@@ -15,6 +15,7 @@ import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
 import { isBrandedSsoHttpError } from '../lib/errors'
+import { normalizeDomain } from '../lib/domains'
 
 export class ScimService {
   constructor(
@@ -79,6 +80,10 @@ export class ScimService {
         }
       }
 
+      if (!isEmailDomainAllowed(scope.config, email)) {
+        throw new ScimServiceError(403, 'Email domain is not in the allowed domains for this SSO configuration')
+      }
+
       const where: FilterQuery<User> = {
         organizationId: scope.organizationId,
         deletedAt: null,
@@ -102,6 +107,9 @@ export class ScimService {
         ) {
           throw new ScimServiceError(400, 'This email address is reserved for internal system use')
         }
+        if (!isEmailDomainAllowed(scope.config, existingUser.email)) {
+          throw new ScimServiceError(403, 'Email domain is not in the allowed domains for this SSO configuration')
+        }
         await authorization.assertAccount(txEm, scope.config, existingUser, scope.actorUserId ?? null)
         const existingLink = await txEm.findOne(SsoIdentity, {
           ssoConfigId: scope.ssoConfigId,
@@ -112,6 +120,9 @@ export class ScimService {
         })
         if (existingLink) {
           throw new ScimServiceError(409, `User with email ${email} is already linked to this SSO configuration`)
+        }
+        if (!scope.config.autoLinkByEmail) {
+          throw new ScimServiceError(403, 'Auto-link by email is disabled for this SSO configuration')
         }
 
         const now = new Date()
@@ -566,6 +577,22 @@ export class ScimService {
     } as RequiredEntityData<ScimProvisioningLog>)
     await txEm.persist(entry).flush()
   }
+}
+
+function extractEmailDomain(email: string | null | undefined): string | null {
+  if (typeof email !== 'string') return null
+  const trimmed = email.trim()
+  if (!trimmed || /\s/.test(trimmed)) return null
+  const atIndex = trimmed.lastIndexOf('@')
+  if (atIndex <= 0 || atIndex !== trimmed.indexOf('@')) return null
+  const domain = normalizeDomain(trimmed.slice(atIndex + 1))
+  return domain.length > 0 ? domain : null
+}
+
+function isEmailDomainAllowed(config: Pick<SsoConfig, 'allowedDomains'>, email: string): boolean {
+  const emailDomain = extractEmailDomain(email)
+  if (!emailDomain) return false
+  return (config.allowedDomains ?? []).some((domain) => normalizeDomain(domain) === emailDomain)
 }
 
 function buildDisplayName(parsed: ScimUserPayload): string | null {

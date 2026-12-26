@@ -24,16 +24,18 @@ test.describe('TC-SSO-003: SCIM User Lifecycle', () => {
       const { configId } = configFixture
       tokenFixture = await createScimTokenFixture(request, token, configId)
       const { rawToken } = tokenFixture
-      await addDomainFixture(request, token, configId, `scim-test-${stamp}.example.com`)
+      const domain = `scim-test-${stamp}.example.com`
+      const userEmail = `scim-user-${stamp}@${domain}`
+      await addDomainFixture(request, token, configId, domain)
       await activateConfigFixture(request, token, configId)
 
       // Create user
       const createResponse = await scimRequest(request, 'POST', '/api/sso/scim/v2/Users', rawToken, {
         schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
-        userName: `scim-user-${stamp}@test.example.com`,
+        userName: userEmail,
         displayName: `SCIM User ${stamp}`,
         name: { givenName: 'SCIM', familyName: 'User' },
-        emails: [{ value: `scim-user-${stamp}@test.example.com`, type: 'work', primary: true }],
+        emails: [{ value: userEmail, type: 'work', primary: true }],
         active: true,
         externalId: `ext-${stamp}`,
       })
@@ -53,7 +55,7 @@ test.describe('TC-SSO-003: SCIM User Lifecycle', () => {
       const listResponse = await scimRequest(
         request,
         'GET',
-        `/api/sso/scim/v2/Users?filter=userName eq "scim-user-${stamp}@test.example.com"`,
+        `/api/sso/scim/v2/Users?filter=userName eq "${userEmail}"`,
         rawToken,
       )
       expect(listResponse.ok()).toBeTruthy()

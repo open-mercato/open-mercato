@@ -77,7 +77,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload' },
         { status: 401, description: 'Unauthorized' },
-        { status: 403, description: 'SSO config inactive' },
+        { status: 403, description: 'SSO config inactive, domain not allowed, or auto-link disabled' },
         { status: 409, description: 'Conflict — user already linked' },
         { status: 429, description: 'SCIM request limit exceeded; retry after Retry-After seconds' },
         { status: 503, description: 'Rate limiter unavailable' },
