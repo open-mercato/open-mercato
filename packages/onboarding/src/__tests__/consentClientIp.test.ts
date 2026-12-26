@@ -44,4 +44,10 @@ describe('resolveConsentClientIp', () => {
     const req = makeRequest({ 'x-forwarded-for': '6.6.6.6' })
     expect(resolveConsentClientIp(req)).toBeNull()
   })
+
+  it('preserves the full IPv6 host address for legal consent records rather than truncating to /64', () => {
+    getCachedRateLimiterService.mockReturnValue({ trustProxyDepth: 1 })
+    const req = makeRequest({ 'x-forwarded-for': '2001:db8:1:2::dead:beef' })
+    expect(resolveConsentClientIp(req)).toBe('2001:db8:1:2::dead:beef')
+  })
 })

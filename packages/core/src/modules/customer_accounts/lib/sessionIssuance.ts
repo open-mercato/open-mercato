@@ -3,7 +3,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { getRawClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
   buildSessionCookieOptions,
   getCustomerAuthCookieName,
@@ -91,7 +91,7 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
   const loginScope = { tenantId, organizationId: user.organizationId }
   const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, loginScope)
 
-  const ip = getClientIp(request, 0)
+  const ip = getRawClientIp(request, 0)
   const userAgent = request.headers.get('user-agent') || null
   let session: Awaited<ReturnType<CustomerSessionService['createSession']>>
   try {
