@@ -421,6 +421,7 @@ Command rules:
 - `wms.locations.delete` (and the undo of `wms.locations.create`): refused with `409 location_has_stock` while any live balance in the location has non-zero on-hand, reserved or allocated quantity; checked after the child-location check, under the same locks
 - `wms.locations.update`: refused with `409 location_has_children` or `409 location_has_stock` when moving a location with live children or live stock to another warehouse, with `422 location_parent_warehouse_mismatch` when `parentId` belongs to another warehouse, and with `422 location_parent_cycle` when `parentId` is the location itself or one of its descendants; undoing a location update or archive restores the location at the root instead of closing a loop
 - `wms.inventory.receive`, `wms.inventory.move` (target), `wms.inventory.adjust` (`delta > 0`) and `wms.inventory.cycleCount` (positive variance): refused with `422 inactive_location` when the location has `isActive: false`; checked after the idempotent-replay lookup
+- `wms.inventoryProfiles.delete`, `wms.inventoryProfiles.update` setting `trackLot` / `trackSerial` to `false`, `wms.inventoryProfiles.create` of a variant profile that tracks less than the product-level profile, and the undos that would do the same: refused with `409 inventory_profile_has_tracked_stock` while a covered variant has a live balance with a lot (serial number) and non-zero on-hand, reserved or allocated quantity; a variant falls back to the product-level profile only when it has no profile of its own
 
 ### Catalog Integration Contracts
 
@@ -518,6 +519,7 @@ UI patterns:
 - `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_children` or `409 location_moved`, and `PUT /api/wms/locations` can return `409 location_moved` (added 2026-12-12); existing orphaned child pointers are not repaired.
 - `DELETE /api/wms/locations` and the undo of a location create can also return `409 location_has_stock`; `PUT /api/wms/locations` can return `409 location_has_children`, `409 location_has_stock`, `422 location_parent_warehouse_mismatch`, or `422 location_parent_cycle`; undo of a location update or archive re-roots the location instead of closing a loop (added 2026-12-16); pre-existing loops or archived stocked locations are not repaired.
 - `POST /api/wms/inventory/receive`, `/move`, `/adjust` and `/cycle-count` return `422 inactive_location` when the write would add stock to an inactive location (added 2026-12-16); stock already in such a location can still be moved out or adjusted down.
+- `POST`, `PUT` and `DELETE /api/wms/inventory-profiles`, and undoing a profile create, update or delete, can return `409 inventory_profile_has_tracked_stock` when the change would drop lot or serial tracking from a variant that still holds tracked stock (added 2026-12-19); profiles already removed over tracked stock are not repaired.
 - If current product forms already show placeholder inventory flags, WMS becomes the owner of the data behind those flags via injected UI and command-backed APIs rather than direct catalog schema mutation.
 
 ## Implementation Plan
@@ -713,6 +715,10 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-12-19
+
+- Deleting an inventory profile, turning off its lot or serial tracking, or creating a variant profile that tracks less than the product-level profile no longer succeeds while a covered variant holds lot- or serial-tracked stock, so adjust and cycle count keep requiring the lot or serial for that stock. The undos apply the same rule. Coverage: `configuration.inventoryProfileTrackedStock.test.ts`, `TC-WMS-PROFILE-STOCK-001`.
 
 ### 2026-12-18
 
