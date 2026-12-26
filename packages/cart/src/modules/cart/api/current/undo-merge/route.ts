@@ -4,7 +4,6 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 
 import { mergeUndoCommand } from '../../../commands/merge'
@@ -22,6 +21,7 @@ import {
 import { buildCartResponseEnvelope } from '../../../lib/cartView'
 import { hashCartToken } from '../../../lib/token'
 import { enforceCartRateLimit } from '../../../lib/rateLimit'
+import { readCartRequestJson } from '../../../lib/requestBody'
 
 // Step 7.3 — `POST /current/undo-merge` -> `cart.mergeUndo` (§10 "Reverse within 15 min",
 // §7.2). The cart to restore is found from the PRESENTED token, not a caller-supplied id —
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
     if (!resolvedCart) return notFoundCartResponse()
     const { cart } = resolvedCart
 
-    const rawBody = (await readJsonSafe<Record<string, unknown>>(request, {})) ?? {}
+    const rawBody = await readCartRequestJson(request)
     try {
       cartMergeUndoRequestSchema.parse(rawBody)
     } catch (err) {
@@ -134,6 +134,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid request body' },
         { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, the cart is identified and the request lacks that buyer\'s own customer session (cookie or Bearer customer JWT, §8.4), or no merge exists to undo for this cart' },
         { status: 409, description: 'Optimistic-lock conflict, `cart_currency_changed` (the cart currency changed while the request waited for the cart lock; retry), or `merge_undo_window_expired` (the 15-minute window has passed)' },
+        { status: 413, description: 'Request body larger than 1 MiB (cart_payload_too_large)' },
         { status: 429, description: 'Rate limited' },
         { status: 503, description: 'No store context resolvable for this request (§6a.1a), rate limiter unavailable, or cart_busy after 15 seconds waiting for the cart locks or after newer merges kept changing the cart pair to lock. The locked merge undo phases did not run; earlier context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
       ],

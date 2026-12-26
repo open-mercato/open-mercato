@@ -4,7 +4,6 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
@@ -25,6 +24,7 @@ import type { CartViewWarning } from '../../../lib/cartView'
 import { resolveCartWarningMessage } from '../../../lib/warningMessages'
 import { hashCartToken } from '../../../lib/token'
 import { enforceCartRateLimit } from '../../../lib/rateLimit'
+import { readCartRequestJson } from '../../../lib/requestBody'
 
 // Step 7.3 — `POST /current/merge` -> `cart.merge` (§10 "Merge a guest cart into the
 // session's cart; resolves the target's scope **fresh** (D-R4-22)").
@@ -60,7 +60,7 @@ export async function POST(request: Request) {
     if (!resolvedCart) return notFoundCartResponse()
     const { cart } = resolvedCart
 
-    const rawBody = (await readJsonSafe<Record<string, unknown>>(request, {})) ?? {}
+    const rawBody = await readCartRequestJson(request)
     let body: z.infer<typeof cartMergeRequestSchema>
     try {
       body = cartMergeRequestSchema.parse(rawBody)
@@ -151,6 +151,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid request body, identical source and target, cart_merge_scope_mismatch (different store or currency), or cart_quantity_invalid for an unsupported computed quantity' },
         { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, the cart is identified and the request lacks that buyer\'s own customer session (cookie or Bearer customer JWT, §8.4), sourceToken does not resolve a different basket, or sourceToken names an identified cart of another buyer (§8.4) — an `abandoned` cart on either side is reactivated rather than rejected (§9)' },
         { status: 409, description: 'Optimistic-lock conflict, `cart_currency_changed` (the cart currency changed while the request waited for the cart lock; retry)' },
+        { status: 413, description: 'Request body larger than 1 MiB (cart_payload_too_large)' },
         { status: 429, description: 'Rate limited' },
         { status: 503, description: 'No store context resolvable for this request (§6a.1a), rate limiter unavailable, or cart_busy after 15 seconds waiting for the cart lock. The locked merge phases did not run; earlier context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
       ],
