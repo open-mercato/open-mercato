@@ -6,9 +6,11 @@ import {
   planThread,
   resolveThreadCount,
 } from '../generator'
+import { messageActionDataSchema } from '../../../data/validators'
 import {
   MESSAGE_PRIORITIES,
   MESSAGE_STATUSES,
+  OBJECT_ENTITY_SPECS,
   PERF_PROFILES,
   REGISTERED_MESSAGE_TYPES,
   THREAD_BUCKETS,
@@ -231,5 +233,50 @@ describe('messages perfSeed generator', () => {
     expect(bundle.rows.messages.length).toBeGreaterThan(0)
     expect(bundle.rows.message_recipients.length).toBeGreaterThan(0)
     expect(bundle.rows.message_recipients[0]?.recipient_user_id).toBe(OWNERS[0])
+  })
+
+  it('emits only registered message object specs on allowed message types and valid action_data payloads', () => {
+    const allowedObjectSpecs = new Map<string, Set<string>>([
+      ['sales:order', new Set(['view'])],
+      ['sales:quote', new Set(['view'])],
+      ['customers:company', new Set(['view'])],
+      ['catalog:product', new Set(['view'])],
+    ])
+    const allowedMessageTypesForObjects = new Set(['default', 'messages.defaultWithObjects'])
+
+    for (const spec of OBJECT_ENTITY_SPECS) {
+      const actions = allowedObjectSpecs.get(`${spec.entityModule}:${spec.entityType}`)
+      expect(actions).toBeDefined()
+      expect(actions?.has(spec.actionType)).toBe(true)
+    }
+
+    const ctx = makeCtx({ threadCount: 40 })
+    const batch = buildBatch(ctx, 0, 40)
+    const messageById = new Map(batch.rows.messages.map((row) => [String(row.id), row]))
+
+    expect(batch.rows.message_objects.length).toBeGreaterThan(0)
+    for (const obj of batch.rows.message_objects) {
+      const parent = messageById.get(String(obj.message_id))
+      expect(parent).toBeDefined()
+      expect(allowedMessageTypesForObjects.has(String(parent?.type))).toBe(true)
+      const actions = allowedObjectSpecs.get(`${String(obj.entity_module)}:${String(obj.entity_type)}`)
+      expect(actions).toBeDefined()
+      if (obj.action_type) {
+        expect(actions?.has(String(obj.action_type))).toBe(true)
+      }
+    }
+
+    let validatedActionDataCount = 0
+    for (const msg of batch.rows.messages) {
+      if (msg.type === 'messages.confirmation') {
+        expect(msg.action_data).toBeNull()
+      }
+      if (msg.action_data != null) {
+        const parsed = messageActionDataSchema.safeParse(JSON.parse(String(msg.action_data)))
+        expect(parsed.success).toBe(true)
+        validatedActionDataCount += 1
+      }
+    }
+    expect(validatedActionDataCount).toBeGreaterThan(0)
   })
 })

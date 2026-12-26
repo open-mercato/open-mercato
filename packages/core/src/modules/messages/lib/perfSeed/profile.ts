@@ -306,10 +306,10 @@ export const EXTERNAL_DOMAINS = [
 ] as const
 
 export const OBJECT_ENTITY_SPECS = [
-  { entityModule: 'sales', entityType: 'sales:sales_order', labelPrefix: 'Order', actionType: 'review', actionLabel: 'Review order' },
-  { entityModule: 'customers', entityType: 'customers:customer_entity', labelPrefix: 'Account', actionType: 'verify', actionLabel: 'Verify account' },
-  { entityModule: 'catalog', entityType: 'catalog:catalog_product', labelPrefix: 'Product', actionType: 'approve', actionLabel: 'Approve listing' },
-  { entityModule: 'sales', entityType: 'sales:sales_invoice', labelPrefix: 'Invoice', actionType: 'approve', actionLabel: 'Approve invoice' },
+  { entityModule: 'sales', entityType: 'order', labelPrefix: 'Order', actionType: 'view', actionLabel: 'View order' },
+  { entityModule: 'customers', entityType: 'company', labelPrefix: 'Company', actionType: 'view', actionLabel: 'View company' },
+  { entityModule: 'catalog', entityType: 'product', labelPrefix: 'Product', actionType: 'view', actionLabel: 'View product' },
+  { entityModule: 'sales', entityType: 'quote', labelPrefix: 'Quote', actionType: 'view', actionLabel: 'View quote' },
 ] as const
 
 export const EXTERNAL_DELIVERY_ERRORS = [

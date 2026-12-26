@@ -162,7 +162,9 @@ export function planThread(ctx: GeneratorContext, threadIndex: number): ThreadPl
     threadIndex % ctx.profile.uniqueTokenStride === 0
       ? `${UNIQUE_SUBJECT_PREFIX}${String(threadIndex).padStart(6, '0')}`
       : null
-  const hasObjects = messageType === 'messages.defaultWithObjects' || threadIndex % 4 === 1
+  const hasObjects =
+    messageType === 'messages.defaultWithObjects'
+    || (messageType === 'default' && threadIndex % 4 === 1)
   const hasActionData =
     messageType === 'messages.confirmation'
     || (messageType === 'default' && rootStatus === 'sent' && threadIndex % 6 === 0)
@@ -312,21 +314,8 @@ export function buildThreadBundle(ctx: GeneratorContext, threadIndex: number): T
 
     if (isRoot && plan.hasActionData) {
       if (plan.messageType === 'messages.confirmation') {
-        actionDataJson = JSON.stringify({
-          actions: [
-            {
-              id: 'confirmation',
-              label: 'Confirm',
-              labelKey: 'messages.actions.confirmation',
-              variant: 'default',
-              icon: 'check',
-              commandId: 'messages.confirmations.confirm',
-              isTerminal: true,
-              confirmRequired: true,
-            },
-          ],
-          primaryActionId: 'confirmation',
-        })
+        // messages.confirmation receives its confirm action from message-types.ts defaultActions;
+        // storing commandId in messages.action_data is forbidden by messageActionSchema.
         if (plan.isConfirmed) {
           actionTaken = 'confirmation'
           actionTakenByUserId = messageRecipients[0] ?? senderUserId
