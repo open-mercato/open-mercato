@@ -13,7 +13,7 @@ import {
   extractOptimisticLockConflict,
 } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { dismissRecordConflict, surfaceRecordConflict, useRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Dialog,
@@ -233,6 +233,18 @@ export function ReceiveAsnLineDialog({
   const baselineReceivedQtyRef = React.useRef(line?.receivedQty ?? 0)
   /** Frozen across transport failures and 409 recovery. A new form signature starts a new batch. */
   const receiptAttemptRef = React.useRef<OpenReceiptAttempt | null>(null)
+  const conflict = useRecordConflict()
+  const activeRefreshRef = React.useRef(conflict?.onRefresh)
+  const receiptRefreshRef = React.useRef<(() => void) | null>(null)
+  activeRefreshRef.current = conflict?.onRefresh
+
+  const clearReceiptConflict = React.useCallback(() => {
+    const refresh = receiptRefreshRef.current
+    receiptRefreshRef.current = null
+    if (refresh && activeRefreshRef.current === refresh) dismissRecordConflict()
+  }, [])
+
+  React.useEffect(() => clearReceiptConflict, [asnId, line?.lineId, open, clearReceiptConflict])
 
   const closeDialog = React.useCallback(() => {
     if (submitting) return
@@ -373,6 +385,7 @@ export function ReceiveAsnLineDialog({
                   onRefresh: refreshLockFromConflict,
                 })
               ) {
+                receiptRefreshRef.current = refreshLockFromConflict
                 refreshLockFromConflict()
                 const reconciled = await reloadReceivingLineQty(line.lineId).catch((error: unknown) => {
                   reportTelemetryError(error, { module: 'wms', code: 'wms.asn_receipt_reload_failed' })
@@ -397,6 +410,7 @@ export function ReceiveAsnLineDialog({
         })
 
         if (mutationResult == null || receiptAttemptRef.current !== attempt) return
+        clearReceiptConflict()
         receiptAttemptRef.current = null
         if (typeof mutationResult.receivedQty === 'number') {
           baselineReceivedQtyRef.current = mutationResult.receivedQty
@@ -458,6 +472,7 @@ export function ReceiveAsnLineDialog({
     [
       access,
       asnId,
+      clearReceiptConflict,
       closeDialog,
       line,
       lotNumber,

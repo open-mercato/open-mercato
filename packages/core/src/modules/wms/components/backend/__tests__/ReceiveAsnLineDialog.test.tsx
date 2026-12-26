@@ -2,9 +2,10 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { dismissRecordConflict, getRecordConflictForTest, showRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { asnReceiveLineSchema } from '../../../data/validators'
 import { ReceiveAsnLineDialog } from '../ReceiveAsnLineDialog'
 
@@ -144,6 +145,7 @@ const line = {
 
 describe('ReceiveAsnLineDialog', () => {
   beforeEach(() => {
+    dismissRecordConflict()
     jest.clearAllMocks()
     mockApiCall.mockReset()
     mockRunMutation.mockReset()
@@ -348,6 +350,56 @@ describe('ReceiveAsnLineDialog', () => {
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(3))
     expect(mockApiCall.mock.calls[2][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
+    await waitFor(() => expect(getRecordConflictForTest()).toBeNull())
+  })
+
+  it('removes its own conflict when leaving an unresolved receipt', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(conflict('2026-08-22T10:05:00.000Z'))
+      .mockResolvedValueOnce(lineReload(3))
+    const { unmount } = render(
+      <ReceiveAsnLineDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        asnId="11111111-1111-1111-1111-111111111111"
+        warehouseId="22222222-2222-2222-2222-222222222222"
+        line={line}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('receive-asn-submit'))
+    await screen.findByText(/Received: 3/)
+    expect(getRecordConflictForTest()?.onRefresh).toEqual(expect.any(Function))
+    unmount()
+    expect(getRecordConflictForTest()).toBeNull()
+  })
+
+  it('preserves a newer conflict belonging to another operation on retry', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(conflict('2026-08-22T10:05:00.000Z'))
+      .mockResolvedValueOnce(lineReload(3))
+      .mockResolvedValueOnce(receiveOk(10))
+
+    render(
+      <ReceiveAsnLineDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        asnId="11111111-1111-1111-1111-111111111111"
+        warehouseId="22222222-2222-2222-2222-222222222222"
+        line={line}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('receive-asn-submit'))
+    await screen.findByText(/Received: 3/)
+    expect(getRecordConflictForTest()?.onRefresh).toEqual(expect.any(Function))
+    act(() => showRecordConflict({ message: 'Another operation', onRefresh: jest.fn() }))
+    const newer = getRecordConflictForTest()
+    fireEvent.click(screen.getByTestId('receive-asn-submit'))
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.getByTestId('receive-asn-submit')).not.toBeDisabled())
+    expect(getRecordConflictForTest()).toBe(newer)
+    act(() => dismissRecordConflict())
   })
 
   it('retryLastMutation reuses the closed operation with a fresh If-Match from the lock ref', async () => {
@@ -508,6 +560,7 @@ describe('ReceiveAsnLineDialog', () => {
 
       fireEvent.click(screen.getByTestId('receive-asn-submit'))
       await screen.findByText(/Received: 3/)
+      expect(getRecordConflictForTest()?.currentUpdatedAt).toBe('2026-08-22T10:04:00.000Z')
       await waitFor(() => expect(screen.getByTestId('receive-asn-submit')).not.toBeDisabled())
       fireEvent.click(screen.getByTestId('receive-asn-submit'))
       await waitFor(() => expect(flash).toHaveBeenCalledWith(
@@ -516,6 +569,7 @@ describe('ReceiveAsnLineDialog', () => {
       ))
       expect(flash).not.toHaveBeenCalledWith(expect.anything(), 'success')
       expect(screen.getByTestId('receive-asn-qty')).toHaveValue(1)
+      expect(getRecordConflictForTest()).toBeNull()
       expect(onOpenChange).not.toHaveBeenCalledWith(false)
       expect(onSuccess).not.toHaveBeenCalled()
       expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-putaway-queue'] })
