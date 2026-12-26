@@ -8,10 +8,11 @@ import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isRecord } from '@open-mercato/shared/lib/utils'
 import { BusinessRule } from '../data/entities'
 import {
@@ -37,7 +38,8 @@ async function hasDeletedRuleWithRuleId(
     if (!em || typeof em.findOne !== 'function') return false
     // Fork a clean EntityManager outside the rolled-back write transaction.
     const lookupEm = typeof em.fork === 'function' ? em.fork() : em
-    const existing = await lookupEm.findOne(
+    const existing = await findOneWithDecryption(
+      lookupEm,
       BusinessRule,
       {
         ruleId,
@@ -46,11 +48,12 @@ async function hasDeletedRuleWithRuleId(
         ...(excludeId ? { id: { $ne: excludeId } } : {}),
       },
       { fields: ['id', 'deletedAt'] },
+      scope,
     )
     return Boolean(existing && existing.deletedAt != null)
   } catch (lookupError) {
     logger.warn('Failed to inspect deleted rule conflict state', { err: lookupError })
-    getTelemetryRuntime()?.reportError(lookupError, {
+    reportTelemetryError(lookupError, {
       module: 'business_rules',
       code: 'business_rules.duplicate_lookup_failed',
     })

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
@@ -5,8 +6,9 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteBusinessRuleIfExists } from '@open-mercato/core/helpers/integration/businessRulesFixtures'
 import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
-import enDict from '../i18n/en.json'
-import plDict from '../i18n/pl.json'
+
+const enDict = JSON.parse(readFileSync(new URL('../i18n/en.json', import.meta.url), 'utf8')) as Record<string, string>
+const plDict = JSON.parse(readFileSync(new URL('../i18n/pl.json', import.meta.url), 'utf8')) as Record<string, string>
 
 function interpolateRuleId(template: string, ruleId: string): string {
   return template.replace('{{ruleId}}', ruleId)
@@ -78,7 +80,7 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
         const createConflictRespPromise = page.waitForResponse(
           (res) => new URL(res.url()).pathname === '/api/business_rules/rules' && res.request().method() === 'POST',
         )
-        await createRuleIdInput.press('Control+Enter')
+        await page.locator('form button[type="submit"]').first().click()
         const createConflictResp = await createConflictRespPromise
         expect(createConflictResp.status()).toBe(409)
         const createConflictBody = (await createConflictResp.json()) as {
@@ -100,7 +102,7 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
         const editConflictRespPromise = page.waitForResponse(
           (res) => new URL(res.url()).pathname === '/api/business_rules/rules' && res.request().method() === 'PUT',
         )
-        await editRuleIdInput.press('Control+Enter')
+        await page.locator('form button[type="submit"]').first().click()
         const editConflictResp = await editConflictRespPromise
         expect(editConflictResp.status()).toBe(409)
         const editConflictBody = (await editConflictResp.json()) as {
@@ -135,7 +137,7 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
         const createDeletedRespPromise = page.waitForResponse(
           (res) => new URL(res.url()).pathname === '/api/business_rules/rules' && res.request().method() === 'POST',
         )
-        await page.locator('[data-crud-field-id="ruleId"] input').press('Control+Enter')
+        await page.locator('form button[type="submit"]').first().click()
         const createDeletedResp = await createDeletedRespPromise
         expect(createDeletedResp.status()).toBe(409)
         const createDeletedBody = (await createDeletedResp.json()) as {
@@ -157,7 +159,7 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
         const editDeletedRespPromise = page.waitForResponse(
           (res) => new URL(res.url()).pathname === '/api/business_rules/rules' && res.request().method() === 'PUT',
         )
-        await editAfterDeleteInput.press('Control+Enter')
+        await page.locator('form button[type="submit"]').first().click()
         const editDeletedResp = await editDeletedRespPromise
         expect(editDeletedResp.status()).toBe(409)
         const editDeletedBody = (await editDeletedResp.json()) as {

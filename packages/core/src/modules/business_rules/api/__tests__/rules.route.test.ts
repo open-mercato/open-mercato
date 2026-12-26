@@ -549,6 +549,43 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       )
       expect(mockLogger.error).not.toHaveBeenCalled()
     })
+
+    test('should still return 409 and log warning if deleted-rule conflict lookup fails', async () => {
+      const newRule = {
+        ruleId: 'QA_DUP_LOOKUP_FAIL',
+        ruleName: 'Lookup Fail Rule',
+        ruleType: 'ACTION',
+        entityType: 'QaDup',
+        conditionExpression: { field: 'status', operator: '=', value: 'ACTIVE' },
+      }
+
+      const uniqueViolation = Object.assign(
+        new Error(
+          'duplicate key value violates unique constraint "business_rules_rule_id_tenant_id_unique"'
+        ),
+        { code: '23505', constraint: 'business_rules_rule_id_tenant_id_unique' }
+      )
+
+      mockEm.create.mockReturnValue({ id: '823e4567-e89b-12d3-a456-426614174011', ...newRule })
+      mockEm.flush.mockRejectedValueOnce(uniqueViolation)
+      mockEm.findOne.mockRejectedValueOnce(new Error('lookup timeout'))
+      mockLogger.warn.mockClear()
+      mockLogger.error.mockClear()
+
+      const request = new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'POST',
+        body: JSON.stringify(newRule),
+      })
+      const response = await POST(request)
+
+      expect(response.status).toBe(409)
+      const body = await response.json()
+      const expected = enStrings['business_rules.errors.duplicateRuleId'].replace('{{ruleId}}', 'QA_DUP_LOOKUP_FAIL')
+      expect(body.error).toBe(expected)
+      expect(body.fieldErrors).toEqual({ ruleId: expected })
+      expect(mockLogger.warn).toHaveBeenCalled()
+      expect(mockLogger.error).not.toHaveBeenCalled()
+    })
   })
 
   describe('PUT - Update rule', () => {

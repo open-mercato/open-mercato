@@ -338,4 +338,12 @@ test('undo and redo of rule rename map unique violation on the Rule ID constrain
   expect(rule.ruleId).toBe('RULE_OLD')
   em.flush.mockRejectedValueOnce(duplicateRuleIdError)
   await expect(change.redo()).rejects.toMatchObject({ status: 409 })
+
+  const unrelatedUniqueError = Object.assign(
+    new Error('duplicate key value violates unique constraint "business_rules_pkey"'),
+    { code: '23505', constraint: 'business_rules_pkey' },
+  )
+  rule.ruleId = 'RULE_OLD'
+  em.flush.mockRejectedValueOnce(unrelatedUniqueError)
+  await expect(change.redo()).rejects.toBe(unrelatedUniqueError)
 })
