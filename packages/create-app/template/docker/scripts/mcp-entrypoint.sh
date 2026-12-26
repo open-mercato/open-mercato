@@ -62,7 +62,7 @@ while true; do
     continue
   fi
 
-  cd /app/apps/mercato || { sleep 60; continue; }
+  cd /app || { sleep 60; continue; }
 
   echo "[mcp] Ensuring MCP API key at ${KEY_FILE}..."
   if ! yarn mercato ai_assistant mcp:ensure-api-key --file "${KEY_FILE}"; then
@@ -75,6 +75,14 @@ while true; do
     echo "[mcp] Retrying in ${delay}s. This container will NOT crash-loop." >&2
     echo "[mcp] ==============================================================" >&2
     sleep "$delay"
+    continue
+  fi
+
+  # The volume is mounted read-only in OpenCode. Permit its supplemental
+  # group to read the transport key without making it world-readable.
+  if [ -L "$KEY_FILE" ] || [ ! -f "$KEY_FILE" ] || ! chgrp 54817 "$KEY_FILE" || ! chmod 0640 "$KEY_FILE"; then
+    echo "[mcp] Cannot grant the OpenCode service read access to its MCP key. Retrying..." >&2
+    sleep 60
     continue
   fi
 
