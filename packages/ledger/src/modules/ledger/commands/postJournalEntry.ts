@@ -25,6 +25,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { CrudHttpError, conflict, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { LEDGER_ERROR_CODES, withErrorCode } from '../lib/ledgerErrorCodes'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { FiscalPeriod, JournalEntry, JournalEntryLine, LedgerAccount, type JournalEntryType } from '../data/entities'
@@ -35,6 +36,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitLedgerEvent } from '../events'
 import { isLineConsistent, resolveLineCurrency, type LineCurrencyProblem } from '../lib/lineCurrency'
 import { enforcePostingBaseCurrency, lockPostingBaseCurrency } from '../lib/baseCurrencyFence'
+import { completeManualJournalEntryReceipt } from '../lib/manualJournalEntry'
 
 export type PostJournalEntryResult = {
   journalEntryId: string
@@ -178,6 +180,7 @@ async function requireCoveringUnlockedFiscalPeriod(
         'ledger.errors.noFiscalPeriodForOperationDate',
         'No fiscal period covers this operation date. Create one before posting.',
       ),
+      code: LEDGER_ERROR_CODES.noFiscalPeriod,
     })
   }
   if (period.isLocked) {
@@ -186,6 +189,7 @@ async function requireCoveringUnlockedFiscalPeriod(
         'ledger.errors.fiscalPeriodLocked',
         'The fiscal period covering this operation date is locked.',
       ),
+      code: LEDGER_ERROR_CODES.fiscalPeriodLocked,
     })
   }
 }
@@ -472,8 +476,9 @@ export async function runPostJournalEntry(
     // narrowly. Maps it the same way `isBalanceTriggerViolation` above
     // maps the balance-trigger's own last-resort DB guard.
     if (isUniqueViolation(err, 'journal_entries_single_reversal_idx')) {
-      throw conflict(
-        translate('ledger.errors.journalEntryAlreadyReversed', 'This journal entry has already been reversed.'),
+      throw withErrorCode(
+        conflict(translate('ledger.errors.journalEntryAlreadyReversed', 'This journal entry has already been reversed.')),
+        LEDGER_ERROR_CODES.journalEntryAlreadyReversed,
       )
     }
     throw err
@@ -565,9 +570,11 @@ const postJournalEntryCommand: CommandHandler<PostJournalEntryInput, PostJournal
     ensureOrganizationScope(ctx, input.organizationId)
 
     const { translate } = await resolveTranslations()
-    const result = await withPostingTransaction(ctx, (em) =>
-      runPostJournalEntry(em, { ...input, postedBy: ctx.auth?.sub ?? null }, translate),
-    )
+    const result = await withPostingTransaction(ctx, async (em) => {
+      const posted = await runPostJournalEntry(em, { ...input, postedBy: ctx.auth?.sub ?? null }, translate)
+      await completeManualJournalEntryReceipt(em, ctx.request, posted)
+      return posted
+    })
 
     // Emitted after commit, per the spec — this is the only way another
     // module (e.g. Posting Rules Engine) may react to a posting. Only

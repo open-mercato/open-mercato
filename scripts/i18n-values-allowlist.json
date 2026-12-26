@@ -49,6 +49,7 @@
     "inbox_ops.attachments.size.kilobytes": "{size} KB",
     "inbox_ops.attachments.size.megabytes": "{size} MB",
     "inbox_ops.attachments.sourceRefs.withLocation": "{name} ({location})",
+    "ledger.journal_entries.detail.subtitle": "{{type}} · {{description}}",
     "messages.compose.toLimit": "{count} / {max}",
     "product.sku": "SKU",
     "sales.recurring.totalLabel": "{label} ({interval})",
@@ -150,6 +151,7 @@
       "elevenlabs.wizard.steps.agent": "Agent",
       "example.portal.dashboard.quickLinks.support.label": "Support",
       "finance_previews.screen.dashboardPeriod": "September 2026",
+      "ledger.accounts.list.columns.status": "Status",
       "security.admin.portalMfa.enforcement.optional": "Optional",
       "security.admin.portalMfa.fields.status": "Status",
       "security.admin.portalMfa.methods.passkey": "Passkey",
@@ -190,6 +192,7 @@
       "elevenlabs.credentials.region.default": "Global (api.elevenlabs.io)",
       "elevenlabs.credentials.region.in": "India",
       "elevenlabs.wizard.steps.variables": "Variables",
+      "ledger.reports.trialBalance.export.no": "No",
       "ui.blocks.entityHeader.count": "Total: {count}"
     },
     "ko": {
@@ -209,7 +212,8 @@
       "dashboard.v2.sizeShort.md": "M",
       "dashboard.v2.sizeShort.sm": "S",
       "dashboards.catalog.fields.sku": "SKU",
-      "dashboards.widgets.ask.enter": "Enter"
+      "dashboards.widgets.ask.enter": "Enter",
+      "ledger.reports.trialBalance.export.filePrefix": "trial-balance"
     },
     "pl": {
       "agent_orchestrator.costs.col.p50": "p50",
@@ -272,6 +276,7 @@
       "elevenlabs.wizard.steps.agent": "Agent",
       "finance_previews.screen.dashboardPlan": "Plan",
       "finance_previews.summary.bank": "Bank",
+      "ledger.accounts.list.columns.status": "Status",
       "security.admin.portalMfa.fields.status": "Status"
     }
   }

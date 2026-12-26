@@ -5,16 +5,28 @@ import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
+import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import {
+  acquireIdempotencyKey,
+  idempotencyErrorMessage,
+  readIdempotencyErrorCodeFromError,
+  releaseIdempotencyKey,
+  settlesIntent,
+} from '../../../lib/idempotencyKey'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { loadLedgerAccountTypeOptions } from '../../../lib/optionLoaders'
+import { DataLoader } from '@open-mercato/ui/primitives/DataLoader'
+import { useSelectedOrganizationId } from '../../../lib/selectedOrganization'
+import { OrganizationRequiredNotice } from '../../../lib/OrganizationRequiredNotice'
 import { AccountNumberField } from '../../../lib/prefixedNumberFields'
 
 export default function CreateLedgerAccountPage() {
   const t = useT()
   const router = useRouter()
-  const { organizationId, tenantId } = useOrganizationScopeDetail()
+  const { tenantId } = useOrganizationScopeDetail()
+  const organizationId = useSelectedOrganizationId()
 
   const groups = React.useMemo<CrudFormGroup[]>(
     () => [
@@ -28,7 +40,7 @@ export default function CreateLedgerAccountPage() {
             type: 'select',
             label: t('ledger.accounts.form.field.accountType', 'Account type'),
             required: true,
-            loadOptions: (query?: string) => loadLedgerAccountTypeOptions(query),
+            loadOptions: (query?: string) => loadLedgerAccountTypeOptions(query, { organizationId }),
           },
           {
             id: 'number',
@@ -50,8 +62,37 @@ export default function CreateLedgerAccountPage() {
         ],
       },
     ],
-    [t],
+    [t, organizationId],
   )
+
+  if (organizationId === undefined) {
+    return (
+      <Page>
+        <PageBody>
+          <DataLoader isLoading loadingMessage={t('ledger.accounts.form.loading', 'Loading account…')}>
+            <></>
+          </DataLoader>
+        </PageBody>
+      </Page>
+    )
+  }
+
+  if (organizationId === null) {
+    return (
+      <Page>
+        <PageBody>
+          <OrganizationRequiredNotice
+            testId="ledger-account-create-organization-required"
+            title={t('ledger.common.organizationRequired.title', 'Choose one organization')}
+            description={t(
+              'ledger.accounts.create.organizationRequired',
+              'A new account belongs to one organization. Choose it in the organization switcher.',
+            )}
+          />
+        </PageBody>
+      </Page>
+    )
+  }
 
   return (
     <Page>
@@ -73,7 +114,18 @@ export default function CreateLedgerAccountPage() {
               description: values.description ? String(values.description).trim() : null,
             }
 
-            await createCrud('ledger/accounts', payload)
+            const intent = 'ledger.accounts.create' as const
+            const idempotencyKey = await acquireIdempotencyKey(intent, payload)
+            try {
+              await createCrud('ledger/accounts', payload, { headers: { 'Idempotency-Key': idempotencyKey } })
+              releaseIdempotencyKey(intent)
+            } catch (error) {
+              const status = (error as { status?: unknown } | null)?.status
+              const code = readIdempotencyErrorCodeFromError(error)
+              if (typeof status === 'number' && settlesIntent(status, code)) releaseIdempotencyKey(intent)
+              if (code) throw createCrudFormError(idempotencyErrorMessage(code, t))
+              throw error
+            }
 
             flash(t('ledger.accounts.flash.created', 'Account created'), 'success')
             router.push('/backend/ledger/accounts')

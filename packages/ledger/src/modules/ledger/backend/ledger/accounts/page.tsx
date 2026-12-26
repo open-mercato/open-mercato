@@ -2,14 +2,19 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
+import { DataTable, type BulkAction } from '@open-mercato/ui/backend/DataTable'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
+import type { ExpandedState, OnChangeFn } from '@tanstack/react-table'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { Plus, Upload } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { IconButton } from '@open-mercato/ui/primitives/icon-button'
+import { KeyIcon } from '@open-mercato/ui/primitives/key-icon'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
+import { FileText, Pencil, Plus, Upload } from 'lucide-react'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -19,67 +24,83 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import type { FilterValues } from '@open-mercato/ui/backend/FilterBar'
-import { loadLedgerAccountTypeLabelsByIds } from '../../lib/optionLoaders'
+import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { DEFAULT_CHART_OF_ACCOUNTS_PL_COUNTS } from '../../../lib/defaultChartOfAccountsCounts'
+import {
+  buildChartRows,
+  countAccounts,
+  formatBalance,
+  ofOrganization,
+  type BalanceMap,
+  type ChartAccount,
+  type ChartAccountGroup,
+  type ChartAccountRow,
+  type ChartAccountType,
+  type ChartRow,
+  type ChartSegment,
+} from '../../lib/chartOfAccountsTree'
+import {
+  acquireIdempotencyKey,
+  idempotencyErrorMessage,
+  readIdempotencyErrorCode,
+  releaseIdempotencyKey,
+  settlesIntent,
+} from '../../lib/idempotencyKey'
+import { readReportAmount, type ReportMoney } from '../../lib/reportAmount'
 
-type LedgerAccountRow = {
-  id: string
-  number: string
-  accountTypeId: string
-  description: string | null
-  organizationId: string
-  tenantId: string
-  createdAt: string | null
-  updatedAt: string | null
-}
+type PagedPayload<T> = { items?: T[]; total?: number; page?: number; totalPages?: number }
 
-type ResponsePayload = {
-  items: LedgerAccountRow[]
-  total: number
-  page: number
-  totalPages: number
-  totalIsCapped?: boolean
-}
+type BalanceState = 'loading' | 'available' | 'not_activated' | 'forbidden' | 'organization_required'
 
-type TotalOnlyPayload = { total?: number }
-
-// Shown in the import confirmation. Taken from the template's own counts so the
-// text cannot drift from what the import creates (it did, in de/es/ko, when
-// the counts were literals in each locale).
+const MAX_PAGES = 50
+const BALANCE_CONCURRENCY = 6
 const DEFAULT_CHART_COUNTS = DEFAULT_CHART_OF_ACCOUNTS_PL_COUNTS
+
+async function loadAll<T>(path: string): Promise<{ ok: boolean; items: T[]; truncated: boolean }> {
+  const items: T[] = []
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const separator = path.includes('?') ? '&' : '?'
+    const call = await apiCall<PagedPayload<T>>(`${path}${separator}page=${page}&pageSize=100`)
+    if (!call.ok) return { ok: false, items, truncated: false }
+    items.push(...(call.result?.items ?? []))
+    const totalPages = call.result?.totalPages ?? 1
+    if (page >= totalPages) return { ok: true, items, truncated: false }
+  }
+  return { ok: true, items, truncated: true }
+}
+
+function pluralCategory(count: number, locale: string): Intl.LDMLPluralRule {
+  try {
+    return new Intl.PluralRules(locale).select(count)
+  } catch {
+    return count === 1 ? 'one' : 'other'
+  }
+}
 
 export default function LedgerAccountsPage() {
   const t = useT()
+  const locale = useLocale()
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
-  // The create/edit pages already require `ledger.accounts.manage` at the
-  // route level, but this list page only requires `ledger.accounts.view`
-  // (correctly — view-only users should see the chart of accounts). It was
-  // rendering New/Edit/Delete to those same view-only users with no
-  // client-side check, so the only thing stopping them was hitting the
-  // gated page after the fact.
   const { payload } = useBackendChrome()
   const canManage = hasFeature(payload?.grantedFeatures, 'ledger.accounts.manage')
-  const [rows, setRows] = React.useState<LedgerAccountRow[]>([])
-  const [page, setPage] = React.useState(1)
-  const [total, setTotal] = React.useState(0)
-  const [totalPages, setTotalPages] = React.useState(1)
-  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  // Whether the chart has no accounts, taken from the last *unsearched* load
-  // (a search that matches nothing says nothing about the chart), and whether
-  // it has no account types, from `GET /api/ledger/account-types?pageSize=1`.
-  // Each is `null` until its read answers. The import command refuses with a
-  // 409 when either total is nonzero, so the button is offered only when both
-  // reads answered zero (PR #6439 review, point 1; spec R3: a chart with types
-  // but no accounts is a normal state while building one by hand).
-  const [noAccounts, setNoAccounts] = React.useState<boolean | null>(null)
-  const [noAccountTypes, setNoAccountTypes] = React.useState<boolean | null>(null)
-  const chartIsEmpty = noAccounts === true && noAccountTypes === true
-  const [search, setSearch] = React.useState('')
-  const [filters] = React.useState<FilterValues>({})
+  const canViewBalances = hasFeature(payload?.grantedFeatures, 'ledger.reports.view')
+  const reportOrganizationId = payload ? payload.currentOrganization?.id ?? null : undefined
+
+  const [accounts, setAccounts] = React.useState<ChartAccount[]>([])
+  const [types, setTypes] = React.useState<ChartAccountType[]>([])
+  const [groups, setGroups] = React.useState<ChartAccountGroup[]>([])
+  const [truncated, setTruncated] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loaded, setLoaded] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
-  const [refLabels, setRefLabels] = React.useState<Record<string, string>>({})
+  const [segment, setSegment] = React.useState<ChartSegment>('all')
+  const [search, setSearch] = React.useState('')
+  const [filterValues, setFilterValues] = React.useState<FilterValues>({})
+  const [balances, setBalances] = React.useState<BalanceMap>({})
+  const [balanceState, setBalanceState] = React.useState<BalanceState>('loading')
+  const [currencyCode, setCurrencyCode] = React.useState<string | null>(null)
+  const [collapsedGroups, setCollapsedGroups] = React.useState<ReadonlySet<string>>(() => new Set())
+  const [balanceYear, setBalanceYear] = React.useState<number>(() => new Date().getFullYear())
   const scopeVersion = useOrganizationScopeVersion()
   const mutationContextId = 'ledger-accounts-list:mutation'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
@@ -92,48 +113,40 @@ export default function LedgerAccountsPage() {
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
 
+  const scopedAccounts = React.useMemo(
+    () => (reportOrganizationId === undefined ? [] : ofOrganization(accounts, reportOrganizationId)),
+    [accounts, reportOrganizationId],
+  )
+  const scopedTypes = React.useMemo(
+    () => (reportOrganizationId === undefined ? [] : ofOrganization(types, reportOrganizationId)),
+    [types, reportOrganizationId],
+  )
+  const scopedGroups = React.useMemo(
+    () => (reportOrganizationId === undefined ? [] : ofOrganization(groups, reportOrganizationId)),
+    [groups, reportOrganizationId],
+  )
+  const chartIsEmpty = loaded && reportOrganizationId !== undefined && scopedAccounts.length === 0 && scopedTypes.length === 0
+
   React.useEffect(() => {
     let cancelled = false
     async function load() {
       setIsLoading(true)
-      if (!search) setNoAccounts(null)
       try {
-        const params = new URLSearchParams()
-        params.set('page', String(page))
-        params.set('pageSize', '50')
-        if (search) params.set('search', search)
-
-        const fallback: ResponsePayload = { items: [], total: 0, page, totalPages: 1 }
-        const call = await apiCall<ResponsePayload>(`/api/ledger/accounts?${params.toString()}`, undefined, {
-          fallback,
-        })
-        if (!call.ok) {
+        const [accountsResult, typesResult, groupsResult] = await Promise.all([
+          loadAll<ChartAccount>('/api/ledger/accounts'),
+          loadAll<ChartAccountType>('/api/ledger/account-types'),
+          loadAll<ChartAccountGroup>('/api/ledger/account-groups'),
+        ])
+        if (cancelled) return
+        if (!accountsResult.ok || !typesResult.ok) {
           flash(t('ledger.accounts.list.error.load', 'Failed to load accounts'), 'error')
           return
         }
-        const payload = call.result ?? fallback
-        if (!cancelled) {
-          const items = Array.isArray(payload.items) ? payload.items : []
-          setRows(items)
-          setTotal(payload.total || 0)
-          setTotalPages(payload.totalPages || 1)
-          setTotalIsCapped(payload.totalIsCapped === true)
-          if (!search) setNoAccounts((payload.total || 0) === 0)
-
-          // Resolve `accountTypeId` to a human-readable label for the column
-          // below, batched into one request via `?ids=` (raw UUIDs were shown
-          // before). Best-effort: on failure the column keeps showing the raw id.
-          const accountTypeIds = [...new Set(items.map((row) => row.accountTypeId).filter(Boolean))]
-          if (accountTypeIds.length) {
-            loadLedgerAccountTypeLabelsByIds(accountTypeIds)
-              .then((typeLabels) => {
-                if (!cancelled) setRefLabels((prev) => ({ ...prev, ...typeLabels }))
-              })
-              .catch(() => {
-                // Best-effort only — the column falls back to the raw id.
-              })
-          }
-        }
+        setAccounts(accountsResult.items)
+        setTypes(typesResult.items)
+        setGroups(groupsResult.ok ? groupsResult.items : [])
+        setTruncated(accountsResult.truncated || typesResult.truncated)
+        setLoaded(true)
       } catch {
         if (!cancelled) flash(t('ledger.accounts.list.error.load', 'Failed to load accounts'), 'error')
       } finally {
@@ -144,64 +157,169 @@ export default function LedgerAccountsPage() {
     return () => {
       cancelled = true
     }
-  }, [page, search, filters, reloadToken, scopeVersion, t])
+  }, [reloadToken, scopeVersion, t])
 
   React.useEffect(() => {
     let cancelled = false
-    setNoAccountTypes(null)
-    if (!canManage) return () => {
-      cancelled = true
+    setBalances({})
+    if (!canViewBalances) {
+      setBalanceState('forbidden')
+      return () => { cancelled = true }
     }
-    async function loadAccountTypesTotal() {
-      try {
-        const call = await apiCall<TotalOnlyPayload>('/api/ledger/account-types?pageSize=1')
-        if (!cancelled && call.ok) setNoAccountTypes((call.result?.total ?? 0) === 0)
-      } catch {
-        // Unknown total: the import action stays hidden.
+    if (reportOrganizationId === null) {
+      setBalanceState('organization_required')
+      return () => { cancelled = true }
+    }
+    setBalanceState('loading')
+    if (!loaded || reportOrganizationId === undefined || scopedAccounts.length === 0) return () => { cancelled = true }
+    const queue = scopedAccounts.map((account) => account.id)
+    let notActivated = false
+    let currencyId: string | null = null
+    async function worker() {
+      while (!cancelled && !notActivated && queue.length > 0) {
+        const accountId = queue.shift() as string
+        try {
+          const call = await apiCall<{ balance?: ReportMoney; currencyId?: string; asOf?: string; error?: string }>(
+            `/api/ledger/accounts/${encodeURIComponent(accountId)}/balance`,
+          )
+          if (cancelled) return
+          if (call.status === 503 && call.result?.error === 'reporting_not_activated') {
+            notActivated = true
+            setBalanceState('not_activated')
+            return
+          }
+          if (call.status === 403) {
+            notActivated = true
+            setBalanceState('forbidden')
+            return
+          }
+          const value = call.ok ? readReportAmount(call.result?.balance) : null
+          if (call.ok && call.result?.currencyId && !currencyId) {
+            currencyId = call.result.currencyId
+            if (call.result.asOf) setBalanceYear(Number(call.result.asOf.slice(0, 4)))
+          }
+          setBalances((previous) => ({ ...previous, [accountId]: value }))
+        } catch {
+          if (!cancelled) setBalances((previous) => ({ ...previous, [accountId]: null }))
+        }
       }
     }
-    loadAccountTypesTotal()
+    Promise.all(Array.from({ length: Math.min(BALANCE_CONCURRENCY, queue.length) }, worker)).then(async () => {
+      if (cancelled || notActivated) return
+      setBalanceState('available')
+      if (!currencyId) return
+      try {
+        const call = await apiCall<{ items?: Array<{ code?: string }> }>(
+          `/api/currencies/currencies?id=${encodeURIComponent(currencyId)}`,
+        )
+        const code = call.ok ? call.result?.items?.[0]?.code : null
+        if (!cancelled && code) setCurrencyCode(code)
+      } catch {
+      }
+    })
     return () => {
       cancelled = true
     }
-  }, [canManage, reloadToken, scopeVersion])
+  }, [loaded, scopedAccounts, canViewBalances, reportOrganizationId])
+
+  const filter = React.useMemo(
+    () => ({
+      segment,
+      search,
+      accountTypeId: typeof filterValues.accountTypeId === 'string' ? filterValues.accountTypeId : null,
+      accountGroupId: typeof filterValues.accountGroupId === 'string' ? filterValues.accountGroupId : null,
+    }),
+    [segment, search, filterValues],
+  )
+  const rows = React.useMemo(
+    () => buildChartRows(scopedAccounts, scopedTypes, groups, balances, filter),
+    [scopedAccounts, scopedTypes, groups, balances, filter],
+  )
+  const shownAccounts = countAccounts(rows)
+
+  const expanded = React.useMemo<ExpandedState>(
+    () => Object.fromEntries(rows.map((row) => [row.id, !collapsedGroups.has(row.id)])),
+    [rows, collapsedGroups],
+  )
+  const handleExpandedChange = React.useCallback<OnChangeFn<ExpandedState>>(
+    (updater) => {
+      const next = typeof updater === 'function' ? updater(expanded) : updater
+      if (next === true) {
+        setCollapsedGroups(new Set())
+        return
+      }
+      if (Object.keys(next).length === 0) return
+      setCollapsedGroups(new Set(Object.entries(next).filter(([, isOpen]) => !isOpen).map(([id]) => id)))
+    },
+    [expanded],
+  )
+  const showBalances = balanceState !== 'not_activated' && balanceState !== 'forbidden' && balanceState !== 'organization_required'
+
+  const filterDefs = React.useMemo<FilterDef[]>(
+    () => [
+      {
+        id: 'accountTypeId',
+        label: t('ledger.accounts.list.filters.accountType', 'Account type'),
+        type: 'select',
+        options: scopedTypes
+          .slice()
+          .sort((left, right) => left.number.localeCompare(right.number, 'en', { numeric: true }))
+          .map((type) => ({ value: type.id, label: `${type.number} ${type.name}` })),
+      },
+      {
+        id: 'accountGroupId',
+        label: t('ledger.accounts.list.filters.accountGroup', 'Account group'),
+        type: 'select',
+        options: scopedGroups
+          .slice()
+          .sort((left, right) => left.code.localeCompare(right.code, 'en', { numeric: true }))
+          .map((group) => ({ value: group.id, label: `${group.code} ${group.name}` })),
+      },
+    ],
+    [t, scopedTypes, scopedGroups],
+  )
+
+  const deleteAccount = React.useCallback(
+    async (row: ChartAccountRow) => {
+      await runMutation({
+        operation: async () => {
+          const call = await withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(row.updatedAt),
+            () => apiCall('/api/ledger/accounts', {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: row.id, organizationId: row.organizationId, tenantId: row.tenantId }),
+            }),
+          )
+          if (!call.ok) {
+            throw Object.assign(new Error('[internal] ledger.accounts.delete failed'), {
+              status: call.status,
+              ...((call.result as Record<string, unknown> | null) ?? {}),
+            })
+          }
+          return call
+        },
+        context: {
+          formId: mutationContextId,
+          resourceKind: 'ledger.ledger_account',
+          resourceId: row.id,
+          retryLastMutation,
+        },
+        mutationPayload: { id: row.id },
+      })
+    },
+    [mutationContextId, retryLastMutation, runMutation],
+  )
 
   const handleDelete = React.useCallback(
-    async (row: LedgerAccountRow) => {
+    async (row: ChartAccountRow) => {
       const confirmed = await confirmDialog({
         title: t('ledger.accounts.list.confirmDelete', 'Delete account {{number}}?', { number: row.number }),
         variant: 'destructive',
       })
       if (!confirmed) return
-
       try {
-        await runMutation({
-          operation: async () => {
-            const call = await withScopedApiRequestHeaders(
-              buildOptimisticLockHeader(row.updatedAt),
-              () => apiCall('/api/ledger/accounts', {
-                method: 'DELETE',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: row.id, organizationId: row.organizationId, tenantId: row.tenantId }),
-              }),
-            )
-            if (!call.ok) {
-              throw Object.assign(new Error('[internal] ledger.accounts.delete failed'), {
-                status: call.status,
-                ...((call.result as Record<string, unknown> | null) ?? {}),
-              })
-            }
-            return call
-          },
-          context: {
-            formId: mutationContextId,
-            resourceKind: 'ledger.ledger_account',
-            resourceId: row.id,
-            retryLastMutation,
-          },
-          mutationPayload: { id: row.id },
-        })
-
+        await deleteAccount(row)
         flash(t('ledger.accounts.flash.deleted', 'Account deleted'), 'success')
         setReloadToken((token) => token + 1)
       } catch (error) {
@@ -209,15 +327,9 @@ export default function LedgerAccountsPage() {
         flash(t('ledger.accounts.flash.deleteError', 'Could not delete this account'), 'error')
       }
     },
-    [t, confirmDialog, mutationContextId, retryLastMutation, runMutation],
+    [t, confirmDialog, deleteAccount],
   )
 
-  // `ledger.importDefaultChartOfAccounts` bulk-creates both `LedgerAccountType`
-  // and `LedgerAccount` rows in one call, so it is guarded as its own
-  // `ledger.chart_of_accounts_import` resource kind rather than either
-  // entity's own CRUD resource kind (see
-  // `api/accounts/import-default-chart-of-accounts/route.ts`'s own doc
-  // comment). There is no per-row `resourceId` for this page-level action.
   const handleImportDefaultChartOfAccounts = React.useCallback(async () => {
     const confirmed = await confirmDialog({
       title: t('ledger.accounts.list.confirmImport', 'Import the default chart of accounts?'),
@@ -229,16 +341,21 @@ export default function LedgerAccountsPage() {
     })
     if (!confirmed) return
 
+    const intent = 'ledger.accounts.import_default_chart' as const
     try {
+      const idempotencyKey = await acquireIdempotencyKey(intent, {})
       const result = await runMutation({
         operation: async () => {
           const call = await apiCall<{ ok: true; createdAccountTypeCount: number; createdAccountCount: number }>(
             '/api/ledger/accounts/import-default-chart-of-accounts',
-            { method: 'POST' },
+            { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey } },
           )
+          const code = readIdempotencyErrorCode(call.result)
+          if (settlesIntent(call.status, code)) releaseIdempotencyKey(intent)
           if (!call.ok) {
             throw Object.assign(new Error('[internal] ledger.accounts.importDefaultChartOfAccounts failed'), {
               status: call.status,
+              idempotencyCode: code,
               ...((call.result as Record<string, unknown> | null) ?? {}),
             })
           }
@@ -261,10 +378,12 @@ export default function LedgerAccountsPage() {
       )
       setReloadToken((token) => token + 1)
     } catch (error) {
-      // The command's own refusal (e.g. a non-empty chart of accounts) comes
-      // back as `{ error: '<translated message>' }` with a 409 status (see
-      // the route's own doc comment) — surface that message verbatim rather
-      // than a generic one, per the spec's Backend Pages section.
+      const idempotencyCode = (error as { idempotencyCode?: unknown } | null)?.idempotencyCode
+      const code = readIdempotencyErrorCode({ error: idempotencyCode })
+      if (code) {
+        flash(idempotencyErrorMessage(code, t), 'error')
+        return
+      }
       const serverMessage = (error as { error?: unknown } | null)?.error
       if (typeof serverMessage === 'string' && serverMessage.length > 0) {
         flash(serverMessage, 'error')
@@ -274,91 +393,242 @@ export default function LedgerAccountsPage() {
     }
   }, [t, confirmDialog, mutationContextId, retryLastMutation, runMutation])
 
-  const columns = React.useMemo<ColumnDef<LedgerAccountRow>[]>(
-    () => [
+  const bulkActions = React.useMemo<BulkAction<ChartRow>[] | undefined>(
+    () =>
+      canManage
+        ? [
+            {
+              id: 'delete',
+              label: t('ledger.accounts.list.bulk.delete', 'Delete selected'),
+              destructive: true,
+              onExecute: async (selected) => {
+                const targets = selected.filter((row): row is ChartAccountRow => row.kind === 'account')
+                if (targets.length === 0) return false
+                const confirmed = await confirmDialog({
+                  title: t('ledger.accounts.list.bulk.confirmDelete', 'Delete {{count}} selected accounts?', { count: targets.length }),
+                  variant: 'destructive',
+                })
+                if (!confirmed) return false
+                let failed = 0
+                for (const row of targets) {
+                  try {
+                    await deleteAccount(row)
+                  } catch {
+                    failed += 1
+                  }
+                }
+                setReloadToken((token) => token + 1)
+                if (failed > 0) {
+                  flash(t('ledger.accounts.list.bulk.deletePartial', '{{failed}} of {{count}} accounts could not be deleted', { failed, count: targets.length }), 'error')
+                  return false
+                }
+                flash(t('ledger.accounts.list.bulk.deleted', 'Deleted {{count}} accounts', { count: targets.length }), 'success')
+                return true
+              },
+            },
+          ]
+        : undefined,
+    [canManage, t, confirmDialog, deleteAccount],
+  )
+
+  const accountCountLabel = React.useCallback(
+    (count: number) =>
+      t(`ledger.accounts.list.accountCount.${pluralCategory(count, locale)}`, '{{count}} accounts', { count }),
+    [t, locale],
+  )
+
+  const balanceHeader = currencyCode
+    ? t('ledger.accounts.list.columns.balanceIn', 'Balance {{currency}}', { currency: currencyCode })
+    : t('ledger.accounts.list.columns.balance', 'Balance')
+
+  const columns = React.useMemo<ColumnDef<ChartRow>[]>(() => {
+    const renderAmount = (value: string | null | undefined, strong: boolean) => {
+      if (value === undefined) return <span className="text-muted-foreground">…</span>
+      if (value === null) return <span className="text-muted-foreground">—</span>
+      return <span className={strong ? 'font-medium' : undefined}>{formatBalance(value, locale)}</span>
+    }
+    const list: ColumnDef<ChartRow>[] = [
       {
+        id: 'account',
+        meta: { truncate: false },
         accessorKey: 'number',
-        header: t('ledger.accounts.list.columns.number', 'Number'),
-        cell: ({ row }) => <span className="font-mono font-medium">{row.original.number}</span>,
+        header: t('ledger.accounts.list.columns.account', 'Account'),
+        cell: ({ row }) => {
+          const data = row.original
+          if (data.kind === 'type') {
+            return <span className="whitespace-nowrap font-medium">{`${data.number} ${data.name}`}</span>
+          }
+          const label = data.description ? `${data.number} ${data.description}` : data.number
+          return canManage ? (
+            <Link href={`/backend/ledger/accounts/${encodeURIComponent(data.id)}`} className="whitespace-nowrap text-primary hover:underline">
+              {label}
+            </Link>
+          ) : (
+            <span className="whitespace-nowrap">{label}</span>
+          )
+        },
+      },
+    ]
+    if (showBalances) {
+      list.push({
+        id: 'balance',
+        header: () => <span className="block text-right">{balanceHeader}</span>,
+        cell: ({ row }) => (
+          <span className="block text-right tabular-nums">
+            {renderAmount(row.original.balance, row.original.kind === 'type')}
+          </span>
+        ),
+      })
+    }
+    list.push(
+      {
+        id: 'accountType',
+        meta: { truncate: false },
+        header: t('ledger.accounts.list.columns.accountType', 'Account type'),
+        cell: ({ row }) => {
+          const data = row.original
+          if (data.kind === 'type') {
+            return <span className="whitespace-nowrap text-muted-foreground">{accountCountLabel(data.accountCount)}</span>
+          }
+          return <span className="whitespace-nowrap text-muted-foreground">{data.groupName ?? data.typeName}</span>
+        },
       },
       {
-        accessorKey: 'accountTypeId',
-        header: t('ledger.accounts.list.columns.accountType', 'Account type'),
-        enableSorting: false,
+        id: 'normalBalance',
+        header: t('ledger.accounts.list.columns.normalBalance', 'Balance side'),
         cell: ({ row }) => {
-          const id = row.original.accountTypeId
-          const label = refLabels[id]
-          return label ? (
-            <span title={id}>{label}</span>
-          ) : (
-            <span className="font-mono text-xs text-muted-foreground" title={id}>{id}</span>
+          const data = row.original
+          if (data.kind === 'type' || !data.normalBalance) return null
+          return (
+            <span className="text-muted-foreground">
+              {data.normalBalance === 'DEBIT'
+                ? t('ledger.accounts.list.normalBalance.debit', 'Debit')
+                : t('ledger.accounts.list.normalBalance.credit', 'Credit')}
+            </span>
           )
         },
       },
       {
-        accessorKey: 'description',
-        header: t('ledger.accounts.list.columns.description', 'Description'),
-        cell: ({ row }) => row.original.description || '—',
+        id: 'status',
+        header: t('ledger.accounts.list.columns.status', 'Status'),
+        cell: ({ row }) =>
+          row.original.kind === 'account' ? (
+            <StatusBadge variant="success" dot>
+              {t('ledger.accounts.list.status.active', 'Active')}
+            </StatusBadge>
+          ) : null,
       },
       {
-        accessorKey: 'createdAt',
-        header: t('ledger.accounts.list.columns.createdAt', 'Created'),
-        cell: ({ row }) => (row.original.createdAt ? new Date(row.original.createdAt).toLocaleString() : '—'),
+        id: 'edit',
+        header: () => <span className="sr-only">{t('common.edit', 'Edit')}</span>,
+        cell: ({ row }) =>
+          row.original.kind === 'account' && canManage ? (
+            <div className="flex justify-center">
+              <IconButton asChild variant="outline" aria-label={t('common.edit', 'Edit')}>
+                <Link href={`/backend/ledger/accounts/${encodeURIComponent(row.original.id)}`}>
+                  <Pencil aria-hidden="true" />
+                </Link>
+              </IconButton>
+            </div>
+          ) : null,
       },
-    ],
-    [t, refLabels],
-  )
+    )
+    return list.map((column) => ({ ...column, enableSorting: false }))
+  }, [t, locale, canManage, showBalances, balanceHeader, accountCountLabel])
+
+  const hasActiveFilters = Boolean(search.trim()) || segment !== 'all' || Boolean(filter.accountTypeId) || Boolean(filter.accountGroupId)
 
   return (
     <Page>
+      <PageHeader
+        appearance="page"
+        title={t('ledger.accounts.list.title', 'Chart of Accounts')}
+        description={t('ledger.accounts.list.subtitle', 'Account structure and balances in fiscal year {{year}}', { year: balanceYear })}
+        leading={(
+          <KeyIcon size={48}>
+            <FileText aria-hidden="true" />
+          </KeyIcon>
+        )}
+        actions={
+          canManage ? (
+            <>
+              {chartIsEmpty ? (
+                <Button variant="outline" onClick={handleImportDefaultChartOfAccounts}>
+                  <Upload className="mr-2 h-4 w-4" />
+                  {t('ledger.accounts.list.actions.importDefault', 'Import default chart of accounts')}
+                </Button>
+              ) : null}
+              <Button asChild>
+                <Link href="/backend/ledger/accounts/create">
+                  <Plus className="mr-2 h-4 w-4" />
+                  {t('ledger.accounts.list.actions.create', 'New account')}
+                </Link>
+              </Button>
+            </>
+          ) : undefined
+        }
+      />
       <PageBody>
-        <DataTable
-          title={t('ledger.accounts.list.title', 'Chart of Accounts')}
-          titleHeadingLevel={1}
+        <DataTable<ChartRow>
+          title={(
+            <SegmentedControl
+              size="sm"
+              value={segment}
+              onValueChange={(next) => setSegment(next as ChartSegment)}
+              aria-label={t('ledger.accounts.list.segments.label', 'Account side')}
+            >
+              <SegmentedControlItem value="all">{t('ledger.accounts.list.segments.all', 'All')}</SegmentedControlItem>
+              <SegmentedControlItem value="debit">{t('ledger.accounts.list.segments.debit', 'Debit')}</SegmentedControlItem>
+              <SegmentedControlItem value="credit">{t('ledger.accounts.list.segments.credit', 'Credit')}</SegmentedControlItem>
+            </SegmentedControl>
+          )}
           columns={columns}
           data={rows}
+          getSubRows={(row) => (row.kind === 'type' ? row.subRows : undefined)}
+          expanded={expanded}
+          onExpandedChange={handleExpandedChange}
+          sortable={false}
           searchValue={search}
-          onSearchChange={(value) => {
-            setSearch(value)
-            setPage(1)
-          }}
+          onSearchChange={setSearch}
+          searchAlign="right"
           searchPlaceholder={t('ledger.accounts.list.searchPlaceholder', 'Search accounts…')}
-          actions={
-            canManage ? (
-              <div className="flex items-center gap-2">
-                {chartIsEmpty ? (
-                  <Button variant="outline" onClick={handleImportDefaultChartOfAccounts}>
-                    <Upload className="mr-2 h-4 w-4" />
-                    {t('ledger.accounts.list.actions.importDefault', 'Import default chart of accounts')}
-                  </Button>
-                ) : null}
-                <Button asChild>
-                  <Link href="/backend/ledger/accounts/create">
-                    <Plus className="mr-2 h-4 w-4" />
-                    {t('ledger.accounts.list.actions.create', 'New account')}
-                  </Link>
-                </Button>
-              </div>
-            ) : undefined
+          filters={filterDefs}
+          filterValues={filterValues}
+          onFiltersApply={(values) => setFilterValues(values)}
+          onFiltersClear={() => setFilterValues({})}
+          bulkActions={bulkActions}
+          rowActions={(row) =>
+            row.kind === 'account' && canManage ? (
+              <RowActions
+                items={[{ id: 'delete', label: t('common.delete'), destructive: true, onSelect: () => handleDelete(row) }]}
+              />
+            ) : null
           }
-          rowActions={(row) => (
-            <RowActions
-              items={canManage ? [
-                { id: 'edit', label: t('common.edit'), href: `/backend/ledger/accounts/${encodeURIComponent(row.id)}` },
-                { id: 'delete', label: t('common.delete'), destructive: true, onSelect: () => handleDelete(row) },
-              ] : []}
-            />
-          )}
-          emptyState={(
-            <ListEmptyState
-              entityName={t('ledger.accounts.list.title', 'Chart of Accounts')}
-              createHref={canManage ? '/backend/ledger/accounts/create' : undefined}
-              createLabel={t('ledger.accounts.list.actions.create', 'New account')}
-            />
-          )}
-          pagination={{ page, pageSize: 50, total, totalPages, totalIsCapped, onPageChange: setPage }}
+          emptyState={
+            loaded && accounts.length === 0 && !hasActiveFilters ? (
+              <ListEmptyState
+                entityName={t('ledger.accounts.list.title', 'Chart of Accounts')}
+                createHref={canManage ? '/backend/ledger/accounts/create' : undefined}
+                createLabel={t('ledger.accounts.list.actions.create', 'New account')}
+              />
+            ) : (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                {t('ledger.accounts.list.emptyFiltered', 'No results. Change the filters or the search.')}
+              </p>
+            )
+          }
           isLoading={isLoading}
         />
+        <div className="flex flex-col gap-2 pt-4 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+          <span>
+            {t(`ledger.accounts.list.footer.shown.${pluralCategory(shownAccounts, locale)}`, 'Showing {{count}} accounts', { count: shownAccounts })}
+          </span>
+          <span>
+            {truncated
+              ? t('ledger.accounts.list.footer.truncated', 'Only the first accounts are shown')
+              : t('ledger.accounts.list.footer.allResults', 'All results')}
+          </span>
+        </div>
       </PageBody>
       {ConfirmDialogElement}
     </Page>

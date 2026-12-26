@@ -18,9 +18,19 @@ function toStringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length ? value.trim() : null
 }
 
+function pickerPageSize(organizationId: string | null | undefined): string {
+  return organizationId ? '100' : '50'
+}
+
+function inOrganization(items: unknown[], organizationId: string | null | undefined): unknown[] {
+  if (!organizationId) return items
+  return items.filter((item) => isRecord(item) && item.organizationId === organizationId)
+}
+
 export type LoadLedgerAccountTypeOptionsParams = {
   excludeId?: string | null
   fallbackLabel?: string
+  organizationId?: string | null
 }
 
 function normalizeAccountTypeOption(item: unknown, fallbackLabel: string): CrudFieldOption | null {
@@ -37,7 +47,7 @@ export async function loadLedgerAccountTypeOptions(
   query?: string,
   params?: LoadLedgerAccountTypeOptionsParams,
 ): Promise<CrudFieldOption[]> {
-  const searchParams = new URLSearchParams({ page: '1', pageSize: '50' })
+  const searchParams = new URLSearchParams({ page: '1', pageSize: pickerPageSize(params?.organizationId) })
   const trimmed = query?.trim()
   if (trimmed) searchParams.set('search', trimmed)
   const response = await apiCall<{ items?: unknown[] }>(
@@ -46,7 +56,7 @@ export async function loadLedgerAccountTypeOptions(
     { fallback: { items: [] } },
   )
   const fallbackLabel = params?.fallbackLabel ?? DEFAULT_FALLBACK_LABEL
-  const items = Array.isArray(response.result?.items) ? response.result.items : []
+  const items = inOrganization(Array.isArray(response.result?.items) ? response.result.items : [], params?.organizationId)
   return items
     .filter((item) => !params?.excludeId || (isRecord(item) && item.id !== params.excludeId))
     .map((item) => normalizeAccountTypeOption(item, fallbackLabel))
@@ -56,6 +66,7 @@ export async function loadLedgerAccountTypeOptions(
 export type LoadLedgerAccountOptionsParams = {
   excludeId?: string | null
   fallbackLabel?: string
+  organizationId?: string | null
 }
 
 function normalizeAccountOption(item: unknown, fallbackLabel: string): CrudFieldOption | null {
@@ -74,7 +85,7 @@ export async function loadLedgerAccountOptions(
   query?: string,
   params?: LoadLedgerAccountOptionsParams,
 ): Promise<CrudFieldOption[]> {
-  const searchParams = new URLSearchParams({ page: '1', pageSize: '50' })
+  const searchParams = new URLSearchParams({ page: '1', pageSize: pickerPageSize(params?.organizationId) })
   const trimmed = query?.trim()
   if (trimmed) searchParams.set('search', trimmed)
   const response = await apiCall<{ items?: unknown[] }>(
@@ -83,7 +94,7 @@ export async function loadLedgerAccountOptions(
     { fallback: { items: [] } },
   )
   const fallbackLabel = params?.fallbackLabel ?? DEFAULT_FALLBACK_LABEL
-  const items = Array.isArray(response.result?.items) ? response.result.items : []
+  const items = inOrganization(Array.isArray(response.result?.items) ? response.result.items : [], params?.organizationId)
   return items
     .filter((item) => !params?.excludeId || (isRecord(item) && item.id !== params.excludeId))
     .map((item) => normalizeAccountOption(item, fallbackLabel))
@@ -134,6 +145,7 @@ export async function loadLedgerAccountLabelsByIds(ids: string[]): Promise<Recor
 
 export type LoadLedgerAccountGroupOptionsParams = {
   fallbackLabel?: string
+  organizationId?: string | null
 }
 
 function normalizeAccountGroupOption(item: unknown, fallbackLabel: string): CrudFieldOption | null {
@@ -154,7 +166,7 @@ export async function loadLedgerAccountGroupOptions(
   query?: string,
   params?: LoadLedgerAccountGroupOptionsParams,
 ): Promise<CrudFieldOption[]> {
-  const searchParams = new URLSearchParams({ page: '1', pageSize: '50' })
+  const searchParams = new URLSearchParams({ page: '1', pageSize: pickerPageSize(params?.organizationId) })
   const trimmed = query?.trim()
   if (trimmed) searchParams.set('search', trimmed)
   const response = await apiCall<{ items?: unknown[] }>(
@@ -163,7 +175,7 @@ export async function loadLedgerAccountGroupOptions(
     { fallback: { items: [] } },
   )
   const fallbackLabel = params?.fallbackLabel ?? DEFAULT_FALLBACK_LABEL
-  const items = Array.isArray(response.result?.items) ? response.result.items : []
+  const items = inOrganization(Array.isArray(response.result?.items) ? response.result.items : [], params?.organizationId)
   return items
     .map((item) => normalizeAccountGroupOption(item, fallbackLabel))
     .filter((option): option is CrudFieldOption => option !== null)
@@ -171,6 +183,7 @@ export async function loadLedgerAccountGroupOptions(
 
 export type LoadFiscalPeriodOptionsParams = {
   fallbackLabel?: string
+  organizationId?: string | null
 }
 
 function normalizeFiscalPeriodOption(item: unknown, fallbackLabel: string): CrudFieldOption | null {
@@ -187,14 +200,14 @@ export async function loadFiscalPeriodOptions(
   query?: string,
   params?: LoadFiscalPeriodOptionsParams,
 ): Promise<CrudFieldOption[]> {
-  const searchParams = new URLSearchParams({ page: '1', pageSize: '50' })
+  const searchParams = new URLSearchParams({ page: '1', pageSize: pickerPageSize(params?.organizationId) })
   const response = await apiCall<{ items?: unknown[] }>(
     `/api/ledger/fiscal-periods?${searchParams.toString()}`,
     undefined,
     { fallback: { items: [] } },
   )
   const fallbackLabel = params?.fallbackLabel ?? DEFAULT_FALLBACK_LABEL
-  const items = Array.isArray(response.result?.items) ? response.result.items : []
+  const items = inOrganization(Array.isArray(response.result?.items) ? response.result.items : [], params?.organizationId)
   const trimmed = query?.trim()?.toLowerCase()
   return items
     .map((item) => normalizeFiscalPeriodOption(item, fallbackLabel))

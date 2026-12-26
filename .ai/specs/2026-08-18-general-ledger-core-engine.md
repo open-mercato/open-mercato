@@ -1925,6 +1925,9 @@ Three findings of the 2026-10-26 re-review (@wojciechszyjka, PR #5663, head `d65
   ships in Phase 2 next to the trial balance (#6013) because that is
   what lets an accountant key an entry and read the balances back.
   Drafts, attachments, templates and cost centres stay later still.
+  **Revised 2026-12-22:** the minimal "post immediately" form and the
+  reversal action move into the MVP (see Changelog 2026-12-22).
+  Drafts, approval, templates, attachments and cost centres stay out.
   The approval workflow below is unchanged: it has nothing to attach
   to until a form exists, and whether the target customer needs one is
   decided when it ships. SPEC-024 models a
@@ -3219,3 +3222,16 @@ code. Not yet reviewed by a maintainer.
 
 - Require consumers to checkpoint only a durably processed prefix and test a failed entry followed by a retry and a later event.
 - Record the #9860 merge and #10431 follow-up. Require the reconciliation read before the first consumer ships and preserve the additive Money migration contract.
+
+### 2026-12-22 — MVP scope: manual entry and reversal from the UI
+
+- **Decision:** the minimal manual journal entry and the reversal action named for Phase 2 under Out of scope ("Manual journal-entry creation") ship with the MVP. The change adds entry points and screens, not posting rules: balance, covering unlocked period, account and currency scope, gap-free numbering (art. 14 ust. 2 UoR), the base-currency fence and the after-commit event stay in `postJournalEntry` and `reverseJournalEntry`.
+- **Manual entry:**
+  - `POST /api/ledger/journal-entries` over `ledger.postJournalEntry`, with `ledger.entries.post` enforced through `requireFeatures` (the gap named in "Who authorizes a call to `postJournalEntry`"); the organization comes from the selected organization; mutation guards apply.
+  - `Idempotency-Key` uses the account-create protocol with the operation `ledger.journal_entries.post`. The UI always sends a key. An API client without a key can still create a duplicate until the organization requires keys: a known limitation.
+  - `GET /api/ledger/idempotency` accepts `ledger.accounts.manage` or `ledger.entries.post`, so a poster without `accounts.manage` can read the key parameters.
+  - The create page has only the fields this spec already named: `operationDate`, `documentDate`, description, document type and number, and lines with account, debit and credit. Header and lines are in the base currency; `type` is always `NORMAL`. No schema change. The page confirms before posting and lists why an entry cannot be posted yet.
+- **Reversal:** `POST /api/ledger/journal-entries/:id/reverse` over `ledger.reverseJournalEntry`, with machine-readable error codes (`reversal_rejected`). The entry detail offers "Reverse" with a confirmation; the reversal date is the current UTC day and the description is optional.
+- **Account field:** the account picker of the create page lists the accounts the user picked recently in this organization first (browser storage, key `om.ledger.recentAccounts.<organizationId>.<userId>`); nothing is stored on the server.
+- **Backward compatibility:** additive only. Two new routes and one widened feature check on `GET /api/ledger/idempotency`; no entity, migration, event or command id changes; `postJournalEntry` and `reverseJournalEntry` keep their inputs and results, the error codes are new fields on existing error bodies.
+- **Still out of scope:** drafts and buffer (HS-08, HS-09), approval workflow, templates, attachments, foreign-currency entry, cost centres (JELD), a corrective entry type, a reversal date other than the current day, PDF/XLSX export.

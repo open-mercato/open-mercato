@@ -151,6 +151,109 @@ export const postJournalEntrySchema = z
 export type JournalEntryLineInput = z.infer<typeof journalEntryLineInputSchema>
 export type PostJournalEntryInput = z.infer<typeof postJournalEntrySchema>
 
+const MANUAL_ENTRY_MAX_WHOLE_DIGITS = 15
+
+function minorUnitsIfValid(amount: string | undefined): bigint | null {
+  if (amount === undefined) return 0n
+  return MONEY_PATTERN.test(amount) ? toMinorUnits(amount) : null
+}
+
+const manualEntryDateSchema = z.string().refine((value) => isIsoDate(value), {
+  message: 'Use a calendar date in the form YYYY-MM-DD.',
+  params: { i18nKey: 'ledger.errors.manualEntryDateInvalid', i18nFallback: 'Use a calendar date in the form YYYY-MM-DD.' },
+})
+
+const manualEntryAmountSchema = moneyStringSchema.refine(
+  (value) => value.split('.')[0].replace(/^0+(?=\d)/, '').length <= MANUAL_ENTRY_MAX_WHOLE_DIGITS,
+  {
+    message: 'The amount is too large.',
+    params: { i18nKey: 'ledger.errors.manualEntryAmountTooLarge', i18nFallback: 'The amount is too large.' },
+  },
+)
+
+export const manualJournalEntryLineSchema = z
+  .strictObject({
+    accountId: z.string().refine((value) => UUID_PATTERN.test(value), {
+      message: 'Choose an account.',
+      params: { i18nKey: 'ledger.errors.manualEntryAccountRequired', i18nFallback: 'Choose an account.' },
+    }),
+    debit: manualEntryAmountSchema.optional(),
+    credit: manualEntryAmountSchema.optional(),
+  })
+  .refine(
+    (line) => {
+      const debit = minorUnitsIfValid(line.debit)
+      const credit = minorUnitsIfValid(line.credit)
+      if (debit === null || credit === null) return true
+      return (debit === 0n || credit === 0n) && (debit > 0n || credit > 0n)
+    },
+    {
+      message: 'Each journal entry line must have exactly one side (debit or credit) greater than zero.',
+      params: {
+        i18nKey: 'ledger.errors.journalEntryLineNotOneSided',
+        i18nFallback: 'Each journal entry line must have exactly one side (debit or credit) greater than zero.',
+      },
+    },
+  )
+
+export const manualJournalEntryRequestSchema = z
+  .strictObject({
+    operationDate: manualEntryDateSchema,
+    documentDate: manualEntryDateSchema.nullable().optional(),
+    documentType: z
+      .string()
+      .refine((value) => value.length <= 100, {
+        message: 'The document type can have at most 100 characters.',
+        params: { i18nKey: 'ledger.errors.manualEntryDocumentTypeTooLong', i18nFallback: 'The document type can have at most 100 characters.' },
+      })
+      .nullable()
+      .optional(),
+    documentNumber: z
+      .string()
+      .refine((value) => value.length <= 200, {
+        message: 'The document number can have at most 200 characters.',
+        params: { i18nKey: 'ledger.errors.manualEntryDocumentNumberTooLong', i18nFallback: 'The document number can have at most 200 characters.' },
+      })
+      .nullable()
+      .optional(),
+    description: z
+      .string()
+      .refine((value) => value.trim().length > 0, {
+        message: 'Enter a description.',
+        params: { i18nKey: 'ledger.errors.manualEntryDescriptionRequired', i18nFallback: 'Enter a description.' },
+      })
+      .refine((value) => value.length <= 1000, {
+        message: 'The description can have at most 1000 characters.',
+        params: { i18nKey: 'ledger.errors.manualEntryDescriptionTooLong', i18nFallback: 'The description can have at most 1000 characters.' },
+      }),
+    lines: z.array(manualJournalEntryLineSchema).refine((lines) => lines.length >= 2, {
+      message: 'A journal entry requires at least two lines.',
+      params: {
+        i18nKey: 'ledger.errors.journalEntryTooFewLines',
+        i18nFallback: 'A journal entry requires at least two lines.',
+      },
+    }),
+  })
+  .refine(
+    (data) => {
+      const debits = data.lines.map((line) => minorUnitsIfValid(line.debit))
+      const credits = data.lines.map((line) => minorUnitsIfValid(line.credit))
+      if (debits.includes(null) || credits.includes(null)) return true
+      const sum = (values: Array<bigint | null>) => values.reduce<bigint>((total, value) => total + (value ?? 0n), 0n)
+      return sum(debits) === sum(credits)
+    },
+    {
+      message: 'Journal entry is not balanced: total debits must equal total credits.',
+      path: ['lines'],
+      params: {
+        i18nKey: 'ledger.errors.journalEntryNotBalanced',
+        i18nFallback: 'Journal entry is not balanced: total debits must equal total credits.',
+      },
+    },
+  )
+
+export type ManualJournalEntryRequest = z.infer<typeof manualJournalEntryRequestSchema>
+
 // `reverseJournalEntry` input. The reversal's own `operationDate` is
 // caller-supplied and deliberately independent of the original entry's —
 // tying it to the original's (possibly closed) `operationDate` would defeat
@@ -168,6 +271,23 @@ export const reverseJournalEntrySchema = z.object({
 })
 
 export type ReverseJournalEntryInput = z.infer<typeof reverseJournalEntrySchema>
+
+// `POST /api/ledger/journal-entries/:id/reverse` body. The reversal date is
+// not a field: the route posts it on the database's current UTC day.
+export const reverseJournalEntryRequestSchema = z.strictObject({
+  description: z
+    .string()
+    .refine((value) => value.trim().length > 0 && value.length <= 1000, {
+      message: '[internal] description must be 1 to 1000 characters.',
+      params: {
+        i18nKey: 'ledger.journal_entries.reverse.errors.descriptionLength',
+        i18nFallback: 'The reversal description must have 1 to 1000 characters.',
+      },
+    })
+    .optional(),
+})
+
+export type ReverseJournalEntryRequest = z.infer<typeof reverseJournalEntryRequestSchema>
 
 
 // `createFiscalPeriod` input. `isLocked` is never settable on create — it

@@ -12,6 +12,7 @@ import { DataLoader } from '@open-mercato/ui/primitives/DataLoader'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { loadLedgerAccountTypeOptions } from '../../../lib/optionLoaders'
 import { AccountNumberField } from '../../../lib/prefixedNumberFields'
+import { AccountBalancePanel } from '../../../lib/AccountBalancePanel'
 
 type LedgerAccountData = {
   id: string
@@ -68,7 +69,7 @@ export default function EditLedgerAccountPage({ params }: { params?: { id?: stri
               'ledger.accounts.form.field.accountTypeHelp',
               'Cannot be changed once this account has posted entries.',
             ),
-            loadOptions: (query?: string) => loadLedgerAccountTypeOptions(query),
+            loadOptions: (query?: string) => loadLedgerAccountTypeOptions(query, { organizationId: account?.organizationId ?? null }),
           },
           {
             id: 'number',
@@ -90,7 +91,7 @@ export default function EditLedgerAccountPage({ params }: { params?: { id?: stri
         ],
       },
     ],
-    [t],
+    [t, account?.organizationId],
   )
 
   if (loading) {
@@ -132,6 +133,7 @@ export default function EditLedgerAccountPage({ params }: { params?: { id?: stri
   return (
     <Page>
       <PageBody>
+        <AccountBalancePanel accountId={account.id} accountOrganizationId={account.organizationId} />
         <CrudForm
           title={t('ledger.accounts.edit.title', 'Edit Account')}
           titleHeadingLevel={1}
