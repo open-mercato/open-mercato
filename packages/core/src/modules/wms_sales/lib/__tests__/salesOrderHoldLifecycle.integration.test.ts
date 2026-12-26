@@ -9,6 +9,7 @@ import * as wmsEntities from '@open-mercato/core/modules/wms/data/entities'
 import {
   InventoryBalance,
   InventoryReservation,
+  SalesOrderWarehouseAssignment,
   Warehouse,
   WarehouseLocation,
 } from '@open-mercato/core/modules/wms/data/entities'
@@ -16,6 +17,7 @@ import {
   inventoryReservationCreateSchema,
   inventoryReservationReleaseSchema,
 } from '@open-mercato/core/modules/wms/data/validators'
+import { emitWmsEvent } from '@open-mercato/core/modules/wms/events'
 import { WmsReservationService } from '@open-mercato/core/modules/wms/lib/wmsReservationService'
 import {
   reconcileInventoryForUpdatedOrder,
@@ -90,6 +92,7 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
   let orm: TestOrm | undefined
   const service = new WmsReservationService()
   let afterReserveCommit: (() => Promise<void>) | null = null
+  let beforeRelease: (() => Promise<void>) | null = null
 
   function activeOrm(): TestOrm {
     if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
@@ -111,6 +114,11 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
         return { result }
       }
       if (commandId === 'wms.inventory.release') {
+        const pause = beforeRelease
+        if (pause) {
+          beforeRelease = null
+          await pause()
+        }
         const input = inventoryReservationReleaseSchema.parse(args.input)
         const result = await activeOrm().em.fork().transactional((trx) =>
           service.releaseInTransaction(trx as EntityManager, args.ctx, input),
@@ -315,6 +323,7 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
 
   afterEach(() => {
     afterReserveCommit = null
+    beforeRelease = null
   })
 
   it('waits while another connection holds the order lock and finishes after it commits', async () => {
@@ -480,6 +489,145 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     state = await readOrderHolds(fixture, orderId)
     expect(state.active).toHaveLength(0)
     expect(state.quantityReserved).toBe(0)
+  })
+
+  async function seedSecondWarehouse(fixture: Fixture, orderId: string, quantityOnHand: string, assign = true) {
+    const em = activeOrm().em.fork()
+    const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    const warehouse = em.create(Warehouse, { ...scope, name: 'Second', code: `WH-${randomUUID()}` })
+    const location = em.create(WarehouseLocation, { ...scope, warehouse, code: 'BIN-1', type: 'bin' })
+    const balance = em.create(InventoryBalance, {
+      ...scope,
+      warehouse,
+      location,
+      catalogVariantId: fixture.catalogVariantId,
+      quantityOnHand,
+      quantityReserved: '0',
+      quantityAllocated: '0',
+    })
+    if (assign) em.create(SalesOrderWarehouseAssignment, { ...scope, salesOrderId: orderId, warehouse })
+    await em.flush()
+    return {
+      warehouseId: warehouse.id,
+      quantityReserved: async () =>
+        Number((await activeOrm().em.fork().findOneOrFail(InventoryBalance, { id: balance.id })).quantityReserved),
+    }
+  }
+
+  async function markAllocated(reservationId: string): Promise<void> {
+    await activeOrm().em.fork().execute(
+      `update wms_inventory_reservations set metadata = coalesce(metadata, '{}'::jsonb) || '{"allocationState":"allocated"}'::jsonb where id = ?`,
+      [reservationId],
+    )
+  }
+
+  async function runConfirmedReservation(fixture: Fixture, orderId: string): Promise<void> {
+    jest.mocked(emitWmsEvent).mockClear()
+    const trusted = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    await reserveInventoryForConfirmedOrder({ orderId, ...trusted }, buildEventContext(trusted))
+  }
+
+  function heldWarehouses(holds: InventoryReservation[]): Array<[string, number]> {
+    return holds.map((hold) => [hold.warehouse.id, Number(hold.quantity)])
+  }
+
+  function expectShortfall(reservedQuantity: number, shortfallQuantity: number): void {
+    expect(emitWmsEvent).toHaveBeenCalledWith(
+      'wms.inventory.reservation_shortfall',
+      expect.objectContaining({
+        shortfalls: [expect.objectContaining({ reservedQuantity, shortfallQuantity })],
+      }),
+      expect.anything(),
+    )
+  }
+
+  it('moves the hold of an order reassigned to another warehouse into that warehouse', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    await holdOrder(fixture, orderId, 3)
+    const second = await seedSecondWarehouse(fixture, orderId, '10')
+
+    await runConfirmedReservation(fixture, orderId)
+
+    const state = await readOrderHolds(fixture, orderId)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.released[0]?.metadata).toEqual(
+      expect.objectContaining({ releasedReason: 'wms.sales_order.warehouse_reassigned' }),
+    )
+    expect(heldWarehouses(state.active)).toEqual([[second.warehouseId, 3]])
+    expect(await second.quantityReserved()).toBe(3)
+  })
+
+  it('releases the old hold and reports a shortfall when the newly assigned warehouse is short', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    await holdOrder(fixture, orderId, 3)
+    const second = await seedSecondWarehouse(fixture, orderId, '1')
+
+    await runConfirmedReservation(fixture, orderId)
+
+    const state = await readOrderHolds(fixture, orderId)
+    expect(state.quantityReserved).toBe(0)
+    expect(heldWarehouses(state.active)).toEqual([[second.warehouseId, 1]])
+    expectShortfall(1, 2)
+  })
+
+  it('keeps the part already held in the newly assigned warehouse and moves only the rest', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    await holdOrder(fixture, orderId, 2)
+    const second = await seedSecondWarehouse(fixture, orderId, '10')
+    const keptHold = await holdOrder({ ...fixture, warehouseId: second.warehouseId }, orderId, 1)
+
+    await runConfirmedReservation(fixture, orderId)
+
+    const state = await readOrderHolds(fixture, orderId)
+    expect(state.quantityReserved).toBe(0)
+    expect(state.active.every((hold) => hold.warehouse.id === second.warehouseId)).toBe(true)
+    expect(state.active.map((hold) => hold.id)).toContain(keptHold.reservationId)
+    expect(state.activeQuantity).toBe(3)
+    expect(await second.quantityReserved()).toBe(3)
+  })
+
+  it('keeps an allocated hold in the old warehouse and counts it toward the demand', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    const oldHold = await holdOrder(fixture, orderId, 3)
+    await markAllocated(oldHold.reservationId)
+    const second = await seedSecondWarehouse(fixture, orderId, '10')
+
+    await runConfirmedReservation(fixture, orderId)
+
+    expect(heldWarehouses((await readOrderHolds(fixture, orderId)).active)).toEqual([[fixture.warehouseId, 3]])
+    expect(await second.quantityReserved()).toBe(0)
+  })
+
+  it('leaves holds in any warehouse alone when the order has no explicit assignment', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 3)
+    await holdOrder(fixture, orderId, 3)
+    const second = await seedSecondWarehouse(fixture, orderId, '10', false)
+
+    await runConfirmedReservation(fixture, orderId)
+
+    expect(heldWarehouses((await readOrderHolds(fixture, orderId)).active)).toEqual([[fixture.warehouseId, 3]])
+    expect(await second.quantityReserved()).toBe(0)
+  })
+
+  it('counts an old hold a picker allocates before the reassignment releases it', async () => {
+    const fixture = await seedFixture('10')
+    const orderId = await seedOrder(fixture, 'confirmed', 4)
+    const oldHold = await holdOrder(fixture, orderId, 3)
+    await seedSecondWarehouse(fixture, orderId, '0')
+    beforeRelease = () => markAllocated(oldHold.reservationId)
+
+    await runConfirmedReservation(fixture, orderId)
+
+    expect(beforeRelease).toBeNull()
+    const state = await readOrderHolds(fixture, orderId)
+    expect(state.active.map((hold) => hold.id)).toEqual([oldHold.reservationId])
+    expect(state.quantityReserved).toBe(3)
+    expectShortfall(3, 1)
   })
 
   it("leaves another organization's rows and balances untouched", async () => {
