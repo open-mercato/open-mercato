@@ -9,18 +9,20 @@ import { isSsoUserDeactivated } from './deactivation'
 
 export const SSO_SESSION_OWNER_ELIGIBILITY_CHECKER_ID = 'sso'
 
+function isSsoModuleAvailable(em: EntityManager): boolean {
+  if (hasEnabledModulesRegistry()) return isModuleEnabled('sso')
+  if (typeof em.getMetadata !== 'function') return true
+  const metadata = em.getMetadata()
+  if (typeof metadata?.find !== 'function') return true
+  return Boolean(metadata.find(SsoUserDeactivation))
+}
+
 export async function isSsoSessionOwnerEligible(
   em: EntityManager,
   scope: SessionOwnerEligibilityScope,
 ): Promise<boolean> {
-  if (hasEnabledModulesRegistry() && !isModuleEnabled('sso')) {
+  if (!isSsoModuleAvailable(em)) {
     return true
-  }
-  if (typeof em.getMetadata === 'function') {
-    const metadata = em.getMetadata()
-    if (typeof metadata?.find === 'function' && !metadata.find(SsoUserDeactivation)) {
-      return true
-    }
   }
   return !(await isSsoUserDeactivated(em, scope, { refresh: true }))
 }

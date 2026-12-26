@@ -37,6 +37,17 @@ describe('sessionOwnerEligibility registry', () => {
     expect(second).not.toHaveBeenCalled()
   })
 
+  it('continues past passing checkers and rejects if a subsequent checker returns false', async () => {
+    const first = jest.fn(async () => true)
+    const second = jest.fn(async () => false)
+    registerSessionOwnerEligibilityChecker('first', first)
+    registerSessionOwnerEligibilityChecker('second', second)
+
+    await expect(isSessionOwnerEligibleByCheckers(em, scope)).resolves.toBe(false)
+    expect(first).toHaveBeenCalledWith(em, scope)
+    expect(second).toHaveBeenCalledWith(em, scope)
+  })
+
   it('replaces an existing checker with the same id and keeps stale disposers inert', async () => {
     const first = jest.fn(async () => true)
     const replacement = jest.fn(async () => false)

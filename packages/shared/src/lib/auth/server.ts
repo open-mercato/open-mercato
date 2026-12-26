@@ -276,7 +276,9 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     }
 
     const isSessionBoundKey = isSessionBoundApiKey(record) || Boolean(record.sessionToken)
-    const roleIds = await resolveApiKeyRoleIds(em, record)
+    // Owner eligibility (including SSO deactivation checkers) is enforced once unconditionally
+    // below for every session-bound key regardless of whether rolesJson is empty.
+    const roleIds = await resolveApiKeyRoleIds(em, record, record.tenantId ?? null, { skipOwnerEligibilityCheck: true })
     const roles = roleIds.length
       ? await em.find(Role, { id: { $in: roleIds }, deletedAt: null })
       : []

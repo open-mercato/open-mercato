@@ -291,6 +291,20 @@ describe('SSO session owner eligibility checker', () => {
     expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
+  it('still runs SSO lookups when sso is enabled in the module registry even if metadata.find misses a duplicate class ref', async () => {
+    const duplicateBundleEm = {
+      getMetadata: () => ({ find: () => undefined }),
+    } as unknown as EntityManager
+    jest.mocked(findOneWithDecryption)
+      .mockResolvedValueOnce({ id: 'deact-1' } as SsoUserDeactivation)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+
+    await expect(isSsoSessionOwnerEligible(duplicateBundleEm, scope)).resolves.toBe(false)
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(4)
+  })
+
   it('registers the sso checker through sso DI registration and hooks into the shared eligibility check', async () => {
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     container.register({ em: asValue(em), rbacService: asValue({}) })

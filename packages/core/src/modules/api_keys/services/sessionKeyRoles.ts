@@ -31,10 +31,15 @@ export async function resolveVerifiedSessionKeyUserId(em: EntityManager, key: Ap
   return userId
 }
 
+export type ResolveApiKeyRoleIdsOptions = {
+  skipOwnerEligibilityCheck?: boolean
+}
+
 export async function resolveApiKeyRoleIds(
   em: EntityManager,
   key: ApiKey,
   tenantId: string | null = key.tenantId ?? null,
+  options: ResolveApiKeyRoleIdsOptions = {},
 ): Promise<string[]> {
   const issuedRoleIds = Array.isArray(key.rolesJson)
     ? key.rolesJson.filter((roleId): roleId is string => typeof roleId === 'string' && roleId.length > 0)
@@ -42,11 +47,14 @@ export async function resolveApiKeyRoleIds(
   if (!isSessionBoundApiKey(key)) return issuedRoleIds
   const ownerId = key.sessionUserId?.trim()
   if (!ownerId || !tenantId || tenantId !== key.tenantId || !issuedRoleIds.length) return []
-  if (!(await isSessionOwnerEligibleByCheckers(em, {
-    userId: ownerId,
-    tenantId,
-    organizationId: key.organizationId ?? null,
-  }))) return []
+  if (
+    !options.skipOwnerEligibilityCheck
+    && !(await isSessionOwnerEligibleByCheckers(em, {
+      userId: ownerId,
+      tenantId,
+      organizationId: key.organizationId ?? null,
+    }))
+  ) return []
 
   const links = await findWithDecryption(
     em,

@@ -97,5 +97,7 @@ describe('resolveVerifiedSessionKeyUserId', () => {
 
     const regularKey = makeKey({ rolesJson: ['role-1'] })
     await expect(resolveApiKeyRoleIds(em, regularKey, 'tenant-1')).resolves.toEqual(['role-1'])
+
+    await expect(resolveApiKeyRoleIds(em, sessionKey, 'tenant-1', { skipOwnerEligibilityCheck: true })).resolves.toEqual(['role-1'])
   })
 })

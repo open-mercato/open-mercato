@@ -1165,6 +1165,49 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       },
     )
 
+    it('invokes session-owner eligibility checkers only once per request even when rolesJson is non-empty', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const { registerSessionOwnerEligibilityChecker } = await import('@open-mercato/shared/lib/auth/sessionOwnerEligibility')
+      const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+      const { Role, User } = await import('@open-mercato/core/modules/auth/data/entities')
+      const { Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
+
+      const checker = jest.fn(async () => true)
+      registerSessionOwnerEligibilityChecker('sso', checker)
+
+      const keyRecord = {
+        id: 'key-sso-once',
+        name: 'SSO once',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        rolesJson: ['role-1'],
+        sessionUserId: 'sso-owner-1',
+        createdBy: 'sso-owner-1',
+        expiresAt: null,
+      }
+      findApiKeyBySecret.mockResolvedValue(keyRecord)
+      findWithDecryption.mockResolvedValue([{ role: { id: 'role-1' } }])
+      emFindOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === ApiKey && where.id === keyRecord.id) return keyRecord
+        if (entity === Tenant && where.id === 'tenant-1') return { id: 'tenant-1' }
+        if (entity === User && where.id === 'sso-owner-1') {
+          return { id: 'sso-owner-1', tenantId: 'tenant-1', organizationId: 'org-1', isConfirmed: true, deletedAt: null }
+        }
+        return null
+      })
+      emFind.mockImplementation(async (entity: unknown) => {
+        if (entity === Role) return [{ id: 'role-1', name: 'admin', deletedAt: null }]
+        return []
+      })
+
+      await expect(getAuthFromRequest(buildRequest('sso-once-secret'))).resolves.toMatchObject({
+        keyId: keyRecord.id,
+        userId: 'sso-owner-1',
+        roles: ['admin'],
+      })
+      expect(checker).toHaveBeenCalledTimes(1)
+    })
+
     it('keeps regular creator-bound API keys working even when a session-owner checker rejects', async () => {
       const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
       const { registerSessionOwnerEligibilityChecker } = await import('@open-mercato/shared/lib/auth/sessionOwnerEligibility')
