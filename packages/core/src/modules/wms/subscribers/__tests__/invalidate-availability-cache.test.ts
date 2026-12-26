@@ -3,6 +3,7 @@ import type { AvailabilityQuery } from '@open-mercato/shared/lib/availability'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import { WMS_AVAILABILITY_CACHE_TAG, computeAvailabilityCached } from '../../lib/availabilityCache'
 import balanceSubscriber, { metadata as balanceMetadata } from '../invalidate-availability-cache'
+import locationSubscriber, { metadata as locationMetadata } from '../invalidate-availability-cache-location'
 import policySubscriber, { metadata as policyMetadata } from '../invalidate-availability-cache-policy'
 import profileSubscriber, { metadata as profileMetadata } from '../invalidate-availability-cache-profile'
 
@@ -25,6 +26,7 @@ describe('wms availability cache invalidation subscribers', () => {
     ['inventory balance', balanceSubscriber, balanceMetadata.event, 'wms.inventory_balance.updated'],
     ['availability policy', policySubscriber, policyMetadata.event, 'availability.policy.updated'],
     ['inventory profile', profileSubscriber, profileMetadata.event, 'wms.inventory_profile.updated'],
+    ['warehouse location', locationSubscriber, locationMetadata.event, 'wms.location.updated'],
     ['inventory lot', balanceSubscriber, balanceMetadata.event, 'wms.inventory_lot.updated'],
   ])('drops the tenant availability cache when an %s changes', async (_label, subscriber, pattern, eventId) => {
     expect(matchEventPattern(eventId, pattern)).toBe(true)
@@ -78,7 +80,7 @@ describe('wms availability cache invalidation subscribers', () => {
   })
 
   it('registers a distinct subscriber id per event pattern', () => {
-    const ids = [balanceMetadata.id, policyMetadata.id, profileMetadata.id]
+    const ids = [balanceMetadata.id, locationMetadata.id, policyMetadata.id, profileMetadata.id]
     expect(new Set(ids).size).toBe(ids.length)
   })
 })
