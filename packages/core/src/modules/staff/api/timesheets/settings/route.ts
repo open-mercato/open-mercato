@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -118,6 +119,12 @@ async function PUT(req: Request) {
     if (!access.allowed) {
       throw forbidden(context.translate('staff.errors.forbidden', 'Forbidden'))
     }
+    await requireTenantWideWriteAccess({
+      container: context.container,
+      userId: context.actorId,
+      tenantId: context.tenantId,
+      features: [MANAGE_FEATURE],
+    })
     const grantedFeatures = access.grantedFeatures
 
     const interceptors = await runTimesheetInterceptors({

@@ -6,6 +6,11 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { beginEntitiesMutationGuard } from './definitions.mutation-guard'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+<<<<<<< HEAD
+=======
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 import type { ModuleConfigService } from '../../configs/lib/module-config-service'
 
 // Tenant-scoped policy: when true, new custom entities are created with
@@ -61,8 +66,32 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
   }
   const container = await createRequestContainer()
+<<<<<<< HEAD
   const { resolve } = container
   const moduleConfigService = resolve('moduleConfigService') as ModuleConfigService
+=======
+  try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId: auth.tenantId,
+      features: ['entities.definitions.manage'],
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status })
+    }
+    throw error
+  }
+  const moduleConfigService = tryResolve<ModuleConfigService>(container, 'moduleConfigService')
+  if (!moduleConfigService) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('entities.settings.errors.storageUnavailable', 'Settings storage is unavailable because the configs module is disabled') },
+      { status: 503 },
+    )
+  }
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 
   const currentRecord = await moduleConfigService.getRecord(
     CONFIG_MODULE,

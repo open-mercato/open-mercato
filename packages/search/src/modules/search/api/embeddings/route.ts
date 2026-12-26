@@ -3,7 +3,14 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
+<<<<<<< HEAD
 import { envDisablesAutoIndexing, resolveAutoIndexingEnabled, SEARCH_AUTO_INDEX_CONFIG_KEY } from '../../lib/auto-indexing'
+=======
+import { envDisablesAutoIndexing, resolveAutoIndexingEnabled } from '../../lib/auto-indexing'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { saveEmbeddingSettings } from '../../lib/embedding-settings'
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 import {
   resolveEmbeddingConfig,
   resolveEmbeddingConfigResult,
@@ -202,6 +209,12 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId: auth.tenantId,
+      features: ['search.embeddings.manage'],
+    })
     let service: ModuleConfigService
     try {
       service = (container.resolve('moduleConfigService') as ModuleConfigService)
