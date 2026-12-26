@@ -7,6 +7,7 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudField, type CrudFieldOption, type CrudCustomFieldRenderProps } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@open-mercato/ui/primitives/select'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -285,6 +286,13 @@ export default function PushCustomSendPage() {
           initialValues={{ userId: '', deviceId: '', mode: 'visible', title: '', body: '', data: [], sound: '', badge: '', image: '', priority: '', channelId: '', showChannelId: true }}
           submitLabel={t('push_notifications.send.submit')}
           onSubmit={async (values) => {
+            const recipientUserId = (values.userId ?? '').trim()
+            if (!recipientUserId) throw createCrudFormError(t('push_notifications.send.deviceSelectUserFirst'))
+            if (deviceState.userId !== recipientUserId || deviceState.loading) {
+              throw createCrudFormError(t('common.loading', 'Loading…'))
+            }
+            if (deviceState.error) throw createCrudFormError(t('push_notifications.send.deviceLoadFailed'))
+            if (deviceState.count === 0) throw createCrudFormError(t('push_notifications.send.deviceNone'))
             setSubmitting(true)
             try {
             const silent = values.mode === 'silent'
@@ -316,7 +324,7 @@ export default function PushCustomSendPage() {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({
-                recipientUserId: (values.userId ?? '').trim(),
+                recipientUserId,
                 deviceId: (values.deviceId ?? '').trim() || undefined,
                 title,
                 body: !silent && body.length > 0 ? body : undefined,
