@@ -153,3 +153,34 @@ test('recursive shared emission produces a complete hash-owned standalone harnes
   )
   assert.doesNotMatch(readFileSync(join(targetDir, 'AGENTS.md'), 'utf8'), /\{\{PROJECT_NAME\}\}/)
 })
+
+test('the ownership manifest covers the GitHub Copilot files only when Copilot is selected', () => {
+  const targetDir = mkdtempSync(join(tmpdir(), 'om-copilot-harness-'))
+  mkdirSync(join(targetDir, 'src'), { recursive: true })
+  writeFileSync(join(targetDir, 'src', 'modules.ts'), 'export const enabledModules = []\n')
+  const copilotFiles = [
+    '.github/copilot-instructions.md',
+    '.github/instructions/entity-guard.instructions.md',
+    '.github/instructions/generated-guard.instructions.md',
+    '.vscode/mcp.json.example',
+  ]
+  for (const relativePath of copilotFiles) {
+    mkdirSync(dirname(join(targetDir, relativePath)), { recursive: true })
+    writeFileSync(join(targetDir, relativePath), `${relativePath}\n`)
+  }
+  const readOwnedPaths = () =>
+    (JSON.parse(readFileSync(join(targetDir, '.ai', 'harness', 'manifest.json'), 'utf8')) as {
+      files: Array<{ path: string }>
+    }).files.map((entry) => entry.path)
+
+  const config = { projectName: 'copilot-fixture', targetDir }
+  generateShared(config)
+  finalizeHarnessManifest(config, ['github-copilot'])
+  const owned = readOwnedPaths()
+  for (const relativePath of copilotFiles) {
+    assert.ok(owned.includes(relativePath), `${relativePath} must be owned when Copilot is selected`)
+  }
+
+  finalizeHarnessManifest(config, ['claude-code'])
+  assert.deepEqual(readOwnedPaths().filter((path) => copilotFiles.includes(path)), [])
+})
