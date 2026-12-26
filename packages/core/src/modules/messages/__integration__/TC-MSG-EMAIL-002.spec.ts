@@ -14,6 +14,7 @@ import {
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
+import { useRaisedExternalEmailBudget } from './scheduledSendFixtures'
 
 /**
  * TC-MSG-EMAIL-002 — an inbound channel email is never echoed to its sender.
@@ -34,6 +35,8 @@ import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
  *      email at all, in particular none addressed to its sender.
  */
 test.describe('TC-MSG-EMAIL-002: inbound channel email is not echoed to its sender', () => {
+  useRaisedExternalEmailBudget()
+
   test('ingested inbound email yields no external delivery while requested public delivery still sends', async ({ request }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
