@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { SsoConfig } from '../../data/entities'
 import type { SsoProviderRegistry } from '../../lib/registry'
 import { HrdService } from '../hrdService'
@@ -70,7 +69,6 @@ function createConfigServiceContext(config: SsoConfig) {
   return {
     service: new SsoConfigService(
       em as unknown as EntityManager,
-      {} as unknown as TenantDataEncryptionService,
       registry as unknown as SsoProviderRegistry,
     ),
     em,
@@ -183,7 +181,6 @@ describe('SSO active domain uniqueness', () => {
       {} as EntityManager,
       {} as SsoProviderRegistry,
       {} as never,
-      {} as TenantDataEncryptionService,
       {} as never,
       {} as never,
     )
