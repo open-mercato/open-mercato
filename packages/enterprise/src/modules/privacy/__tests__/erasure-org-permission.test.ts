@@ -522,6 +522,42 @@ describe('privacy erasure organization-scoped permissions (#13934)', () => {
       }),
     ).rejects.toMatchObject({ code: 'approval_forbidden', status: 403 })
     expect(subjectService.approveRun).not.toHaveBeenCalled()
+
+    // Even when caller's actor.organizationId is also null (merged ACL across orgs), confirmAction refuses org-A-only delete grants on tenant-wide requests
+    const reviewToken = 'tenant-wide-review-token'
+    const tokenHash = crypto.createHash('sha256').update(reviewToken, 'utf8').digest('hex')
+    em.tables.get(PrivacyRequestAction)!.push({
+      id: crypto.randomUUID(),
+      requestId: tenantWideReq.id,
+      attemptId: crypto.randomUUID(),
+      tenantId: TENANT_ID,
+      organizationId: null,
+      actorUserId: APPROVER_ID,
+      actorIsApiKey: false,
+      action: 'hard_delete',
+      targetSubject: { kind: 'customers:person', id: PERSON_ID },
+      requestVersion: tenantWideReq.updatedAt.toISOString(),
+      planReference: 'plan-hard-delete',
+      planDigest: 'digest-hard-delete',
+      reviewTokenHash: tokenHash,
+      confirmationPhrase: 'DELETE',
+      requiresIndependentApproval: true,
+      confirmationState: 'reviewed',
+      consumedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      createdAt: tenantWideReq.createdAt,
+      updatedAt: tenantWideReq.updatedAt,
+    })
+    await expect(
+      service.confirmAction({
+        actor: { ...callerActor, organizationId: null },
+        requestId: tenantWideReq.id,
+        reviewToken,
+        confirmation: 'DELETE',
+        expectedUpdatedAt: tenantWideReq.updatedAt.toISOString(),
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden', status: 403 })
+    expect(subjectService.admitAction).not.toHaveBeenCalled()
   })
 
   it('enforces scope-organization RBAC inside data_exit subjectErasureDelegate as defense in depth', async () => {

@@ -1336,7 +1336,7 @@ export function createPrivacyRequestService(deps: {
         if (!actionRow) {
           throw new PrivacyRequestError('review_token_invalid')
         }
-        if ((input.actor.organizationId ?? null) !== (request.organizationId ?? null)) {
+        if (request.organizationId === null || (input.actor.organizationId ?? null) !== (request.organizationId ?? null)) {
           await resolveScopedActionActor(input.actor, request, [
             'privacy.requests.execute',
             DATA_EXIT_ACTION_REQUIRED_FEATURE[actionRow.action],
