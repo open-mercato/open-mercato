@@ -179,4 +179,78 @@ describePostgres('persisted workflow task transitions', () => {
       expect.objectContaining({ eventData: expect.objectContaining({ taskId: pending.id, taskName: 'Review order' }) }),
     ])
   })
+
+  test('claims task_sla reminders atomically in user_tasks.reminders_sent across concurrent deliveries without changing updatedAt', async () => {
+    const instance = await seedRun()
+    const task = await seedTask(instance, { assignedTo: randomUUID() })
+    const initialTask = await orm.em.fork().findOneOrFail(UserTask, { id: task.id, ...scope })
+    const initialUpdatedAtMs = initialTask.updatedAt.getTime()
+
+    const container = { resolve: () => ({ logWorkflowEvent }) } as unknown as AwilixContainer
+    const deadlineAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+    const fireAt1 = new Date(Date.now() + 30 * 60 * 1000).toISOString()
+    const fireAt2 = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+
+    jest.mocked(emitWorkflowsEvent).mockClear()
+
+    // Two concurrent deliveries for fireAt1 must fire exactly once.
+    const outcomes1 = await Promise.all([
+      runTaskSlaJob(orm.em.fork(), container, {
+        userTaskId: task.id,
+        stepInstanceId: task.stepInstanceId,
+        workflowInstanceId: instance.id,
+        phase: 'reminder',
+        deadlineAt,
+        fireAt: fireAt1,
+        ...scope,
+      }),
+      runTaskSlaJob(orm.em.fork(), container, {
+        userTaskId: task.id,
+        stepInstanceId: task.stepInstanceId,
+        workflowInstanceId: instance.id,
+        phase: 'reminder',
+        deadlineAt,
+        fireAt: fireAt1,
+        ...scope,
+      }),
+    ])
+
+    expect(outcomes1.sort()).toEqual(['noop', 'reminded'])
+    expect(emitWorkflowsEvent).toHaveBeenCalledTimes(1)
+
+    // A distinct second reminder (fireAt2) on the same task must still fire once even under concurrent delivery.
+    const outcomes2 = await Promise.all([
+      runTaskSlaJob(orm.em.fork(), container, {
+        userTaskId: task.id,
+        stepInstanceId: task.stepInstanceId,
+        workflowInstanceId: instance.id,
+        phase: 'reminder',
+        deadlineAt,
+        fireAt: fireAt2,
+        ...scope,
+      }),
+      runTaskSlaJob(orm.em.fork(), container, {
+        userTaskId: task.id,
+        stepInstanceId: task.stepInstanceId,
+        workflowInstanceId: instance.id,
+        phase: 'reminder',
+        deadlineAt,
+        fireAt: fireAt2,
+        ...scope,
+      }),
+    ])
+
+    expect(outcomes2.sort()).toEqual(['noop', 'reminded'])
+    expect(emitWorkflowsEvent).toHaveBeenCalledTimes(2)
+
+    const refreshed = await orm.em.fork().findOneOrFail(UserTask, { id: task.id, ...scope })
+    expect(Object.keys(refreshed.remindersSent ?? {}).sort()).toEqual([fireAt1, fireAt2].sort())
+    // updated_at must stay untouched so optimistic locking on /reassign never sees false 409s.
+    expect(refreshed.updatedAt.getTime()).toBe(initialUpdatedAtMs)
+    expect(await orm.em.fork().count(WorkflowEvent, {
+      workflowInstanceId: instance.id,
+      eventType: 'USER_TASK_REMINDER_DUE',
+      ...scope,
+    })).toBe(2)
+  })
 })

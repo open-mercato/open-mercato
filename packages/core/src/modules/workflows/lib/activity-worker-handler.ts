@@ -168,6 +168,7 @@ export function createActivityWorkerHandler(
           branchInstanceId: payload.branchInstanceId,
           phase: payload.phase,
           deadlineAt: payload.deadlineAt,
+          fireAt: payload.fireAt,
           tenantId: payload.tenantId,
           organizationId: payload.organizationId,
           userId: payload.userId,

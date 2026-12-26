@@ -322,4 +322,43 @@ describe('Activity Worker Handler (registry dispatch)', () => {
       fireTimerSpy.mockRestore()
     }
   })
+
+  test('forwards fireAt to runTaskSlaJob for kind: task_sla payloads', async () => {
+    const taskSla = await import('../task-sla')
+    const runTaskSlaSpy = jest.spyOn(taskSla, 'runTaskSlaJob').mockResolvedValueOnce('reminded')
+    try {
+      const handler = createActivityWorkerHandler(mockEm, mockContainer)
+      await handler(
+        {
+          id: 'job-sla-1',
+          payload: {
+            kind: 'task_sla',
+            workflowInstanceId: 'inst-1',
+            stepInstanceId: 'step-1',
+            userTaskId: 'task-1',
+            phase: 'reminder',
+            deadlineAt: '2026-12-27T14:00:00.000Z',
+            fireAt: '2026-12-27T13:00:00.000Z',
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+          },
+          createdAt: new Date().toISOString(),
+        } as never,
+        jobCtx,
+      )
+
+      expect(runTaskSlaSpy).toHaveBeenCalledWith(
+        mockEm,
+        mockContainer,
+        expect.objectContaining({
+          userTaskId: 'task-1',
+          phase: 'reminder',
+          deadlineAt: '2026-12-27T14:00:00.000Z',
+          fireAt: '2026-12-27T13:00:00.000Z',
+        }),
+      )
+    } finally {
+      runTaskSlaSpy.mockRestore()
+    }
+  })
 })

@@ -872,6 +872,18 @@ export class UserTask {
   @Property({ name: 'escalated_to', type: 'varchar', length: 255, nullable: true })
   escalatedTo?: string | null
 
+  /**
+   * Map of reminder `fireAt` ISO timestamps -> sent-at ISO timestamps claimed
+   * atomically before announcing `workflows.task.reminder_due`.
+   *
+   * Stored as a nullable JSONB map (never a scalar timestamp) because a task
+   * supports 0..N reminders (`reminders: TaskReminder[]`). Updated via a
+   * conditional SQL UPDATE that leaves `updated_at` untouched so reminder
+   * claims never cause spurious 409 optimistic-lock conflicts on `/reassign`.
+   */
+  @Property({ name: 'reminders_sent', type: 'jsonb', nullable: true })
+  remindersSent?: Record<string, string> | null
+
   @Property({ name: 'completed_by', type: 'varchar', length: 255, nullable: true })
   completedBy?: string | null
 
