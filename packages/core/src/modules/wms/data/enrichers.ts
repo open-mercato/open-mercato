@@ -208,9 +208,9 @@ function resolveReorderStatus(
   const safetyStock = Number(profile.safetyStock)
   let state: ReorderState = 'healthy'
 
-  if (availableQuantity <= safetyStock) {
+  if (safetyStock > 0 && availableQuantity <= safetyStock) {
     state = 'below_safety_stock'
-  } else if (availableQuantity <= reorderPoint) {
+  } else if (reorderPoint > 0 && availableQuantity <= reorderPoint) {
     state = 'below_reorder_point'
   }
 
