@@ -1,3 +1,4 @@
+import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { buildCollectionTags, canonicalizeResourceTag } from '@open-mercato/shared/lib/crud/cache'
 
 /**
@@ -39,8 +40,6 @@ export function buildPersonDetailCacheTags(
   return tags
 }
 
-type CacheLike = { invalidateTags?: (tags: string[]) => Promise<void> }
-
 /**
  * Invalidate the person-detail collection tags after a write that widens or
  * narrows email visibility.
@@ -51,6 +50,9 @@ type CacheLike = { invalidateTags?: (tags: string[]) => Promise<void> }
  * revoke direction is the one that matters: without this a teammate keeps reading
  * now-private email from their own warm cache entry until the TTL expires.
  *
+ * The cached company-detail payload shares the interaction and activity tags, so
+ * it is cleared by the same call.
+ *
  * Best effort — a stale cached page is a TTL-bounded annoyance, and the write is
  * already committed by the time this runs.
  */
@@ -60,9 +62,11 @@ export async function invalidatePersonDetailCache(
   organizationId: string | null,
 ): Promise<void> {
   try {
-    const cache = container.resolve('cache') as CacheLike | undefined
-    if (!cache?.invalidateTags) return
-    await cache.invalidateTags(buildPersonDetailCacheTags(tenantId, organizationId))
+    const cache = container.resolve('cache') as Pick<CacheStrategy, 'deleteByTags'> | undefined
+    if (typeof cache?.deleteByTags !== 'function') return
+    await runWithCacheTenant(tenantId, () =>
+      cache.deleteByTags(buildPersonDetailCacheTags(tenantId, organizationId)),
+    )
   } catch {
     /* best effort — never fail a committed write over cache invalidation */
   }

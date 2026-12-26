@@ -1,3 +1,5 @@
+import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
+import { buildCollectionTags } from '@open-mercato/shared/lib/crud/cache'
 import handler, { metadata } from '../channel-visibility-changed'
 import { buildPersonDetailCacheTags } from '../../lib/personDetailCacheTags'
 
@@ -36,25 +38,44 @@ describe('customers subscriber: communication_channels.channel.visibility_change
   })
 
   it('invalidates the person-detail collection tags for the event scope', async () => {
-    const invalidateTags = jest.fn().mockResolvedValue(undefined)
-    await handler(payload, makeCtx({ invalidateTags }))
+    const deleteByTags = jest.fn().mockResolvedValue(0)
+    await handler(payload, makeCtx({ deleteByTags }))
 
-    expect(invalidateTags).toHaveBeenCalledTimes(1)
-    expect(invalidateTags).toHaveBeenCalledWith(buildPersonDetailCacheTags('tenant-1', 'org-1'))
+    expect(deleteByTags).toHaveBeenCalledTimes(1)
+    expect(deleteByTags).toHaveBeenCalledWith(buildPersonDetailCacheTags('tenant-1', 'org-1'))
     // The interaction tags are the ones the widened/narrowed email rows live under.
-    expect(invalidateTags.mock.calls[0][0].some((tag: string) => tag.includes('customers.interaction'))).toBe(true)
+    expect(deleteByTags.mock.calls[0][0].some((tag: string) => tag.includes('customers.interaction'))).toBe(true)
+  })
+
+  it('removes the warm person and company pages of that scope from a real cache, and nothing else', async () => {
+    const cache = createCacheService({ strategy: 'memory' })
+    const store = (tenantId: string, key: string, tags: string[]) =>
+      runWithCacheTenant(tenantId, () => cache.set(key, { cached: key }, { ttl: 60_000, tags }))
+    const read = (tenantId: string, key: string) => runWithCacheTenant(tenantId, () => cache.get(key))
+
+    await store('tenant-1', 'person', buildPersonDetailCacheTags('tenant-1', 'org-1'))
+    await store('tenant-1', 'company', buildCollectionTags('customers.interaction', 'tenant-1', ['org-1']))
+    await store('tenant-1', 'other-organization', buildPersonDetailCacheTags('tenant-1', 'org-2'))
+    await store('tenant-2', 'other-tenant', buildPersonDetailCacheTags('tenant-2', 'org-1'))
+
+    await handler(payload, makeCtx(cache))
+
+    await expect(read('tenant-1', 'person')).resolves.toBeNull()
+    await expect(read('tenant-1', 'company')).resolves.toBeNull()
+    await expect(read('tenant-1', 'other-organization')).resolves.toEqual({ cached: 'other-organization' })
+    await expect(read('tenant-2', 'other-tenant')).resolves.toEqual({ cached: 'other-tenant' })
   })
 
   it('passes a null organization through rather than inventing a scope', async () => {
-    const invalidateTags = jest.fn().mockResolvedValue(undefined)
-    await handler({ ...payload, organizationId: null }, makeCtx({ invalidateTags }))
-    expect(invalidateTags).toHaveBeenCalledWith(buildPersonDetailCacheTags('tenant-1', null))
+    const deleteByTags = jest.fn().mockResolvedValue(0)
+    await handler({ ...payload, organizationId: null }, makeCtx({ deleteByTags }))
+    expect(deleteByTags).toHaveBeenCalledWith(buildPersonDetailCacheTags('tenant-1', null))
   })
 
   it('fails closed on a payload with no tenant instead of clearing an unscoped tag set', async () => {
-    const invalidateTags = jest.fn().mockResolvedValue(undefined)
-    await handler({ ...payload, tenantId: undefined }, makeCtx({ invalidateTags }))
-    expect(invalidateTags).not.toHaveBeenCalled()
+    const deleteByTags = jest.fn().mockResolvedValue(0)
+    await handler({ ...payload, tenantId: undefined }, makeCtx({ deleteByTags }))
+    expect(deleteByTags).not.toHaveBeenCalled()
   })
 
   it('does not throw when no cache is registered', async () => {
@@ -62,7 +83,7 @@ describe('customers subscriber: communication_channels.channel.visibility_change
   })
 
   it('swallows a cache failure — the channel write is already committed', async () => {
-    const invalidateTags = jest.fn().mockRejectedValue(new Error('cache down'))
-    await expect(handler(payload, makeCtx({ invalidateTags }))).resolves.toBeUndefined()
+    const deleteByTags = jest.fn().mockRejectedValue(new Error('cache down'))
+    await expect(handler(payload, makeCtx({ deleteByTags }))).resolves.toBeUndefined()
   })
 })
