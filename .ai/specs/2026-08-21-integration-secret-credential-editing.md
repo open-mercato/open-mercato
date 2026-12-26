@@ -411,3 +411,26 @@ Coverage: helper and credentials-route regressions exercise both mask formats, a
 Changelog: 2026-11-15 — added destination-binding validation for masked secret preservation, issue #9108.
 
 Review follow-up: real `channel_imap` credential metadata drives both helper and route regressions for IMAP/SMTP hosts and ports, using the sentinel and unchanged-field list. API integration coverage configures each IMAP/SMTP password independently, refuses host/port retargeting and verifies unchanged persistence, unrelated edits and explicit replacement. Non-destination words such as support/import/transport are not classified by an arbitrary suffix match.
+
+
+## Amendment 2026-12-26 — explicit provider destinations for S3 (#13940, #14464)
+
+The existing destination-binding rule also covers non-URL fields that select where a provider uses stored secrets. `IntegrationCredentialFieldBase` gains optional `destination?: boolean`. A field marked `destination: true` joins the existing URL/name-based destination set; omitting it or setting it to `false` preserves those existing checks and does not disable them. The real `storage_s3` schema marks both `bucket` and `region`.
+
+For example, provider metadata can declare `{ key: 'bucket', label: 'Bucket', type: 'text', destination: true }`. A save that changes this value while preserving a configured secret through either the sentinel or `unchangedSecretFields` is refused with the existing localized HTTP 422 field errors. The merge still runs on the guard-transformed payload before persistence, credential events or after-success callbacks. Non-destination edits, such as S3 `forcePathStyle`, preserve configured secrets; explicit replacement secrets permit the destination change.
+
+### Migration & Backward Compatibility
+
+The shared field is optional and additive: existing provider descriptors and consumers compile unchanged, and unmarked providers retain their existing destination detection. No API route, HTTP method, request/response field, stored credential format, service signature, generated export or database schema is removed or narrowed. No migration, environment change or startup step is required.
+
+Clients and operators changing S3 bucket or region must re-enter every configured secret they wish to keep, including an optional session token; keeping either a mask or an explicitly unchanged stored value while retargeting is refused. Re-entering the secret or keeping the destination unchanged uses the existing credentials-save path. This restores the documented complete-destination security boundary rather than exposing a parallel, vulnerable compatibility mode.
+
+### Integration Coverage
+
+- The existing helper regression uses real S3 metadata for bucket, region and endpoint changes, both preservation formats, unchanged-destination edits and explicit secret replacement.
+- `api/__tests__/s3-credential-destinations.test.ts` exercises the real credentials PUT handler with the registered S3 schema and its strict credential validator: rejected bucket/region/endpoint changes return localized, secret-free 422 errors before saves, events or after-success hooks; both preservation formats and both configured secrets are covered. Ordinary edits and explicit replacement remain accepted.
+- `__integration__/TC-INT-012-masked-secret-destinations.spec.ts` provisions a fresh organization through the API for each S3 bucket/region case, saves fake credentials, rejects both masked retargeting forms and reads back the unchanged persisted destination. It also checks a normal `forcePathStyle` edit and explicit replacement. Teardown uses the existing database credential cleanup helper before deleting the isolated organization because the provider's strict validator does not accept an empty-credential clear request.
+- S3 API cases are capability-gated by the actual credentials metadata route returning 404 when the optional module is absent. They require `OM_ENABLE_STORAGE_S3=true` when modules are generated and the app is built, as defined in `apps/mercato/src/modules.ts`. An app built without S3 skips those two scenarios explicitly; a skipped scenario is not runtime verification. The real S3 metadata/validator/PUT-handler Jest regressions run independently of app module activation and provide the always-on consuming-boundary proof. No CI or production activation setting is changed by this patch.
+- No UI-rendering code changes. Automatic QA uses the available credentials API boundary without real AWS access or network calls to a provider, and records optional-module scenarios as unexercised unless the prepared app includes S3.
+
+Changelog: 2026-12-26 — documented optional provider destination metadata and S3 secret-reentry semantics; added route and isolated-API regression coverage for #14464.
