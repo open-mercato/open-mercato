@@ -15,6 +15,7 @@
   "api.errors.invalidPayload": "Carga no válida.",
   "api.errors.localeForced": "El idioma está fijado por configuración",
   "api.errors.notFound": "No encontrado",
+  "api.errors.operationBlocked": "Una regla de protección ha bloqueado la operación",
   "api.errors.organizationOutsideScope": "La organización seleccionada está fuera de su ámbito de acceso.",
   "api.errors.organizationRequired": "Se requiere un contexto de organización",
   "api.errors.organizationSelectionAdjusted": "Se ajustó su selección de organización. Revise la página e inténtelo de nuevo.",

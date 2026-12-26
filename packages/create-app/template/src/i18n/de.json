@@ -15,6 +15,7 @@
   "api.errors.invalidPayload": "Ungültige Nutzlast.",
   "api.errors.localeForced": "Die Sprache ist durch die Konfiguration festgelegt",
   "api.errors.notFound": "Nicht gefunden",
+  "api.errors.operationBlocked": "Der Vorgang wurde durch eine Schutzregel blockiert",
   "api.errors.organizationOutsideScope": "Die ausgewählte Organisation liegt außerhalb Ihres Zugriffsbereichs.",
   "api.errors.organizationRequired": "Ein Organisationskontext ist erforderlich",
   "api.errors.organizationSelectionAdjusted": "Ihre Organisationsauswahl wurde angepasst. Prüfen Sie die Seite und versuchen Sie es erneut.",

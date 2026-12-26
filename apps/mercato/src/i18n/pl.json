@@ -15,6 +15,7 @@
   "api.errors.invalidPayload": "Nieprawidłowa ładunek.",
   "api.errors.localeForced": "Język jest ustalony w konfiguracji",
   "api.errors.notFound": "Nie znaleziono",
+  "api.errors.operationBlocked": "Operacja została zablokowana przez regułę ochronną",
   "api.errors.organizationOutsideScope": "Wybrana organizacja jest poza zakresem Twojego dostępu.",
   "api.errors.organizationRequired": "Wymagany jest kontekst organizacji",
   "api.errors.organizationSelectionAdjusted": "Wybór organizacji został dostosowany. Sprawdź stronę i spróbuj ponownie.",
