@@ -8,13 +8,16 @@ import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/
 import { type Generated, type Kysely, sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isDeepStrictEqual } from 'node:util'
-import { invalidateTranslationOverlayCache } from '@open-mercato/shared/lib/crud/cache'
+import { invalidateDefinitionsCache } from '@open-mercato/core/modules/entities/api/definitions.cache'
+import { invalidateTranslationOverlayCache, resolveCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import {
   dispatchTranslationReindexIntent,
   recordTranslationReindexIntent,
   type TranslationReindexIntentRecord,
   type TranslationReindexOutboxTable,
 } from '../lib/reindex-outbox'
+
+const FIELD_DEFINITION_TYPE = 'entities:custom_field_def'
 
 type TranslationSnapshot = {
   id: string | null
@@ -126,13 +129,18 @@ function sameTranslations(
   return isDeepStrictEqual(current ?? null, expected ?? null)
 }
 
-async function dropTranslatedListCache(
-  ctx: CommandRuntimeContext,
-  entityType: string | null | undefined,
-  tenantId: string | null | undefined,
-): Promise<void> {
+type TranslatedRecord = Pick<TranslationSnapshot, 'entityType' | 'entityId' | 'tenantId' | 'organizationId'>
+
+async function dropTranslatedCaches(ctx: CommandRuntimeContext, record: TranslatedRecord): Promise<void> {
+  const { entityType, entityId, tenantId, organizationId } = record
   if (!entityType) return
   await invalidateTranslationOverlayCache(ctx.container, entityType, tenantId ?? null).catch(() => undefined)
+  if (entityType !== FIELD_DEFINITION_TYPE || !entityId.includes(':')) return
+  await invalidateDefinitionsCache(resolveCrudCache(ctx.container) ?? undefined, {
+    tenantId,
+    organizationId,
+    entityIds: [entityId.slice(0, entityId.lastIndexOf(':'))],
+  })
 }
 
 async function assertEditorPrecondition(
@@ -225,7 +233,7 @@ async function saveTranslation(input: SaveInput, ctx: CommandRuntimeContext, rep
 
   // Dispatch AFTER the write + outbox intent commit — never announce a change that rolled back.
   await dispatchTranslationReindexIntent(db, intent)
-  await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
+  await dropTranslatedCaches(ctx, input)
 
   return { rowId: snapshot?.id ?? '', before, snapshot }
 }
@@ -317,7 +325,7 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
       })
     })
     await dispatchTranslationReindexIntent(db, intent)
-    await dropTranslatedListCache(ctx, after.entityType, after.tenantId)
+    await dropTranslatedCaches(ctx, after)
   },
 }
 
@@ -351,7 +359,7 @@ async function deleteTranslation(input: DeleteInput, ctx: CommandRuntimeContext,
   if (intent) {
     await dispatchTranslationReindexIntent(db, intent)
   }
-  await dropTranslatedListCache(ctx, input.entityType, input.tenantId)
+  await dropTranslatedCaches(ctx, input)
 
   return { deleted: Boolean(deleted), before: deleted ? toTranslationSnapshot(deleted) : null }
 }
@@ -395,7 +403,7 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; 
     const intent = await restoreDeletedTranslation(before, db)
     if (intent) {
       await dispatchTranslationReindexIntent(db, intent)
-      await dropTranslatedListCache(ctx, before.entityType, before.tenantId)
+      await dropTranslatedCaches(ctx, before)
     }
   },
 }
