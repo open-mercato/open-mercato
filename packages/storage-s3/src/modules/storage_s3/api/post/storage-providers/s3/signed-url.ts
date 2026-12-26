@@ -4,13 +4,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-<<<<<<< HEAD
-=======
-import {
-  isReservedStoragePath,
-  resolveStorageProviderRequest,
-} from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
->>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
+import { isReservedStoragePath } from '@open-mercato/core/modules/attachments/lib/reserved-partitions'
 import { isS3KeyAddressableByScope, isS3KeyScopedToTenant } from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../lib/s3-driver'

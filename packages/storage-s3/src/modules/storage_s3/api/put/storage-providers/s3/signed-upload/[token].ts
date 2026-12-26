@@ -11,7 +11,7 @@ import {
   hasDangerousExecutableExtension,
   isActiveContentAttachment,
 } from '@open-mercato/core/modules/attachments/lib/security'
-import { hasReservedStoragePartitionTarget } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import { hasReservedStoragePartitionTarget } from '@open-mercato/core/modules/attachments/lib/reserved-partitions'
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
 import { credentialsErrorResponse } from '../../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../../lib/s3-driver'
@@ -68,30 +68,18 @@ export async function PUT(req: Request, ctx: RouteContext) {
     return NextResponse.json({ error: t('storage_s3.errors.uploadTokenInvalid', 'Upload token is invalid or expired.') }, { status: 410 })
   }
 
-<<<<<<< HEAD
-=======
-  const releaseReservation = () => quotaService.release(reservation.id, reservation.leaseToken).catch((error: unknown) => {
-    reportTelemetryError(error, {
-      module: 'storage_s3',
-      code: 'storage_s3.signed_upload_quota_release_failed',
-      attributes: { tenantId: reservation.tenantId, reservationId: reservation.id },
-    })
-  })
-
   if (
     hasReservedStoragePartitionTarget({
       namespace: reservation.partitionCode,
       key: reservation.storagePath,
     })
   ) {
-    await releaseReservation()
+    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => {})
     return NextResponse.json(
       { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
       { status: 403 },
     )
   }
-
->>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
   const declaredLengthHeader = req.headers.get('content-length')
   const declaredLength = declaredLengthHeader == null ? null : Number(declaredLengthHeader)
   if (declaredLength !== null && Number.isFinite(declaredLength) && declaredLength > reservation.reservedBytes) {
