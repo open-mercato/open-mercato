@@ -77,7 +77,6 @@ test.describe('TC-CART-ADM-08: cart detail page injection spots', () => {
     page,
     request,
   }, testInfo) => {
-    test.setTimeout(180_000)
     const superadminToken = await getAuthToken(request, 'superadmin')
     const stamp = uniqueStamp()
     let actor: SecondTenantCartActor | null = null
