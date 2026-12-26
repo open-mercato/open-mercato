@@ -26,8 +26,10 @@ export type PortalUserMutationDenialCode =
   | 'cannot_modify_own_roles'
   | 'cannot_modify_protected_user_roles'
   | 'cannot_modify_portal_admin_roles'
+  | 'cannot_modify_higher_privileged_user_roles'
   | 'cannot_delete_protected_user'
   | 'cannot_delete_portal_admin'
+  | 'cannot_delete_higher_privileged_user'
 
 const PORTAL_USER_MUTATION_DENIAL_COPY: Record<
   PortalUserMutationDenialCode,
@@ -53,6 +55,10 @@ const PORTAL_USER_MUTATION_DENIAL_COPY: Record<
     key: 'customer_accounts.portal.users.errors.cannotModifyPortalAdminRoles',
     fallback: 'Cannot modify roles of a Portal Admin',
   },
+  cannot_modify_higher_privileged_user_roles: {
+    key: 'customer_accounts.portal.users.errors.cannotModifyHigherPrivilegedUserRoles',
+    fallback: 'Cannot modify roles of a user with permissions you do not hold',
+  },
   cannot_delete_protected_user: {
     key: 'customer_accounts.portal.users.errors.cannotDeleteProtectedUser',
     fallback: 'Cannot delete a user with protected roles',
@@ -60,6 +66,10 @@ const PORTAL_USER_MUTATION_DENIAL_COPY: Record<
   cannot_delete_portal_admin: {
     key: 'customer_accounts.portal.users.errors.cannotDeletePortalAdmin',
     fallback: 'Cannot delete a Portal Admin',
+  },
+  cannot_delete_higher_privileged_user: {
+    key: 'customer_accounts.portal.users.errors.cannotDeleteHigherPrivilegedUser',
+    fallback: 'Cannot delete a user with permissions you do not hold',
   },
 }
 
@@ -149,4 +159,31 @@ export async function checkPortalRoleAssignmentCeiling(
   }
 
   return null
+}
+
+/**
+ * Verify a non-Portal-Admin caller holds every permission currently granted to the
+ * target portal user (wildcard-aware), so a delegated manager cannot delete or
+ * strip roles from a colleague with higher or disjoint permissions (#13952).
+ */
+export function hasPortalCallerPrivilegeCeilingOverTarget(
+  callerAcl: PortalCallerAcl,
+  targetAcl: PortalCallerAcl,
+): boolean {
+  if (callerAcl.isPortalAdmin) {
+    return true
+  }
+  if (targetAcl.isPortalAdmin) {
+    return false
+  }
+  const targetFeatures = Array.isArray(targetAcl.features)
+    ? targetAcl.features.filter((feature): feature is string => typeof feature === 'string' && feature.trim().length > 0)
+    : []
+  if (targetFeatures.length === 0) {
+    return true
+  }
+  return authorizeFeatures(targetFeatures, {
+    grantedFeatures: callerAcl.features,
+    unrestricted: false,
+  })
 }

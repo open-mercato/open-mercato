@@ -286,6 +286,55 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
     expect(tx.persist).not.toHaveBeenCalled()
   })
 
+  it('refuses (403) replacing roles of a colleague with permissions the caller does not hold (#13952)', async () => {
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.roles.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.view', 'portal.quotes.manage'] }
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [viewerRole]
+      if (entity === CustomerUserRole) return [{ role: buyerRole }]
+      if (entity === CustomerRoleAcl) {
+        return [{ role: viewerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return []
+    })
+
+    const res = await PUT(makePutRequest(targetUserId, [viewerRoleId]), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot modify roles of a user with permissions you do not hold' })
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
+    expect(mockInvalidateUserCache).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) replacing roles of a colleague holding a wildcard feature when caller only holds a concrete feature (#13952)', async () => {
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.roles.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.*'] }
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [viewerRole]
+      if (entity === CustomerUserRole) return [{ role: ordersWildcardRole }]
+      if (entity === CustomerRoleAcl) {
+        return [{ role: viewerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return []
+    })
+
+    const res = await PUT(makePutRequest(targetUserId, [viewerRoleId]), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot modify roles of a user with permissions you do not hold' })
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
+  })
+
   it('allows non-portal-admin assigning a role whose features are covered by caller wildcard grants', async () => {
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
       if (entity === CustomerRole) return [buyerRole]

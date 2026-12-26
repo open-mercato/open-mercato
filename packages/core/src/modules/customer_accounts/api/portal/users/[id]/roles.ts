@@ -12,6 +12,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import {
   checkPortalRoleAssignmentCeiling,
   findActiveTargetUserRoles,
+  hasPortalCallerPrivilegeCeilingOverTarget,
   resolvePortalUserMutationDenialMessage,
 } from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -143,6 +144,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
         const { translate } = await resolveTranslations()
         return NextResponse.json(
           { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_modify_portal_admin_roles', translate) },
+          { status: 403 },
+        )
+      }
+      if (!hasPortalCallerPrivilegeCeilingOverTarget(callerAcl, targetAcl)) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_modify_higher_privileged_user_roles', translate) },
           { status: 403 },
         )
       }

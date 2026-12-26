@@ -82,7 +82,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
     mockFindWithDecryption.mockResolvedValue([])
     mockLoadAcl.mockImplementation(async (userId: string) => {
       if (userId === callerId) {
-        return { isPortalAdmin: false, features: ['portal.users.manage'] }
+        return { isPortalAdmin: false, features: ['portal.users.manage', 'portal.orders.view'] }
       }
       return { isPortalAdmin: false, features: ['portal.orders.view'] }
     })
@@ -279,6 +279,44 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
     expect(em.findOne).not.toHaveBeenCalled()
     expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
+  })
+
+  it('refuses (403) deleting a colleague with permissions the caller does not hold (#13952)', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { role: { id: buyerRoleId, slug: 'buyer', customerAssignable: true } },
+    ])
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.view', 'portal.quotes.manage'] }
+    })
+
+    const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot delete a user with permissions you do not hold' })
+    expect(mockSoftDelete).not.toHaveBeenCalled()
+    expect(mockRevokeAllUserSessions).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) deleting a colleague holding a wildcard feature when caller only holds a concrete feature (#13952)', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { role: { id: buyerRoleId, slug: 'orders_manager', customerAssignable: true } },
+    ])
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.*'] }
+    })
+
+    const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot delete a user with permissions you do not hold' })
+    expect(mockSoftDelete).not.toHaveBeenCalled()
   })
 
   it('still rejects self-deletion with 400', async () => {

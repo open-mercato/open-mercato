@@ -7,6 +7,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerRole, CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import {
   findActiveTargetUserRoles,
+  hasPortalCallerPrivilegeCeilingOverTarget,
   resolvePortalUserMutationDenialMessage,
 } from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -106,6 +107,13 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
         const { translate } = await resolveTranslations()
         return NextResponse.json(
           { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_portal_admin', translate) },
+          { status: 403 },
+        )
+      }
+      if (!hasPortalCallerPrivilegeCeilingOverTarget(callerAcl, targetAcl)) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_higher_privileged_user', translate) },
           { status: 403 },
         )
       }
