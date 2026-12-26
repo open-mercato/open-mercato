@@ -182,6 +182,18 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
     })
   })
 
+  it('localizes incomplete setup validation instead of showing raw zod messages', async () => {
+    render(<CycleCountWizardDialog open onOpenChange={jest.fn()} access={access} />)
+    await act(async () => { await Promise.resolve() })
+
+    fireEvent.submit(screen.getByRole('button', { name: 'Start counting' }).closest('form')!)
+
+    expect(await screen.findByText('Select a warehouse first.')).toBeTruthy()
+    expect(screen.getByText('Select zone')).toBeTruthy()
+    expect(screen.getByText('Enter a whole number of at least one.')).toBeTruthy()
+    expect(screen.queryByText(/Invalid UUID|Too small/)).toBeNull()
+  })
+
   it('does not pre-fill the Reason field with the internal cycle_count code', async () => {
     const reasonField = await advanceToReviewStep()
     expect(reasonField.value).not.toBe('cycle_count')

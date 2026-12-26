@@ -795,13 +795,28 @@ export function CycleCountWizardDialog({
   }, [open, trimmedCatalogVariantId])
 
   const applyValidationErrors = React.useCallback((issues: z.ZodIssue[]) => {
+    const fieldMessages: Record<string, string> = {
+      warehouseId: t('wms.backend.inventory.cycleCount.errors.warehouse', 'Select a warehouse first.'),
+      zoneId: t('wms.backend.inventory.cycleCount.form.zonePlaceholder', 'Select zone'),
+      fromLocationId: t('wms.backend.inventory.cycleCount.form.locationPlaceholder', 'Select location'),
+      toLocationId: t('wms.backend.inventory.cycleCount.form.locationPlaceholder', 'Select location'),
+      assigneeId: t('wms.backend.inventory.cycleCount.form.assigneePlaceholder', 'Select assignee'),
+      expectedSkus: t('wms.backend.inventory.cycleCount.errors.expectedSkus', 'Enter a whole number of at least one.'),
+      locationId: t('wms.backend.inventory.cycleCount.form.locationPlaceholder', 'Select location'),
+      catalogVariantId: t('wms.backend.inventory.cycleCount.form.variantPlaceholder', 'Search variant or SKU'),
+      lotId: t('wms.backend.inventory.cycleCount.form.lotPlaceholder', 'Select lot (optional)'),
+    }
     const nextErrors: Record<string, string> = {}
     for (const issue of issues) {
       const key = String(issue.path[0] ?? 'form')
-      if (!nextErrors[key]) nextErrors[key] = issue.message
+      if (!nextErrors[key]) {
+        nextErrors[key] = issue.code === 'too_big'
+          ? t('wms.backend.inventory.cycleCount.errors.notesLength', 'Use 500 characters or fewer.')
+          : fieldMessages[key] ?? t('wms.errors.validationFailed', 'Validation failed')
+      }
     }
     setFieldErrors(nextErrors)
-  }, [])
+  }, [t])
 
   const handleSetupContinue = React.useCallback(() => {
     const parsed = setupSchema.safeParse({
