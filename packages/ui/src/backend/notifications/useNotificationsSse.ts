@@ -54,9 +54,17 @@ export function useNotificationsSse(): UseNotificationsSseResult {
       }
       if (isOffPageRead(notification)) return
       const previous = currentItems.current.find((item) => item.id === notification.id)
+      if (previous) {
+        const incomingGeneration = Date.parse(notification.createdAt)
+        const currentGeneration = Date.parse(previous.createdAt)
+        if (
+          incomingGeneration < currentGeneration
+          || (incomingGeneration === currentGeneration && notification.status === 'unread' && previous.status !== 'unread')
+        ) return
+      }
       const identical = previous && JSON.stringify(previous) === JSON.stringify(notification)
       if (notification.status === 'read' && previous && (notification.readAt || previous.status === 'unread')) {
-        if (identical || Date.parse(notification.createdAt) < Date.parse(previous.createdAt)) return
+        if (identical) return
         currentItems.current = currentItems.current.map((item) => item.id === notification.id ? notification : item)
         setNotifications(currentItems.current)
         recordOptimisticNotification(notification, previous)

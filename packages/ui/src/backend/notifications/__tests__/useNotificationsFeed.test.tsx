@@ -405,6 +405,56 @@ describe('useNotificationsPoll transport', () => {
 })
 
 describe('useNotificationsSse transport', () => {
+  it.each(['event', 'response'])('keeps an acknowledged read when an unread echo arrives with the %s first', async (first) => {
+    const newest = makeNotification('newest')
+    const original = makeNotification('older')
+    listItems = [newest, original]
+    unreadCountValue = 2
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const read = { ...original, status: 'read' as const, readAt: '2026-12-19T10:01:00.000Z' }
+    const response = deferApiResult()
+    jest.mocked(apiCallOrThrow).mockReturnValueOnce(response.promise)
+    const request = result.current.markAsRead(original.id)
+    await flushMicrotasks()
+    await act(async () => {
+      if (first === 'event') deliverNotification(read)
+      response.resolve({ ok: true, result: { ok: true } } as MockApiResult)
+      await request
+      if (first === 'response') deliverNotification(read)
+    })
+    const dispatchCount = mockDispatch.mock.calls.length
+
+    deliverNotification(original)
+    deliverNotification({ ...original, createdAt: '2026-12-19T09:59:00.000Z' })
+
+    expect(result.current.notifications).toEqual([newest, read])
+    expect(result.current.unreadCount).toBe(1)
+    expect(result.current.hasNew).toBe(false)
+    expect(mockDispatch).toHaveBeenCalledTimes(dispatchCount)
+  })
+
+  it('accepts a newer unread group once and ignores unread replays of its earlier generation', async () => {
+    const original = makeNotification('group')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const read = { ...original, status: 'read' as const, readAt: '2026-12-19T10:01:00.000Z' }
+    deliverNotification(read)
+    expect(result.current.unreadCount).toBe(0)
+    const updated = { ...original, title: 'Updated group', createdAt: '2026-12-19T10:02:00.000Z' }
+
+    deliverNotification(updated)
+    const dispatchCount = mockDispatch.mock.calls.length
+    deliverNotification(updated)
+    deliverNotification(original)
+
+    expect(result.current.notifications).toEqual([updated])
+    expect(result.current.unreadCount).toBe(1)
+    expect(mockDispatch).toHaveBeenCalledTimes(dispatchCount)
+  })
+
   it.each(['event', 'response'])('applies a single read once in both tabs with the %s first', async (first) => {
     listItems = [makeNotification('newest'), makeNotification('older')]
     unreadCountValue = 2
@@ -504,7 +554,7 @@ describe('useNotificationsSse transport', () => {
         detail: { id: 'notifications.notification.created', payload: { notification } },
       }))
     }
-    const refreshed = { ...makeNotification('group', 'unread'), title: 'Updated' }
+    const refreshed = { ...makeNotification('group', 'unread'), title: 'Updated', createdAt: '2026-12-19T10:02:00.000Z' }
     act(() => { emit(refreshed); emit(refreshed) })
     expect(result.current.notifications).toEqual([refreshed])
     expect(result.current.unreadCount).toBe(1)
