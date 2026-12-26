@@ -168,6 +168,19 @@ describe('buildScopedTimeEntryListFilters — project access', () => {
     })
   })
 
+  it('reaches the project-less entries of every staff record the caller has in the organization', async () => {
+    mockResolveProjectAccess.mockResolvedValue({
+      canManageAll: false,
+      projectIds: [],
+      staffMemberId: MEMBER_ID,
+      staffMemberIds: [MEMBER_ID, OTHER_MEMBER_ID],
+    })
+
+    await expect(runFilters({})).resolves.toEqual({
+      $or: [{ time_project_id: { $eq: null }, staff_member_id: { $in: [MEMBER_ID, OTHER_MEMBER_ID] } }],
+    })
+  })
+
   it('gives a caller with neither membership nor a staff record nothing at all', async () => {
     asMember([], null)
 

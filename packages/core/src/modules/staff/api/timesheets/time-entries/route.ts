@@ -104,7 +104,13 @@ const listSchema = z
   .object({
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
-    staffMemberId: z.string().uuid().optional(),
+    /** One staff member id, or a comma-separated list of them. */
+    staffMemberId: z
+      .string()
+      .refine((value) => value.split(',').every((part) => z.string().uuid().safeParse(part.trim()).success), {
+        message: 'Invalid uuid',
+      })
+      .optional(),
     from: dateFilterSchema,
     to: dateFilterSchema,
     projectId: z.string().uuid().optional(),
@@ -326,8 +332,12 @@ export async function buildScopedTimeEntryListFilters(
   if (access.projectIds.length > 0) {
     branches.push({ [F.time_project_id]: { $in: access.projectIds } })
   }
-  if (access.staffMemberId) {
-    branches.push({ [F.time_project_id]: { $eq: null }, [F.staff_member_id]: access.staffMemberId })
+  const ownMemberIds = access.staffMemberIds ?? (access.staffMemberId ? [access.staffMemberId] : [])
+  if (ownMemberIds.length > 0) {
+    branches.push({
+      [F.time_project_id]: { $eq: null },
+      [F.staff_member_id]: ownMemberIds.length === 1 ? ownMemberIds[0] : { $in: ownMemberIds },
+    })
   }
   if (branches.length === 0) {
     // A caller with no membership and no staff record gets no row at all — not a
