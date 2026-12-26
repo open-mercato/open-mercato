@@ -100,7 +100,7 @@ const em = {
 }
 
 const query = jest.fn(async (_entity: string, _options: QueryOptions) => ({
-  items: [{ ...projectRow }],
+  items: [{ ...projectRow, customer_snapshot: JSON.stringify({ name: 'Acme', kind: 'company' }) }],
   total: 1,
 }))
 
@@ -184,6 +184,7 @@ describe('time project list money visibility (#13890)', () => {
     )
     expect(body.items[0]).toMatchObject({
       id: projectId,
+      customer_snapshot: { name: 'Acme', kind: 'company' },
       hourly_rate: '777.0000',
       currency_code: 'USD',
       budget_kind: 'amount',
@@ -194,6 +195,14 @@ describe('time project list money visibility (#13890)', () => {
         hourlyRateExact: '777',
       },
     })
+  })
+
+  it.each(['company', 'person'])('restores a decrypted %s snapshot without exposing rates or reloading the customer', async (kind) => {
+    const snapshot = { name: 'Saved display name', kind }
+    query.mockResolvedValueOnce({ items: [{ ...projectRow, customer_snapshot: JSON.stringify(snapshot) }], total: 1 })
+    const body = await listJson({ ids: projectId })
+    expect(body.items[0].customer_snapshot).toEqual(snapshot)
+    assertNoMoneyKeys(body.items[0])
   })
 
   it('omits rate, currency, and budget on list and ?ids= for a project member without rates.view', async () => {

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { RESOURCES_RESOURCE_FIELDSET_LAPTOP } from '../lib/resourceCustomFields'
 
@@ -52,25 +52,21 @@ test.describe('TC-RESO-010: Resource edit loads the persisted custom fieldset', 
         RESOURCES_RESOURCE_FIELDSET_LAPTOP,
       )
 
-      await login(page, 'admin')
+      await setAuthSessionCookies(page, token)
 
       // SSR: open the edit page directly. The Laptops fieldset (and its fields)
       // must be the active selection on first load — not General (#2646).
-      await page.goto(`/backend/resources/resources/${encodeURIComponent(resourceId)}`)
+      await page.goto(`/backend/resources/resources/${encodeURIComponent(resourceId)}`, { waitUntil: 'commit' })
       await expect(page.getByRole('heading', { name: resourceName }).first()).toBeVisible()
-      const ssrLaptopField = page.locator(LAPTOP_FIELD).first()
-      await ssrLaptopField.scrollIntoViewIfNeeded()
-      await expect(ssrLaptopField).toBeVisible()
+      await expect(page.locator(LAPTOP_FIELD)).toBeVisible()
       await expect(page.locator(GENERAL_FIELD)).toHaveCount(0)
 
       // CSR: reach the same edit page by clicking the row from the list. This is
       // the navigation path the original bug report reproduced under.
-      await page.goto('/backend/resources/resources')
-      await page.getByText(resourceName).first().click()
+      await page.goto(`/backend/resources/resources?resourceTypeId=${encodeURIComponent(resourceTypeId)}`, { waitUntil: 'commit' })
+      await page.getByText(resourceName, { exact: true }).click()
       await expect(page.getByRole('heading', { name: resourceName }).first()).toBeVisible()
-      const csrLaptopField = page.locator(LAPTOP_FIELD).first()
-      await csrLaptopField.scrollIntoViewIfNeeded()
-      await expect(csrLaptopField).toBeVisible()
+      await expect(page.locator(LAPTOP_FIELD)).toBeVisible()
       await expect(page.locator(GENERAL_FIELD)).toHaveCount(0)
     } finally {
       await deleteGeneralEntityIfExists(request, token, RESOURCES_PATH, resourceId)

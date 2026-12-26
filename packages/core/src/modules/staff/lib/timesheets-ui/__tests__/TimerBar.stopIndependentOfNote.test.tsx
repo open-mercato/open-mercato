@@ -261,6 +261,8 @@ describe('TimerBar — Stop does not depend on the note save', () => {
 
   it('stops the timer after a note conflict and clears the conflict bar the note save raised', async () => {
     const conflict = Object.assign(new Error('conflict'), { status: 409, body: { code: 'optimistic_lock_conflict' } })
+    const refreshedVersion = '2026-01-01T08:02:00.000Z'
+    mockRefresh.mockImplementation(async () => ({ ...mockTimerStore.state, updatedAt: refreshedVersion }))
     surfaceRecordConflictMock.mockReturnValue(true)
     apiCallOrThrowMock.mockImplementation(async (url: string, init?: { method?: string }) => {
       if (url === NOTES_URL && init?.method === 'PUT') throw conflict
@@ -282,6 +284,8 @@ describe('TimerBar — Stop does not depend on the note save', () => {
     })
 
     await waitFor(() => expect(stopCalls()).toHaveLength(1))
+    const scoped = jest.requireMock('@open-mercato/ui/backend/utils/apiCall').withScopedApiRequestHeaders as jest.Mock
+    expect(JSON.stringify(scoped.mock.calls.at(-1)?.[0])).toContain(refreshedVersion)
     expect(dismissRecordConflictMock).toHaveBeenCalled()
     expect(noteInput()).toHaveValue('Stale draft')
     expect(flashMock).toHaveBeenCalledWith(expect.stringContaining('Timer stopped, but'), 'warning')

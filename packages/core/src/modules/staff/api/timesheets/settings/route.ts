@@ -308,10 +308,21 @@ async function PUT(req: Request) {
           lockKey: `staff.time_tracking.settings:${context.tenantId}`,
           keys: keys.map(({ id: name }) => ({ moduleId, name })),
           mutations: Object.entries(updates).map(([name, value]) => ({ moduleId, name, value })),
-          beforeWrite: ({ maxUpdatedAt }) => assertOptimisticLock({
-            resourceKind: RESOURCE_KIND, resourceId: RESOURCE_ID, expected,
-            current: maxUpdatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
-          }),
+          beforeWrite: ({ maxUpdatedAt, records }) => {
+            // The token is the version of the entire settings document. A newer
+            // unrelated key is safe to retain when this write has an explicit mask.
+            if (effectiveChangedKeys && expected && maxUpdatedAt && records.length > 0) {
+              const baseline = Date.parse(expected)
+              const untouched = records.every((record) =>
+                !writeKeys.has(record.name) || Date.parse(record.updatedAt) <= baseline,
+              )
+              if (baseline < Date.parse(maxUpdatedAt) && untouched) return
+            }
+            assertOptimisticLock({
+              resourceKind: RESOURCE_KIND, resourceId: RESOURCE_ID, expected,
+              current: maxUpdatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+            })
+          },
         })
       } else if (configService.setTenantValues) {
         await configService.setTenantValues(STAFF_TIME_TRACKING_MODULE_ID, updates, context.tenantId)

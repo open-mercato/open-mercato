@@ -694,6 +694,15 @@ function DefaultTimerBar({
     setIsStopping(true)
     try {
       const noteOutcome = await saveRunningDescription()
+      // The note keeps its original edit version. A stop is a distinct mutation
+      // and may use a fresh version only for the same running interval.
+      let stopVersion = noteBaseVersionRef.current ?? activeTimer.updatedAt
+      if (!noteOutcome.ok && isConflictError(noteOutcome.error)) {
+        const latest = await resolveWithin(activeTimer.refresh(), REQUEST_TIMEOUT_MS)
+        if (latest?.running && latest.entryId === entryId && latest.startedAt === activeTimer.startedAt) {
+          stopVersion = latest.updatedAt ?? stopVersion
+        }
+      }
       const stopPayload = {
         id: entryId,
         action: 'timer-stop',
@@ -705,7 +714,7 @@ function DefaultTimerBar({
       try {
         await runMutation({
           operation: () =>
-            withScopedApiRequestHeaders(buildOptimisticLockHeader(noteBaseVersionRef.current ?? activeTimer.updatedAt), () =>
+            withScopedApiRequestHeaders(buildOptimisticLockHeader(stopVersion), () =>
               apiCallOrThrow(
                 `/api/staff/timesheets/time-entries/${entryId}/timer-stop`,
                 { method: 'POST' },

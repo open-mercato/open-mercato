@@ -40,21 +40,22 @@ test.describe('TC-INT-006: Embedded Settings Headings on Resource and Team Membe
 
       await page.goto(`/backend/resources/resources/${encodeURIComponent(resourceId ?? '')}`, { waitUntil: 'domcontentloaded' });
       const resourceSettingsHeading = page.getByRole('heading', {
-        name: /resource settings|ressourceneinstellungen|configuraci\u00f3n del recurso|ustawienia zasobu/i,
+        name: /resource settings|ressourceneinstellungen|configuración de recurso|ustawienia zasobów|리소스 설정/i,
       });
       await expect(resourceSettingsHeading).toBeVisible();
-      const resourceCard = page.locator('div.rounded-lg.border.bg-card.p-4').filter({ has: resourceSettingsHeading }).first();
-      await expect(resourceCard.locator('button[type="submit"]')).toBeVisible({ timeout: 45_000 });
-      await expect(resourceCard.getByText(/edit resource|ressource bearbeiten|editar recurso|edytuj zas\u00f3b/i)).toHaveCount(0);
+      // The settings heading and embedded editor share a section, independent of card styling.
+      const resourceSection = resourceSettingsHeading.locator('..');
+      await expect(resourceSection.locator('button[type="submit"]')).toBeVisible({ timeout: 45_000 });
+      await expect(resourceSection.getByText(/edit resource|ressource bearbeiten|editar recurso|edytuj zasób|리소스 편집/i)).toHaveCount(0);
 
       await page.goto(`/backend/staff/team-members/${encodeURIComponent(teamMemberId ?? '')}`, { waitUntil: 'domcontentloaded' });
       const memberSettingsHeading = page.getByRole('heading', {
-        name: /member settings|mitgliedseinstellungen|configuraci\u00f3n del miembro|ustawienia cz\u0142onka/i,
+        name: /member settings|mitgliedseinstellungen|configuración del miembro|ustawienia członka|팀원 설정/i,
       });
       await expect(memberSettingsHeading).toBeVisible();
-      const memberCard = page.locator('div.rounded-lg.border.bg-card.p-4').filter({ has: memberSettingsHeading }).first();
-      await expect(memberCard.locator('button[type="submit"]')).toBeVisible({ timeout: 45_000 });
-      await expect(memberCard.getByText(/edit team member|teammitglied bearbeiten|editar miembro|edytuj cz\u0142onka/i)).toHaveCount(0);
+      const memberSection = memberSettingsHeading.locator('..');
+      await expect(memberSection.locator('button[type="submit"]')).toBeVisible({ timeout: 45_000 });
+      await expect(memberSection.getByText(/edit team member|teammitglied bearbeiten|editar miembro|edytuj członka|팀원 수정/i)).toHaveCount(0);
     } finally {
       if (token && resourceId) {
         await apiRequest(request, 'DELETE', `/api/resources/resources?id=${encodeURIComponent(resourceId)}`, {

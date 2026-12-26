@@ -275,6 +275,8 @@ export type StaffTeamUpdateInput = z.infer<typeof staffTeamUpdateSchema>
 export type StaffTeamRoleCreateInput = z.infer<typeof staffTeamRoleCreateSchema>
 export type StaffTeamRoleUpdateInput = z.infer<typeof staffTeamRoleUpdateSchema>
 export type StaffTeamMemberCreateInput = z.infer<typeof staffTeamMemberCreateSchema>
+// Set by the self-service route after parsing. Managers may link several members to one account.
+export type StaffTeamMemberCreateCommandInput = StaffTeamMemberCreateInput & { selfServiceProfile?: true }
 export type StaffTeamMemberUpdateInput = z.infer<typeof staffTeamMemberUpdateSchema>
 export type StaffTeamMemberTagAssignmentInput = z.infer<typeof staffTeamMemberTagAssignmentSchema>
 export type StaffTeamMemberActivityCreateInput = z.infer<typeof staffTeamMemberActivityCreateSchema>

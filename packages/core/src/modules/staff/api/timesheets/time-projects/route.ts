@@ -1,4 +1,5 @@
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { parseObjectLike } from '@open-mercato/shared/lib/json/parseObjectLike'
 import { isWithinAssignmentWindow, toDayIndex, normalizeAssignmentGraceDays } from '../../../lib/time-tracking/projectAssignment'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -460,10 +461,11 @@ const crud = makeCrudRoute({
         ? ((res as { items: ProjectListItem[] }).items)
         : []
       if (items.length === 0) return
-      if (!canSeeProjectListMoney(ctx)) {
-        for (const item of items) {
-          stripProjectMoneyFields(item as Record<string, unknown>)
-        }
+      const showMoney = canSeeProjectListMoney(ctx)
+      for (const item of items) {
+        // Decrypted query projections return JSONB as text, unlike ORM reads.
+        if ('customer_snapshot' in item) item.customer_snapshot = parseObjectLike(item.customer_snapshot)
+        if (!showMoney) stripProjectMoneyFields(item as Record<string, unknown>)
       }
       const tenantId = ctx.auth?.tenantId ?? null
       const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null

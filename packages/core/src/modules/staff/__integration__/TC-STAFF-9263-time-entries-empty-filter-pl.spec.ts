@@ -22,9 +22,17 @@ test.describe('TC-STAFF-9263: time entries empty filter message grammar (PL)', (
       await login(page, 'admin')
       origin = baseURL ?? new URL(page.url()).origin
       await context.addCookies([{ name: 'locale', value: 'pl', url: origin }])
-      await page.goto(ENTRIES_PAGE, { waitUntil: 'domcontentloaded' })
-      await expect(page.getByRole('button', { name: /^Filtry/i })).toBeVisible({ timeout: 15_000 })
-
+      // The toolbar is visible in server HTML. Wait for the list request made
+      // by the mounted entries page before opening its client-side overlay.
+      const [initialList] = await Promise.all([
+        page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return response.request().method() === 'GET' && url.pathname === ENTRIES_PATH
+            && url.searchParams.get('includeTotals') === 'true'
+        }),
+        page.goto(ENTRIES_PAGE, { waitUntil: 'domcontentloaded' }),
+      ])
+      expect(initialList.ok()).toBe(true)
       await page.getByRole('button', { name: /^Filtry/i }).click()
       const input = page.getByRole('textbox', { name: /Opis zawiera/i })
       await expect(input).toBeVisible({ timeout: 10_000 })

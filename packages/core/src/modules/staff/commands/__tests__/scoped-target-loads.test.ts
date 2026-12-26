@@ -127,6 +127,35 @@ describe('staff command target scoping', () => {
     jest.clearAllMocks()
   })
 
+  it('allows the manager to link another member to their own account', async () => {
+    const create = await loadTeamMemberCommand('create')
+    const em = createEm()
+    const userId = '88888888-8888-4888-8888-888888888888'
+    const ctx = createCtx(em, { auth: { sub: userId, tenantId: TENANT_ID, orgId: ORG_ID } })
+    mockFindOneWithDecryption.mockResolvedValue({ id: userId })
+    await expect(create.execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, userId, displayName: 'Linked member',
+    }, ctx)).resolves.toMatchObject({ memberId: MEMBER_ID })
+    expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ userId }))
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks the selected organization under a user lock during self-service creation', async () => {
+    const create = await loadTeamMemberCommand('create')
+    const em = createEm()
+    const userId = '88888888-8888-4888-8888-888888888888'
+    const ctx = createCtx(em, { auth: { sub: userId, tenantId: TENANT_ID, orgId: OTHER_ORG_ID } })
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: userId }).mockResolvedValueOnce(buildMember({ userId }))
+    await expect(create.execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, userId, displayName: 'My profile', selfServiceProfile: true,
+    }, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(mockFindOneWithDecryption.mock.calls[0][3]).toMatchObject({ lockMode: expect.anything() })
+    expect(mockFindOneWithDecryption.mock.calls[1][2]).toEqual({
+      tenantId: TENANT_ID, organizationId: ORG_ID, userId, deletedAt: null,
+    })
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
   it('loads team member update targets with the command tenant and selected organization scope', async () => {
     const update = await loadTeamMemberCommand('update')
     const em = createEm()

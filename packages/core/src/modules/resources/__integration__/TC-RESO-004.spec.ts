@@ -20,9 +20,8 @@ export const integrationMeta = {
  * `slugifyTagLabel` when omitted), search by label OR slug, update, and the
  * ACTUAL delete contract: the `resources.resourceTags.delete` command performs a
  * HARD delete and atomically `nativeDelete`s the tag's assignments, so deleting a
- * tag also removes it from any resource it was assigned to. The tags list is
- * served directly from the ORM (camelCase items, `{ items, total }` shape) rather
- * than the query index.
+ * tag also removes it from any resource it was assigned to. The tag picker
+ * searches literal substrings without waiting for a background index refresh.
  */
 type TagListBody = { items?: Array<Record<string, unknown>>; total?: number };
 

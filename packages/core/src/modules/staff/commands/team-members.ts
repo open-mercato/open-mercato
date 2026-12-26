@@ -19,6 +19,7 @@ import {
   staffTeamMemberCreateSchema,
   staffTeamMemberUpdateSchema,
   type StaffTeamMemberCreateInput,
+  type StaffTeamMemberCreateCommandInput,
   type StaffTeamMemberUpdateInput,
 } from '../data/validators'
 import { staffTeamMemberCrudEvents } from '../lib/crud'
@@ -205,7 +206,7 @@ async function ensureAvailabilityRuleSetExists(
   }
 }
 
-const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memberId: string }> = {
+const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateCommandInput, { memberId: string }> = {
   id: 'staff.team-members.create',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamMemberCreateSchema, rawInput)
@@ -216,7 +217,7 @@ const createTeamMemberCommand: CommandHandler<StaffTeamMemberCreateInput, { memb
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const roleIds = normalizeStringList(parsed.roleIds)
     const tags = normalizeStringList(parsed.tags)
-    const self = Boolean(parsed.userId && parsed.userId === ctx.auth?.sub && !ctx.auth?.isApiKey)
+    const self = rawInput.selfServiceProfile === true && parsed.userId === ctx.auth?.sub && !ctx.auth?.isApiKey
     if (parsed.userId && !self) {
       await ensureUserExists(em, parsed.userId, parsed.tenantId, parsed.organizationId)
     }

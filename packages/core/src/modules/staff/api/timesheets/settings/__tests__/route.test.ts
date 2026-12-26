@@ -130,6 +130,39 @@ describe('staff time tracking settings route', () => {
     registerApiInterceptors([])
   })
 
+  it.each([
+    ['defaults.chainStartFromPreviousEnd', 200],
+    ['targets.dailyHours', 409],
+  ] as const)('compares a masked write with the concurrent update to %s', async (name, status) => {
+    const original = process.env.OM_OPTIMISTIC_LOCK
+    process.env.OM_OPTIMISTIC_LOCK = 'all'
+    try {
+      const version = (await GET(getRequest())).headers.get('x-om-optimistic-lock-updated-at')
+      const updatedAt = '2026-09-10T09:30:00.000Z'
+      const write = jest.fn()
+      activeConfigService = {
+        ...defaultConfigService,
+        async updateTenantRecordsAtomic(input) {
+          const records = [{
+            name, moduleId: input.mutations[0].moduleId, tenantId: tenantA, organizationId: null,
+            value: true, source: 'tenant' as const, updatedAt, createdAt: updatedAt,
+          }]
+          await input.beforeWrite?.({ maxUpdatedAt: updatedAt, records })
+          write(input.mutations.map(({ name: key }) => key))
+          return { maxUpdatedAt: updatedAt, records, touchedKeys: [] }
+        },
+      }
+      const request = putRequest(fullSettings, '?changedKeys=targets.dailyHours')
+      request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', version!)
+      expect((await PUT(request)).status).toBe(status)
+      if (status === 200) expect(write).toHaveBeenCalledWith(['targets.dailyHours'])
+      else expect(write).not.toHaveBeenCalled()
+    } finally {
+      if (original === undefined) delete process.env.OM_OPTIMISTIC_LOCK
+      else process.env.OM_OPTIMISTIC_LOCK = original
+    }
+  })
+
   it('checks the version under the tenant lock before writing even one changed key', async () => {
     const original = process.env.OM_OPTIMISTIC_LOCK
     process.env.OM_OPTIMISTIC_LOCK = 'all'

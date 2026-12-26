@@ -184,11 +184,11 @@ export function useResourcesResourceFormConfig(options: {
               <Select
                 value={selectedValue}
                 onValueChange={(next) => {
-                  const value = next || ''
-                  setValue(value)
-                  if (setFormValue) {
-                    setFormValue('customFieldsetCode', resolveFieldsetCode(value || null))
-                  }
+                  // Radix can echo an empty native selection while async options
+                  // mount. Only a new type choice should replace a saved fieldset.
+                  if (!next || next === selectedValue) return
+                  setValue(next)
+                  setFormValue?.('customFieldsetCode', resolveFieldsetCode(next))
                 }}
                 disabled={disabled}
               >

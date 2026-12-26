@@ -508,9 +508,9 @@ function shouldIndexField(
   if (fieldContext?.parentCopiedFields?.has(lower)) return false
   const policy = fieldContext?.policy ?? (entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined)
   if (policy) {
-    if (policy.excludedFields?.size) {
+    if (policy.tokenExcludedFields?.size) {
       const canonical = field.replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-      if (policy.excludedFields.has(normalizeSearchPolicyFieldName(canonical)) || policy.excludedFields.has(lower)) return false
+      if (policy.tokenExcludedFields.has(normalizeSearchPolicyFieldName(canonical)) || policy.tokenExcludedFields.has(lower)) return false
     }
     const isEnumOrMeta = policy.enumFields.has(lower) || policy.nonSearchableMetadataFields.has(lower)
     if (isEnumOrMeta) {

@@ -16,7 +16,7 @@ import { StaffTeamMember } from '../../../data/entities'
 import {
   staffTeamMemberSelfCreateSchema,
   type StaffTeamMemberSelfCreateInput,
-  type StaffTeamMemberCreateInput,
+  type StaffTeamMemberCreateCommandInput,
 } from '../../../data/validators'
 import {
   runStaffMutationGuardAfterSuccess,
@@ -146,8 +146,9 @@ export async function POST(req: Request, context?: StaffRouteContext) {
     }
 
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
-    const selfInput: StaffTeamMemberCreateInput = {
+    const selfInput: StaffTeamMemberCreateCommandInput = {
       ...parsed,
+      selfServiceProfile: true,
       userId: auth.sub,
       teamId: null,
       roleIds: [],
@@ -155,7 +156,7 @@ export async function POST(req: Request, context?: StaffRouteContext) {
       availabilityRuleSetId: null,
       isActive: true,
     }
-    const { result, logEntry } = await commandBus.execute<StaffTeamMemberCreateInput, { memberId: string }>(
+    const { result, logEntry } = await commandBus.execute<StaffTeamMemberCreateCommandInput, { memberId: string }>(
       'staff.team-members.create',
       {
         input: selfInput,

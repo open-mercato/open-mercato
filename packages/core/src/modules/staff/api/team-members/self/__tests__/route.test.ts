@@ -125,7 +125,9 @@ describe('staff team-members self route mutation guard', () => {
     const response = await postHandler(buildRequest())
 
     expect(response.status).toBe(201)
-    expect(mockExecute).toHaveBeenCalledWith('staff.team-members.create', expect.anything())
+    expect(mockExecute).toHaveBeenCalledWith('staff.team-members.create', expect.objectContaining({
+      input: expect.objectContaining({ selfServiceProfile: true, userId: 'user-1' }),
+    }))
     expect(mockRunStaffMutationGuardAfterSuccess).toHaveBeenCalledWith(
       [{ guard: {}, metadata: { lock: 'token' } }],
       expect.objectContaining({

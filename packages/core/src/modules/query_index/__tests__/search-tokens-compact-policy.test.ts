@@ -33,7 +33,9 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
 
   beforeAll(() => {
     previousConfigs = getSearchModuleConfigs()
-    registerSearchModuleConfigs([customersSearchConfig, staffSearchConfig])
+    registerSearchModuleConfigs([customersSearchConfig, staffSearchConfig, {
+      entities: [{ entityId: 'example:todo', fieldPolicy: { excluded: ['notes'] } }],
+    }])
     clearSearchFieldPolicyCache()
   })
 
@@ -62,6 +64,14 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
     })
     expect(tokens.some((row) => row.token === 'visible')).toBe(true)
     expect(tokens.some((row) => row.token === 'restricted')).toBe(false)
+  })
+
+  it('preserves hashed lookups when notes are excluded only from plaintext providers', () => {
+    const tokens = collectNormalizedSearchTokens({
+      entityType: 'example:todo', recordId: RECORD_UUID, tenantId: TENANT_ID, organizationId: ORG_ID,
+      doc: { notes: 'searchable' }, encryptedFields: new Set(['notes']), guardCiphertext: false,
+    })
+    expect(tokens.some((row) => row.token === 'searchable')).toBe(true)
   })
 
   it('drops search_text unconditionally even when doc provides it', () => {

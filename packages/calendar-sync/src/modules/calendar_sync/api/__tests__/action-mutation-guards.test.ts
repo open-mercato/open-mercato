@@ -189,6 +189,15 @@ it('applies guarded promotion changes without changing the event or manufacturin
   expect(mockAfterSuccess.mock.invocationCallOrder[0]).toBeGreaterThan(mockExecute.mock.invocationCallOrder[0])
 })
 
+it.each([false, true])('accepts legacy confirmPrivate=%s without granting sharing consent', async (confirmPrivate) => {
+  mockExecute.mockRejectedValue(new CrudHttpError(404, { code: 'not_found' }))
+  installGuard('calendar_sync.external_event')
+  const response = await promoteEvent(request({ confirmPrivate }), { params: { id: resourceId } })
+  expect(response.status).toBe(404)
+  expect(mockExecute.mock.calls[0][1].input).toEqual({ externalEventId: resourceId })
+  expect(mockAfterSuccess).not.toHaveBeenCalled()
+})
+
 it('does not run promotion success callbacks when the command rejects the write', async () => {
   mockExecute.mockRejectedValue(new CrudHttpError(409, { code: 'confirmation_required' }))
   installGuard('calendar_sync.external_event', { confirmSharePrivate: false })
