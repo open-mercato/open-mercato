@@ -1,5 +1,7 @@
 import type { ApiInterceptor, InterceptorBeforeResult, InterceptorContext, InterceptorRequest } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 import {
   decodeCatalogInventoryProfileIntent,
@@ -7,6 +9,8 @@ import {
 } from '../lib/catalogInventoryProfileIntent'
 import { assertCommandFeatures } from '../commands/featureGuard'
 import { buildCatalogInventoryProfileCommandContext, syncCatalogInventoryProfile } from '../lib/catalogInventoryProfileSync'
+
+const logger = createLogger('wms').child({ component: 'catalog-profile-sync' })
 
 function resolveRecordId(
   requestBody: Record<string, unknown> | undefined,
@@ -51,6 +55,27 @@ async function prepareCatalogInventoryProfile(
   return { ok: true, metadata: { intent, target } }
 }
 
+async function syncCatalogInventoryProfileAfterWrite(
+  input: Parameters<typeof syncCatalogInventoryProfile>[0],
+): Promise<void> {
+  try {
+    await syncCatalogInventoryProfile(input)
+  } catch (err) {
+    logger.error('catalog inventory profile sync failed after the catalog write', {
+      target: input.target,
+      recordId: input.recordId,
+      organizationId: input.organizationId,
+      tenantId: input.tenantId,
+      err,
+    })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'wms',
+      code: 'wms.catalog_inventory_profile_sync_failed',
+      attributes: { target: input.target },
+    })
+  }
+}
+
 export const interceptors: ApiInterceptor[] = [
   {
     id: 'wms.catalog-products.inventory-profile-sync',
@@ -71,7 +96,7 @@ export const interceptors: ApiInterceptor[] = [
       const recordId = resolveRecordId(request.body, response.body)
       if (!recordId) return {}
 
-      await syncCatalogInventoryProfile({
+      await syncCatalogInventoryProfileAfterWrite({
         intent: metadata.intent,
         target: 'product',
         recordId,
@@ -103,7 +128,7 @@ export const interceptors: ApiInterceptor[] = [
       const recordId = resolveRecordId(request.body, response.body)
       if (!recordId) return {}
 
-      await syncCatalogInventoryProfile({
+      await syncCatalogInventoryProfileAfterWrite({
         intent: metadata.intent,
         target: 'variant',
         recordId,
