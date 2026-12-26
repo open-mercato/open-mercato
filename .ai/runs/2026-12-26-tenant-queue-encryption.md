@@ -23,5 +23,5 @@ Implement in the phase order below, validating each boundary with disposable fix
 
 ### Phase 3: Operations
 - [x] 3.1 Gate rotation and verify scope isolation — 3cf0203c58
-- [ ] 3.2 Document operation and evidence
+- [x] 3.2 Document operation and evidence — 5c46aaccfe
 - [ ] 3.3 Complete validation and review
