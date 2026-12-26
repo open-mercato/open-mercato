@@ -649,6 +649,8 @@ export async function reindexSearchTokensForRecord(
     }, { trx: args.trx })
     return
   }
+  const searchConfig = resolveSearchConfig()
+  if (!searchConfig.enabled) return
   const effectiveTrx = args.trx ?? ((db as { isTransaction?: boolean }).isTransaction === true ? db : undefined)
   const encryption = resolveTenantEncryptionService(em as any)
   const decryptStatus: DecryptStatus = {}
@@ -690,11 +692,9 @@ export async function reindexSearchTokensForRecord(
   }
   // Rebuilt on the decrypted document: the aggregate stored in `entity_indexes` was
   // composed from the row as it sits at rest, so for every encryption-mapped field it
-  // holds ciphertext no user query can ever match (#5625). `resolveSearchConfig` re-parses
-  // the environment on every call, so it is resolved once and threaded into both the
-  // rebuild and the token writer — that also makes the aggregate's blocklist filter and
-  // the per-field one provably read the same snapshot, as the batch path already does.
-  const searchConfig = resolveSearchConfig()
+  // holds ciphertext no user query can ever match (#5625). `searchConfig` was resolved
+  // once at entry and is threaded into both the rebuild and the token writer so the
+  // aggregate's blocklist filter and the per-field one provably read the same snapshot.
   const searchDoc = rebuildAggregateSearchField(omitCustomerLookupHashes(tokenDoc, args.entityType), {
     entityType: args.entityType,
     config: searchConfig,
