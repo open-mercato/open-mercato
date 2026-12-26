@@ -19,7 +19,11 @@ const mockQuery = jest.fn()
 const mockContainer = createContainer().register({
   em: asValue(mockEm),
   queryEngine: asValue({ query: mockQuery }),
-  rbacService: asValue({ userHasAllFeatures: async () => false }),
+  rbacService: asValue({
+    userHasAllFeatures: async () => false,
+    loadOrganizationAcls: async () => new Map(),
+    loadAcl: async () => ({ isSuperAdmin: false, features: [], organizations: null }),
+  }),
 })
 let mockOrganizationIds: string[] | null
 
