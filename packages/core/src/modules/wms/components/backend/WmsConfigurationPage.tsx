@@ -25,9 +25,9 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Boxes, Layers, MapPinned, Warehouse } from 'lucide-react'
 import { E } from '#generated/entities.ids.generated'
+import { InventoryProfileProductField, InventoryProfileVariantField } from './InventoryProfileCatalogFields'
 import {
   buildQuery,
-  loadCatalogVariantOptions,
   loadWarehouseOptions,
 } from './wmsLookupLoaders'
 import {
@@ -964,6 +964,18 @@ export function LocationSection({ viewAllHref }: ConfigSectionOptions = {}) {
   )
 }
 
+function buildCatalogSeed(row: InventoryProfileRow | null) {
+  const productId = row?.catalog_product_id?.trim() ?? ''
+  const variantId = row?.catalog_variant_id?.trim() ?? ''
+  const productLabel = row?.product_title?.trim() || row?.product_sku?.trim()
+  const variantLabel = row?.variant_sku?.trim() || row?.variant_name?.trim()
+  return {
+    productId,
+    product: productId && productLabel ? [{ value: productId, label: productLabel }] : undefined,
+    variant: variantId && variantLabel ? [{ value: variantId, label: variantLabel }] : undefined,
+  }
+}
+
 export function InventoryProfilesSection() {
   const t = useT()
   const locale = useLocale()
@@ -1006,21 +1018,36 @@ export function InventoryProfilesSection() {
     },
   })
 
+  const catalogSeed = React.useMemo(
+    () => buildCatalogSeed(dialog?.mode === 'edit' ? dialog.row : null),
+    [dialog],
+  )
+
   const fields = React.useMemo<CrudField[]>(() => [
     {
       id: 'catalogProductId',
-      type: 'combobox',
+      type: 'custom',
       label: t('wms.backend.config.profiles.form.product', 'Product'),
       required: true,
-      loadOptions: loadCatalogProductOptions,
-      allowCustomValues: false,
+      component: (props) => (
+        <InventoryProfileProductField
+          {...props}
+          seedOptions={catalogSeed.product}
+          loadProductOptions={loadCatalogProductOptions}
+        />
+      ),
     },
     {
       id: 'catalogVariantId',
-      type: 'combobox',
+      type: 'custom',
       label: t('wms.backend.config.profiles.form.variant', 'Variant'),
-      loadOptions: loadCatalogVariantOptions,
-      allowCustomValues: false,
+      component: (props) => (
+        <InventoryProfileVariantField
+          {...props}
+          seedOptions={catalogSeed.variant}
+          seedProductId={catalogSeed.productId}
+        />
+      ),
     },
     { id: 'defaultUom', type: 'text', label: t('wms.backend.config.profiles.form.uom', 'Default UOM'), required: true },
     {
@@ -1035,7 +1062,7 @@ export function InventoryProfilesSection() {
     { id: 'trackLot', type: 'checkbox', label: t('wms.backend.config.profiles.form.trackLot', 'Track lots') },
     { id: 'trackSerial', type: 'checkbox', label: t('wms.backend.config.profiles.form.trackSerial', 'Track serials') },
     { id: 'trackExpiration', type: 'checkbox', label: t('wms.backend.config.profiles.form.trackExpiration', 'Track expiration') },
-  ], [t])
+  ], [catalogSeed, t])
 
   const quantityFormatter = React.useMemo(
     () => createInventoryQuantityFormatter(locale),

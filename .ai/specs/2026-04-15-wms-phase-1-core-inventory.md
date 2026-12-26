@@ -714,6 +714,10 @@ None.
 
 ## Changelog
 
+### 2026-12-24
+
+- The inventory profile dialog offers only the variants of the selected product and clears the variant when the product changes. `GET /api/wms/catalog-variant-labels` accepts an optional `productId`. `TC-WMS-PROFILE-SCOPE-001` covers the dialog.
+
 ### 2026-12-18
 
 - Show active allocated reservations as Allocated and refresh the WMS lists after allocation. Read the derived state through a scoped batch lookup and preserve the existing public filter and sort contracts. The Status column displays the derived label without offering a sort on the stored value.
