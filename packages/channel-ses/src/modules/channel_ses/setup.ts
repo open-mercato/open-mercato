@@ -1,4 +1,6 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   hasChannelAdapter,
   registerChannelAdapter,
@@ -6,6 +8,8 @@ import {
 import { getSesChannelAdapter } from './lib/adapter'
 import { applySesEnvPreset } from './lib/preset'
 import { registerSesSystemEmailConfigResolver } from './lib/system-email-config'
+
+const logger = createLogger('channel_ses')
 
 function ensureSesAdapterRegistered(): void {
   if (hasChannelAdapter('ses')) return
@@ -20,10 +24,30 @@ export const setup: ModuleSetupConfig = {
     superadmin: ['channel_ses.view', 'channel_ses.configure'],
     admin: ['channel_ses.view', 'channel_ses.configure'],
   },
-  async seedDefaults(ctx) {
+  async seedDefaults() {
     ensureSesAdapterRegistered()
     registerSesSystemEmailConfigResolver()
-    await applySesEnvPreset(ctx)
+  },
+  async applyIntegrationPresets(ctx) {
+    ensureSesAdapterRegistered()
+    registerSesSystemEmailConfigResolver()
+    try {
+      await applySesEnvPreset(ctx)
+    } catch (error) {
+      logger.warn('Failed to apply SES env preset during tenant setup', {
+        err: error,
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+      })
+      reportTelemetryError(error, {
+        module: 'channel_ses',
+        code: 'channel_ses.preset_failed',
+        attributes: {
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+        },
+      })
+    }
   },
 }
 

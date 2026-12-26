@@ -337,18 +337,10 @@ interface SearchResultPresenter {
 
   /** Icon identifier (e.g., 'lucide:user', 'user', 'building') */
   icon?: string
-
-  /**
-   * @deprecated Never rendered by any search UI. earliest-removal=0.11.0
-   * Do not populate it. For an entity-type label add a
-   * `search.entityType.<module>.<entity>` key in your own module's `i18n/*.json`
-   * (dictionaries merge flat, so a `search.*` key resolves from any module), which
-   * all three surfaces do render; for per-record detail use `subtitle`.
-   * `VectorResultPresenter.badge` is deprecated on the same terms.
-   */
-  badge?: string
 }
 ```
+
+For an entity-type label, declare a `search.entityType.<module>.<entity>` translation key in your module's `i18n/*.json` (dictionaries merge flat, so a `search.*` key resolves from any module); all search surfaces render that label beside the result title. For per-record detail (such as a status or date), put it in `subtitle`.
 
 ### When you need to define action links on results, use SearchResultLink
 

@@ -1,27 +1,22 @@
 import { z } from "zod";
 import type { EntityManager } from "@mikro-orm/postgresql";
-import { raw } from "@mikro-orm/postgresql";
 import { buildCustomFieldFiltersFromQuery } from "@open-mercato/shared/lib/crud/custom-fields";
 import type { CrudCtx } from "@open-mercato/shared/lib/crud/factory";
 import { buildScopedWhere } from "@open-mercato/shared/lib/api/crud";
 import { parseBooleanFlag } from "@open-mercato/shared/lib/boolean";
 import { sanitizeSearchTerm } from "@open-mercato/shared/lib/query/sanitizeSearchTerm";
-import { attachPreferredIdOrder } from "@open-mercato/shared/lib/query/types";
+import { attachPreferredSearchOrder, type QueryJoinEdge } from "@open-mercato/shared/lib/query/types";
 import { findWithDecryption } from "@open-mercato/shared/lib/encryption/find";
 import { warnOnEncryptedLikeFilter } from "@open-mercato/shared/lib/encryption/likeFilterWarning";
-import { buildAccentInsensitiveContainsPatternSql } from "@open-mercato/shared/lib/db/accentInsensitiveSearch";
 import { createLogger } from "@open-mercato/shared/lib/logger";
 import { fieldsetCodeRegex } from "@open-mercato/core/modules/entities/data/validators";
 import { E } from "#generated/entities.ids.generated";
 import {
-  CatalogOffer,
   CatalogProduct,
   CatalogProductCategory,
-  CatalogProductCategoryAssignment,
-  CatalogProductTagAssignment,
 } from "../data/entities";
 import { CATALOG_PRODUCT_TYPES } from "../data/types";
-import { PRODUCT_SEARCH_COLUMNS, PRODUCT_SEARCH_EXPRESSION_SQL } from "./productSearch";
+import { PRODUCT_SEARCH_COLUMNS } from "./productSearch";
 
 const logger = createLogger('catalog')
 
@@ -63,6 +58,27 @@ export type BuildProductFiltersOptions = {
   includeCategoryDescendants?: boolean;
 };
 
+export const CATALOG_PRODUCT_FILTER_JOINS: QueryJoinEdge[] = [
+  {
+    alias: "product_tag",
+    table: "catalog_product_tag_assignments",
+    from: { field: "id" },
+    to: { field: "product_id" },
+  },
+  {
+    alias: "product_category",
+    table: "catalog_product_category_assignments",
+    from: { field: "id" },
+    to: { field: "product_id" },
+  },
+  {
+    alias: "product_offer",
+    table: "catalog_product_offers",
+    from: { field: "id" },
+    to: { field: "product_id" },
+  },
+];
+
 export function parseIdList(raw?: string): string[] {
   if (!raw) return [];
   return raw
@@ -79,24 +95,6 @@ export async function buildProductFilters(
   const filters: Record<string, unknown> = {};
   const em = (ctx.container.resolve("em") as EntityManager).fork();
   const restrictedProductIds: { value: Set<string> | null } = { value: null };
-
-  const intersectProductIds = (ids: string[]) => {
-    const normalized = ids.filter(
-      (id): id is string => typeof id === "string" && id.trim().length > 0,
-    );
-    const current = new Set(normalized);
-    if (!current.size) {
-      restrictedProductIds.value = new Set();
-      return;
-    }
-    if (!restrictedProductIds.value) {
-      restrictedProductIds.value = current;
-      return;
-    }
-    restrictedProductIds.value = new Set(
-      Array.from(restrictedProductIds.value).filter((id) => current.has(id)),
-    );
-  };
 
   const applyRestrictedProducts = () => {
     if (!restrictedProductIds.value) return;
@@ -174,72 +172,38 @@ export async function buildProductFilters(
       : null;
   const tenantId = ctx.auth?.tenantId ?? null;
 
-  // These prequeries are independent — each only feeds the final product-id
-  // intersection, none depends on another's result — so dispatch them together
-  // instead of awaiting one after another (#3179). A task returns null when its
-  // filter is inactive (intersection skipped) or the matched product-id list
-  // (possibly empty) when active, preserving the "active filter with no matches
-  // => empty result" behavior.
-  const searchTask = async (): Promise<string[] | null> => {
-    if (!term) return null;
-    // The predicate hides behind a raw() symbol key, which the filter walker in
-    // findWithDecryption cannot see (Object.entries skips symbols), so the
-    // encrypted-ILIKE diagnostic is raised here with the field list instead.
-    // Without it, a tenant that encrypts one of these columns at rest gets an
-    // empty result indistinguishable from a genuine no-match (#5051). It runs
-    // alongside the query rather than before it: it is a development-only
-    // diagnostic and must not add a round trip to the request path.
-    const [searchMatches] = await Promise.all([
-      findWithDecryption(
-        em,
-        CatalogProduct,
-        {
-          ...scopeWhere,
-          ...(query.withDeleted ? {} : { deletedAt: null }),
-          [raw(PRODUCT_SEARCH_EXPRESSION_SQL)]: {
-            $ilike: raw(buildAccentInsensitiveContainsPatternSql(), [term]),
-          },
-        },
-        { fields: ["id", "title", "sku"] },
-        scope,
-      ),
-      warnOnEncryptedLikeFilter({
-        em,
-        entityName: CatalogProduct,
-        likeFields: [...PRODUCT_SEARCH_COLUMNS],
-        tenantId: scope.tenantId,
-      }),
-    ]);
-    const needle = term.toLowerCase();
-    return searchMatches
-      .filter((product): product is typeof product & { id: string } => typeof product.id === "string" && product.id.length > 0)
-      .sort((a, b) => compareProductSearchRelevance(needle, a, b))
-      .map((product) => product.id);
-  };
+  if (term) {
+    filters.$accentSearch = {
+      columns: [...PRODUCT_SEARCH_COLUMNS],
+      term,
+    };
+    if (!hasExplicitProductSort(query)) {
+      attachPreferredSearchOrder(filters, {
+        columns: ["title", "sku"],
+        term,
+        tiebreakColumn: "title",
+      });
+    }
+  }
 
-  const channelTask = async (): Promise<string[] | null> => {
-    if (!channelFilterIds.length) return null;
-    const offerRows = await findWithDecryption(
+  // Push accent-insensitive trigram search into QueryEngine via `$accentSearch`
+  // instead of materializing all matching IDs upfront (#13726), while keeping
+  // the development-only encrypted-ILIKE diagnostic (#5051) running alongside
+  // the remaining independent prequeries without adding a serial round trip.
+  // Tag, category, and channel filters are pushed down to QueryEngine SQL EXISTS
+  // joins via CATALOG_PRODUCT_FILTER_JOINS instead of materializing ID lists in JS.
+  const searchDiagnosticTask = async (): Promise<void> => {
+    if (!term) return;
+    await warnOnEncryptedLikeFilter({
       em,
-      CatalogOffer,
-      {
-        channelId: { $in: channelFilterIds },
-        deletedAt: null,
-        ...scopeWhere,
-      },
-      { fields: ["id", "product"] },
-      scope,
-    );
-    return offerRows
-      .map((offer) =>
-        typeof offer.product === "string"
-          ? offer.product
-          : (offer.product?.id ?? null),
-      )
-      .filter((id): id is string => !!id);
+      entityName: CatalogProduct,
+      likeFields: [...PRODUCT_SEARCH_COLUMNS],
+      tenantId: scope.tenantId,
+    });
   };
 
-  const expandCategoryIds = async (): Promise<string[]> => {
+  const expandCategoryIds = async (): Promise<string[] | null> => {
+    if (!categoryFilterIds.length) return null;
     if (!options.includeCategoryDescendants) return categoryFilterIds;
     const categories = await findWithDecryption(
       em,
@@ -258,43 +222,6 @@ export async function buildProductFilters(
       }
     }
     return Array.from(expanded);
-  };
-
-  const categoryTask = async (): Promise<string[] | null> => {
-    if (!categoryFilterIds.length) return null;
-    const categoryIds = await expandCategoryIds();
-    const assignments = await findWithDecryption(
-      em,
-      CatalogProductCategoryAssignment,
-      { category: { $in: categoryIds }, ...scopeWhere },
-      { fields: ["id", "product"] },
-      scope,
-    );
-    return assignments
-      .map((assignment) =>
-        typeof assignment.product === "string"
-          ? assignment.product
-          : (assignment.product?.id ?? null),
-      )
-      .filter((id): id is string => !!id);
-  };
-
-  const tagTask = async (): Promise<string[] | null> => {
-    if (!tagFilterIds.length) return null;
-    const assignments = await findWithDecryption(
-      em,
-      CatalogProductTagAssignment,
-      { tag: { $in: tagFilterIds }, ...scopeWhere },
-      { fields: ["id", "product"] },
-      scope,
-    );
-    return assignments
-      .map((assignment) =>
-        typeof assignment.product === "string"
-          ? assignment.product
-          : (assignment.product?.id ?? null),
-      )
-      .filter((id): id is string => !!id);
   };
 
   const customFieldTask = async (): Promise<Record<string, unknown>> => {
@@ -316,32 +243,25 @@ export async function buildProductFilters(
     }
   };
 
-  const [searchIds, channelIds, categoryIds, tagIds, cfFilters] =
-    await Promise.all([
-      searchTask(),
-      channelTask(),
-      categoryTask(),
-      tagTask(),
-      customFieldTask(),
-    ]);
+  const [, expandedCategoryIds, cfFilters] = await Promise.all([
+    searchDiagnosticTask(),
+    expandCategoryIds(),
+    customFieldTask(),
+  ]);
 
-  // Apply intersections in the original order; intersection is commutative, so
-  // the result is identical to the previous sequential pass. An empty array is
-  // still intersected (active filter that matched nothing); null is skipped.
-  for (const productIds of [searchIds, channelIds, categoryIds, tagIds]) {
-    if (productIds) intersectProductIds(productIds);
+  if (tagFilterIds.length > 0) {
+    filters["product_tag.tag_id"] = { $in: tagFilterIds };
   }
+  if (expandedCategoryIds && expandedCategoryIds.length > 0) {
+    filters["product_category.category_id"] = { $in: expandedCategoryIds };
+  }
+  if (channelFilterIds.length > 0) {
+    filters["product_offer.channel_id"] = { $in: channelFilterIds };
+    filters["product_offer.deleted_at"] = { $eq: null };
+  }
+
   Object.assign(filters, cfFilters);
   applyRestrictedProducts();
-  if (searchIds && searchIds.length > 0 && !hasExplicitProductSort(query)) {
-    const restricted = restrictedProductIds.value;
-    const rankedIds = restricted
-      ? searchIds.filter((id) => restricted.has(id))
-      : searchIds;
-    if (rankedIds.length > 0) {
-      attachPreferredIdOrder(filters, rankedIds);
-    }
-  }
   return filters;
 }
 

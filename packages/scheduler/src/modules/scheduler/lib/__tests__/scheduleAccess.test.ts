@@ -8,8 +8,13 @@
  * `resolveScheduleAccess` both routes now call.
  */
 
-import { describe, it, expect } from '@jest/globals'
-import { resolveScheduleAccess, type ScheduleScopeSubject } from '../scheduleAccess'
+import { describe, it, expect, jest } from '@jest/globals'
+import {
+  resolveScheduleAccess,
+  resolveScheduleRequestScope,
+  type ScheduleOrganizationScope,
+  type ScheduleScopeSubject,
+} from '../scheduleAccess'
 
 const systemSchedule: ScheduleScopeSubject = { scopeType: 'system', tenantId: null, organizationId: null }
 const tenantSchedule: ScheduleScopeSubject = { scopeType: 'tenant', tenantId: 't1', organizationId: null }
@@ -140,14 +145,10 @@ describe('resolveScheduleAccess — organization isolation', () => {
     ).toBe('allowed')
   })
 
-  // Inherited from the lookup this helper replaces, which omitted the organization clause
-  // entirely when the actor carried no orgId. The list endpoint hides the row in this case
-  // (its organization branch needs at least one id), so the two paths disagree. Pinned here
-  // to document the divergence, not to endorse it — narrowing it is a separate change.
-  it('allows an actor with no selected organization to reach an org-bound schedule in its tenant', () => {
+  it('fails closed when no scope is supplied and the actor carries no organization id', () => {
     expect(
       resolveScheduleAccess(orgSchedule, { tenantId: 't1', orgId: null, isSuperAdmin: false }),
-    ).toBe('allowed')
+    ).toBe('not_found')
   })
 
   it('keeps a tenant-scoped schedule visible to an org-bound actor in that tenant', () => {
@@ -160,5 +161,239 @@ describe('resolveScheduleAccess — organization isolation', () => {
     expect(
       resolveScheduleAccess({ scopeType: 'tenant', tenantId: 't1' }, { tenantId: 't1', orgId: 'o1', isSuperAdmin: false }),
     ).toBe('allowed')
+  })
+
+  it('requires scopeType "tenant" for an org-null non-system schedule, matching buildFilters.ts', () => {
+    expect(
+      resolveScheduleAccess(
+        { scopeType: 'organization', tenantId: 't1', organizationId: null },
+        { tenantId: 't1', orgId: 'o1', isSuperAdmin: false },
+      ),
+    ).toBe('not_found')
+    expect(
+      resolveScheduleAccess(
+        { tenantId: 't1', organizationId: null },
+        { tenantId: 't1', orgId: 'o1', isSuperAdmin: false },
+      ),
+    ).toBe('not_found')
+  })
+})
+
+describe('resolveScheduleAccess — resolved OrganizationScope (#5385)', () => {
+  it('allows an org-bound schedule in a child or secondary organization included in filterIds', () => {
+    const scope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: 'o-parent',
+      filterIds: ['o-parent', 'o1'],
+      allowedIds: ['o-parent', 'o1'],
+    }
+    expect(
+      resolveScheduleAccess(orgSchedule, { tenantId: 't1', orgId: 'o-home', isSuperAdmin: false }, scope),
+    ).toBe('allowed')
+  })
+
+  it('allows a switched non-home organization when resolved scope selects it', () => {
+    const scope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: 'o1',
+      filterIds: ['o1'],
+      allowedIds: ['o-home', 'o1'],
+    }
+    expect(
+      resolveScheduleAccess(orgSchedule, { tenantId: 't1', orgId: 'o-home', isSuperAdmin: false }, scope),
+    ).toBe('allowed')
+    expect(
+      resolveScheduleAccess(
+        { scopeType: 'organization', tenantId: 't1', organizationId: 'o-home' },
+        { tenantId: 't1', orgId: 'o-home', isSuperAdmin: false },
+        scope,
+      ),
+    ).toBe('not_found')
+  })
+
+  it('allows any org-bound schedule in the matched tenant under unrestricted All organizations scope', () => {
+    const scope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    expect(
+      resolveScheduleAccess(orgSchedule, { tenantId: 't1', orgId: null, isSuperAdmin: false }, scope),
+    ).toBe('allowed')
+    expect(
+      resolveScheduleAccess(
+        { scopeType: 'organization', tenantId: 't2', organizationId: 'o1' },
+        { tenantId: 't1', orgId: null, isSuperAdmin: false },
+        scope,
+      ),
+    ).toBe('not_found')
+  })
+
+  it('enforces allowedIds when filterIds is null', () => {
+    const scope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: ['o1', 'o2'],
+    }
+    expect(
+      resolveScheduleAccess(orgSchedule, { tenantId: 't1', orgId: null, isSuperAdmin: false }, scope),
+    ).toBe('allowed')
+    expect(
+      resolveScheduleAccess(
+        { scopeType: 'organization', tenantId: 't1', organizationId: 'o3' },
+        { tenantId: 't1', orgId: null, isSuperAdmin: false },
+        scope,
+      ),
+    ).toBe('not_found')
+  })
+
+  it('fails closed for both org-bound and tenant-scoped schedules on an explicit empty scope', () => {
+    const emptyFilterScope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: [],
+      allowedIds: ['o1'],
+    }
+    const emptyAllowedScope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: [],
+    }
+    for (const scope of [emptyFilterScope, emptyAllowedScope]) {
+      expect(
+        resolveScheduleAccess(orgSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: false }, scope),
+      ).toBe('not_found')
+      expect(
+        resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: false }, scope),
+      ).toBe('not_found')
+    }
+  })
+
+  it('fails closed if a malformed scope omits allowedIds at runtime', () => {
+    const malformedScope = {
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: null,
+    } as unknown as ScheduleOrganizationScope
+    expect(
+      resolveScheduleAccess(orgSchedule, { tenantId: 't1', orgId: null, isSuperAdmin: false }, malformedScope),
+    ).toBe('not_found')
+  })
+
+  it('prefers the resolved scope tenantId over the raw actor tenantId', () => {
+    const scope: ScheduleOrganizationScope = {
+      tenantId: 't1',
+      selectedId: 'o1',
+      filterIds: ['o1'],
+      allowedIds: null,
+    }
+    expect(
+      resolveScheduleAccess(orgSchedule, { tenantId: 't-other', orgId: null, isSuperAdmin: true }, scope),
+    ).toBe('allowed')
+  })
+
+  it('fails closed when an explicit scope resolves tenantId as null, even if actor carries a tenantId', () => {
+    const unresolvedTenantScope: ScheduleOrganizationScope = {
+      tenantId: null,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    expect(
+      resolveScheduleAccess(orgSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: false }, unresolvedTenantScope),
+    ).toBe('not_found')
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: true }, unresolvedTenantScope),
+    ).toBe('not_found')
+    expect(
+      resolveScheduleAccess(systemSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: true }, unresolvedTenantScope),
+    ).toBe('allowed')
+  })
+})
+
+describe('resolveScheduleRequestScope', () => {
+  const baseAuth = { sub: 'u1', tenantId: 't1', orgId: 'o-home', isSuperAdmin: false }
+  const req = new Request('http://localhost/api/scheduler/trigger')
+
+  it('resolves multi-organization filterIds and updates scoped auth/selectedOrganizationId', async () => {
+    const resolveForRequest = jest.fn(async () => ({
+      tenantId: 't1',
+      selectedId: 'o-parent',
+      filterIds: ['o-parent', 'o-child', 'o-parent'],
+      allowedIds: ['o-parent', 'o-child'],
+    }))
+    const result = await resolveScheduleRequestScope({
+      container: { resolve: () => ({ resolveForRequest }) as never },
+      auth: baseAuth,
+      request: req,
+    })
+
+    expect(resolveForRequest).toHaveBeenCalledWith({ auth: baseAuth, request: req })
+    expect(result.auth).toMatchObject({ sub: 'u1', tenantId: 't1', orgId: 'o-parent' })
+    expect(result.selectedOrganizationId).toBe('o-parent')
+    expect(result.organizationIds).toEqual(['o-parent', 'o-child'])
+  })
+
+  it('returns null organizationIds for an explicit unrestricted All organizations scope', async () => {
+    const resolveForRequest = jest.fn(async () => ({
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }))
+    const result = await resolveScheduleRequestScope({
+      container: { resolve: () => ({ resolveForRequest }) as never },
+      auth: baseAuth,
+      request: req,
+    })
+
+    expect(result.auth.orgId).toBeNull()
+    expect(result.selectedOrganizationId).toBeNull()
+    expect(result.organizationIds).toBeNull()
+  })
+
+  it('returns an empty organizationIds array for an explicit empty scope', async () => {
+    const resolveForRequest = jest.fn(async () => ({
+      tenantId: 't1',
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+    }))
+    const result = await resolveScheduleRequestScope({
+      container: { resolve: () => ({ resolveForRequest }) as never },
+      auth: baseAuth,
+      request: req,
+    })
+
+    expect(result.organizationIds).toEqual([])
+  })
+
+  it('fails closed to empty organizationIds when filterIds is null and allowedIds is malformed', async () => {
+    const resolveForRequest = jest.fn(async () => ({
+      tenantId: null,
+      selectedId: 'o-home',
+      filterIds: null,
+    }))
+    const result = await resolveScheduleRequestScope({
+      container: { resolve: () => ({ resolveForRequest }) as never },
+      auth: baseAuth,
+      request: req,
+    })
+
+    expect(result.auth.tenantId).toBeNull()
+    expect(result.organizationIds).toEqual([])
+  })
+
+  it('fails closed by throwing when organizationScopeService is missing from the container', async () => {
+    await expect(
+      resolveScheduleRequestScope({
+        container: { resolve: () => ({}) as never },
+        auth: baseAuth,
+        request: req,
+      }),
+    ).rejects.toThrow(/organizationScopeService/)
   })
 })

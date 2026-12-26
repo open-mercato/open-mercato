@@ -24,6 +24,29 @@ describe('accent-insensitive search SQL', () => {
     expect(() => buildAccentInsensitiveSearchExpression([])).toThrow()
   })
 
+  it('qualifies every column when a valid tableAlias is provided', () => {
+    expect(buildAccentInsensitiveSearchExpression(['title', 'sku'], 'b')).toBe(
+      `${IMMUTABLE_UNACCENT_FUNCTION}(coalesce("b"."title", '') || ' ' || coalesce("b"."sku", ''))`,
+    )
+    expect(buildAccentInsensitiveSearchExpression(['title'], 'catalog_products')).toBe(
+      `${IMMUTABLE_UNACCENT_FUNCTION}(coalesce("catalog_products"."title", ''))`,
+    )
+  })
+
+  it.each(['', '1bad', 'b; drop table users', 'b"x', 'public.b', 'b space'])(
+    'rejects invalid tableAlias %j with TypeError',
+    (badAlias) => {
+      expect(() => buildAccentInsensitiveSearchExpression(['title'], badAlias)).toThrow(TypeError)
+    },
+  )
+
+  it.each(['', '1col', 'title; drop table users', 'title"x', 'b.title'])(
+    'rejects invalid column name %j with TypeError',
+    (badColumn) => {
+      expect(() => buildAccentInsensitiveSearchExpression([badColumn])).toThrow(TypeError)
+    },
+  )
+
   it('unaccents the bound pattern with the same function, so both sides of the comparison match', () => {
     expect(buildAccentInsensitivePatternSql()).toBe(`${IMMUTABLE_UNACCENT_FUNCTION}(?)`)
   })

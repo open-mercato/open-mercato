@@ -47,3 +47,7 @@ export function filterSelectableSystemEntityIds(entityIds: Iterable<string>): st
 export function isReservedSystemEntityType(entityId: string): boolean {
   return RESERVED_SYSTEM_ENTITY_TYPES.has(entityId)
 }
+
+export function getReservedSystemEntityTypes(): readonly string[] {
+  return Array.from(RESERVED_SYSTEM_ENTITY_TYPES)
+}

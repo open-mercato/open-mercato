@@ -8,7 +8,7 @@ import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ScheduledJob } from '../../../../data/entities.js'
 import { listScheduleExecutionHistory } from '../../../../lib/executionHistory.js'
-import { resolveScheduleAccess } from '../../../../lib/scheduleAccess.js'
+import { resolveScheduleAccess, resolveScheduleRequestScope } from '../../../../lib/scheduleAccess.js'
 import { listScheduleExecutions } from '../../../../lib/triggerProviderOps.js'
 import { resolveSchedulerTriggerSelection } from '../../../../../../trigger-provider/runtime.js'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -42,6 +42,12 @@ export async function GET(
   const em = container.resolve<EntityManager>('em')
 
   try {
+    const { auth: scopedAuth, organizationScope } = await resolveScheduleRequestScope({
+      container,
+      auth,
+      request: req,
+    })
+
     // Load by id alone, then apply isolation to the loaded row. Folding the actor's
     // tenant/org into the lookup would make every system-scoped schedule unmatchable.
     const schedule = await em.findOne(ScheduledJob, { id: scheduleId, deletedAt: null })
@@ -50,7 +56,7 @@ export async function GET(
       return NextResponse.json({ error: translate('scheduler.error.not_found', 'Schedule not found') }, { status: 404 })
     }
 
-    const access = resolveScheduleAccess(schedule, auth)
+    const access = resolveScheduleAccess(schedule, scopedAuth, organizationScope)
     if (access === 'not_found') {
       return NextResponse.json({ error: translate('scheduler.error.not_found', 'Schedule not found') }, { status: 404 })
     }
@@ -66,7 +72,6 @@ export async function GET(
         const { providerId } = resolveSchedulerTriggerSelection()
         usesPostgresOccurrences = providerId === 'open-mercato/postgres'
           || providerId === '@open-mercato/scheduler-provider-postgres'
-          || providerId === '@open-mercato/scheduler-trigger-postgres'
       } catch {
         usesPostgresOccurrences = false
       }

@@ -16,6 +16,8 @@ import {
 } from '../../../../../lib/security'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
+  createReservedPartitionDeniedResponse,
+  hasReservedStoragePartitionTarget,
   mapStorageProviderHttpError,
   resolveStorageProviderRequest,
 } from '../../../../../lib/storage-provider-http'
@@ -52,6 +54,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   })
   if (!parsed.success) {
     return NextResponse.json({ error: t('attachments.storageProviders.errors.invalidRequest', 'Object key is required.') }, { status: 400 })
+  }
+  if (hasReservedStoragePartitionTarget({ namespace: parsed.data.namespace, key: parsed.data.key })) {
+    return createReservedPartitionDeniedResponse(t)
   }
 
   const forceDownload = parseBooleanWithDefault(parsed.data.download, true)

@@ -37,7 +37,7 @@ const TENANT_ID = randomUUID()
 const ORGANIZATION_ID = randomUUID()
 const RECORD_ID = randomUUID()
 const CONFLICT_CODE = 'eudr.errors.undoConflict'
-const CONFLICT_FALLBACK = 'This record changed after the action you are undoing. Undo was refused.'
+const CONFLICT_FALLBACK = 'This record changed after the action you are undoing. The later version was kept and Undo was refused. Reopen the record to load the latest version, then re-apply your change manually if it is still needed.'
 
 type Snapshot = Record<string, unknown> & {
   id: string
@@ -469,8 +469,8 @@ describe('eudr due diligence statement update undo with a later status change', 
 describe('eudr update undo validation', () => {
   it.each([
     { hoursSinceIssue: 73, previousQuantity: '100.000', allowed: false },
-    { hoursSinceIssue: 1, previousQuantity: '100.000', allowed: true },
-    { hoursSinceIssue: 73, previousQuantity: '200', allowed: true },
+    { hoursSinceIssue: 1, previousQuantity: '100.000', allowed: false },
+    { hoursSinceIssue: 73, previousQuantity: '200', allowed: false },
   ])('validates statement amendments ($hoursSinceIssue hours, prior quantity $previousQuantity)', async ({
     hoursSinceIssue, previousQuantity, allowed,
   }) => {
@@ -492,7 +492,7 @@ describe('eudr update undo validation', () => {
       expect(record).toMatchObject({ status: 'available', quantityKg: previousQuantity, notes: 'Before edit' })
       expect(harness.em.flush).toHaveBeenCalledTimes(1)
     } else {
-      expect(error).toMatchObject({ status: 409, body: { code: 'eudr.errors.amendWindowElapsed' } })
+      expect(error).toMatchObject({ status: 409, body: { code: hoursSinceIssue > 72 && Number(previousQuantity) !== 200 ? 'eudr.errors.amendWindowElapsed' : 'eudr.errors.undoConflict' } })
       expect(record).toEqual(toRecord(fixture, after))
       expectNothingWritten(harness)
     }

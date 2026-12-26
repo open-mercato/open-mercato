@@ -6,6 +6,9 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { Cart, CartLine, CartMergeLog, CartPromotionApplication } from '../data/entities'
 import { emitCartEvent } from '../events'
 import { isCartLineMutationLockTimeoutError, withCartLineMutationLock } from './lineMutationLock'
+import { DEFAULT_APPROVAL_EXPIRY_DAYS } from './approvalGate'
+import type { CartApprovalService } from './approvalGate'
+import { settleCartApproval, withdrawPendingCartApproval } from './approvalLifecycle'
 import { DAY_MS, PURGE_RETENTION_DAYS, resolveCartInactivityWindowMs } from './sweepConfig'
 
 const logger = createLogger('cart')
@@ -31,6 +34,20 @@ export type CartCodeServiceLike = {
 export type CartSweepOptions = {
   /** Releases each transitioned basket's code reservations by `cartId`. Without it the sweep releases nothing. */
   codeService?: CartCodeServiceLike | null
+  /** §9a.4: expiry and purge withdraw a basket's pending approval through it. Without it they withdraw nothing. */
+  approvalService?: Pick<CartApprovalService, 'withdrawApproval'> | null
+  /** §9a.5: the tenant's approval expiry; an `awaiting_approval_since` older than it plus 24 h is stale. Default 14. */
+  approvalExpiryDays?: number
+}
+
+const AWAITING_APPROVAL_STALE_MARGIN_MS = DAY_MS
+
+/** §9a.5 (I10): the instant before which an `awaiting_approval_since` no longer protects a basket. */
+export function resolveAwaitingApprovalStaleCutoff(now: Date, approvalExpiryDays?: number): Date {
+  const days = typeof approvalExpiryDays === 'number' && Number.isFinite(approvalExpiryDays) && approvalExpiryDays > 0
+    ? approvalExpiryDays
+    : DEFAULT_APPROVAL_EXPIRY_DAYS
+  return new Date(now.getTime() - days * DAY_MS - AWAITING_APPROVAL_STALE_MARGIN_MS)
 }
 
 const CODE_RELEASE_FAILED = 'cart.code_reservation_release_failed'
@@ -217,6 +234,10 @@ async function emitCartLifecycleEvent(
  * `options.codeService` is set (§12, K11), then `cart.cart.abandoned` carries the K9 payload (§11): ids
  * and counts only, `hasEmail` instead of the address. The line count and the code ids cost one query
  * each per page.
+ *
+ * §9a.5 (K5, I10): a basket awaiting approval is skipped while its `awaiting_approval_since` is newer than
+ * the approval expiry plus 24 h. The update repeats that predicate, so a flag set after the read is never
+ * abandoned, and clears a stale flag in the same write.
  */
 export async function sweepAbandonedCarts(
   em: EntityManager,
@@ -226,13 +247,25 @@ export async function sweepAbandonedCarts(
 ): Promise<CartSweepResult> {
   const codeService = options.codeService ?? null
   const cutoff = new Date(now.getTime() - resolveCartInactivityWindowMs())
+  const notAwaitingApproval: FilterQuery<Cart> = {
+    $or: [
+      { awaitingApprovalSince: null },
+      { awaitingApprovalSince: { $lt: resolveAwaitingApprovalStaleCutoff(now, options.approvalExpiryDays) } },
+    ],
+  }
   let transitioned = 0
 
   for (let page = 0; page < MAX_PAGES_PER_TICK; page += 1) {
     const candidates = await findWithDecryption(
       em,
       Cart,
-      { tenantId: scope.tenantId, kind: 'basket' as const, status: 'active' as const, lastActivityAt: { $lt: cutoff } },
+      {
+        tenantId: scope.tenantId,
+        kind: 'basket' as const,
+        status: 'active' as const,
+        lastActivityAt: { $lt: cutoff },
+        ...notAwaitingApproval,
+      },
       { limit: SWEEP_PAGE_SIZE, orderBy: { id: 'ASC' } },
       { tenantId: scope.tenantId },
     )
@@ -241,8 +274,8 @@ export async function sweepAbandonedCarts(
     const ids = candidates.map((cart) => cart.id)
     const affected = await em.nativeUpdate(
       Cart,
-      { id: { $in: ids }, tenantId: scope.tenantId, kind: 'basket', status: 'active' },
-      { status: 'abandoned', resolvedAt: now, updatedAt: now },
+      { id: { $in: ids }, tenantId: scope.tenantId, kind: 'basket', status: 'active', ...notAwaitingApproval },
+      { status: 'abandoned', resolvedAt: now, updatedAt: now, awaitingApprovalSince: null },
     )
     if (affected === 0) break
 
@@ -285,6 +318,8 @@ export async function sweepAbandonedCarts(
  *
  * With `options.codeService`, each expired basket's code reservations are released by `cartId` after the
  * transition and before its event (§12, K11). The `cart.cart.expired` payload stays `{ cartId }`.
+ * With `options.approvalService`, each expired basket's pending approval is withdrawn (`cart_expired`) and its
+ * flag cleared, best effort (§9a.4).
  */
 export async function sweepExpiredCarts(
   em: EntityManager,
@@ -293,6 +328,7 @@ export async function sweepExpiredCarts(
   options: CartSweepOptions = {},
 ): Promise<CartSweepResult> {
   const codeService = options.codeService ?? null
+  const approvalService = options.approvalService ?? null
   let transitioned = 0
 
   for (let page = 0; page < MAX_PAGES_PER_TICK; page += 1) {
@@ -342,6 +378,7 @@ export async function sweepExpiredCarts(
     )
     for (const cart of transitionedCarts) {
       if (codeService) await releaseCodeIds(em, codeService, cart, codeIdsByCartId.get(cart.id) ?? [], 'cart:expire')
+      if (approvalService) await settleCartApproval(approvalService, em, cart, 'cart_expired')
       await emitCartLifecycleEvent(
         'cart.cart.expired',
         { cartId: cart.id },
@@ -626,7 +663,9 @@ export async function purgeExpiredCarts(
   em: EntityManager,
   scope: CartSweepScope,
   now: Date = new Date(),
+  options: Pick<CartSweepOptions, 'approvalService'> = {},
 ): Promise<CartSweepResult> {
+  const approvalService = options.approvalService ?? null
   const cutoff = new Date(now.getTime() - PURGE_RETENTION_DAYS * DAY_MS)
   const base: FilterQuery<Cart> = {
     tenantId: scope.tenantId,
@@ -685,6 +724,7 @@ export async function purgeExpiredCarts(
       // (review finding — mirrors the abandon/expire sweeps' same race). A page tops out at
       // `SWEEP_PAGE_SIZE`, so the extra round trips stay bounded.
       for (const cart of purgeable) {
+        if (approvalService && cart.kind === 'basket') await withdrawPendingCartApproval(approvalService, cart, 'cart_purged')
         const affected = await em.nativeDelete(Cart, { id: cart.id, tenantId: scope.tenantId })
         if (affected === 0) continue
         await emitCartLifecycleEvent(

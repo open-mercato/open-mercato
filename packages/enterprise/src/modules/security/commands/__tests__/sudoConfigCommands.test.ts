@@ -9,6 +9,7 @@ import { captureSudoConfigSnapshot } from '../sudoConfig.shared'
 jest.mock('../../events', () => ({ emitSecurityEvent: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (em: EntityManager, ...[entity, where, options]: Parameters<EntityManager['findOne']>) => em.findOne(entity, where, options),
+  findWithDecryption: (em: EntityManager, ...[entity, where, options]: Parameters<EntityManager['find']>) => em.find(entity, where, options),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -192,7 +193,10 @@ describe('sudo config commands through the command bus', () => {
 
   function buildBusContext(commandId: string, input: unknown) {
     const record = buildRecord({ id: configId, tenantId, targetIdentifier: 'security.admin.mfa.reset' })
-    const em = createContext([record]).em
+    const em = {
+      ...createContext([record]).em,
+      find: jest.fn(async () => [] as Array<{ id: string; ancestorIds?: string[] }>),
+    }
     const tx = { ...em, findOne: jest.fn(em.findOne), flush: jest.fn().mockResolvedValue(undefined) }
     const entityManager = {
       ...em,
@@ -229,6 +233,13 @@ describe('sudo config commands through the command bus', () => {
       loadAcl: jest.fn(async (): Promise<{ isSuperAdmin: boolean; organizations: string[] | null }> => ({
         isSuperAdmin: false,
         organizations: null,
+      })),
+      resolveFeatureOrganizationAccess: jest.fn(async (): Promise<{
+        unrestricted: boolean
+        filterOrganizationIds: (organizations: readonly { id: string; ancestorIds?: readonly string[] | null }[]) => string[]
+      }> => ({
+        unrestricted: true,
+        filterOrganizationIds: (organizations) => organizations.map((organization) => organization.id),
       })),
     }
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
@@ -380,30 +391,53 @@ describe('sudo config commands through the command bus', () => {
     expect(tx.flush).toHaveBeenCalledTimes(1)
   })
 
-  test.each(commands)('$commandId passes the actor organization restriction to the service', async ({ commandId, serviceMethod, input }) => {
-    const { ctx, record, service, rbacService } = buildBusContext(commandId, input)
+  test.each(commands)('$commandId passes the actor organization restriction to the service even when combined ACL is unrestricted', async ({ commandId, serviceMethod, input }) => {
+    const { ctx, em, record, service, rbacService } = buildBusContext(commandId, input)
     const orgId = '33333333-3333-4333-8333-333333333333'
+    const otherOrgId = '44444444-4444-4444-8444-444444444444'
     record.organizationId = orgId
     ctx.auth = { sub: 'user-1', tenantId, orgId }
-    rbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: [orgId] })
+    em.find.mockResolvedValue([
+      { id: orgId, ancestorIds: [] },
+      { id: otherOrgId, ancestorIds: [] },
+    ])
+    // Combined ACL reports organizations: null because of an unrestricted companion role (e.g. employee).
+    rbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: null })
+    rbacService.resolveFeatureOrganizationAccess.mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: (organizations) => organizations
+        .filter((organization) => organization.id === orgId)
+        .map((organization) => organization.id),
+    })
 
     await new CommandBus().execute(commandId, { input, ctx, skipCacheInvalidation: true })
 
-    expect(rbacService.loadAcl).toHaveBeenCalledWith('user-1', { tenantId, organizationId: orgId })
+    expect(rbacService.resolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+      'user-1',
+      ['security.sudo.manage'],
+      { tenantId },
+    )
     const calls = service[serviceMethod].mock.calls as unknown[][]
     const scope = serviceMethod === 'writeConfig' ? calls[0][1] : calls[0][calls[0].length - 1]
     expect(scope).toEqual({
       tenantId,
-      organizationId: orgId,
+      organizationId: null,
       isSuperAdmin: false,
       allowedOrganizationIds: [orgId],
     })
   })
 
   test.each(commands.slice(1))('$commandId restricts its pre-write snapshot to the authenticated scope', async ({ commandId, serviceMethod, input }) => {
-    const { ctx, em, logs, service } = buildBusContext(commandId, input)
+    const { ctx, em, logs, service, rbacService } = buildBusContext(commandId, input)
     const orgId = '33333333-3333-4333-8333-333333333333'
     ctx.auth = { sub: 'user-1', tenantId, orgId }
+    em.find.mockResolvedValue([{ id: orgId, ancestorIds: [] }])
+    rbacService.resolveFeatureOrganizationAccess.mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: (organizations) => organizations
+        .filter((organization) => organization.id === orgId)
+        .map((organization) => organization.id),
+    })
     em.findOne.mockResolvedValueOnce(null)
 
     await expect(new CommandBus().execute(commandId, { input, ctx, skipCacheInvalidation: true }))
@@ -414,15 +448,61 @@ describe('sudo config commands through the command bus', () => {
       deletedAt: null,
       tenantId,
       isDeveloperDefault: false,
-      $or: [{ organizationId: null }, { organizationId: orgId }],
+      $or: [{ organizationId: null }, { organizationId: { $in: [orgId] } }],
     }, { refresh: true })
     expect(service[serviceMethod]).not.toHaveBeenCalled()
     expect(logs.log).not.toHaveBeenCalled()
   })
 
-  test.each(writeCommands)('$commandId denies restricted tenant-wide writes before locking or side effects', async ({ commandId, input }) => {
-    const { ctx, record, tx, logs, service, rbacService } = buildBusContext(commandId, input)
-    rbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: ['org-1'] })
+  test.each(writeCommands)('$commandId rejects missing ctx.auth.sub with 401 before touching persistence', async ({ commandId, input }) => {
+    const { ctx, em, logs, service } = buildBusContext(commandId, input)
+    ctx.auth = { sub: '', tenantId, orgId: null }
+
+    await expect(new CommandBus().execute(commandId, {
+      input,
+      ctx,
+      skipCacheInvalidation: true,
+    })).rejects.toMatchObject({ status: 401 })
+
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(service.writeConfig).not.toHaveBeenCalled()
+    expect(logs.log).not.toHaveBeenCalled()
+  })
+
+  test('unrestricted sudo admin with home orgB can write a sudo config for orgA', async () => {
+    const orgA = '44444444-4444-4444-8444-444444444444'
+    const orgB = '33333333-3333-4333-8333-333333333333'
+    const { ctx, record, service } = buildBusContext('security.sudo.config.update', {
+      id: configId,
+      data: { isEnabled: false },
+    })
+    record.organizationId = orgA
+    ctx.auth = { sub: 'user-1', tenantId, orgId: orgB }
+
+    await expect(new CommandBus().execute('security.sudo.config.update', {
+      input: { id: configId, data: { isEnabled: false } },
+      ctx,
+      skipCacheInvalidation: true,
+    })).resolves.toMatchObject({ result: { ok: true } })
+
+    expect(service.writeConfig).toHaveBeenCalledWith(
+      configId,
+      { tenantId, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: null },
+      expect.anything(),
+      expect.anything(),
+    )
+  })
+
+  test.each(writeCommands)('$commandId denies restricted tenant-wide writes before locking or side effects even with an unrestricted companion role', async ({ commandId, input }) => {
+    const { ctx, em, record, tx, logs, service, rbacService } = buildBusContext(commandId, input)
+    em.find.mockResolvedValue([{ id: 'org-1', ancestorIds: [] }])
+    rbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: null })
+    rbacService.resolveFeatureOrganizationAccess.mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: (organizations) => organizations
+        .filter((organization) => organization.id === 'org-1')
+        .map((organization) => organization.id),
+    })
     const before = captureSudoConfigSnapshot(record)
     jest.mocked(emitSecurityEvent).mockClear()
 

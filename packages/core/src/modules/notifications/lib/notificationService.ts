@@ -1140,12 +1140,21 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 }
 
 /**
- * Helper to create notification service from a DI container.
- * Use this in API routes and commands to avoid DI resolution issues.
+ * Prefer the scoped service while supporting containers without the module or command bus.
  */
 export function resolveNotificationService(container: {
   resolve: (name: string) => unknown
 }): NotificationService {
+  try {
+    const registered = container.resolve('notificationService') as NotificationService | undefined
+    if (registered) return registered
+  } catch (error) {
+    const missingDependency = error instanceof Error
+      && error.name === 'AwilixResolutionError'
+      && /^Could not resolve '(notificationService|commandBus)'\./.test(error.message)
+    if (!missingDependency) throw error
+  }
+
   const em = container.resolve('em') as EntityManager
   const eventBus = container.resolve('eventBus') as { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> }
 

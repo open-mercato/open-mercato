@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 
 jest.mock('@/bootstrap-api', () => ({
   bootstrap: jest.fn(),
@@ -61,6 +62,7 @@ describe('checkAuthorization effective organization', () => {
   beforeEach(() => {
     resolveFeatureCheckContextMock.mockReset()
     rbacMock.userHasAllFeatures.mockClear()
+    rbacMock.loadAcl.mockClear()
   })
 
   it('binds the route feature context without an adjustment', async () => {
@@ -96,13 +98,23 @@ describe('checkAuthorization effective organization', () => {
     expect(getRouteFeatureContext(request)?.organizationAdjusted).toBe(true)
   })
 
-  it('rejects an organization outside the scope with 403', async () => {
+  it('rejects an organization outside the scope with 403 without reloading ACL or logging denial details', async () => {
     mockFeatureContext({ outsideScope: true })
+    const debugSpy = jest.spyOn(createLogger('api'), 'debug').mockImplementation(() => {})
+    const warnSpy = jest.spyOn(createLogger('api'), 'warn').mockImplementation(() => {})
 
-    const response = await checkAuthorization({ requireFeatures: ['example.view'] }, buildAuth(), buildRequest('GET'))
+    try {
+      const response = await checkAuthorization({ requireFeatures: ['example.view'] }, buildAuth(), buildRequest('GET'))
 
-    expect(response?.status).toBe(403)
-    await expect(response?.json()).resolves.toMatchObject({ code: 'ORGANIZATION_OUTSIDE_SCOPE' })
-    expect(rbacMock.userHasAllFeatures).not.toHaveBeenCalled()
+      expect(response?.status).toBe(403)
+      await expect(response?.json()).resolves.toMatchObject({ code: 'ORGANIZATION_OUTSIDE_SCOPE' })
+      expect(rbacMock.userHasAllFeatures).not.toHaveBeenCalled()
+      expect(rbacMock.loadAcl).not.toHaveBeenCalled()
+      expect(debugSpy).not.toHaveBeenCalled()
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      debugSpy.mockRestore()
+      warnSpy.mockRestore()
+    }
   })
 })

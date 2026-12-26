@@ -10,6 +10,7 @@ import {
   AKENEO_DELETE_IMPORTED_PRODUCTS_QUEUE,
   findAkeneoImportedProductIds,
 } from '../../lib/delete-imported-products'
+import { resolveAkeneoRouteOrganizationId } from '../../lib/request-scope'
 
 const requestSchema = z.object({
   confirm: z.literal(true),
@@ -22,7 +23,7 @@ const responseSchema = z.object({
 })
 
 export const metadata = {
-  POST: { requireAuth: true, requireFeatures: ['data_sync.configure'] },
+  POST: { requireAuth: true, requireFeatures: ['data_sync.configure', 'catalog.products.manage'] },
 }
 
 export const openApi = {
@@ -32,7 +33,7 @@ export const openApi = {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json(responseSchema.parse({
       ok: false,
       progressJobId: null,
@@ -50,10 +51,14 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
+
   const em = container.resolve('em') as EntityManager
   const progressService = container.resolve('progressService') as ProgressService
   const scope = {
-    organizationId: auth.orgId,
+    organizationId,
     tenantId: auth.tenantId,
     userId: auth.sub,
   }
@@ -81,7 +86,7 @@ export async function POST(req: Request) {
     },
     {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub,
     },
   )

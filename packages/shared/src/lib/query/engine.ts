@@ -1,6 +1,12 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from './not-ilike'
+import {
+  assertAccentSearchColumnsExist,
+  assertSearchRelevanceColumnsExist,
+  buildAccentSearchPredicate,
+  buildSearchRelevanceOrderExpressions,
+} from './accent-search'
 import { isReadReplicaEligible, runReadWithFallback } from '../db/read-routing'
-import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
+import type { AccentSearchPredicate, QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, SearchRelevanceOrder, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type ExpressionBuilder, type Kysely, sql, type RawBuilder } from 'kysely'
@@ -45,7 +51,7 @@ import {
 import { buildContainmentPatterns } from '../search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '../search/tokenContainment'
 import { fieldNameCandidates } from './encrypted-sort'
-import { buildArrayBoundListPredicate } from './array-bound-list'
+import { buildArrayBoundListPredicate, normalizeMembership } from './array-bound-list'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { isEncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
 import {
@@ -73,7 +79,7 @@ import {
   resolveEncryptedSortMaxRows,
   selectSortedPage,
 } from './encrypted-sort'
-import { resolveListCountCap } from './count-cap'
+import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from './count-cap'
 import { registerExportContinuation, type ExportPage } from './export-continuation'
 import type { ScopedIdRead } from './scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
@@ -683,6 +689,16 @@ export class BasicQueryEngine implements QueryEngine {
     if (!skipAutoScope && !await this.columnExists(table, 'tenant_id') && !await this.columnExists(table, 'organization_id')) {
       throw new Error('[internal] QueryEngine: unscoped base table requires explicit scope opt-out')
     }
+    for (const filter of normalizedFilters) {
+      if (filter.op === 'accent_search') {
+        const payload = filter.value as AccentSearchPredicate
+        await assertAccentSearchColumnsExist(payload.columns, (col) => this.columnExists(table, col))
+      }
+    }
+    const validatedPreferredSearchOrder: SearchRelevanceOrder | null = opts.preferredSearchOrder
+      ? await assertSearchRelevanceColumnsExist(opts.preferredSearchOrder, (col) => this.columnExists(table, col))
+      : null
+    const baseTableQualifier = table.split('.').pop() ?? table
 
     const resolvedJoins = resolveJoins(
       table,
@@ -1285,6 +1301,11 @@ export class BasicQueryEngine implements QueryEngine {
       if (rootAccessPredicate) q = q.where(rootAccessPredicate)
 
       for (const filter of regularBaseFilters) {
+        if (filter.op === 'accent_search') {
+          const payload = filter.value as AccentSearchPredicate
+          q = q.where(buildAccentSearchPredicate(payload.columns, payload.term, baseTableQualifier))
+          continue
+        }
         const fieldName = String(filter.field)
         let qualified = filter.qualified ?? null
         if (!qualified) {
@@ -1338,6 +1359,14 @@ export class BasicQueryEngine implements QueryEngine {
           const predicate = groupedJoinPredicates.get(groupId)
           const resolved: ResolvedOrClause[] = predicate ? [{ kind: 'predicate', expression: predicate }] : []
           for (const filter of groupFilters) {
+            if (filter.op === 'accent_search') {
+              const payload = filter.value as AccentSearchPredicate
+              resolved.push({
+                kind: 'predicate',
+                expression: buildAccentSearchPredicate(payload.columns, payload.term, baseTableQualifier),
+              })
+              continue
+            }
             const field = String(filter.field)
             if (field.startsWith('cf:')) {
               resolved.push({ kind: 'cf', key: field.slice(3), op: filter.op, value: filter.value })
@@ -1869,12 +1898,23 @@ export class BasicQueryEngine implements QueryEngine {
       const preferredIdOrder = !isCountProjection && !requiresPlaintextSort && Array.isArray(opts.preferredIdOrder) && opts.preferredIdOrder.length > 0
         ? opts.preferredIdOrder
         : null
+      const preferredSearchOrder = !isCountProjection && !requiresPlaintextSort && !preferredIdOrder
+        && validatedPreferredSearchOrder && validatedPreferredSearchOrder.term.trim().length > 0
+        ? validatedPreferredSearchOrder
+        : null
       if (preferredIdOrder) {
         q = q.leftJoin(
           sql`unnest(${sql.val(preferredIdOrder)}::text[]) WITH ORDINALITY AS _om_id_order(_id, _pos)` as any,
           (join: any) => join.on(sql`_om_id_order._id = (${sql.ref(qualify('id'))})::text`),
         )
         q = q.orderBy(hasJoinedAggregates ? sql`min(_om_id_order._pos) asc nulls last` : sql`_om_id_order._pos asc nulls last`)
+        q = q.orderBy(qualify('id'), 'asc' as any)
+      } else if (preferredSearchOrder) {
+        const { rankExpr, tiebreakExpr } = buildSearchRelevanceOrderExpressions(preferredSearchOrder, qualify, {
+          wrapAggregate: hasJoinedAggregates,
+        })
+        q = q.orderBy(rankExpr, 'asc' as any)
+        q = q.orderBy(tiebreakExpr, 'asc' as any)
         q = q.orderBy(qualify('id'), 'asc' as any)
       } else {
         for (const s of isCountProjection ? [] : resolvedSorts) {
@@ -1951,20 +1991,30 @@ export class BasicQueryEngine implements QueryEngine {
     // `count(*)` needs no DISTINCT (completing #2227) and — when the cap is
     // active — the LIMIT sits on a row-producing inner query with no
     // aggregate/sort barrier below it, so it actually bounds the scan.
-    const runCount = async (): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+    const prepareCount = async () => {
       const countCap = resolveListCountCap()
       const { builder: countShape } = await buildQuery('count')
-      const countQuery = countCap !== null
+      const probe = countCap !== null
         ? db.selectFrom(countShape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
         : countShape
-      const countRow = await countQuery.select(sql<string>`count(*)`.as('count')).executeTakeFirst() as { count: unknown } | undefined
-      const probed = Number((countRow as any)?.count ?? 0)
-      if (countCap !== null && probed > countCap) {
-        return { total: countCap, warning: { entity, cap: countCap } }
+      const countQuery = probe.select(sql<string>`count(*)`.as('count'))
+      const run = async () => {
+        const countRow = await countQuery.executeTakeFirst() as { count: unknown } | undefined
+        return Number(countRow?.count ?? 0)
       }
-      return { total: probed }
+      const result = (probed: number): { total: number; warning?: ListCountCapWarning } => {
+        if (countCap !== null && probed > countCap) {
+          return { total: countCap, warning: { entity, cap: countCap } }
+        }
+        return { total: probed }
+      }
+      return { countQuery, run, result }
     }
-    const counted = rowsOnly && !requiresPlaintextSort && !opts.forceCustomEntityStorage ? null : await runCount()
+    const count = rowsOnly && !requiresPlaintextSort && !opts.forceCustomEntityStorage ? null : await prepareCount()
+    // An uncorrelated scalar retains the independent capped probe and its row-access
+    // predicates. An empty page has no scalar to read, so execute the same probe alone.
+    const inlineCount = count && opts.inlineListCount && !requiresPlaintextSort && !rowsOnly ? count : null
+    let counted = count && !inlineCount ? count.result(await count.run()) : null
 
     const svc = encryptionService
     const activeDecryptTrx = this.getActiveTransaction()
@@ -2093,12 +2143,14 @@ export class BasicQueryEngine implements QueryEngine {
           .filter((row): row is ResultRow => row != null)
       }
     } else {
-      const dataQuery = qFull.limit(pageSize).offset((page - 1) * pageSize)
+      const pageQuery = inlineCount ? qFull.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS)) : qFull
+      const dataQuery = pageQuery.limit(pageSize).offset((page - 1) * pageSize)
       const items = readIds && opts.decryptEncryptedFields === false && requestedFields?.length === 1 && requestedFields[0] === 'id'
         ? (await readIds(db, dataQuery, 'id', async () =>
           (await dataQuery.execute() as ResultRow[]).map((row) => row.id).filter((id): id is string => typeof id === 'string')))
           .map((id) => ({ id }))
         : await dataQuery.execute() as ResultRow[]
+      if (inlineCount) counted = inlineCount.result(takeListCount(items) ?? await inlineCount.run())
       normalizeCfJsonAliases(items)
       stripCfSortAliases(items)
       pagedItems = decryptPayload
@@ -2175,21 +2227,12 @@ export class BasicQueryEngine implements QueryEngine {
         return builder.where(column as any, '<', value as any)
       case 'lte':
         return builder.where(column as any, '<=', value as any)
-      case 'in': {
-        // An empty list ("no id survived validation", #7502) compiles to invalid
-        // SQL (`in ()`) under Kysely/Postgres — short-circuit to a predicate that
-        // never matches instead of letting the driver reject the query.
-        const inValues = Array.isArray(value) ? value : [value]
-        if (inValues.length === 0) return builder.where(sql<boolean>`false`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'in', inValues)
-        return arrayPredicate ? builder.where(arrayPredicate) : builder.where(column as any, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        // Mirrors 'in' above: empty means "exclude nothing".
-        const ninValues = Array.isArray(value) ? value : [value]
-        if (ninValues.length === 0) return builder.where(sql<boolean>`true`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'nin', ninValues)
-        return arrayPredicate ? builder.where(arrayPredicate) : builder.where(column as any, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(op, value)
+        if (constant !== undefined) return builder.where(constant ? sql<boolean>`true` : sql<boolean>`false`)
+        const predicate = buildArrayBoundListPredicate(column, op, values)
+        return predicate ? builder.where(predicate) : builder.where(column as any, operator, values)
       }
       case 'like':
         return builder.where(column as any, 'like', value as any)
@@ -2394,16 +2437,11 @@ export class BasicQueryEngine implements QueryEngine {
       case 'gte': return eb(column, '>=', value)
       case 'lt': return eb(column, '<', value)
       case 'lte': return eb(column, '<=', value)
-      case 'in': {
-        // Mirrors the guard in applyColumnOp above (#7502).
-        const inValues = Array.isArray(value) ? value : [value]
-        if (inValues.length === 0) return eb.val(false)
-        return buildArrayBoundListPredicate(column, 'in', inValues) ?? eb(column, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        const ninValues = Array.isArray(value) ? value : [value]
-        if (ninValues.length === 0) return eb.val(true)
-        return buildArrayBoundListPredicate(column, 'nin', ninValues) ?? eb(column, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(op, value)
+        if (constant !== undefined) return eb.val(constant)
+        return buildArrayBoundListPredicate(column, op, values) ?? eb(column, operator, values)
       }
       case 'like': return eb(column, 'like', value)
       case 'ilike': return eb(column, 'ilike', value)

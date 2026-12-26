@@ -1,11 +1,11 @@
 import { AccessSubjectRequiredError } from '../access/errors'
 import { fieldHookAppliesTo, type AccessScopeFieldHook, type FieldUse } from '../access/types'
 import { normalizeFilters } from './join-utils'
-import type { FilterOp, QueryOptions } from './types'
+import type { AccentSearchPredicate, FilterOp, QueryOptions } from './types'
 
 export type AccessScopeFieldHookResolver = () => AccessScopeFieldHook | null | undefined
 
-const SEARCH_FILTER_OPS: ReadonlySet<FilterOp> = new Set<FilterOp>(['like', 'ilike', 'not_ilike'])
+const SEARCH_FILTER_OPS: ReadonlySet<FilterOp> = new Set<FilterOp>(['like', 'ilike', 'not_ilike', 'accent_search'])
 
 function uniqueFields(fields: readonly string[]): string[] {
   return Array.from(new Set(fields.filter((field) => field.length > 0)))
@@ -16,24 +16,40 @@ export function resolveAccessScopeFieldHook(resolver?: AccessScopeFieldHookResol
   return resolver() ?? null
 }
 
-export function collectQueryFieldUse(opts: Pick<QueryOptions, 'filters' | 'sort'>): FieldUse {
+export function collectQueryFieldUse(opts: Pick<QueryOptions, 'filters' | 'sort' | 'preferredSearchOrder'>): FieldUse {
   const filters = normalizeFilters(opts.filters)
-  const sortFields = (opts.sort ?? []).flatMap((entry) => [entry.field, ...(entry.fallbackFields ?? [])])
+  const sortFields = [
+    ...(opts.sort ?? []).flatMap((entry) => [entry.field, ...(entry.fallbackFields ?? [])]),
+    ...(opts.preferredSearchOrder ? [
+      ...opts.preferredSearchOrder.columns,
+      ...(opts.preferredSearchOrder.tiebreakColumn ? [opts.preferredSearchOrder.tiebreakColumn] : []),
+    ] : []),
+  ]
+  const filterFields = filters.flatMap((filter) =>
+    filter.op === 'accent_search'
+      ? [...(filter.value as AccentSearchPredicate).columns]
+      : [String(filter.field)],
+  )
+  const searchFields = filters
+    .filter((filter) => SEARCH_FILTER_OPS.has(filter.op))
+    .flatMap((filter) =>
+      filter.op === 'accent_search'
+        ? [...(filter.value as AccentSearchPredicate).columns]
+        : [String(filter.field)],
+    )
   return {
-    filter: uniqueFields(filters.map((filter) => String(filter.field))),
+    filter: uniqueFields(filterFields),
     sort: uniqueFields(sortFields.map(String)),
     group: [],
     aggregate: [],
-    search: uniqueFields(filters
-      .filter((filter) => SEARCH_FILTER_OPS.has(filter.op))
-      .map((filter) => String(filter.field))),
+    search: uniqueFields(searchFields),
   }
 }
 
 export async function validateQueryFieldAccess(
   hook: AccessScopeFieldHook | null,
   entityId: string,
-  opts: Pick<QueryOptions, 'filters' | 'sort' | 'accessSubject'>,
+  opts: Pick<QueryOptions, 'filters' | 'sort' | 'preferredSearchOrder' | 'accessSubject'>,
   fallbackGoverns?: (entityId: string) => boolean,
 ): Promise<void> {
   if (!hook || !fieldHookAppliesTo(hook, entityId)) return

@@ -28,6 +28,7 @@ import {
   type ShipmentItemSnapshot,
   buildShipmentItemSnapshots,
 } from '../lib/shipments/snapshots'
+import { isActiveShipmentStatus, isDispatchedShipmentStatus } from '../lib/shipments/status'
 import {
   cloneJson,
   ensureOrganizationScope,
@@ -52,6 +53,10 @@ import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/cur
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import { SHIPMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
+import {
+  enforceSalesDocumentWorkflowPolicy,
+  rejectSalesDocumentWorkflowAction,
+} from '../lib/documentWorkflowPolicy'
 import {
   applyOrderStatusTransitionState,
   emitOrderLifecycleEventsForTransition,
@@ -85,7 +90,8 @@ const ADDRESS_SNAPSHOT_KEY = 'shipmentAddressSnapshot'
  * Whether `amount` settles `grandTotal`. Rows written by the old float math can be
  * one unit of the last amount decimal short, so a total that close still counts as
  * settled. `amountDecimalPlaces` is the order currency's amount precision (4 for
- * fiat); the tolerance shrinks further when either amount carries more decimals.
+ * fiat); the tolerance shrinks further when `grandTotal` carries more decimals,
+ * but never with `amount`'s decimals so coverage stays monotonic in `amount`.
  */
 export function coversGrandTotal(
   amount: DecimalInput,
@@ -94,7 +100,7 @@ export function coversGrandTotal(
 ): boolean {
   const total = toDecimal(grandTotal)
   const covered = toDecimal(amount)
-  const scale = Math.max(amountDecimalPlaces, countDecimalPlaces(total), countDecimalPlaces(covered))
+  const scale = Math.max(amountDecimalPlaces, countDecimalPlaces(total))
   return covered.gte(total.minus(toDecimal(`1e-${scale}`)))
 }
 
@@ -460,7 +466,9 @@ async function assertShipmentOrderStatusAllowed(
 async function recomputeFulfilledQuantities(em: EntityManager, order: SalesOrder): Promise<void> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
   await lockOrderBeforeLines(em, order)
-  const shipments = await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)
+  const shipments = (await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)).filter(
+    (entry) => isDispatchedShipmentStatus(entry.status),
+  )
   const shipmentIds = shipments.map((entry) => entry.id)
   const shipmentItems = shipmentIds.length
     ? await findWithDecryption(em, SalesShipmentItem, { shipment: { $in: shipmentIds } }, {}, scope)
@@ -528,7 +536,9 @@ async function loadShippedTotals(
   excludeShipmentId?: string | null
 ): Promise<Map<string, number>> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
-  const shipments = await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)
+  const shipments = (await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)).filter(
+    (entry) => isActiveShipmentStatus(entry.status),
+  )
   const shipmentIds = shipments
     .map((entry) => entry.id)
     .filter((id) => !excludeShipmentId || id !== excludeShipmentId)
@@ -569,6 +579,7 @@ async function validateShipmentItems(params: {
   items?: ShipmentCreateInput['items']
   excludeShipmentId?: string | null
   lockOrderLines?: boolean
+  checkCapacity?: boolean
 }): Promise<{
   items: Array<{
     orderLineId: string
@@ -578,7 +589,7 @@ async function validateShipmentItems(params: {
   }>
   lineMap: Map<string, SalesOrderLine>
 }> {
-  const { em, order, items, excludeShipmentId, lockOrderLines } = params
+  const { em, order, items, excludeShipmentId, lockOrderLines, checkCapacity = true } = params
   const { translate } = await resolveTranslations()
   if (!items || !items.length) {
     throw new CrudHttpError(400, { error: translate('sales.shipments.items_required', 'Add at least one line to ship.') })
@@ -593,7 +604,7 @@ async function validateShipmentItems(params: {
     scope,
   )
   const lineMap = new Map(orderLines.map((line) => [line.id, line]))
-  const shippedTotals = await loadShippedTotals(em, order, excludeShipmentId)
+  const shippedTotals = checkCapacity ? await loadShippedTotals(em, order, excludeShipmentId) : new Map<string, number>()
   const requestedTotals = new Map<string, number>()
 
   for (const item of items) {
@@ -615,13 +626,15 @@ async function validateShipmentItems(params: {
         ),
       })
     }
-    const lineTotal = toNumber(line.quantity)
-    const alreadyShipped = shippedTotals.get(lineId) ?? 0
-    const nextTotal = (requestedTotals.get(lineId) ?? 0) + quantity
-    if (nextTotal + alreadyShipped - 1e-6 > lineTotal) {
-      throw new CrudHttpError(400, { error: translate('sales.shipments.quantity_exceeded', 'Cannot ship more than the remaining quantity.') })
+    if (checkCapacity) {
+      const lineTotal = toNumber(line.quantity)
+      const alreadyShipped = shippedTotals.get(lineId) ?? 0
+      const nextTotal = (requestedTotals.get(lineId) ?? 0) + quantity
+      if (nextTotal + alreadyShipped - 1e-6 > lineTotal) {
+        throw new CrudHttpError(400, { error: translate('sales.shipments.quantity_exceeded', 'Cannot ship more than the remaining quantity.') })
+      }
+      requestedTotals.set(lineId, nextTotal)
     }
-    requestedTotals.set(lineId, nextTotal)
   }
 
   return {
@@ -678,6 +691,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
       order = await lockAndReloadOrder(tx, order)
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      const workflowPolicy = await enforceSalesDocumentWorkflowPolicy(ctx, order, 'shipment')
       const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
         code: order.currencyCode,
         tenantId: order.tenantId,
@@ -701,6 +715,11 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         items: input.items,
         lockOrderLines: true,
       })
+      const positiveLines = [...lineMap.values()].filter((line) => !line.deletedAt && toNumber(line.quantity) > 0)
+      if (workflowPolicy && positiveLines.length > 0
+        && positiveLines.every((line) => toNumber(line.returnedQuantity) >= toNumber(line.quantity))) {
+        await rejectSalesDocumentWorkflowAction('shipment')
+      }
       const trackingNumbers = parseTrackingNumbers(input.trackingNumbers) ?? null
       const metadata =
         mergeAddressSnapshot(
@@ -990,25 +1009,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       if (isFullyPaid) {
         throw new CrudHttpError(422, { error: translate('sales.shipments.payment_completed', 'Cannot modify shipment: order payment is completed') })
       }
-      const validatedItems = input.items
-        ? await validateShipmentItems({
-            em: tx,
-            order,
-            items: input.items,
-            excludeShipmentId: shipmentEntity.id,
-          })
-        : null
-      const normalizedItems = validatedItems?.items ?? null
-      const lineMap = validatedItems?.lineMap ?? new Map<string, SalesOrderLine>()
       const scope = { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId }
-      if (input.shippingMethodId) {
-        const method = await findOneWithDecryption(tx, SalesShippingMethod, {
-          id: input.shippingMethodId, ...scope, deletedAt: null,
-        }, {}, scope)
-        if (!method) {
-          throw new CrudHttpError(400, { error: translate('sales.documents.detail.shippingMethodInvalid', 'Selected shipping method could not be found.') })
-        }
-      }
       // Resolve the status label BEFORE mutating shipment scalars so this
       // dictionary read does not interleave with (and drop) the pending
       // shipment changeset under MikroORM v7 (SPEC-018 / #2453 class).
@@ -1018,6 +1019,29 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       if (input.statusEntryId && !resolvedShipmentStatus) {
         throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
       }
+      const nextShipmentStatus =
+        resolvedShipmentStatus !== undefined ? resolvedShipmentStatus : shipmentEntity.status ?? null
+      const nextShipmentIsActive = isActiveShipmentStatus(nextShipmentStatus)
+      const validatedItems = input.items
+        ? await validateShipmentItems({
+            em: tx,
+            order,
+            items: input.items,
+            excludeShipmentId: shipmentEntity.id,
+            lockOrderLines: true,
+            checkCapacity: nextShipmentIsActive,
+          })
+        : null
+      const normalizedItems = validatedItems?.items ?? null
+      const lineMap = validatedItems?.lineMap ?? new Map<string, SalesOrderLine>()
+      if (input.shippingMethodId) {
+        const method = await findOneWithDecryption(tx, SalesShippingMethod, {
+          id: input.shippingMethodId, ...scope, deletedAt: null,
+        }, {}, scope)
+        if (!method) {
+          throw new CrudHttpError(400, { error: translate('sales.documents.detail.shippingMethodInvalid', 'Selected shipping method could not be found.') })
+        }
+      }
       await assertShipmentOrderStatusAllowed(tx, order, input.documentStatusEntryId)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
         const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId })
@@ -1025,8 +1049,40 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
           await assertOrderCanBeCancelled(tx, order, {
             shipment: {
               id: shipmentEntity.id,
-              status: resolvedShipmentStatus !== undefined ? resolvedShipmentStatus : shipmentEntity.status ?? null,
+              status: nextShipmentStatus,
             },
+          })
+        }
+      }
+      if (
+        !validatedItems &&
+        input.statusEntryId !== undefined &&
+        !isActiveShipmentStatus(shipmentEntity.status) &&
+        nextShipmentIsActive
+      ) {
+        const existingForReactivation = await findWithDecryption(
+          tx,
+          SalesShipmentItem,
+          { shipment: shipmentEntity },
+          {},
+          scope,
+        )
+        const reactivationItems = existingForReactivation
+          .map((item) => {
+            const orderLineId =
+              typeof item.orderLine === 'string'
+                ? item.orderLine
+                : item.orderLine?.id ?? null
+            return orderLineId ? { orderLineId, quantity: toNumber(item.quantity) } : null
+          })
+          .filter((entry): entry is { orderLineId: string; quantity: number } => Boolean(entry))
+        if (reactivationItems.length) {
+          await validateShipmentItems({
+            em: tx,
+            order,
+            items: reactivationItems,
+            excludeShipmentId: shipmentEntity.id,
+            lockOrderLines: true,
           })
         }
       }

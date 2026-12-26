@@ -38,3 +38,31 @@ describe('customer account search privacy', () => {
     expect(JSON.stringify(source)).not.toContain('private-')
   })
 })
+
+describe('customer account search result URLs', () => {
+  test('resolves customer_user URL to underscored backend route with encoded id', async () => {
+    const config = searchConfig.entities.find((entity) => entity.entityId === 'customer_accounts:customer_user')!
+    expect(await config.resolveUrl!({
+      record: { id: 'user-123' },
+      customFields: {},
+    })).toBe('/backend/customer_accounts/users/user-123')
+
+    expect(await config.resolveUrl!({
+      record: { id: 'user/with spaces?foo=1#bar' },
+      customFields: {},
+    })).toBe('/backend/customer_accounts/users/user%2Fwith%20spaces%3Ffoo%3D1%23bar')
+  })
+
+  test('resolves customer_role URL to underscored backend route without /edit suffix and with encoded id', async () => {
+    const config = searchConfig.entities.find((entity) => entity.entityId === 'customer_accounts:customer_role')!
+    expect(await config.resolveUrl!({
+      record: { id: 'role-456' },
+      customFields: {},
+    })).toBe('/backend/customer_accounts/roles/role-456')
+
+    expect(await config.resolveUrl!({
+      record: { id: 'role/with spaces?foo=1#bar' },
+      customFields: {},
+    })).toBe('/backend/customer_accounts/roles/role%2Fwith%20spaces%3Ffoo%3D1%23bar')
+  })
+})

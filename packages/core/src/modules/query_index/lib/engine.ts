@@ -1,7 +1,14 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from '@open-mercato/shared/lib/query/not-ilike'
+import {
+  assertAccentSearchColumnsExist,
+  assertSearchRelevanceColumnsExist,
+  buildAccentSearchPredicate,
+  buildSearchRelevanceOrderExpressions,
+  validateAccentSearchPredicate,
+} from '@open-mercato/shared/lib/query/accent-search'
 import { isReadReplicaEligible, replicaFallbackReason, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
-import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, FilterOp, Filter, QueryCustomFieldSource, PartialIndexWarning, QueryExtensionsConfig, Sort } from '@open-mercato/shared/lib/query/types'
+import type { AccentSearchPredicate, QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, FilterOp, Filter, QueryCustomFieldSource, PartialIndexWarning, QueryExtensionsConfig, SearchRelevanceOrder, Sort } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -24,7 +31,7 @@ import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-merca
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { canResolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
-import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
+import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext, type CustomEntityDocumentField } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import type { TenantDataEncryptionService, TenantFieldDecryptor } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   DECLINED_ENCRYPTED_SORT_LOG_MESSAGE,
@@ -57,7 +64,7 @@ import { resolveSearchConfig, type SearchConfig } from '@open-mercato/shared/lib
 import { isEncryptedLikeField, resolveEncryptedLikeFieldSet } from '@open-mercato/shared/lib/query/engine'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { buildArrayBoundListPredicate } from '@open-mercato/shared/lib/query/array-bound-list'
+import { buildArrayBoundListPredicate, normalizeMembership } from '@open-mercato/shared/lib/query/array-bound-list'
 import {
   buildSearchTokensSubquery,
   prepareCompactSearchTokenReadContext,
@@ -99,9 +106,8 @@ import {
   resolveEncryptedSortFields,
   resolveEncryptedSortMaxRows,
   selectSortedPage,
-  sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
-import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
+import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from '@open-mercato/shared/lib/query/count-cap'
 import { queryExportContinuation, registerExportContinuation, type ExportPage } from '@open-mercato/shared/lib/query/export-continuation'
 import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
@@ -926,6 +932,16 @@ export class HybridQueryEngine implements QueryEngine {
 
       if (!opts.tenantId) throw new Error('QueryEngine: tenantId is required')
 
+      for (const filter of normalizedFilters) {
+        if (filter.op === 'accent_search') {
+          const payload = filter.value as AccentSearchPredicate
+          await assertAccentSearchColumnsExist(payload.columns, (col) => columns.has(col))
+        }
+      }
+      const validatedPreferredSearchOrder: SearchRelevanceOrder | null = opts.preferredSearchOrder
+        ? await assertSearchRelevanceColumnsExist(opts.preferredSearchOrder, (col) => columns.has(col))
+        : null
+
       const resolvedJoinsConfig = resolveJoins(
         baseTable,
         [...(opts.joins ?? []), ...buildFilterableCustomFieldJoins(opts.customFieldSources)],
@@ -1495,6 +1511,11 @@ export class HybridQueryEngine implements QueryEngine {
       const applyRegularBaseFilters = (q: AnyBuilder): AnyBuilder => {
         let next = q
         for (const filter of regularBaseFilters) {
+          if (filter.op === 'accent_search') {
+            const payload = filter.value as AccentSearchPredicate
+            next = next.where(buildAccentSearchPredicate(payload.columns, payload.term, 'b'))
+            continue
+          }
           const fieldName = String(filter.field)
           const baseField = resolveBaseColumn(fieldName)
           if (!baseField) {
@@ -1702,6 +1723,7 @@ export class HybridQueryEngine implements QueryEngine {
       // DISTINCT or GROUP BY, and an outer LIMIT actually bounds the scan (no
       // blocking aggregate between the LIMIT and the scan).
       const isRowsetDependentFilter = (filter: BaseFilter): boolean => {
+        if (filter.op === 'accent_search') return false
         const baseField = resolveBaseColumn(String(filter.field))
         if (!baseField) return true
         // Token search may probe joined sources' record ids, which only exist
@@ -1732,6 +1754,11 @@ export class HybridQueryEngine implements QueryEngine {
       const applyCountShape = async (q: AnyBuilder): Promise<AnyBuilder> => {
         let next = applyBaseScope(q)
         for (const filter of outerRegularFilters) {
+          if (filter.op === 'accent_search') {
+            const payload = filter.value as AccentSearchPredicate
+            next = next.where(buildAccentSearchPredicate(payload.columns, payload.term, 'b'))
+            continue
+          }
           const baseField = resolveBaseColumn(String(filter.field))
           if (!baseField) continue
           next = this.applyColumnFilter(next, qualify(baseField), filter, {
@@ -1832,6 +1859,13 @@ export class HybridQueryEngine implements QueryEngine {
           next = next.orderBy(qualify('id'), SortDir.Asc)
           return next
         }
+        if (validatedPreferredSearchOrder && validatedPreferredSearchOrder.term.trim().length > 0) {
+          const { rankExpr, tiebreakExpr } = buildSearchRelevanceOrderExpressions(validatedPreferredSearchOrder, qualify)
+          next = next.orderBy(rankExpr, SortDir.Asc)
+          next = next.orderBy(tiebreakExpr, SortDir.Asc)
+          next = next.orderBy(qualify('id'), SortDir.Asc)
+          return next
+        }
         for (const s of resolvedSorts) {
           const fieldName = String(s.field)
           if (fieldName.startsWith('cf:')) {
@@ -1877,7 +1911,7 @@ export class HybridQueryEngine implements QueryEngine {
       // timing so operators can keep telling the two shapes apart.
       // TODO(2026-08-12): remove `canOptimizeCount` once the shape convergence
       // has soaked (tracked in the #4552 spec as the Phase 2 follow-up).
-      const runBoundedCount = async (wasOptimizable: boolean): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+      const prepareCount = async () => {
         const countCap = resolveListCountCap()
         const countRoot = db.selectFrom(`${baseTable} as b` as any)
         const shape = await applyCountShape(countRoot)
@@ -1886,25 +1920,31 @@ export class HybridQueryEngine implements QueryEngine {
               .selectFrom(shape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
               .select(sql<string>`count(*)`.as('count'))
           : shape.select(sql<string>`count(*)`.as('count'))
-        if (debugEnabled && sqlDebugEnabled) {
-          const compiled = countQuery.compile()
-          this.debug('query:sql:count', { entity, sql: compiled.sql, bindings: compiled.parameters })
+        const run = async () => {
+          if (debugEnabled && sqlDebugEnabled) {
+            const compiled = countQuery.compile()
+            this.debug('query:sql:count', { entity, sql: compiled.sql, bindings: compiled.parameters })
+          }
+          const countRow = await this.captureSqlTiming(
+            'query:sql:count', entity,
+            () => countQuery.executeTakeFirst(),
+            { optimized: canOptimizeCount }, profiler,
+          )
+          return this.parseCount(countRow)
         }
-        const countRow = await this.captureSqlTiming(
-          'query:sql:count', entity,
-          () => countQuery.executeTakeFirst(),
-          { optimized: wasOptimizable }, profiler,
-        )
-        const probed = this.parseCount(countRow)
-        if (countCap !== null && probed > countCap) {
-          return { total: countCap, warning: { entity, cap: countCap } }
+        const result = (probed: number): { total: number; warning?: ListCountCapWarning } => {
+          if (countCap !== null && probed > countCap) {
+            return { total: countCap, warning: { entity, cap: countCap } }
+          }
+          return { total: probed }
         }
-        return { total: probed }
+        return { countQuery, run, result }
       }
-
-      const counted = rowsOnly && !requiresPlaintextSort && !partialIndexWarning
-        ? null
-        : await runBoundedCount(canOptimizeCount)
+      const count = rowsOnly && !requiresPlaintextSort && !partialIndexWarning ? null : await prepareCount()
+      // An uncorrelated scalar retains the independent capped probe and its row-access
+      // predicates. An empty page has no scalar to read, so execute the same probe alone.
+      const inlineCount = count && opts.inlineListCount && !requiresPlaintextSort && !rowsOnly ? count : null
+      let counted = count && !inlineCount ? count.result(await count.run()) : null
 
       const dekKeyCache = new Map<string | null, string | null>()
       // Resolved lazily and only once per query, then memoized per scope: rows of one
@@ -2061,6 +2101,7 @@ export class HybridQueryEngine implements QueryEngine {
         const dataRoot = db.selectFrom(`${baseTable} as b` as any)
         let dataBuilder = await applyQueryShape(dataRoot)
         dataBuilder = applySelection(dataBuilder)
+        if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
         dataBuilder = applySort(dataBuilder)
         dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
 
@@ -2081,6 +2122,7 @@ export class HybridQueryEngine implements QueryEngine {
           },
           { page, pageSize }, profiler,
         ) as Record<string, unknown>[]
+        if (inlineCount) counted = inlineCount.result(takeListCount(itemsRaw) ?? await inlineCount.run())
         items = await mapWithConcurrency(itemsRaw, DECRYPT_CONCURRENCY, decryptRow)
       }
       reportDecryptRefusals()
@@ -2670,7 +2712,7 @@ export class HybridQueryEngine implements QueryEngine {
   ): AnyBuilder {
     if (authorizedCustomFields && !authorizedCustomFields.includes(key.slice(3))) return q.where(sql<boolean>`false`)
     const textExpr = this.cfTextExprAlias(alias, key, authorizedCustomFields !== undefined)
-    const arrExpr = sql<unknown>`(${sql.ref(alias + '.doc')} -> ${key})`
+    const arrExpr = this.jsonbSqlAlias(alias, key, authorizedCustomFields !== undefined)
     const arrContains = (val: unknown) => sql<boolean>`${arrExpr} @> ${JSON.stringify([val])}::jsonb`
 
     if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string' && !isPlaintextCfPolicyBypass(search, key)) {
@@ -2857,6 +2899,10 @@ export class HybridQueryEngine implements QueryEngine {
     entity: EntityId,
     searchRuntime: SearchRuntime,
   ): any {
+    if (filter.op === 'accent_search') {
+      const payload = filter.value as AccentSearchPredicate
+      return buildAccentSearchPredicate(payload.columns, payload.term, 'b')
+    }
     const fieldName = String(filter.field)
     const baseField = resolveBaseColumn(fieldName)
     if (!baseField) {
@@ -2951,19 +2997,11 @@ export class HybridQueryEngine implements QueryEngine {
       case 'gte': return eb(column, '>=', value)
       case 'lt': return eb(column, '<', value)
       case 'lte': return eb(column, '<=', value)
-      case 'in': {
-        // An empty list ("no id survived validation", #7502) compiles to invalid
-        // SQL (`in ()`) under Kysely/Postgres — short-circuit to a predicate that
-        // never matches instead of letting the driver reject the query.
-        const inValues = this.toArray(value)
-        if (inValues.length === 0) return sql<boolean>`false`
-        return buildArrayBoundListPredicate(column, 'in', inValues) ?? eb(column, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        // Mirrors 'in' above: empty means "exclude nothing".
-        const ninValues = this.toArray(value)
-        if (ninValues.length === 0) return sql<boolean>`true`
-        return buildArrayBoundListPredicate(column, 'nin', ninValues) ?? eb(column, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(op, value === undefined ? [] : value)
+        if (constant !== undefined) return constant ? sql<boolean>`true` : sql<boolean>`false`
+        return buildArrayBoundListPredicate(column, op, values) ?? eb(column, operator, values)
       }
       case 'like': return eb(column, 'like', value)
       case 'ilike': return eb(column, 'ilike', value)
@@ -3035,6 +3073,9 @@ export class HybridQueryEngine implements QueryEngine {
 
     const authorizedCustomFields = opts.authorizedCustomFields ? opts.authorizedCustomFields[String(entity)] ?? [] : undefined
     const normalizedFilters = normalizeFilters(opts.filters)
+    if (normalizedFilters.some((filter) => filter.op === 'accent_search')) {
+      throw new TypeError('[internal] QueryEngine: $accentSearch is not supported on custom entity storage')
+    }
     const rowAccess = await prepareQueryRowAccess(
       resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver),
       String(entity),
@@ -3324,13 +3365,102 @@ export class HybridQueryEngine implements QueryEngine {
     const serviceReportsDisabled = (): boolean =>
       typeof encryptionService?.isEnabled === 'function' && encryptionService.isEnabled() === false
     let sealedDocumentServiceError: Error | null = null
-    const assertDocumentOpened = (doc: Record<string, unknown>): void => {
-      if (documentEncryptionService || !encryptedKeys.size) return
-      const sealed = Object.entries(doc).some(([key, value]) => isProtected(key)
+    const hasProtectedCiphertext = (doc: Record<string, unknown>): boolean => {
+      if (!encryptedKeys.size) return false
+      return Object.entries(doc).some(([key, value]) => isProtected(key)
         && (isCustomEntityDocumentCiphertext(value) || (Array.isArray(value) && value.some(isCustomEntityDocumentCiphertext))))
-      if (!sealed || serviceReportsDisabled()) return
+    }
+    const assertDocumentOpened = (doc: Record<string, unknown>): void => {
+      if (documentEncryptionService || !hasProtectedCiphertext(doc) || serviceReportsDisabled()) return
       sealedDocumentServiceError ??= createSealedDocumentServiceError(entity)
       throw sealedDocumentServiceError
+    }
+
+    const fieldsByScope = new Map<string | null, Map<string | null, readonly CustomEntityDocumentField[]>>()
+    const resolveScopeFields = (organizationId: string | null, tenantId: string | null): readonly CustomEntityDocumentField[] => {
+      let orgMap = fieldsByScope.get(tenantId)
+      if (!orgMap) {
+        orgMap = new Map()
+        fieldsByScope.set(tenantId, orgMap)
+      }
+      const cached = orgMap.get(organizationId)
+      if (cached) return cached
+      const fields = Object.entries(resolveKinds(organizationId, tenantId)).map(([key, kind]) => ({
+        key,
+        kind,
+        encrypted: encryptedKeys.has(key),
+      }))
+      orgMap.set(organizationId, fields)
+      return fields
+    }
+
+    const dekCache = new Map<string | null, string | null>()
+    const dekInFlight = new Map<string, Promise<void>>()
+
+    const runSingleFlightDecrypt = async (
+      item: Record<string, unknown>,
+      fields: readonly CustomEntityDocumentField[],
+      tenantId: string,
+    ): Promise<Record<string, unknown>> => {
+      let finishInFlight!: () => void
+      const inFlight = new Promise<void>((resolve) => {
+        finishInFlight = resolve
+      })
+      dekInFlight.set(tenantId, inFlight)
+      try {
+        const rowCache = new Map<string | null, string | null>()
+        const next = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, rowCache)
+        const resolvedKey = rowCache.get(tenantId)
+        if (typeof resolvedKey === 'string' && resolvedKey.length > 0) {
+          dekCache.set(tenantId, resolvedKey)
+        }
+        return next
+      } finally {
+        if (dekInFlight.get(tenantId) === inFlight) dekInFlight.delete(tenantId)
+        finishInFlight()
+      }
+    }
+
+    const decryptDocumentWithScanCache = async (
+      item: Record<string, unknown>,
+      fields: readonly CustomEntityDocumentField[],
+      tenantId: string | null,
+    ): Promise<Record<string, unknown>> => {
+      if (!documentEncryptionService || !tenantId) {
+        return decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService)
+      }
+      while (!dekCache.has(tenantId) && dekInFlight.has(tenantId)) {
+        await dekInFlight.get(tenantId)
+      }
+      const cachedKey = dekCache.get(tenantId)
+      if (typeof cachedKey === 'string' && cachedKey.length > 0) {
+        const rowCache = new Map<string | null, string | null>([[tenantId, cachedKey]])
+        let needsRetry = false
+        let next: Record<string, unknown> | undefined
+        try {
+          next = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, rowCache)
+          needsRetry = hasProtectedCiphertext(next)
+        } catch {
+          needsRetry = true
+        }
+        if (!needsRetry) return next!
+        if (dekCache.get(tenantId) === cachedKey) dekCache.delete(tenantId)
+        while (!dekCache.has(tenantId) && dekInFlight.has(tenantId)) {
+          await dekInFlight.get(tenantId)
+        }
+        const refreshedKey = dekCache.get(tenantId)
+        if (typeof refreshedKey === 'string' && refreshedKey.length > 0 && refreshedKey !== cachedKey) {
+          return decryptCustomEntityDocument(
+            item,
+            fields,
+            tenantId,
+            documentEncryptionService,
+            new Map<string | null, string | null>([[tenantId, refreshedKey]]),
+          )
+        }
+        return runSingleFlightDecrypt(item, fields, tenantId)
+      }
+      return runSingleFlightDecrypt(item, fields, tenantId)
     }
 
     const decryptRow = async (item: Record<string, unknown>): Promise<Record<string, unknown>> => {
@@ -3344,8 +3474,8 @@ export class HybridQueryEngine implements QueryEngine {
           callerOrganizationId: hasOrganizationScope ? null : opts.organizationId ?? null,
         })
         if (decision.decrypt) {
-          const fields = Object.entries(resolveKinds(decision.organizationId, decision.tenantId)).map(([key, kind]) => ({ key, kind, encrypted: encryptedKeys.has(key) }))
-          next = await decryptCustomEntityDocument(item, fields, decision.tenantId, documentEncryptionService)
+          const fields = resolveScopeFields(decision.organizationId, decision.tenantId)
+          next = await decryptDocumentWithScanCache(item, fields, decision.tenantId)
           assertDocumentOpened(next)
         }
       }
@@ -3384,9 +3514,12 @@ export class HybridQueryEngine implements QueryEngine {
           if (isProtected(sort.field)) assertCustomDocumentPlaintext(customDocumentValue(row, sort.field, authorizedCustomFields !== undefined))
         }
       }
-      candidates = sortRowsInMemory(candidates, (opts.sort ?? []).map((sort) => ({ ...sort, field: sort.field.startsWith('cf:') ? this.sanitize(sort.field) : sort.field })))
       const total = candidates.length
-      const items = candidates.slice((page - 1) * pageSize, page * pageSize).map((row) => {
+      const resolvedSorts = (opts.sort ?? []).map((sort) => ({
+        ...sort,
+        field: sort.field.startsWith('cf:') ? this.sanitize(sort.field) : sort.field,
+      }))
+      const items = selectSortedPage(candidates, resolvedSorts, page, pageSize).map((row) => {
         const projected = { ...row }
         for (const field of hiddenFields) delete projected[field]
         for (const comparisonAlias of jsonComparisonAliases.values()) delete projected[comparisonAlias]
@@ -4017,6 +4150,10 @@ export class HybridQueryEngine implements QueryEngine {
     const obj = filters as Record<string, unknown>
     const add = (field: string, op: FilterOp, value?: unknown) => out.push({ field, op, value })
     for (const [rawKey, rawVal] of Object.entries(obj)) {
+      if (rawKey === '$accentSearch') {
+        add('$accentSearch', 'accent_search', validateAccentSearchPredicate(rawVal))
+        continue
+      }
       const field = normalizeField(rawKey)
       if (rawVal !== null && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
         for (const [opKey, opVal] of Object.entries(rawVal as Record<string, unknown>)) {
@@ -4217,19 +4354,12 @@ export class HybridQueryEngine implements QueryEngine {
         const operator = filter.op === 'gt' ? '>' : filter.op === 'gte' ? '>=' : filter.op === 'lt' ? '<' : '<='
         return q.where(col, operator, filter.value as any)
       }
-      case 'in': {
-        // Mirrors the guard in applyColumnFilter above (#7502).
-        const inValues = this.toArray(filter.value)
-        if (inValues.length === 0) return q.where(sql<boolean>`false`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'in', inValues)
-        return arrayPredicate ? q.where(arrayPredicate) : q.where(col, 'in', inValues)
-      }
+      case 'in':
       case 'nin': {
-        // Mirrors 'in' above: empty means "exclude nothing".
-        const ninValues = this.toArray(filter.value)
-        if (ninValues.length === 0) return q.where(sql<boolean>`true`)
-        const arrayPredicate = buildArrayBoundListPredicate(column, 'nin', ninValues)
-        return arrayPredicate ? q.where(arrayPredicate) : q.where(col, 'not in', ninValues)
+        const { values, operator, constant } = normalizeMembership(filter.op, filter.value === undefined ? [] : filter.value)
+        if (constant !== undefined) return q.where(constant ? sql<boolean>`true` : sql<boolean>`false`)
+        const predicate = buildArrayBoundListPredicate(column, filter.op, values)
+        return predicate ? q.where(predicate) : q.where(col, operator, values)
       }
       case 'like':
         return q.where(col, 'like', filter.value as any)

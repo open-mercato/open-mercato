@@ -1,7 +1,7 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
-import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash';
+import { hashMessageAccessTokenForSeed } from './tokenHashHelper';
 import type { MessagePriority } from '../lib/priorityUtils';
 
 export type IntegrationRole = 'admin' | 'employee' | 'superadmin';
@@ -9,6 +9,8 @@ export type IntegrationRole = 'admin' | 'employee' | 'superadmin';
 export type ComposeMessagePayload = {
   visibility?: 'public' | 'internal';
   externalEmail?: string;
+  externalEmails?: string[];
+  sendSeparately?: boolean;
   externalName?: string;
   recipients: Array<{ userId: string; type?: 'to' | 'cc' | 'bcc' }>;
   subject: string;
@@ -16,6 +18,7 @@ export type ComposeMessagePayload = {
   priority?: MessagePriority;
   sendViaEmail?: boolean;
   isDraft?: boolean;
+  scheduledAt?: string;
   actionData?: {
     actions: Array<{
       id: string;
@@ -274,16 +277,19 @@ export async function deleteMessageIfExists(
 // browser" email link) and are stored HMAC-SHA-256 hashed at rest, so there is
 // no API to obtain a usable raw token in a test. We seed rows directly via the
 // shared dbFixtures pg client and store the same hash the route computes from
-// the URL token (`hashAuthToken(raw)`), so the route's hashed-only lookup
-// matches. The integration run and the app server share `JWT_SECRET`, so the
-// hash computed here equals the one the route derives. Callers pass the raw
-// sentinel for both seeding and lookup; these helpers hash it internally.
+// the URL token. `hashMessageAccessTokenForSeed` mirrors Next.js `.env` merge
+// precedence and `.ai/qa/ephemeral-env.json` so the Playwright process derives
+// the exact same HMAC secret as the target app server even when invoked
+// standalone (for example when `apps/mercato/.env` sets `AUTH_SECRET` or the
+// ephemeral runner overrode `JWT_SECRET`). Callers pass the raw sentinel for
+// both seeding and lookup; these helpers hash it internally.
 export async function seedMessageAccessToken(input: {
   messageId: string;
   recipientUserId: string;
   token: string;
   expiresAt: Date;
   useCount?: number;
+  baseUrl?: string;
 }): Promise<void> {
   await withClient(async (client) => {
     // created_at is NOT NULL without a DB default (MikroORM sets it via onCreate),
@@ -294,7 +300,7 @@ export async function seedMessageAccessToken(input: {
       [
         input.messageId,
         input.recipientUserId,
-        hashAuthToken(input.token),
+        hashMessageAccessTokenForSeed(input.token, { baseUrl: input.baseUrl }),
         input.expiresAt.toISOString(),
         input.useCount ?? 0,
       ],
@@ -302,20 +308,28 @@ export async function seedMessageAccessToken(input: {
   });
 }
 
-export async function readMessageAccessTokenUseCount(token: string): Promise<number | null> {
+export async function readMessageAccessTokenUseCount(
+  token: string,
+  options?: { baseUrl?: string },
+): Promise<number | null> {
   return withClient(async (client) => {
     const result = await client.query<{ use_count: number }>(
       `select use_count from message_access_tokens where token = $1`,
-      [hashAuthToken(token)],
+      [hashMessageAccessTokenForSeed(token, options)],
     );
     if (result.rows.length === 0) return null;
     return Number(result.rows[0].use_count);
   });
 }
 
-export async function deleteMessageAccessTokenIfExists(token: string | null | undefined): Promise<void> {
+export async function deleteMessageAccessTokenIfExists(
+  token: string | null | undefined,
+  options?: { baseUrl?: string },
+): Promise<void> {
   if (!token) return;
   await withClient(async (client) => {
-    await client.query(`delete from message_access_tokens where token = $1`, [hashAuthToken(token)]);
+    await client.query(`delete from message_access_tokens where token = $1`, [
+      hashMessageAccessTokenForSeed(token, options),
+    ]);
   }).catch(() => {});
 }

@@ -1,8 +1,10 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { CustomerMfaPrincipalResolver } from '../services/CustomerMfaPrincipalResolver'
+import { canAccessFeatureOrganization } from './feature-organization-scope'
+
+const PORTAL_MFA_RESET_FEATURE_SETS = [['security.portal_mfa.reset']] as const
 
 export const PORTAL_USER_NOT_FOUND_MESSAGE = 'User not found'
 export const PORTAL_USERS_MFA_UNAVAILABLE_MESSAGE = 'Portal MFA is not available.'
@@ -22,14 +24,6 @@ export type PortalUserTarget = {
 
 function normalizeNullableString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
-}
-
-function normalizeOrganizationList(values: unknown): string[] | null {
-  if (!Array.isArray(values)) return null
-  return values
-    .filter((value): value is string => typeof value === 'string')
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0)
 }
 
 export function resolvePortalUsersResolver(container: SoftResolver): CustomerMfaPrincipalResolver {
@@ -56,17 +50,16 @@ export async function resolveScopedPortalUser(
     throw new CrudHttpError(404, { error: PORTAL_USER_NOT_FOUND_MESSAGE })
   }
 
-  const rbacService = container.resolve('rbacService') as RbacService
-  const acl = await rbacService.loadAcl(actor.sub, {
-    tenantId,
-    organizationId: normalizeNullableString(actor.orgId),
-  })
-  const organizations = normalizeOrganizationList(acl?.organizations)
   const organizationId = normalizeNullableString(customerUser.organizationId)
-  if (organizations !== null && !organizations.includes('__all__')) {
-    if (!organizationId || !organizations.includes(organizationId)) {
-      throw new CrudHttpError(404, { error: PORTAL_USER_NOT_FOUND_MESSAGE })
-    }
+  const allowed = await canAccessFeatureOrganization(
+    container,
+    actor.sub,
+    tenantId,
+    organizationId,
+    PORTAL_MFA_RESET_FEATURE_SETS,
+  )
+  if (!allowed) {
+    throw new CrudHttpError(404, { error: PORTAL_USER_NOT_FOUND_MESSAGE })
   }
 
   return { resolver, customerUser, tenantId, organizationId }

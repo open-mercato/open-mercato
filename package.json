@@ -39,6 +39,7 @@
     "test": "cross-env NODE_OPTIONS=--max-old-space-size=1024 turbo run test --concurrency=2",
     "start": "turbo run start --filter=@open-mercato/app",
     "documents:collab": "node ./packages/documents/dist/server/documents-collab-server.js",
+    "audit:auth-routes": "yarn workspace @open-mercato/app mercato generate audit-auth-routes",
     "generate": "turbo run generate --filter=@open-mercato/app --env-mode=loose",
     "reinstall": "turbo run reinstall --filter=@open-mercato/app",
     "db:generate": "yarn workspace @open-mercato/app db:generate",
@@ -178,7 +179,6 @@
     "date-fns-tz": "^3.2.0",
     "dotenv": "^17.4.2",
     "lucide-react": "^1.34.0",
-    "newrelic": "^14.3.9",
     "next": "16.4.5",
     "pdfjs-dist": "^6.2.108",
     "pg": "8.23.0",
@@ -245,7 +245,7 @@
     "@xmldom/xmldom": "0.8.15",
     "tmp": "0.2.7",
     "@hono/node-server": "2.1.6",
-    "hono": "4.13.16",
+    "hono": "4.13.26",
     "pg": "8.23.0",
     "zod": "4.6.6",
     "lodash": "4.18.1",
@@ -269,7 +269,6 @@
     "joi": "17.13.9",
     "tar": "8.0.2",
     "undici@npm:^7.12.0": "7.30.1",
-    "undici@npm:^7.16.0": "7.30.1",
     "undici@npm:^7.19.1": "7.30.1",
     "undici@npm:^7.28.0": "7.30.1",
     "undici@npm:^7.29.0": "7.30.1",
@@ -292,8 +291,6 @@
     "follow-redirects": "1.16.2",
     "launch-editor": "2.14.2",
     "tinypool": "2.1.2",
-    "@opentelemetry/core@npm:2.5.0": "2.8.0",
-    "@opentelemetry/core@npm:2.7.0": "2.8.0",
     "@opentelemetry/core@npm:^2.0.0": "2.8.0",
     "ip-address": "10.7.5",
     "js-yaml@npm:^3.13.1": "3.15.2",
@@ -314,7 +311,6 @@
     "esbuild": "0.28.2",
     "playwright": "1.61.1",
     "ws@npm:^7.3.1": "7.5.14",
-    "ws@npm:^8.17.1": "8.23.0",
     "ws@npm:^8.18.0": "8.23.0",
     "ws@npm:~8.18.3": "8.23.0",
     "ws@npm:^8.21.0": "8.23.0",
@@ -326,18 +322,12 @@
     "fast-xml-parser": "5.12.1",
     "sharp": "0.35.5",
     "apache-ignite-client/long": "5.3.2",
-    "apache-ignite-client/decimal.js": "10.6.0"
+    "apache-ignite-client/decimal.js": "10.6.0",
+    "parse5": "8.1.1",
+    "es-toolkit": "1.53.1",
+    "cron-parser": "5.10.1"
   },
   "dependenciesMeta": {
-    "@datadog/pprof": {
-      "built": true
-    },
-    "@newrelic/fn-inspect": {
-      "built": true
-    },
-    "@newrelic/native-metrics": {
-      "built": true
-    },
     "better-sqlite3": {
       "built": true
     },
