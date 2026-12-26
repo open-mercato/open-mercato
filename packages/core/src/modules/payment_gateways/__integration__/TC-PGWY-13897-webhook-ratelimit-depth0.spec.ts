@@ -44,12 +44,20 @@ async function createSessionOnInstance(
   return response.json()
 }
 
-async function cleanupTransaction(transactionId: string | null): Promise<void> {
-  if (!transactionId) return
+async function cleanupTransaction(transactionId: string | null, sessionId: string | null): Promise<void> {
+  if (!transactionId && !sessionId) return
   await withClient(async (client) => {
-    await client.query('delete from integration_logs where scope_entity_id = $1', [transactionId]).catch(() => undefined)
-    await client.query('delete from gateway_payment_operations where transaction_id = $1', [transactionId]).catch(() => undefined)
-    await client.query('delete from gateway_transactions where id = $1', [transactionId]).catch(() => undefined)
+    if (sessionId) {
+      await client.query(
+        'delete from gateway_webhook_events where provider_key = $1 and idempotency_key = $2',
+        ['mock', sessionId],
+      ).catch(() => undefined)
+    }
+    if (transactionId) {
+      await client.query('delete from integration_logs where scope_entity_id = $1', [transactionId]).catch(() => undefined)
+      await client.query('delete from gateway_payment_operations where transaction_id = $1', [transactionId]).catch(() => undefined)
+      await client.query('delete from gateway_transactions where id = $1', [transactionId]).catch(() => undefined)
+    }
   }).catch(() => undefined)
 }
 
@@ -86,12 +94,14 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
     if (!app) throw new Error('[internal] isolated app instance did not start')
 
     let transactionId: string | null = null
+    let sessionId: string | null = null
     const anonRequest = await playwrightRequest.newContext()
 
     try {
       const token = await getAuthToken(request)
       const session = await createSessionOnInstance(request, app.baseUrl, token)
       transactionId = session.transactionId
+      sessionId = session.sessionId
       expect(session.status).toBe('authorized')
 
       const mockWebhookUrl = `${app.baseUrl}/api/payment_gateways/webhook/mock`
@@ -124,25 +134,34 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
       expect(throttledUnsigned.headers()['x-ratelimit-limit']).toBe('60')
       expect(throttledUnsigned.headers()['x-ratelimit-remaining']).toBe('0')
 
-      // Control: another registered provider stays isolated from mock's unverified bucket.
+      // Control: another registered webhook provider stays isolated from mock's unverified bucket.
       const providersRes = await request.get(`${app.baseUrl}/api/payment_gateways/providers`, {
         headers: { Authorization: `Bearer ${token}` },
       })
       expect(providersRes.ok(), `GET /api/payment_gateways/providers failed: ${providersRes.status()}`).toBeTruthy()
       const providersBody = await readJsonSafe<{ items?: Array<{ providerKey?: string }> }>(providersRes)
-      const otherProvider = providersBody?.items?.find(
-        (entry) => typeof entry.providerKey === 'string' && entry.providerKey !== 'mock',
-      )?.providerKey ?? 'mock_usd'
+      const candidateProviders = [
+        'mock_usd',
+        ...(providersBody?.items ?? [])
+          .map((entry) => entry.providerKey)
+          .filter((key): key is string => typeof key === 'string' && key !== 'mock' && key !== 'mock_usd'),
+      ]
 
-      const otherRes = await anonRequest.post(`${app.baseUrl}/api/payment_gateways/webhook/${otherProvider}`, {
-        headers: { 'Content-Type': 'application/json' },
-        data: JSON.stringify({ id: 'unsigned-isolation-probe' }),
-      })
-      expect(
-        otherRes.status(),
-        `provider ${otherProvider} must not be rate limited by mock's unsigned flood`,
-      ).not.toBe(429)
-      expect(otherRes.status(), `provider ${otherProvider} webhook handler must be registered`).not.toBe(404)
+      let verifiedOtherProvider: string | null = null
+      for (const providerKey of candidateProviders) {
+        const otherRes = await anonRequest.post(`${app.baseUrl}/api/payment_gateways/webhook/${providerKey}`, {
+          headers: { 'Content-Type': 'application/json' },
+          data: JSON.stringify({ id: 'unsigned-isolation-probe' }),
+        })
+        if (otherRes.status() === 404) continue
+        expect(
+          otherRes.status(),
+          `provider ${providerKey} must not be rate limited by mock's unsigned flood`,
+        ).not.toBe(429)
+        verifiedOtherProvider = providerKey
+        break
+      }
+      expect(verifiedOtherProvider, 'expected at least one secondary registered webhook provider').toBeTruthy()
 
       // Valid signed webhook for the flooded provider MUST still be accepted.
       const validBody = JSON.stringify({
@@ -173,7 +192,7 @@ test.describe('TC-PGWY-13897: payment webhook rate-limit isolation at trustProxy
       expect(currentStatus).toBe('captured')
     } finally {
       await anonRequest.dispose()
-      await cleanupTransaction(transactionId)
+      await cleanupTransaction(transactionId, sessionId)
     }
   })
 })
@@ -209,12 +228,14 @@ test.describe('TC-PGWY-13897: payment webhook IP rate limiting at trustProxyDept
     if (!app) throw new Error('[internal] isolated app instance did not start')
 
     let transactionId: string | null = null
+    let sessionId: string | null = null
     const anonRequest = await playwrightRequest.newContext()
 
     try {
       const token = await getAuthToken(request)
       const session = await createSessionOnInstance(request, app.baseUrl, token)
       transactionId = session.transactionId
+      sessionId = session.sessionId
 
       const mockWebhookUrl = `${app.baseUrl}/api/payment_gateways/webhook/mock`
       const ipA = '203.0.113.41'
@@ -260,7 +281,7 @@ test.describe('TC-PGWY-13897: payment webhook IP rate limiting at trustProxyDept
       expect(allowedOtherIp.status(), 'a different trusted IP must remain allowed').toBe(202)
     } finally {
       await anonRequest.dispose()
-      await cleanupTransaction(transactionId)
+      await cleanupTransaction(transactionId, sessionId)
     }
   })
 })
