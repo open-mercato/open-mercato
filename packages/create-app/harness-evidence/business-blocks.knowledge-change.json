@@ -1,0 +1,101 @@
+{
+  "changeClass": "knowledge-contract",
+  "baseRef": "966470cedd2c8559d0d0fba062ad6a205f9506b1",
+  "affectedCaseIds": [
+    "OMH-030",
+    "OMH-221",
+    "OMH-228",
+    "OMH-257"
+  ],
+  "affectedRanges": [],
+  "changedContracts": [
+    "skill-link",
+    "source-link",
+    "context-read",
+    "evaluator",
+    "oracle",
+    "example-source"
+  ],
+  "focusedTestFiles": [
+    "packages/create-app/src/lib/business-blocks-guidance.test.ts"
+  ],
+  "authoritativeFiles": [
+    {
+      "path": ".ai/lessons/keep-standalone-agentic-content-in-sync-with-module.md",
+      "sha256": "485006da75742bce7d8bb5fe0ecf7810be2ad4172e1007acc3aff44f6b728d79"
+    },
+    {
+      "path": ".ai/specs/2026-07-24-standalone-ai-development-harness.md",
+      "sha256": "d8d8800a50e071bac4ae241c36f1b0307ab7f2272efadba4f92d24d62d7b8b40"
+    },
+    {
+      "path": "packages/create-app/README.md",
+      "sha256": "58d09901da630bba5c2da06f455b1b5581a573c51fb5c59659e043dd91769f68"
+    },
+    {
+      "path": "packages/create-app/agentic/guides/backend-ui.md",
+      "sha256": "205a50a4ec7fd84fbe1c6e0da980484aee1b914dba21f75cd412adddaf758902"
+    },
+    {
+      "path": "packages/create-app/agentic/shared/ai/harness/README.md",
+      "sha256": "c89183d8b4d5d3a48d6b6f51be29f91fe387102ae8254840dae953eca82fe230"
+    },
+    {
+      "path": "packages/create-app/agentic/shared/ai/harness/RELEASE.md",
+      "sha256": "f856698e0b1f6a50bec56919ec57c9492025bd953d2b36317749d91e4bc79bed"
+    },
+    {
+      "path": "packages/create-app/agentic/shared/ai/harness/cases.json",
+      "sha256": "8fa6964d109e2e757e10df9783ef7faf96f21b334c195db5501a4075cb6e6ab7"
+    },
+    {
+      "path": "packages/create-app/agentic/shared/ai/harness/cases.schema.json",
+      "sha256": "ff3e4992de00eb717218a2f258c5a55fe3120b9e6cdf48c811be756659527be2"
+    },
+    {
+      "path": "packages/create-app/agentic/shared/ai/harness/source-link-inventory.json",
+      "sha256": "98c288c7704ca1103f45a677721cb07bf93ef26e209ddb18010089fd8f4f1ad7"
+    },
+    {
+      "path": "packages/create-app/agentic/shared/ai/harness/validators.json",
+      "sha256": "3206baf3c293d76f68b7db5d4cd13ed2eca918b117730c1ec9dcebd2bcbe7d2e"
+    },
+    {
+      "path": "packages/create-app/agentic/shared/ai/skills/om-backend-ui-design/SKILL.md",
+      "sha256": "c190283c99657b9acd9acfbc0c54130bf39d64a51b4a86a79148a2bc321b72dd"
+    },
+    {
+      "path": "packages/create-app/agentic/shared/ai/skills/om-backend-ui-design/references/frontend-and-design-system.md",
+      "sha256": "bd4554e38cdbd3d2b9f126158279c1c7a5460055b49f88fcb96605b1b77ab0c7"
+    },
+    {
+      "path": "packages/create-app/scripts/source-links/source-link-inventory.json",
+      "sha256": "1c8d7d0121b12f128a470efe42f216da228a6ac6b29c9432af5e71460a62feed"
+    },
+    {
+      "path": "packages/create-app/scripts/source-links/source-link-topics.json",
+      "sha256": "b486f081e467b031b0786df971edf8ff51ee648586455b3e28b5a778fd0a4764"
+    }
+  ],
+  "generatedFiles": [],
+  "expectedCatalogCount": 257,
+  "requiredReleaseLanes": [
+    "deterministic",
+    "routing"
+  ],
+  "documentationFiles": [
+    "packages/create-app/agentic/shared/ai/harness/README.md",
+    ".ai/specs/2026-07-24-standalone-ai-development-harness.md"
+  ],
+  "sourceLinkInventory": {
+    "path": "packages/create-app/scripts/source-links/source-link-inventory.json",
+    "baselineRef": "f7c941570003f3abe920b1765995cbef98dcad0b",
+    "expectedOwnerCount": 36,
+    "expectedTopicCount": 184,
+    "resolvedLinkCount": 160,
+    "baselineAssetCount": 8,
+    "baselineDispositionCount": 136,
+    "baselinePath": "packages/create-app/scripts/source-links/source-link-baseline.json",
+    "baselineSchemaPath": "packages/create-app/scripts/source-links/source-link-baseline.schema.json"
+  }
+}
