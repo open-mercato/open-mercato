@@ -110,7 +110,7 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
   let restrictedRoleId: string | null = null
   let unrestrictedRoleId: string | null = null
   const createdKeyIds: string[] = []
-  const createdAttachments: Array<{ id: string; orgId: string }> = []
+  const createdAttachmentIds: string[] = []
 
   try {
     orgBId = await createOrganizationFixture(request, superadminToken, {
@@ -168,7 +168,7 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
       buffer: Buffer.from(orgASecretMarker, 'utf8'),
       selectedOrgId: orgAId,
     })
-    createdAttachments.push({ id: attOrgA.id, orgId: orgAId })
+    createdAttachmentIds.push(attOrgA.id)
 
     const attOrgB = await uploadAttachmentFixture(request, superadminToken, {
       entityId: 'attachments:library',
@@ -178,7 +178,7 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
       buffer: Buffer.from(orgBAllowedMarker, 'utf8'),
       selectedOrgId: orgBId,
     })
-    createdAttachments.push({ id: attOrgB.id, orgId: orgBId })
+    createdAttachmentIds.push(attOrgB.id)
 
     const rowA = await readAttachmentRowInDb(attOrgA.id)
     const rowB = await readAttachmentRowInDb(attOrgB.id)
@@ -281,11 +281,8 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
         token: superadminToken,
       }).catch(() => undefined)
     }
-    for (const attachment of createdAttachments) {
-      await apiRequest(request, 'DELETE', `/api/attachments?id=${encodeURIComponent(attachment.id)}`, {
-        token: superadminToken,
-        headers: { Cookie: `om_selected_org=${attachment.orgId}` },
-      }).catch(() => deleteAttachmentIfExists(request, superadminToken, attachment.id))
+    for (const attachmentId of createdAttachmentIds) {
+      await deleteAttachmentIfExists(request, superadminToken, attachmentId)
     }
     if (restrictedRoleId) await deleteRoleIfExists(request, superadminToken, restrictedRoleId)
     if (unrestrictedRoleId) await deleteRoleIfExists(request, superadminToken, unrestrictedRoleId)
