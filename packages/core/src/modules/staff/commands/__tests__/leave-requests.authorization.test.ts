@@ -15,6 +15,8 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))
 
+import { staffLeaveRequestDecisionSchema, staffLeaveRequestDecisionWriteSchema, type StaffLeaveRequestDecisionInput } from '../../data/validators'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const requestId = '33333333-3333-4333-8333-333333333333'
@@ -155,7 +157,10 @@ for (const decision of ['accept', 'reject']) {
         note: 'Private leave note', unavailabilityReasonValue: 'Private reason', decidedByUserId: null,
       }
       mockFindOne.mockResolvedValue(live)
-      await execute(ctx, { decidedByUserId: requestId })
+      const legacyInput: StaffLeaveRequestDecisionInput = { id: requestId, decidedByUserId: requestId }
+      expect(staffLeaveRequestDecisionSchema.parse(legacyInput)).toEqual(legacyInput)
+      expect(staffLeaveRequestDecisionWriteSchema.parse(legacyInput)).toEqual({ id: requestId })
+      await execute(ctx, legacyInput)
       expect(mockPermission).toHaveBeenCalledWith(actorId, ['staff.leave_requests.manage'], { tenantId, organizationId: orgB })
       expect(live.decidedByUserId).toBe(actorId)
       if (decision === 'accept') {

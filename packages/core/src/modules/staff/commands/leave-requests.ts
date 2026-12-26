@@ -21,6 +21,7 @@ import {
   exceedsStaffLeaveRequestMaxDays,
   staffLeaveRequestCreateSchema,
   staffLeaveRequestDecisionSchema,
+  staffLeaveRequestDecisionWriteSchema,
   staffLeaveRequestUpdateSchema,
   type StaffLeaveRequestCreateInput,
   type StaffLeaveRequestDecisionInput,
@@ -742,7 +743,7 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
 const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, { requestId: string; ruleIds: string[] }> = {
   id: 'staff.leave-requests.accept',
   async execute(rawInput, ctx) {
-    const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
+    const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
     let createdRuleIds: string[] = []
     const request = await mutatePendingLeave(ctx, parsed.id, 'accept', async (record, trx) => {
       await ensureValidDateRange(record)
@@ -863,7 +864,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     }
   },
   async prepare(rawInput, ctx) {
-    const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
+    const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadLeaveRequestSnapshot(em, parsed.id, staffSnapshotScopeFromContext(ctx))
     return snapshot ? { before: snapshot } : {}
@@ -942,7 +943,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
 const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, { requestId: string }> = {
   id: 'staff.leave-requests.reject',
   async execute(rawInput, ctx) {
-    const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
+    const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
     const request = await mutatePendingLeave(ctx, parsed.id, 'reject', (record) => {
       record.status = 'rejected'
       record.decisionComment = parsed.decisionComment ?? null
@@ -999,7 +1000,7 @@ const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     return { requestId: request.id }
   },
   async prepare(rawInput, ctx) {
-    const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
+    const parsed = staffLeaveRequestDecisionWriteSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadLeaveRequestSnapshot(em, parsed.id, staffSnapshotScopeFromContext(ctx))
     return snapshot ? { before: snapshot } : {}

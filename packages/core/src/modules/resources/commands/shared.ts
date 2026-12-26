@@ -1,9 +1,10 @@
-import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { normalizeAuthorUserId, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import type { EntityClass, EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -13,15 +14,30 @@ export { ensureOrganizationScope, ensureTenantScope, extractUndoPayload }
 
 type ResourceScope = { tenantId: string; organizationId: string }
 
-export function requireResourceRecordId(input: unknown): string {
-  const id = z.string().uuid().safeParse(requireId(input))
-  if (!id.success) throw new CrudHttpError(400, { error: 'Invalid record id' })
-  return id.data
+export async function requireResourceRecordId(input: unknown): Promise<string> {
+  try {
+    const id = z.string().uuid().safeParse(requireId(input))
+    if (id.success) return id.data
+  } catch (error) {
+    if (!isCrudHttpError(error) || error.status !== 400) throw error
+  }
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(400, { error: translate('errors.invalid_input', 'Invalid input') })
 }
 
-export function ensureResourceScope(ctx: CommandRuntimeContext, target: ResourceScope): ResourceScope {
-  ensureTenantScope(ctx, target.tenantId)
-  ensureOrganizationScope(ctx, target.organizationId)
+async function resourceForbidden() {
+  const { translate } = await resolveTranslations()
+  return forbidden(translate('api.errors.forbidden', 'Forbidden'))
+}
+
+export async function ensureResourceScope(ctx: CommandRuntimeContext, target: ResourceScope): Promise<ResourceScope> {
+  try {
+    ensureTenantScope(ctx, target.tenantId)
+    ensureOrganizationScope(ctx, target.organizationId)
+  } catch (error) {
+    if (!isCrudHttpError(error) || error.status !== 403) throw error
+    throw await resourceForbidden()
+  }
   const { tenantId, organizationId } = target
   const filter = ctx.organizationScope ? ctx.organizationScope.filterIds : ctx.organizationIds
   if (!tenantId || !organizationId || ctx.organizationScope?.selectionRejected
@@ -32,7 +48,7 @@ export function ensureResourceScope(ctx: CommandRuntimeContext, target: Resource
     || (ctx.organizationScope?.allowedIds && !ctx.organizationScope.allowedIds.includes(organizationId))
     || (ctx.organizationScope?.selectedId && ctx.organizationScope.selectedId !== organizationId)
     || (ctx.selectedOrganizationId && ctx.selectedOrganizationId !== organizationId)) {
-    throw new CrudHttpError(403, { error: 'Forbidden' })
+    throw await resourceForbidden()
   }
   return { tenantId, organizationId }
 }
@@ -49,7 +65,7 @@ export async function findResourceRecord<TEntity extends ResourceScope>(
   const selected = ctx.selectedOrganizationId ?? scope?.selectedId ?? null
   const filter = scope ? scope.filterIds : ctx.organizationIds
   const allowed = scope?.allowedIds
-  const snapshot = options.snapshot && ensureResourceScope(ctx, options.snapshot)
+  const snapshot = options.snapshot && await ensureResourceScope(ctx, options.snapshot)
   if (!tenantId || scope?.selectionRejected || (scope?.tenantId && scope.tenantId !== tenantId)) return null
   const organizationId = snapshot?.organizationId ?? selected
   if (organizationId && ((filter && !filter.includes(organizationId)) || (allowed && !allowed.includes(organizationId)))) return null
@@ -80,7 +96,10 @@ export async function requireResource(
     em, ResourcesResource, { id: resourceId, tenantId, organizationId, deletedAt: null },
     undefined, { tenantId, organizationId },
   )
-  if (!resource || resource.deletedAt) throw new CrudHttpError(404, { error: 'Resource not found' })
+  if (!resource || resource.deletedAt) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('resources.messageObjects.notFound', 'Resource not found') })
+  }
   ensureSameScope(resource, organizationId, tenantId)
   return resource
 }

@@ -39,7 +39,7 @@ async function publishAssignment(
 }
 
 async function addAssignment(ctx: CommandRuntimeContext, input: AssignmentInput, mode: 'create' | 'redo' | 'undo') {
-  const scope = ensureResourceScope(ctx, input)
+  const scope = await ensureResourceScope(ctx, input)
   const em = ctx.container.resolve<EntityManager>('em').fork()
   const tag = await findOneWithDecryption(em, ResourcesResourceTag, { id: input.tagId, ...scope }, undefined, scope)
   if (!tag) throw new CrudHttpError(404, { error: 'Tag not found.' })
@@ -60,7 +60,7 @@ async function addAssignment(ctx: CommandRuntimeContext, input: AssignmentInput,
 }
 
 async function removeAssignment(ctx: CommandRuntimeContext, input: AssignmentInput, undo: boolean) {
-  const scope = ensureResourceScope(ctx, input)
+  const scope = await ensureResourceScope(ctx, input)
   const em = ctx.container.resolve<EntityManager>('em').fork()
   const assignment = await findOneWithDecryption(em, ResourcesResourceTagAssignment, {
     tag: input.tagId, resource: input.resourceId, ...scope,

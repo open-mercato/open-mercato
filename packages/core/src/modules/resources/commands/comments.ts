@@ -63,7 +63,7 @@ const createCommentCommand: CommandHandler<
   id: 'resources.resource-comments.create',
   async execute(rawInput, ctx) {
     const parsed = resourcesResourceCommentCreateSchema.parse(rawInput)
-    ensureResourceScope(ctx, parsed)
+    await ensureResourceScope(ctx, parsed)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const resource = await requireResource(em, parsed.entityId, parsed)
@@ -166,7 +166,7 @@ const createCommentCommand: CommandHandler<
       createdAt: after.createdAt ?? new Date(),
     }, ['createdAt']),
     beforeRestore: async ({ em, ctx, snapshot }) => {
-      const resource = await requireResource(em, snapshot.resourceId, ensureResourceScope(ctx, snapshot))
+      const resource = await requireResource(em, snapshot.resourceId, await ensureResourceScope(ctx, snapshot))
       return { resource }
     },
     findRow: ({ em, ctx, id, snapshot }) => findResourceRecord(em, ResourcesResourceComment, ctx, id, { snapshot }),
@@ -255,7 +255,7 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let comment = await findResourceRecord(em, ResourcesResourceComment, ctx, before.id, { snapshot: before })
-    const resource = await requireResource(em, before.resourceId, ensureResourceScope(ctx, before))
+    const resource = await requireResource(em, before.resourceId, await ensureResourceScope(ctx, before))
 
     if (!comment) {
       comment = em.create(ResourcesResourceComment, {
@@ -300,13 +300,13 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
 const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { commentId: string }> = {
   id: 'resources.resource-comments.delete',
   async prepare(input, ctx) {
-    const id = requireResourceRecordId(input)
+    const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadCommentSnapshot(em, ctx, id)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(input, ctx) {
-    const id = requireResourceRecordId(input)
+    const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const comment = await findResourceRecord(em, ResourcesResourceComment, ctx, id, { live: true })
     if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
@@ -353,7 +353,7 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resource = await requireResource(em, before.resourceId, ensureResourceScope(ctx, before))
+    const resource = await requireResource(em, before.resourceId, await ensureResourceScope(ctx, before))
     let comment = await findResourceRecord(em, ResourcesResourceComment, ctx, before.id, { snapshot: before })
     if (!comment) {
       comment = em.create(ResourcesResourceComment, {

@@ -118,7 +118,7 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
   id: 'resources.resource-activities.create',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceActivityCreateSchema, rawInput)
-    ensureResourceScope(ctx, parsed)
+    await ensureResourceScope(ctx, parsed)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const resource = await requireResource(em, parsed.entityId, parsed)
@@ -219,7 +219,7 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
     const after = { ...snapshot, activity: reviveSnapshotDates(snapshot.activity, ['createdAt', 'occurredAt']) }
     const activitySnapshot = after.activity
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resource = await requireResource(em, activitySnapshot.resourceId, ensureResourceScope(ctx, activitySnapshot))
+    const resource = await requireResource(em, activitySnapshot.resourceId, await ensureResourceScope(ctx, activitySnapshot))
     let activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, activitySnapshot.id, { snapshot: activitySnapshot })
     if (!activity) {
       activity = em.create(ResourcesResourceActivity, {
@@ -353,7 +353,7 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, before.activity.id, { snapshot: before.activity })
-    const resource = await requireResource(em, before.activity.resourceId, ensureResourceScope(ctx, before.activity))
+    const resource = await requireResource(em, before.activity.resourceId, await ensureResourceScope(ctx, before.activity))
 
     if (!activity) {
       activity = em.create(ResourcesResourceActivity, {
@@ -405,13 +405,13 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
 const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { activityId: string }> = {
   id: 'resources.resource-activities.delete',
   async prepare(input, ctx) {
-    const id = requireResourceRecordId(input)
+    const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadActivitySnapshot(em, ctx, id)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(input, ctx) {
-    const id = requireResourceRecordId(input)
+    const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, id, { live: true })
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
@@ -458,7 +458,7 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resource = await requireResource(em, before.activity.resourceId, ensureResourceScope(ctx, before.activity))
+    const resource = await requireResource(em, before.activity.resourceId, await ensureResourceScope(ctx, before.activity))
     let activity = await findResourceRecord(em, ResourcesResourceActivity, ctx, before.activity.id, { snapshot: before.activity })
     if (!activity) {
       activity = em.create(ResourcesResourceActivity, {

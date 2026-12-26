@@ -90,7 +90,7 @@ const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput
   id: 'resources.resourceTypes.create',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceTypeCreateSchema, rawInput)
-    ensureResourceScope(ctx, parsed)
+    await ensureResourceScope(ctx, parsed)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const now = new Date()
@@ -376,7 +376,7 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
 const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeId: string }> = {
   id: 'resources.resourceTypes.delete',
   async prepare(input, ctx) {
-    const id = requireResourceRecordId(input)
+    const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadResourceTypeSnapshot(em, ctx, id)
     if (!snapshot) return {}
@@ -384,7 +384,7 @@ const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeI
     return { before: snapshot, customBefore: custom }
   },
   async execute(input, ctx) {
-    const id = requireResourceRecordId(input)
+    const id = await requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findResourceRecord(em, ResourcesResourceType, ctx, id, { live: true })
     if (!record) throw new CrudHttpError(404, { error: 'Resources resource type not found.' })

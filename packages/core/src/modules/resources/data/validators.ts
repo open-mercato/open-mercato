@@ -91,7 +91,7 @@ export const resourcesResourceTagCreateSchema = z.object({
   ...scopedCreateFields,
   slug: z.string().trim().min(1).optional(),
   label: z.string().trim().min(1),
-  color: z.string().trim().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i).optional().nullable(),
+  color: z.string().trim().max(50).optional().nullable(),
   description: z.string().optional().nullable(),
 })
 
@@ -99,7 +99,7 @@ export const resourcesResourceTagUpdateSchema = z.object({
   ...scopedUpdateFields,
   slug: z.string().trim().min(1).optional(),
   label: z.string().trim().min(1).optional(),
-  color: z.string().trim().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i).optional().nullable(),
+  color: z.string().trim().max(50).optional().nullable(),
   description: z.string().optional().nullable(),
 })
 

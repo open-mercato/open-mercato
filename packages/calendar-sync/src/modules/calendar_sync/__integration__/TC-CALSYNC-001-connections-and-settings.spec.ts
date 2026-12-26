@@ -38,7 +38,11 @@ test.describe('TC-CALSYNC-001 connections, setups, and org settings APIs', () =>
         [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
       }
       const data = { autoCreateEnabled: true, autoCreateExcludedDomains: ['internal.example.test'], autoCreateMaxAttendees: 20 }
-      const saved = await apiRequest(request, 'PUT', path, { token: firstAdmin.token, headers, data })
+      const saved = await apiRequest(request, 'PUT', path, {
+        token: firstAdmin.token,
+        headers,
+        data: { ...data, clientRequestId: 'legacy-client', tenantId: randomUUID(), organizationId: randomUUID(), userId: randomUUID() },
+      })
       expect(saved.status()).toBe(200)
       const currentUpdatedAt = (await readJsonSafe<SettingsResponse>(saved))?.updatedAt
       expect(currentUpdatedAt).toBeTruthy()

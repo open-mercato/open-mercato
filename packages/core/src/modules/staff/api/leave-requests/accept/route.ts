@@ -10,7 +10,7 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { staffLeaveRequestDecisionSchema, type StaffLeaveRequestDecisionInput } from '../../../data/validators'
+import { staffLeaveRequestDecisionSchema, staffLeaveRequestDecisionWriteSchema, type StaffLeaveRequestDecisionInput } from '../../../data/validators'
 import {
   runStaffMutationGuardAfterSuccess,
   runStaffMutationGuards,
@@ -29,7 +29,7 @@ export async function POST(req: Request, context?: StaffRouteContext) {
   try {
     const { ctx, translate } = await resolveStaffRouteContext(req, container, context, 'decision')
     const body = await readJsonSafe(req, {})
-    const input = parseScopedCommandInput(staffLeaveRequestDecisionSchema, body, ctx, translate, { requireOrganization: false })
+    const input = parseScopedCommandInput(staffLeaveRequestDecisionWriteSchema, body, ctx, translate, { requireOrganization: false })
 
     const auth = ctx.auth
     const tenantId = auth?.tenantId ?? ''

@@ -20,7 +20,7 @@ const createTagCommand: CommandHandler<ResourcesResourceTagCreateInput, { tagId:
   id: 'resources.resourceTags.create',
   async execute(rawInput, ctx) {
     const parsed = resourcesResourceTagCreateSchema.parse(rawInput ?? {})
-    const scope = ensureResourceScope(ctx, parsed)
+    const scope = await ensureResourceScope(ctx, parsed)
     const slug =
       typeof parsed.slug === 'string' && parsed.slug.trim().length
         ? parsed.slug.trim()
@@ -61,7 +61,7 @@ const updateTagCommand: CommandHandler<ResourcesResourceTagUpdateInput, { tagId:
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tag = await findResourceRecord(em, ResourcesResourceTag, ctx, parsed.id)
     if (!tag) throw new CrudHttpError(404, { error: 'Tag not found' })
-    const scope = ensureResourceScope(ctx, tag)
+    const scope = await ensureResourceScope(ctx, tag)
     if (parsed.slug && parsed.slug !== tag.slug) {
       const conflict = await findOneWithDecryption(em, ResourcesResourceTag, { slug: parsed.slug, ...scope }, undefined, scope)
       if (conflict && conflict.id !== tag.id) {
@@ -94,15 +94,15 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
   id: 'resources.resourceTags.delete',
   async prepare(input, ctx) {
     const em = ctx.container.resolve<EntityManager>('em').fork()
-    const tag = await findResourceRecord(em, ResourcesResourceTag, ctx, requireResourceRecordId(input))
+    const tag = await findResourceRecord(em, ResourcesResourceTag, ctx, await requireResourceRecordId(input))
     return tag ? { before: { tenantId: tag.tenantId, organizationId: tag.organizationId } } : {}
   },
   async execute(input, ctx) {
-    const id = requireResourceRecordId(input)
+    const id = await requireResourceRecordId(input)
     const em = ctx.container.resolve<EntityManager>('em').fork()
     const tag = await findResourceRecord(em, ResourcesResourceTag, ctx, id)
     if (!tag) throw new CrudHttpError(404, { error: 'Tag not found' })
-    const scope = ensureResourceScope(ctx, tag)
+    const scope = await ensureResourceScope(ctx, tag)
     await withAtomicFlush(em, [
       async () => {
         await em.nativeDelete(ResourcesResourceTagAssignment, { tag: tag.id, ...scope })

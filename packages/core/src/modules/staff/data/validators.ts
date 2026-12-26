@@ -262,7 +262,10 @@ export const staffLeaveRequestUpdateSchema = z
 export const staffLeaveRequestDecisionSchema = z.object({
   id: z.string().uuid(),
   decisionComment: z.string().max(2000).optional().nullable(),
+  decidedByUserId: z.string().uuid().optional().nullable().describe('Deprecated and ignored. The authenticated principal determines the decision author.'),
 })
+
+export const staffLeaveRequestDecisionWriteSchema = staffLeaveRequestDecisionSchema.omit({ decidedByUserId: true })
 
 export const staffTeamMemberSelfCreateSchema = z.object({
   ...scopedCreateFields,
@@ -290,7 +293,11 @@ export type StaffTeamMemberAddressUpdateInput = z.infer<typeof staffTeamMemberAd
 export type StaffLeaveRequestStatus = z.infer<typeof staffLeaveRequestStatusSchema>
 export type StaffLeaveRequestCreateInput = z.infer<typeof staffLeaveRequestCreateSchema>
 export type StaffLeaveRequestUpdateInput = z.infer<typeof staffLeaveRequestUpdateSchema>
-export type StaffLeaveRequestDecisionInput = z.infer<typeof staffLeaveRequestDecisionSchema>
+type ParsedStaffLeaveRequestDecision = z.infer<typeof staffLeaveRequestDecisionSchema>
+export type StaffLeaveRequestDecisionInput = Omit<ParsedStaffLeaveRequestDecision, 'decidedByUserId'> & {
+  /** @deprecated Omit this field. The authenticated principal is recorded as author. earliest-removal=0.13.0 */
+  decidedByUserId?: ParsedStaffLeaveRequestDecision['decidedByUserId']
+}
 export type StaffTeamMemberSelfCreateInput = z.infer<typeof staffTeamMemberSelfCreateSchema>
 
 // --- Timesheets validators (Phase 1) ---
