@@ -95,7 +95,6 @@ function mockLookups(options: { existingMovement: boolean }) {
     quantityReserved: '0',
     quantityAllocated: '0',
   }
-  findWithDecryption.mockImplementation(async (_em, entity) => entity === InventoryBalance && balance ? [balance] : [])
   findOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: string }) => {
     if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }
     if (entity === WarehouseLocation) {
@@ -115,14 +114,12 @@ function mockLookups(options: { existingMovement: boolean }) {
     }
     return null
   })
-  findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
-    if (entity === InventoryBalance) {
-      return [
-        balance,
-        { ...balance, id: 'balance-active', location: { id: ACTIVE_LOCATION_ID } },
-      ]
-    }
-    return []
+  const balances = [balance, { ...balance, id: 'balance-active', location: { id: ACTIVE_LOCATION_ID } }]
+  findWithDecryption.mockImplementation(async (_em, entity, where) => {
+    if (entity !== InventoryBalance) return []
+    const location = where.location as string | { $in?: string[] } | undefined
+    const locations = typeof location === 'string' ? [location] : location?.$in
+    return balances.filter((row) => !locations || locations.includes(row.location.id))
   })
   return balance
 }
