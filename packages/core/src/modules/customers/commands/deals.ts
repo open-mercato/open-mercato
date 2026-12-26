@@ -969,6 +969,7 @@ const updateDealCommand = {
     const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, record.tenantId)
     const { translate } = await resolveTranslations()
     let previousStatus = record.status
+    let previousClosureOutcome = record.closureOutcome ?? null
     let previousPipelineStageId = record.pipelineStageId ?? null
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
 
@@ -1045,6 +1046,7 @@ const updateDealCommand = {
             }
             if (changesValue) lineTotals = await loadDealLineTotals(em, record)
             previousStatus = record.status
+            previousClosureOutcome = record.closureOutcome ?? null
             previousPipelineStageId = record.pipelineStageId ?? null
           }
           if (reopen) {
@@ -1065,6 +1067,7 @@ const updateDealCommand = {
               throw badRequest(translate('customers.deals.reopen.invalidStage', 'Choose an open stage in this deal’s pipeline.'))
             }
             previousStatus = record.status
+            previousClosureOutcome = record.closureOutcome ?? null
             previousPipelineStageId = record.pipelineStageId ?? null
             await ctx.beforeTransactionalWrite?.(em, reopen)
           }
@@ -1242,10 +1245,14 @@ const updateDealCommand = {
     // subscribers (workflow event triggers, business-rules triggers) drop a
     // null-scoped event before trigger matching.
     const newStatus = record.status
-    // `loose` stays mapped here for deals written before the 0.7.1 rename.
-    const normalizedStatus = dealClosureOutcomeFromStatus(newStatus, vocabulary)
-    if (previousStatus !== newStatus && (normalizedStatus === 'won' || normalizedStatus === 'lost')) {
-      const closureEvent = normalizedStatus === 'won' ? 'customers.deal.won' : 'customers.deal.lost'
+    // Classify both previous and new states through the same closure-outcome semantics
+    // (including tenant vocabulary and pre-0.7.1 `loose` aliases) so alias-only writes
+    // (`win` ↔ `won`, `loose` ↔ `lost`) never duplicate closure events while genuine
+    // transitions (`open` → `WON`, `won` → `lost`) emit once.
+    const previousOutcome = dealClosureOutcomeFromStatus(previousStatus, vocabulary) ?? previousClosureOutcome
+    const nextOutcome = dealClosureOutcomeFromStatus(newStatus, vocabulary) ?? record.closureOutcome ?? null
+    if (previousOutcome !== nextOutcome && (nextOutcome === 'won' || nextOutcome === 'lost')) {
+      const closureEvent = nextOutcome === 'won' ? 'customers.deal.won' : 'customers.deal.lost'
       try {
         const eventBus = ctx.container.resolve('eventBus') as { emitEvent(event: string, payload: unknown, options?: unknown): Promise<void> } | undefined
         if (eventBus) {

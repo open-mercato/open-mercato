@@ -47,6 +47,7 @@ describe('ActivityLogTab', () => {
         onEditActivity={() => {}}
         onMarkDone={async () => {}}
         onCancelActivity={async () => {}}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -139,6 +140,7 @@ describe('ActivityLogTab', () => {
         onEditActivity={() => {}}
         onMarkDone={onMarkDone}
         onCancelActivity={onCancelActivity}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
     expect(lastProps(composerMock).entityType).toBe('company')
@@ -159,6 +161,7 @@ describe('ActivityLogTab', () => {
         onEditActivity={() => {}}
         addActionLabel="Custom add"
         emptyState={{ title: 'Nothing here', actionLabel: 'Add one' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
     expect(lastProps(timelineMock)).toMatchObject({ addActionLabel: 'Custom add', emptyState: { title: 'Nothing here', actionLabel: 'Add one' } })
@@ -174,6 +177,7 @@ describe('ActivityLogTab', () => {
         onRetryPlannedLoad={onRetryPlannedLoad}
         onScheduleRequested={() => {}}
         onEditActivity={() => {}}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
     expect(lastProps(plannedMock).loadFailed).toBe(true)

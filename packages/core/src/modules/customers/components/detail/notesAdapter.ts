@@ -2,6 +2,7 @@
 
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { createFallbackGuardedMutationRunner } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { mapCommentSummary, type NotesDataAdapter } from '@open-mercato/ui/backend/detail/NotesSection'
 
 type Translator = (key: string, fallback?: string, params?: Record<string, string | number>) => string
@@ -15,25 +16,52 @@ export type CreateCustomerNotesAdapterOptions = {
   /**
    * Threads writes through a guarded mutation runner (typically
    * `useGuardedMutation(...).runMutation` wrapped with retry context).
-   * When provided, the runner enables record-lock conflict retry and
-   * ensures global injection modules receive the mutation lifecycle.
+   *
+   * @deprecated Omitting `runMutation` is deprecated (earliest-removal=0.14.0).
+   * Pass `{ runMutation }` or use `createGuardedCustomerNotesAdapter`.
    */
   runMutation?: CustomerNotesGuardedMutation
 }
 
+export type CreateGuardedCustomerNotesAdapterOptions = {
+  runMutation: CustomerNotesGuardedMutation
+}
+
+/**
+ * Strict additive factory requiring an explicit guarded mutation runner.
+ */
+export function createGuardedCustomerNotesAdapter(
+  translator: Translator,
+  options: CreateGuardedCustomerNotesAdapterOptions,
+): NotesDataAdapter {
+  return createCustomerNotesAdapter(translator, options)
+}
+
+/**
+ * Creates a notes adapter for Customers detail pages.
+ *
+ * @deprecated Calling `createCustomerNotesAdapter` without `{ runMutation }` is
+ * deprecated (earliest-removal=0.14.0); omitted runners fall back to the shared
+ * guard-backed compatibility bridge (`runGuardedMutationDirect`). Pass
+ * `{ runMutation }` or migrate to `createGuardedCustomerNotesAdapter`.
+ */
 export function createCustomerNotesAdapter(
   translator: Translator,
-  options: CreateCustomerNotesAdapterOptions = {},
+  options?: CreateCustomerNotesAdapterOptions,
 ): NotesDataAdapter {
+  const effectiveRunMutation: CustomerNotesGuardedMutation =
+    options?.runMutation ??
+    createFallbackGuardedMutationRunner({
+      contextId: 'customers.notes.adapter.compat',
+      resourceKind: 'customers.note',
+      deprecationMessage:
+        'createCustomerNotesAdapter called without options.runMutation; using guard-backed compatibility bridge. Pass { runMutation } or migrate to createGuardedCustomerNotesAdapter (earliest-removal=0.14.0).',
+      translator,
+    })
   const runWrite = async <T>(
     runner: () => Promise<T>,
     payload: Record<string, unknown>,
-  ): Promise<T> => {
-    if (options.runMutation) {
-      return options.runMutation(runner, payload)
-    }
-    return runner()
-  }
+  ): Promise<T> => effectiveRunMutation(runner, payload)
   return {
     list: async ({ entityId, dealId }) => {
       const params = new URLSearchParams()

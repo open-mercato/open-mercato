@@ -34,34 +34,40 @@ beforeEach(() => {
 
 describe('createStaffAddressAdapter — optimistic-lock header', () => {
   test('update attaches the version header derived from the address updatedAt', async () => {
-    const adapter = createStaffAddressAdapter(translator)
+    const runMutation = jest.fn(async (runner: () => Promise<unknown>) => runner())
+    const adapter = createStaffAddressAdapter(translator, { runMutation })
     await adapter.update({ id: 'addr-1', payload: { addressLine1: '1 Main' }, updatedAt: UPDATED_AT })
 
+    expect(runMutation).toHaveBeenCalledWith(expect.any(Function), { operation: 'updateAddress', id: 'addr-1' })
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
     expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
   })
 
   test('delete attaches the version header derived from the address updatedAt', async () => {
-    const adapter = createStaffAddressAdapter(translator)
+    const runMutation = jest.fn(async (runner: () => Promise<unknown>) => runner())
+    const adapter = createStaffAddressAdapter(translator, { runMutation })
     await adapter.delete({ id: 'addr-1', updatedAt: UPDATED_AT })
 
+    expect(runMutation).toHaveBeenCalledWith(expect.any(Function), { operation: 'deleteAddress', id: 'addr-1' })
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
   })
 
   test('a missing updatedAt sends no header value (strictly additive — no lock)', async () => {
-    const adapter = createStaffAddressAdapter(translator)
+    const adapter = createStaffAddressAdapter(translator, { runMutation: (runner) => runner() })
     await adapter.update({ id: 'addr-1', payload: { addressLine1: '1 Main' }, updatedAt: null })
 
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock.mock.calls[0][0]).toEqual({})
   })
 
-  test('create is version-exempt — no lock header wrapper', async () => {
-    const adapter = createStaffAddressAdapter(translator)
+  test('create is version-exempt — no lock header wrapper, still routes through guarded runner', async () => {
+    const runMutation = jest.fn(async (runner: () => Promise<unknown>) => runner())
+    const adapter = createStaffAddressAdapter(translator, { runMutation })
     await adapter.create({ entityId: 'staff-1', payload: { addressLine1: '1 Main' } })
 
+    expect(runMutation).toHaveBeenCalledWith(expect.any(Function), { operation: 'createAddress', entityId: 'staff-1' })
     expect(withScopedApiRequestHeadersMock).not.toHaveBeenCalled()
     expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
   })

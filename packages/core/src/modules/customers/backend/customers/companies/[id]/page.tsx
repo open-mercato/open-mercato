@@ -123,7 +123,6 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
   const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
-  const notesAdapter = React.useMemo(() => createCustomerNotesAdapter(detailTranslator), [detailTranslator])
   const router = useRouter()
   const searchParams = useSearchParams()
   const initialTab = React.useMemo(() => {
@@ -217,6 +216,10 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
       })
     },
     [injectionContext, runMutation],
+  )
+  const notesAdapter = React.useMemo(
+    () => createCustomerNotesAdapter(detailTranslator, { runMutation: runMutationWithContext }),
+    [detailTranslator, runMutationWithContext],
   )
 
   const handleSectionActionChange = React.useCallback((action: SectionAction | null) => {

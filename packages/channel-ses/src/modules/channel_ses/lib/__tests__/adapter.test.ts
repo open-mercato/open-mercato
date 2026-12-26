@@ -181,6 +181,31 @@ describe('SesChannelAdapter', () => {
       error: 'SES_SEND_FAILED: temporary outage',
     }))
   })
+
+  it('forwards AbortSignal to SESv2Client.send and destroys the client after sending (#11198)', async () => {
+    const rawSend = jest.fn(async () => ({ MessageId: 'ses-aborted' }))
+    const destroy = jest.fn()
+    SESv2ClientMock.mockImplementationOnce(() => ({ send: rawSend, destroy }))
+    createTransportMock.mockImplementationOnce((transportOpts: { SES: { sesClient: { send: (cmd: unknown, opts?: unknown) => Promise<unknown> } } }) => ({
+      sendMail: async () => {
+        await transportOpts.SES.sesClient.send({ raw: true })
+        return { messageId: 'ses-sig-1', response: 'ok' }
+      },
+    }))
+
+    const controller = new AbortController()
+    const result = await getSesChannelAdapter().sendMessage({
+      content: { text: 'Hello' },
+      credentials: { region: 'eu-west-2', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: ['user@example.com'], subject: 'Hello' },
+      signal: controller.signal,
+    })
+
+    expect(result).toEqual(expect.objectContaining({ status: 'sent', externalMessageId: 'ses-sig-1' }))
+    expect(rawSend).toHaveBeenCalledWith({ raw: true }, { abortSignal: controller.signal })
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('SesChannelAdapter header sanitization', () => {

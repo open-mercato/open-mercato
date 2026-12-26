@@ -83,6 +83,7 @@ describe('activity calendar create date (#7478)', () => {
           onAddActivity={onAddActivity}
           onScheduleRequested={onScheduleRequested}
           onEditActivity={() => {}}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
     })
@@ -104,6 +105,7 @@ describe('activity calendar create date (#7478)', () => {
           plannedActivities={[]}
           onScheduleRequested={onScheduleRequested}
           onEditActivity={() => {}}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
     })

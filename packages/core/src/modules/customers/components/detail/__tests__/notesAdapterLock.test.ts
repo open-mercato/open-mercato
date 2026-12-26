@@ -68,7 +68,7 @@ describe('createCustomerNotesAdapter — optimistic-lock header', () => {
   })
 
   test('update attaches the version header derived from the note updatedAt', async () => {
-    const adapter = createCustomerNotesAdapter(translator)
+    const adapter = createCustomerNotesAdapter(translator, { runMutation: (runner) => runner() })
     await adapter.update({ id: 'note-1', patch: { body: 'edited' }, updatedAt: UPDATED_AT })
 
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
@@ -77,7 +77,7 @@ describe('createCustomerNotesAdapter — optimistic-lock header', () => {
   })
 
   test('delete attaches the version header derived from the note updatedAt', async () => {
-    const adapter = createCustomerNotesAdapter(translator)
+    const adapter = createCustomerNotesAdapter(translator, { runMutation: (runner) => runner() })
     await adapter.delete({ id: 'note-1', updatedAt: UPDATED_AT })
 
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
@@ -85,19 +85,25 @@ describe('createCustomerNotesAdapter — optimistic-lock header', () => {
   })
 
   test('a missing updatedAt sends no header value (strictly additive — no lock)', async () => {
-    const adapter = createCustomerNotesAdapter(translator)
+    const adapter = createCustomerNotesAdapter(translator, { runMutation: (runner) => runner() })
     await adapter.update({ id: 'note-1', patch: { body: 'edited' }, updatedAt: null })
 
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock.mock.calls[0][0]).toEqual({})
   })
 
-  test('writes route through the guarded runner when provided', async () => {
+  test('create, update, and delete route through the required guarded runner', async () => {
     const runMutation = jest.fn(async (runner: () => Promise<unknown>) => runner())
     const adapter = createCustomerNotesAdapter(translator, { runMutation })
-    await adapter.update({ id: 'note-1', patch: { body: 'edited' }, updatedAt: UPDATED_AT })
 
-    expect(runMutation).toHaveBeenCalledTimes(1)
-    expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
+    await adapter.create({ entityId: 'person-1', body: 'new note' })
+    await adapter.update({ id: 'note-1', patch: { body: 'edited' }, updatedAt: UPDATED_AT })
+    await adapter.delete({ id: 'note-1', updatedAt: UPDATED_AT })
+
+    expect(runMutation).toHaveBeenCalledTimes(3)
+    expect(runMutation).toHaveBeenNthCalledWith(1, expect.any(Function), expect.objectContaining({ operation: 'createNote', entityId: 'person-1' }))
+    expect(runMutation).toHaveBeenNthCalledWith(2, expect.any(Function), expect.objectContaining({ operation: 'updateNote', id: 'note-1' }))
+    expect(runMutation).toHaveBeenNthCalledWith(3, expect.any(Function), expect.objectContaining({ operation: 'deleteNote', id: 'note-1' }))
+    expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(2)
   })
 })

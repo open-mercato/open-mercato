@@ -38,24 +38,28 @@ beforeEach(() => {
 
 describe('createResourceNotesAdapter — optimistic-lock header', () => {
   test('update attaches the version header derived from the note updatedAt', async () => {
-    const adapter = createResourceNotesAdapter(translator)
+    const runMutation = jest.fn(async (runner: () => Promise<unknown>) => runner())
+    const adapter = createResourceNotesAdapter(translator, { runMutation })
     await adapter.update({ id: 'note-1', patch: { body: 'edited' }, updatedAt: UPDATED_AT })
 
+    expect(runMutation).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
     expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
   })
 
   test('delete attaches the version header derived from the note updatedAt', async () => {
-    const adapter = createResourceNotesAdapter(translator)
+    const runMutation = jest.fn(async (runner: () => Promise<unknown>) => runner())
+    const adapter = createResourceNotesAdapter(translator, { runMutation })
     await adapter.delete({ id: 'note-1', updatedAt: UPDATED_AT })
 
+    expect(runMutation).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
   })
 
   test('a missing updatedAt sends no header value (strictly additive — no lock)', async () => {
-    const adapter = createResourceNotesAdapter(translator)
+    const adapter = createResourceNotesAdapter(translator, { runMutation: (runner) => runner() })
     await adapter.update({ id: 'note-1', patch: { body: 'edited' }, updatedAt: null })
 
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)

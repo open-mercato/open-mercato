@@ -173,6 +173,7 @@
   "warranty_claims.detail.lines.column.number": "#",
   "warranty_claims.detail.lines.column.product": "Produkt",
   "warranty_claims.detail.lines.column.status": "Status",
+  "warranty_claims.detail.lines.confirm.removeDescription": "Usunąć pozycję {line} z tej reklamacji? Tej operacji nie można cofnąć.",
   "warranty_claims.detail.lines.count": "Liczba pozycji: {count}",
   "warranty_claims.detail.lines.edit": "Edytuj pozycję",
   "warranty_claims.detail.lines.empty.description": "Dodaj pozycję reklamacji, aby zapisać produkt, ilość, usterkę i szczegóły dyspozycji.",

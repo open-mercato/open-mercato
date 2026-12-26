@@ -127,17 +127,30 @@ describe('sales reconcile subscribers on CRM delete', () => {
     expect(calls).toHaveLength(0)
   })
 
-  test('swallows errors so a failing reconcile does not break the event bus', async () => {
+  test('propagates nativeUpdate errors in person, company, and address delete subscribers so the worker retries (#11205)', async () => {
     const errorEm = {
       nativeUpdate: async () => {
         throw new Error('db down')
       },
     }
     const loggerError = createLogger('sales').error as jest.Mock
+
+    loggerError.mockClear()
+    await expect(
+      reconcileOnCustomerDelete({ entityId: 'person-1', tenantId: 't' }, makeCtx(errorEm)),
+    ).rejects.toThrow('db down')
+    expect(loggerError).toHaveBeenCalledTimes(1)
+
+    loggerError.mockClear()
+    await expect(
+      reconcileOnCompanyDelete({ entityId: 'company-1', tenantId: 't' }, makeCtx(errorEm)),
+    ).rejects.toThrow('db down')
+    expect(loggerError).toHaveBeenCalledTimes(1)
+
     loggerError.mockClear()
     await expect(
       reconcileOnAddressDelete({ id: 'addr-1', tenantId: 't' }, makeCtx(errorEm)),
-    ).resolves.toBeUndefined()
-    expect(loggerError).toHaveBeenCalled()
+    ).rejects.toThrow('db down')
+    expect(loggerError).toHaveBeenCalledTimes(1)
   })
 })

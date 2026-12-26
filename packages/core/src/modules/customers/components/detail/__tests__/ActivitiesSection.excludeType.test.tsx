@@ -37,6 +37,7 @@ function renderSection(excludeInteractionType?: string | null) {
       addActionLabel="Add"
       emptyState={{ title: 'No activities', actionLabel: 'Add' }}
       {...(excludeInteractionType !== undefined ? { excludeInteractionType } : {})}
+      runGuardedMutation={(operation) => operation()}
     />,
   )
 }

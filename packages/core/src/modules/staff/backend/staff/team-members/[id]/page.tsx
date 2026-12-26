@@ -17,6 +17,7 @@ import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/tran
 import { MemberAvailabilityRulesEditor } from '@open-mercato/core/modules/staff/components/MemberAvailabilityRulesEditor'
 import { TeamMemberForm, buildTeamMemberPayload, type TeamMemberFormValues } from '@open-mercato/core/modules/staff/components/TeamMemberForm'
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { NotesSection } from '@open-mercato/ui/backend/detail'
 import { ActivitiesSection, type SectionAction } from '@open-mercato/ui/backend/detail'
 import { AddressesSection as SharedAddressesSection } from '@open-mercato/ui/backend/detail'
@@ -70,6 +71,14 @@ type TeamMemberResponse = {
   items?: TeamMemberRecord[]
 }
 
+type TeamMemberDetailMutationContext = {
+  formId: string
+  resourceKind: string
+  resourceId?: string
+  data: TeamMemberFormValues | null
+  retryLastMutation: () => Promise<boolean>
+}
+
 export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: string } }) {
   const memberId = params?.id
   const t = useT()
@@ -118,9 +127,47 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
   const [activityTypeEntries, setActivityTypeEntries] = React.useState<DictionaryEntryOption[]>([])
   const flashShownRef = React.useRef(false)
 
-  const notesAdapter = React.useMemo(() => createStaffNotesAdapter(detailTranslator), [detailTranslator])
-  const activitiesAdapter = React.useMemo(() => createStaffActivitiesAdapter(detailTranslator), [detailTranslator])
-  const addressesAdapter = React.useMemo(() => createStaffAddressAdapter(detailTranslator), [detailTranslator])
+  const mutationContextId = React.useMemo(
+    () => (memberId ? `staff.teamMember:${memberId}` : 'staff.teamMember:pending'),
+    [memberId],
+  )
+  const { runMutation, retryLastMutation } = useGuardedMutation<TeamMemberDetailMutationContext>({
+    contextId: mutationContextId,
+    blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
+  })
+  const mutationContext = React.useMemo<TeamMemberDetailMutationContext>(
+    () => ({
+      formId: mutationContextId,
+      resourceKind: 'staff.teamMember',
+      resourceId: memberId,
+      data: initialValues,
+      retryLastMutation,
+    }),
+    [initialValues, memberId, mutationContextId, retryLastMutation],
+  )
+  const runMutationWithContext = React.useCallback(
+    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => (
+      runMutation({
+        operation,
+        mutationPayload,
+        context: mutationContext,
+      })
+    ),
+    [mutationContext, runMutation],
+  )
+
+  const notesAdapter = React.useMemo(
+    () => createStaffNotesAdapter(detailTranslator, { runMutation: runMutationWithContext }),
+    [detailTranslator, runMutationWithContext],
+  )
+  const activitiesAdapter = React.useMemo(
+    () => createStaffActivitiesAdapter(detailTranslator, { runMutation: runMutationWithContext }),
+    [detailTranslator, runMutationWithContext],
+  )
+  const addressesAdapter = React.useMemo(
+    () => createStaffAddressAdapter(detailTranslator, { runMutation: runMutationWithContext }),
+    [detailTranslator, runMutationWithContext],
+  )
   const addressTypesAdapter = React.useMemo(() => createStaffAddressTypesAdapter(detailTranslator), [detailTranslator])
 
   const activityTypeLabels = React.useMemo<DictionarySelectLabels>(() => ({

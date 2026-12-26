@@ -35,6 +35,7 @@ export default async function handle(
       ),
     ])
   } catch (err) {
-    logger.error('sales.reconcile-on-person-delete Failed to null customerEntityId on sales documents', { err })
+    logger.error('sales.reconcile-on-person-delete Failed to null customerEntityId on sales documents', { err, entityId, tenantId })
+    throw err
   }
 }
