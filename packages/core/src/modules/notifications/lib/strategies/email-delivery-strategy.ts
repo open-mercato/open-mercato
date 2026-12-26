@@ -24,7 +24,7 @@ export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
   defaultEnabled: true,
   isConfigured: (ctx: NotificationDeliveryContext) => ctx.deliveryConfig.strategies.email.enabled === true,
   async deliver(ctx: NotificationDeliveryContext) {
-    const { notification, recipient, panelLink, title, body, actionLinks, deliveryConfig, t } = ctx
+    const { notification, recipient, panelLink, linkUrl, title, body, actionLinks, deliveryConfig, t } = ctx
     if (!recipient?.email || !panelLink) {
       debug('email skipped: missing recipient email or panelLink')
       return
@@ -38,6 +38,7 @@ export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
       bodyIntro: t('notifications.delivery.email.bodyIntro', 'Review the notification details and take any required actions.'),
       actionNotice: t('notifications.delivery.email.actionNotice', 'Actions are available in Open Mercato and are read-only in this email.'),
       openCta: t('notifications.delivery.email.openCta', 'Open notification center'),
+      viewCta: t('notifications.delivery.email.viewCta', 'View details'),
       footer: t('notifications.delivery.email.footer', 'Open Mercato notifications'),
     }
 
@@ -55,6 +56,7 @@ export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
           body,
           actions: actionLinks,
           panelUrl: panelLink,
+          linkUrl: linkUrl ?? null,
           copy,
         }),
       })

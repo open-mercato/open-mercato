@@ -11,6 +11,7 @@
   "notifications.delivery.email.heading": "Masz nowe powiadomienie",
   "notifications.delivery.email.openCta": "Otwórz centrum powiadomień",
   "notifications.delivery.email.preview": "Nowe powiadomienie",
+  "notifications.delivery.email.viewCta": "Zobacz szczegóły",
   "notifications.delivery.settings.invalid": "Nieprawidłowe ustawienia dostarczania",
   "notifications.empty": "Brak powiadomień",
   "notifications.error.action": "Nie udało się wykonać akcji",

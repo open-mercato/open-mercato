@@ -45,6 +45,10 @@ Notification emails resolve their sender in this order:
 
 `NOTIFICATIONS_EMAIL_REPLY_TO` still overrides the reply-to header. If you leave the sender-specific variables empty, `ADMIN_EMAIL` must be a valid sender address for your email provider.
 
+## Email links
+
+Every link in a notification email is absolute on the panel origin (`appUrl` + `panelPath`). When the notification has a safe `linkHref`, the email's primary button opens that record and "Open notification center" becomes a secondary text link to `panelPath?notificationId=<id>`. Actions with a safe `href` render as buttons. Command actions (`commandId` without `href`) only run inside the app, so the email omits them.
+
 ## Quick Start
 
 ### 1. Direct Service Call (Synchronous)

@@ -11,6 +11,7 @@
   "notifications.delivery.email.heading": "Sie haben eine neue Benachrichtigung",
   "notifications.delivery.email.openCta": "Benachrichtigungszentrum öffnen",
   "notifications.delivery.email.preview": "Neue Benachrichtigung",
+  "notifications.delivery.email.viewCta": "Details anzeigen",
   "notifications.delivery.settings.invalid": "Ungültige Zustelleinstellungen",
   "notifications.empty": "Keine Benachrichtigungen",
   "notifications.error.action": "Aktion konnte nicht ausgeführt werden",
