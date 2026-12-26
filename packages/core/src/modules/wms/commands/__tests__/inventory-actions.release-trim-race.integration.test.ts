@@ -21,12 +21,18 @@
  */
 import 'reflect-metadata'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { InventoryBalance, InventoryReservation, ProductInventoryProfile, Warehouse, WarehouseLocation } from '../../data/entities'
+import {
+  InventoryBalance, InventoryLot, InventoryMovement, InventoryReservation, ProductInventoryProfile, Warehouse, WarehouseLocation,
+} from '../../data/entities'
+import { emitWmsEvent } from '../../events'
+import { applyInventoryReceiveInTransaction } from '../inventory-actions'
+import '../configuration'
 import { WmsReservationService } from '../../lib/wmsReservationService'
 
 jest.mock('../../events', () => ({ emitWmsEvent: jest.fn(async () => undefined) }))
@@ -76,9 +82,11 @@ function createCtx(em: EntityManager): CommandRuntimeContext {
   } as unknown as CommandRuntimeContext
 }
 
-async function release(input: Record<string, unknown>) {
+async function release(input: Record<string, unknown>, key?: string) {
   const handler = commandRegistry.get('wms.inventory.release')!
-  return handler.execute!({ organizationId: ORG_ID, tenantId: TENANT_ID, ...input }, createCtx(orm.em))
+  const ctx = createCtx(orm.em)
+  if (key) ctx.request = new Request('http://localhost/api/wms/inventory/release', { headers: { 'Idempotency-Key': key } })
+  return handler.execute!({ organizationId: ORG_ID, tenantId: TENANT_ID, ...input }, ctx)
 }
 
 async function allocate(input: Record<string, unknown>) {
@@ -147,6 +155,55 @@ async function readReservation(reservationId: string): Promise<InventoryReservat
   return orm.em.fork().findOneOrFail(InventoryReservation, { id: reservationId })
 }
 
+async function seedLot() {
+  const em = orm.em.fork()
+  const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+  const { warehouseId, locationId } = await seedWarehouseAndLocation()
+  const catalogVariantId = randomUUID()
+  await em.execute(
+    'insert into catalog_product_variants (id, product_id, organization_id, tenant_id) values (?, ?, ?, ?)',
+    [catalogVariantId, randomUUID(), ORG_ID, TENANT_ID],
+  )
+  const lot = em.create(InventoryLot, {
+    ...scope, catalogVariantId, sku: randomUUID(), lotNumber: randomUUID(), status: 'available',
+  })
+  const other = em.create(WarehouseLocation, {
+    ...scope, warehouse: em.getReference(Warehouse, warehouseId), code: 'OTHER', type: 'bin',
+  })
+  await em.flush()
+  const ctx = createCtx(orm.em)
+  const base = { ...scope, warehouseId, catalogVariantId }
+  const receive = (by: 'id' | 'number', destination = locationId, receivedAt?: Date) => orm.em.fork().transactional(
+    (trx) => applyInventoryReceiveInTransaction(trx, ctx, {
+      ...base,
+      locationId: destination,
+      ...(by === 'id' ? { lotId: lot.id } : { lotNumber: lot.lotNumber }),
+      referenceType: 'manual',
+      referenceId: randomUUID(),
+      performedBy: randomUUID(),
+      receivedAt,
+      quantity: 6,
+    }),
+  )
+  const reserve = () => new WmsReservationService().reserveInTransaction(orm.em.fork(), ctx, {
+    ...base, quantity: 5, sourceType: 'manual', sourceId: randomUUID(), strategy: 'fefo',
+  })
+  const remove = () => commandRegistry.get('wms.lots.delete')!.execute({ id: lot.id }, ctx)
+  return { ctx, lot, base, locationId, other, receive, reserve, remove }
+}
+
+async function waitForBlockedTransactions(count: number) {
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    const [row] = await orm.em.execute<Array<{ waiting: number }>>(
+      'select count(*)::int as waiting from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0',
+    )
+    if (row.waiting >= count) return
+    await delay(20)
+  }
+  throw new Error('[internal] Timed out waiting for the competing transactions to block')
+}
+
 describeWithDatabase('wms.inventory.release vs trim/allocate contenders (real Postgres)', () => {
   beforeAll(async () => {
     let clientUrl: string
@@ -164,7 +221,7 @@ describeWithDatabase('wms.inventory.release vs trim/allocate contenders (real Po
     }
     orm = await MikroORM.init({
       clientUrl,
-      entities: [Warehouse, WarehouseLocation, InventoryBalance, InventoryReservation, ProductInventoryProfile],
+      entities: [Warehouse, WarehouseLocation, InventoryLot, InventoryBalance, InventoryMovement, InventoryReservation, ProductInventoryProfile],
       metadataProvider: ReflectMetadataProvider,
       allowGlobalContext: true,
       debug: false,
@@ -174,7 +231,6 @@ describeWithDatabase('wms.inventory.release vs trim/allocate contenders (real Po
     await orm.em.execute(
       'create table catalog_product_variants (id uuid primary key, product_id uuid, organization_id uuid not null, tenant_id uuid not null, deleted_at timestamptz)',
     )
-    await import('../inventory-actions')
   }, 120_000)
 
   afterAll(async () => {
@@ -184,6 +240,120 @@ describeWithDatabase('wms.inventory.release vs trim/allocate contenders (real Po
       await postgres?.stop({ timeout: 10_000 })
     }
   }, 30_000)
+
+  it.each(['id', 'number'] as const)('serializes receipt by lot %s and deletion in both lock orders', async (by) => {
+    for (const first of ['delete', 'receive']) {
+      const { lot, receive, remove } = await seedLot()
+      const blocker = orm.em.fork()
+      const contenders: Array<Promise<unknown>> = []
+      await blocker.begin()
+      try {
+        await blocker.execute('select id from wms_inventory_lots where id = ? for update', [lot.id])
+        contenders.push(Promise.resolve(first === 'delete' ? remove() : receive(by)))
+        await waitForBlockedTransactions(1)
+        contenders.push(Promise.resolve(first === 'delete' ? receive(by) : remove()))
+        await waitForBlockedTransactions(2)
+      } finally {
+        await blocker.rollback()
+      }
+      const [winner, loser] = await Promise.allSettled(contenders)
+      expect(winner.status).toBe('fulfilled')
+      const stored = await orm.em.fork().findOneOrFail(InventoryLot, lot.id)
+      const balances = await orm.em.fork().find(InventoryBalance, { lot: lot.id })
+      if (first === 'delete') {
+        expect(loser).toMatchObject({ status: 'rejected', reason: { status: 404 } })
+        expect(stored.deletedAt).toBeTruthy()
+        expect(balances).toHaveLength(0)
+      } else {
+        expect(loser).toMatchObject({ status: 'rejected', reason: { status: 409, body: { code: 'lot_has_stock' } } })
+        expect(stored.deletedAt).toBeNull()
+        expect(Number(balances[0].quantityOnHand)).toBe(6)
+      }
+    }
+  })
+
+  it('keeps stocked lots movable after create undo and reassignment are refused', async () => {
+    const { ctx, base, lot, locationId, other, receive } = await seedLot()
+    await receive('id')
+    const after = { ...base, id: lot.id }
+    const blocked = { status: 409, body: { code: 'lot_has_stock' } }
+    await expect(commandRegistry.get('wms.lots.create')!.undo!({ input: {}, ctx, logEntry: { snapshotAfter: after } }))
+      .rejects.toMatchObject(blocked)
+    await expect(commandRegistry.get('wms.lots.update')!.execute({ id: lot.id, catalogVariantId: randomUUID() }, ctx))
+      .rejects.toMatchObject(blocked)
+    await commandRegistry.get('wms.inventory.move')!.execute({
+      ...base, lotId: lot.id, fromLocationId: locationId, toLocationId: other.id, quantity: 6,
+      reason: 'relocate', referenceId: randomUUID(), performedBy: randomUUID(),
+    }, ctx)
+    const moved = await orm.em.fork().findOneOrFail(InventoryBalance, { lot: lot.id, location: other.id })
+    expect(Number(moved.quantityOnHand)).toBe(6)
+  })
+
+  it('protects a lot referenced only by an active multi-lot reservation even when balances have drifted', async () => {
+    const { lot, base, remove } = await seedLot()
+    const em = orm.em.fork()
+    const reservation = em.create(InventoryReservation, {
+      tenantId: base.tenantId, organizationId: base.organizationId, catalogVariantId: base.catalogVariantId,
+      warehouse: em.getReference(Warehouse, base.warehouseId), quantity: '5',
+      sourceType: 'manual', sourceId: randomUUID(), status: 'active',
+      metadata: { allocatedBuckets: [{ lotId: randomUUID(), quantity: 3 }, { lotId: lot.id, quantity: 2 }] },
+    })
+    await em.flush()
+    await expect(remove()).rejects.toMatchObject({ status: 409, body: { code: 'lot_has_stock' } })
+    reservation.status = 'released'
+    await em.flush()
+    await expect(remove()).resolves.toEqual({ lotId: lot.id })
+  })
+
+  it('uses receipt age when neither FEFO candidate has an expiry', async () => {
+    const { locationId, other, receive, reserve } = await seedLot()
+    await receive('id', locationId, new Date('2026-03-01'))
+    await receive('id', other.id, new Date('2026-02-01'))
+    await orm.em.fork().nativeUpdate(InventoryBalance, { location: locationId }, { createdAt: new Date('2026-01-01') })
+    const result = await reserve()
+    expect(result.allocatedBuckets[0].locationId).toBe(other.id)
+    expect(result.reservationEntity.metadata).toMatchObject({ strategy: 'fefo' })
+  })
+
+  it('rejects a quarantined lot under lock and keeps its reservation releasable', async () => {
+    const { ctx, lot, receive, reserve } = await seedLot()
+    const { balanceEntity } = await receive('id')
+    const { reservationId } = await reserve()
+    await commandRegistry.get('wms.lots.update')!.execute({ id: lot.id, status: 'quarantine' }, ctx)
+    await expect(allocate({ reservationId })).rejects.toMatchObject({ status: 409 })
+    const balance = await readBalance(balanceEntity.id)
+    expect(Number(balance.quantityAllocated)).toBe(0)
+    expect(Number(balance.quantityReserved)).toBe(5)
+    await release({ reservationId, reason: 'replace' })
+    expect(Number((await readBalance(balance.id)).quantityReserved)).toBe(0)
+  })
+
+  it('deduplicates concurrent and delayed quantity releases by request key', async () => {
+    const { warehouseId, locationId } = await seedWarehouseAndLocation()
+    const { reservationId, balanceId } = await seedReservation(warehouseId, locationId, 5)
+    const input = { reservationId, reason: 'trim', quantity: 2 }
+    const key = randomUUID()
+    await Promise.all([release(input, key), release(input, key)])
+    expect(Number((await readBalance(balanceId)).quantityReserved)).toBe(3)
+    await release(input, key)
+    expect(Number((await readBalance(balanceId)).quantityReserved)).toBe(3)
+    await release(input, randomUUID())
+    expect(Number((await readBalance(balanceId)).quantityReserved)).toBe(1)
+    expect(jest.mocked(emitWmsEvent).mock.calls.filter(
+      ([event, payload]) => event === 'wms.inventory.released' && payload.reservationId === reservationId,
+    )).toHaveLength(2)
+  })
+
+  it('publishes a single allocation when duplicate commands race and replay', async () => {
+    const { warehouseId, locationId } = await seedWarehouseAndLocation()
+    const { reservationId, balanceId } = await seedReservation(warehouseId, locationId, 5)
+    await Promise.all([allocate({ reservationId }), allocate({ reservationId })])
+    await expect(allocate({ reservationId })).resolves.toEqual({ reservationId, allocationState: 'allocated' })
+    expect(Number((await readBalance(balanceId)).quantityAllocated)).toBe(5)
+    expect(jest.mocked(emitWmsEvent).mock.calls.filter(
+      ([event, payload]) => event === 'wms.inventory.allocated' && payload.reservationId === reservationId,
+    )).toHaveLength(1)
+  })
 
   it('serializes two concurrent trims so the second, racing on a now-stale excess, is rejected instead of over-releasing', async () => {
     const { warehouseId, locationId } = await seedWarehouseAndLocation()

@@ -84,30 +84,21 @@ function buildBucketKey(bucket: InventoryStrategyBucket): string {
   ].join('::')
 }
 
-function resolveBucketSortValue(
-  bucket: InventoryStrategyBucket,
-  strategy: InventoryStrategy,
-  receiptMap: Map<string, Date>,
-): number {
-  const receiptAt = receiptMap.get(buildBucketKey(bucket))
-  if (strategy === 'fefo') {
-    return bucket.lotExpiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER
-  }
-  return receiptAt?.getTime() ?? bucket.createdAt.getTime()
-}
-
 export function sortBucketsForStrategy<T extends InventoryStrategyBucket>(
   buckets: T[],
   strategy: InventoryStrategy,
   receiptMap: Map<string, Date>,
 ): T[] {
+  const age = (bucket: T) => (receiptMap.get(buildBucketKey(bucket)) ?? bucket.createdAt).getTime()
   return [...buckets].sort((left, right) => {
-    const leftValue = resolveBucketSortValue(left, strategy, receiptMap)
-    const rightValue = resolveBucketSortValue(right, strategy, receiptMap)
-    if (leftValue === rightValue) {
-      return left.createdAt.getTime() - right.createdAt.getTime()
+    if (strategy === 'fefo') {
+      const leftExpiry = left.lotExpiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER
+      const rightExpiry = right.lotExpiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER
+      if (leftExpiry !== rightExpiry) return leftExpiry - rightExpiry
     }
-    return strategy === 'lifo' ? rightValue - leftValue : leftValue - rightValue
+    const receiptOrder = age(left) - age(right)
+    if (receiptOrder === 0) return left.createdAt.getTime() - right.createdAt.getTime()
+    return strategy === 'lifo' ? -receiptOrder : receiptOrder
   })
 }
 

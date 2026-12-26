@@ -346,6 +346,7 @@ All list routes:
 
 #### Release reservation
 - `POST /api/wms/inventory/release`
+- A caller releasing a quantity can supply the optional `Idempotency-Key` header. Keep it stable for retries of that release and use a new key for each independent release. A matching replay returns success without changing stock again. Reusing the key on that reservation for different release details returns 409. Unkeyed partial releases remain independent operations.
 - Request: `{ "reservationId": "uuid", "reason": "order_cancelled" }`
 - Response: `{ "ok": true }`
 - A reservation with no non-cancelled pick task releases as before. `allocationState = allocated` decrements `quantity_allocated`. Every other state decrements `quantity_reserved`. A non-cancelled pick task returns `409 release_blocked_by_wave` and writes nothing. The phase 3 order-cancel subscriber handles that reservation.
@@ -713,6 +714,10 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-12-26
+
+- #14395 protects stocked lots on reassignment and undo, serializes receipts by lot number, checks lot eligibility at allocation, suppresses replayed allocation events and uses receipt age to break FEFO ties. Quantity releases accept a retry key.
 
 ### 2026-12-18
 

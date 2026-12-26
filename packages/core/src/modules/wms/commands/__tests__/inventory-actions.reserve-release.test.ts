@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { LockMode } from '@mikro-orm/core'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -10,6 +11,7 @@ import {
   InventoryReservation,
   ProductInventoryProfile,
   Warehouse,
+  WarehouseLocation,
 } from '../../data/entities'
 import { WmsReservationService } from '../../lib/wmsReservationService'
 
@@ -89,7 +91,7 @@ function createCtx(em: ReturnType<typeof createEm>) {
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`Unexpected resolve: ${name}`)
       },
-    },
+    } as unknown as CommandRuntimeContext['container'],
     auth: { sub: USER_ID, tenantId: TENANT, orgId: ORG },
     organizationScope: null,
     selectedOrganizationId: ORG,
@@ -725,6 +727,7 @@ describe('wms inventory allocate command', () => {
     const em = createEm()
     const reservation = makeReservation()
     const driftedBalance = makeBalance({ quantityReserved: '2' })
+    findWithDecryption.mockResolvedValue([{ id: LOCATION_A, type: 'bin' }])
 
     findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
       if (entity === InventoryReservation) return reservation
@@ -751,6 +754,61 @@ describe('wms inventory allocate command', () => {
     } satisfies Partial<CrudHttpError>)
 
     expect(driftedBalance.quantityReserved).toBe('2')
+  })
+
+  it.each([
+    { status: 'quarantine' },
+    { status: 'hold' },
+    { status: 'available', expiresAt: new Date('2020-01-01') },
+  ])('does not allocate any bucket when one lot is unavailable (%j)', async (unavailable) => {
+    const em = createEm()
+    const first = makeBalance({ lot: { id: LOT_A }, quantityReserved: '3' })
+    const last = makeBalance({ id: 'later', lot: { id: LOT_B }, quantityReserved: '2' })
+    const reservation = makeReservation({
+      metadata: {
+        allocatedBuckets: [
+          { balanceId: first.id, locationId: LOCATION_A, lotId: LOT_A, quantity: 3 },
+          { balanceId: last.id, locationId: LOCATION_A, lotId: LOT_B, quantity: 2 },
+        ],
+        allocationState: 'reserved',
+      },
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === WarehouseLocation) return [{ id: LOCATION_A, type: 'bin' }]
+      if (entity === InventoryLot) return [{ id: LOT_A, status: 'available' }, { id: LOT_B, ...unavailable }]
+      return []
+    })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: { id: string }) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) return where.id === first.id ? first : last
+      return null
+    })
+    const input = { organizationId: ORG, tenantId: TENANT, reservationId: RESERVATION_ID }
+    await expect(commandRegistry.get('wms.inventory.allocate')!.execute(input, createCtx(em)))
+      .rejects.toMatchObject({ status: 409, body: { error: 'invalid_tracking_state' } })
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em,
+      InventoryLot,
+      expect.objectContaining({ tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID }),
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_READ, refresh: true }),
+      { tenantId: TENANT, organizationId: ORG },
+    )
+    expect(first).toMatchObject({ quantityReserved: '3', quantityAllocated: '0' })
+    expect(last).toMatchObject({ quantityReserved: '2', quantityAllocated: '0' })
+    expect(reservation.metadata).toMatchObject({ allocationState: 'reserved' })
+    await commandRegistry.get('wms.inventory.release')!.execute({ ...input, reason: 'replace' }, createCtx(em))
+    expect(reservation.status).toBe('released')
+  })
+
+  it('rejects a location that became staging after reservation', async () => {
+    const em = createEm()
+    const reservation = makeReservation()
+    findOneWithDecryption.mockResolvedValue(reservation)
+    findWithDecryption.mockResolvedValue([{ id: LOCATION_A, type: 'staging' }])
+    const input = { organizationId: ORG, tenantId: TENANT, reservationId: RESERVATION_ID }
+    await expect(commandRegistry.get('wms.inventory.allocate')!.execute(input, createCtx(em)))
+      .rejects.toMatchObject({ status: 409, body: { error: 'invalid_tracking_state' } })
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('throws invalid_reservation_state when the reservation was already released and previously allocated', async () => {
@@ -1120,6 +1178,35 @@ describe('wms inventory release command', () => {
       expect.objectContaining({ balanceId: BALANCE_ID, field: 'quantityReserved' }),
       { tenantId: TENANT, organizationId: ORG },
     )
+  })
+
+  it('remembers each quantity release by operation and rejects changed retries', async () => {
+    const em = createEm()
+    const reservation = makeReservation()
+    const balance = makeBalance({ quantityReserved: '5' })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    const release = (idempotencyKey: string, quantity = 2) => commandRegistry.get('wms.inventory.release')!.execute({
+      tenantId: TENANT,
+      organizationId: ORG,
+      reservationId: RESERVATION_ID,
+      quantity,
+      reason: 'sales.order.lines_changed',
+      metadata: { idempotencyKey },
+    }, createCtx(em))
+    await release('trim-1')
+    expect(Number(balance.quantityReserved)).toBe(3)
+    await release('trim-1')
+    expect(Number(balance.quantityReserved)).toBe(3)
+    await expect(release('trim-1', 1)).rejects.toMatchObject({ status: 409 })
+    await release('trim-2')
+    await release('trim-1')
+    expect(Number(balance.quantityReserved)).toBe(1)
+    expect(Number(reservation.quantity)).toBe(1)
+    expect(em.flush).toHaveBeenCalledTimes(2)
   })
 
   it('trims only the requested quantity off the newest bucket and keeps the reservation active', async () => {

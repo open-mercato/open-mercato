@@ -19,6 +19,6 @@ Check how the two branches combine before handoff. No historical data rewrites o
 - [x] Verify the grouped cases and coordinate the overlapping warehouse work.
 - [ ] Protect historical balances, settings and dimensions.
 - [ ] Reconcile payments and Checkout.
-- [ ] Protect lot and reservation operations.
-- [x] Align exchange rates and financial previews.
+- [x] Protect lot and reservation operations.
+- [x] Align exchange rates and financial previews. `dc5278687b`
 - [ ] Validate the combined changes and record results in the PR.

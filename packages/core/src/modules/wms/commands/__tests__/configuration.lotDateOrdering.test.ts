@@ -50,6 +50,9 @@ function createLotStore(dates: Pick<LotRecord, 'manufacturedAt' | 'bestBeforeAt'
   }
   const em = {
     findOne: jest.fn(async (_entity: unknown, filters: { id?: string }) => (filters.id === record.id ? record : null)),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
     flush: jest.fn(async () => undefined),
   }
   const grantedFeatures = new Set(['wms.manage_inventory'])

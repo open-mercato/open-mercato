@@ -77,6 +77,18 @@ describe('wms inventory policy helpers', () => {
     ])
   })
 
+  it.each([null, new Date('2027-01-01')])('uses receipt order for FEFO ties with expiry %s', (lotExpiresAt) => {
+    const common = { warehouseId: 'warehouse', catalogVariantId: 'variant', lotExpiresAt }
+    const march = makeBucket({ ...common, locationId: 'first', createdAt: new Date('2026-01-01') })
+    const february = makeBucket({ ...common, locationId: 'second', createdAt: new Date('2026-01-02') })
+    const receiptMap = new Map([
+      ['warehouse::first::variant::::', new Date('2026-03-01')],
+      ['warehouse::second::variant::::', new Date('2026-02-01')],
+    ])
+
+    expect(sortBucketsForStrategy([march, february], 'fefo', receiptMap)).toEqual([february, march])
+  })
+
   it('forces FEFO when expiration tracking is enabled and otherwise respects explicit strategy', () => {
     expect(
       resolveReservationStrategyFromProfile(
