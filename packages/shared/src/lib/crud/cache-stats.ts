@@ -152,6 +152,22 @@ export async function collectCrudCacheStats(cache: CacheStrategy): Promise<CrudC
   return stats
 }
 
+/**
+ * Strips raw cache keys from a stats snapshot before it leaves the server.
+ *
+ * CRUD cache keys embed the cached request's query string (search terms typed by
+ * users), the caller's user id and the organization scope, so returning them over
+ * HTTP leaks other organizations' activity to anyone holding `configs.cache.view`
+ * (issue #13963). Segment names, resource/method/path metadata and key counts stay;
+ * `keys` is kept as an empty array so the response shape does not change.
+ */
+export function redactCrudCacheStatsKeys(stats: CrudCacheStats): CrudCacheStats {
+  return {
+    ...stats,
+    segments: stats.segments.map((segment) => ({ ...segment, keys: [] })),
+  }
+}
+
 export async function purgeCrudCacheSegment(cache: CacheStrategy, segment: string): Promise<{ deleted: number; keys: string[] }> {
   if (segment === WIDGET_CACHE_SEGMENT) {
     return purgeCacheSegment(
