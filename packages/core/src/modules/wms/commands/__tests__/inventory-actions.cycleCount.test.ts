@@ -243,7 +243,7 @@ describe('wms inventory cycle count command', () => {
         em,
         Warehouse,
         { id: WAREHOUSE_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_READ },
         { tenantId: TENANT, organizationId: ORG },
       )
       expect(em.flush).not.toHaveBeenCalled()

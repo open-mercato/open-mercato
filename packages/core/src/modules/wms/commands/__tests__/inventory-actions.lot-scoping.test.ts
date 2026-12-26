@@ -190,7 +190,28 @@ function setupLookups() {
     }
     return null
   })
-  findWithDecryption.mockResolvedValue([])
+  findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+    if (entity === InventoryBalance) {
+      const locIn = (where.location as { $in?: string[] } | undefined)?.$in ?? []
+      const lotId = typeof where.lot === 'string' ? where.lot : (where.lot as { id?: string } | null | undefined)?.id ?? null
+      if (locIn.includes(LOCATION_A_ID) && lotId === OWN_LOT_ID) {
+        return [{
+          id: 'balance-src',
+          tenantId: TENANT,
+          organizationId: ORG,
+          warehouse: { id: WAREHOUSE_ID },
+          location: { id: LOCATION_A_ID },
+          catalogVariantId: VARIANT_ID,
+          lot: { id: OWN_LOT_ID },
+          serialNumber: null,
+          quantityOnHand: '10',
+          quantityReserved: '0',
+          quantityAllocated: '0',
+        }]
+      }
+    }
+    return []
+  })
 }
 
 describe('wms inventory mutation explicit lot-ID scoping', () => {

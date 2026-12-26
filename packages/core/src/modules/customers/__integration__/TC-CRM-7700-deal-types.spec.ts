@@ -742,7 +742,7 @@ const upgrades = test.extend<{ upgradeOrg: (parent?: Scope) => Promise<DealApi> 
       modules: z.array(z.object({ id: z.string() })),
     }))
     test.skip(!inventory.modules.some(({ id }) => id === 'upgrade_actions'), 'Requires the upgrade_actions module.')
-    const probe = await apiRequest(scopes.request, 'POST', '/api/configs/upgrade-actions', { token: scopes.root, data: { actionId: '' } })
+    const probe = await apiRequest(scopes.request, 'POST', '/api/upgrade_actions/actions', { token: scopes.root, data: { actionId: '' } })
     expect([400, 403]).toContain(probe.status())
     test.skip(probe.status() === 403, 'Requires the app server to run with UPGRADE_ACTIONS_ENABLED=true.')
     await provideFixture(async (parent) => {
@@ -757,7 +757,7 @@ const upgrades = test.extend<{ upgradeOrg: (parent?: Scope) => Promise<DealApi> 
 })
 
 async function runUpgrade(api: DealApi, expected: 'completed' | 'already_completed' = 'completed') {
-  const response = await apiRequestWithSelectedOrg(api.request, 'POST', '/api/configs/upgrade-actions', {
+  const response = await apiRequestWithSelectedOrg(api.request, 'POST', '/api/upgrade_actions/actions', {
     token: api.token, selectedOrgId: api.scope.organizationId, data: { actionId: upgradeAction },
   })
   expect(await readJsonSafe(await status(response))).toMatchObject({ status: expected })

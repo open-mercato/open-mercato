@@ -40,6 +40,7 @@ type TransactionRow = {
   amount: string
   currencyCode: string
   capturedAmount: string
+  refundedAmount: string
   gatewayMetadata: Record<string, unknown>
   gatewayRefundId: string | null
   webhookLog: unknown[] | null
@@ -73,6 +74,7 @@ function makeRow(status: UnifiedPaymentStatus, capturedAmount = '0.0000'): Trans
     amount: '100.0000',
     currencyCode: 'USD',
     capturedAmount,
+    refundedAmount: '0',
     gatewayMetadata: {},
     gatewayRefundId: null,
     webhookLog: null,
@@ -251,6 +253,19 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(emit).not.toHaveBeenCalled()
     })
 
+    it('records a completed refund of the captured amount on the locked row', async () => {
+      const committed = makeRow('partially_refunded', '40.0000')
+      committed.refundedAmount = '10'
+      const harness = buildHarness({ committed, callerCopy: { ...committed } })
+      harness.adapter.getStatus.mockResolvedValue({ status: 'refunded' })
+
+      await harness.service.getPaymentStatus('txn_1', scope)
+
+      expect(committed).toMatchObject({ unifiedStatus: 'refunded', capturedAmount: '40.0000', refundedAmount: '40' })
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.refunded')
+    })
+
     it('applies a transition once, reports the locked previous status and re-hydrates the caller copy', async () => {
       const committed = makeRow('authorized')
       const callerCopy = makeRow('pending')
@@ -324,7 +339,10 @@ describe('payment gateway service — status writers evaluate the locked committ
   })
 
   describe('webhook sync', () => {
-    it.each(['0.0000', '40.0000'])('keeps a partial capture refundable after a cancellation with %s recorded', async (capturedAmount) => {
+    it.each([
+      ['0.0000', '100'],
+      ['40.0000', '40'],
+    ])('keeps a partial capture refundable after a cancellation with %s recorded', async (capturedAmount, refundedAmount) => {
       const committed = makeRow('partially_captured', capturedAmount)
       const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
 
@@ -344,7 +362,7 @@ describe('payment gateway service — status writers evaluate the locked committ
 
       await harness.service.syncTransactionStatus('txn_1', { unifiedStatus: 'refunded' }, scope)
 
-      expect(committed.unifiedStatus).toBe('refunded')
+      expect(committed).toMatchObject({ unifiedStatus: 'refunded', capturedAmount, refundedAmount })
       expect(emit).toHaveBeenCalledTimes(1)
       expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.refunded')
     })

@@ -107,8 +107,6 @@ function startRequest(email: string, extra?: { marketingConsent: boolean; market
       firstName: 'Probe',
       lastName: 'User',
       organizationName: 'Probe Org',
-      password: 'Valid-Password-123!',
-      confirmPassword: 'Valid-Password-123!',
       termsAccepted: true,
       ...extra,
     }),

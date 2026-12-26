@@ -1,13 +1,23 @@
 /** @jest-environment node */
 
 const createForFeatureMock = jest.fn(async (..._args: unknown[]) => undefined)
+const reportTelemetryErrorMock = jest.fn()
 jest.mock('../../../notifications/lib/notificationService', () => ({
   resolveNotificationService: () => ({ createForFeature: createForFeatureMock }),
+}))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => reportTelemetryErrorMock(...args),
 }))
 
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { SalesOrder } from '../../data/entities'
-import { applyOrderStatusTransitionState, notifyStaffOfCreatedOrder } from '../orderLifecycleEvents'
+import { eventsConfig } from '../../events'
+import {
+  applyOrderStatusTransitionState,
+  notifyStaffOfCreatedOrder,
+  ORDER_STAFF_NOTIFICATION_REQUESTED_EVENT,
+} from '../orderLifecycleEvents'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -131,9 +141,51 @@ describe('notifyStaffOfCreatedOrder', () => {
     organizationId: '33333333-3333-4333-8333-333333333333',
   } as SalesOrder
 
-  beforeEach(() => createForFeatureMock.mockReset())
+  beforeEach(() => {
+    createForFeatureMock.mockReset()
+    reportTelemetryErrorMock.mockReset()
+  })
 
-  it('notifies sales.orders.manage holders of the new order', async () => {
+  it('declares sales.order.staff_notification.requested as a system event excluded from triggers', () => {
+    const def = eventsConfig.events.find((event) => event.id === ORDER_STAFF_NOTIFICATION_REQUESTED_EVENT)
+    expect(def).toMatchObject({
+      id: 'sales.order.staff_notification.requested',
+      category: 'system',
+      excludeFromTriggers: true,
+    })
+  })
+
+  it('emits a persistent event via eventBus without awaiting createForFeature inline', async () => {
+    const emit = jest.fn(async () => undefined)
+    const ctx = {
+      container: {
+        resolve: jest.fn((name: string) => (name === 'eventBus' ? { emit } : undefined)),
+      },
+    } as unknown as CommandRuntimeContext
+
+    await notifyStaffOfCreatedOrder(ctx, order)
+
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith(
+      'sales.order.staff_notification.requested',
+      {
+        orderId: order.id,
+        orderNumber: 'SO-1',
+        grandTotalGrossAmount: '12.30',
+        currencyCode: 'EUR',
+        tenantId: order.tenantId,
+        organizationId: order.organizationId,
+      },
+      {
+        persistent: true,
+        tenantId: order.tenantId,
+        organizationId: order.organizationId,
+      },
+    )
+    expect(createForFeatureMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to inline createForFeature when eventBus is absent', async () => {
     await notifyStaffOfCreatedOrder({ container: {} } as unknown as CommandRuntimeContext, order)
 
     expect(createForFeatureMock).toHaveBeenCalledTimes(1)
@@ -148,20 +200,69 @@ describe('notifyStaffOfCreatedOrder', () => {
     )
   })
 
-  it('skips the fan-out for a bulk import that opted out', async () => {
+  it('falls back to inline createForFeature when eventBus resolution throws', async () => {
+    const ctx = {
+      container: {
+        resolve: jest.fn(() => {
+          throw new Error('Could not resolve eventBus')
+        }),
+      },
+    } as unknown as CommandRuntimeContext
+
+    await notifyStaffOfCreatedOrder(ctx, order)
+
+    expect(createForFeatureMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips both event emission and inline fan-out for a bulk import that opted out', async () => {
+    const emit = jest.fn(async () => undefined)
+    await notifyStaffOfCreatedOrder(
+      {
+        container: { resolve: jest.fn(() => ({ emit })) },
+        bulkImport: { skipNotifications: true },
+      } as unknown as CommandRuntimeContext,
+      order,
+    )
     await notifyStaffOfCreatedOrder(
       { container: {}, bulkImport: { skipNotifications: true } } as unknown as CommandRuntimeContext,
       order,
     )
 
+    expect(emit).not.toHaveBeenCalled()
     expect(createForFeatureMock).not.toHaveBeenCalled()
   })
 
-  it('never fails the caller when the notification cannot be created', async () => {
-    createForFeatureMock.mockRejectedValueOnce(new Error('[internal] notifications down'))
+  it('never fails the caller and reports telemetry when eventBus emit rejects', async () => {
+    const failure = new Error('[internal] queue unavailable')
+    const emit = jest.fn().mockRejectedValueOnce(failure)
+    const ctx = {
+      container: {
+        resolve: jest.fn((name: string) => (name === 'eventBus' ? { emit } : undefined)),
+      },
+    } as unknown as CommandRuntimeContext
+
+    await expect(notifyStaffOfCreatedOrder(ctx, order)).resolves.toBeUndefined()
+
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(failure, {
+      module: 'sales',
+      code: 'sales.order_created_notification_failed',
+      attributes: { orderId: order.id },
+    })
+    expect(createForFeatureMock).not.toHaveBeenCalled()
+  })
+
+  it('never fails the caller when the fallback notification cannot be created', async () => {
+    const failure = new Error('[internal] notifications down')
+    createForFeatureMock.mockRejectedValueOnce(failure)
 
     await expect(
       notifyStaffOfCreatedOrder({ container: {} } as unknown as CommandRuntimeContext, order),
     ).resolves.toBeUndefined()
+
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(failure, {
+      module: 'sales',
+      code: 'sales.order_created_notification_failed',
+      attributes: { orderId: order.id },
+    })
   })
 })
