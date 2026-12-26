@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
-import { expectId } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 
 export const integrationMeta = { dependsOnModules: ['sales'] }
@@ -27,7 +27,8 @@ test.describe('TC-UI-9810: Escape inside an open select closes only the select a
         },
       })
       expect(orderRes.status()).toBe(201)
-      orderId = expectId(((await orderRes.json()) as { id?: unknown }).id, 'Expected order id')
+      const orderBody = await readJsonSafe<{ id?: unknown }>(orderRes)
+      orderId = expectId(orderBody?.id, 'Expected order id')
 
       await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       await page.goto(`/backend/sales/documents/${orderId}?kind=order`, { waitUntil: 'domcontentloaded' })
@@ -87,7 +88,8 @@ test.describe('TC-UI-9810: Escape inside an open select closes only the select a
         },
       })
       expect(orderRes.status()).toBe(201)
-      orderId = expectId(((await orderRes.json()) as { id?: unknown }).id, 'Expected order id')
+      const orderBody = await readJsonSafe<{ id?: unknown }>(orderRes)
+      orderId = expectId(orderBody?.id, 'Expected order id')
 
       await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       await page.goto(`/backend/sales/documents/${orderId}?kind=order`, { waitUntil: 'domcontentloaded' })

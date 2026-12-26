@@ -9,9 +9,11 @@ type Options = {
 }
 
 const OPEN_POPUP_TRIGGER_SELECTOR =
-  '[role="combobox"][aria-expanded="true"], [aria-haspopup]:not([aria-haspopup="false"])[aria-expanded="true"]'
+  '[role="combobox"][aria-expanded="true"][data-state="open"], [aria-haspopup]:not([aria-haspopup="false"])[aria-expanded="true"]'
 
 const NESTED_POPUP_LAYER_SELECTOR = '[data-radix-popper-content-wrapper]'
+
+const SELECT_TRIGGER_SELECTOR = '[data-slot="select-trigger"]'
 
 function isFromPortaledDescendant(event: React.KeyboardEvent): boolean {
   if (typeof Node === 'undefined') return false
@@ -20,6 +22,11 @@ function isFromPortaledDescendant(event: React.KeyboardEvent): boolean {
     && event.target instanceof Node
     && !event.currentTarget.contains(event.target)
   )
+}
+
+function isTargetInsideSelectTrigger(event: React.KeyboardEvent): boolean {
+  if (typeof Element === 'undefined') return false
+  return event.target instanceof Element && Boolean(event.target.closest(SELECT_TRIGGER_SELECTOR))
 }
 
 function shouldIgnoreEscape(event: React.KeyboardEvent): boolean {
@@ -56,10 +63,13 @@ export function useDialogKeyHandler({ onConfirm, onCancel, disabled }: Options):
         return
       }
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && onConfirm && !disabled) {
-        if (event.defaultPrevented || event.nativeEvent?.defaultPrevented || event.nativeEvent?.isComposing) {
+        if (event.repeat || event.nativeEvent?.isComposing) {
           return
         }
         if (isFromPortaledDescendant(event)) {
+          return
+        }
+        if ((event.defaultPrevented || event.nativeEvent?.defaultPrevented) && !isTargetInsideSelectTrigger(event)) {
           return
         }
         event.preventDefault()

@@ -11,6 +11,7 @@ function makeEvent(
   options: {
     metaKey?: boolean
     ctrlKey?: boolean
+    repeat?: boolean
     defaultPrevented?: boolean
     nativeDefaultPrevented?: boolean
     isComposing?: boolean
@@ -22,6 +23,7 @@ function makeEvent(
     key,
     metaKey: options.metaKey ?? false,
     ctrlKey: options.ctrlKey ?? false,
+    repeat: options.repeat ?? false,
     defaultPrevented: options.defaultPrevented ?? false,
     nativeEvent: {
       defaultPrevented: options.nativeDefaultPrevented ?? false,
@@ -183,15 +185,15 @@ describe('useDialogKeyHandler', () => {
   })
 
   it.each([
-    ['combobox', { role: 'combobox', 'aria-expanded': 'true' }],
+    ['Radix select combobox', { role: 'combobox', 'aria-expanded': 'true', 'data-state': 'open' }],
     ['menu trigger', { 'aria-haspopup': 'menu', 'aria-expanded': 'true' }],
     ['dialog trigger', { 'aria-haspopup': 'dialog', 'aria-expanded': 'true' }],
   ])('ignores Escape while an inner %s is expanded', (_label, attrs) => {
     const onCancel = jest.fn()
     const dialog = document.createElement('div')
     const trigger = document.createElement('button')
-    for (const [k, v] of Object.entries(attrs)) {
-      trigger.setAttribute(k, v)
+    for (const [attrName, attrValue] of Object.entries(attrs)) {
+      trigger.setAttribute(attrName, attrValue)
     }
     dialog.appendChild(trigger)
     const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
@@ -200,6 +202,21 @@ describe('useDialogKeyHandler', () => {
     result.current(event)
     expect(onCancel).not.toHaveBeenCalled()
     expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('still cancels on Escape when an inline LookupSelect-style combobox is expanded without popup semantics', () => {
+    const onCancel = jest.fn()
+    const dialog = document.createElement('div')
+    const inlineCombobox = document.createElement('input')
+    inlineCombobox.setAttribute('role', 'combobox')
+    inlineCombobox.setAttribute('aria-expanded', 'true')
+    dialog.appendChild(inlineCombobox)
+    const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+
+    const event = makeEvent('Escape', { currentTarget: dialog, target: inlineCombobox })
+    result.current(event)
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
   })
 
   it('still cancels on Escape when an expanded accordion or aria-haspopup="false" disclosure is inside currentTarget', () => {
@@ -220,13 +237,56 @@ describe('useDialogKeyHandler', () => {
     expect(event.preventDefault).toHaveBeenCalledTimes(1)
   })
 
-  it('ignores Cmd+Enter when defaultPrevented is already true', () => {
+  it('ignores Cmd+Enter when defaultPrevented is already true on non-select controls', () => {
     const onConfirm = jest.fn()
     const { result } = renderHook(() => useDialogKeyHandler({ onConfirm }))
     const event = makeEvent('Enter', { metaKey: true, defaultPrevented: true })
     result.current(event)
     expect(onConfirm).not.toHaveBeenCalled()
     expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('ignores repeated Cmd+Enter keydown events', () => {
+    const onConfirm = jest.fn()
+    const { result } = renderHook(() => useDialogKeyHandler({ onConfirm }))
+    const event = makeEvent('Enter', { metaKey: true, repeat: true })
+    result.current(event)
+    expect(onConfirm).not.toHaveBeenCalled()
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('still submits on Cmd+Enter when focus is on a closed Radix SelectTrigger inside a non-CrudForm Dialog', () => {
+    const onConfirm = jest.fn()
+
+    function TestSelectConfirmDialog() {
+      const [value, setValue] = React.useState('monthly')
+      const handleKeyDown = useDialogKeyHandler({ onConfirm })
+
+      return (
+        <I18nProvider locale="en" dict={{}}>
+          <Dialog open>
+            <DialogContent onKeyDown={handleKeyDown}>
+              <DialogTitle>Move document</DialogTitle>
+              <Select value={value} onValueChange={setValue}>
+                <SelectTrigger aria-label="Folder">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="monthly">Monthly</SelectItem>
+                  <SelectItem value="yearly">Yearly</SelectItem>
+                </SelectContent>
+              </Select>
+            </DialogContent>
+          </Dialog>
+        </I18nProvider>
+      )
+    }
+
+    render(<TestSelectConfirmDialog />)
+    const trigger = screen.getByRole('combobox', { name: 'Folder' })
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'Enter', metaKey: true })
+    expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 
   it('closes only an open Radix Select on first Escape while preserving edits, and closes the Dialog on second Escape', async () => {
