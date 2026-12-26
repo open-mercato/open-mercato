@@ -78,6 +78,36 @@ const resolveRecipient = async (
 }
 
 /**
+ * A recipient that was deactivated (`isConfirmed = false`) or deleted after the notification row was
+ * written must not receive it on any channel — the row may have been queued before the account was
+ * switched off (issue #13980). Checked by id + tenant only so cross-organization recipients keep
+ * their in-app/push delivery.
+ */
+const isRecipientActive = async (
+  em: EntityManager,
+  notification: Notification,
+  encryptionService?: TenantDataEncryptionService | null,
+): Promise<boolean> => {
+  const record = await findOneWithDecryption(
+    em,
+    User,
+    {
+      id: notification.recipientUserId,
+      tenantId: notification.tenantId,
+      deletedAt: null,
+      isConfirmed: true,
+    },
+    undefined,
+    {
+      tenantId: notification.tenantId,
+      organizationId: notification.organizationId ?? null,
+      encryptionService: encryptionService ?? null,
+    },
+  )
+  return Boolean(record)
+}
+
+/**
  * Dispatches a created notification across every registered delivery channel. This is a pure
  * "resolve copy → loop strategies" loop with NO channel-specific branches: in-app, email, and push
  * are all first-class strategies on the seam. Per-channel opt-out / `nonOptOut` / `silent` /
@@ -120,6 +150,11 @@ export default async function handle(payload: NotificationCreatedPayload, ctx: R
     encryptionService = ctx.resolve<TenantDataEncryptionService>('tenantEncryptionService')
   } catch {
     encryptionService = null
+  }
+
+  if (!(await isRecipientActive(em, notification, encryptionService))) {
+    debug('recipient inactive or deleted; skipping delivery', notification.recipientUserId)
+    return
   }
 
   try {

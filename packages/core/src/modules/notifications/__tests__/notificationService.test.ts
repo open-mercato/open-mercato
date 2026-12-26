@@ -22,6 +22,7 @@ jest.mock('../lib/notificationRecipients', () => ({
   getRecipientUserIdsForRole: jest.fn(),
   getRecipientUserIdsForFeature: jest.fn(),
   getScopedNotificationRecipientUserIds: jest.fn(),
+  resolveNotificationRecipientScope: jest.fn(),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -103,6 +104,59 @@ describe('notification service', () => {
     recipients.getScopedNotificationRecipientUserIds.mockImplementation(
       async (_db: unknown, _tenantId: string, _organizationId: string | null, recipientUserIds: string[]) => recipientUserIds,
     )
+    const scopeMock = (jest.requireMock('../lib/notificationRecipients') as {
+      resolveNotificationRecipientScope: jest.Mock
+    }).resolveNotificationRecipientScope
+    scopeMock.mockImplementation(async (...args: [unknown, string, string | null, string[]]) => {
+      const scopedUserIds = await recipients.getScopedNotificationRecipientUserIds(...args)
+      return { scopedUserIds, activeUserIds: scopedUserIds }
+    })
+  })
+
+  it('rejects a notification whose recipient account is deactivated (#13980)', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const recipients = jest.requireMock('../lib/notificationRecipients') as {
+      resolveNotificationRecipientScope: jest.Mock
+    }
+    recipients.resolveNotificationRecipientScope.mockResolvedValue({
+      scopedUserIds: [baseNotificationInput.recipientUserId],
+      activeUserIds: [],
+    })
+    em.create.mockImplementation((_entity, data: Notification) => ({ id: 'note-inactive', ...data }))
+
+    const service = createNotificationService({ em, eventBus })
+
+    await expect(service.create(baseNotificationInput, baseCtx)).rejects.toMatchObject({ status: 404 })
+    expect(em.create).not.toHaveBeenCalled()
+    expect(eventBus.emit).not.toHaveBeenCalled()
+  })
+
+  it('skips deactivated recipients in a batch without failing the active ones (#13980)', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const recipients = jest.requireMock('../lib/notificationRecipients') as {
+      resolveNotificationRecipientScope: jest.Mock
+    }
+    recipients.resolveNotificationRecipientScope.mockResolvedValue({
+      scopedUserIds: ['user-active', 'user-inactive'],
+      activeUserIds: ['user-active'],
+    })
+    let counter = 0
+    em.create.mockImplementation((_entity, data: Notification) => ({ id: `note-${++counter}`, ...data }))
+
+    const service = createNotificationService({ em, eventBus })
+    const { recipientUserId: _recipientUserId, ...content } = baseNotificationInput
+    const created = await service.createBatch(
+      { ...content, recipientUserIds: ['user-active', 'user-inactive'] },
+      baseCtx,
+    )
+
+    expect(created.map((notification) => notification.recipientUserId)).toEqual(['user-active'])
+    const createdEvents = jest.mocked(eventBus.emit).mock.calls
+      .filter(([event]) => event === NOTIFICATION_EVENTS.CREATED)
+      .map(([, payload]) => (payload as { recipientUserId: string }).recipientUserId)
+    expect(createdEvents).toEqual(['user-active'])
   })
 
   it('creates a notification and emits event', async () => {
