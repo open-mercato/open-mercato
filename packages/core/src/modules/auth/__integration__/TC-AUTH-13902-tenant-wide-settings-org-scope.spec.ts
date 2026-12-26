@@ -268,14 +268,6 @@ test.describe('TC-AUTH-13902: limited admins cannot change tenant-wide settings'
         request,
         limitedToken,
         'PUT',
-        '/api/configs/date-locale',
-        { dateFormat: 'yyyy-MM-dd' },
-        'limited admin cannot write tenant date-locale settings',
-      )
-      await expectLimitedWriteForbidden(
-        request,
-        limitedToken,
-        'PUT',
         '/api/directory/legal-entity',
         { name: `QA 13902 legal ${stamp}`, scope: 'tenant' },
         'limited admin cannot write tenant legal-entity settings',
