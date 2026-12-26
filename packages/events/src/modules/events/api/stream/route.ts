@@ -12,6 +12,7 @@ import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRequestContext } from '@open-mercato/shared/lib/api/context'
 import type { AuthPrincipalService, OrganizationScopeService } from '@open-mercato/shared/lib/auth/principal-service'
+import { isUuid } from '@open-mercato/shared/lib/crud/ids'
 import {
   runDetachedFromDatabaseExecutionContext,
   runWithFreshDatabaseExecutionContext,
@@ -217,9 +218,13 @@ async function resolveConnectionIdentity(
   }
 
   let roleIds: string[] = []
-  const authPrincipalService = resolveAuthPrincipalService(ctx)
-  if (authPrincipalService) {
-    const roleScopeOrgId = selectedId ?? (filterIds && filterIds.length === 1 ? filterIds[0] : '')
+  // Role grants apply to one organization. A parent selection can expand to
+  // children, so use the effective audience and never guess a home organization.
+  const roleScopeOrgId = filterIds?.length === 1 ? filterIds[0] : null
+  const authPrincipalService = isUuid(roleScopeOrgId) && (!selectedId || selectedId === roleScopeOrgId)
+    ? resolveAuthPrincipalService(ctx)
+    : null
+  if (authPrincipalService && roleScopeOrgId) {
     try {
       const resolvedRoleIds = await authPrincipalService.resolveActiveUserRoleIds(userId, {
         tenantId,

@@ -619,7 +619,11 @@ async function claimActionForExecution(
         proposalId: action.proposalId,
         ...scope,
         status: { $in: ACTION_EXECUTABLE_STATUSES },
-        ...(action.updatedAt && { updatedAt: action.updatedAt }),
+        // A JS Date retains the millisecond of a PostgreSQL timestamptz.
+        // Match only that version while the status is still claimable.
+        ...(action.updatedAt && {
+          updatedAt: { $gte: action.updatedAt, $lt: new Date(action.updatedAt.getTime() + 1) },
+        }),
         deletedAt: null,
       },
       {

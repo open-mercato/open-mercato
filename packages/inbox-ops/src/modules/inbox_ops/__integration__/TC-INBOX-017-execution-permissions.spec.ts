@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { test, expect, type APIRequestContext } from '@playwright/test'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { getAuthToken, apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
@@ -20,19 +21,19 @@ import { fetchProposalDetail } from '@open-mercato/core/modules/core/__integrati
  * write it) executes as a company, so accepting it requires `customers.companies.manage`:
  * a user who can only manage people gets 403 and the action stays pending, while a user
  * with company access executes it and creates a company. An edit that sets the type to
- * "Company" stores `company` and is gated the same way. Fixtures are seeded directly,
- * so no extraction provider is needed.
+ * "Company" stores `company` and is gated the same way. The stored action version
+ * includes microseconds beyond the millisecond precision of the review token.
  */
 
 type Scope = { tenantId: string; organizationId: string }
 
-type Fixture = { emailId: string; proposalId: string; actionId: string }
+type Fixture = { emailId: string; proposalId: string; actionId: string; updatedAt: string }
 
 type StoredAction = { status: string; created_entity_id: string | null; created_entity_type: string | null }
 
 async function seedContactAction(scope: Scope, payload: Record<string, unknown>): Promise<Fixture> {
-  const fixture: Fixture = { emailId: randomUUID(), proposalId: randomUUID(), actionId: randomUUID() }
-  await withClient(async (client) => {
+  const fixture = { emailId: randomUUID(), proposalId: randomUUID(), actionId: randomUUID() }
+  return withClient(async (client) => {
     await client.query(
       `insert into inbox_emails
          (id, forwarded_by_address, to_address, subject, received_at, status, is_active, organization_id, tenant_id, created_at, updated_at)
@@ -45,14 +46,16 @@ async function seedContactAction(scope: Scope, payload: Record<string, unknown>)
        values ($1, $2, 'TC-INBOX-017 proposal', '[]'::jsonb, 0.95, 'pending', false, true, $3, $4, now(), now())`,
       [fixture.proposalId, fixture.emailId, scope.organizationId, scope.tenantId],
     )
-    await client.query(
+    const action = await client.query<{ updated_at: Date }>(
       `insert into inbox_proposal_actions
          (id, proposal_id, sort_order, action_type, description, payload, status, confidence, is_active, organization_id, tenant_id, created_at, updated_at)
-       values ($1, $2, 0, 'create_contact', 'TC-INBOX-017 action', $3::jsonb, 'pending', 0.90, true, $4, $5, now(), now())`,
+       values ($1, $2, 0, 'create_contact', 'TC-INBOX-017 action', $3::jsonb, 'pending', 0.90, true, $4, $5, now(),
+               date_trunc('milliseconds', now()) + interval '123 microseconds')
+       returning updated_at`,
       [fixture.actionId, fixture.proposalId, JSON.stringify(payload), scope.organizationId, scope.tenantId],
     )
+    return { ...fixture, updatedAt: action.rows[0].updated_at.toISOString() }
   })
-  return fixture
 }
 
 async function readAction(actionId: string): Promise<StoredAction> {
@@ -144,7 +147,9 @@ test.describe('TC-INBOX-017: create_contact permissions follow the normalized co
     expect(deniedAction.status).toBe('pending')
     expect(deniedAction.created_entity_id).toBeNull()
 
-    const accepted = await apiRequest(request, 'POST', acceptPath(fixture), { token: adminToken })
+    const accepted = await apiRequest(request, 'POST', acceptPath(fixture), {
+      token: adminToken, headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: fixture.updatedAt },
+    })
     expect(accepted.status()).toBe(200)
     const body = await readJsonSafe<{ action?: { status?: string; createdEntityType?: string | null } }>(accepted)
     expect(body?.action?.status).toBe('executed')
@@ -186,7 +191,9 @@ test.describe('TC-INBOX-017: create_contact permissions follow the normalized co
     })
     fixtures.push(fixture)
 
-    const accepted = await apiRequest(request, 'POST', acceptPath(fixture), { token: peopleOnlyToken })
+    const accepted = await apiRequest(request, 'POST', acceptPath(fixture), {
+      token: peopleOnlyToken, headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: fixture.updatedAt },
+    })
     expect(accepted.status()).toBe(200)
     const stored = await readAction(fixture.actionId)
     expect(stored.status).toBe('executed')

@@ -1,3 +1,5 @@
+import type { AuthPrincipalService } from '@open-mercato/shared/lib/auth/principal-service'
+
 type MockAuth = {
   tenantId: string | null
   sub: string
@@ -37,12 +39,15 @@ function buildResolvedContext(auth: MockAuth | null = {
   sub: 'u1',
   orgId: 'o1',
   roles: ['admin'],
-}) {
+}, resolveActiveUserRoleIds?: AuthPrincipalService['resolveActiveUserRoleIds']) {
   return {
     ctx: {
       auth,
       container: {
+        hasRegistration: (name: string) => name === 'organizationScopeService'
+          || (name === 'authPrincipalService' && !!resolveActiveUserRoleIds),
         resolve(name: string) {
+          if (name === 'authPrincipalService' && resolveActiveUserRoleIds) return { resolveActiveUserRoleIds }
           if (name !== 'organizationScopeService') throw new Error(`Unexpected service: ${name}`)
           return { resolveForRequest: mockResolveOrganizationScopeForRequest }
         },
@@ -1408,44 +1413,82 @@ describe('SSE event stream — abort listener hygiene', () => {
     await reader.cancel()
   })
 
-  it('EVT-05: matches UUID recipientRoleId strictly against immutable Role UUIDs, preventing role-name spoofing', async () => {
-    const realRoleUuid = '550e8400-e29b-41d4-a716-446655440000'
-    const spoofedRoleUuid = '660e8400-e29b-41d4-a716-446655440000'
+  const organizationId = '120e8400-e29b-41d4-a716-446655440000'
+  const childId = '230e8400-e29b-41d4-a716-446655440000'
+  const realRoleUuid = '550e8400-e29b-41d4-a716-446655440000'
+  const spoofedRoleUuid = '660e8400-e29b-41d4-a716-446655440000'
+
+  it.each([
+    { name: 'all organizations', selectedId: null, filterIds: null },
+    { name: 'no authorized organizations', selectedId: null, filterIds: [] },
+    { name: 'multiple organizations', selectedId: null, filterIds: [organizationId, childId] },
+    { name: 'a parent with descendants', selectedId: organizationId, filterIds: [organizationId, childId] },
+    { name: 'an invalid organization ID', selectedId: null, filterIds: ['invalid'] },
+  ])('EVT-05: keeps the staff stream open without guessing role grants for $name', async ({ selectedId, filterIds }) => {
     const resolveActiveUserRoleIds = jest.fn(async () => [realRoleUuid])
-    mockResolveRequestContext.mockResolvedValue({
-      ctx: {
-        auth: {
-          tenantId: 't1',
-          sub: 'u1',
-          orgId: 'o1',
-          // Attacker renamed a role to match spoofedRoleUuid.
-          roles: ['admin', spoofedRoleUuid],
-        },
-        container: {
-          hasRegistration: (name: string) => name === 'organizationScopeService' || name === 'authPrincipalService',
-          resolve(name: string) {
-            if (name === 'organizationScopeService') return { resolveForRequest: mockResolveOrganizationScopeForRequest }
-            if (name === 'authPrincipalService') return { resolveActiveUserRoleIds }
-            throw new Error(`Unexpected service: ${name}`)
-          },
-        },
-      },
+    mockResolveRequestContext.mockResolvedValue(buildResolvedContext({
+      tenantId: 't1', sub: 'u1', orgId: organizationId, roles: ['staff', realRoleUuid], isSuperAdmin: filterIds === null,
+    }, resolveActiveUserRoleIds))
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      tenantId: 't1', selectedId, filterIds, allowedIds: filterIds,
+    })
+    const { req } = makeTrackedRequest({ headers: { authorization: 'Bearer staff-token' } })
+    const response = await GET(req)
+    expect(response.status).toBe(200)
+    const reader = response.body!.getReader()
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain(': connected')
+      expect(resolveActiveUserRoleIds).not.toHaveBeenCalled()
+      await mockGlobalEventTap?.('stream_privacy_test.browser', {
+        tenantId: 't1', organizationId: childId, recipientRoleId: realRoleUuid, marker: 'unproven-uuid',
+      })
+      await mockGlobalEventTap?.('stream_privacy_test.browser', {
+        tenantId: 't1', recipientUserId: 'u1', marker: 'user-notification',
+      })
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('user-notification')
+      await mockGlobalEventTap?.('stream_privacy_test.browser', {
+        tenantId: 't1', recipientRoleId: 'staff', marker: 'legacy-role',
+      })
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('legacy-role')
+    } finally {
+      await reader.cancel()
+    }
+  })
+
+  it('EVT-05: rejects a failed canonical role lookup for a concrete scope', async () => {
+    const resolveActiveUserRoleIds = jest.fn().mockRejectedValue(new Error('role lookup failed'))
+    mockResolveRequestContext.mockResolvedValue(buildResolvedContext({
+      tenantId: 't1', sub: 'u1', orgId: organizationId, roles: ['staff'],
+    }, resolveActiveUserRoleIds))
+    const { req } = makeTrackedRequest()
+    expect((await GET(req)).status).toBe(401)
+    expect(resolveActiveUserRoleIds).toHaveBeenCalledWith('u1', { tenantId: 't1', organizationId })
+  })
+
+  it.each([organizationId, null])('EVT-05: matches only canonical role UUIDs in a single organization (selection %s)', async (selectedId) => {
+    const resolveActiveUserRoleIds = jest.fn(async () => [realRoleUuid])
+    mockResolveRequestContext.mockResolvedValue(buildResolvedContext({
+      tenantId: 't1', sub: 'u1', orgId: childId, roles: ['admin', spoofedRoleUuid],
+    }, resolveActiveUserRoleIds))
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      tenantId: 't1', selectedId, filterIds: [organizationId], allowedIds: [organizationId],
     })
     const { req } = makeTrackedRequest()
     const res = await GET(req)
     expect(res.status).toBe(200)
+    expect(resolveActiveUserRoleIds).toHaveBeenCalledWith('u1', { tenantId: 't1', organizationId })
     const reader = res.body!.getReader()
     await reader.read()
 
     // Spoofed UUID role name must NOT match.
     await mockGlobalEventTap?.(
       'stream_privacy_test.browser',
-      { tenantId: 't1', organizationId: 'o1', recipientRoleId: spoofedRoleUuid, marker: 'spoofed-must-not-arrive' },
+      { tenantId: 't1', organizationId, recipientRoleId: spoofedRoleUuid, marker: 'spoofed-must-not-arrive' },
     )
     // Real Role UUID (even uppercase) MUST match.
     await mockGlobalEventTap?.(
       'stream_privacy_test.browser',
-      { tenantId: 't1', organizationId: 'o1', recipientRoleId: realRoleUuid.toUpperCase(), marker: 'real-uuid-ok' },
+      { tenantId: 't1', organizationId, recipientRoleId: realRoleUuid.toUpperCase(), marker: 'real-uuid-ok' },
     )
 
     const { value } = await reader.read()
@@ -1456,7 +1499,7 @@ describe('SSE event stream — abort listener hygiene', () => {
     // Legacy non-UUID role name still matches for backward compatibility.
     await mockGlobalEventTap?.(
       'stream_privacy_test.browser',
-      { tenantId: 't1', organizationId: 'o1', recipientRoleId: 'admin', marker: 'legacy-role-name-ok' },
+      { tenantId: 't1', organizationId, recipientRoleId: 'admin', marker: 'legacy-role-name-ok' },
     )
     const second = await reader.read()
     expect(new TextDecoder().decode(second.value)).toContain('legacy-role-name-ok')

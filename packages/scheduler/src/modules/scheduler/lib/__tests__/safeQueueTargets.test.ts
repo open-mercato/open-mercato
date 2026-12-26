@@ -223,6 +223,21 @@ describe('canDispatchScheduleQueueTarget', () => {
 })
 
 describe('validateSchedulerTargetPayload (#5213 M3)', () => {
+  it('accepts structured echo metadata and validates nested fields strictly', () => {
+    const payload = {
+      source: 'integration-test',
+      attempts: 3,
+      retries: { max: 5, backoff: 'exponential' },
+      tags: ['alpha', 'beta'],
+    }
+    const validate = (input: Record<string, unknown>) => validateSchedulerTargetPayload('scheduler-test', input)
+    expect(validate(payload)).toBeNull()
+    expect(validate({ ...payload, retries: { max: 0, backoff: 'fixed' } })).toBeNull()
+    expect(validate({ ...payload, retries: { ...payload.retries, extra: true } })).not.toBeNull()
+    expect(validate({ ...payload, retries: { max: -1, backoff: 'exponential' } })).not.toBeNull()
+    expect(validate({ ...payload, tags: [123] })).not.toBeNull()
+  })
+
   it('enforces registered schemas for known targets', async () => {
     expect(validateSchedulerTargetPayload('scheduler-test', { message: 'hi' })).toBeNull()
     expect(validateSchedulerTargetPayload('scheduler-test', { message: 'hi', other: 'ignored' })).not.toBeNull()

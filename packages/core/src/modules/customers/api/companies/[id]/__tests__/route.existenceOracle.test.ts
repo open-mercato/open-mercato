@@ -152,6 +152,14 @@ describe('GET /api/customers/companies/[id] — no existence oracle (issue #5504
     )
   })
 
+  it('returns 404 before lookup for a scope with no authorized organizations', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      filterIds: [], allowedIds: [], selectedId: null, tenantId: 'tenant-1',
+    })
+    expect((await callDetail(EXISTING_FOREIGN_ID)).status).toBe(404)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
   it('returns an identical 404 for an existing foreign-org record and a non-existent id', async () => {
     const existing = await callDetail(EXISTING_FOREIGN_ID)
     const missing = await callDetail(NON_EXISTENT_ID)

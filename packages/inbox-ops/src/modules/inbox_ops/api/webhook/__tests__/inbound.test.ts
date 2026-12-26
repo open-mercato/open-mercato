@@ -675,6 +675,11 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
 
       const response = await POST(makeSignedRequestWith(tenantSecret, validPayload, forwarded))
       expect(response.status).toBe(429)
+      expect(checkRateLimit).toHaveBeenCalledWith(
+        cache, 'webhook:admission:custom:unverified', undefined,
+        { maxPerMinute: 300, maxPerHour: 3000, maxPerDay: 30000 },
+        expect.objectContaining({ trustProxyDepth: depth }),
+      )
       expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
 
       const secondPayload = { ...validPayload, to: anotherSettings.inboxAddress }

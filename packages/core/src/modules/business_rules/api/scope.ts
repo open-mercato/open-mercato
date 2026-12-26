@@ -205,30 +205,13 @@ export async function resolveBusinessRulesDetailScope(input: {
     request: input.request,
   })
 
-  if (isExplicitlyEmptyOrganizationScope(scope)) {
+  if (scope.selectionRejected || isExplicitlyEmptyOrganizationScope(scope)) {
     const { translate } = await resolveTranslations()
     return {
       ok: false,
       response: NextResponse.json(
         { error: translate(input.notFoundKey, input.notFoundFallback) },
         { status: 404 },
-      ),
-    }
-  }
-
-  if (scope.selectionRejected) {
-    const { translate } = await resolveTranslations()
-    return {
-      ok: false,
-      response: NextResponse.json(
-        {
-          error: translate(
-            'directory.errors.organizationSelectionInvalid',
-            'Your selected organization is no longer available. Please re-select an organization and try again.',
-          ),
-          code: 'organization_selection_invalid',
-        },
-        { status: 422 },
       ),
     }
   }

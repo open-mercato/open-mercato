@@ -731,22 +731,27 @@ describe('executionEngine', () => {
       deletedAt: null,
     })
 
-    it('claims the action and reads it back inside one transaction', async () => {
+    it('claims only the reviewed millisecond and reads the action back inside one transaction', async () => {
       grantFeatures(PEOPLE_FEATURE)
       const em = createMockEm()
       const claimTx = createMockEm()
+      const updatedAt = new Date('2026-01-01T00:00:00.999123Z')
       claimTx.nativeUpdate.mockResolvedValue(1)
       em.transactional.mockImplementationOnce(async (work: (transaction: unknown) => unknown) => work(claimTx))
       mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('person', { status: 'processing' }))
       mockCommandBus.execute.mockResolvedValue({ result: { entityId: 'person-1' } })
 
-      await executeAction(makeContactAction('person', { status: 'failed', executionError: 'earlier error' }), makeCtx(em))
+      await executeAction(makeContactAction('person', { status: 'failed', executionError: 'earlier error', updatedAt }), makeCtx(em))
 
       expect(claimTx.nativeUpdate).toHaveBeenCalledWith(
         expect.anything(),
         CLAIM_FILTER,
         { status: 'processing', executionError: null, updatedAt: expect.any(Date) },
       )
+      expect(claimTx.nativeUpdate.mock.calls[0][1].updatedAt).toEqual({
+        $gte: new Date('2026-01-01T00:00:00.999Z'),
+        $lt: new Date('2026-01-01T00:00:01.000Z'),
+      })
       expect(em.nativeUpdate).not.toHaveBeenCalled()
       expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
         claimTx,

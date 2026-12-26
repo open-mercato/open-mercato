@@ -4,6 +4,7 @@ import * as React from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { isRecord } from '@open-mercato/shared/lib/utils'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
@@ -54,8 +55,12 @@ export function useRuleListMutation(kind: 'rules' | 'sets', scopeVersion: number
       // The guard already routed record locks to the registered merge handler.
       if (!isCurrent() || extractRecordLockConflict(error)) return
       if (surfaceRecordConflict(error, t, { onRefresh: refresh })) return
-      const serverError = (error as { body?: { error?: unknown } } | null)?.body?.error
-      flash(typeof serverError === 'string' && serverError ? serverError : failure, 'error')
+      // apiCallOrThrow copies the localized validation field onto the error itself.
+      // Never display an exception message, raw response or server failure.
+      const validation = !isDelete && isRecord(error) && error.status === 400 && typeof error.error === 'string'
+        ? error.error.trim()
+        : ''
+      flash(validation || failure, 'error')
     }
   }, [scopeVersion, isSet, kind, queryClient, retryLastMutation, runMutation, t])
 }

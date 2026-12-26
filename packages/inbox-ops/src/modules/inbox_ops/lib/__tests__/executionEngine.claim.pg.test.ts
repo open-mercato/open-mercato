@@ -218,6 +218,31 @@ describeWithPostgres('inbox_ops execution claim against disposable real PostgreS
     })
   })
 
+  it('claims a PostgreSQL version within the observed millisecond but refuses the prior millisecond', async () => {
+    const seeded = await seedContactAction({ storedType: 'person', status: 'pending', executionError: null })
+    const observed = new Date('2026-03-16T08:30:00.123Z')
+    await fork().execute(
+      "update inbox_proposal_actions set updated_at = ?::timestamptz + interval '987 microseconds' where id = ?",
+      [observed, seeded.actionId],
+    )
+    grantFeatures(PEOPLE_FEATURE)
+    const entityId = randomUUID()
+    commandBusExecute.mockResolvedValue({ result: { entityId } })
+    seeded.staleAction.updatedAt = new Date(observed.getTime() - 1)
+    await expect(executeAction(seeded.staleAction, makeContext(seeded))).resolves.toMatchObject({
+      success: false, statusCode: 409,
+    })
+    expect(commandBusExecute).not.toHaveBeenCalled()
+    expect((await readStoredAction(seeded.actionId)).status).toBe('pending')
+
+    seeded.staleAction.updatedAt = observed
+    await expect(executeAction(seeded.staleAction, makeContext(seeded))).resolves.toMatchObject({
+      success: true, statusCode: 200, createdEntityId: entityId,
+    })
+    expect(commandBusExecute).toHaveBeenCalledTimes(1)
+    expect((await readStoredAction(seeded.actionId)).status).toBe('executed')
+  })
+
   it('records a failed claim without returning or storing the provider error', async () => {
     const seeded = await seedContactAction({ storedType: 'person', status: 'pending', executionError: null })
     grantFeatures(PEOPLE_FEATURE)

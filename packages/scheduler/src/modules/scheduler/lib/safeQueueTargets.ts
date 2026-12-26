@@ -356,5 +356,16 @@ export function canDispatchScheduleQueueTarget(schedule: {
 // gives deployments a working reference for registering their own schemas.
 registerSchedulerQueuePayloadSchema(
   'scheduler-test',
-  z.object({ message: z.string().max(200).optional() }).strict(),
+  z.object({
+    message: z.string().max(200).optional(),
+    // Bounded echo metadata used for nested payload round trips. These fields
+    // are data for the test worker and never configure the queue's retry policy.
+    source: z.string().max(100).optional(),
+    attempts: z.number().int().min(0).max(100).optional(),
+    retries: z.object({
+      max: z.number().int().min(0).max(100),
+      backoff: z.enum(['fixed', 'exponential']),
+    }).strict().optional(),
+    tags: z.array(z.string().max(100)).max(32).optional(),
+  }).strict(),
 )
