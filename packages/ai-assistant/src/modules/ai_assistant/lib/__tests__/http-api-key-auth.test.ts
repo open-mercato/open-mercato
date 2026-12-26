@@ -3,7 +3,11 @@ import type { AddressInfo } from 'node:net'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import polishMessages from '../../i18n/pl.json'
-import { authenticateHttpApiKey, type HttpApiKeyRejectReason } from '../http-api-key-auth'
+import {
+  authenticateHttpApiKey,
+  type AuthenticateHttpApiKeyOptions,
+  type HttpApiKeyRejectReason,
+} from '../http-api-key-auth'
 
 const mockFindApiKey = jest.fn()
 const mockIsStaffTenantActive = jest.fn()
@@ -38,7 +42,7 @@ it.each([
   } else {
     mockFindApiKey.mockResolvedValue(null)
   }
-  const rejectedReasons: HttpApiKeyRejectReason[] = []
+  const rejectedCalls: Array<{ reason: HttpApiKeyRejectReason; apiKey: unknown }> = []
   const entityManager = {} as EntityManager
   const resolveEntityManager = () => {
     if (outcome === 'container unavailable') throw new Error('lookup failure details')
@@ -50,7 +54,7 @@ it.each([
       'omk_test.secret',
       response,
       request.headers['accept-language'],
-      { onReject: (reason) => rejectedReasons.push(reason) },
+      { onReject: (reason, apiKey) => { rejectedCalls.push({ reason, apiKey }) } },
     )
     if (record) response.end('authenticated')
   })
@@ -61,7 +65,14 @@ it.each([
     expect(response.headers.get('x-om-api-key-verification-throttled')).toBe(outcome === 'limited' ? '1' : null)
     expect(response.status).toBe(status)
     expect(response.headers.get('retry-after')).toBe(retryAfter)
-    expect(rejectedReasons).toEqual(expectedRejectReason ? [expectedRejectReason] : [])
+    expect(rejectedCalls).toEqual(
+      expectedRejectReason
+        ? [{
+            reason: expectedRejectReason,
+            apiKey: outcome === 'tenant inactive' ? { id: 'key-1', tenantId: 'tenant-inactive' } : undefined,
+          }]
+        : [],
+    )
     const body = await response.text()
     if (outcome === 'limited') {
       expect(JSON.parse(body)).toEqual({ error: polishMessages['ai_assistant.errors.apiKeyVerificationThrottled'] })
@@ -94,6 +105,73 @@ it('does not invoke onReject when the API key and tenant are valid', async () =>
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('authenticated')
     expect(onReject).not.toHaveBeenCalled()
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  }
+})
+
+it('awaits async onReject before sending 401 and still responds if onReject rejects', async () => {
+  mockFindApiKey.mockResolvedValue({ id: 'key-1', tenantId: 'tenant-inactive' })
+  mockIsStaffTenantActive.mockResolvedValue(false)
+  let onRejectSettled = false
+  const server = createServer(async (request, response) => {
+    const record = await authenticateHttpApiKey(
+      () => ({} as EntityManager),
+      'omk_12345678.secret',
+      response,
+      request.headers['accept-language'],
+      {
+        onReject: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          onRejectSettled = true
+          throw new Error('audit sink failure details')
+        },
+      },
+    )
+    if (record) response.end('authenticated')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = server.address() as AddressInfo
+    const response = await fetch(`http://127.0.0.1:${port}`)
+    expect(onRejectSettled).toBe(true)
+    expect(response.status).toBe(401)
+    const body = await response.text()
+    expect(JSON.parse(body)).toEqual({ error: 'Invalid or expired API key' })
+    expect(body).not.toContain('audit sink failure details')
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  }
+})
+
+it('accepts expression-bodied value-returning onReject callbacks for backward TypeScript compatibility', async () => {
+  mockFindApiKey.mockResolvedValue(null)
+  const rejectedReasons: HttpApiKeyRejectReason[] = []
+  // Compile-time regression checks: callers relying on the pre-PR `() => void`
+  // callback contract (e.g. expression-bodied `Array.push` returning `number`)
+  // must stay assignable to `AuthenticateHttpApiKeyOptions['onReject']`.
+  const valueReturningCallback: NonNullable<AuthenticateHttpApiKeyOptions['onReject']> = (reason) =>
+    rejectedReasons.push(reason)
+  const legacyVoidCallback: (reason: HttpApiKeyRejectReason) => void = () => undefined
+  const compatibleOptions: AuthenticateHttpApiKeyOptions = { onReject: legacyVoidCallback }
+  expect(compatibleOptions.onReject).toBe(legacyVoidCallback)
+
+  const server = createServer(async (request, response) => {
+    const record = await authenticateHttpApiKey(
+      () => ({} as EntityManager),
+      'omk_12345678.invalid',
+      response,
+      request.headers['accept-language'],
+      { onReject: valueReturningCallback },
+    )
+    if (record) response.end('authenticated')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = server.address() as AddressInfo
+    const response = await fetch(`http://127.0.0.1:${port}`)
+    expect(response.status).toBe(401)
+    expect(rejectedReasons).toEqual(['invalid_or_expired'])
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
   }

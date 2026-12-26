@@ -895,7 +895,20 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       res,
       req.headers['accept-language'],
       {
-        onReject: (reason) => {
+        onReject: async (reason, verifiedApiKey) => {
+          if (reason === 'tenant_inactive' && verifiedApiKey) {
+            await recordMcpTransportAuthFailure(container, {
+              tenantId: verifiedApiKey.tenantId ?? null,
+              organizationId: verifiedApiKey.organizationId ?? null,
+              apiKeyId: verifiedApiKey.id,
+              apiKeySessionUserId: verifiedApiKey.sessionUserId ?? null,
+              apiKeyCreatedBy: verifiedApiKey.createdBy ?? null,
+              reason: 'tenant_inactive',
+              correlationId,
+              mcpServer: 'http',
+            })
+            return
+          }
           logTransportAuthRejection({
             reason,
             keyPrefix: extractSafeApiKeyPrefix(providedApiKey),

@@ -845,3 +845,7 @@ When neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, runtime
 ### 2026-12-14
 
 - Extended §5 Audit to MCP HTTP transport authentication (#12601): invalid/expired `x-om-session-token` headers on an authenticated API key write a bounded, tenant-scoped `access_logs` row (`ai_assistant.mcp_transport_auth`, registered under core retention); missing, invalid, inactive-tenant, or throttled API-key rejections emit a rate-limited `warn` log and `om.mcp.transport_auth.rejected` telemetry counter without writing to the DB before auth succeeds.
+
+### 2026-12-25
+
+- Hardened §5 MCP transport auth audit (`G41`): `authenticateHttpApiKey` now passes the bcrypt-verified `ApiKey` record through `onReject` strictly for `tenant_inactive` so `mcp:serve-http` writes `tenant_inactive` rejections to `access_logs` (`ai_assistant.mcp_transport_auth`) alongside `session_token_invalid`. `recordMcpTransportAuthFailure` now rate-limits DB writes per `(mcpServer, reason, apiKeyId)` in a 60 s window (`createTransportAuthFailureRecorder`, `suppressedCount` recorded in `context` and failure warn logs) while incrementing `om.mcp.transport_auth.rejected` on every rejection. Unverified rejections (`api_key_missing`, `invalid_or_expired`, `throttled`, and `mcp:dev`) remain in rate-limited `warn` logs + telemetry with no pre-auth DB writes.
