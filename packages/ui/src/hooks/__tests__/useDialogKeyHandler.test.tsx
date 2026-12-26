@@ -152,6 +152,104 @@ describe('useDialogKeyHandler', () => {
     }
   })
 
+  it('cancels on Escape when focus is still on an option inside an already-closed exiting Radix Select popper', () => {
+    const onCancel = jest.fn()
+    const dialog = document.createElement('div')
+    document.body.appendChild(dialog)
+
+    const closingWrapper = document.createElement('div')
+    closingWrapper.setAttribute('data-radix-popper-content-wrapper', '')
+    const closingListbox = document.createElement('div')
+    closingListbox.setAttribute('role', 'listbox')
+    closingListbox.setAttribute('data-state', 'closed')
+    const option = document.createElement('div')
+    option.setAttribute('role', 'option')
+    closingListbox.appendChild(option)
+    closingWrapper.appendChild(closingListbox)
+    document.body.appendChild(closingWrapper)
+
+    const onDocumentCapture = (nativeEvent: KeyboardEvent) => {
+      if (nativeEvent.key === 'Escape') {
+        nativeEvent.preventDefault()
+      }
+    }
+    document.addEventListener('keydown', onDocumentCapture, { capture: true })
+
+    try {
+      const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+      const nativeEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      option.dispatchEvent(nativeEvent)
+      const event = {
+        key: 'Escape',
+        metaKey: false,
+        ctrlKey: false,
+        repeat: false,
+        defaultPrevented: nativeEvent.defaultPrevented,
+        nativeEvent,
+        currentTarget: dialog,
+        target: option,
+        preventDefault: jest.fn(),
+      } as unknown as React.KeyboardEvent
+      result.current(event)
+      expect(onCancel).toHaveBeenCalledTimes(1)
+      expect(event.preventDefault).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('keydown', onDocumentCapture, { capture: true })
+      dialog.remove()
+      closingWrapper.remove()
+    }
+  })
+
+  it('ignores Escape when a Radix Select popper was open at capture phase and synchronously flipped to closed during the same Escape', () => {
+    const onCancel = jest.fn()
+    const dialog = document.createElement('div')
+    document.body.appendChild(dialog)
+
+    const popperWrapper = document.createElement('div')
+    popperWrapper.setAttribute('data-radix-popper-content-wrapper', '')
+    const listbox = document.createElement('div')
+    listbox.setAttribute('role', 'listbox')
+    listbox.setAttribute('data-state', 'open')
+    const option = document.createElement('div')
+    option.setAttribute('role', 'option')
+    listbox.appendChild(option)
+    popperWrapper.appendChild(listbox)
+    document.body.appendChild(popperWrapper)
+
+    const onDocumentCapture = (nativeEvent: KeyboardEvent) => {
+      if (nativeEvent.key === 'Escape') {
+        listbox.setAttribute('data-state', 'closed')
+        nativeEvent.preventDefault()
+      }
+    }
+    document.addEventListener('keydown', onDocumentCapture, { capture: true })
+
+    try {
+      const { result } = renderHook(() => useDialogKeyHandler({ onCancel }))
+      const nativeEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      option.dispatchEvent(nativeEvent)
+      expect(listbox.getAttribute('data-state')).toBe('closed')
+      const event = {
+        key: 'Escape',
+        metaKey: false,
+        ctrlKey: false,
+        repeat: false,
+        defaultPrevented: nativeEvent.defaultPrevented,
+        nativeEvent,
+        currentTarget: dialog,
+        target: option,
+        preventDefault: jest.fn(),
+      } as unknown as React.KeyboardEvent
+      result.current(event)
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(event.preventDefault).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('keydown', onDocumentCapture, { capture: true })
+      dialog.remove()
+      popperWrapper.remove()
+    }
+  })
+
   it('ignores Escape and Cmd+Enter during IME composition', () => {
     const onCancel = jest.fn()
     const onConfirm = jest.fn()
