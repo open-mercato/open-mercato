@@ -29,8 +29,8 @@ A stale write can erase a receipt. A retry can double stock. A stale selection o
 
 ### Phase 1 - Stock integrity
 
-- [ ] 1.1 Protect balances, counts, serials, scale and movement replay
-- [ ] 1.2 Make verification, repair and imports safe under contention
+- [x] 1.1 Protect balances, counts, serials, scale and movement replay (2f45d4f930)
+- [x] 1.2 Make verification, repair and imports safe under contention (2f45d4f930)
 
 ### Phase 2 - Fulfillment
 
