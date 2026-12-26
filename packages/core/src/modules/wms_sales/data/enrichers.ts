@@ -3,7 +3,7 @@ import type { ResponseEnricher, EnricherContext } from '@open-mercato/shared/lib
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
 import { formatCatalogVariantLabel } from '@open-mercato/core/modules/wms/lib/inventoryDisplayUi'
-import { isBalanceLocationReservable } from '@open-mercato/core/modules/wms/lib/inventoryPolicy'
+import { isBalanceLocationReservable, isBalanceLotEligible } from '@open-mercato/core/modules/wms/lib/inventoryPolicy'
 import { resolvePrimaryWarehouseId } from '@open-mercato/core/modules/wms/lib/primaryWarehousePolicy'
 import { loadExplicitAssignments } from '@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment'
 import {
@@ -324,8 +324,8 @@ const salesOrderInventoryEnricher: ResponseEnricher<SalesOrderRecord, SalesOrder
     const variantAvailability = new Map<string, number>()
     const variantReserved = new Map<string, number>()
     for (const balance of balances) {
-      // Staging/dock must not count toward Available (same rule as reserve path).
-      if (isBalanceLocationReservable(balance)) {
+      // Staging/dock and ineligible lots must not count toward Available (same rules as reserve path).
+      if (isBalanceLocationReservable(balance) && isBalanceLotEligible(balance)) {
         addToMap(
           variantAvailability,
           balance.catalogVariantId,

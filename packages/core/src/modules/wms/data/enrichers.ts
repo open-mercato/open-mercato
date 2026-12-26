@@ -12,7 +12,7 @@ import {
   loadInventoryBalances,
   type WarehouseInventoryBalance,
 } from '../lib/inventoryRead'
-import { isBalanceLocationReservable } from '../lib/inventoryPolicy'
+import { isBalanceLocationReservable, isBalanceLotEligible } from '../lib/inventoryPolicy'
 import {
   WMS_ENRICHER_CACHE_TTL_MS,
   WMS_INVENTORY_CACHE_TAG,
@@ -242,8 +242,11 @@ function buildBalanceSummaryByVariant(
     current.onHand += Number(balance.quantityOnHand)
     current.reserved += Number(balance.quantityReserved)
     current.allocated += Number(balance.quantityAllocated)
-    current.available +=
-      Number(balance.quantityOnHand) - Number(balance.quantityReserved) - Number(balance.quantityAllocated)
+    // Quarantined, held and expired lots are still on hand but cannot be reserved.
+    if (isBalanceLotEligible(balance)) {
+      current.available +=
+        Number(balance.quantityOnHand) - Number(balance.quantityReserved) - Number(balance.quantityAllocated)
+    }
 
     byVariant.set(balance.catalogVariantId, current)
   }
