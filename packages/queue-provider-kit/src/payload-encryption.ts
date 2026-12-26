@@ -1,3 +1,7 @@
+import { createRequire } from 'node:module'
+import { resolve as resolvePath } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { decryptWithAesGcmStrict, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import type { QueuedJob } from './types'
 
@@ -65,4 +69,65 @@ export function createQueuePayloadCodec<T>() {
   }
 
   return { store, open }
+}
+
+export type QueueBinding = { queue: string; id: string; provider: string }
+export interface QueueProtection {
+  readonly version: 1
+  readonly mode: 'write' | 'off' | 'compatibility'
+  seal(binding: QueueBinding, payload: unknown): Promise<{ payload: StoredScope; sealedPayload: string }>
+  open(binding: QueueBinding, scope: StoredScope, record: string): Promise<unknown>
+  admit<R>(baseDir: string, operation: () => Promise<R>): Promise<R>
+}
+
+const slot = Symbol.for('open-mercato.queue.protection.v1')
+const host = globalThis as typeof globalThis & { [slot]?: Promise<QueueProtection> }
+
+export function registerQueueProtection(protection: QueueProtection): void {
+  if (host[slot] || protection.version !== 1) throw new Error('[internal] QUEUE_PROTECTION_REGISTRATION')
+  host[slot] = Promise.resolve(Object.freeze(protection))
+}
+
+export async function queueProtection(): Promise<QueueProtection | undefined> {
+  if (!host[slot] && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)) {
+    host[slot] = Promise.resolve().then(async () => {
+      const resolve = createRequire(resolvePath(process.cwd(), 'package.json'))
+      const entry = resolve.resolve('@open-mercato/enterprise-queue-encryption')
+      const extension = await import(/* webpackIgnore: true */ pathToFileURL(entry).href)
+      const policy: QueueProtection = extension.createConfiguredProtection()
+      if (policy.version !== 1) throw new Error()
+      return Object.freeze(policy)
+    }).catch(() => { throw new Error('[internal] QUEUE_PROTECTION_NOT_READY') })
+  }
+  return host[slot]
+}
+
+export function createHostCodec<T>(queue: string, provider: string) {
+  const legacy = createQueuePayloadCodec<T>()
+  return {
+    async store(data: T, id: string): Promise<StoredPayload<T>> {
+      const policy = await queueProtection()
+      if (policy?.mode === 'write') return policy.seal({ queue, provider, id }, data)
+      return legacy.store(data)
+    },
+    async open(job: StoredQueueJob<T>): Promise<QueuedJob<T>> {
+      try {
+        const policy = await queueProtection()
+        if (job.sealedPayload?.startsWith('omq:')) {
+          if (!policy) throw new Error()
+          const { sealedPayload, payload, ...fields } = job
+          const data = await policy.open({ queue, provider, id: job.id }, payload as StoredScope, sealedPayload)
+          return { ...fields, payload: data as T }
+        }
+        if (policy?.mode === 'write') throw new Error()
+        return legacy.open(job)
+      } catch {
+        throw new QueuePayloadOpenError('[internal] Unable to open protected queue payload')
+      }
+    },
+    async admit<R>(baseDir: string, operation: () => Promise<R>): Promise<R> {
+      const policy = await queueProtection()
+      return policy ? policy.admit(baseDir, operation) : operation()
+    },
+  }
 }

@@ -48,7 +48,7 @@ import { bullMQOptions, getBullMQPrefix } from './prefix'
 import {
   QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS,
   QueuePayloadOpenError,
-  createQueuePayloadCodec,
+  createHostCodec,
   type StoredQueueJob,
 } from '@open-mercato/queue-provider-kit/payload-encryption'
 
@@ -419,7 +419,7 @@ export function createAsyncQueue<T = unknown>(
   name: string,
   options?: AsyncQueueOptions<T>
 ): Queue<T> {
-  const payloadCodec = createQueuePayloadCodec<T>()
+  const payloadCodec = createHostCodec<T>(name, 'bullmq')
   const connection = resolveBullMQConnection(options?.connection)
   const keyPrefixOptions = bullMQOptions({})
   const concurrency = options?.concurrency ?? 1
@@ -528,7 +528,7 @@ export function createAsyncQueue<T = unknown>(
     logger.warn('Job abandoned by the queue without running its handler', { jobId, reason })
     const report = (async () => {
       try {
-        await onJobAbandoned(payloadCodec.open(payload), { jobId, reason })
+        await onJobAbandoned(await payloadCodec.open(payload), { jobId, reason })
       } catch (hookError) {
         if (hookError instanceof QueuePayloadOpenError) {
           logger.error('Cannot open sealed job, keeping its abandonment report unacknowledged', { jobId, err: hookError })
@@ -947,7 +947,8 @@ export function createAsyncQueue<T = unknown>(
 
   async function publish(data: T, options?: EnqueueOptions): Promise<string> {
     const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
-    const storedPayload = payloadCodec.store(data)
+    const id = options?.jobId ?? crypto.randomUUID()
+    const storedPayload = await payloadCodec.store(data, id)
     const queue = await getQueue()
     // When bullmq-otel handles propagation, don't also attach our carrier.
     const telemetry = await getQueueTelemetry()
@@ -957,7 +958,7 @@ export function createAsyncQueue<T = unknown>(
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
     const metadata = jobType ? { ...(attributedMetadata ?? {}), jobType } : attributedMetadata
     const jobData: StoredQueueJob<T> = {
-      id: options?.jobId ?? crypto.randomUUID(),
+      id,
       ...storedPayload,
       createdAt: new Date().toISOString(),
       ...(metadata ? { metadata } : {}),
@@ -997,7 +998,7 @@ export function createAsyncQueue<T = unknown>(
       async (job, token) => {
         let jobData: ReturnType<typeof payloadCodec.open>
         try {
-          jobData = payloadCodec.open(job.data)
+          jobData = await payloadCodec.open(job.data)
         } catch (error) {
           if (!(error instanceof QueuePayloadOpenError)) throw error
           logger.error('Cannot open sealed job, keeping it queued', { jobId: job.id, err: error })

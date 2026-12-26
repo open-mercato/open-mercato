@@ -1,3 +1,4 @@
+import { queueProtection } from '@open-mercato/queue-provider-kit/payload-encryption'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -529,12 +530,15 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
       }
       const id = options?.jobId ?? randomUUID()
       const now = Date.now()
-      const envelope: QueueDriverEnvelope<Payload> = {
+      const policy = await queueProtection()
+      const envelope: QueueDriverEnvelope<unknown> = {
         version: QUEUE_DRIVER_CONTRACT_VERSION,
         queueName: name,
         id,
         createdAt: new Date(now).toISOString(),
-        payload,
+        payload: policy?.mode === 'write'
+          ? { omQueue: await policy.seal({ queue: name, provider: runtime.metadata.name, id }, payload) }
+          : payload,
       }
       const traceMetadata = attachTraceMetadata(undefined)
       const attributedMetadata = attachTenantMetadata(traceMetadata, payload)
@@ -621,7 +625,14 @@ export async function startExternalQueueWorker<Payload = unknown>(
     let outcome: 'ok' | 'failed' = 'ok'
     let durationMs = 0
     try {
-      await runWithJobTenant(metadata, () => runJobInTrace(name, metadata, () => handler({ id, payload: payload as Payload, createdAt, metadata }, {
+      const policy = await queueProtection()
+      let data = payload
+      if (payload && typeof payload === 'object' && 'omQueue' in payload) {
+        const record = payload.omQueue as { payload: object; sealedPayload: string }
+        if (!policy) throw new Error('[internal] QUEUE_PROTECTION_NOT_READY')
+        data = await policy.open({ queue: name, provider: runtime.metadata.name, id }, record.payload, record.sealedPayload)
+      } else if (policy?.mode === 'write') throw new Error('[internal] QUEUE_UNPROTECTED_RECORD')
+      await runWithJobTenant(metadata, () => runJobInTrace(name, metadata, () => handler({ id, payload: data as Payload, createdAt, metadata }, {
         jobId: id,
         attemptNumber: attempt,
         queueName: name,
