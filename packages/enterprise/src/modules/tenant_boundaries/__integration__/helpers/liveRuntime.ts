@@ -40,7 +40,7 @@ function principal(suffix: string): RlsPrincipal {
   return { tenantId: randomUUID(), orgId: randomUUID(), userId: randomUUID(), sessionId: randomUUID(), customerId: randomUUID(), slug: `rls-${suffix}`, token: '' }
 }
 
-export async function startRlsLiveRuntime(options: { poolMax?: number; baselineAppRoot?: string; localScheduler?: boolean } = {}): Promise<RlsLiveRuntime> {
+export async function startRlsLiveRuntime(options: { poolMax?: number; baselineAppRoot?: string; localScheduler?: boolean; onboardingEmailWorker?: boolean } = {}): Promise<RlsLiveRuntime> {
   const poolMax = options.poolMax ?? 1
   if (!Number.isInteger(poolMax) || poolMax < 1 || poolMax > 100) throw new Error('[internal] Invalid live fixture pool size')
   const appRoot = options.baselineAppRoot ? path.resolve(options.baselineAppRoot) : resolveAppRoot()
@@ -67,6 +67,7 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
   const manifest = await loadTenantTableManifest({ schema: 'public' })
   let application: ChildProcess | undefined
   let scheduler: ChildProcess | undefined
+  let onboardingEmailWorker: ChildProcess | undefined
   let roleCreated = false
   let maintenanceCreated = false
   let policiesInstalled = false
@@ -82,7 +83,7 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
     if (stopped) return
     stopped = true
     const failures: unknown[] = []
-    for (const child of [scheduler, application]) {
+    for (const child of [onboardingEmailWorker, scheduler, application]) {
       if (!child?.pid || child.exitCode !== null || child.signalCode !== null) continue
       const pid = child.pid
       try { process.kill(-pid, 'SIGTERM') } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failures.push(error) }
@@ -179,6 +180,8 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
       environment.OM_TENANT_RLS_MAINTENANCE_DATABASE_URL = maintenanceUrl.toString()
       environment.QUEUE_STRATEGY = 'local'
     }
+    // Use this fixture's own queue and restricted database identity, not the shared app worker.
+    if (options.onboardingEmailWorker) environment.QUEUE_STRATEGY = 'local'
     const nextExecutable = createRequire(path.join(appRoot, 'package.json')).resolve('next/dist/bin/next')
     application = spawn(process.execPath, [nextExecutable, 'start', '--port', String(port), '--hostname', '127.0.0.1'], {
       cwd: appRoot, env: runtimeEnvironment, detached: true, stdio: ['ignore', log.fd, log.fd], timeout: 300_000,
@@ -193,6 +196,18 @@ export async function startRlsLiveRuntime(options: { poolMax?: number; baselineA
       await delay(100)
     }
     if (!ready) throw new Error('[internal] Restricted RLS app did not become ready: ' + await serverLog())
+    if (options.onboardingEmailWorker) {
+      onboardingEmailWorker = spawn(process.execPath, [path.join(appRoot, 'scripts/mercato-cli.mjs'), 'queue', 'worker', 'onboarding-signup-email'], {
+        cwd: appRoot, env: runtimeEnvironment, detached: true, stdio: ['ignore', log.fd, log.fd], timeout: 300_000,
+      })
+      const workerDeadline = Date.now() + 45_000
+      let workerReady = false
+      while (Date.now() < workerDeadline && onboardingEmailWorker.exitCode === null) {
+        if ((await serverLog()).includes('for queue "onboarding-signup-email"')) { workerReady = true; break }
+        await delay(100)
+      }
+      if (!workerReady) throw new Error('[internal] Restricted onboarding email worker did not become ready: ' + await serverLog())
+    }
     if (options.localScheduler) {
       scheduler = spawn(process.execPath, [path.join(appRoot, 'scripts/mercato-cli.mjs'), 'scheduler', 'start'], {
         cwd: appRoot, env: { ...environment, SCHEDULER_POLL_INTERVAL_MS: '1000' },
