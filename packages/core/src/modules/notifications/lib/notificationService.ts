@@ -275,7 +275,7 @@ async function createOrRefreshNotification(
 
     if (existing) {
       applyNotificationContent(existing, input, recipientUserId, ctx, channels)
-      return { notification: existing, refreshed: true }
+      return { notification: existing, refreshed: !needsDispatch(existing) }
     }
   }
 
@@ -475,7 +475,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
   const publishBatch = async (
     writes: NotificationWrite[],
     ctx: NotificationServiceContext,
-    skipExistingGroup = false,
+    batch = true,
   ): Promise<Notification[]> => {
     const notifications = writes.map(({ notification }) => notification)
     let published = 0
@@ -487,14 +487,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         if (needsDispatch(notification)) await confirmDispatch(rootEm, notification)
       }
     } catch (error) {
-      if (skipExistingGroup) {
-        for (const notification of notifications.slice(published)) {
-          await markDispatchPending(rootEm, notification)
-        }
+      for (const { notification, refreshed } of writes.slice(published)) {
+        if (notification.groupKey && !refreshed) await markDispatchPending(rootEm, notification)
       }
+      if (batch && published > 0) await emitNotificationSseEvents(eventBus, notifications.slice(0, published), ctx)
       throw error
     }
-    await emitNotificationSseEvents(eventBus, notifications, ctx)
+    if (batch) await emitNotificationSseEvents(eventBus, notifications, ctx)
     return notifications
   }
 
@@ -510,8 +509,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         return write
       })
 
-      await invalidateNotificationCache(container, ctx, 'created')
-      await emitNotificationCreated(eventBus, notification, ctx, refreshed)
+      await publishBatch([{ notification, refreshed }], ctx, false)
       if (isInAppVisible(notification.channels, notification.expiresAt)) {
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
@@ -561,7 +559,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       })
 
       if (!options?.skipExistingGroup) return publishBatch(writes, ctx)
-      if (writes.length || retries.length) await publishBatch([...writes, ...retries], ctx, true)
+      if (writes.length || retries.length) await publishBatch([...writes, ...retries], ctx)
       return writes.map(({ notification }) => notification)
     },
 

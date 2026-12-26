@@ -562,6 +562,49 @@ describe('notification service', () => {
     expect(eventBus.emit).not.toHaveBeenCalled()
   })
 
+  it.each(['single', 'batch'])('recovers the first failed enqueue for an ordinary %s group', async (mode) => {
+    const { transaction, eventBus, service } = buildDeduplicatedBatchHarness()
+    const content = { ...baseNotificationInput, groupKey: 'messages.delivery_failed:one' }
+    const publish = () => mode === 'single'
+      ? service.create(content, baseCtx)
+      : service.createBatch({ ...content, recipientUserIds: [content.recipientUserId] }, baseCtx)
+    jest.mocked(findOneWithDecryption).mockImplementationOnce(async () => transaction.create.mock.results[0].value)
+    eventBus.emit.mockRejectedValueOnce(new Error('Queue unavailable'))
+    await expect(publish()).rejects.toThrow('Queue unavailable')
+    const existing = transaction.create.mock.results[0].value
+    transaction.findOne.mockResolvedValue(existing)
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(existing)
+    eventBus.emit.mockClear()
+
+    await publish()
+    expect(eventBus.emit).toHaveBeenNthCalledWith(
+      1, NOTIFICATION_EVENTS.CREATED, expect.not.objectContaining({ refreshed: true }), expect.anything(),
+    )
+    eventBus.emit.mockClear()
+    await publish()
+    expect(eventBus.emit).toHaveBeenNthCalledWith(
+      1, NOTIFICATION_EVENTS.CREATED, expect.objectContaining({ refreshed: true }), expect.anything(),
+    )
+    expect(transaction.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('updates the live bell of a published recipient when the next handoff fails', async () => {
+    const { transaction, eventBus, service } = buildDeduplicatedBatchHarness()
+    const first = '10000000-0000-4000-8000-000000000001'
+    const second = '20000000-0000-4000-8000-000000000002'
+    jest.mocked(findOneWithDecryption).mockImplementationOnce(async () => transaction.create.mock.results[1].value)
+    eventBus.emit.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Queue unavailable'))
+
+    await expect(service.createBatch({
+      type: 'system', title: 'Update', groupKey: 'messages.new:two', recipientUserIds: [first, second],
+    }, baseCtx, { skipExistingGroup: true })).rejects.toThrow('Queue unavailable')
+    expect(eventBus.emit).toHaveBeenCalledWith(
+      NOTIFICATION_SSE_EVENTS.BATCH_CREATED,
+      expect.objectContaining({ recipientUserIds: [first], count: 1 }),
+      undefined,
+    )
+  })
+
   it('locks deduplicated recipients in stable order and emits events only for new rows', async () => {
     const { transaction, queries, eventBus, service } = buildDeduplicatedBatchHarness()
     const firstUserId = '10000000-0000-4000-8000-000000000001'

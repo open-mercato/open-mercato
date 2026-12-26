@@ -452,13 +452,14 @@ describe('deliverOutboundMessageCommand — participants', () => {
       transient: false,
       metadata: { accepted: [], rejected: ['a@example.com', 'b@example.com'], rejectedTransient: ['B@example.com'] },
     }, { pendingAfter: 1 })
-    primeFinds(link, participants.slice(0, 2))
+    primeFinds(link, [participants[0], { ...participants[1], role: 'bcc' }])
     const before = Date.now()
     const result = await deliverOutboundMessageCommand.execute(
       { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG }, transientRetryDelayMs: 2000 },
       ctx,
     )
     expect(result).toMatchObject({ status: 'failed', participantDelivery: { nextAttemptAt: expect.any(String) } })
+    expect(JSON.stringify(link.channelMetadata).toLowerCase()).not.toContain('b@example.com')
     expect(link.deliveryStatus).toBe('pending')
     const updates = participantUpdates(em)
     expect(updates.find(([, where]) => where.id === 'p-a')?.[2]).toMatchObject({ deliveryStatus: 'failed' })

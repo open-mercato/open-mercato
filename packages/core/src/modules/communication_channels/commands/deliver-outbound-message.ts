@@ -138,9 +138,12 @@ const PARTICIPANT_CLAIM_LOCK_MS = 15 * 60 * 1000
 export const COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID =
   'communication_channels.message.deliver_outbound'
 
-function omitRawMessage(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
+function omitTransportDetails(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!metadata) return {}
-  return Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'rawMessage'))
+  const excluded = addressSet(metadata.accepted).size > 0
+    ? ['rawMessage']
+    : ['rawMessage', 'accepted', 'rejected', 'rejectedTransient']
+  return Object.fromEntries(Object.entries(metadata).filter(([key]) => !excluded.includes(key)))
 }
 
 const DELIVERED_LINK_STATUSES = ['queued', 'sent', 'delivered', 'read']
@@ -1026,7 +1029,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       const messageId = stripBrackets(stringOrUndefined(failedSendResult?.metadata?.messageId) ?? externalMessageId)
       const nextFailureMetadata = {
         ...previousMetadata,
-        ...(failedSendResult?.metadata ? { lastErrorMetadata: omitRawMessage(failedSendResult.metadata) } : {}),
+        ...(failedSendResult?.metadata ? { lastErrorMetadata: omitTransportDetails(failedSendResult.metadata) } : {}),
         ...(externalMessageId ? { externalMessageId } : {}),
         ...(messageId ? { messageId } : {}),
         lastError: classification.message,
@@ -1284,9 +1287,10 @@ function applyAcceptedDelivery(
   // enricher (`toAddresses`/`ccAddresses`); bcc is never written back.
   const deliveredMetadata: Record<string, unknown> = {
     ...omitDeliveryClaim(link.channelMetadata ?? undefined),
-    ...omitRawMessage(convertedMetadata),
+    ...omitTransportDetails(convertedMetadata),
     ...(participants ? { to: participants.to, cc: participants.cc } : {}),
   }
+  delete deliveredMetadata.lastErrorMetadata
   if (participants) delete deliveredMetadata.bcc
   link.channelMetadata = {
     ...deliveredMetadata,
