@@ -13,13 +13,13 @@ export const catalogInventoryProfileIntentSchema = z.object({
   // user never asked for on that other entity.
   sourceEntityId: z.string(),
   manageInventory: z.boolean(),
-  defaultUom: z.string().trim().max(32).nullable().optional(),
+  defaultUom: z.string().trim().max(32, 'wms.widgets.catalog.inventoryProfile.errors.defaultUomTooLong').nullable().optional(),
   defaultStrategy: inventoryStrategySchema.optional(),
   trackLot: z.boolean().optional(),
   trackSerial: z.boolean().optional(),
   trackExpiration: z.boolean().optional(),
-  reorderPoint: z.coerce.number().finite().min(0).nullable().optional(),
-  safetyStock: z.coerce.number().finite().min(0).nullable().optional(),
+  reorderPoint: z.coerce.number().finite().min(0, 'wms.widgets.catalog.inventoryProfile.errors.nonNegative').nullable().optional(),
+  safetyStock: z.coerce.number().finite().min(0, 'wms.widgets.catalog.inventoryProfile.errors.nonNegative').nullable().optional(),
 }).superRefine((payload, ctx) => {
   if (!payload.manageInventory) return
 
@@ -71,4 +71,33 @@ export function decodeCatalogInventoryProfileIntent(
   const decoded = decodeURIComponent(rawHeader)
   const parsed = JSON.parse(decoded) as unknown
   return catalogInventoryProfileIntentSchema.parse(parsed)
+}
+
+const INTENT_ERROR_KEY_PREFIX = 'wms.widgets.catalog.inventoryProfile.errors.'
+const INVALID_INTENT_ERROR_KEY = `${INTENT_ERROR_KEY_PREFIX}invalidIntent`
+
+export type CatalogInventoryProfileIntentDecodeResult =
+  | { ok: true; intent: CatalogInventoryProfileIntent | null }
+  | { ok: false; messageKey: string }
+
+export function tryDecodeCatalogInventoryProfileIntent(
+  rawHeader: string | null | undefined,
+): CatalogInventoryProfileIntentDecodeResult {
+  if (typeof rawHeader !== 'string' || rawHeader.trim().length === 0) {
+    return { ok: true, intent: null }
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(decodeURIComponent(rawHeader))
+  } catch {
+    return { ok: false, messageKey: INVALID_INTENT_ERROR_KEY }
+  }
+
+  const result = catalogInventoryProfileIntentSchema.safeParse(parsed)
+  if (result.success) return { ok: true, intent: result.data }
+
+  const messages = result.error.issues.map((issue) => issue.message)
+  const onlyRuleMessages = messages.every((message) => message.startsWith(INTENT_ERROR_KEY_PREFIX))
+  return { ok: false, messageKey: onlyRuleMessages && messages[0] ? messages[0] : INVALID_INTENT_ERROR_KEY }
 }

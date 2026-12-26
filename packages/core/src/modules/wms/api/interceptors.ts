@@ -1,8 +1,10 @@
 import type { ApiInterceptor, InterceptorBeforeResult, InterceptorContext, InterceptorRequest } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { E } from '#generated/entities.ids.generated'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   decodeCatalogInventoryProfileIntent,
+  tryDecodeCatalogInventoryProfileIntent,
   WMS_CATALOG_PROFILE_HEADER,
 } from '../lib/catalogInventoryProfileIntent'
 import { assertCommandFeatures } from '../commands/featureGuard'
@@ -34,7 +36,12 @@ async function prepareCatalogInventoryProfile(
   if (!rawHeader) return { ok: true }
 
   const targetEntityId = target === 'product' ? E.catalog.catalog_product : E.catalog.catalog_product_variant
-  const intent = decodeCatalogInventoryProfileIntent(rawHeader)
+  const decoded = tryDecodeCatalogInventoryProfileIntent(rawHeader)
+  if (!decoded.ok) {
+    const { translate } = await resolveTranslations()
+    return { ok: false, statusCode: 400, message: translate(decoded.messageKey), code: 'invalid_inventory_profile_intent' }
+  }
+  const intent = decoded.intent
   if (intent?.sourceEntityId !== targetEntityId) return { ok: true }
 
   try {
