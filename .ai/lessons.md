@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 221 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 222 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -34,6 +34,8 @@ This catalog indexes 221 focused lessons. Route the task first, then read only r
 - [Shared send budgets must disable per-process insurance fallback](lessons/shared-rate-limits-must-disable-insurance-fallback.md) — area:architecture,testing; module:checkout,shared; topic:rate-limiting,network-security,failure-states
 
 - [Semantic validators must not coerce structured JSON](lessons/semantic-validators-must-not-coerce-structured-json.md) — area:module-data,testing; module:checkout; topic:validation-errors,api-contracts,untrusted-input
+
+- [Keep task-form client validation aligned with the canonical validator](lessons/task-form-client-validation-parity.md) — area:backend-ui,testing; module:workflows; topic:validation-errors,backward-compatibility,portal
 
 - [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,completion,baseline-freshness,approval,dependent-tests,feature-routing
 

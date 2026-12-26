@@ -68,6 +68,7 @@ test.describe('TC-INBOX-007: Email Reprocess', () => {
       ].join('\n'),
       title: 'TC-INBOX-007 retire fixture',
     });
+    expect(result.status).toBe(200);
     expect(result.ok).toBe(true);
     if (result.emailId) createdEmailIds.push(result.emailId);
 

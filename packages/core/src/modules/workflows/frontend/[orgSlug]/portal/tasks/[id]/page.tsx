@@ -18,6 +18,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Badge } from '@open-mercato/ui/primitives/badge'
@@ -26,7 +27,7 @@ import { PortalPageHeader } from '@open-mercato/ui/portal/components/PortalPageH
 import { PortalCard } from '@open-mercato/ui/portal/components/PortalCard'
 import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
 import { PortalTaskForm, type PortalTaskFieldErrors, type PortalTaskFormValue } from '../../../../../components/portal/PortalTaskForm'
-import { normalizeTaskFormSchema } from '../../../../../lib/task-form-schema'
+import { normalizeTaskFormSchema, readRequiredFormFields } from '../../../../../lib/task-form-schema'
 import { flattenTaskText } from '../../../../../lib/task-resolution'
 import { readTaskCompletion, resolvePortalTaskCompletionHref } from '../../../../../lib/task-completion'
 
@@ -61,8 +62,9 @@ type CompletionResponse = {
   invalidFields?: unknown
 }
 
-function isMissing(value: unknown): boolean {
-  return value == null || (typeof value === 'string' && !value.trim())
+function isMissing(values: Record<string, PortalTaskFormValue>, name: string): boolean {
+  // Match validateFormData: a supplied empty string, false or zero counts as present.
+  return !Object.hasOwn(values, name) || values[name] == null
 }
 
 type Props = { params: { orgSlug: string; id: string } }
@@ -128,7 +130,7 @@ export default function PortalTaskDetailPage({ params }: Props) {
     if (failure === 'invalidForm') setFailure(null)
     if (!fieldErrors) return
     const remaining = fieldErrors.names.filter(name =>
-      fieldErrors.kind === 'required' ? isMissing(next[name]) : Object.is(values[name], next[name]),
+      fieldErrors.kind === 'required' ? isMissing(next, name) : Object.is(values[name], next[name]),
     )
     if (remaining.length !== fieldErrors.names.length) {
       setFieldErrors(remaining.length ? { ...fieldErrors, names: remaining, focus: false } : null)
@@ -141,8 +143,8 @@ export default function PortalTaskDetailPage({ params }: Props) {
       setFailure(null)
       const schema = normalizeTaskFormSchema(task.formSchema)
       const names = Object.keys(schema?.properties ?? {})
-      const missing = names.filter(name => schema?.required?.includes(name) &&
-        (!Object.hasOwn(values, name) || isMissing(values[name])))
+      const required = new Set(readRequiredFormFields(schema))
+      const missing = names.filter(name => required.has(name) && isMissing(values, name))
       if (missing.length) {
         setFieldErrors({ kind: 'required', names: missing, focus: true })
         return
@@ -183,7 +185,8 @@ export default function PortalTaskDetailPage({ params }: Props) {
           return
         }
         router.push(`/${params.orgSlug}/portal/tasks`)
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'workflows', code: 'workflows.portal_task_submit_failed' })
         setFailure('submit')
       } finally {
         pendingSubmit.current = false

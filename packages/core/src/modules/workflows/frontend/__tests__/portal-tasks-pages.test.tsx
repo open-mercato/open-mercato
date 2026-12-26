@@ -215,7 +215,6 @@ describe('the detail page', () => {
     expect(street).toHaveAttribute('aria-required', 'true')
     expect(street).toHaveAttribute('aria-invalid', 'true')
     expect(street).toHaveAccessibleDescription('Uzupełnij pole Street.')
-    fireEvent.change(street, { target: { value: '  ' } })
     expect(screen.getByRole('alert')).toHaveTextContent('Uzupełnij pole Street.')
     fireEvent.change(street, { target: { value: 'Garden Road' } })
     expect(screen.queryByRole('alert')).toBeNull()
@@ -225,6 +224,20 @@ describe('the detail page', () => {
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/acme/portal/tasks'))
     expect(mockApiCall).toHaveBeenLastCalledWith('/api/workflows/portal/tasks/task-1/complete',
       expect.objectContaining({ body: JSON.stringify({ formData: { street: 'Garden Road' } }) }))
+  })
+
+  test.each(['', '   '])('preserves canonical presence-only validation for a supplied value %j', async (value) => {
+    mockApiCall.mockResolvedValueOnce(detailResponse({
+      task: taskRow({ formSchema: { fields: [{ name: 'street', type: 'text', label: 'Street', required: true }] } }),
+    })).mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+
+    render(<PortalTaskDetailPage params={{ orgSlug: 'acme', id: 'task-1' }} />)
+    const street = await screen.findByRole('textbox', { name: /Street/ })
+    fireEvent.change(street, { target: { value: 'Example road' } })
+    fireEvent.change(street, { target: { value } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Complete task' })) })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(mockApiCall.mock.calls[1][1].body).formData).toEqual({ street: value })
   })
 
   test('links field feedback to select and long-text controls', async () => {

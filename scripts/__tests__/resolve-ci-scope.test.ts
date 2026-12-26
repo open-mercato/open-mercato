@@ -994,12 +994,12 @@ test('root manifests and jest helpers put both jobs in scope', () => {
   assert.equal(jobScope({ changedFiles: ['packages/gateway-stripe/package.json'] })['core-timezone'].run, false)
 })
 
-for (const [name, input, expectedLevel, expectedRun] of [
-  ['a scoped docs-only PR', { changedFiles: ['README.md'] }, 'scoped', 'false'],
-  ['a ci.yml edit', { changedFiles: ['.github/workflows/ci.yml'] }, 'full', 'true'],
-  ['a ci-full label', { changedFiles: ['README.md'], labels: ['ci-full'] }, 'full', 'true'],
-  ['a targeted area label', { changedFiles: ['README.md'], labels: ['ci-area:portal'] }, 'targeted', 'true'],
-  ['an area label whose modules no job covers', { changedFiles: ['README.md'], labels: ['ci-area:ai'] }, 'targeted', 'false'],
+for (const [name, input, expectedLevel, expectedCoreTimezone, expectedDocumentsMultiInstance] of [
+  ['a scoped docs-only PR', { changedFiles: ['README.md'] }, 'scoped', 'false', 'false'],
+  ['a ci.yml edit', { changedFiles: ['.github/workflows/ci.yml'] }, 'full', 'true', 'true'],
+  ['a ci-full label', { changedFiles: ['README.md'], labels: ['ci-full'] }, 'full', 'true', 'true'],
+  ['a targeted area label', { changedFiles: ['README.md'], labels: ['ci-area:portal'] }, 'targeted', 'true', 'true'],
+  ['an area label covered only by documents-multi-instance', { changedFiles: ['README.md'], labels: ['ci-area:ai'] }, 'targeted', 'false', 'true'],
 ] as const) {
   test(`integration-scope hands its level and area modules to job-scope: ${name}`, () => {
     const scope = runCiScopeStep({ changedFiles: [...input.changedFiles], labels: [...(('labels' in input) ? input.labels : [])] })
@@ -1011,10 +1011,20 @@ for (const [name, input, expectedLevel, expectedRun] of [
       changes: Object.fromEntries(input.changedFiles.map((file) => [file, 'changed'])),
       baseFiles: { ...baseJobScopeFiles, 'packages/core/src/modules/portal/index.ts': '' },
     })
-    assert.equal(step.values.run_core_timezone, expectedRun)
-    assert.equal(step.values.run_documents_multi_instance, expectedRun)
+    assert.equal(step.values.run_core_timezone, expectedCoreTimezone)
+    assert.equal(step.values.run_documents_multi_instance, expectedDocumentsMultiInstance)
   })
 }
+
+test('job-scope keeps both package-scoped jobs false for an area module no job covers', () => {
+  const step = runJobScopeStep({
+    level: 'targeted',
+    areaModules: ['ai_assistant'],
+    changes: { 'README.md': 'changed' },
+  })
+  assert.equal(step.values.run_core_timezone, 'false')
+  assert.equal(step.values.run_documents_multi_instance, 'false')
+})
 
 const STEP_FLAG_OUTPUTS = [
   'run_full_unit_tests',
@@ -1648,6 +1658,7 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
 
 const scopedWorkspaces = [
   { name: '@open-mercato/core', path: 'packages/core' },
+  { name: '@open-mercato/enterprise', path: 'packages/enterprise' },
   { name: '@open-mercato/cache', path: 'packages/cache' },
   { name: '@open-mercato/documents', path: 'packages/documents' },
   { name: '@open-mercato/checkout', path: 'packages/checkout' },
@@ -1768,6 +1779,49 @@ test('documents-multi-instance core modules cover every module the core Postgres
   for (const moduleId of selectedModules) assert.ok(listed.includes(moduleId), `core Postgres suite covers ${moduleId}, missing from ci-scope.json modules`)
 })
 
+test('documents-multi-instance enterprise modules cover every module the enterprise Postgres suite selects or imports', () => {
+  const enterpriseScript = JSON.parse(fs.readFileSync(new URL('../../packages/enterprise/package.json', import.meta.url), 'utf8')).scripts['test:pg-integration'] as string
+  const patterns = [...enterpriseScript.matchAll(/'([^']+)'/g)].map((match) => new RegExp(match[1]))
+  assert.ok(patterns.length > 0)
+  const enterpriseSrc = new URL('../../packages/enterprise/src/', import.meta.url)
+  const selectedModules = new Set<string>()
+  const walk = (dir: string, relative: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue
+      const childRelative = `${relative}/${entry.name}`
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), childRelative)
+      else if (patterns.some((pattern) => pattern.test(childRelative))) {
+        const match = /^src\/modules\/([^/]+)\//.exec(childRelative)
+        if (match) selectedModules.add(match[1])
+        const source = fs.readFileSync(path.join(dir, entry.name), 'utf8')
+        for (const specifier of source.matchAll(/(?:from|import|require)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+          const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(childRelative), specifier[1]))
+          const imported = /^src\/modules\/([^/]+)\//.exec(resolved)
+          if (imported) selectedModules.add(imported[1])
+        }
+        for (const specifier of source.matchAll(/@open-mercato\/enterprise\/modules\/([^/'"]+)/g)) {
+          selectedModules.add(specifier[1])
+        }
+      }
+    }
+  }
+  walk(fileURLToPath(enterpriseSrc), 'src')
+  assert.ok(selectedModules.size > 0, 'the enterprise Postgres suite selects no files')
+  const listed = config.packageScopedJobs['documents-multi-instance'].modules?.['@open-mercato/enterprise'] ?? []
+  for (const moduleId of selectedModules) assert.ok(listed.includes(moduleId), `enterprise Postgres suite covers ${moduleId}, missing from ci-scope.json modules`)
+
+  const agentOrchestratorChange = directJobScope({
+    changedFiles: ['packages/enterprise/src/modules/agent_orchestrator/migrations/Migration20261224120000_drop_agent_run_sessions.ts'],
+  })
+  assert.deepEqual(agentOrchestratorChange['documents-multi-instance'].packages, ['@open-mercato/enterprise'])
+  assert.equal(agentOrchestratorChange['core-timezone'].run, false)
+
+  const uncoveredEnterpriseModule = directJobScope({
+    changedFiles: ['packages/enterprise/src/modules/apm/index.ts'],
+  })
+  assert.equal(uncoveredEnterpriseModule['documents-multi-instance'].run, false)
+})
+
 test('the job-scope step scopes by directly changed workspaces and emits the matched packages', () => {
   const dashboards = runJobScopeStep({ changes: { 'packages/core/src/modules/dashboards/lib/widgetRegistry.ts': '' } })
   assert.equal(dashboards.values.run_core_timezone, 'true')
@@ -1827,6 +1881,7 @@ test('documents-multi-instance gates each suite on its package and core-timezone
     'Run calendar sync and provider webhook suites against real Postgres': ['calendar-sync', 'enterprise-channel-google-calendar'],
     'Run checkout migration suite against real Postgres': ['checkout'],
     'Run webhook delivery claim suite against real Postgres': ['webhooks'],
+    'Run enterprise module suites against real Postgres': ['enterprise'],
     'Install Redis durability test client': ['webhooks', 'queue'],
     'Run webhook receipt and queue durability against real services': ['webhooks', 'queue'],
     'Upload webhook durability results': ['webhooks', 'queue'],

@@ -14,7 +14,7 @@ import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
-import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { CommandSettingsPageClient } from '../settings/CommandSettingsPageClient'
@@ -30,10 +30,11 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
-  useBackendChrome: jest.fn(),
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChromePolicy: jest.fn(),
 }))
 
-const chrome = useBackendChrome as jest.Mock
+const chrome = useBackendChromePolicy as jest.Mock
 const apiCallMock = apiCallOrThrow as jest.Mock
 const readApiResultOrThrowMock = readApiResultOrThrow as jest.Mock
 
@@ -63,7 +64,7 @@ async function renderPage(configured = false, updatedAt?: string, canManage = tr
 
 beforeEach(() => {
   jest.clearAllMocks()
-  chrome.mockReturnValue({ isReady: true, payload: { grantedFeatures: ['workflows.manage'] } })
+  chrome.mockReturnValue({ state: 'ready', features: ['workflows.manage'] })
   dismissRecordConflict()
   apiCallMock.mockReset()
   readApiResultOrThrowMock.mockReset()
@@ -106,7 +107,7 @@ describe('CommandSettingsPageClient', () => {
     { isReady: false, grantedFeatures: ['workflows.manage'] },
     { isReady: true, grantedFeatures: ['workflows.definitions.view'] },
   ])('keeps the catalogue read-only without confirmed management permission (%j)', async ({ isReady, grantedFeatures }) => {
-    chrome.mockReturnValue({ isReady, payload: { grantedFeatures } })
+    chrome.mockReturnValue({ state: isReady ? 'ready' : 'pending', features: grantedFeatures })
     await renderPage()
     for (const box of screen.getAllByRole('checkbox')) {
       expect(box).toBeDisabled()
@@ -124,7 +125,7 @@ describe('CommandSettingsPageClient', () => {
   })
 
   it('locks controls immediately and does not resubmit a saved selection', async () => {
-    chrome.mockReturnValue({ isReady: true, payload: { grantedFeatures: ['workflows.*'] } })
+    chrome.mockReturnValue({ state: 'ready', features: ['workflows.*'] })
     await renderPage(true)
     const save = screen.getByRole('button', { name: 'workflows.commandSettings.save' })
     const command = screen.getAllByRole('checkbox')[0]

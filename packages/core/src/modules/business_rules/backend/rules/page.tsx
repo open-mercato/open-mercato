@@ -4,7 +4,7 @@ import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/business_rules/extension-points'
 import Link from 'next/link'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -52,8 +52,8 @@ export default function RulesListPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(20)
   const t = useT()
-  const { isReady, payload } = useBackendChrome()
-  const canManage = isReady && hasFeature(payload?.grantedFeatures, 'business_rules.manage')
+  const chrome = useBackendChromePolicy()
+  const canManage = chrome.state === 'ready' && hasFeature(chrome.features ?? [], 'business_rules.manage')
   const queryClient = useQueryClient()
   const orgScopeVersion = useOrganizationScopeVersion()
   const mutateRecord = useRuleListMutation('rules', orgScopeVersion, canManage)
@@ -103,6 +103,7 @@ export default function RulesListPage() {
   }
 
   const handleToggleEnabled = async (id: string, currentEnabled: boolean) => {
+    if (!canManage) return
     const record = data.find((item) => item.id === id)
     if (record) await mutateRecord(record, { action: 'setEnabled', enabled: !currentEnabled })
   }

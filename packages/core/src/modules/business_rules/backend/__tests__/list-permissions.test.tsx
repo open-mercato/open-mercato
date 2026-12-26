@@ -9,7 +9,7 @@ import en from '../../i18n/en.json'
 import RulesListPage from '../rules/page'
 import RuleSetsListPage from '../sets/page'
 
-let mockChrome: { isReady: boolean; payload: { grantedFeatures: string[] } }
+let mockChrome: { state: 'pending' | 'failed' | 'ready'; features: string[] }
 const mockPush = jest.fn()
 const mockConfirm = jest.fn<Promise<boolean>, []>()
 
@@ -20,7 +20,7 @@ jest.mock('next/link', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
-  useBackendChrome: () => mockChrome,
+  useBackendChromePolicy: () => mockChrome,
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: async () => ({ ok: true, result: { granted: [] } }),
@@ -64,17 +64,18 @@ describe.each([
 
   beforeEach(() => {
     jest.clearAllMocks()
-    mockChrome = { isReady: true, payload: { grantedFeatures: ['business_rules.view'] } }
+    mockChrome = { state: 'ready', features: ['business_rules.view'] }
     mockConfirm.mockResolvedValue(true)
   })
 
   it.each([
-    { as: 'a reader', ready: true, grants: [] },
-    { as: 'a manager of the other list', ready: true, grants: [other] },
-    { as: 'a manager while permissions load', ready: false, grants: [manage] },
-  ])('keeps records readable without write controls for $as', async ({ ready, grants }) => {
-    mockChrome.isReady = ready
-    mockChrome.payload.grantedFeatures.push(...grants)
+    { as: 'a reader', state: 'ready', grants: [] },
+    { as: 'a manager of the other list', state: 'ready', grants: [other] },
+    { as: 'a manager while permissions load', state: 'pending', grants: [manage] },
+    { as: 'a manager after a permission lookup fails', state: 'failed', grants: [manage] },
+  ] as const)('keeps records readable without write controls for $as', async ({ state, grants }) => {
+    mockChrome.state = state
+    mockChrome.features.push(...grants)
     show()
     const identifier = await screen.findByText(id)
     const record = within(identifier.closest('tr')!)
@@ -94,20 +95,23 @@ describe.each([
     const view = show([])
     await screen.findByText(/No .* yet/)
     expect(screen.queryByRole('link', { name: createLabel })).toBeNull()
-    mockChrome.payload.grantedFeatures.push(manage)
-    mockChrome.isReady = false
+    mockChrome.features.push(manage)
+    mockChrome.state = 'pending'
     view.rerender(<Page />)
     expect(screen.queryByRole('link', { name: createLabel })).toBeNull()
-    mockChrome.isReady = true
+    mockChrome.state = 'ready'
     view.rerender(<Page />)
     const links = screen.getAllByRole('link', { name: createLabel })
     expect(links).toHaveLength(2)
     for (const link of links) expect(link).toHaveAttribute('href', '/backend/' + kind + '/create')
   })
 
-  it('retains the toolbar, edit menu and enabled toggle for managers', async () => {
-    mockChrome.payload.grantedFeatures.push(manage)
-    show()
+  it.each([
+    { grant: manage, enabled: true },
+    { grant: 'business_rules.*', enabled: false },
+  ])('retains the toolbar, edit menu and enabled toggle with $grant', async ({ grant, enabled }) => {
+    mockChrome.features.push(grant)
+    show([{ ...row, enabled }])
     const identifier = await screen.findByText(id)
     const record = within(identifier.closest('tr')!)
     expect(screen.getByRole('link', { name: createLabel })).toHaveAttribute('href', '/backend/' + kind + '/create')
@@ -116,18 +120,18 @@ describe.each([
     fireEvent.click(record.getByRole('button', { name: 'Open actions' }))
     expect(screen.getByRole('menuitem', { name: 'Edit' })).toHaveAttribute('href', editHref)
     expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeVisible()
-    expect(screen.getByRole('menuitem', { name: 'Disable' })).toBeVisible()
+    expect(screen.getByRole('menuitem', { name: enabled ? 'Disable' : 'Enable' })).toBeVisible()
     if (kind === 'rules') expect(screen.getByRole('menuitem', { name: 'Duplicate' })).toBeVisible()
-    fireEvent.click(record.getByRole('button', { name: 'Yes' }))
+    fireEvent.click(record.getByRole('button', { name: enabled ? 'Yes' : 'No' }))
     await waitFor(() => expect(apiCallOrThrow).toHaveBeenCalledWith(
       '/api/business_rules/' + kind,
-      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ id: row.id, enabled: false }) }),
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ id: row.id, enabled: !enabled }) }),
       expect.anything(),
     ))
   })
 
   it('offers enable and submits a confirmed delete for a disabled record', async () => {
-    mockChrome.payload.grantedFeatures.push(manage)
+    mockChrome.features.push(manage)
     show([{ ...row, enabled: false }])
     await screen.findByText(id)
     fireEvent.click(screen.getByRole('button', { name: 'Open actions' }))
@@ -142,7 +146,7 @@ describe.each([
   })
 
   it('prevents a pending delete from submitting when a wildcard grant is revoked', async () => {
-    mockChrome.payload.grantedFeatures.push('business_rules.*')
+    mockChrome.features.push('business_rules.*')
     let confirmDelete!: (result: boolean) => void
     mockConfirm.mockReturnValueOnce(new Promise((resolve) => { confirmDelete = resolve }))
     const view = show()
@@ -150,7 +154,7 @@ describe.each([
     fireEvent.click(screen.getByRole('button', { name: 'Open actions' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     expect(mockConfirm).toHaveBeenCalledTimes(1)
-    mockChrome.payload.grantedFeatures = ['business_rules.view']
+    mockChrome.features = ['business_rules.view']
     view.rerender(<Page />)
     await act(async () => { confirmDelete(true) })
     expect(screen.queryByRole('button', { name: 'Open actions' })).toBeNull()

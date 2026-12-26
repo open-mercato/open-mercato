@@ -2165,10 +2165,6 @@ function ScopedVisualEditor() {
       }
 
       if (!result.ok) {
-        if (result.status === 403 && result.result?.code === 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED') {
-          flash(t('workflows.errors.executionAuthorRequired', 'Only the original author can change this workflow’s execution without an authorized grant.'), 'error')
-          return
-        }
         const activeInstanceCount = readStructuralEditConflictCount(result.status, result.result)
         if (activeInstanceCount !== null && updateBody) {
           setStructuralConflict({ activeInstanceCount, payload: updateBody })
@@ -2179,7 +2175,7 @@ function ScopedVisualEditor() {
           ...(result.result && typeof result.result === 'object' ? result.result : {}),
         })
         if (!surfaceRecordConflict(conflictError, t)) {
-          flash(formatWorkflowValidationError(result.result, t('workflows.messages.saveFailed', 'Failed to save')), 'error')
+          flash(formatWorkflowValidationError(result.result, t('workflows.messages.saveFailed', 'Failed to save'), t), 'error')
         }
         return
       }

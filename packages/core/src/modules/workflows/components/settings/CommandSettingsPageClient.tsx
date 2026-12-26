@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -62,9 +62,10 @@ function groupByModule(items: CommandSettingsItem[]): Array<[string, CommandSett
  */
 export function CommandSettingsPageClient() {
   const t = useT()
-  const { isReady, payload } = useBackendChrome()
+  const chrome = useBackendChromePolicy()
+  const isReady = chrome.state === 'ready'
   const [tenantAccess, setTenantAccess] = React.useState(false)
-  const canManage = isReady && tenantAccess && hasFeature(payload?.grantedFeatures, 'workflows.manage')
+  const canManage = isReady && tenantAccess && hasFeature(chrome.features ?? [], 'workflows.manage')
   const [items, setItems] = React.useState<CommandSettingsItem[] | null>(null)
   const [updatedAt, setUpdatedAt] = React.useState<string>()
   const [configured, setConfigured] = React.useState(true)
@@ -121,13 +122,14 @@ export function CommandSettingsPageClient() {
   }, [load])
 
   const toggle = React.useCallback((commandId: string, next: boolean) => {
+    if (!canManage || saveInFlight.current) return
     setEnabled((prev) => {
       const updated = new Set(prev)
       if (next) updated.add(commandId)
       else updated.delete(commandId)
       return updated
     })
-  }, [])
+  }, [canManage])
 
   const handleSave = React.useCallback(async () => {
     if (!canSave || saveInFlight.current) return

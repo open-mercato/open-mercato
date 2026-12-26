@@ -3,7 +3,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -44,8 +44,8 @@ export default function RuleSetsListPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(20)
   const t = useT()
-  const { isReady, payload } = useBackendChrome()
-  const canManage = isReady && hasFeature(payload?.grantedFeatures, 'business_rules.manage_sets')
+  const chrome = useBackendChromePolicy()
+  const canManage = chrome.state === 'ready' && hasFeature(chrome.features ?? [], 'business_rules.manage_sets')
   const orgScopeVersion = useOrganizationScopeVersion()
   const mutateRecord = useRuleListMutation('sets', orgScopeVersion, canManage)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -91,6 +91,7 @@ export default function RuleSetsListPage() {
   }
 
   const handleToggleEnabled = async (id: string, currentEnabled: boolean) => {
+    if (!canManage) return
     const record = data.find((item) => item.id === id)
     if (record) await mutateRecord(record, { action: 'setEnabled', enabled: !currentEnabled })
   }

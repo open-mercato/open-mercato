@@ -88,6 +88,22 @@ describe('decideDraftRestore', () => {
       .toEqual({ offerRestore: true, baseMismatch: false })
   })
 
+  it('offers restoration when only supported draft metadata changed', () => {
+    expect(decideDraftRestore({
+      ...sameGraph,
+      draftMetadata: { category: 'Operations', tags: ['private'] },
+      loadedMetadata: { category: 'Published' },
+    })).toEqual({ offerRestore: true, baseMismatch: false })
+  })
+
+  it('offers restoration when a private draft clears published metadata', () => {
+    expect(decideDraftRestore({
+      ...sameGraph,
+      draftMetadata: {},
+      loadedMetadata: { category: 'Published' },
+    })).toEqual({ offerRestore: true, baseMismatch: false })
+  })
+
   it('keeps the conflict warning when only metadata changed against an older version', () => {
     expect(decideDraftRestore({
       ...sameGraph,

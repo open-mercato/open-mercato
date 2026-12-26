@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { NextRequest } from 'next/server'
 import { AiTokenUsageEvent } from '../../../../data/entities'
 import { getAiRequestAuth, getAiRequestContainer } from '../../../request-scope'
@@ -26,7 +27,7 @@ testWithPostgres('scopes both usage totals and session rows to the selected orga
   try {
     const orm = await MikroORM.init({
       driver: PostgreSqlDriver, ...credentials, host: postgres.getHost(), port: postgres.getMappedPort(5432),
-      entities: [AiTokenUsageEvent],
+      entities: [AiTokenUsageEvent], driverOptions: getPgSessionConfig(),
     })
     try {
       await orm.schema.create()
@@ -35,14 +36,8 @@ testWithPostgres('scopes both usage totals and session rows to the selected orga
       const userId = randomUUID()
       const agentId = 'catalog.assistant'
       const home = randomUUID()
-      const other = randomUUID()
-      const rows = [home, other, randomUUID()].map((organizationId, index) => em.create(AiTokenUsageEvent, {
-        tenantId, organizationId, userId, agentId, moduleId: 'catalog',
-        sessionId: randomUUID(), turnId: randomUUID(), stepIndex: 1,
-        providerId: 'fixture', modelId: 'fixture', inputTokens: index + 1, outputTokens: 2,
-        createdAt: new Date('2026-05-04T12:00:00Z'),
-      }))
-      await em.persist(rows).flush()
+      const child = randomUUID()
+      const excluded = randomUUID()
       const rbac = {
         loadAcl: async () => ({ isSuperAdmin: false, features: ['ai_assistant.settings.manage'] }),
         hasAllFeatures: (needed: string[], granted: string[]) => needed.every((name) => granted.includes(name)),
@@ -56,22 +51,53 @@ testWithPostgres('scopes both usage totals and session rows to the selected orga
           throw new Error('[internal] Unexpected test dependency')
         },
       })
-      const query = async (filterIds: string[]) => {
+      const query = async (filterIds: string[], extra = '') => {
         mockAuth.mockResolvedValue({ sub: userId, tenantId, orgId: home, filterIds })
         const request = new NextRequest(
-          'http://localhost/api/ai_assistant/usage/sessions?from=2026-05-01&to=2026-05-31&agentId=' + agentId,
+          'http://localhost/api/ai_assistant/usage/sessions?from=2026-05-01&to=2026-05-31' + extra,
         )
         const response = await GET(request)
         expect(response.status).toBe(200)
         return response.json()
       }
-      const selected = await query([other])
-      expect(selected.total).toBe(1)
-      expect(selected.sessions).toEqual([expect.objectContaining({ sessionId: rows[1].sessionId, inputTokens: 2 })])
-      const both = await query([home, other])
-      expect(both.total).toBe(2)
-      expect(both.sessions.map((session: { sessionId: string }) => session.sessionId).sort())
-        .toEqual([rows[0].sessionId, rows[1].sessionId].sort())
+
+      for (const ids of [[child], [home, child], []]) {
+        expect(await query(ids)).toMatchObject({ total: 0, sessions: [] })
+      }
+
+      const sharedSession = randomUUID()
+      const homeSession = randomUUID()
+      const rows = [
+        { tenantId, organizationId: home, agentId, sessionId: sharedSession, inputTokens: 10 },
+        { tenantId, organizationId: child, agentId, sessionId: sharedSession, inputTokens: 20 },
+        { tenantId, organizationId: home, agentId, sessionId: homeSession, inputTokens: 2 },
+        { tenantId, organizationId: excluded, agentId, sessionId: sharedSession, inputTokens: 100 },
+        { tenantId, organizationId: excluded, agentId, sessionId: randomUUID(), inputTokens: 200 },
+        { tenantId: randomUUID(), organizationId: home, agentId, sessionId: sharedSession, inputTokens: 1000 },
+        { tenantId, organizationId: home, agentId: 'other.assistant', sessionId: sharedSession, inputTokens: 10000 },
+      ].map((row) => em.create(AiTokenUsageEvent, {
+        ...row, userId, moduleId: 'catalog', turnId: randomUUID(), stepIndex: 1,
+        providerId: 'fixture', modelId: 'fixture', outputTokens: 1,
+        createdAt: new Date(row.sessionId === homeSession ? '2026-05-04T12:00:00Z' : '2026-05-10T12:00:00Z'),
+      }))
+      await em.persist(rows).flush()
+
+      const agentFilter = '&agentId=' + agentId
+      expect(await query([child], agentFilter)).toMatchObject({
+        total: 1, sessions: [{ sessionId: sharedSession, inputTokens: 20, stepCount: 1 }],
+      })
+      expect(await query([home], agentFilter + '&limit=1')).toMatchObject({
+        total: 2, sessions: [{ sessionId: sharedSession, inputTokens: 10, stepCount: 1 }],
+      })
+      expect(await query([home, child], agentFilter)).toMatchObject({
+        total: 2,
+        sessions: [
+          { sessionId: sharedSession, inputTokens: 30, stepCount: 2 },
+          { sessionId: homeSession, inputTokens: 2, stepCount: 1 },
+        ],
+      })
+      expect(await query([child], agentFilter + '&offset=1')).toMatchObject({ total: 1, sessions: [] })
+      expect(await query([])).toMatchObject({ total: 0, sessions: [] })
     } finally {
       await orm.close(true)
     }

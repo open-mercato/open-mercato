@@ -25,6 +25,8 @@ This change extends the [workflow editor](2026-07-26-workflows-ux-redesign.md), 
 
 ## Migration & Backward Compatibility
 
+One-time API-key issuance uses `actingUserId` for a human's live ACL cap. The optional `sessionUserId` input remains a deprecated alias through at least 0.14.0; the issuer normalizes it to `actingUserId` without persisting a session binding. Blank supplied identities and mismatched aliases are refused before issuance. Explicit workflow grants retain independent least-privilege roles with no acting user; manually initiated runs carry the initiator's live ACL cap.
+
 Existing routes, field names, import paths and schema exports remain available. Clients should use `canComplete` on detail for action availability, and treat null history fields as unavailable. Refresh cached portal task rows during rollout. No client should rely on staff or host links being available in the portal.
 
 Legacy workflow schemas continue to validate previously accepted content including older large drafts. Existing records stay readable. Before resaving an oversized draft, retrieve the existing draft, keep a copy and shrink its extension data or graph. The original remains intact on refusal. Clients can apply the write policy before submission.
