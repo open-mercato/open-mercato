@@ -27,4 +27,12 @@ test('deployment sizing guide keeps topology comparison table and no-meilisearch
   assert.ok(doc.includes('Minimal / Low-RAM VPS'), 'sizing.mdx must include the Minimal topology');
   assert.ok(doc.includes('Standard Production'), 'sizing.mdx must include the Standard topology');
   assert.ok(doc.includes('Scale-out / Enterprise'), 'sizing.mdx must include the Scale-out topology');
+  assert.ok(
+    doc.includes('stop meilisearch') && doc.includes('meilisearch_data'),
+    'sizing.mdx must document stopping existing meilisearch containers and retaining the meilisearch_data volume',
+  );
+  assert.ok(
+    doc.includes('QUEUE_REDIS_URL=redis://queue-redis:6379') && !doc.includes('REDIS_URL=redis://redis:6379'),
+    'sizing.mdx must direct production async BullMQ queues to a persistent QUEUE_REDIS_URL rather than the volatile bundled redis service',
+  );
 });

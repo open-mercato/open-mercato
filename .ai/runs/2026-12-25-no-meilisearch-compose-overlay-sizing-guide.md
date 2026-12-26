@@ -11,9 +11,9 @@ Add a backward-compatible optional `no-meilisearch` Docker Compose overlay (`sta
 
 - **Base Compose wiring (`starters/docker/compose.fullapp.yml` and root duplicate `docker-compose.fullapp.yml`):**
   - Keep `meilisearch` enabled by default with fail-closed `MEILISEARCH_MASTER_KEY` enforcement.
-  - On `app` and `mcp` (the two services in `compose.fullapp.yml` that reference `meilisearch`), change `MEILISEARCH_HOST` to `${MEILISEARCH_HOST-http://mercato-meilisearch-${DEPLOY_ENV:-local}:7700}` so empty overrides work without breaking the default, and add `required: false` under `depends_on.meilisearch`.
+  - On `app` and `mcp` (the two services in `compose.fullapp.yml` that reference `meilisearch`), change `MEILISEARCH_HOST` to `${MEILISEARCH_HOST-http://mercato-meilisearch-${DEPLOY_ENV:-local}:7700}` so empty overrides work without breaking the default, while keeping `depends_on.meilisearch` mandatory (`condition: service_healthy`) in the base stack.
 - **Optional `no-meilisearch` overlay (`starters/docker/compose.fullapp.no-meilisearch.yml` and root duplicate `docker-compose.fullapp.no-meilisearch.yml`):**
-  - Assign `meilisearch` to an inactive profile (`meilisearch-disabled`) so it is omitted from active services.
+  - Assign `meilisearch` to an inactive profile (`meilisearch-disabled`) so it is omitted from active services, and relax `depends_on.meilisearch` (`required: false`) on `app` and `mcp` only inside the overlay.
   - Set `MEILISEARCH_HOST: ""`, `MEILISEARCH_API_KEY: ""`, and `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: "${OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS:-true}"` on `app` and `mcp`.
   - Document `MEILISEARCH_MASTER_KEY` Compose parse-time interpolation handling clearly (the base file preserves fail-closed validation, so Compose evaluates `${MEILISEARCH_MASTER_KEY:?...}` before merging overlays; passing a non-empty placeholder such as `MEILISEARCH_MASTER_KEY=unused` satisfies YAML parsing while the overlay strips `MEILISEARCH_API_KEY` and omits `meilisearch`).
   - Register `docker-compose.fullapp.no-meilisearch.yml` in `scripts/__tests__/root-compose-backcompat.test.mjs` and add Compose rendering tests in `scripts/__tests__/fullapp-compose-no-meilisearch.test.mjs`.
@@ -65,6 +65,7 @@ PR: #14366
 - [x] 2.1 Document no-meilisearch overlay in starters/docker/README.md — 48304cbea4f
 - [x] 2.2 Add deployment sizing guide and sidebar entry — b10b7c6175b
 - [x] Post-review fix: use compose service hostname `redis` for `REDIS_URL` in `sizing.mdx` — 59c8f6a13e8
+- [x] Post-review fix: restore mandatory `depends_on.meilisearch` in base compose files (relaxing it only in the overlay) with unhealthy-dependency probe tests, document existing-stack transition and volume retention, and use persistent `QUEUE_REDIS_URL` for Standard Production async queues in `sizing.mdx`
 
 ### Phase 3: Verification
 

@@ -231,7 +231,6 @@ services:
         condition: service_healthy
       meilisearch:
         condition: service_healthy
-        required: false
       app:
         condition: service_healthy
     # Visibility only (compose ps / smoke tests): startup ordering is owned by
@@ -457,7 +456,6 @@ services:
         condition: service_healthy
       meilisearch:
         condition: service_healthy
-        required: false
     # Gates mcp (and the traefik overlay) on the app actually serving HTTP.
     # The generous start_period covers first-boot init-or-migrate + seed.
     healthcheck:

@@ -33,6 +33,14 @@
 #     -f starters/docker/compose.fullapp.no-meilisearch.yml \
 #     -f starters/docker/compose.fullapp.traefik.yml up -d
 #
+# Switching an existing running default stack:
+#   Moving `meilisearch` to an inactive profile does not stop an already-running
+#   container on `up -d`. Stop and remove it first with the same project (omit
+#   `-v` to retain the `meilisearch_data` volume), then run `up -d` with this
+#   overlay:
+#     docker compose --project-directory . -f starters/docker/compose.fullapp.yml stop meilisearch
+#     docker compose --project-directory . -f starters/docker/compose.fullapp.yml rm -f meilisearch
+#
 # If you add a dedicated `worker` service in a custom override, also set
 # `MEILISEARCH_HOST: ""`, `MEILISEARCH_API_KEY: ""`, and
 # `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: "${OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS:-true}"`
@@ -40,12 +48,20 @@
 
 services:
   app:
+    depends_on:
+      meilisearch:
+        condition: service_healthy
+        required: false
     environment:
       MEILISEARCH_HOST: ""
       MEILISEARCH_API_KEY: ""
       OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: "${OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS:-true}"
 
   mcp:
+    depends_on:
+      meilisearch:
+        condition: service_healthy
+        required: false
     environment:
       MEILISEARCH_HOST: ""
       MEILISEARCH_API_KEY: ""

@@ -34,7 +34,7 @@ URLs. See [private ports, overrides, WSS, and deployment checks](../../docker/tr
 
 ## Running without Meilisearch (low-RAM VPS)
 
-Meilisearch remains enabled by default in `compose.fullapp.yml`. On smaller single-host deployments (4–8 GB RAM), omit the `meilisearch` container with the `compose.fullapp.no-meilisearch.yml` overlay:
+Meilisearch remains enabled by default in `compose.fullapp.yml` (with a mandatory `service_healthy` dependency for `app` and `mcp`). On smaller single-host deployments (4–8 GB RAM), omit the `meilisearch` container on a fresh install with the `compose.fullapp.no-meilisearch.yml` overlay:
 
 ```bash
 MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
@@ -44,7 +44,20 @@ MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
 
 Stack it with `compose.fullapp.traefik.yml` by adding another `-f` flag.
 
-- **What changes:** the overlay moves `meilisearch` onto an inactive profile (`meilisearch-disabled`), sets `MEILISEARCH_HOST=""` and `MEILISEARCH_API_KEY=""` on `app` and `mcp`, and defaults `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true`. PostgreSQL `search_tokens` (including encrypted fields) and per-word SQL `ILIKE` on plaintext columns remain active; only Meilisearch's global fuzzy/typo-tolerant search is traded off.
+- **Switching an existing running default stack:** moving `meilisearch` onto an inactive profile does not stop an already-running `meilisearch` container when you run `up -d`, so it would otherwise stay running and keep consuming RAM. Stop and remove the running `meilisearch` container first using the original Compose project (`--project-directory .`), then apply the overlay (omit `-v` so the `meilisearch_data` volume stays intact if you later switch back):
+
+  ```bash
+  # Keep MEILISEARCH_MASTER_KEY in .env (or prefix MEILISEARCH_MASTER_KEY=unused if already removed)
+  docker compose --project-directory . -f starters/docker/compose.fullapp.yml stop meilisearch
+  docker compose --project-directory . -f starters/docker/compose.fullapp.yml rm -f meilisearch
+
+  MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
+    -f starters/docker/compose.fullapp.yml \
+    -f starters/docker/compose.fullapp.no-meilisearch.yml up -d
+  ```
+
+  Omitting `-v` retains the `meilisearch_data` named volume so rolling back to the default stack does not lose it; once you are sure you no longer need Meilisearch and want to reclaim disk space, remove that volume explicitly (`docker volume ls --filter name=meilisearch_data`, then `docker volume rm <volume_name>`). For root backwards-compatibility invocations, use `-f docker-compose.fullapp.yml` and `-f docker-compose.fullapp.no-meilisearch.yml` in the same order.
+- **What changes:** the overlay moves `meilisearch` onto an inactive profile (`meilisearch-disabled`), relaxes the `depends_on.meilisearch` requirement on `app` and `mcp` (`required: false`) without relaxing the default stack, sets `MEILISEARCH_HOST=""` and `MEILISEARCH_API_KEY=""` on `app` and `mcp`, and defaults `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true`. PostgreSQL `search_tokens` (including encrypted fields) and per-word SQL `ILIKE` on plaintext columns remain active; only Meilisearch's global fuzzy/typo-tolerant search is traded off.
 - **Why `MEILISEARCH_MASTER_KEY` is still set for Compose:** Docker Compose interpolates every `-f` file independently before merging overlays, so `compose.fullapp.yml` still enforces `${MEILISEARCH_MASTER_KEY:?...}` at parse time to stay fail-closed when Meilisearch is enabled. Passing a non-empty placeholder (such as `MEILISEARCH_MASTER_KEY=unused` in `.env` or inline) satisfies YAML parsing; the overlay clears `MEILISEARCH_API_KEY` and never starts `meilisearch`, so the placeholder is not passed to any container.
 - **Custom dedicated workers:** if you add a separate `worker` service in a local override, also set `MEILISEARCH_HOST=""`, `MEILISEARCH_API_KEY=""`, and `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true` on that service.
 - **Sizing guidance:** see the [Deployment Sizing Guide](../../apps/docs/docs/deployment/sizing.mdx) for Minimal, Standard, and Scale-out / Enterprise topologies.

@@ -15,7 +15,7 @@ Use this guide to pick a deployment topology that matches your hardware and traf
 | **Compose / runtime** | `compose.fullapp.yml` + `compose.fullapp.no-meilisearch.yml` | Default `compose.fullapp.yml` | Multi-node orchestrator (Kubernetes, Nomad, ECS, or dedicated VMs) |
 | **App processes** | 1 `app` container (`--max-old-space-size=2048`–`3072`) | 1 `app` container (`--max-old-space-size=3072`–`6144`) + optional dedicated `worker` | Multiple `app` replicas (`2–4 GB` heap each) behind `least_conn` LB + dedicated `worker` and `scheduler` replicas |
 | **PostgreSQL** | Co-located container (`DB_POOL_MAX=10`–`15`) | Co-located or managed single primary (`DB_POOL_MAX=20`) | Dedicated primary + read replicas (`DATABASE_READ_URL`), PgBouncer, tuned `shared_buffers` |
-| **Redis** | Single instance (`REDIS_MAXMEMORY=256mb`–`512mb`) | Single instance (`REDIS_MAXMEMORY=512mb`–`2gb`) | Split instances: LRU cache Redis (`CACHE_REDIS_URL`) + `noeviction` queue Redis (`QUEUE_REDIS_URL`) |
+| **Redis** | Single cache instance (`REDIS_MAXMEMORY=256mb`–`512mb`) | Bundled cache Redis (`REDIS_MAXMEMORY=512mb`–`2gb`); add a persistent `noeviction` Redis (`QUEUE_REDIS_URL`) for `QUEUE_STRATEGY=async` | Split instances: LRU cache Redis (`CACHE_REDIS_URL`) + persistent `noeviction` queue Redis (`QUEUE_REDIS_URL`) |
 | **Full-text search** | Disabled via `no-meilisearch` overlay (Postgres `search_tokens` + SQL `ILIKE`) | Bundled Meilisearch (`compose.fullapp.yml` default) | External / managed Meilisearch or Enterprise search provider (`FULLTEXT_DRIVER`) |
 | **Key tuning vars** | `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true`, `CACHE_TTL=300000` | `CACHE_TTL=300000`, `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true` | `OM_MULTI_INSTANCE=1`, `OPTIMIZE_INDEX_COVERAGE_STATS=true`, `SCHEDULE_AUTO_REINDEX=false`, `OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES` |
 
@@ -27,7 +27,7 @@ Use this topology for small teams, early production deployments, or cost-sensiti
 
 ### Disable Meilisearch with the Compose overlay
 
-Default `compose.fullapp.yml` runs Meilisearch out of the box. On a 4–8 GB VPS, layer the optional `no-meilisearch` overlay instead of forking the base Compose file:
+Default `compose.fullapp.yml` runs Meilisearch out of the box and keeps its `service_healthy` dependency mandatory for `app` and `mcp`. On a fresh 4–8 GB VPS install, layer the optional `no-meilisearch` overlay instead of forking the base Compose file:
 
 ```bash
 MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
@@ -36,6 +36,25 @@ MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
 ```
 
 If your deployment uses the repo-root backwards-compatibility paths, pass `-f docker-compose.fullapp.yml -f docker-compose.fullapp.no-meilisearch.yml`. You can also stack `-f starters/docker/compose.fullapp.traefik.yml` as an additional `-f` flag.
+
+#### Switching an existing default stack
+
+Adding the `no-meilisearch` overlay moves `meilisearch` to an inactive profile (`meilisearch-disabled`), which prevents Compose from starting it on new installs but **does not stop an already-running `meilisearch` container** when you run `up -d`. To stop paying Meilisearch's RAM cost on an existing installation, stop and remove the `meilisearch` container first using the original Compose project, then recreate `app` and `mcp` with the overlay:
+
+```bash
+# 1. Stop and remove the running Meilisearch container (omit -v to retain the meilisearch_data volume)
+docker compose --project-directory . -f starters/docker/compose.fullapp.yml stop meilisearch
+docker compose --project-directory . -f starters/docker/compose.fullapp.yml rm -f meilisearch
+
+# 2. Recreate app and mcp with the no-meilisearch overlay
+MEILISEARCH_MASTER_KEY=unused docker compose --project-directory . \
+  -f starters/docker/compose.fullapp.yml \
+  -f starters/docker/compose.fullapp.no-meilisearch.yml up -d
+```
+
+If you already removed `MEILISEARCH_MASTER_KEY` from `.env`, prefix `MEILISEARCH_MASTER_KEY=unused` before the `stop` and `rm` commands as well. For root backwards-compatibility deployments, replace the `-f` paths with `-f docker-compose.fullapp.yml` and `-f docker-compose.fullapp.no-meilisearch.yml`.
+
+- **Retaining or reclaiming data:** omitting `-v` preserves the `meilisearch_data` named volume so you can roll back to the default `compose.fullapp.yml` stack later without recreating it. Once you confirm you no longer need Meilisearch and want to reclaim disk space, list and remove that volume explicitly (`docker volume ls --filter name=meilisearch_data`, then `docker volume rm <volume_name>`).
 
 :::info Why `MEILISEARCH_MASTER_KEY` is passed to Compose
 `compose.fullapp.yml` keeps fail-closed `${MEILISEARCH_MASTER_KEY:?...}` interpolation so default runs cannot start Meilisearch without a master key. Because Docker Compose evaluates variable interpolation in each `-f` file before merging overlays, `MEILISEARCH_MASTER_KEY` must still be non-empty in `.env` or inline (for example `MEILISEARCH_MASTER_KEY=unused`). The `no-meilisearch` overlay omits the `meilisearch` container and sets `MEILISEARCH_HOST=""` and `MEILISEARCH_API_KEY=""` on `app` and `mcp`, so that placeholder value is never delivered to any running container.
@@ -83,7 +102,11 @@ Start with the default `compose.fullapp.yml` stack (no `no-meilisearch` overlay)
 docker compose --project-directory . -f starters/docker/compose.fullapp.yml up --build -d
 ```
 
-- **In-process vs. dedicated worker:** at low background job volume, `app` can run workers in-process. As soon as imports, indexing, webhooks, or workflows grow, switch to `QUEUE_STRATEGY=async` (BullMQ over Redis), set `AUTO_SPAWN_WORKERS=false` and `AUTO_SPAWN_SCHEDULER=false` on `app`, and run a dedicated worker container (`yarn mercato queue worker --all`) and scheduler (`yarn mercato scheduler start`). See [Queue & Workers](../framework/events/queue-workers).
+- **In-process vs. dedicated worker:** at low background job volume on a single host, keep `QUEUE_STRATEGY=local` (the `compose.fullapp.yml` default) so `app` runs file-backed queues without relying on the bundled volatile cache Redis. As soon as imports, indexing, webhooks, or workflows warrant dedicated workers, provision a **persistent** Redis service (AOF and/or RDB persistence enabled with `maxmemory-policy noeviction`), switch to `QUEUE_STRATEGY=async` (BullMQ) pointing `QUEUE_REDIS_URL` at that persistent Redis, set `AUTO_SPAWN_WORKERS=false` and `AUTO_SPAWN_SCHEDULER=false` on `app`, and run a dedicated worker container (`yarn mercato queue worker --all`) and scheduler (`yarn mercato scheduler start`). See [Queue & Workers](../framework/events/queue-workers).
+
+:::warning Use a persistent Redis for production `QUEUE_STRATEGY=async`
+The bundled `redis` service in `compose.fullapp.yml` mounts `docker/redis/redis.conf`, which disables both RDB snapshots (`save ""`) and AOF (`appendonly no`) because it is sized as a volatile cache layer. Restarting that container loses queued and in-flight BullMQ jobs. Keep single-host bundled stacks on `QUEUE_STRATEGY=local`, or point `QUEUE_REDIS_URL` at a dedicated Redis instance with persistence enabled and `maxmemory-policy noeviction`.
+:::
 
 ### Recommended baseline settings
 
@@ -95,16 +118,24 @@ NODE_OPTIONS=--max-old-space-size=4096
 DB_POOL_MAX=20
 DB_POOL_MIN=2
 
-# Cache and Redis bounds
+# Cache and Redis bounds (bundled compose.fullapp.yml Redis is volatile cache-only)
 REDIS_MAXMEMORY=1gb
 CACHE_TTL=300000
 
 # Keep vector auto-indexing off unless an embedding provider is sized for it
 OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true
 
-# Enable async BullMQ queues when running a dedicated worker process
+# Bundled single-host default: local file-backed queues
+QUEUE_STRATEGY=local
+```
+
+When you run dedicated `worker` and `scheduler` containers backed by a **separate persistent Redis** (AOF/RDB enabled, `maxmemory-policy noeviction`), point BullMQ queues at that service with `QUEUE_REDIS_URL` on `app`, `worker`, and `scheduler` (leaving `CACHE_REDIS_URL` on the cache Redis):
+
+```env
 QUEUE_STRATEGY=async
-REDIS_URL=redis://redis:6379
+QUEUE_REDIS_URL=redis://queue-redis:6379
+AUTO_SPAWN_WORKERS=false
+AUTO_SPAWN_SCHEDULER=false
 ```
 
 Keep `SCHEDULE_AUTO_REINDEX=true` and `OPTIMIZE_INDEX_COVERAGE_STATS=false` (the defaults) while datasets are small-to-moderate so index coverage remains immediate. Watch `app` event-loop utilization and database pool wait times; once a single Node.js event loop approaches saturation, move to the Scale-out topology rather than only raising `DB_POOL_MAX` (see [Per-process capacity and scaling](./production-readiness#per-process-capacity-and-scaling)).
