@@ -37,7 +37,7 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, RerunResult
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(503, translate('wms_sales.errors.reservationBusy', 'Inventory is busy. Please retry the reservation.'), { cause: error })
     })
-    if (outcome.outcome !== 'attempted') {
+    if (outcome.outcome !== 'checked') {
       const { translate } = await resolveTranslations()
       if (outcome.outcome === 'missing') throw notFound(translate('wms.errors.salesOrder.notFound', 'Sales order not found.'))
       if (outcome.outcome === 'cancelled') {

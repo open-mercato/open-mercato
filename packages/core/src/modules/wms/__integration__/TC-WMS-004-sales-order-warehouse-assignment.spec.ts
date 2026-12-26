@@ -331,6 +331,7 @@ test.describe('TC-WMS-004 sales order warehouse assignment', () => {
       const rerun = await rerunResponse
       expect(rerun.ok()).toBe(true)
       expect(rerun.request().postDataJSON()).toMatchObject({ organizationId: childId })
+      expect(await rerun.json()).toMatchObject({ ok: true, status: 'unreserved', unitMismatch: false })
     } finally {
       if (childId && orderId) {
         await apiRequestWithSelectedOrg(request, 'DELETE', `/api/wms/sales-orders/${orderId}/warehouse-assignment`, {

@@ -299,6 +299,12 @@ async function runLockedOrderWork<T>(
   }
 }
 
+async function loadOrderStockDemand(ctx: EventContext, orderId: string, scope: Scope): Promise<OrderStockDemand> {
+  const lines = await loadOrderLinesViaQueryEngine(ctx, orderId, scope)
+  const em = ctx.resolve<EntityManager>('em').fork()
+  return buildOrderStockDemand(lines, await loadOrderStockUnits(em, scope, lines))
+}
+
 async function reserveMissingOrderHolds(
   ctx: EventContext,
   scope: Scope,
@@ -311,11 +317,10 @@ async function reserveMissingOrderHolds(
   const orderId = order.id
   const orderNumber = typeof order.order_number === 'string' ? order.order_number : null
 
-  const [lines, orderReservations] = await Promise.all([
-    loadOrderLinesViaQueryEngine(ctx, orderId, scope),
+  const [demand, orderReservations] = await Promise.all([
+    loadOrderStockDemand(ctx, orderId, scope),
     options.reservations ?? loadInventoryReservations(em, 'order', orderId, scope),
   ])
-  const demand = buildOrderStockDemand(lines, await loadOrderStockUnits(em, scope, lines))
   const { requiredByVariant } = demand
   if (requiredByVariant.size === 0) return demand
 
@@ -485,7 +490,7 @@ export async function rerunOrderReservations(
   salesOrderId: string,
 ): Promise<
   | { outcome: 'missing' | 'cancelled' | 'ineligible' }
-  | { outcome: 'attempted'; status: ReservationStatus; unitMismatch: boolean }
+  | { outcome: 'checked'; status: ReservationStatus; unitMismatch: boolean }
 > {
   if (!(await isInventoryAutomationEnabled(ctx, scope.tenantId))) return { outcome: 'ineligible' }
   return withOrderHoldLifecycleLock(ctx, salesOrderId, async (orderId) => {
@@ -498,16 +503,18 @@ export async function rerunOrderReservations(
     const confirmed = isReservableOrderStatus(order.status, order.fulfillment_status)
     const em = ctx.resolve<EntityManager>('em')
     const reservations = await loadInventoryReservations(em.fork(), 'order', orderId, scope)
-    if (!confirmed && !reservations.some((row) => row.status === 'released' && wasReleasedByOrderLifecycle(row))) {
-      return { outcome: 'ineligible' }
-    }
-    const demand = await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
-      automation: confirmed ? 'sales.order.confirmed' : 'sales.order.revived',
-      reservations,
-    })
-    const active = await loadInventoryReservations(em.fork(), 'order', orderId, scope, 'active')
+    const canReserve = confirmed || reservations.some((row) => row.status === 'released' && wasReleasedByOrderLifecycle(row))
+    const demand = canReserve
+      ? await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
+          automation: confirmed ? 'sales.order.confirmed' : 'sales.order.revived',
+          reservations,
+        })
+      : await loadOrderStockDemand(ctx, orderId, scope)
+    const active = canReserve
+      ? await loadInventoryReservations(em.fork(), 'order', orderId, scope, 'active')
+      : reservations.filter((row) => row.status === 'active')
     return {
-      outcome: 'attempted',
+      outcome: 'checked',
       status: resolveReservationStatus(demand, buildReservedQuantityByVariant(active)),
       unitMismatch: demand.unresolvedUnitVariantIds.size > 0,
     }
@@ -818,8 +825,7 @@ async function trimExcessOrderHolds(ctx: EventContext, scope: Scope, orderId: st
   if (!order || typeof order.id !== 'string') return
   if (!isReservableOrderStatus(order.status, order.fulfillment_status)) return
 
-  const lines = await loadOrderLinesViaQueryEngine(ctx, orderId, scope)
-  const { requiredByVariant, unresolvedUnitVariantIds } = buildOrderStockDemand(lines, await loadOrderStockUnits(em, scope, lines))
+  const { requiredByVariant, unresolvedUnitVariantIds } = await loadOrderStockDemand(ctx, orderId, scope)
   const reservedByVariant = buildReservedQuantityByVariant(activeReservations)
   const allocatedVariantIds = new Set(
     activeReservations.filter(isAllocatedReservation).map((reservation) => reservation.catalogVariantId),

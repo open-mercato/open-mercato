@@ -61,8 +61,8 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Re-run reservation for sales order',
       description:
-        'Triggers the automatic reservation logic for a sales order, attempting to fill any remaining shortfall.',
-      responses: [{ status: 200, description: 'Reservation re-run attempted', schema: successSchema }],
+        'Checks current coverage. Only confirmed orders and orders with holds released by the order lifecycle can receive new reservations.',
+      responses: [{ status: 200, description: 'Reservation coverage checked', schema: successSchema }],
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },

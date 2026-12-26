@@ -83,14 +83,37 @@ describe('wms.sales-order.re-run-reservation', () => {
     { order: null, status: 404 },
     { order: { status: 'fulfilled' }, status: 409 },
     { order: { status: 'confirmed', fulfillment_status: 'fulfilled' }, status: 409 },
-    { order: { status: 'draft' }, status: 409 },
-    { order: { status: 'on_hold' }, status: 409 },
-  ])('refuses retries for missing, terminal or never-held orders (%j)', async ({ order, status }) => {
+  ])('refuses retries for missing or terminal orders (%j)', async ({ order, status }) => {
     query.mockResolvedValue({ items: order ? [{ id: input.salesOrderId, ...order }] : [] })
     const handler = commandRegistry.get('wms.sales-order.re-run-reservation')
     await expect(handler!.execute!(input, ctx as never)).rejects.toMatchObject({ status })
     expect(execute).not.toHaveBeenCalled()
     expect(deleteByTags).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { status: null, held: 0, expected: 'unreserved' },
+    { status: 'draft', held: 0, expected: 'unreserved' },
+    { status: 'on_hold', held: 1, expected: 'partially_reserved' },
+  ])('reports existing coverage without creating holds on an unconfirmed order with no lifecycle release (%j)', async ({ status, held, expected }) => {
+    query.mockImplementation(async (entity: string) => ({
+      items: entity === 'sales:sales_order'
+        ? [{ id: input.salesOrderId, status }]
+        : [{ kind: 'product', product_variant_id: 'variant', quantity: '2' }],
+    }))
+    jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation && held) {
+        return [{ catalogVariantId: 'variant', quantity: String(held), status: 'active' }] as never
+      }
+      if (entity === InventoryBalance) return [{
+        catalogVariantId: 'variant', warehouse: { id: 'warehouse' }, quantityOnHand: '2', quantityAllocated: '0', quantityReserved: '0',
+      }] as never
+      return []
+    })
+    const handler = commandRegistry.get('wms.sales-order.re-run-reservation')
+    await expect(handler!.execute!(input, ctx as never)).resolves.toEqual({ ok: true, status: expected, unitMismatch: false })
+    expect(execute).not.toHaveBeenCalled()
+    expect(deleteByTags).toHaveBeenCalled()
   })
 
   it('re-reads eligibility under the lock, reports the resulting coverage and invalidates the cache', async () => {
