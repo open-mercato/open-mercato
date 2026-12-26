@@ -4,7 +4,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getAgentEntry, ensureAgentsLoaded } from '../sdk/defineAgent'
 import { type AgentResult } from '../../data/validators'
-import { OpenCodeAgentRunner } from './openCodeAgentRunner'
 import { NativeAgentRunner } from './nativeAgentRunner'
 import { getCurrentRunId } from './runContext'
 import { acquireAgentRunSlot, type AgentRunSlotRelease } from './admission'
@@ -14,6 +13,7 @@ import {
   AgentCallSettingsUnsupportedError,
   AgentNotFoundError,
   AgentRunCancelledError,
+  AgentRuntimeUnsupportedError,
   ExternalRunnerUnavailableError,
   ExternalRuntimeNotDeferrableError,
 } from './errors'
@@ -50,10 +50,8 @@ export type AgentRuntimeDeps = {
 /**
  * Runtime dispatch service: resolves the registered agent entry, applies the
  * cross-runtime protections (admission gate, agent-actor no-bypass scope), and
- * dispatches on `entry.runtime` — `'opencode'` to the OpenCode runner (file
- * agents, deprecation planned), everything else (`'native'`) to the
- * {@link NativeAgentRunner}, the extracted in-process engine
- * (lightweight-agent-runtime spec Phase 1).
+ * dispatches on `entry.runtime` — `'external'` to {@link ExternalAgentRunDispatcher},
+ * and `'native'` to {@link NativeAgentRunner}.
  *
  * The call surface (`agentRuntime.run(agentId, input, ctx)`) is unchanged —
  * callers stay runtime-agnostic.
@@ -72,11 +70,21 @@ export class AgentRuntimeService {
     const entry = getAgentEntry(agentId)
     if (!entry) throw new AgentNotFoundError(agentId)
     await enforceAgentInvocable(this.container, entry, ctx)
-    if (entry.runtime === 'opencode' && isOfflineModelReplay()) throw new ModelReplayError('model_replay_unsupported_runtime')
-    if (entry.runtime === 'opencode' && ctx.callSettings && Object.keys(ctx.callSettings).length > 0) {
-      throw new AgentCallSettingsUnsupportedError(agentId)
+    if (entry.runtime === 'external') {
+      assertExternalRunAllowed(agentId, entry.externalRunner, ctx)
+    } else if (entry.runtime !== 'native') {
+      throw new AgentRuntimeUnsupportedError(
+        agentId,
+        `runtime '${String(entry.runtime)}' is not supported; expected 'native' or 'external'`,
+      )
+    } else if (entry.resultKind === 'artifact' || entry.files?.enabled) {
+      throw new AgentRuntimeUnsupportedError(
+        agentId,
+        entry.resultKind === 'artifact'
+          ? 'artifact outcomes are not yet supported on the native runtime'
+          : 'the file plane is not yet supported on the native runtime',
+      )
     }
-    if (entry.runtime === 'external') assertExternalRunAllowed(agentId, entry.externalRunner, ctx)
     const runAs = ctx.runAs ?? (await resolveRunAsForAgent(this.container, { agentId, entry, ctx }))
     const runCtx: AgentRunCtx = runAs && !ctx.runAs ? { ...ctx, runAs } : ctx
 
@@ -91,14 +99,6 @@ export class AgentRuntimeService {
     const dispatch = (): Promise<AgentResult> => {
       if (entry.runtime === 'external') {
         return new ExternalAgentRunDispatcher({ container: this.container, commandBus: this.commandBus }).run(entry, input, runCtx)
-      }
-      if (entry.runtime === 'opencode') {
-        const runner = new OpenCodeAgentRunner({
-          container: this.container,
-          commandBus: this.commandBus,
-          openCodeClient: this.container.resolve('openCodeClient'),
-        })
-        return runner.run(entry, input, runCtx)
       }
       const runner = new NativeAgentRunner({
         container: this.container,

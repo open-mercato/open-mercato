@@ -10,9 +10,8 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  * Policy exemptions (`exclude`, matching `DENIED_TABLES`):
  * - `api_keys:api_key` (`api_keys`): API key hashes (`key_hash`), key lookup
  *   prefixes (`key_prefix`), session token hashes (`session_token_hash`),
- *   deprecated session tokens (`session_token`), encrypted session secrets
- *   (`session_secret_encrypted`), and bound OpenCode session identifiers
- *   (`opencode_session_id`) are authentication credentials excluded from
+ *   deprecated session tokens (`session_token`), and encrypted session secrets
+ *   (`session_secret_encrypted`) are authentication credentials excluded from
  *   tenant exports.
  *
  * Subject-scoped DSR privacy handling for session key metadata remains owned

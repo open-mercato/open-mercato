@@ -206,7 +206,7 @@ export default function CompanyResearchTriggerWidget({ context, data }: CompanyR
         case 404:
           return t(
             'agent_examples.companyResearch.error.notFound',
-            'The company researcher agent is not available. Run "yarn generate" and restart OpenCode.',
+            'The company researcher agent is not available. Run "yarn generate" and restart the app.',
           )
         case 429: {
           const retryAfter = response?.headers?.get('retry-after')
@@ -327,10 +327,8 @@ export default function CompanyResearchTriggerWidget({ context, data }: CompanyR
         return t('agent_examples.companyResearch.tool.score', 'Scoring the prospect')
       case 'load_skill':
         return t('agent_examples.companyResearch.tool.skill', 'Loading the playbook')
-      case 'task':
+      case 'delegate_agent':
         return t('agent_examples.companyResearch.tool.subagent', 'Consulting the revenue estimator')
-      case 'submit_outcome':
-        return t('agent_examples.companyResearch.tool.finalize', 'Finalizing the assessment')
       default:
         return tool
     }

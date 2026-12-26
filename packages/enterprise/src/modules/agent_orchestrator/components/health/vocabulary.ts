@@ -21,8 +21,6 @@ export const HEALTH_STATE_VARIANT: Record<HealthState, StatusBadgeVariant> = {
 export const HEALTH_INDICATOR_LABEL_KEY: Record<HealthIndicatorId, string> = {
   webSearch: 'agent_orchestrator.overview.health.webSearch',
   mcp: 'agent_orchestrator.overview.health.mcp',
-  opencode: 'agent_orchestrator.overview.health.opencode',
-  opencodeMcp: 'agent_orchestrator.overview.health.opencodeMcp',
   otelExport: 'agent_orchestrator.health.otelExport.label',
 }
 

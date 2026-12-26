@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Hybrid infra lifecycle: OpenCode + postgres/redis/meilisearch containers.
+// Hybrid infra lifecycle: postgres/redis/meilisearch containers.
 // Preferred entry: `yarn om infra up|down` (or npx @open-mercato/starter).
 // Direct usage: node packages/starter/src/infra.mjs up [--profile <name>]
 //               node packages/starter/src/infra.mjs down [--volumes --yes]
@@ -10,44 +10,31 @@ import { fileURLToPath } from 'node:url'
 import { composeArgs, detectDocker, resolveRepoRoot, runCompose, runCaptureSync, runStreaming } from './compose.mjs'
 import { resolveStackPorts } from './constants.mjs'
 import { readEnvValue } from './env-file.mjs'
-import { ensureOpenCodePassword } from './env-setup.mjs'
 import { formatInfraProblem, startInfraServices } from './infra-preflight.mjs'
 
 const LOOPBACK_DATABASE_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', 'host.docker.internal'])
 
 export function ensureMcpSharedDir(repoRoot) {
-  // Pre-create the bind-mount source so dockerd never creates it root-owned
-  // on native Linux (which would break host-side key provisioning).
+  // Pre-create the MCP shared dir with private permissions before dev or
+  // containerized MCP provisioning touches it.
   fs.mkdirSync(path.join(repoRoot, '.mercato', 'mcp-shared'), { recursive: true, mode: 0o700 })
-}
-
-export function hybridComposeEnv(env, platform = process.platform, uid = process.getuid?.(), gid = process.getgid?.()) {
-  const user = platform === 'linux' && uid > 0 && gid > 0 ? `${uid}:${gid}` : 'opencode'
-  return { ...env, OM_HYBRID_OPENCODE_USER: user }
 }
 
 export function infraUp(repoRooot, { profiles = [] } = {}) {
   const repoRoot = repoRooot ?? resolveRepoRoot()
-  ensureOpenCodePassword(repoRoot)
   ensureMcpSharedDir(repoRoot)
   const upArgs = []
   for (const profile of profiles) {
     upArgs.push('--profile', profile)
   }
-  // --wait blocks on the postgres/redis/meilisearch healthchecks; opencode has
-  // no healthcheck here and counts as started immediately (its entrypoint
-  // waits for the host MCP server on its own). The opencode image is obtained
-  // beforehand (base pull + thin local build, see steps.mjs
-  // ensureOpencodeImage) — this file never builds.
   upArgs.push('up', '-d', '--wait')
-  return runCompose(repoRoot, upArgs, { env: hybridComposeEnv(process.env) }).status ?? 1
+  return runCompose(repoRoot, upArgs).status ?? 1
 }
 
 export const INFRA_SERVICE_PORT_KEYS = {
   postgres: 'POSTGRES_PORT',
   redis: 'REDIS_PORT',
   meilisearch: 'MEILISEARCH_PORT',
-  opencode: 'OPENCODE_PORT',
 }
 
 export function infraServices(repoRoot, env = process.env) {
@@ -82,7 +69,7 @@ export async function startInfra(repoRoot, { profiles = [], env = process.env, l
     cwd: repoRoot,
     beforeUp,
     protectExistingServices,
-    runStreamingImpl: async (command, args, options) => ({ status: await runStreaming(command, args, { ...options, env: hybridComposeEnv(env), logs }) }),
+    runStreamingImpl: async (command, args, options) => ({ status: await runStreaming(command, args, { ...options, env, logs }) }),
     log,
   })
 }
@@ -200,7 +187,7 @@ function main() {
     const status = infraUp(repoRoot, { build: !args.includes('--no-build'), profiles })
     if (status === 0) {
       console.log('')
-      console.log('✅ Infra containers are up (opencode :4096, postgres :5432, redis :6379, meilisearch :7700).')
+      console.log('✅ Infra containers are up (postgres :5432, redis :6379, meilisearch :7700).')
       console.log('   Next: yarn dev (starts the app and the MCP server on this machine)')
     }
     process.exit(status)

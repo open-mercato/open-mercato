@@ -98,14 +98,13 @@ async function resolveRequesterUserId(
     const connection = typeof forked?.getConnection === 'function' ? forked.getConnection() : null
     if (!connection || typeof connection.execute !== 'function') return null
     const rows = (await connection.execute(
-      'select session_user_id as "sessionUserId", session_token_hash as "sessionTokenHash", session_token as "sessionToken", session_secret_encrypted as "sessionSecretEncrypted", opencode_session_id as "opencodeSessionId", created_by as "createdBy", tenant_id as "tenantId" from api_keys where id = ? and deleted_at is null limit 1',
+      'select session_user_id as "sessionUserId", session_token_hash as "sessionTokenHash", session_token as "sessionToken", session_secret_encrypted as "sessionSecretEncrypted", created_by as "createdBy", tenant_id as "tenantId" from api_keys where id = ? and deleted_at is null limit 1',
       [rawKeyId],
     )) as Array<{
       sessionUserId?: string | null
       sessionTokenHash?: string | null
       sessionToken?: string | null
       sessionSecretEncrypted?: string | null
-      opencodeSessionId?: string | null
       createdBy?: string | null
       tenantId?: string | null
     }>
@@ -114,8 +113,7 @@ async function resolveRequesterUserId(
     const isSessionBound =
       Boolean(row.sessionTokenHash) ||
       Boolean(row.sessionToken) ||
-      Boolean(row.sessionSecretEncrypted) ||
-      Boolean(row.opencodeSessionId)
+      Boolean(row.sessionSecretEncrypted)
     const rawOwner = isSessionBound ? row.sessionUserId : (row.sessionUserId ?? row.createdBy)
     const owner = typeof rawOwner === 'string' ? rawOwner.trim() : ''
     return owner.length > 0 && !isApiKeySubject(owner) ? owner : null

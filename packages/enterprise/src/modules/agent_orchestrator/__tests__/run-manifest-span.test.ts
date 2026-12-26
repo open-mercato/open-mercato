@@ -63,7 +63,7 @@ function fileAgent(): AgentRegistryEntry {
     tools: ['customers.get_deal'],
     skills: ['stage_playbook'],
     defaultModel: 'claude-sonnet-4-5',
-    runtime: 'opencode',
+    runtime: 'native',
     sourceFiles: [{ path: 'AGENT.md', content: 'agent body', inContext: true }] as AgentRegistryEntry['sourceFiles'],
   }
 }
@@ -201,8 +201,8 @@ describe('native trace payload with a run manifest', () => {
   })
 })
 
-describe('OpenCode run manifest input', () => {
-  it('carries the declared model and file skills but no resolved model or provider', () => {
+describe('file-agent run manifest input', () => {
+  it('carries the declared model and file skills when no prompt override was resolved', () => {
     registerAgentSkills('manifest_test.file_agent', [
       { id: 'stage_playbook', instructions: 'Follow the playbook.', examples: [], tools: [] },
     ])
@@ -211,10 +211,10 @@ describe('OpenCode run manifest input', () => {
       runId: RUN_ID,
       sequence: 0,
       recordedAtMs: T0,
-      manifest: buildAgentRunManifestInput({ entry, runtime: 'opencode' }),
+      manifest: buildAgentRunManifestInput({ entry, runtime: 'native' }),
     })
     const attributes = span.attributes as RunManifestAttributes
-    expect(attributes['om.runtime']).toBe('opencode')
+    expect(attributes['om.runtime']).toBe('native')
     expect(attributes['om.agent.source']).toBe('file')
     expect(attributes).not.toHaveProperty(['om.agent.definition_hash'])
     expect(attributes['om.model.declared']).toBe('claude-sonnet-4-5')

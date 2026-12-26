@@ -14,42 +14,37 @@ The infra compose file (`starters/docker/compose.infra.yml`, wrapped by `yarn in
 
 ### Full app in dev mode (with watch)
 
-Run the entire stack in Docker with live reload. Set a fresh OpenCode password in the repository-root `.env` or export it in your shell before starting:
+Run the entire stack in Docker with live reload:
 
 ```bash
-export OPENCODE_PASSWORD="$(openssl rand -hex 32)"
 docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml up --build
 ```
 
-Every published development port binds to `127.0.0.1` by default. `INFRA_BIND_HOST` explicitly overrides that host binding for all published services. OpenCode requires HTTP Basic authentication as user `opencode`; the compose stack passes `OPENCODE_PASSWORD` to the app and as `OPENCODE_SERVER_PASSWORD` to the server. Missing or empty passwords stop compose before containers start. For a local probe, use `curl -u "opencode:$OPENCODE_PASSWORD" http://127.0.0.1:4096/global/health`. The same authentication applies to the production and hybrid agent services. The hybrid starter generates a local credential for the app and its OpenCode container. For direct Compose use and standalone agent profiles, set `OPENCODE_PASSWORD` before starting OpenCode.
+Every published development port binds to `127.0.0.1` by default. `INFRA_BIND_HOST` explicitly overrides that host binding for all published services.
 
 The app container mounts the repo, runs `yarn dev` (packages watch + Next.js dev server), and does init/migrate + generate on start. Named volumes keep `node_modules` and `.next` in the container.
 
-### AI assistant services in the fullapp stacks (mcp + opencode)
+### MCP service in the fullapp stacks
 
-Both fullapp compose files run the complete agentic stack as three wired services:
+Both fullapp compose files run the application and MCP HTTP server as wired services:
 
 | Service | Port (host) | Role |
 |---------|-------------|------|
-| `app` | 3000 (+ splash 4000 in dev) | Next.js app; talks to OpenCode via `OPENCODE_URL=http://opencode:4096` |
+| `app` | 3000 (+ splash 4000 in dev) | Next.js app (including native in-process AI agents) |
 | `mcp` | 3001 (dev only; internal in prod) | MCP Streamable HTTP server (`mcp:serve-http`); reaches the app via `APP_URL=http://app:3000` |
-| `opencode` | 4096 (dev only; internal in prod) | OpenCode agent; reaches MCP via `OPENCODE_MCP_URL=http://mcp:3001/mcp` |
 
-The `mcp` service reuses the app image and (in dev) the app's named volumes — it never runs `yarn install` or builds. Its entrypoint (`docker/scripts/mcp-entrypoint.sh`) waits until the app answers HTTP, then provisions the MCP API key idempotently via `yarn mercato ai_assistant mcp:ensure-api-key` into the shared `mcp_shared` volume; the OpenCode entrypoint waits for MCP `/health` and reads the key file. **Leave `MCP_SERVER_API_KEY` unset in `.env` for these stacks** — a set env value overrides the auto-provisioned file and breaks OpenCode → MCP auth unless it is itself a valid `omk_` key.
+The `mcp` service reuses the app image and (in dev) the app's named volumes — it never runs `yarn install` or builds. Its entrypoint (`docker/scripts/mcp-entrypoint.sh`) waits until the app answers HTTP, then provisions the MCP API key idempotently via `yarn mercato ai_assistant mcp:ensure-api-key` into the `mcp_shared` volume (with `0600` permissions).
 
 Wiring smoke test from the host (dev stack):
 
 ```bash
 curl http://localhost:3001/health          # {"status":"ok","tools":N}
-curl -u "opencode:$OPENCODE_PASSWORD" http://localhost:4096/global/health
-curl -u "opencode:$OPENCODE_PASSWORD" http://localhost:4096/mcp
 ```
 
-Two operational notes: OpenCode reads the key **once at startup** — after a DB reset, `mcp:ensure-api-key --rotate`, or anything else that rotates the key, run `docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml restart opencode` (swap in the fullapp file for the prod stack). And after restarting only the `app` container (which re-runs install/build in the shared volumes), restart `mcp` too once the app is back up.
+Operational note: after restarting only the `app` container (which re-runs install/build in the shared volumes), restart `mcp` too once the app is back up.
 
 ### Updating existing deployments
 
-- Rebuild and recreate the OpenCode service and app so both use the same `OPENCODE_PASSWORD`. Keep the OpenCode listener internal to the trust boundary. If an unauthenticated agent listener was reachable, review its logs and rotate the MCP integration key and any provider credentials exposed to that runtime.
 - Recreate LocalStack from the updated full-app Compose file. The host mapping now uses loopback. Services in the same Compose network can continue to use the internal endpoint.
 - Fresh production Compose, Railway, and standalone-template boots run `yarn mercato init --no-examples --no-demo-users`, creating only the requested bootstrap operator and required module defaults (no module example data, sample portal accounts, or derived `admin@`/`employee@` demo accounts). Existing deployments are not modified automatically; audit and disable or remove previously seeded example portal or demo staff accounts and revoke their active sessions. To opt into demo data in a dedicated local or demo installation, run `yarn mercato init` (or `yarn initialize`) without `--no-examples --no-demo-users`; when `NODE_ENV=production`, also supply `OM_INIT_PORTAL_DEMO_PASSWORD` with a unique random secret of at least 24 characters and at most 72 UTF-8 bytes to seed sample portal accounts (production rejects the public example credentials and omits them from the admin demo-account view).
 - The bundled Traefik HTTPS routers send a host-scoped HSTS policy. On deployments that terminate TLS elsewhere, configure HSTS at that proxy.
@@ -116,7 +111,6 @@ MERCATO_STACK=mercato2
 POSTGRES_PORT=5433
 REDIS_PORT=6380
 MEILISEARCH_PORT=7701
-OPENCODE_PORT=4097
 LOCALSTACK_PORT=4567
 VERDACCIO_PORT=4874
 ```
@@ -155,7 +149,7 @@ cp .env.example .env
 `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy. On a fresh, empty database `yarn mercato init` generates a key into `apps/mercato/.env`; keep it, because data encrypted with it is unreadable without it. The production-style `docker-compose.fullapp.yml` never generates a key and refuses to start without one: set the key (for example `openssl rand -hex 32`) or `VAULT_ADDR` and `VAULT_TOKEN` first.
 
 The infra stack (`starters/docker/compose.infra.yml`) publishes Postgres, Redis,
-Meilisearch, OpenCode, Keycloak, LocalStack and Verdaccio on `127.0.0.1` only.
+Meilisearch, Keycloak, LocalStack and Verdaccio on `127.0.0.1` only.
 They use dev-default credentials, and on Linux Docker-published ports bypass
 ufw/iptables `INPUT` rules, so binding to all interfaces would expose them on a
 VPS. To reach them from another machine, opt in explicitly with
@@ -374,9 +368,9 @@ docker exec -it mercato-redis redis-cli
 
 **Image builds fail with TLS/certificate errors (corporate proxy):**
 Your network intercepts HTTPS with a corporate root CA that containers do not
-trust. Drop the CA as a PEM file into `docker/certs/` — both the app and
-opencode image builds pick it up. The starter used by `yarn setup` can detect
-and provision the corporate CA. See `docker/certs/README.md`.
+trust. Drop the CA as a PEM file into `docker/certs/` — the app image build
+picks it up. The starter used by `yarn setup` can detect and provision the
+corporate CA. See `docker/certs/README.md`.
 
 ## Production storage privilege smoke test
 

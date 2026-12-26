@@ -2011,7 +2011,7 @@ describe('native file agents (A-1)', () => {
     expect(runAiAgentObjectMock).toHaveBeenCalledTimes(1)
   })
 
-  it('drops the OpenCode-only __files envelope before the input is persisted or prompted', async () => {
+  it('drops the __files envelope before the input is persisted or prompted', async () => {
     registerNativeAgent('native.files_envelope_agent')
     runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
     const logs = captureLogs()
@@ -2022,7 +2022,7 @@ describe('native file agents (A-1)', () => {
         runCtx,
       )
       expect(logs.at('warn').map((record) => record.message)).toContain(
-        'native run ignores the attachment envelope; the file plane is OpenCode-only',
+        'native run ignores the attachment envelope; file plane is not yet supported on native',
       )
     } finally {
       logs.restore()

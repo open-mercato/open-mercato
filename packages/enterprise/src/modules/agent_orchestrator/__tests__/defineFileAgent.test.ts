@@ -80,15 +80,14 @@ describe('loadFileAgentDir', () => {
     for (const dir of created) fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  it('loads a valid agent into an opencode entry with the compiled schema', () => {
+  it('loads a valid agent into a native entry with the compiled schema', () => {
     const dir = makeAgentDir({ agentMd: VALID_AGENT_MD, outcome: VALID_OUTCOME })
     created.push(dir)
     const loaded = loadFileAgentDir(dir)
     expect(loaded).not.toBeNull()
-    expect(loaded!.entry.runtime).toBe('opencode')
+    expect(loaded!.entry.runtime).toBe('native')
     expect(loaded!.entry.id).toBe('deals.health_check')
     expect(loaded!.entry.resultKind).toBe('proposal')
-    expect(loaded!.openCodeAgentName).toBe('deals_health_check')
     expect(loaded!.entry.loop).toEqual({ maxSteps: 12 })
     expect(loaded!.entry.defaultProvider).toBe('anthropic')
 
@@ -100,13 +99,6 @@ describe('loadFileAgentDir', () => {
       }).success,
     ).toBe(true)
     expect(loaded!.entry.schema.safeParse({ kind: 'research', data: {} }).success).toBe(false)
-
-    // rendered OpenCode agent file carries the propose-only allowlist + submit_outcome
-    expect(loaded!.openCodeAgentFile).toContain('mode: primary')
-    expect(loaded!.openCodeAgentFile).toContain('"*": false')
-    expect(loaded!.openCodeAgentFile).toContain('open-mercato_agent_orchestrator_submit_outcome')
-    expect(loaded!.openCodeAgentFile).toContain('write: deny')
-    expect(loaded!.openCodeAgentFile).toContain('submit_outcome')
   })
 
   it('carries normalised requiredFeatures onto the entry, and leaves them undefined when absent', () => {
@@ -175,7 +167,7 @@ describe('loadFileAgentDir', () => {
   })
 
   // Phase 4 — sub-agents.
-  it('loads sub-agents, renders them mode: subagent + read-only, and wires the primary task allowance', () => {
+  it('loads research sub-agents as native entries and attaches them to the primary agent', () => {
     const dir = makeAgentDir({ agentMd: VALID_AGENT_MD, outcome: VALID_OUTCOME })
     created.push(dir)
     addSubAgent(dir, 'activity_scan', { agentMd: SUB_AGENT_MD, outcome: SUB_OUTCOME_RESEARCHER })
@@ -185,23 +177,8 @@ describe('loadFileAgentDir', () => {
     expect(loaded!.subAgents).toHaveLength(1)
     const sub = loaded!.subAgents[0]
     expect(sub.entry.id).toBe('deals.activity_scan')
+    expect(sub.entry.runtime).toBe('native')
     expect(sub.resultKind).toBe('research')
-    expect(sub.openCodeAgentName).toBe('deals_activity_scan')
-
-    // Sub-agent file: mode subagent, read-only, NO further delegation (task deny).
-    expect(sub.openCodeAgentFile).toContain('mode: subagent')
-    expect(sub.openCodeAgentFile).toContain('write: deny')
-    expect(sub.openCodeAgentFile).toContain('task: deny')
-    expect(sub.openCodeAgentFile).not.toContain('"task": true')
-
-    // Primary delegates via the server-side delegate_agent tool, NEVER OpenCode's `task`.
-    expect(loaded!.openCodeAgentFile).toContain('mode: primary')
-    expect(loaded!.openCodeAgentFile).toContain('task: deny')
-    expect(loaded!.openCodeAgentFile).not.toContain('"task": true')
-    expect(loaded!.openCodeAgentFile).toContain('"open-mercato_agent_orchestrator_delegate_agent": true')
-    expect(loaded!.openCodeAgentFile).toContain('## Sub-agents')
-    // The delegation prompt names the sub-agent by its FULL registry id.
-    expect(loaded!.openCodeAgentFile).toContain('deals.activity_scan')
   })
 
   it('rejects a proposal sub-agent (only the primary proposes)', () => {
@@ -227,5 +204,37 @@ describe('loadFileAgentDir', () => {
       outcome: SUB_OUTCOME_RESEARCHER,
     })
     expect(() => loadFileAgentDir(dir)).toThrow(/depth cap/i)
+  })
+
+  it('rejects a primary file agent that enables files or declares kind: artifact', () => {
+    const withFiles = makeAgentDir({
+      agentMd: `${VALID_AGENT_MD.replace('maxSteps: 12', 'maxSteps: 12\nfiles: enabled')}`,
+      outcome: VALID_OUTCOME,
+    })
+    const withArtifact = makeAgentDir({
+      agentMd: VALID_AGENT_MD,
+      outcome: VALID_OUTCOME.replace('kind: proposal', 'kind: artifact'),
+    })
+    created.push(withFiles, withArtifact)
+
+    expect(() => loadFileAgentDir(withFiles)).toThrow(/native file plane is not yet supported/i)
+    expect(() => loadFileAgentDir(withArtifact)).toThrow(/kind: artifact/i)
+  })
+
+  it('rejects a sub-agent that enables files or declares kind: artifact', () => {
+    const dirWithFilesSub = makeAgentDir({ agentMd: VALID_AGENT_MD, outcome: VALID_OUTCOME })
+    addSubAgent(dirWithFilesSub, 'files_sub', {
+      agentMd: SUB_AGENT_MD.replace('description: Scan recent deal activity.', 'description: Scan recent deal activity.\nfiles: enabled'),
+      outcome: SUB_OUTCOME_RESEARCHER,
+    })
+    const dirWithArtifactSub = makeAgentDir({ agentMd: VALID_AGENT_MD, outcome: VALID_OUTCOME })
+    addSubAgent(dirWithArtifactSub, 'artifact_sub', {
+      agentMd: SUB_AGENT_MD,
+      outcome: SUB_OUTCOME_RESEARCHER.replace('kind: research', 'kind: artifact'),
+    })
+    created.push(dirWithFilesSub, dirWithArtifactSub)
+
+    expect(() => loadFileAgentDir(dirWithFilesSub)).toThrow(/native file plane is not yet supported/i)
+    expect(() => loadFileAgentDir(dirWithArtifactSub)).toThrow(/research/i)
   })
 })

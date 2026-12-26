@@ -170,12 +170,11 @@ export class NativeAgentRunner {
     ctx: AgentRunCtx,
   ): Promise<AgentResult> {
     const baseCommandCtx = buildCommandContext(this.container, ctx)
-    // The reserved `__files` envelope stages attachments into an OpenCode
-    // sandbox. Native has no sandbox, so it is dropped before the input is
-    // persisted or prompted — business data only, same as the OpenCode runner.
+    // The reserved `__files` envelope is dropped before the input is persisted
+    // or prompted because the native file plane is not yet supported.
     const { input, files: droppedFiles } = extractFileInput(rawInput)
     if (droppedFiles) {
-      logger.warn('native run ignores the attachment envelope; the file plane is OpenCode-only', { agentId })
+      logger.warn('native run ignores the attachment envelope; file plane is not yet supported on native', { agentId })
     }
 
     const definitionHash = resolveAgentDefinitionHash(entry)

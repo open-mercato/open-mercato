@@ -1,7 +1,4 @@
 {
-  "packages/ai-assistant/src/frontend/constants.ts": [
-    "@deprecated Cmd+K is now reserved for Global Search. Use AI_CHAT_SHORTCUT (Cmd+J) to open the AI Assistant. Kept for backwards compatibility with external consumers."
-  ],
   "packages/ai-assistant/src/modules/ai_assistant/api/ai/chat/route.ts": [
     "@deprecated Use `sessionId` instead."
   ],
@@ -21,9 +18,6 @@
   ],
   "packages/ai-assistant/src/modules/ai_assistant/lib/model-factory.ts": [
     "@deprecated Use `allowRuntimeOverride` instead. Phase 4a of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`."
-  ],
-  "packages/ai-assistant/src/modules/ai_assistant/lib/opencode-handlers.ts": [
-    "@deprecated since 0.6.0 — the original unscoped overload returned ALL pending questions across every OpenCode session and leaked cross-user / cross-tenant information (see security fix `.ai/specs/2026-05-24-fix-opencode-session-ownership.md`). The overload is kept as an importable symbol for source-compatibility (BC §3) but now throws on call. Migrate callers to {@link getOwnedPendingQuestions} with an authenticated principal. Throws an error rather than silently returning `[]` so stale callers surface during integration rather than producing \"no questions ever\" symptoms that would mask a regression."
   ],
   "packages/cli/src/lib/generators/module-extension-facts.ts": [
     "@deprecated Use {@link getFrameworkOverrideHostOperations}. This helper drops any host whose declared operation is not one of the three recognized modes, which collapses \"the catalog does not describe this host\" into \"the catalog describes it with a mode this generator has fallen behind on\" — the distinction the `unknown-framework-domain` / `unknown-framework-mode` diagnostics exist to keep apart. Every in-tree consumer has moved; the export is retained because `BACKWARD_COMPATIBILITY.md` classifies exported generator helpers as removable only through the deprecation protocol, and it stays behaviour-identical for as long as it exists."

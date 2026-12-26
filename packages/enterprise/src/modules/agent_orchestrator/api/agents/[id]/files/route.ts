@@ -64,7 +64,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: "Read a file-defined agent's raw definition files",
       description:
-        "Returns the baked raw content and o200k_base token count of every construction file (AGENT.md, OUTCOME.md, skills, tools, sub-agents) of a file-defined (OpenCode) agent, for the read-only Files tab. 404 for native agents. Gated by agent_orchestrator.agents.view.",
+        "Returns the baked raw content and o200k_base token count of every construction file (AGENT.md, OUTCOME.md, skills, tools, sub-agents) of a file-defined agent, for the read-only Files tab. 404 for code-defined agents. Gated by agent_orchestrator.agents.view.",
       responses: [
         { status: 200, description: 'Agent source files', schema: filesResponseSchema },
       ],

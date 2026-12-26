@@ -45,16 +45,14 @@ export function shouldStartMcpLazily(env = {}) {
 }
 
 /**
- * Bind address for the host-side MCP server `yarn dev` spawns. Loopback unless the
- * OpenCode sidecar needs to reach it: on native Linux `host-gateway` resolves to the
- * bridge IP, which a loopback-only socket refuses, so there (and only there) the server
- * binds 0.0.0.0. Docker Desktop reaches host loopback, so it keeps the default. An
- * explicit MCP_HTTP_HOST always wins. Returns `null` for "no --host flag, use default".
+ * Bind address for the host-side MCP server `yarn dev` spawns. Defaults to
+ * loopback on every platform (`null` means "no --host flag, use default"). An
+ * explicit MCP_HTTP_HOST always wins (set it to reach the dev MCP server from a
+ * container or LAN).
  */
-export function resolveDevMcpHost({ platform = process.platform, env = {} } = {}) {
+export function resolveDevMcpHost({ env = {} } = {}) {
   const explicit = typeof env.MCP_HTTP_HOST === 'string' ? env.MCP_HTTP_HOST.trim() : ''
   if (explicit) return explicit
-  if (platform === 'linux') return '0.0.0.0'
   return null
 }
 
@@ -119,9 +117,8 @@ export async function selectAvailableMcpPort(preferredPort, options = {}) {
   throw new Error(`Unable to select a free MCP port after ${maxAttempts} attempts`, { cause: lastError })
 }
 
-// The key file is shared with the OpenCode container via a bind mount
-// (compose.infra.yml mounts .mercato/mcp-shared read-only at /run/mcp-shared),
-// so the default must stay in sync with that compose file.
+// Default path for the dev-provisioned MCP API key file (private under
+// `.mercato/mcp-shared/mcp-api-key`).
 export function resolveMcpKeyFilePath(env = {}, cwd = process.cwd()) {
   const override = [env.MCP_SERVER_API_KEY_FILE, env.MCP_API_KEY_FILE]
     .find((value) => typeof value === 'string' && value.trim())?.trim()

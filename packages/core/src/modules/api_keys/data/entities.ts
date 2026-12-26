@@ -6,11 +6,6 @@ import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorato
 // re-evaluating that loop's per-request cost (see #3812).
 @Unique({ properties: ['keyPrefix'] })
 @Index({
-  name: 'api_keys_opencode_session_id_uq',
-  expression:
-    'create unique index "api_keys_opencode_session_id_uq" on "api_keys" ("opencode_session_id") where "opencode_session_id" is not null and "deleted_at" is null',
-})
-@Index({
   name: 'api_keys_session_token_hash_uq',
   expression:
     'create unique index "api_keys_session_token_hash_uq" on "api_keys" ("session_token_hash") where "session_token_hash" is not null and "deleted_at" is null',
@@ -73,15 +68,6 @@ export class ApiKey {
   /** Encrypted API key secret for session keys (recoverable for API calls) */
   @Property({ name: 'session_secret_encrypted', type: 'text', nullable: true })
   sessionSecretEncrypted?: string | null
-
-  /**
-   * OpenCode session id bound to this api_key row. Set the first time the
-   * chat dispatcher receives a `done` event after minting a session token,
-   * then asserted on every subsequent resume to prevent cross-user session
-   * continuation (see security fix 2026-05-23).
-   */
-  @Property({ name: 'opencode_session_id', type: 'text', nullable: true })
-  opencodeSessionId?: string | null
 
   @Property({ name: 'last_used_at', type: Date, nullable: true })
   lastUsedAt?: Date | null

@@ -2,12 +2,10 @@
  * Propose-only on the native runtime, end to end through the real ai-assistant
  * registry and tool resolution.
  *
- * On OpenCode a file agent was held read-only by its generated agent file's
- * allowlist and the MCP session ACL. On native the only load-bearing gate is the
- * read-only ai-assistant definition: the runtime must strip every
- * `isMutation: true` tool before the model sees it, even when the agent's
- * allowlist names one (a load-time check that skipped, or a tool that changed to
- * mutating after registration).
+ * On native the load-bearing gate is the read-only ai-assistant definition: the
+ * runtime must strip every `isMutation: true` tool before the model sees it,
+ * even when the agent's allowlist names one (a load-time check that skipped, or
+ * a tool that changed to mutating after registration).
  */
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({ resolve: () => null })),

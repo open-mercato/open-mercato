@@ -6,48 +6,6 @@ import { addEnvValue, readEnvValue, replaceEnvLine, uncommentEnvLine, writeEnvFi
 import { secretFingerprint, secretHex } from './secrets.mjs'
 import { replaceValues } from './service-modes.mjs'
 
-export function openCodeProbeOptions(repoRoot, env = process.env) {
-  let password = env.OPENCODE_PASSWORD
-  if (password === undefined) {
-    const rootEnv = path.join(repoRoot, '.env')
-    if (fs.existsSync(rootEnv)) password = parseEnv(fs.readFileSync(rootEnv, 'utf8')).OPENCODE_PASSWORD
-  }
-  if (!password?.trim()) return {}
-  return {
-    headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` },
-    redirect: 'error',
-  }
-}
-
-function writeOpenCodePassword(file, text, password) {
-  const content = replaceValues(text, { OPENCODE_PASSWORD: password })
-  if (fs.existsSync(file)) fs.chmodSync(file, 0o600)
-  fs.writeFileSync(file, content, { mode: 0o600 })
-}
-
-export function ensureOpenCodePassword(repoRoot, env = process.env) {
-  if (env.OPENCODE_PASSWORD?.trim()) return false
-
-  const rootEnv = path.join(repoRoot, '.env')
-  const appEnv = path.join(repoRoot, 'apps', 'mercato', '.env')
-  const rootText = fs.existsSync(rootEnv) ? fs.readFileSync(rootEnv, 'utf8') : ''
-  const appText = fs.existsSync(appEnv) ? fs.readFileSync(appEnv, 'utf8') : null
-  const rootPassword = parseEnv(rootText).OPENCODE_PASSWORD
-  const appPassword = parseEnv(appText ?? '').OPENCODE_PASSWORD
-  if (rootPassword?.trim() && appPassword?.trim() && rootPassword !== appPassword) {
-    throw new Error('OPENCODE_PASSWORD differs between .env and apps/mercato/.env. Set the same value in both files before starting OpenCode.')
-  }
-  const password = [rootPassword, appPassword].find((value) => value?.trim()) ?? secretHex()
-  const rootNeedsPassword = !rootPassword?.trim()
-  if (rootNeedsPassword) {
-    writeOpenCodePassword(rootEnv, rootText, password)
-  }
-  if (appText !== null && !appPassword?.trim()) {
-    writeOpenCodePassword(appEnv, appText, password)
-  }
-  return rootNeedsPassword
-}
-
 // Node port of the Windows launcher's Initialize-EnvFiles: fill-missing-only,
 // machine-local secrets are generated once and never overwritten on re-runs.
 // Postgres and superadmin credentials deliberately stay on the documented dev
@@ -112,7 +70,7 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
   setValue('POSTGRES_PASSWORD', postgresPassword)
   // NOTE: MCP_SERVER_API_KEY is intentionally NOT generated here. `yarn dev`
   // provisions a real DB-backed key into .mercato/mcp-shared; a random env
-  // value would shadow it and break OpenCode -> MCP authentication.
+  // value would shadow it and break MCP authentication.
 
   if (!fs.existsSync(appEnv)) {
     if (fs.existsSync(appEnvExample)) {
@@ -150,9 +108,9 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
   // The host-run `mercato` CLI (yarn initialize, yarn ... mcp:ensure-api-key)
   // loads apps/mercato/.env, NOT the root compose .env. The superadmin
   // identity must live there too: otherwise `initialize` seeds one admin while
-  // MCP key provisioning resolves a different (default) owner, throws "owner
-  // not found", and OpenCode never gets a key. Propagate the same values
-  // (fill-missing-only, so a user's own app .env is never clobbered).
+  // MCP key provisioning resolves a different (default) owner and throws
+  // "owner not found". Propagate the same values (fill-missing-only, so a
+  // user's own app .env is never clobbered).
   if (fs.existsSync(appEnv)) {
     for (const key of ['OM_INIT_SUPERADMIN_EMAIL', 'OM_INIT_SUPERADMIN_PASSWORD', 'OM_INIT_DEV_FALLBACK_EMAIL', 'OM_INIT_DEV_FALLBACK_PASSWORD']) {
       const value = readEnvValue(rootEnv, key)?.trim()
@@ -160,6 +118,5 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
     }
   }
 
-  const openCodePasswordChanged = ensureOpenCodePassword(repoRoot, env)
-  return { rootEnv, appEnv, jwtSecret, openCodePasswordChanged }
+  return { rootEnv, appEnv, jwtSecret }
 }

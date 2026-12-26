@@ -52,7 +52,7 @@ const DEFAULT_MODELS: readonly LlmModelInfo[] = [
  * use the OpenAI / OpenRouter presets.
  */
 export function createAnthropicAdapter(): LlmProvider {
-  const envKeys = ['ANTHROPIC_API_KEY', 'OPENCODE_ANTHROPIC_API_KEY'] as const
+  const envKeys = ['ANTHROPIC_API_KEY'] as const
 
   function resolveApiKey(env?: EnvLookup): string | null {
     const lookup = env ?? process.env

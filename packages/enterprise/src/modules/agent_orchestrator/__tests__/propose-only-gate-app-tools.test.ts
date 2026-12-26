@@ -22,6 +22,9 @@ jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-loader', () 
 
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-registry', () => ({
   loadAgentRegistry: () => Promise.reject(new Error('skip aggregator in test')),
+  registerRuntimeAiAgents: jest.fn(async (definitions: Array<{ id: string }>) =>
+    definitions.map((definition) => definition.id),
+  ),
 }))
 
 const readOnlySchema = {
@@ -43,7 +46,6 @@ jest.mock('../generated/file-agents.generated', () => ({
       tools: ['agent_examples.get_support_policy'],
       skills: [],
       subAgents: [],
-      openCodeAgentName: 'gate_app_read_only_agent',
     },
     {
       id: 'gate.app_missing_tool_agent',
@@ -56,7 +58,6 @@ jest.mock('../generated/file-agents.generated', () => ({
       tools: ['broken_app.skipped_tool'],
       skills: [],
       subAgents: [],
-      openCodeAgentName: 'gate_app_missing_tool_agent',
     },
   ],
 }))

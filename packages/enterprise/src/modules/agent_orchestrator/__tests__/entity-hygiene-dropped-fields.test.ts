@@ -61,7 +61,6 @@ describe('agent_orchestrator entity hygiene', () => {
     ['agent_runs', [], ['context_routing', 'human_confirmed_at']],
     ['agent_eval_cases', ['external_key', 'source_id', 'input_key'], []],
     ['agent_proposals', ['disposition_by_user_id', 'disposition_rule', 'guard_results'], ['disposition_by']],
-    ['agent_run_sessions', ['expires_at'], []],
     ['agent_eval_case_runs', ['updated_at'], []],
     ['agent_run_artifacts', ['updated_at', 'source'], []],
     ['agent_delegation_grants', ['issuer', 'subject', 'audience'], []],

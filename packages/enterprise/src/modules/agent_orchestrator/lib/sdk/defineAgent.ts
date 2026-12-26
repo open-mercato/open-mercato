@@ -50,13 +50,11 @@ export type AgentResultKind = 'proposal' | 'research' | 'artifact'
 
 /**
  * Where an agent runs. `'native'` agents execute via the Vercel AI SDK object mode
- * inside this process on the `NativeAgentRunner` (lightweight-agent-runtime spec
- * Phase 1) — every `defineAgent` agent and, since Phase 3, file-defined
- * `agents/<id>/` agents by default. `'opencode'` runs on the OpenCode container: file agents that need
- * its sandbox (file plane, artifact outcomes) or the `OM_AGENT_FILE_AGENT_RUNTIME`
- * bridge (deprecated — see the spec's Phase 3/6).
+ * inside this process on {@link NativeAgentRunner} — every `defineAgent` agent and
+ * file-defined `agents/<id>/` agent. `'external'` runs on a registered external
+ * runtime provider (e.g. ElevenLabs).
  */
-export type AgentRuntime = 'native' | 'opencode' | 'external'
+export type AgentRuntime = 'native' | 'external'
 
 /**
  * Tool id of the built-in delegation tool (declared in agent_orchestrator's
@@ -119,10 +117,9 @@ export interface DefineAgentInput {
    */
   allowRuntimeOverride?: boolean
   /**
-   * Runtime the agent executes on. Omitted (or `'native'` / `'in-process'`) runs
-   * on the native in-process runner. `'external'` hands the run to the hosted
-   * runtime registered under `externalRunner` (see `lib/runtime/runnerRegistry.ts`).
-   * `'opencode'` is reserved for file agents and is refused here.
+   * Runtime the agent executes on. Omitted (or `'native'`) runs on the native
+   * in-process runner. `'external'` hands the run to the hosted runtime
+   * registered under `externalRunner` (see `lib/runtime/runnerRegistry.ts`).
    */
   runtime?: AgentRuntime
   /**
@@ -214,10 +211,9 @@ export interface DefineAgentInput {
 }
 
 /**
- * File-plane opt-in (#12) for an OpenCode file agent. When enabled (and the
- * global `OM_OPENCODE_FILES_ENABLED` kill-switch is on), the runner leases a
- * per-run sandbox, the frontmatter grants sandbox-scoped `write`/`edit`/`read`,
- * and outputs written to `out/` are captured as `AgentRunArtifact`s. OpenCode-only.
+ * Reserved file-plane opt-in configuration type. Native file-plane support is
+ * not yet implemented; native agents declaring `files.enabled` fail closed at
+ * generation, registration, and runtime dispatch.
  */
 export type FileAgentFilesConfig = {
   enabled: true
@@ -298,7 +294,7 @@ export interface AgentRegistryEntry {
   untrustedInputs?: UntrustedInputDecl[]
   /** Parsed judge rubrics (see DefineAgentInput); undefined when the agent declares none. */
   evalRubrics?: Record<string, JudgeRubric>
-  /** File-plane opt-in (#12). OpenCode file agents only; undefined for native agents. */
+  /** Reserved file-plane opt-in; unsupported on native agents (fails closed). */
   files?: FileAgentFilesConfig
   /**
    * Where the agent is authored: `'file'` for an `agents/<id>/` directory, `'code'`
@@ -360,8 +356,12 @@ function resolveDefinedAgentRuntime(
   if (input.externalRunner !== undefined) {
     throw new Error(`[internal] agent "${input.id}" declares externalRunner without runtime 'external'`)
   }
-  if (input.runtime === 'opencode') {
-    throw new Error(`[internal] agent "${input.id}" cannot declare runtime 'opencode'; use a file agent`)
+  if (
+    input.runtime !== undefined &&
+    input.runtime !== 'native' &&
+    (input.runtime as string) !== 'in-process'
+  ) {
+    throw new Error(`[internal] agent "${input.id}" declares unsupported runtime "${String(input.runtime)}"`)
   }
   return { runtime: 'native' }
 }
@@ -369,6 +369,12 @@ function resolveDefinedAgentRuntime(
 export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
   if (registry.has(input.id)) {
     throw new Error(`[internal] duplicate agent id "${input.id}"`)
+  }
+  const runtimeSelection = resolveDefinedAgentRuntime(input)
+  if (runtimeSelection.runtime !== 'external' && input.result.kind === 'artifact') {
+    throw new Error(
+      `[internal] agent "${input.id}" cannot declare result.kind 'artifact' on runtime '${runtimeSelection.runtime}'; native file plane is not yet supported`,
+    )
   }
   // Resolve declared skills from the registry (ai-skills.ts must be imported
   // before the agents that reference them — ai-agents.ts does this at the top).
@@ -396,7 +402,6 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
   const untrustedInputs = parseAgentUntrustedInputs(input.id, input.untrustedInputs)
   const modelSettings = parseAgentModelSettings(input.id, input.modelSettings)
   const evalRubrics = parseAgentEvalRubrics(input.id, input.evalRubrics)
-  const runtimeSelection = resolveDefinedAgentRuntime(input)
 
   registry.set(input.id, {
     id: input.id,
@@ -481,6 +486,18 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
 export function registerFileAgent(entry: AgentRegistryEntry): void {
   if (registry.has(entry.id)) {
     throw new Error(`[internal] duplicate agent id "${entry.id}"`)
+  }
+  if (entry.runtime !== 'native' && entry.runtime !== 'external') {
+    throw new Error(
+      `[internal] agent "${entry.id}" cannot register on unsupported runtime '${String(entry.runtime)}'; expected 'native' or 'external'`,
+    )
+  }
+  if (entry.runtime !== 'external' && (entry.resultKind === 'artifact' || entry.files?.enabled)) {
+    throw new Error(
+      `[internal] agent "${entry.id}" cannot register on runtime '${entry.runtime}' with ${
+        entry.resultKind === 'artifact' ? "resultKind 'artifact'" : 'files.enabled'
+      }; native file plane is not yet supported`,
+    )
   }
   registry.set(entry.id, entry)
 }
@@ -575,34 +592,28 @@ async function narrowRegisteredActionVocabularies(): Promise<void> {
  * Load file-defined agents from the committed, generator-owned manifest
  * (`generated/file-agents.generated.ts`). The manifest stores PLAIN data (raw
  * JSON-Schema, not a Zod instance); for each descriptor we recompile the result
- * schema via `compileOutcome` and register it. File agents run on the native
- * runtime by default (see `resolveFileAgentRuntime` for the OpenCode exceptions);
- * a native one also gets a read-only ai-assistant definition.
+ * schema via `compileOutcome`, attach strict-mode schemas, build its read-only
+ * ai-assistant definition, and register it on the native runtime.
  * The import is guarded: the manifest may be absent or empty before the first
- * `yarn generate`, and a descriptor whose schema fails to compile is skipped
- * (warned) so one bad agent never blocks the rest.
+ * `yarn generate`, and a descriptor whose schema or native definition fails is
+ * skipped (warned) so one bad agent never blocks the rest.
  */
 /**
  * Resolve a predicate `(toolId) => 'mutating' | 'read' | 'unknown'` for a declared
  * tool id, used by the load-time propose-only check below.
  *
  * This load-time check is an EARLY, advisory rejection — NOT the load-bearing
- * propose-only boundary. The actual runtime gates (which always hold) are, for a
- * NATIVE file agent, its read-only ai-assistant definition (`readOnly: true` +
+ * propose-only boundary. The actual runtime gate is the native file agent's
+ * read-only ai-assistant definition (`readOnly: true` +
  * `mutationPolicy: 'read-only'`, which strips every `isMutation` tool before the
- * model sees it — `buildFileAgentAiDefinition`); and for an OPENCODE file agent,
- * (1) the generated agent file's `tools` deny-by-default allowlist + its
- * `permission: { write/edit/bash: deny }` block, and (2) the per-run session-token
- * ACL the MCP server re-checks on every tool call. The MCP server does NOT strip
- * `isMutation` tools, so on OpenCode those two gates — not this predicate — are
- * what enforce propose-only.
+ * model sees it — `buildFileAgentAiDefinition`).
  *
  * When the registry IS loadable we await `loadAllModuleTools()` first, so a tool
  * id absent afterward is genuinely unknown (a config error): we fail CLOSED and
  * report `'unknown'` (the caller rejects the agent). When the registry import
  * itself is unavailable (e.g. a unit-test harness without the AI tooling) the
- * check cannot run at all and reports `'skip'`; registration proceeds and the two
- * runtime gates above remain in force.
+ * check cannot run at all and reports `'skip'`; registration proceeds and the
+ * runtime gate above remains in force.
  */
 type MutationCheck = (toolId: string) => 'mutating' | 'read' | 'unknown' | 'skip'
 
@@ -683,13 +694,13 @@ async function loadFileAgents(): Promise<void> {
   const { compileOutcome } = await import('./outcomeSchema')
   const { registerAgentSkills } = await import('../runtime/fileAgentSkills')
   const nativeSupport = await import('./fileAgentNative').catch((err: unknown) => {
-    logger.warn('native file-agent support unavailable; file agents stay on OpenCode', {
+    logger.warn('native file-agent support unavailable; skipping file-agent registration', {
       error: err instanceof Error ? err.message : String(err),
     })
     return null
   })
+  if (!nativeSupport) return
   const { applyFileAgentGovernance } = await import('./fileAgentGovernance')
-  const listOpenCodeUnsupportedGovernance = await loadOpenCodeGovernanceCheck()
   const isMutationTool = await loadMutationToolPredicate()
   // Flatten each descriptor's nested sub-agents (Phase 4) so they register as
   // individual file agents too: they are researcher, individually runnable, and
@@ -706,18 +717,22 @@ async function loadFileAgents(): Promise<void> {
   const nativeDefinitions: Array<{ entry: AgentRegistryEntry; definition: AiAgentDefinition }> = []
   for (const { descriptor, moduleId: aiModuleId } of allDescriptors) {
     if (registry.has(descriptor.id)) continue
+    if (descriptor.resultKind === 'artifact') {
+      logger.warn(
+        'file agent declares resultKind "artifact", which is not yet supported on the native runtime — skipping registration',
+        { agentId: descriptor.id },
+      )
+      continue
+    }
     // Propose-only early check (contract C8): a file agent may NEVER declare a
     // tool registered with `isMutation: true`. This is defense-in-depth on top of
-    // the load-bearing runtime gates: on native, the read-only ai-assistant
-    // definition (`readOnly` + `mutationPolicy: 'read-only'` strips every mutation
-    // tool); on OpenCode, the agent-file read-only allowlist + write/edit/bash deny
-    // and the per-call session-token ACL (see `loadMutationToolPredicate`). When
-    // the tool registry is resolvable we fail
+    // the load-bearing runtime gate (`readOnly` + `mutationPolicy: 'read-only'`
+    // strips every mutation tool). When the tool registry is resolvable we fail
     // CLOSED: a declared tool that is `mutating` OR `unknown` (absent after
     // `loadAllModuleTools`, i.e. a config error) rejects the agent here so it never
     // reaches registration. `skip` means the registry could not be loaded at all
     // (test harness without AI tooling) — we let it through and rely on the runtime
-    // gates. A rejected agent is skipped + warned so the rest still load.
+    // gate. A rejected agent is skipped + warned so the rest still load.
     const offending = descriptor.tools
       .map((toolId) => ({ toolId, verdict: isMutationTool(toolId) }))
       .find(({ verdict }) => verdict === 'mutating' || verdict === 'unknown')
@@ -747,7 +762,7 @@ async function loadFileAgents(): Promise<void> {
         defaultProvider: descriptor.provider,
         defaultModel: descriptor.model,
         loop: descriptor.maxSteps != null ? { maxSteps: descriptor.maxSteps } : undefined,
-        runtime: 'opencode',
+        runtime: 'native',
         definitionSource: 'file',
         outcomeSchema: descriptor.outcomeSchema,
         sampleInput: descriptor.sampleInput,
@@ -761,24 +776,20 @@ async function loadFileAgents(): Promise<void> {
       })
       const evalRubrics = parseAgentEvalRubrics(descriptor.id, descriptor.evalRubrics)
       if (evalRubrics) entry.evalRubrics = evalRubrics
-      entry.runtime = nativeSupport ? nativeSupport.resolveFileAgentRuntime(entry) : 'opencode'
-      let definition: AiAgentDefinition | null = null
-      if (nativeSupport && entry.runtime === 'native') {
-        try {
-          nativeSupport.attachStrictModelSchema(entry)
-          definition = nativeSupport.buildFileAgentAiDefinition(entry, descriptor.skillsContent ?? [], aiModuleId)
-        } catch (err) {
-          logger.warn('could not build the native definition of a file agent; keeping it on OpenCode', {
-            agentId: entry.id,
-            error: err instanceof Error ? err.message : String(err),
-          })
-          entry.runtime = 'opencode'
-        }
+      let definition: AiAgentDefinition
+      try {
+        nativeSupport.attachStrictModelSchema(entry)
+        definition = nativeSupport.buildFileAgentAiDefinition(entry, descriptor.skillsContent ?? [], aiModuleId)
+      } catch (err) {
+        logger.warn('could not build the native definition of a file agent; skipping registration', {
+          agentId: entry.id,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        continue
       }
-      if (entry.runtime === 'opencode' && !canRunOnOpenCode(entry, listOpenCodeUnsupportedGovernance)) continue
       registerFileAgent(entry)
       registerAgentRubrics(entry.id, evalRubrics)
-      if (definition) nativeDefinitions.push({ entry, definition })
+      nativeDefinitions.push({ entry, definition })
       // Phase 3: register the agent's resolved skill content into the runtime
       // lookup so `load_skill` can return it without fs access. Optional + BC: a
       // descriptor without `skillsContent` registers no skills (cleared).
@@ -797,8 +808,8 @@ async function loadFileAgents(): Promise<void> {
  * Hand native file agents' read-only definitions to the ai-assistant registry,
  * which `runAiAgentObject` resolves the agent from. An agent whose definition
  * could not be registered — the registry is unavailable, or another module
- * already owns the id — is moved back to OpenCode: running it natively would
- * either fail or, worse, execute that other agent's definition.
+ * already owns the id — is evicted fail-closed (along with its rubrics and
+ * skills) so it is never left registered as `'native'` without a definition.
  */
 async function registerNativeFileAgentDefinitions(
   nativeDefinitions: Array<{ entry: AgentRegistryEntry; definition: AiAgentDefinition }>,
@@ -811,52 +822,20 @@ async function registerNativeFileAgentDefinitions(
     )
     registeredIds = new Set(await registerRuntimeAiAgents(nativeDefinitions.map(({ definition }) => definition)))
   } catch (err) {
-    logger.warn('could not register native file agents with the AI agent registry', {
+    logger.warn('could not register native file agents with the AI agent registry; evicting unaccepted file agents', {
       error: err instanceof Error ? err.message : String(err),
     })
   }
-  const listOpenCodeUnsupportedGovernance = await loadOpenCodeGovernanceCheck()
   for (const { entry } of nativeDefinitions) {
     if (registeredIds.has(entry.id)) continue
-    if (!canRunOnOpenCode(entry, listOpenCodeUnsupportedGovernance)) {
-      registry.delete(entry.id)
-      registerAgentRubrics(entry.id, undefined)
-      const { registerAgentSkills } = await import('../runtime/fileAgentSkills')
-      registerAgentSkills(entry.id, [])
-      continue
-    }
-    logger.warn('file agent could not run natively; keeping it on OpenCode', { agentId: entry.id })
-    entry.runtime = 'opencode'
+    logger.warn('file agent was not accepted by the AI agent registry; evicting from agent registry', {
+      agentId: entry.id,
+    })
+    registry.delete(entry.id)
+    registerAgentRubrics(entry.id, undefined)
+    const { registerAgentSkills } = await import('../runtime/fileAgentSkills')
+    registerAgentSkills(entry.id, [])
   }
-}
-
-/**
- * The OpenCode governance check, resolving a principal's tool ACL mode the way
- * the runtime does (declared `toolAcl`, else `OM_AGENT_TOOL_ACL_MODE`), so a
- * deployment-wide `intersect` default is not silently widened on OpenCode.
- */
-async function loadOpenCodeGovernanceCheck(): Promise<(entry: AgentRegistryEntry) => string[]> {
-  const { listOpenCodeUnsupportedGovernance } = await import('./fileAgentGovernance')
-  const { resolveToolAclMode } = await import('../identity/resolveEffectiveToolAcl')
-  return (entry) => listOpenCodeUnsupportedGovernance(entry, resolveToolAclMode)
-}
-
-/**
- * Fail closed when a file agent that must stay on, or falls back to, OpenCode
- * declares governance OpenCode cannot honour: the agent is not registered (or is
- * removed again), because running it there would silently drop the declaration.
- */
-function canRunOnOpenCode(
-  entry: AgentRegistryEntry,
-  listUnsupported: (entry: AgentRegistryEntry) => string[],
-): boolean {
-  const unsupported = listUnsupported(entry)
-  if (unsupported.length === 0) return true
-  logger.warn('file agent declares governance the OpenCode runtime cannot enforce; skipping registration', {
-    agentId: entry.id,
-    unsupported,
-  })
-  return false
 }
 
 /**
@@ -870,8 +849,8 @@ export async function ensureAgentsLoaded(): Promise<void> {
   // NOTE: do NOT short-circuit on `registry.size > 0`. In-process agents register
   // via `ai-agents.ts` import side-effects (e.g. the global AiAssistantLauncher
   // triggers `loadAgentRegistry()` on every backoffice page), so the registry is
-  // often already non-empty before the first call here. File-defined (OpenCode)
-  // agents only load inside `loadAllAgentModules()` → `loadFileAgents()`, so a
+  // often already non-empty before the first call here. File-defined agents
+  // only load inside `loadAllAgentModules()` → `loadFileAgents()`, so a
   // size-based early return would skip them entirely. The memoized
   // `agentsLoadPromise` already guarantees the full load runs exactly once.
   if (!agentsLoadPromise) {

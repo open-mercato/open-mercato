@@ -16,7 +16,7 @@ The starter is idempotent (`up` converges: prerequisites → corporate TLS trust
 
 | Mode | What runs where | Best for |
 |------|-----------------|----------|
-| **hybrid** (default) | App + MCP server natively via the supervised `yarn dev` runtime; OpenCode + postgres/redis/meilisearch in containers ([`docker/compose.infra.yml`](docker/compose.infra.yml)) | Day-to-day development: fast iteration, native debugging |
+| **hybrid** (default) | App + MCP server natively via the supervised `yarn dev` runtime; postgres/redis/meilisearch in containers ([`docker/compose.infra.yml`](docker/compose.infra.yml)) | Day-to-day development: fast iteration, native debugging |
 | **docker** (`up --mode docker`) | Everything in containers ([`docker/compose.fullapp.dev.yml`](docker/compose.fullapp.dev.yml)) | Machines where host Node workloads are not allowed |
 | [`../.devcontainer/`](../.devcontainer/) | VS Code devcontainer | Editor-managed containerized workspace |
 

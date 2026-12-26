@@ -184,7 +184,7 @@ COPY --chown=omuser:omuser --from=builder /app/tsconfig.json ./tsconfig.json
 COPY --chown=omuser:omuser --from=builder /app/scripts ./scripts
 COPY docker/scripts/init-or-migrate.sh /app/docker/scripts/init-or-migrate.sh
 COPY scripts/dev-encryption-preflight.mjs /app/docker/scripts/encryption-preflight.mjs
-# Used by the optional `mcp` service (compose profile `agents`).
+# Used by the `mcp` sidecar service.
 COPY docker/scripts/mcp-entrypoint.sh /app/docker/scripts/mcp-entrypoint.sh
 RUN chmod +x /app/docker/scripts/init-or-migrate.sh /app/docker/scripts/mcp-entrypoint.sh
 

@@ -171,7 +171,7 @@ describe('translateProposalContent', () => {
   it('throws when model resolution fails (e.g. missing API key)', async () => {
     const { resolveConfiguredStructuredModel } = require('@open-mercato/inbox-ops/modules/inbox_ops/lib/llmProvider')
     resolveConfiguredStructuredModel.mockImplementationOnce(async () => {
-      throw new Error('Missing API key for provider "openai". Set OPENAI_API_KEY or OPENCODE_OPENAI_API_KEY in your .env file.')
+      throw new Error('Missing API key for provider "openai". Set OPENAI_API_KEY in your .env file.')
     })
 
     await expect(

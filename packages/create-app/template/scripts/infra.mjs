@@ -2,7 +2,7 @@
 // Local infrastructure for this app: PostgreSQL, Redis and Meilisearch from
 // the app's own docker-compose.yml.
 //
-//   yarn infra:up [--profile agents]   start + wait for the healthchecks
+//   yarn infra:up [--profile <name>]   start + wait for the healthchecks
 //   yarn infra:down [--volumes --yes]  stop (data is kept unless --volumes --yes)
 //
 // `yarn setup` calls ensureInfra() before any database step; `yarn setup
@@ -21,7 +21,6 @@ export const INFRA_SERVICES = [
   { service: 'redis', envKey: 'REDIS_PORT', defaultPort: 6379 },
   { service: 'meilisearch', envKey: 'MEILISEARCH_PORT', defaultPort: 7700 },
 ]
-const AGENTS_SERVICE = { service: 'opencode', envKey: 'OPENCODE_PORT', defaultPort: 4096 }
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', 'host.docker.internal'])
 
 export function readDotEnv(projectDir) {
@@ -34,10 +33,9 @@ export function readDotEnv(projectDir) {
 
 // Same precedence docker compose uses for ${VAR:-default}: shell env, then
 // .env, then the compose default.
-export function resolveInfraServices(projectDir, { env = process.env, profiles = [] } = {}) {
+export function resolveInfraServices(projectDir, { env = process.env } = {}) {
   const dotEnv = readDotEnv(projectDir)
-  const definitions = profiles.includes('agents') ? [...INFRA_SERVICES, AGENTS_SERVICE] : INFRA_SERVICES
-  return definitions.map(({ service, envKey, defaultPort }) => {
+  return INFRA_SERVICES.map(({ service, envKey, defaultPort }) => {
     const parsed = Number.parseInt(String(env[envKey] ?? dotEnv[envKey] ?? '').trim(), 10)
     const port = Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : defaultPort
     return { service, port, envKey }
@@ -151,7 +149,7 @@ export function infraDown({ projectDir = process.cwd(), volumes = false, spawnSy
 async function main() {
   const options = parseInfraArgs(process.argv.slice(2))
   if (!options.action || options.unknown.length > 0) {
-    console.error('Usage: yarn infra:up [--profile agents] | yarn infra:down [--volumes --yes]')
+    console.error('Usage: yarn infra:up [--profile <name>] | yarn infra:down [--volumes --yes]')
     process.exit(1)
   }
   if (options.action === 'up') {

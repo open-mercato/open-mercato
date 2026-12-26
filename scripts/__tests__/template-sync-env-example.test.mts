@@ -87,16 +87,16 @@ test('replaces a changed provider example without duplicating it', () => {
   assert.equal(syncSharedEnvExample(source, expected), expected)
 })
 
-test('preserves standalone OpenCode guidance while synchronizing the adjacent shared setting', () => {
-  const section = '\n# --- OpenCode ---\n'
-  const url = '# OPENCODE_URL=http://localhost:4096\n'
+test('preserves standalone-only section guidance while synchronizing an adjacent shared setting', () => {
+  const section = '\n# --- AI Assistant ---\n'
+  const port = '# MCP_PORT=3001\n'
   const sourceGuidance = '# Put Compose values in the repository root .env for starters/docker.\n'
   const standaloneGuidance = '# Compose reads this file at the standalone app root.\n'
-  const oldTimeout = '# Old timeout example\n# OPENCODE_REQUEST_TIMEOUT_MS=10000\n'
-  const newTimeout = '# New timeout example\n# OPENCODE_REQUEST_TIMEOUT_MS=30000\n'
-  const source = appOnly + shared + section + sourceGuidance + url + newTimeout
-  const template = templateOnly + shared + section + standaloneGuidance + url + oldTimeout
-  const expected = templateOnly + shared + section + standaloneGuidance + url + newTimeout
+  const oldTimeout = '# Old timeout example\n# AI_API_REQUEST_TIMEOUT_MS=10000\n'
+  const newTimeout = '# New timeout example\n# AI_API_REQUEST_TIMEOUT_MS=30000\n'
+  const source = appOnly + shared + section + sourceGuidance + port + newTimeout
+  const template = templateOnly + shared + section + standaloneGuidance + port + oldTimeout
+  const expected = templateOnly + shared + section + standaloneGuidance + port + newTimeout
 
   assert.equal(syncSharedEnvExample(source, template), expected)
   assert.equal(syncSharedEnvExample(source, expected), expected)

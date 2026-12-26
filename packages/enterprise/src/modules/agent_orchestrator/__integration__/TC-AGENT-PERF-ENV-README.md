@@ -80,12 +80,11 @@ Manual verification (forced-low timeout; restart the server with):
 OM_AGENT_RUN_TIMEOUT_MS=1000 yarn dev
 ```
 
-1. Run an in-process (non-OpenCode) agent whose execution exceeds 1s (any real LLM call
+1. Run an in-process agent whose execution exceeds 1s (any real LLM call
    qualifies) via the playground route.
 2. Expected: the run finishes with `status='error'` and a timeout `error_message`
    (`agent_orchestrator.errors.timeout` surfaced by the route as a 422); querying
    `GET /runs?status=running` shows NO orphaned `running` row for it.
-3. The OpenCode path is unaffected (its own `OM_OPENCODE_RUN_TIMEOUT_MS` ceiling, unchanged).
 
 ## 4. SSE refetch coalescing
 

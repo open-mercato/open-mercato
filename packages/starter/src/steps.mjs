@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -6,11 +6,11 @@ import path from 'node:path'
 import { detectDocker, parseComposePsOutput, runCaptureSync, runCompose, runStreaming } from './compose.mjs'
 import { captureInterceptionCas, findVendorCaBundles, harvestWindowsStoreCas, hostTrustEnv, probeTlsInterception, provisionDockerCerts, provisionRancherDesktopCa, summarizeProbeResults, writeCaBundle } from './certs.mjs'
 import { loadCompanyConfig, resolveCompanyCertBundles } from './company.mjs'
-import { CAPTURED_CA_BUNDLE, DEFAULT_OPENCODE_BASE_IMAGE, OPENCODE_SERVICE_IMAGE, STARTER_STATE_DIR, resolveStackPorts } from './constants.mjs'
-import { checkBuildToolchain, checkContainerRuntime, checkGit, checkNodeVersion, checkWsl2, detectHostGateway } from './doctor.mjs'
+import { CAPTURED_CA_BUNDLE, STARTER_STATE_DIR } from './constants.mjs'
+import { checkBuildToolchain, checkContainerRuntime, checkGit, checkNodeVersion, checkWsl2 } from './doctor.mjs'
 import { ensureEnvFiles } from './env-setup.mjs'
 import { extractInitSummaryLines } from './init-summary.mjs'
-import { addEnvValue, readEnvValue } from './env-file.mjs'
+import { readEnvValue } from './env-file.mjs'
 import { describeInfraProblem, startInfra } from './infra.mjs'
 import { configureServiceMode } from './service-modes.mjs'
 import { assertDatabaseWriteAllowed } from './database-write-guard.mjs'
@@ -23,7 +23,6 @@ import { createSetupLogs } from './setup-logs.mjs'
 import { color, createSpinner, formatDuration, guideBox, statusLine, stepHeader } from './ui.mjs'
 
 const INIT_OUTPUT_TAIL = 256 * 1024
-const OPENCODE_RECONCILE_PENDING = 'opencode-reconcile.pending'
 const LOGIN_DEMO_ENV_KEYS = ['OM_LOGIN_DEMO_ACCOUNTS', 'OM_LOGIN_DEMO_TENANT_ID', 'OM_LOGIN_DEMO_ORGANIZATION_ID']
 
 // The idempotent convergence pipeline behind `up`. Every step follows the same
@@ -379,7 +378,7 @@ export const corporateCertsStep = {
     ctx.env = hostTrustEnv(bundlePath, ctx.env)
     const provisioned = provisionDockerCerts(ctx.repoRoot, bundlePath)
     ctx.log(`   host tooling: NODE_EXTRA_CA_CERTS=${path.relative(ctx.repoRoot, bundlePath)} + --use-system-ca`)
-    for (const target of provisioned) ctx.log(`   image builds:  ${path.relative(ctx.repoRoot, target)} (baked into app/opencode images)`)
+    for (const target of provisioned) ctx.log(`   image builds:  ${path.relative(ctx.repoRoot, target)} (baked into app image)`)
     const rancherScript = provisionRancherDesktopCa(ctx.repoRoot, bundlePath)
     if (rancherScript) ctx.log(`   rancher engine: ${rancherScript} (applied on the next Rancher Desktop restart)`)
     if (process.platform === 'win32') {
@@ -435,15 +434,12 @@ export const envFilesStep = {
     return { ok: false, detail: 'converging (never overwrites existing values)' }
   },
   async apply(ctx) {
-    const { openCodePasswordChanged } = ensureEnvFiles(ctx.repoRoot, {
+    ensureEnvFiles(ctx.repoRoot, {
       log: (line) => ctx.log(`   ${String(line).trimStart()}`),
       warn: (line) => ctx.log(`   ❗ ${line}`),
       extraDefaults: ctx.company.env,
       env: ctx.env,
     })
-    if (openCodePasswordChanged && ctx.mode === 'hybrid') {
-      writeState(ctx.repoRoot, OPENCODE_RECONCILE_PENDING, 'pending')
-    }
   },
 }
 
@@ -517,48 +513,6 @@ export const llmProviderStep = {
   },
 }
 
-export function resolveOpencodeBaseImage(repoRoot, env = process.env) {
-  return env.OPENCODE_BASE_IMAGE
-    ?? readEnvValue(path.join(repoRoot, '.env'), 'OPENCODE_BASE_IMAGE')?.trim()
-    ?? DEFAULT_OPENCODE_BASE_IMAGE
-}
-
-// The published image is a BASE (OpenCode binary + user, no entrypoint or
-// agents — docker/opencode/BASE_IMAGE.md); the runnable service image is the
-// thin local build FROM it. The only network step is the base pull, which
-// goes through the engine's trust (OS certificate store on Docker/Rancher
-// Desktop) and therefore survives corporate TLS interception that breaks
-// build-stage egress; the thin build itself only COPYs project files.
-// --rebuild forces the thin rebuild (e.g. after yarn generate in prod mode).
-export async function ensureOpencodeImage(ctx) {
-  const baseImage = resolveOpencodeBaseImage(ctx.repoRoot, ctx.env)
-  const baseExists = spawnSync('docker', ['image', 'inspect', baseImage], { stdio: 'ignore' }).status === 0
-  if (baseExists) {
-    ctx.log(`   opencode base image: ${baseImage} (already present)`)
-  } else {
-    ctx.log(`   pulling OpenCode base image ${baseImage} ...`)
-    const pull = await (ctx.runStreamingImpl ?? runStreaming)('docker', ['pull', baseImage], { cwd: ctx.repoRoot, env: ctx.env, logs: ctx.logs })
-    if (pull !== 0) {
-      throw new Error(`Could not pull the OpenCode base image ${baseImage}. Behind a proxy that blocks registry-1.docker.io? Set OPENCODE_BASE_IMAGE in .env to your internal mirror (build/push runbook: docker/opencode/BASE_IMAGE.md), then re-run.`)
-    }
-  }
-  const serviceExists = spawnSync('docker', ['image', 'inspect', OPENCODE_SERVICE_IMAGE], { stdio: 'ignore' }).status === 0
-  if (serviceExists && !ctx.flags.rebuild) {
-    ctx.log(`   opencode image: ${OPENCODE_SERVICE_IMAGE} (already built)`)
-    return
-  }
-  ctx.log(`   building ${OPENCODE_SERVICE_IMAGE} from ${baseImage} (project files only — no network) ...`)
-  const build = await (ctx.runStreamingImpl ?? runStreaming)('docker', [
-    'build',
-    '-t', OPENCODE_SERVICE_IMAGE,
-    '--build-arg', `OPENCODE_BASE_IMAGE=${baseImage}`,
-    path.join(ctx.repoRoot, 'docker', 'opencode'),
-  ], { cwd: ctx.repoRoot, env: ctx.env, logs: ctx.logs })
-  if (build !== 0) {
-    throw new Error('Local build of the OpenCode service image failed — see the output above, then re-run.')
-  }
-}
-
 export const serviceConfigurationStep = {
   id: 'service-configuration',
   title: 'Service connections (reuse, ephemeral, or isolated Compose ports)',
@@ -569,7 +523,6 @@ export const serviceConfigurationStep = {
       { service: 'postgres', envKey: 'POSTGRES_PORT', defaultPort: 5432 },
       { service: 'redis', envKey: 'REDIS_PORT', defaultPort: 6379 },
       { service: 'meilisearch', envKey: 'MEILISEARCH_PORT', defaultPort: 7700 },
-      ...(ctx.flags.serviceMode === 'random' ? [{ service: 'opencode', envKey: 'OPENCODE_PORT', defaultPort: 4096 }] : []),
     ]
     const outcome = await (ctx.configureServiceModeImpl ?? configureServiceMode)({
       mode: ctx.flags.serviceMode ?? 'reuse',
@@ -593,13 +546,13 @@ export const serviceConfigurationStep = {
 
 export const infraUpStep = {
   id: 'infra-up',
-  expectation: 'first run pulls the OpenCode base image (a few minutes); seconds afterwards',
-  title: 'Infra containers (postgres, redis, meilisearch, opencode)',
+  expectation: 'first run pulls postgres, redis, and meilisearch images; seconds afterwards',
+  title: 'Infra containers (postgres, redis, meilisearch)',
   appliesTo: (ctx) => ctx.mode === 'hybrid' && !ctx.flags.noInfra,
   async check(ctx) {
     const ps = (ctx.runComposeImpl ?? runCompose)(ctx.repoRoot, ['ps', '--format', 'json'], { stdio: 'pipe' })
     const services = parseComposePsOutput(ps.stdout ?? '')
-    const required = ['postgres', 'redis', 'meilisearch', 'opencode']
+    const required = ['postgres', 'redis', 'meilisearch']
     // "running" is not enough: a container whose healthcheck is still
     // `starting` (or `unhealthy`) must go through apply, whose `up --wait`
     // blocks until it is healthy, before the database step touches postgres.
@@ -609,17 +562,14 @@ export const infraUpStep = {
     const detail = missing.length === 0
       ? 'all infra containers running and healthy'
       : `starting: ${notReady.map(({ service, state, health }) => (state === 'running' && health ? `${service} (${health})` : service)).join(', ')}`
-    const needsOpenCodeReconcile = readState(ctx.repoRoot, OPENCODE_RECONCILE_PENDING) === 'pending'
-    return { ok: missing.length === 0 && !ctx.flags.rebuild && !ctx.servicePortsChanged && !needsOpenCodeReconcile, detail }
+    return { ok: missing.length === 0 && !ctx.flags.rebuild && !ctx.servicePortsChanged, detail }
   },
   async apply(ctx) {
-    const prepareOpencodeImage = ctx.ensureOpencodeImageImpl ?? ensureOpencodeImage
     const outcome = await (ctx.startInfraImpl ?? startInfra)(ctx.repoRoot, {
       profiles: ctx.flags.profiles,
       env: ctx.env,
       logs: ctx.logs,
       log: ctx.log,
-      beforeUp: () => prepareOpencodeImage(ctx),
       protectExistingServices: true,
     })
     if (!outcome.ok) {
@@ -645,7 +595,6 @@ export const infraUpStep = {
       lines.push('  Re-running resumes from this step; database setup is not attempted until the infra is healthy.')
       throw new Error(lines.join('\n'))
     }
-    fs.rmSync(stateFile(ctx.repoRoot, OPENCODE_RECONCILE_PENDING), { force: true })
   },
 }
 
@@ -814,70 +763,6 @@ export const databaseStep = {
   },
 }
 
-function startHostProbeListener(port) {
-  const script = `require('node:http').createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end('{"status":"ok","probe":"open-mercato-starter"}') }).listen(${port}, '0.0.0.0', () => console.log('listening'))`
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
-    // A busy port (the real MCP server from a running dev session) is fine —
-    // the probes then hit whatever already answers there.
-    const timer = setTimeout(() => resolve(child), 2000)
-    child.stdout?.on('data', (chunk) => {
-      if (String(chunk).includes('listening')) {
-        clearTimeout(timer)
-        resolve(child)
-      }
-    })
-    child.on('error', () => {
-      clearTimeout(timer)
-      resolve(null)
-    })
-  })
-}
-
-// Rancher Desktop/WSL2 can resolve host-gateway to the WSL distro instead of
-// the Windows host, silently breaking OpenCode -> host MCP. Probe BEFORE the
-// containers come up and pin a working IP into .env (compose feeds it to
-// extra_hosts; a changed pin makes compose recreate opencode on the next up).
-// A throwaway listener on the MCP port makes the probe exercise the exact
-// firewall path the real server will use.
-export const hostGatewayStep = {
-  id: 'host-gateway',
-  expectation: 'a few seconds of container→host probing (Windows only)',
-  title: 'Container → host networking (OM_HOST_GATEWAY)',
-  appliesTo: (ctx) => process.platform === 'win32' && !ctx.flags.noInfra,
-  async check(ctx) {
-    if (readEnvValue(path.join(ctx.repoRoot, '.env'), 'OM_HOST_GATEWAY')?.trim()) {
-      return { ok: true, detail: 'OM_HOST_GATEWAY already pinned in .env' }
-    }
-    if (readState(ctx.repoRoot, 'host-gateway') === 'pin-ok') {
-      return { ok: true, detail: 'default host-gateway mapping verified earlier' }
-    }
-    return { ok: false, detail: 'probing whether containers can reach this machine' }
-  },
-  async apply(ctx) {
-    const ports = resolveStackPorts(ctx.repoRoot)
-    const listener = await startHostProbeListener(ports.mcp)
-    try {
-      const outcome = detectHostGateway(ports.mcp)
-      if (outcome.status === 'pin-ok') {
-        writeState(ctx.repoRoot, 'host-gateway', 'pin-ok')
-        ctx.log('   default host-gateway mapping reaches this machine')
-      } else if (outcome.status === 'use-ip') {
-        addEnvValue(path.join(ctx.repoRoot, '.env'), 'OM_HOST_GATEWAY', outcome.ip)
-        ctx.log(`   host-gateway does not reach this machine (Rancher Desktop/WSL2) — pinned OM_HOST_GATEWAY=${outcome.ip} in .env`)
-      } else if (outcome.status === 'skip') {
-        ctx.log('   probe container could not run — skipping (run `yarn om doctor` for the full audit)')
-      } else {
-        ctx.log(`   ❗ containers cannot reach this machine on port ${ports.mcp} — Windows Firewall likely blocks the WSL adapter`)
-        ctx.log(`   ↳ allow it (elevated PowerShell): New-NetFirewallRule -DisplayName "Open Mercato MCP dev" -Direction Inbound -Action Allow -Protocol TCP -LocalPort ${ports.mcp} -Profile Any`)
-        ctx.log('   ↳ then re-run — OpenCode waits for the MCP server and recovers once the port answers')
-      }
-    } finally {
-      listener?.kill()
-    }
-  },
-}
-
 export function buildUpSteps(ctx) {
   const base = [
     prerequisitesStep,
@@ -889,7 +774,6 @@ export function buildUpSteps(ctx) {
     serviceConfigurationStep,
     workspaceBuildStep,
     llmProviderStep,
-    hostGatewayStep,
     infraUpStep,
     serviceConnectionsStep,
     databaseStep,

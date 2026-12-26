@@ -2,6 +2,7 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { withRunContext } from '../lib/runtime/runContext'
 
 jest.mock('../events', () => ({
   emitAgentOrchestratorEvent: jest.fn(async () => undefined),
@@ -177,21 +178,25 @@ async function viaDelegateTool(): Promise<AdapterOutcome> {
   const container = {
     resolve: (name: string) => {
       if (name === 'agentRuntime') return runtime
-      if (name === 'agentRunSessionStore') {
-        return { resolveActiveRunId: async () => null, resolveActiveAgentId: async () => DELEGATING_PARENT_ID }
-      }
       return undefined
     },
   }
-  const result = (await delegateTool.handler({ agentId: AGENT_ID, input: { question: 'q' } }, {
-    tenantId: TENANT,
-    organizationId: ORG,
-    userId: USER,
-    sessionId: 'sess_delegating_parent',
-    container,
-    userFeatures: [],
-    isSuperAdmin: false,
-  } as never)) as Record<string, unknown>
+  const result = (await withRunContext(
+    'parent-run-1',
+    () =>
+      delegateTool.handler({ agentId: AGENT_ID, input: { question: 'q' } }, {
+        tenantId: TENANT,
+        organizationId: ORG,
+        userId: USER,
+        container,
+        userFeatures: [],
+        isSuperAdmin: false,
+      } as never),
+    undefined,
+    undefined,
+    undefined,
+    DELEGATING_PARENT_ID,
+  )) as Record<string, unknown>
   return { code: result.error, ctx: runtime.calls[0], body: result }
 }
 

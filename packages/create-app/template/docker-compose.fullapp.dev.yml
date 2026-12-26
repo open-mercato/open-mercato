@@ -39,6 +39,7 @@ x-audit-logs-environment: &audit-logs-environment
 
 services:
   app:
+    image: open-mercato/app:${DEPLOY_ENV:-local}-dev
     build:
       context: .
       target: dev
@@ -60,12 +61,11 @@ services:
       - app_next:/app/.next
       - init_marker:/tmp/init-marker
       - attachments_storage:/app/storage
+      - mcp_shared:/run/mcp-shared:ro
     ports:
       - "${INFRA_BIND_HOST:-127.0.0.1}:${APP_PORT:-3000}:3000"
     environment:
       OM_MCP_MUTATION_MODE: ${OM_MCP_MUTATION_MODE:-}
-      OPENCODE_URL: ${OPENCODE_URL:-http://opencode:4096}
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD to a strong random value for the dev agent server}
       OM_ENABLE_ENTERPRISE_MODULES: ${OM_ENABLE_ENTERPRISE_MODULES:-false}
       OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: ${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS:-false}
       OM_ENABLE_ENTERPRISE_MODULES_APM: ${OM_ENABLE_ENTERPRISE_MODULES_APM:-false}
@@ -120,8 +120,6 @@ services:
       ENABLE_CRUD_API_CACHE: ${ENABLE_CRUD_API_CACHE:-true}
       OM_AI_PROVIDER: ${OM_AI_PROVIDER:-openai}
       OM_AI_MODEL: ${OM_AI_MODEL:-gpt-5-mini}
-      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
@@ -148,6 +146,13 @@ services:
       OM_INIT_EMPLOYEE_EMAIL: ${OM_INIT_EMPLOYEE_EMAIL:-}
       OM_INIT_EMPLOYEE_PASSWORD: ${OM_INIT_EMPLOYEE_PASSWORD:-}
       OPEN_MERCATO_DOCKER_REGISTRY_HOST: ${OPEN_MERCATO_DOCKER_REGISTRY_HOST:-host.docker.internal}
+      # MCP wiring (NEXT_PUBLIC_APP_URL stays a browser-resolvable URL, never service DNS).
+      MCP_URL: ${MCP_URL:-http://mcp:3001}
+      MCP_SERVER_API_KEY_FILE: /run/mcp-shared/mcp-api-key
+      # The dedicated mcp service provisions the key and serves MCP; without this
+      # `yarn dev` would start a second MCP runtime and try to write the key into
+      # the read-only shared volume (EROFS, retried every 30s).
+      OM_DEV_WITH_MCP: "0"
     depends_on:
       postgres:
         condition: service_healthy
@@ -221,88 +226,13 @@ services:
     networks:
       - mercato-network-fullapp
 
-  # --- Agent Orchestrator: file-defined (OpenCode) agents -------------------
-  # Opt-in: both services only start with `--profile agents`, because the pair
-  # roughly doubles the stack's RAM footprint and is useless unless
-  # OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true.
-  #
-  #   docker compose --profile agents -f docker-compose.fullapp.dev.yml up
-  #
-  # `yarn generate` writes the agent + skill files this service mounts, so run
-  # it (the app container does on boot) before starting opencode, and restart
-  # opencode after regenerating — it reads them once at startup.
-  opencode:
-    profiles:
-      - agents
-    # No local build: OpenCode is pre-installed in the published base image and
-    # everything else is bind-mounted, so a scaffolded app needs no Docker build
-    # for the agent runtime. To bake a production image instead, swap this for
-    # `build: { context: ./docker/opencode }` (see docker/opencode/Dockerfile).
-    image: ${OPENCODE_BASE_IMAGE:-docker.io/openmercatocom/open-mercato-opencode:1.18.3}
-    # Invoked through `sh` so the mount does not depend on a preserved exec bit.
-    entrypoint: ["/bin/sh", "/home/opencode/entrypoint.sh"]
-    restart: unless-stopped
-    # Published for local development (MCP Inspector, curl /global/health).
-    ports:
-      - "${INFRA_BIND_HOST:-127.0.0.1}:${OPENCODE_PORT:-4096}:4096"
-    environment:
-      OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD to a strong random value for the dev agent server}
-      OM_AI_PROVIDER: ${OM_AI_PROVIDER:-openai}
-      OM_AI_MODEL: ${OM_AI_MODEL:-gpt-5-mini}
-      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-}
-      # In-network MCP wiring. MCP_SERVER_API_KEY (env) wins when set; the file
-      # fallback reads the key the mcp service provisioned into the shared
-      # volume after waiting for the MCP /health endpoint.
-      OPENCODE_MCP_URL: ${OPENCODE_MCP_URL:-http://mcp:3001/mcp}
-      MCP_SERVER_API_KEY: ${MCP_SERVER_API_KEY:-}
-      MCP_SERVER_API_KEY_FILE: /run/mcp-shared/mcp-api-key
-      OM_OPENCODE_FILES_ENABLED: ${OM_OPENCODE_FILES_ENABLED:-false}
-    volumes:
-      - mcp_shared:/run/mcp-shared:ro
-      - ./docker/opencode/entrypoint.sh:/home/opencode/entrypoint.sh:ro
-      - ./docker/opencode/AGENTS.md:/home/opencode/AGENTS.md:ro
-      # Generator output (`yarn generate`). Restart this service after changing
-      # any agents/<id>/ source file.
-      - ./docker/opencode/agents:/home/opencode/.config/opencode/agents:ro
-      - ./docker/opencode/skills:/home/opencode/.config/opencode/skills:ro
-      # Corporate CA bundle; the entrypoint exports SSL_CERT_FILE /
-      # NODE_EXTRA_CA_CERTS when certificates are present.
-      - ./docker/opencode/certs:/run/om-certs:ro
-    depends_on:
-      mcp:
-        condition: service_started
-    # Visibility only (compose ps / smoke tests): the entrypoint owns the
-    # wait-for-MCP-and-key sequencing.
-    healthcheck:
-      test: ["CMD-SHELL", 'curl -fsS --max-time 5 -u "opencode:$$OPENCODE_SERVER_PASSWORD" http://127.0.0.1:4096/global/health']
-      interval: 30s
-      timeout: 6s
-      retries: 20
-      start_period: 900s
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      - mercato-network-fullapp
-
-  # The MCP tool plane the OpenCode agents call back into. Same image as `app`,
+  # The MCP tool plane for external MCP clients and app health probes. Same image as `app`,
   # different entrypoint. It waits for the app over HTTP, provisions its own API
   # key into the shared volume, then serves Streamable HTTP MCP on :3001.
   mcp:
-    profiles:
-      - agents
-    build:
-      context: .
-      target: dev
-      args:
-        - OPEN_MERCATO_DOCKER_REGISTRY_HOST=host.docker.internal
-      extra_hosts:
-        - "host.docker.internal:host-gateway"
+    # No build block on purpose: compose builds this exact tag via the app
+    # service before creating containers, avoiding a duplicate image build.
+    image: open-mercato/app:${DEPLOY_ENV:-local}-dev
     restart: unless-stopped
     user: "0"
     command:
@@ -310,7 +240,7 @@ services:
       - -lc
       - |
         if [ ! -f /app/docker/scripts/mcp-entrypoint.sh ]; then
-          echo "ERROR: mcp-entrypoint.sh not found. Please rebuild: docker compose build --no-cache mcp"
+          echo "ERROR: mcp-entrypoint.sh not found. Please rebuild: docker compose build --no-cache app"
           exit 1
         fi
         sh /app/docker/scripts/mcp-entrypoint.sh
@@ -335,7 +265,7 @@ services:
       AUTO_SPAWN_SCHEDULER: "false"
       MEILISEARCH_HOST: http://meilisearch:7700
       MEILISEARCH_API_KEY: ${MEILISEARCH_MASTER_KEY:-meilisearch-dev-key}
-      JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET in the .env file next to this compose file - generate one with: openssl rand -hex 32}"
+      JWT_SECRET: ${JWT_SECRET:-JWT}
       JWT_LEGACY_GRACE_MINUTES: "${JWT_LEGACY_GRACE_MINUTES:-480}"
       JWT_LEGACY_CUTOVER_AT: "${JWT_LEGACY_CUTOVER_AT:-}"
       # Code Mode api.request() must call back into the app over service DNS.
@@ -358,8 +288,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
       MCP_PORT: "3001"
-      # The mcp container is reached over the internal compose network by the app and
-      # opencode services (mcp:3001), which is not loopback from this container's own
+      # The mcp container is reached over the internal compose network by the app
+      # service (mcp:3001), which is not loopback from this container's own
       # point of view. mcp:serve-http defaults to binding 127.0.0.1 (issue #2659); this
       # opts into 0.0.0.0 explicitly, matching the deliberate default-loopback-unless-
       # configured contract, since this network is internal and not published (dev
@@ -459,7 +389,7 @@ services:
 volumes:
   recovery_data:
   postgres_data:
-  # Shared MCP API key file: the mcp service provisions it, opencode reads it.
+  # Shared MCP API key file provisioned by the mcp service.
   mcp_shared:
   redis_data:
   meilisearch_data:

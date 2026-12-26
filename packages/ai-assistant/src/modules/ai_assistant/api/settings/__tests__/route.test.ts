@@ -7,12 +7,10 @@ import type { AwilixContainer } from 'awilix'
 import type { AiAgentRuntimeOverrideContext, AiAgentRuntimeOverrideInput } from '../../../data/repositories/AiAgentRuntimeOverrideRepository'
 
 /**
- * Tests for Phase 4a additions to /api/ai_assistant/settings:
+ * Tests for /api/ai_assistant/settings:
+ *   - GET /api/ai_assistant/settings — registry-backed provider resolution + allowlists
  *   - PUT /api/ai_assistant/settings — upsert + ACL gate
  *   - DELETE /api/ai_assistant/settings — clear + ACL gate
- *
- * The GET handler is tested implicitly via integration; unit testing
- * the existing GET would require mocking many opencode-provider helpers.
  */
 
 const mockFindApiKeyBySecret = jest.fn()
@@ -69,17 +67,6 @@ jest.mock('../../../data/repositories/AiTenantModelAllowlistRepository', () => (
   AiTenantModelAllowlistRepository: jest.fn().mockImplementation(() => ({
     getSnapshot: jest.fn().mockResolvedValue(null),
   })),
-}))
-
-// The GET handler uses opencode-provider helpers — mock only what is needed
-// to prevent import errors; GET tests are not included here.
-jest.mock('@open-mercato/shared/lib/ai/opencode-provider', () => ({
-  OPEN_CODE_PROVIDER_IDS: [],
-  OPEN_CODE_PROVIDERS: {},
-  getOpenCodeProviderConfiguredEnvKey: () => null,
-  isOpenCodeProviderConfigured: () => false,
-  resolveOpenCodeModel: () => ({ modelWithProvider: 'gpt-4o-mini' }),
-  resolveOpenCodeProviderId: () => 'openai',
 }))
 
 jest.mock('@open-mercato/shared/lib/ai/llm-provider-registry', () => ({
@@ -538,7 +525,7 @@ describe('GET /api/ai_assistant/settings', () => {
     }
   })
 
-  it('does not run LM Studio slashy model ids through the legacy OpenCode model parser', async () => {
+  it('preserves LM Studio slashy model ids via llmProviderRegistry', async () => {
     process.env.OM_AI_PROVIDER = 'lm_studio'
     process.env.OM_AI_MODEL = 'qwen/qwen3.5-9b'
     process.env.OM_AI_AVAILABLE_PROVIDERS = 'openai,lm_studio'
@@ -572,6 +559,57 @@ describe('GET /api/ai_assistant/settings', () => {
     expect(json.allowlistProviders[0].defaultModels).toEqual([
       { id: 'qwen/qwen3.5-9b', name: 'qwen/qwen3.5-9b' },
     ])
+  })
+
+  it('falls back deterministically to first configured provider or openai when OM_AI_PROVIDER is unset', async () => {
+    delete process.env.OM_AI_PROVIDER
+    delete process.env.OM_AI_MODEL
+    const anthropicProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      defaultModel: 'claude-haiku-4-5-20251001',
+      defaultModels: [{ id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5', contextWindow: 200000 }],
+      isConfigured: jest.fn(() => true),
+      resolveApiKey: jest.fn(() => 'sk-ant-test'),
+      getConfiguredEnvKey: jest.fn(() => 'ANTHROPIC_API_KEY'),
+      createModel: jest.fn(),
+      envKeys: ['ANTHROPIC_API_KEY'],
+    }
+    const openaiProvider = {
+      id: 'openai',
+      name: 'OpenAI',
+      defaultModel: 'gpt-4o-mini',
+      defaultModels: [{ id: 'gpt-4o-mini', name: 'GPT-4o Mini', contextWindow: 128000 }],
+      isConfigured: jest.fn(() => false),
+      resolveApiKey: jest.fn(() => null),
+      getConfiguredEnvKey: jest.fn(() => 'OPENAI_API_KEY'),
+      createModel: jest.fn(),
+      envKeys: ['OPENAI_API_KEY'],
+    }
+    ;(llmProviderRegistry.list as jest.Mock).mockReturnValue([openaiProvider, anthropicProvider])
+    ;(llmProviderRegistry.get as jest.Mock).mockImplementation((id: string) =>
+      id === 'openai' ? openaiProvider : id === 'anthropic' ? anthropicProvider : null,
+    )
+    ;(llmProviderRegistry.resolveFirstConfigured as jest.Mock).mockReturnValueOnce(anthropicProvider)
+
+    const response1 = await GET(new Request('http://localhost/api/ai_assistant/settings') as any)
+    const json1 = await response1.json()
+    expect(response1.status).toBe(200)
+    expect(json1.provider).toMatchObject({
+      id: 'anthropic',
+      configured: true,
+      envKey: 'ANTHROPIC_API_KEY',
+    })
+
+    ;(llmProviderRegistry.resolveFirstConfigured as jest.Mock).mockReturnValueOnce(null)
+    const response2 = await GET(new Request('http://localhost/api/ai_assistant/settings') as any)
+    const json2 = await response2.json()
+    expect(response2.status).toBe(200)
+    expect(json2.provider).toMatchObject({
+      id: 'openai',
+      configured: false,
+      envKey: 'OPENAI_API_KEY',
+    })
   })
 
   describe('stored baseURL resolution', () => {

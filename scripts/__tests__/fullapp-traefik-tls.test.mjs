@@ -127,7 +127,6 @@ test('the bundled Traefik negotiates hybrid and classical TLS and gates customer
       PATH: process.env.PATH,
       APP_URL: 'https://' + platform,
       JWT_SECRET: 'traefik-test-only',
-      OPENCODE_PASSWORD: 'traefik-test-only',
       DOMAIN_CHECK_SECRET: domainSecret,
       PLATFORM_PRIMARY_HOST: platform,
       CONTAINER_PORT: String(upstreamPort),

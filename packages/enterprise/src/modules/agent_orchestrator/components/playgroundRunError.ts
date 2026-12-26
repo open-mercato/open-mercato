@@ -39,6 +39,7 @@ const RUN_ERROR_MESSAGE_KEYS: Readonly<Record<string, string>> = {
   provider_rejected: 'agent_orchestrator.errors.provider_rejected',
   agent_run_failed: 'agent_orchestrator.errors.agent_run_failed',
   agent_call_settings_unsupported: 'agent_orchestrator.errors.call_settings_unsupported',
+  agent_runtime_unsupported: 'agent_orchestrator.errors.runtime_unsupported',
 }
 
 export function runErrorMessageKeyForCode(code: unknown): string | null {

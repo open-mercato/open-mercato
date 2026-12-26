@@ -86,7 +86,7 @@ export interface ResolveAiAgentToolsInput {
   /**
    * Optional chat-turn correlation id used when hashing the
    * `AiPendingAction.idempotencyKey` so retries of the same mutation collapse
-   * to a single row. The chat dispatcher supplies the OpenCode / AI SDK turn
+   * to a single row. The chat dispatcher supplies the AI SDK turn
    * id here; when omitted the hash falls back to `null` which still preserves
    * per-tenant/org uniqueness within the TTL window.
    */

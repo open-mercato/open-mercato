@@ -58,7 +58,7 @@ const agentDetailSchema = z.object({
   // null semantics (undeclared type, un-narrowed catalogue).
   agentType: agentTypeSchema.nullable(),
   allowedActions: z.array(z.string()).nullable(),
-  runtime: z.enum(['native', 'opencode', 'external']),
+  runtime: z.enum(['native', 'external']),
   /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
   externalRunner: z.string().nullable(),
   // Where the agent is authored (`file` = an agents/<id>/ directory), independent
@@ -81,7 +81,7 @@ const agentDetailSchema = z.object({
   defaultProvider: z.string().nullable(),
   defaultModel: z.string().nullable(),
   loop: z.object({ maxSteps: z.number().optional() }).nullable(),
-  // Baked token-usage estimate for file-defined (opencode) agents; null otherwise.
+  // Baked token-usage estimate for file-defined agents; null otherwise.
   tokenUsage: tokenUsageSchema.nullable(),
   // Declared output-integrity rules (pipeline order; empty when none) and the
   // integrity set's content-hash version (null when the agent declares none).
@@ -161,7 +161,7 @@ export async function GET(req: Request, ctx: RouteContext) {
         tools: skill.tools,
       }
     }
-    // File-defined (OpenCode) agents carry agent-local skills (their SKILL.md
+    // File-defined agents carry agent-local skills (their SKILL.md
     // content) in `fileAgentSkills`, NOT the in-process `defineSkill` registry —
     // so resolve those from there, else the drawer shows the empty-default fallback.
     const fileSkill = getAgentSkill(entry.id, skillId)

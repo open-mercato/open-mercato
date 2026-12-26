@@ -62,7 +62,11 @@ while true; do
     continue
   fi
 
-  cd /app/apps/mercato || { sleep 60; continue; }
+  if [ -d /app/apps/mercato ]; then
+    cd /app/apps/mercato || { sleep 60; continue; }
+  else
+    cd /app || { sleep 60; continue; }
+  fi
 
   echo "[mcp] Ensuring MCP API key at ${KEY_FILE}..."
   if ! yarn mercato ai_assistant mcp:ensure-api-key --file "${KEY_FILE}"; then

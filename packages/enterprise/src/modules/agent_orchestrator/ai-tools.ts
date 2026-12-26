@@ -3,7 +3,6 @@ import { defineAiTool } from '@open-mercato/ai-assistant/modules/ai_assistant/li
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
 import { DELEGATE_TOOL_ID, getAgentEntry, ensureAgentsLoaded } from './lib/sdk/defineAgent'
 import type { AgentRuntimeService } from './lib/runtime/agentRuntime'
-import type { AgentRunSessionStore } from './lib/runtime/agentRunSessionStore'
 import { getAgentSkill, getAgentSkillScript } from './lib/runtime/fileAgentSkills'
 import { runSandboxedScript } from './lib/runtime/sandboxedScript'
 import { getCurrentRunAbortSignal, getCurrentRunInvoker } from './lib/runtime/runContext'
@@ -17,10 +16,7 @@ import {
 import { agentResultPayload } from './lib/runtime/agentResultPayload'
 import { webSearchTool, webFetchTool } from './lib/webSearch/tools'
 
-/** Tool id of the OUTCOME-submission tool an OpenCode file-agent finishes with. */
-export const SUBMIT_OUTCOME_TOOL_ID = 'agent_orchestrator.submit_outcome'
-
-/** Tool id of the skill progressive-disclosure fallback (native skills preferred). */
+/** Tool id of the skill progressive-disclosure helper. */
 export const LOAD_SKILL_TOOL_ID = 'agent_orchestrator.load_skill'
 
 /** Tool id of the sandboxed skill-script / local-tool runner (Phase 5). */
@@ -38,7 +34,7 @@ const delegateInput = z.object({
 })
 
 /** Default wall-clock budget for a delegated sub-agent run (ms) — deliberately far
- * below the top-level `OM_OPENCODE_RUN_TIMEOUT_MS` so a hung sub-agent tool (e.g. a
+ * below the top-level `OM_AGENT_RUN_TIMEOUT_MS` so a hung sub-agent tool (e.g. a
  * wedged web_search navigation) fails fast and returns an error to the orchestrator
  * instead of blocking it for the full top-level deadline. */
 const DEFAULT_DELEGATE_RUN_TIMEOUT_MS = 3 * 60_000
@@ -114,10 +110,9 @@ const delegateAgentTool: AiToolDefinition = {
     try {
       const agentRuntime = ctx.container.resolve('agentRuntime') as AgentRuntimeService
       // Forward the parent run's id and origin (`runtime` | `eval`) resolved via
-      // `resolveActiveAgentRunContext` (in-process async context on the native
-      // path; session store + parent AgentRun on the cross-process OpenCode/MCP
-      // path) so nested sub-agent runs link `parent_run_id` and keep eval runs
-      // out of production metric rollups.
+      // `resolveActiveAgentRunContext` (in-process async run context) so nested
+      // sub-agent runs link `parent_run_id` and keep eval runs out of production
+      // metric rollups.
       const parentRunId = activeRun.runId
       const delegatedSource = activeRun.source
       const parentInvoker = getCurrentRunInvoker()
@@ -152,107 +147,6 @@ const delegateAgentTool: AiToolDefinition = {
   },
 }
 
-const submitOutcomeInput = z.object({
-  outcome: z
-    .unknown()
-    .describe(
-      'The structured result, matching the active agent OUTCOME contract. The active agent and its schema are resolved server-side from the run session — never trusted from this call.',
-    ),
-  // File plane (#12): ADVISORY captions for files the agent wrote into the sandbox
-  // `out/` dir. Additive + optional (existing single-`outcome` callers stay valid).
-  // The collector is FILESYSTEM-authoritative: it captures whatever is on disk and
-  // uses these only to attach a caption (matched by relative path) — it never
-  // trusts this list to invent, hide, or rename a file.
-  artifacts: z
-    .array(
-      z.object({
-        path: z.string().max(255).describe('Path of the produced file, relative to the sandbox out/ dir.'),
-        caption: z.string().max(500).optional().describe('Short human description of the file.'),
-      }),
-    )
-    .max(20)
-    .optional()
-    .describe('Optional captions for files written to the sandbox out/ directory.'),
-})
-
-/**
- * Terminal tool an OpenCode file-agent calls to deliver its structured result.
- *
- * The active agent id is resolved from the cross-process correlation store keyed
- * by THIS run's session token (`ctx.sessionId`, which the MCP HTTP server sets to
- * the session token the runner minted) — NOT trusted from the model. The store is
- * DB-backed because the runner and this tool run in different processes. The
- * agent's compiled OUTCOME schema is read from the registry; the submitted
- * `outcome` is validated against it:
- *
- *  - valid   → written to the store; the polling runner reads it back. `{ ok: true }`.
- *  - invalid → `{ ok: false, code: 'outcome_invalid', errors }` so OpenCode/the
- *              agent can correct and retry (NOT thrown). A non-JSON string is the
- *              same: parsed first, then validated.
- *  - missing/stale correlation (no run for this session, or already completed)
- *            → `{ ok: false, code: 'no_active_run' }`.
- *
- * Propose-only: `isMutation: false` — the only state this ever produces is the
- * AgentRun/AgentProposal the runner persists from the captured outcome.
- */
-const submitOutcomeTool: AiToolDefinition = {
-  name: SUBMIT_OUTCOME_TOOL_ID,
-  displayName: 'Submit agent outcome',
-  description:
-    'Finish the current agent run by submitting its structured outcome (as the `outcome` argument object). The server validates it against the agent OUTCOME contract; on failure it returns the validation errors so you can correct and resubmit.',
-  inputSchema: submitOutcomeInput,
-  requiredFeatures: ['agent_orchestrator.agents.run'],
-  isMutation: false,
-  tags: ['read', 'agent_orchestrator'],
-  async handler(rawInput, ctx) {
-    const { outcome } = submitOutcomeInput.parse(rawInput)
-    const sessionToken = ctx.sessionId
-    if (!sessionToken) {
-      return { ok: false as const, code: 'no_active_run' as const, error: 'no run session in context' }
-    }
-    const store = ctx.container.resolve('agentRunSessionStore') as AgentRunSessionStore
-    const agentId = await store.resolveActiveAgentId(sessionToken)
-    if (!agentId) {
-      return { ok: false as const, code: 'no_active_run' as const, error: 'no active run for this session' }
-    }
-    await ensureAgentsLoaded()
-    const entry = getAgentEntry(agentId)
-    if (!entry) {
-      return { ok: false as const, code: 'no_active_run' as const, error: 'active agent is no longer registered' }
-    }
-    // Models sometimes pass the outcome as a JSON STRING — parse it before validating.
-    let outcomeValue = outcome
-    if (typeof outcomeValue === 'string') {
-      try {
-        outcomeValue = JSON.parse(outcomeValue)
-      } catch {
-        return {
-          ok: false as const,
-          code: 'outcome_invalid' as const,
-          errors: [{ path: '', message: 'outcome must be a JSON object, not an unparseable string' }],
-        }
-      }
-    }
-    const parsed = entry.schema.safeParse(outcomeValue)
-    if (!parsed.success) {
-      return {
-        ok: false as const,
-        code: 'outcome_invalid' as const,
-        errors: parsed.error.issues.map((issue) => ({
-          path: issue.path.join('.'),
-          message: issue.message,
-        })),
-      }
-    }
-    const completion = await store.completeOutcome(sessionToken, parsed.data)
-    if (completion !== 'completed') {
-      // not_found (run gone) or already_completed → nothing more to capture.
-      return { ok: false as const, code: 'no_active_run' as const, error: `run ${completion}` }
-    }
-    return { ok: true as const }
-  },
-}
-
 const loadSkillInput = z.object({
   skillId: z
     .string()
@@ -261,17 +155,13 @@ const loadSkillInput = z.object({
 })
 
 /**
- * Progressive-disclosure FALLBACK for agent-local skills. Native OpenCode skills
- * (generated `SKILL.md` files) are the primary path; this MCP tool returns a
- * skill's full content on demand AND carries TEMPLATE.md/examples that native
- * skills may not bundle.
+ * Progressive-disclosure helper for agent-local skills. Returns a skill's full
+ * content on demand along with any TEMPLATE.md and examples.
  *
  * The allowed skill set is the ACTIVE agent's skills — resolved server-side from
- * the native run context, or on the OpenCode path from the per-run correlation
- * store keyed by THIS run's session token (`ctx.sessionId`) — NEVER trusted from
- * the model. Outcomes:
+ * the in-process native run context — NEVER trusted from the model. Outcomes:
  *
- *  - missing/stale correlation (no run for this session) → `{ ok:false, code:'no_active_run' }`.
+ *  - no active in-process run → `{ ok:false, code:'no_active_run' }`.
  *  - skillId not registered for the active agent → `{ ok:false, code:'skill_not_allowed' }`.
  *  - otherwise → `{ ok:true, instructions, template?, examples }`.
  *
@@ -330,9 +220,8 @@ const runSkillScriptInput = z.object({
  * `scripts/<name>.ts` or a local tool file (carried under the synthetic
  * `__agent_tools__` skill id) — and return its value.
  *
- * The active agent + its allowed skill/script set are resolved server-side (the
- * native run context, or the OpenCode run's correlation store keyed by
- * `ctx.sessionId`) — NEVER trusted from the model.
+ * The active agent + its allowed skill/script set are resolved server-side from
+ * the in-process native run context — NEVER trusted from the model.
  * The script source runs in the Code Mode `isolated-vm` sandbox: no fs/net/
  * imports, a hard 30s cap, and per-call ACL via `requiredFeatures` + the session
  * token. A script is a pure function of its `args`, so this stays propose-only —
@@ -382,7 +271,6 @@ const runSkillScriptTool: AiToolDefinition = {
 
 export const aiTools: AiToolDefinition[] = [
   delegateAgentTool,
-  submitOutcomeTool,
   loadSkillTool,
   runSkillScriptTool,
   webSearchTool,

@@ -257,9 +257,7 @@ export class AgentRun {
   /**
    * Parent run that delegated to this one as a sub-agent (Phase 4 nested trace).
    * Nullable + additive: top-level runs leave it null. Populated for the
-   * in-process `delegate_agent` path; OpenCode-NATIVE `task` delegation runs
-   * sub-agents inside OpenCode (not via our runner), so per-sub-agent rows are a
-   * documented follow-up for that path.
+   * in-process `delegate_agent` path.
    */
   @Property({ name: 'parent_run_id', type: 'uuid', nullable: true })
   parentRunId?: string | null
@@ -952,66 +950,6 @@ export class AgentMetricRollup {
   /** override/eval-pass/approve-unchanged/latency/cost/count KPIs (validated by Zod). */
   @Property({ name: 'metrics', type: 'jsonb' })
   metrics!: unknown
-
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
-  createdAt: Date = new Date()
-
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
-  updatedAt: Date = new Date()
-}
-
-export type AgentRunSessionStatus = 'pending' | 'completed'
-
-/**
- * Cross-process correlation for an OpenCode file-agent run. The runner (app /
- * worker process) and the `submit_outcome` / `load_skill` / `run_skill_script`
- * MCP tools (separate `mcp:serve-http` process) do NOT share memory, so the
- * active-agent + captured-outcome handoff cannot live in an in-process Map. This
- * row, keyed by the per-run session token, is the shared store both processes
- * reach: the runner `open`s it before sending; `submit_outcome` resolves the
- * active agent from it and writes the validated `outcome`; the runner polls for
- * the completed outcome and `dispose`s the row when the run ends. A row whose
- * `expires_at` has passed is treated as gone (a crashed runner never reached its
- * `dispose`) and is swept on the next `open` in the same scope.
- */
-@Entity({ tableName: 'agent_run_sessions' })
-@Index({ name: 'agent_run_sessions_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
-@Index({
-  name: 'agent_run_sessions_expires_at_idx',
-  expression: 'create index "agent_run_sessions_expires_at_idx" on "agent_run_sessions" ("expires_at") where "expires_at" is not null',
-})
-export class AgentRunSession {
-  [OptionalProps]?: 'runId' | 'outcome' | 'status' | 'expiresAt' | 'createdAt' | 'updatedAt'
-
-  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
-  id!: string
-
-  /** The per-run session token the runner minted = the correlation key (unique). */
-  @Property({ name: 'session_token', type: 'varchar', length: 100, unique: true })
-  sessionToken!: string
-
-  @Property({ name: 'agent_id', type: 'varchar', length: 100 })
-  agentId!: string
-
-  @Property({ name: 'run_id', type: 'uuid', nullable: true })
-  runId?: string | null
-
-  @Property({ name: 'tenant_id', type: 'uuid' })
-  tenantId!: string
-
-  @Property({ name: 'organization_id', type: 'uuid' })
-  organizationId!: string
-
-  /** The validated outcome captured by `submit_outcome`, once it arrives. */
-  @Property({ name: 'outcome', type: 'jsonb', nullable: true })
-  outcome?: unknown | null
-
-  @Property({ name: 'status', type: 'varchar', length: 20, default: 'pending' })
-  status: AgentRunSessionStatus = 'pending'
-
-  /** When the correlation stops being valid; lookups ignore the row after this instant. */
-  @Property({ name: 'expires_at', type: Date, nullable: true })
-  expiresAt?: Date | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
@@ -2057,8 +1995,8 @@ export class AgentSetting {
 export type AgentRunArtifactSource = 'agent_output' | 'tool_output'
 
 /**
- * One file an OpenCode file-agent produced in a run (scanned from the per-run
- * sandbox `out/` dir, hashed, and uploaded encrypted to `storage-s3`). The captured
+ * One file an agent produced in a run (hashed and uploaded encrypted to
+ * configured storage). The captured
  * file facts never change, but the row is updated when the effector promotes it
  * (`promotedAttachmentId`) and when DSAR/erasure soft-deletes it (`deleted_at`), so
  * it carries `updated_at`.

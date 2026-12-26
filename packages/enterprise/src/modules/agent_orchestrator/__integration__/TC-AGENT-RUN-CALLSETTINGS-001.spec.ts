@@ -31,7 +31,7 @@ import {
  * - `POST /agents/:id/run` and `POST /runs/:id/rerun` accept an optional
  *   `callSettings` with the run-object HTTP contract (strict keys, capped values,
  *   no `providerOptions`); a bad value is a 422 before any model work.
- * - A file-defined (OpenCode) agent refuses non-empty `callSettings` with
+ * - An external-runtime agent refuses non-empty `callSettings` with
  *   `agent_call_settings_unsupported` instead of silently running on its defaults.
  * - Live (LLM provider required): a native run records the sent
  *   `maxOutputTokens` on its llm spans, and `seed` either as sent or, when the
@@ -78,15 +78,22 @@ test.describe('TC-AGENT-RUN-CALLSETTINGS-001: call-time model settings on AO run
     expect(rerun.status(), await rerun.text()).toBe(422)
   })
 
-  test('a file-defined OpenCode agent refuses callSettings instead of ignoring them', async ({ request }) => {
+  test('an external-runtime agent refuses callSettings instead of ignoring them', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const agents = await listAgents(request, token)
-    const fileAgent = agents.find((item) => item.runtime === 'opencode' && item.invocable !== false)
-    test.skip(!fileAgent, 'no invocable file-defined agent is registered in this app')
+    const externalAgent = agents.find((item) => item.runtime === 'external' && item.invocable !== false)
+    if (process.env.OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS === 'true') {
+      expect(
+        externalAgent,
+        'an invocable external-runtime agent is required when OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS=true',
+      ).toBeTruthy()
+    } else {
+      test.skip(!externalAgent, 'no invocable external-runtime agent is registered in this app')
+    }
 
-    const response = await apiRequest(request, 'POST', runPath(fileAgent!.id!), {
+    const response = await apiRequest(request, 'POST', runPath(externalAgent!.id!), {
       token,
-      data: { input: fileAgent!.sampleInput ?? {}, callSettings: { temperature: 0 } },
+      data: { input: externalAgent!.sampleInput ?? {}, callSettings: { temperature: 0 } },
     })
     expect(response.status(), await response.text()).toBe(422)
     const body = await readJsonSafe<{ code?: string }>(response)
@@ -192,7 +199,7 @@ test.describe('TC-AGENT-RUN-CALLSETTINGS-001: call-time model settings on AO run
     test.skip(!(await hasConfiguredLlmProvider(request, token)), NO_LLM_PROVIDER_SKIP_REASON)
     const agents = await listAgents(request, token)
     const agent = agents.find(
-      (item) => typeof item.id === 'string' && item.sampleInput !== undefined && item.runtime !== 'opencode' && item.invocable !== false,
+      (item) => typeof item.id === 'string' && item.sampleInput !== undefined && item.runtime !== 'external' && item.invocable !== false,
     )
     expect(agent, 'a registered native agent with a declared sampleInput is required').toBeTruthy()
 

@@ -216,7 +216,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'deals.health_check_file',
-    runtime: 'opencode',
+    runtime: 'native',
     model: 'claude-sonnet-4-5',
     kind: 'proposal',
     runCount: 12,
@@ -252,7 +252,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'support.resolution_advisor',
-    runtime: 'opencode',
+    runtime: 'native',
     model: 'claude-sonnet-4-5',
     kind: 'proposal',
     runCount: 14,
@@ -272,7 +272,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'deals.web_researcher',
-    runtime: 'opencode',
+    runtime: 'native',
     model: 'claude-sonnet-4-5',
     kind: 'research',
     runCount: 8,
@@ -695,8 +695,8 @@ function writeEvalErrorReport(dir: string, input: BuildEvalErrorReportInput): vo
  * (`tool_fixture_missing`) unless `--on-fixture-miss live`, which runs the real
  * tool and reports the suite as `mixed`. `--fixtures-from-run <runId>` writes a
  * best-effort `fidelity: 'summary'` fixture from a stored run into `--record`
- * and exits without running the suite. Native agents only: OpenCode agents run
- * live and report `unsupported_runtime`.
+ * and exits without running the suite. Native agents only; external agents
+ * cannot run under offline replay.
  *
  * Cases that declare `fixtures.model` replay the model from that file; without
  * `--offline true` the remaining cases call the live model and the suite reports

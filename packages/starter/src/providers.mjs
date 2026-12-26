@@ -44,13 +44,13 @@ function applyProviderConfig(rootEnv, entry, { key = '', baseUrl = '', model = '
   }
 }
 
-// The root .env is the starter's source of truth for AI provider config: it
-// feeds the compose interpolation for the opencode container. The host app
-// only loads apps/mercato/.env, so the chosen provider must be mirrored there
-// too or the app keeps the .env.example defaults (provider 'openai' with an
-// empty key) and the selection silently "does not persist". Provider/model are
-// overwritten to converge on the root value; API keys and base URLs only fill
-// empty placeholders so a manually rotated app key is never clobbered.
+// The root .env is the starter's source of truth for AI provider config. The
+// host app only loads apps/mercato/.env, so the chosen provider must be
+// mirrored there too or the app keeps the .env.example defaults (provider
+// 'openai' with an empty key) and the selection silently "does not persist".
+// Provider/model are overwritten to converge on the root value; API keys and
+// base URLs only fill empty placeholders so a manually rotated app key is never
+// clobbered.
 export function syncProviderConfigToAppEnv(files, log = console.log) {
   if (!files.appEnv || !fs.existsSync(files.appEnv)) return
   const provider = readEnvValue(files.rootEnv, 'OM_AI_PROVIDER')?.trim()
@@ -110,7 +110,7 @@ export async function ensureLlmProvider(rootEnvOrFiles, { skipPrompt = false, no
 
   const skipProvider = () => {
     log('')
-    warn('Continuing without AI. Configure a provider key in .env later and restart the opencode container to enable AI chat.')
+    warn('Continuing without AI. Configure a provider key in .env later and restart the app to enable AI chat.')
     return 'skipped'
   }
   if (skipPrompt || nonInteractive || !process.stdin.isTTY) return skipProvider()
@@ -121,7 +121,7 @@ export async function ensureLlmProvider(rootEnvOrFiles, { skipPrompt = false, no
   const print = (line) => console.log(line ? `   ${line}` : '')
   try {
     print('')
-    print('The AI assistant (OpenCode + MCP) needs one LLM provider to power the Cmd+K agent.')
+    print('The AI assistant needs one LLM provider to power chat and in-process agents.')
     print('AI setup is optional. Press Enter or choose 0 to continue without AI; you can configure it in .env later.')
 
     while (true) {

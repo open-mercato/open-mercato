@@ -21,7 +21,7 @@ export type EnqueueSampledLiveJudgeOptions = {
 
 /**
  * Best-effort enqueue for the sampled async `llm_judge` tier (warn-only).
- * Shared by both the trace-ingest command (OpenCode / webhook path) and native
+ * Shared by both the trace-ingest command (webhook path) and native
  * post-run trace capture so production runs follow the same sampling and
  * assertion gates regardless of runtime.
  *

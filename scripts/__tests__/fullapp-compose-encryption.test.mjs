@@ -14,7 +14,7 @@ const productionFiles = [
   'packages/create-app/template/docker-compose.fullapp.yml',
 ]
 const consumers = ['app', 'mcp', 'documents-collab']
-const cleanEnv = { PATH: process.env.PATH, POSTGRES_PASSWORD: randomBytes(32).toString('hex'), MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'), OPENCODE_PASSWORD: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
+const cleanEnv = { PATH: process.env.PATH, POSTGRES_PASSWORD: randomBytes(32).toString('hex'), MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
 const dockerAvailable = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8', timeout: 10_000 }).status === 0
 const publishedDevelopmentKey = fs.readFileSync(path.join(root, 'starters/docker/compose.fullapp.dev.yml'), 'utf8')
   .match(/TENANT_DATA_ENCRYPTION_FALLBACK_KEY:\s*\$\{TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-([^}]+)\}/)?.[1]
@@ -24,7 +24,7 @@ const lowVarietySecrets = ['a'.repeat(36), 'ab'.repeat(20), '\u0105'.repeat(17)]
 
 function render(filename, overrides = {}) {
   return spawnSync('docker', ['compose', '--project-directory', root, '--env-file', '/dev/null', '-f',
-    path.join(root, filename), '--profile', 'agents', '--profile', 'documents-collab', 'config', '--format', 'json'], {
+    path.join(root, filename), '--profile', 'documents-collab', 'config', '--format', 'json'], {
     env: { ...cleanEnv, ...overrides }, encoding: 'utf8', timeout: 10_000,
   })
 }
@@ -352,3 +352,43 @@ for (const filename of productionFiles) {
     assert.equal(services.app.environment.MEILISEARCH_API_KEY, cleanEnv.MEILISEARCH_MASTER_KEY)
   })
 }
+
+for (const filename of developmentFiles) {
+  test(`${filename}: renders with empty env (no .env / JWT_SECRET required) and wires app <-> mcp`, { skip: !dockerAvailable }, () => {
+    const result = spawnSync('docker', ['compose', '--project-directory', root, '--env-file', '/dev/null', '-f',
+      path.join(root, filename), 'config', '--format', 'json'], {
+      env: { PATH: process.env.PATH }, encoding: 'utf8', timeout: 10_000,
+    })
+    assert.equal(result.status, 0, `${filename} must render without .env: ${result.stderr}`)
+    const { services } = JSON.parse(result.stdout)
+    assert.equal(services.mcp.environment.JWT_SECRET, services.app.environment.JWT_SECRET)
+    assert.equal(services.mcp.image, services.app.image)
+    assert.equal(services.mcp.build, undefined, `${filename}: mcp should reuse app image without duplicating build`)
+    assert.equal(services.app.environment.MCP_URL, 'http://mcp:3001')
+    assert.equal(services.app.environment.MCP_SERVER_API_KEY_FILE, '/run/mcp-shared/mcp-api-key')
+    assert.equal(services.app.environment.OM_DEV_WITH_MCP, '0')
+    assert.ok(
+      (services.app.volumes ?? []).some((v) => v.source === 'mcp_shared' && v.target === '/run/mcp-shared' && v.read_only === true),
+      `${filename}: app must mount mcp_shared read-only`,
+    )
+  })
+}
+
+for (const filename of productionFiles) {
+  test(`${filename}: mcp shares app image and app wires MCP_URL, key file, and read-only mcp_shared volume`, { skip: !dockerAvailable }, () => {
+    const { services } = rendered(filename)
+    assert.equal(services.mcp.image, services.app.image)
+    assert.equal(services.mcp.build, undefined, `${filename}: mcp should reuse app image without duplicating build`)
+    assert.equal(services.app.environment.MCP_URL, 'http://mcp:3001')
+    assert.equal(services.app.environment.MCP_SERVER_API_KEY_FILE, '/run/mcp-shared/mcp-api-key')
+    assert.ok(
+      (services.app.volumes ?? []).some((v) => v.source === 'mcp_shared' && v.target === '/run/mcp-shared' && v.read_only === true),
+      `${filename}: app must mount mcp_shared read-only`,
+    )
+  })
+}
+
+test('standalone template mcp-entrypoint.sh works when app lives at /app without /app/apps/mercato', () => {
+  const script = fs.readFileSync(path.join(root, 'packages/create-app/template/docker/scripts/mcp-entrypoint.sh'), 'utf8')
+  assert.match(script, /if \[ -d \/app\/apps\/mercato \]; then\n\s+cd \/app\/apps\/mercato \|\| \{ sleep 60; continue; \}\n\s+else\n\s+cd \/app \|\| \{ sleep 60; continue; \}\n\s+fi/)
+})

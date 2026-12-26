@@ -2,35 +2,33 @@
 
 import * as React from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Loader2, CheckCircle2, XCircle, ChevronDown, ChevronRight, Server, Wrench, Eye, EyeOff, Database, Link2, Settings, Key, X } from 'lucide-react'
+import { Bot, Check, Loader2, CheckCircle2, XCircle, ChevronDown, ChevronRight, Server, Wrench, Database, Link2, Settings, Key, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { AI_ASSISTANT_LAUNCHER_OPEN_EVENT } from '@open-mercato/ui/ai/AiAssistantLauncher'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
-import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { isRuntimeOverrideConflict, writeRuntimeOverride } from '../lib/runtime-override-client'
-import { useAiAssistantVisibility } from '../../../frontend/hooks/useAiAssistantVisibility'
 import McpConfigDialog from './McpConfigDialog'
 import SessionKeyDialog from './SessionKeyDialog'
 import { McpExposureSection } from './McpExposureSection'
 
-type OpenCodeHealthResponse = {
+type AiAssistantHealthResponse = {
   status: 'ok' | 'error'
-  opencode?: {
+  healthy?: boolean
+  mcpHealth?: {
     healthy: boolean
-    version: string
+    status?: string
+    tools?: number
   }
-  mcp?: Record<string, { status: string; error?: string }>
   search?: {
     available: boolean
     driver: string | null
     url: string | null
   }
-  url: string
   mcpUrl: string
   message?: string
 }
@@ -87,15 +85,8 @@ type ToolInfo = {
   inputSchema: Record<string, unknown>
 }
 
-type AiAssistantSettingsPageClientProps = {
-  launchMode?: 'selector' | 'legacy'
-  showVisibilityControl?: boolean
-}
-
-const LEGACY_AI_ASSISTANT_OPEN_EVENT = 'om:open-ai-chat'
-
-async function fetchHealth(): Promise<OpenCodeHealthResponse> {
-  const result = await apiCall<OpenCodeHealthResponse>('/api/ai_assistant/health')
+async function fetchHealth(): Promise<AiAssistantHealthResponse> {
+  const result = await apiCall<AiAssistantHealthResponse>('/api/ai_assistant/health')
   if (!result.ok || !result.result) throw new Error('Failed to fetch health')
   return result.result
 }
@@ -407,21 +398,11 @@ function PerAgentOverrideList({
   )
 }
 
-function AiAssistantLauncherCard({
-  launchMode,
-  showVisibilityControl,
-}: {
-  launchMode: 'selector' | 'legacy'
-  showVisibilityControl: boolean
-}) {
+function AiAssistantLauncherCard() {
   const t = useT()
-  const { isEnabled, toggleEnabled, isLoaded } = useAiAssistantVisibility()
 
   const openAiAssistant = () => {
-    const eventName = launchMode === 'legacy'
-      ? LEGACY_AI_ASSISTANT_OPEN_EVENT
-      : AI_ASSISTANT_LAUNCHER_OPEN_EVENT
-    window.dispatchEvent(new CustomEvent(eventName))
+    window.dispatchEvent(new CustomEvent(AI_ASSISTANT_LAUNCHER_OPEN_EVENT))
   }
 
   return (
@@ -433,36 +414,13 @@ function AiAssistantLauncherCard({
             {t('ai_assistant.settings.visibilityTitle', 'AI Assistant')}
           </h2>
           <p className="text-sm text-muted-foreground">
-            {showVisibilityControl
-              ? isEnabled
-                ? t('ai_assistant.settings.visibilityEnabled', 'Visible in header with Cmd+J shortcut enabled.')
-                : t('ai_assistant.settings.visibilityDisabled', 'Hidden from header. Enable to show the button and Cmd+J shortcut.')
-              : t('ai_assistant.settings.launchDescription', 'Open the AI assistant from this page.')}
+            {t('ai_assistant.settings.launchDescription', 'Open the AI assistant from this page.')}
           </p>
         </div>
         <div className="flex items-center gap-4">
-          {showVisibilityControl ? (
-            <div className="flex items-center gap-3 rounded-md border bg-muted/30 px-4 py-2">
-              <span className="text-sm font-medium">
-                {t('ai_assistant.settings.visibilityToggleLabel', 'Visibility')}
-              </span>
-              {isEnabled ? (
-                <Eye className="size-4 text-muted-foreground" />
-              ) : (
-                <EyeOff className="size-4 text-muted-foreground" />
-              )}
-              <Switch
-                checked={isEnabled}
-                onCheckedChange={toggleEnabled}
-                disabled={!isLoaded}
-              />
-            </div>
-          ) : null}
           <Button type="button" onClick={openAiAssistant} size="default" className="gap-2">
             <Bot className="size-4" />
-            {launchMode === 'legacy'
-              ? t('ai_assistant.settings.openButton', 'Open AI Assistant')
-              : t('ai_assistant.settings.openSelectorButton', 'Open AI assistants')}
+            {t('ai_assistant.settings.openSelectorButton', 'Open AI assistants')}
           </Button>
         </div>
       </div>
@@ -470,13 +428,7 @@ function AiAssistantLauncherCard({
   )
 }
 
-function AiAssistantSettingsContent({
-  launchMode,
-  showVisibilityControl,
-}: {
-  launchMode: 'selector' | 'legacy'
-  showVisibilityControl: boolean
-}) {
+function AiAssistantSettingsContent() {
   const t = useT()
   const queryClient = useQueryClient()
   const [toolsExpanded, setToolsExpanded] = React.useState(false)
@@ -543,10 +495,7 @@ function AiAssistantSettingsContent({
         </p>
       </div>
 
-      <AiAssistantLauncherCard
-        launchMode={launchMode}
-        showVisibilityControl={showVisibilityControl}
-      />
+      <AiAssistantLauncherCard />
 
       {settings?.resolvedDefault?.baseURLBlocked ? (
         <Alert status="warning">
@@ -579,65 +528,16 @@ function AiAssistantSettingsContent({
             <Loader2 className="size-3 animate-spin text-muted-foreground" />
           ) : null}
         </div>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <div
-            className={`rounded-lg border-2 p-4 ${
-              health?.status === 'ok' && health.opencode?.healthy
-                ? 'border-status-success-border bg-status-success-bg'
-                : 'border-destructive/50 bg-destructive/5'
-            }`}
-          >
-            <div className="flex items-start justify-between">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <Server className="size-4 shrink-0 text-muted-foreground" />
-                  <p className="text-sm font-medium">OpenCode</p>
-                </div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {health?.status === 'ok' && health.opencode?.healthy ? (
-                    <span className="flex items-center gap-1 text-status-success-text">
-                      <CheckCircle2 className="size-3" />
-                      {t('ai_assistant.settings.connected', 'Connected')}
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1 text-destructive">
-                      <XCircle className="size-3" />
-                      {health?.message ?? t('ai_assistant.settings.disconnected', 'Disconnected')}
-                    </span>
-                  )}
-                </p>
-                {health?.opencode?.version ? (
-                  <p className="mt-1 text-xs text-muted-foreground">v{health.opencode.version}</p>
-                ) : null}
-                <p className="mt-1 truncate text-xs text-muted-foreground">
-                  {health?.url ?? t('ai_assistant.settings.notConfigured', 'Not configured')}
-                </p>
-              </div>
-              {health?.status === 'ok' && health.opencode?.healthy ? (
-                <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-status-success-bg text-status-success-icon">
-                  <svg className="size-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                  </svg>
-                </div>
-              ) : null}
-            </div>
-          </div>
-
+        <div className="grid gap-4 sm:grid-cols-2">
           {(() => {
-            const mcpConnected =
-              health?.mcp && Object.values(health.mcp).some((s) => s.status === 'connected')
-            const mcpConnecting =
-              health?.mcp && Object.values(health.mcp).some((s) => s.status === 'connecting')
-            const mcpError =
-              health?.mcp && Object.values(health.mcp).find((s) => s.error)?.error
+            const mcpConnected = health?.mcpHealth?.healthy === true
+            const mcpToolCount = health?.mcpHealth?.tools
             return (
               <div
                 className={`rounded-lg border-2 p-4 ${
                   mcpConnected
                     ? 'border-status-success-border bg-status-success-bg'
-                    : mcpConnecting
-                      ? 'border-status-warning-border bg-status-warning-bg'
-                      : 'border-destructive/50 bg-destructive/5'
+                    : 'border-destructive/50 bg-destructive/5'
                 }`}
               >
                 <div className="flex items-start justify-between">
@@ -652,27 +552,25 @@ function AiAssistantSettingsContent({
                           <CheckCircle2 className="size-3" />
                           {t('ai_assistant.settings.connected', 'Connected')}
                         </span>
-                      ) : mcpConnecting ? (
-                        <span className="flex items-center gap-1 text-status-warning-text">
-                          <Loader2 className="size-3 animate-spin" />
-                          {t('ai_assistant.settings.connecting', 'Connecting...')}
-                        </span>
                       ) : (
                         <span className="flex items-center gap-1 text-destructive">
                           <XCircle className="size-3" />
-                          {mcpError ?? t('ai_assistant.settings.disconnected', 'Disconnected')}
+                          {t('ai_assistant.settings.disconnected', 'Disconnected')}
                         </span>
                       )}
                     </p>
+                    {typeof mcpToolCount === 'number' ? (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {mcpToolCount} {t('ai_assistant.settings.mcpToolsCount', 'tools')}
+                      </p>
+                    ) : null}
                     <p className="mt-1 truncate text-xs text-muted-foreground">
                       {health?.mcpUrl ?? t('ai_assistant.settings.notConfigured', 'Not configured')}
                     </p>
                   </div>
                   {mcpConnected ? (
                     <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-status-success-bg text-status-success-icon">
-                      <svg className="size-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                      </svg>
+                      <Check className="size-3" strokeWidth={3} />
                     </div>
                   ) : null}
                 </div>
@@ -712,9 +610,7 @@ function AiAssistantSettingsContent({
               </div>
               {health?.search?.available ? (
                 <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-status-success-bg text-status-success-icon">
-                  <svg className="size-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                  </svg>
+                  <Check className="size-3" strokeWidth={3} />
                 </div>
               ) : null}
             </div>
@@ -894,16 +790,8 @@ function AiAssistantSettingsContent({
   )
 }
 
-export function AiAssistantSettingsPageClient({
-  launchMode = 'selector',
-  showVisibilityControl = false,
-}: AiAssistantSettingsPageClientProps) {
-  return (
-    <AiAssistantSettingsContent
-      launchMode={launchMode}
-      showVisibilityControl={showVisibilityControl}
-    />
-  )
+export function AiAssistantSettingsPageClient() {
+  return <AiAssistantSettingsContent />
 }
 
 export default AiAssistantSettingsPageClient
