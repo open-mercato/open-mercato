@@ -182,5 +182,72 @@ describe('communication_channels message-channel-payload enricher', () => {
 
       expect(payload.channelMetadata.bcc).toEqual(['hidden@example.com'])
     })
+
+    it('redacts case-variant BCC keys and nested headers.Bcc for non-authors', async () => {
+      findWithDecryptionMock.mockResolvedValue([{
+        ...legacyLink(),
+        channelMetadata: {
+          to: ['a@example.com'],
+          Bcc: ['upper@example.com'],
+          headers: { Subject: 'Quote', Bcc: 'header-bcc@example.com', 'X-Trace': 'ok' },
+        },
+      }])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'author-1')
+      const payload = out._channelPayload as { channelMetadata: Record<string, unknown> }
+
+      expect(payload.channelMetadata).toEqual({
+        to: ['a@example.com'],
+        headers: { Subject: 'Quote', 'X-Trace': 'ok' },
+      })
+      expect(JSON.stringify(out)).not.toContain('upper@example.com')
+      expect(JSON.stringify(out)).not.toContain('header-bcc@example.com')
+    })
+
+    it('redacts array-formatted BCC headers and nested bcc fields for non-authors', async () => {
+      findWithDecryptionMock.mockResolvedValue([{
+        ...legacyLink(),
+        channelMetadata: {
+          to: ['a@example.com'],
+          envelope: { to: ['a@example.com'], bcc: ['nested-bcc@example.com'] },
+          headers: [
+            { name: 'Subject', value: 'Quote' },
+            { name: 'Bcc', value: 'array-bcc@example.com' },
+            ['BCC', 'tuple-bcc@example.com'],
+          ],
+        },
+      }])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'author-1')
+      const payload = out._channelPayload as { channelMetadata: Record<string, unknown> }
+
+      expect(payload.channelMetadata).toEqual({
+        to: ['a@example.com'],
+        envelope: { to: ['a@example.com'] },
+        headers: [{ name: 'Subject', value: 'Quote' }],
+      })
+      expect(JSON.stringify(out)).not.toContain('nested-bcc@example.com')
+      expect(JSON.stringify(out)).not.toContain('array-bcc@example.com')
+      expect(JSON.stringify(out)).not.toContain('tuple-bcc@example.com')
+    })
+
+    it('redacts BCC on inbound links even when sender_user_id matches the viewer (technical sender)', async () => {
+      findWithDecryptionMock.mockResolvedValue([{
+        ...legacyLink(),
+        direction: 'inbound',
+        channelPayload: { text: 'Hi', bcc: [{ address: 'payload-bcc@example.com' }] },
+      }])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'user-1')
+      const payload = out._channelPayload as {
+        channelMetadata: Record<string, unknown>
+        channelPayload: Record<string, unknown>
+      }
+
+      expect(payload.channelMetadata).toEqual({ to: ['a@example.com'], cc: ['c@example.com'], subject: 'Quote' })
+      expect(payload.channelPayload).toEqual({ text: 'Hi' })
+      expect(JSON.stringify(out)).not.toContain('hidden@example.com')
+      expect(JSON.stringify(out)).not.toContain('payload-bcc@example.com')
+    })
   })
 })

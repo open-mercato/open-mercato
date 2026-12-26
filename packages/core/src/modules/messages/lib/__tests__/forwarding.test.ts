@@ -1,4 +1,5 @@
-import { buildForwardThreadSlice } from '../forwarding'
+import { buildForwardPreviewFromThreadSlice, buildForwardThreadSlice } from '../forwarding'
+import { User } from '../../../auth/data/entities'
 import { Message, MessageRecipient } from '../../data/entities'
 
 describe('buildForwardThreadSlice', () => {
@@ -154,5 +155,93 @@ describe('buildForwardThreadSlice', () => {
       anchor,
     )
     expect(participantOnly).toEqual([])
+  })
+})
+
+describe('buildForwardPreviewFromThreadSlice — BCC redaction (#13961)', () => {
+  const tenantId = 'tenant-1'
+  const organizationId = 'org-1'
+  const senderId = 'user-sender'
+  const toId = 'user-to'
+  const ccId = 'user-cc'
+  const bccId = 'user-bcc'
+
+  const baseMessage = {
+    id: 'msg-1',
+    senderUserId: senderId,
+    subject: 'Confidential topic',
+    body: 'Original body',
+    sentAt: new Date('2026-02-01T10:00:00Z'),
+    createdAt: new Date('2026-02-01T10:00:00Z'),
+  } as unknown as Message
+
+  const allUsers = [
+    { id: senderId, name: 'Alice Sender', email: 'alice@example.com' },
+    { id: toId, name: 'Bob To', email: 'bob@example.com' },
+    { id: ccId, name: 'Carol Cc', email: 'carol@example.com' },
+    { id: bccId, name: 'Dave Bcc', email: 'secret-bcc@example.com' },
+  ]
+
+  it('excludes BCC recipients from forward preview query and rendered To line', async () => {
+    const findMock = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === MessageRecipient) {
+        // Deliberately return a BCC row even if the mock does not evaluate `$ne`,
+        // proving both the query predicate and the defensive filter hold.
+        return [
+          { messageId: 'msg-1', recipientUserId: toId, recipientType: 'to', deletedAt: null },
+          { messageId: 'msg-1', recipientUserId: ccId, recipientType: 'cc', deletedAt: null },
+          { messageId: 'msg-1', recipientUserId: bccId, recipientType: 'bcc', deletedAt: null },
+        ]
+      }
+      if (entity === User) {
+        const ids = (where as { id?: { $in?: string[] } }).id?.$in ?? []
+        return allUsers.filter((user) => ids.includes(user.id))
+      }
+      return []
+    })
+
+    const preview = await buildForwardPreviewFromThreadSlice(
+      { find: findMock } as never,
+      { tenantId, organizationId, userId: toId },
+      baseMessage,
+      [baseMessage],
+    )
+
+    expect(findMock).toHaveBeenCalledWith(MessageRecipient, {
+      messageId: { $in: ['msg-1'] },
+      recipientType: { $ne: 'bcc' },
+      deletedAt: null,
+    })
+    expect(preview.subject).toBe('Fwd: Confidential topic')
+    expect(preview.body).toContain('To: Bob To <bob@example.com>, Carol Cc <carol@example.com>')
+    expect(preview.body).not.toContain('Dave Bcc')
+    expect(preview.body).not.toContain('secret-bcc@example.com')
+    expect(preview.body).not.toContain(bccId)
+  })
+
+  it('renders To: - when a message only had BCC recipients', async () => {
+    const findMock = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === MessageRecipient) {
+        return [
+          { messageId: 'msg-1', recipientUserId: bccId, recipientType: 'bcc', deletedAt: null },
+        ]
+      }
+      if (entity === User) {
+        const ids = (where as { id?: { $in?: string[] } }).id?.$in ?? []
+        return allUsers.filter((user) => ids.includes(user.id))
+      }
+      return []
+    })
+
+    const preview = await buildForwardPreviewFromThreadSlice(
+      { find: findMock } as never,
+      { tenantId, organizationId, userId: senderId },
+      baseMessage,
+      [baseMessage],
+    )
+
+    expect(preview.body).toContain('To: -')
+    expect(preview.body).not.toContain('secret-bcc@example.com')
+    expect(preview.body).not.toContain(bccId)
   })
 })
