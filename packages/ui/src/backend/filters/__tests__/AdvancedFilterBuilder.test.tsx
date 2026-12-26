@@ -273,3 +273,46 @@ describe('AdvancedFilterBuilder — multi-value picker', () => {
     expect(option.querySelector('[data-state="checked"]')).not.toBeNull()
   })
 })
+
+describe('AdvancedFilterBuilder — remote select options', () => {
+  it('lists options from loadOptions for select fields without static options', async () => {
+    const loadOptions = jest.fn().mockResolvedValue([
+      { value: 'north', label: 'North' },
+      { value: 'south', label: 'South' },
+    ])
+    const remoteFields = [{ key: 'cf_regions', label: 'Regions', type: 'select' as const, loadOptions }]
+    const tree = makeRuleTree({ field: 'cf_regions', operator: 'is_any_of', value: [] })
+    render(
+      <AdvancedFilterBuilder fields={remoteFields} value={tree} onChange={() => {}} onApply={() => {}} onClear={() => {}} />,
+    )
+    expect(loadOptions).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByTestId('multi-value-trigger'))
+    expect(await screen.findByRole('option', { name: /North/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /South/ })).toBeInTheDocument()
+  })
+
+  it('merges loaded options after static options without duplicates', async () => {
+    const loadOptions = jest.fn().mockResolvedValue([
+      { value: 'a', label: 'Active (remote)' },
+      { value: 'b', label: 'Blocked' },
+    ])
+    const mergedFields = [{ ...fields[1], loadOptions }]
+    const tree = makeRuleTree({ field: 'status', operator: 'is_any_of', value: [] })
+    render(
+      <AdvancedFilterBuilder fields={mergedFields} value={tree} onChange={() => {}} onApply={() => {}} onClear={() => {}} />,
+    )
+    fireEvent.click(screen.getByTestId('multi-value-trigger'))
+    expect(await screen.findByRole('option', { name: /Blocked/ })).toBeInTheDocument()
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Active', 'Blocked'])
+  })
+
+  it('does not call loadOptions for non-select fields', () => {
+    const loadOptions = jest.fn().mockResolvedValue([])
+    const textFields = [{ key: 'name', label: 'Name', type: 'text' as const, loadOptions }]
+    const tree = makeRuleTree({ field: 'name', operator: 'contains', value: '' })
+    render(
+      <AdvancedFilterBuilder fields={textFields} value={tree} onChange={() => {}} onApply={() => {}} onClear={() => {}} />,
+    )
+    expect(loadOptions).not.toHaveBeenCalled()
+  })
+})
