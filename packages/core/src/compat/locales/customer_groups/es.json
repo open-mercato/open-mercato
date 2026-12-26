@@ -331,6 +331,7 @@
   "customer_groups.groups.personTab.explainTerms.listLabel": "Condiciones comerciales resueltas",
   "customer_groups.groups.personTab.explainTerms.loading": "Cargando condiciones resueltas…",
   "customer_groups.groups.personTab.explainTerms.notSet": "Sin definir",
+  "customer_groups.groups.personTab.explainTerms.scope": "Estas condiciones solo corresponden a este registro. Si el comprador es una persona, Ventas también tiene en cuenta los grupos de su empresa principal.",
   "customer_groups.groups.personTab.explainTerms.tenantDefault": "Valor predeterminado del inquilino",
   "customer_groups.groups.personTab.explainTerms.title": "Explicar condiciones",
   "customer_groups.groups.personTab.explainTerms.value.approvalPolicy.both": "Comprador y comerciante",

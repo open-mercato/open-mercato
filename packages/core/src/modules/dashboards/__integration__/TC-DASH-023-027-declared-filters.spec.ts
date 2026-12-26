@@ -147,12 +147,18 @@ test.describe('TC-DASH-023 to 027: declared dashboard filters', () => {
         'no deal was created in March 2031',
       ).toBe(0)
 
+      expect(
+        await countDeals(request, adminToken, dealIds, { dateRange: { field: 'closedAt', ...march } }),
+        'a forecast date alone does not count as a realized close',
+      ).toBe(0)
+
       const catalogResponse = await apiRequest(request, 'GET', API.catalog, { token: adminToken })
       expect(catalogResponse.status()).toBe(200)
       const catalog = await readJsonSafe<CatalogBody>(catalogResponse)
       const deals = catalog?.entities?.find((entity) => entity.entityType === 'customers:deals')
       expect(deals?.dateFields?.map(({ field, isDefault }) => ({ field, isDefault }))).toEqual([
         { field: 'createdAt', isDefault: true },
+        { field: 'closedAt', isDefault: false },
         { field: 'expectedCloseAt', isDefault: false },
       ])
     } finally {
