@@ -1,8 +1,6 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { mapRenamedFeatureList } from '@open-mercato/shared/lib/modules/renamed-modules'
-import { isAclFeatureRemoved } from '@open-mercato/shared/security/featurePolicy'
-import { hasAllFeatures } from '@open-mercato/shared/security/features'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import {
   CustomerRole,
   CustomerRoleAcl,
@@ -118,12 +116,11 @@ export function isPortalAdminRoleSlug(
 }
 
 function normalizePortalFeaturesForCeiling(features: readonly string[] | undefined): string[] {
-  const raw = Array.isArray(features)
+  return Array.isArray(features)
     ? features
         .filter((feature): feature is string => typeof feature === 'string' && feature.trim().length > 0)
         .map((feature) => feature.trim())
     : []
-  return mapRenamedFeatureList(raw).filter((feature) => !isAclFeatureRemoved(feature))
 }
 
 export function mergePortalAcls(
@@ -251,5 +248,8 @@ export function hasPortalCallerPrivilegeCeilingOverTarget(
   if (targetFeatures.includes('*')) {
     return callerFeatures.includes('*')
   }
-  return hasAllFeatures(callerFeatures, targetFeatures)
+  return authorizeFeatures(targetFeatures, {
+    grantedFeatures: callerFeatures,
+    unrestricted: false,
+  })
 }
