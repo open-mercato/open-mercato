@@ -15,7 +15,7 @@ import {
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
-export const integrationMeta = { dependsOnModules: ['messages'] }
+export const integrationMeta = { dependsOnModules: ['attachments', 'messages'] }
 
 /**
  * TC-CHANNEL-EMAIL-HUB-007 — send-as-user delivers attachments (#7098, #6261).
