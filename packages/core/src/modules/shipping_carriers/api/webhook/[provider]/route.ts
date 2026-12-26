@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -33,6 +34,18 @@ const shippingCarrierWebhookRateLimitConfig = {
   points: 60,
   duration: 60,
   keyPrefix: 'shipping_carriers:webhook',
+}
+
+const shippingCarrierUnverifiedWebhookRateLimitConfig = {
+  points: 60,
+  duration: 60,
+  keyPrefix: 'shipping_carriers:webhook:unverified',
+}
+
+const shippingCarrierVerifiedWebhookRateLimitConfig = {
+  points: 60,
+  duration: 60,
+  keyPrefix: 'shipping_carriers:webhook:verified',
 }
 
 function readCarrierShipmentId(payload: Record<string, unknown> | null): string | null {
@@ -79,6 +92,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
   const payload = await readJsonSafe<Record<string, unknown>>(rawBody)
   const carrierShipmentId = (payload ? adapter.extractWebhookShipmentId?.(payload) : null) || readCarrierShipmentId(payload)
 
+  let shouldChargeUnverified = false
   try {
     // The webhook endpoint is unauthenticated. Tenant/organization scope MUST come from a
     // CarrierShipment whose per-tenant credentials successfully verify the inbound
@@ -100,6 +114,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
       : []
 
     if (candidates.length > MAX_WEBHOOK_CANDIDATES) {
+      shouldChargeUnverified = true
       throw new Error('[internal] Webhook verification failed: candidate limit exceeded')
     }
 
@@ -144,6 +159,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     }
 
     if (verifiedMatches.length > 1) {
+      shouldChargeUnverified = true
       throw new Error('[internal] Webhook verification failed: multiple matching shipments')
     }
 
@@ -155,8 +171,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
       )
     }
     if (!match) {
+      shouldChargeUnverified = true
       throw lastVerificationError ?? new Error('Webhook verification failed: no matching shipment')
     }
+
+    const verifiedRateLimitResponse = await checkVerifiedWebhookRateLimit(
+      container,
+      req,
+      providerKey,
+      match.scope,
+      match.shipment.id,
+    )
+    if (verifiedRateLimitResponse) return verifiedRateLimitResponse
 
     await queue.enqueue({
       providerKey,
@@ -168,8 +194,23 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     return NextResponse.json({ received: true, queued: true }, { status: 202 })
   } catch (error: unknown) {
     logger.warn('Webhook verification failed', { providerKey, err: error })
+    if (shouldChargeUnverified) {
+      const unverifiedRateLimitResponse = await checkUnverifiedWebhookRateLimit(container, req, providerKey)
+      if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
+    }
     return NextResponse.json({ error: WEBHOOK_VERIFICATION_FAILED }, { status: 401 })
   }
+}
+
+function buildVerifiedWebhookBucketKey(
+  providerKey: string,
+  scope: { organizationId: string; tenantId: string },
+  shipmentId: string,
+): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([scope.tenantId, scope.organizationId, shipmentId]))
+    .digest('hex')
+  return `${providerKey}:${digest}`
 }
 
 async function checkProviderWebhookRateLimit(
@@ -179,7 +220,37 @@ async function checkProviderWebhookRateLimit(
 ): Promise<NextResponse | null> {
   return enforceIpRateLimit(req, shippingCarrierWebhookRateLimitConfig, {
     container,
-    key: (clientIp) => `${providerKey}:${clientIp ?? 'unknown'}`,
+    key: (clientIp) => (clientIp ? `${providerKey}:${clientIp}` : null),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'shipping_carriers',
+    telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+  })
+}
+
+async function checkUnverifiedWebhookRateLimit(
+  container: { resolve: (name: string) => unknown },
+  req: Request,
+  providerKey: string,
+): Promise<NextResponse | null> {
+  return enforceIpRateLimit(req, shippingCarrierUnverifiedWebhookRateLimitConfig, {
+    container,
+    key: (clientIp) => (clientIp ? null : providerKey),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'shipping_carriers',
+    telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+  })
+}
+
+async function checkVerifiedWebhookRateLimit(
+  container: { resolve: (name: string) => unknown },
+  req: Request,
+  providerKey: string,
+  scope: { organizationId: string; tenantId: string },
+  shipmentId: string,
+): Promise<NextResponse | null> {
+  return enforceIpRateLimit(req, shippingCarrierVerifiedWebhookRateLimitConfig, {
+    container,
+    key: (clientIp) => (clientIp ? null : buildVerifiedWebhookBucketKey(providerKey, scope, shipmentId)),
     errorMessage: RATE_LIMIT_ERROR_FALLBACK,
     telemetryModule: 'shipping_carriers',
     telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
@@ -198,6 +269,7 @@ export const openApi = {
         { status: 401, description: 'Signature verification failed' },
         { status: 413, description: 'Webhook payload too large' },
         { status: 404, description: 'Unknown provider' },
+        { status: 429, description: 'Too many webhook requests' },
         { status: 503, description: 'Carrier credentials temporarily unavailable; retry after the Retry-After delay' },
       ],
     },

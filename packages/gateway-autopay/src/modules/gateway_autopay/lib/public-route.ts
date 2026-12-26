@@ -1,7 +1,7 @@
+import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
-import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { enforceIpRateLimit, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { GatewayTransaction } from '@open-mercato/core/modules/payment_gateways/data/entities'
 import {
   LAUNCH_PAGE_CONTENT_SECURITY_POLICY,
@@ -19,29 +19,77 @@ const publicRouteRateLimit = {
   keyPrefix: 'gateway_autopay:public',
 }
 
-type Resolver = { resolve: (name: string) => unknown }
+const publicRouteUnverifiedRateLimit = {
+  points: 60,
+  duration: 60,
+  keyPrefix: 'gateway_autopay:public:unverified',
+}
 
-function tryResolve<T>(container: Resolver, name: string): T | null {
-  try {
-    return container.resolve(name) as T
-  } catch {
-    return null
-  }
+const publicRouteVerifiedRateLimit = {
+  points: 60,
+  duration: 60,
+  keyPrefix: 'gateway_autopay:public:verified',
+}
+
+type Resolver = { resolve: (name: string) => unknown }
+type PublicRouteKind = 'launch' | 'return'
+type PublicRouteTransactionScope = {
+  id: string
+  tenantId: string
+  organizationId: string
+}
+
+function buildVerifiedPublicBucketKey(
+  route: PublicRouteKind,
+  transaction: PublicRouteTransactionScope,
+): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([transaction.tenantId, transaction.organizationId, transaction.id]))
+    .digest('hex')
+  return `${route}:${digest}`
 }
 
 export async function limitPublicRequest(
   container: Resolver,
   req: Request,
-  route: 'launch' | 'return',
+  route: PublicRouteKind,
 ): Promise<Response | null> {
-  const rateLimiterService = tryResolve<RateLimiterService>(container, 'rateLimiterService')
-  if (!rateLimiterService) return null
-  return checkRateLimit(
-    rateLimiterService,
-    publicRouteRateLimit,
-    `${route}:${getClientIp(req, rateLimiterService.trustProxyDepth) ?? 'unknown'}`,
-    RATE_LIMIT_ERROR_FALLBACK,
-  )
+  return enforceIpRateLimit(req, publicRouteRateLimit, {
+    container,
+    key: (clientIp) => (clientIp ? `${route}:${clientIp}` : null),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'gateway_autopay',
+    telemetryCode: 'gateway_autopay.public_rate_limit_failed',
+  })
+}
+
+export async function limitUnverifiedPublicRequest(
+  container: Resolver,
+  req: Request,
+  route: PublicRouteKind,
+): Promise<Response | null> {
+  return enforceIpRateLimit(req, publicRouteUnverifiedRateLimit, {
+    container,
+    key: (clientIp) => (clientIp ? null : route),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'gateway_autopay',
+    telemetryCode: 'gateway_autopay.public_rate_limit_failed',
+  })
+}
+
+export async function limitVerifiedPublicRequest(
+  container: Resolver,
+  req: Request,
+  route: PublicRouteKind,
+  transaction: PublicRouteTransactionScope,
+): Promise<Response | null> {
+  return enforceIpRateLimit(req, publicRouteVerifiedRateLimit, {
+    container,
+    key: (clientIp) => (clientIp ? null : buildVerifiedPublicBucketKey(route, transaction)),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'gateway_autopay',
+    telemetryCode: 'gateway_autopay.public_rate_limit_failed',
+  })
 }
 
 /**

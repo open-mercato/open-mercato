@@ -15,6 +15,8 @@ import {
   findAutopayCandidates,
   htmlResponse,
   limitPublicRequest,
+  limitUnverifiedPublicRequest,
+  limitVerifiedPublicRequest,
   messageResponse,
   readTransactionMetadata,
 } from '../../lib/public-route'
@@ -44,7 +46,11 @@ export async function GET(req: Request) {
   const params = new URL(req.url).searchParams
   const orderId = params.get('o') ?? ''
   const token = params.get('t') ?? ''
-  if (!isWellFormedOrderId(orderId) || !isWellFormedLaunchToken(token)) return unavailable(404)
+  if (!isWellFormedOrderId(orderId) || !isWellFormedLaunchToken(token)) {
+    const unverifiedLimited = await limitUnverifiedPublicRequest(container, req, 'launch')
+    if (unverifiedLimited) return unverifiedLimited
+    return unavailable(404)
+  }
 
   try {
     const em = container.resolve('em') as EntityManager
@@ -52,9 +58,15 @@ export async function GET(req: Request) {
     const matches = candidates.filter((candidate) => (
       launchGrantMatches(readTransactionMetadata(candidate).launch, token)
     ))
-    if (matches.length !== 1) return unavailable(404)
+    if (matches.length !== 1) {
+      const unverifiedLimited = await limitUnverifiedPublicRequest(container, req, 'launch')
+      if (unverifiedLimited) return unverifiedLimited
+      return unavailable(404)
+    }
 
     const [transaction] = matches
+    const verifiedLimited = await limitVerifiedPublicRequest(container, req, 'launch', transaction)
+    if (verifiedLimited) return verifiedLimited
     if (transaction.unifiedStatus !== 'pending') return unavailable(404)
 
     const form = readFormPost(readTransactionMetadata(transaction).formPost)

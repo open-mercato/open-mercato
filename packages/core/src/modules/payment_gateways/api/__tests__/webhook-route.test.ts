@@ -923,4 +923,223 @@ describe('payment gateway webhook route security', () => {
       })
     })
   })
+
+  describe('rate-limit isolation when no trusted client IP exists (#13897)', () => {
+    const acceptedEvent = { eventType: 'payment.captured', eventId: 'evt_1', data: {}, idempotencyKey: 'evt_1' }
+    let consoleSpies: jest.SpyInstance[] = []
+
+    function installStatefulRateLimiter(trustProxyDepth: number) {
+      const counts = new Map<string, number>()
+      mockRateLimiterService.trustProxyDepth = trustProxyDepth
+      mockRateLimiterService.consume.mockImplementation(
+        async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+          const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+          const nextCount = (counts.get(bucketKey) ?? 0) + 1
+          counts.set(bucketKey, nextCount)
+          const allowed = nextCount <= config.points
+          return {
+            allowed,
+            remainingPoints: Math.max(0, config.points - nextCount),
+            msBeforeNext: allowed ? 0 : config.duration * 1000,
+            consumedPoints: nextCount,
+          }
+        },
+      )
+      return counts
+    }
+
+    beforeEach(() => {
+      ;(processPaymentGatewayWebhookJob as jest.Mock).mockResolvedValue(undefined)
+      consoleSpies = (['info', 'warn', 'error'] as const).map((method) =>
+        jest.spyOn(console, method).mockImplementation(() => undefined),
+      )
+    })
+
+    afterEach(() => {
+      mockRateLimiterService.trustProxyDepth = 1
+      consoleSpies.forEach((spy) => spy.mockRestore())
+    })
+
+    test('accepts a valid webhook at trustProxyDepth=0 after 60+ unsigned requests and isolates other providers', async () => {
+      const counts = installStatefulRateLimiter(0)
+      const validHandler = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') {
+          throw new Error('bad signature')
+        }
+        return acceptedEvent
+      })
+      ;(getWebhookHandler as jest.Mock).mockImplementation((provider: string) => {
+        if (provider === 'stripe' || provider === 'tpay') {
+          return {
+            handler: validHandler,
+            readSessionIdHint: (payload: Record<string, unknown> | null) =>
+              typeof payload?.session === 'string' ? payload.session : null,
+          }
+        }
+        return undefined
+      })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { providerSessionId?: string }) => {
+          if (where.providerSessionId === 'sess_valid') {
+            return [{
+              id: 'txn_valid',
+              paymentId: '11111111-1111-4111-8111-111111111111',
+              providerSessionId: 'sess_valid',
+              amount: '100.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_1',
+              tenantId: 'tenant_1',
+            }]
+          }
+          return []
+        },
+      )
+
+      // 60 unsigned requests hit the unverified bucket and return 401.
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await POST(
+          createMockRequest('{"session":"sess_valid"}', {
+            'x-forwarded-for': `198.51.100.${(attempt % 200) + 1}`,
+          }),
+          { params: { provider: 'stripe' } },
+        )
+        expect(res.status).toBe(401)
+      }
+
+      // 61st unsigned request on the same provider is throttled.
+      const throttledUnsigned = await POST(
+        createMockRequest('{"session":"sess_valid"}', { 'x-forwarded-for': '198.51.100.250' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(throttledUnsigned.status).toBe(429)
+      expect(throttledUnsigned.headers.get('retry-after')).toBe('60')
+
+      // Control: another provider has its own isolated unverified bucket and still answers 401.
+      const otherProviderUnsigned = await POST(
+        createMockRequest('{"session":"sess_unknown"}'),
+        { params: { provider: 'tpay' } },
+      )
+      expect(otherProviderUnsigned.status).toBe(401)
+
+      // Valid signed webhook on the flooded provider MUST still be accepted.
+      const validResponse = await POST(
+        createMockRequest('{"session":"sess_valid"}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(validResponse.status).toBe(202)
+      expect(processPaymentGatewayWebhookJob).toHaveBeenCalledTimes(1)
+      expect(counts.has('payment_gateways:webhook:stripe:unknown')).toBe(false)
+    })
+
+    test('isolates verified transaction buckets across tenants at trustProxyDepth=0', async () => {
+      installStatefulRateLimiter(0)
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler: jest.fn().mockResolvedValue(acceptedEvent),
+        readSessionIdHint: (payload: Record<string, unknown> | null) =>
+          typeof payload?.session === 'string' ? payload.session : null,
+      })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { providerSessionId?: string }) => {
+          if (where.providerSessionId === 'sess_a') {
+            return [{
+              id: 'txn_a',
+              paymentId: '11111111-1111-4111-8111-111111111111',
+              providerSessionId: 'sess_a',
+              amount: '10.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_a',
+              tenantId: 'tenant_a',
+            }]
+          }
+          if (where.providerSessionId === 'sess_b') {
+            return [{
+              id: 'txn_b',
+              paymentId: '22222222-2222-4222-8222-222222222222',
+              providerSessionId: 'sess_b',
+              amount: '20.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_b',
+              tenantId: 'tenant_b',
+            }]
+          }
+          return []
+        },
+      )
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await POST(createMockRequest('{"session":"sess_a"}'), { params: { provider: 'stripe' } })
+        expect(res.status).toBe(202)
+      }
+
+      const throttledTenantA = await POST(createMockRequest('{"session":"sess_a"}'), { params: { provider: 'stripe' } })
+      expect(throttledTenantA.status).toBe(429)
+      expect(processPaymentGatewayWebhookJob).toHaveBeenCalledTimes(60)
+
+      const tenantBResponse = await POST(createMockRequest('{"session":"sess_b"}'), { params: { provider: 'stripe' } })
+      expect(tenantBResponse.status).toBe(202)
+      expect(processPaymentGatewayWebhookJob).toHaveBeenCalledTimes(61)
+    })
+
+    test('still enforces pre-body IP rate limiting when trustProxyDepth=1 and client IP is present', async () => {
+      installStatefulRateLimiter(1)
+      const handler = jest.fn().mockResolvedValue(acceptedEvent)
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler,
+        readSessionIdHint: () => 'sess_1',
+      })
+      ;(findWithDecryption as jest.Mock).mockResolvedValue([])
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await POST(
+          createMockRequest('{"session":"sess_1"}', { 'x-forwarded-for': '203.0.113.9' }),
+          { params: { provider: 'stripe' } },
+        )
+        expect(res.status).toBe(401)
+      }
+
+      ;(findWithDecryption as jest.Mock).mockClear()
+      const limited = await POST(
+        createMockRequest('{"session":"sess_1"}', { 'x-forwarded-for': '203.0.113.9' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(limited.status).toBe(429)
+      expect(findWithDecryption).not.toHaveBeenCalled()
+
+      const otherIp = await POST(
+        createMockRequest('{"session":"sess_1"}', { 'x-forwarded-for': '203.0.113.10' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(otherIp.status).toBe(401)
+    })
+
+    test('does not charge the unverified bucket on verification_unavailable, processing_failed, or 413', async () => {
+      const counts = installStatefulRateLimiter(0)
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler: jest.fn().mockRejectedValue(new WebhookVerificationUnavailableError()),
+        readSessionIdHint: () => 'sess_1',
+        maxBodyBytes: 8,
+      })
+      ;(findWithDecryption as jest.Mock).mockResolvedValue([{
+        id: 'txn_1',
+        paymentId: '11111111-1111-4111-8111-111111111111',
+        providerSessionId: 'sess_1',
+        amount: '10.0000',
+        currencyCode: 'USD',
+        organizationId: 'org_1',
+        tenantId: 'tenant_1',
+      }])
+
+      const unavailableRes = await POST(createMockRequest('{}'), { params: { provider: 'stripe' } })
+      expect(unavailableRes.status).toBe(401)
+
+      const tooLargeRes = await POST(createMockRequest('{"session":"too-large-payload"}'), { params: { provider: 'stripe' } })
+      expect(tooLargeRes.status).toBe(413)
+
+      ;(findWithDecryption as jest.Mock).mockRejectedValueOnce(new Error('db down'))
+      const lookupFailedRes = await POST(createMockRequest('{}'), { params: { provider: 'stripe' } })
+      expect(lookupFailedRes.status).toBe(401)
+
+      expect(counts.size).toBe(0)
+    })
+  })
 })

@@ -1,0 +1,239 @@
+import { createHmac } from 'node:crypto'
+import { expect, test, type APIRequestContext } from '@playwright/test'
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  isolatedAppInstanceUnavailableReason,
+  startIsolatedAppInstance,
+  type IsolatedAppInstance,
+} from '@open-mercato/core/helpers/integration/appInstance'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { defaultDestination, defaultOrigin, defaultPackage } from './helpers/fixtures'
+
+export const integrationMeta = {
+  description: 'Shipping carrier webhook rate-limit isolation at trustProxyDepth=0 and per-IP enforcement at depth=1 (issue #13897)',
+  dependsOnModules: ['shipping_carriers'],
+}
+
+const unavailable = isolatedAppInstanceUnavailableReason()
+const MOCK_CARRIER_DEV_WEBHOOK_SECRET = 'open-mercato-mock-dev-carrier-webhook-secret'
+const MOCK_CARRIER_SIGNATURE_HEADER = 'x-mock-carrier-signature'
+
+function signCarrierWebhook(rawBody: string): string {
+  return createHmac('sha256', MOCK_CARRIER_DEV_WEBHOOK_SECRET).update(rawBody, 'utf-8').digest('hex')
+}
+
+async function createShipmentOnInstance(
+  request: APIRequestContext,
+  baseUrl: string,
+  token: string,
+): Promise<{ shipmentId: string; carrierShipmentId: string; trackingNumber: string }> {
+  const response = await request.post(`${baseUrl}/api/shipping-carriers/shipments`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    data: {
+      providerKey: 'mock_carrier',
+      orderId: crypto.randomUUID(),
+      origin: defaultOrigin(),
+      destination: defaultDestination(),
+      packages: [defaultPackage()],
+      serviceCode: 'standard',
+    },
+  })
+  expect(response.ok(), `Failed to create shipment: ${response.status()} ${await response.text()}`).toBeTruthy()
+  return response.json()
+}
+
+async function cleanupShipment(shipmentId: string | null): Promise<void> {
+  if (!shipmentId) return
+  await withClient(async (client) => {
+    await client.query('delete from carrier_shipments where id = $1', [shipmentId]).catch(() => undefined)
+  }).catch(() => undefined)
+}
+
+test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxyDepth=0', () => {
+  test.skip(unavailable !== null, unavailable ?? '')
+
+  let app: IsolatedAppInstance | null = null
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000)
+    app = await startIsolatedAppInstance({
+      env: {
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '0',
+        RATE_LIMIT_STRATEGY: 'memory',
+      },
+    })
+  })
+
+  test.afterAll(async () => {
+    await app?.stop()
+    app = null
+  })
+
+  test('accepts a valid carrier webhook after 60+ unsigned requests at trustProxyDepth=0 and isolates other carriers', async ({
+    request,
+  }) => {
+    test.slow()
+    if (!app) throw new Error('[internal] isolated app instance did not start')
+
+    let shipmentId: string | null = null
+
+    try {
+      const token = await getAuthToken(request)
+      const shipment = await createShipmentOnInstance(request, app.baseUrl, token)
+      shipmentId = shipment.shipmentId
+
+      const webhookUrl = `${app.baseUrl}/api/shipping-carriers/webhook/mock_carrier`
+      const payload = {
+        shipmentId: shipment.carrierShipmentId,
+        eventType: 'shipment.in_transit',
+        data: {
+          trackingNumber: shipment.trackingNumber,
+          status: 'in_transit',
+        },
+      }
+      const rawBody = JSON.stringify(payload)
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await request.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': `198.51.100.${(attempt % 200) + 1}`,
+          },
+          data: rawBody,
+        })
+        expect(res.status(), `unsigned attempt ${attempt + 1} should return 401`).toBe(401)
+      }
+
+      const throttledUnsigned = await request.post(webhookUrl, {
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': '198.51.100.250',
+        },
+        data: rawBody,
+      })
+      expect(throttledUnsigned.status(), '61st unsigned request should hit unverified bucket 429').toBe(429)
+      expect(throttledUnsigned.headers()['retry-after']).toMatch(/^[1-9]\d*$/)
+      expect(throttledUnsigned.headers()['x-ratelimit-limit']).toBe('60')
+      expect(throttledUnsigned.headers()['x-ratelimit-remaining']).toBe('0')
+
+      // Control: another registered carrier stays isolated from mock_carrier's unverified bucket.
+      const providersRes = await request.get(`${app.baseUrl}/api/shipping-carriers/providers`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      const providersBody = await readJsonSafe<{ providers?: Array<{ providerKey?: string }> }>(providersRes)
+      const otherCarrier = providersBody?.providers?.find(
+        (entry) => typeof entry.providerKey === 'string' && entry.providerKey !== 'mock_carrier',
+      )?.providerKey
+      if (otherCarrier) {
+        const otherRes = await request.post(`${app.baseUrl}/api/shipping-carriers/webhook/${otherCarrier}`, {
+          headers: { 'Content-Type': 'application/json' },
+          data: JSON.stringify({ shipmentId: 'unsigned-isolation-probe' }),
+        })
+        expect(
+          otherRes.status(),
+          `carrier ${otherCarrier} must not be rate limited by mock_carrier's unsigned flood`,
+        ).not.toBe(429)
+        expect(otherRes.status()).not.toBe(404)
+      }
+
+      // Valid signed webhook MUST still be accepted after the unsigned flood.
+      const validRes = await request.post(webhookUrl, {
+        headers: {
+          'Content-Type': 'application/json',
+          [MOCK_CARRIER_SIGNATURE_HEADER]: signCarrierWebhook(rawBody),
+        },
+        data: rawBody,
+      })
+      expect(validRes.status(), await validRes.text()).toBe(202)
+      expect(await readJsonSafe(validRes)).toEqual({ received: true, queued: true })
+    } finally {
+      await cleanupShipment(shipmentId)
+    }
+  })
+})
+
+test.describe('TC-SHIP-13897: carrier webhook IP rate limiting at trustProxyDepth=1', () => {
+  test.skip(unavailable !== null, unavailable ?? '')
+
+  let app: IsolatedAppInstance | null = null
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000)
+    app = await startIsolatedAppInstance({
+      env: {
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '1',
+        RATE_LIMIT_STRATEGY: 'memory',
+      },
+    })
+  })
+
+  test.afterAll(async () => {
+    await app?.stop()
+    app = null
+  })
+
+  test('continues to enforce per-IP pre-body rate limiting when trustProxyDepth=1', async ({ request }) => {
+    test.slow()
+    if (!app) throw new Error('[internal] isolated app instance did not start')
+
+    let shipmentId: string | null = null
+
+    try {
+      const token = await getAuthToken(request)
+      const shipment = await createShipmentOnInstance(request, app.baseUrl, token)
+      shipmentId = shipment.shipmentId
+
+      const webhookUrl = `${app.baseUrl}/api/shipping-carriers/webhook/mock_carrier`
+      const ipA = '203.0.113.51'
+      const ipB = '203.0.113.52'
+      const rawBody = JSON.stringify({
+        shipmentId: shipment.carrierShipmentId,
+        eventType: 'shipment.in_transit',
+        data: {
+          trackingNumber: shipment.trackingNumber,
+          status: 'in_transit',
+        },
+      })
+      const validSignature = signCarrierWebhook(rawBody)
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await request.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': ipA,
+          },
+          data: rawBody,
+        })
+        expect(res.status(), `IP A attempt ${attempt + 1} should return 401`).toBe(401)
+      }
+
+      const limitedSameIp = await request.post(webhookUrl, {
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': ipA,
+          [MOCK_CARRIER_SIGNATURE_HEADER]: validSignature,
+        },
+        data: rawBody,
+      })
+      expect(limitedSameIp.status(), 'exhausted trusted IP must be rate limited before verification').toBe(429)
+
+      const allowedOtherIp = await request.post(webhookUrl, {
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': ipB,
+          [MOCK_CARRIER_SIGNATURE_HEADER]: validSignature,
+        },
+        data: rawBody,
+      })
+      expect(allowedOtherIp.status(), 'a different trusted IP must remain allowed').toBe(202)
+    } finally {
+      await cleanupShipment(shipmentId)
+    }
+  })
+})

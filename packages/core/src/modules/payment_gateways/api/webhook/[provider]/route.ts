@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -47,7 +48,24 @@ const paymentGatewayWebhookRateLimitConfig = {
   keyPrefix: 'payment_gateways:webhook',
 }
 
+const paymentGatewayUnverifiedWebhookRateLimitConfig = {
+  points: 60,
+  duration: 60,
+  keyPrefix: 'payment_gateways:webhook:unverified',
+}
+
+const paymentGatewayVerifiedWebhookRateLimitConfig = {
+  points: 60,
+  duration: 60,
+  keyPrefix: 'payment_gateways:webhook:verified',
+}
+
 type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
+
+type WebhookReceiveResult = {
+  outcome: WebhookResponseOutcome
+  rateLimitResponse?: NextResponse | null
+}
 
 export async function POST(req: Request, { params }: { params: Promise<{ provider: string }> | { provider: string } }) {
   const resolvedParams = await params
@@ -59,12 +77,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
   }
 
   const rateLimitResponse = await checkProviderWebhookRateLimit(container, req, providerKey)
-  const outcome: WebhookResponseOutcome = rateLimitResponse
-    ? 'rate_limited'
+  const result: WebhookReceiveResult = rateLimitResponse
+    ? { outcome: 'rate_limited', rateLimitResponse }
     : await receiveWebhook(req, providerKey, registration, container)
-  const response = respond(registration, outcome, rateLimitResponse)
-  const logFields = { providerKey, outcome, status: response.status }
-  if (outcome === 'accepted') logger.info('Webhook handled', logFields)
+  const response = respond(registration, result.outcome, result.rateLimitResponse ?? null)
+  const logFields = { providerKey, outcome: result.outcome, status: response.status }
+  if (result.outcome === 'accepted') logger.info('Webhook handled', logFields)
   else logger.warn('Webhook handled', logFields)
   return response
 }
@@ -74,7 +92,16 @@ async function receiveWebhook(
   providerKey: string,
   registration: WebhookHandlerRegistration,
   container: RequestContainer,
-): Promise<WebhookResponseOutcome> {
+): Promise<WebhookReceiveResult> {
+  const rejectUnverified = async (
+    outcome: 'no_candidate' | 'verification_failed',
+  ): Promise<WebhookReceiveResult> => {
+    const rateLimitResponse = await checkUnverifiedWebhookRateLimit(container, req, providerKey)
+    return rateLimitResponse
+      ? { outcome: 'rate_limited', rateLimitResponse }
+      : { outcome }
+  }
+
   let rawBody: string | Buffer
   let bodyText: string
   try {
@@ -91,7 +118,7 @@ async function receiveWebhook(
       rawBody = bodyText
     }
   } catch (error) {
-    if (error instanceof WebhookBodyTooLargeError) return 'payload_too_large'
+    if (error instanceof WebhookBodyTooLargeError) return { outcome: 'payload_too_large' }
     throw error
   }
   const headers: Record<string, string> = {}
@@ -112,7 +139,7 @@ async function receiveWebhook(
     paymentIdHint = normalizePaymentIdHint(registration.readPaymentIdHint?.(payload, locatorContext))
   } catch (error: unknown) {
     reportWebhookError(error, 'payment_gateways.webhook_locator_failed')
-    return 'no_candidate'
+    return rejectUnverified('no_candidate')
   }
 
   try {
@@ -141,10 +168,10 @@ async function receiveWebhook(
         : []
     } catch (error: unknown) {
       reportWebhookError(error, 'payment_gateways.webhook_lookup_failed')
-      return 'processing_failed'
+      return { outcome: 'processing_failed' }
     }
 
-    if (candidates.length === 0) return 'no_candidate'
+    if (candidates.length === 0) return rejectUnverified('no_candidate')
 
     const verifiedMatches: Array<{
       transaction: GatewayTransaction
@@ -191,7 +218,7 @@ async function receiveWebhook(
         new Error('[internal] Webhook matched multiple verified candidates'),
         { module: 'payment_gateways', code: 'payment_gateways.webhook_ambiguous_candidates' },
       )
-      return 'verification_failed'
+      return rejectUnverified('verification_failed')
     }
 
     if (verificationUnavailable && verifiedMatches.length === 1) {
@@ -199,11 +226,26 @@ async function receiveWebhook(
         providerKey,
         candidateCount: candidates.length,
       })
-      return 'verification_unavailable'
+      return { outcome: 'verification_unavailable' }
     }
 
     const [match] = verifiedMatches
-    if (!match) return verificationUnavailable ? 'verification_unavailable' : 'verification_failed'
+    if (!match) {
+      return verificationUnavailable
+        ? { outcome: 'verification_unavailable' }
+        : rejectUnverified('verification_failed')
+    }
+
+    const verifiedRateLimitResponse = await checkVerifiedWebhookRateLimit(
+      container,
+      req,
+      providerKey,
+      match.scope,
+      match.transaction.id,
+    )
+    if (verifiedRateLimitResponse) {
+      return { outcome: 'rate_limited', rateLimitResponse: verifiedRateLimitResponse }
+    }
 
     const jobPayload = markQueueJobOrigin({
       providerKey,
@@ -230,13 +272,13 @@ async function receiveWebhook(
         module: 'payment_gateways',
         code: 'payment_gateways.webhook_processing_failed',
       })
-      return 'processing_failed'
+      return { outcome: 'processing_failed' }
     }
 
-    return 'accepted'
+    return { outcome: 'accepted' }
   } catch (error: unknown) {
     reportWebhookError(error, 'payment_gateways.webhook_unexpected_failure')
-    return 'verification_failed'
+    return { outcome: 'verification_failed' }
   }
 }
 
@@ -315,6 +357,17 @@ function normalizePaymentIdHint(value: unknown): string | null {
   return parsed.success ? parsed.data : null
 }
 
+function buildVerifiedWebhookBucketKey(
+  providerKey: string,
+  scope: { organizationId: string; tenantId: string },
+  transactionId: string,
+): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([scope.tenantId, scope.organizationId, transactionId]))
+    .digest('hex')
+  return `${providerKey}:${digest}`
+}
+
 async function checkProviderWebhookRateLimit(
   container: { resolve: (name: string) => unknown },
   req: Request,
@@ -322,7 +375,37 @@ async function checkProviderWebhookRateLimit(
 ): Promise<NextResponse | null> {
   return enforceIpRateLimit(req, paymentGatewayWebhookRateLimitConfig, {
     container,
-    key: (clientIp) => `${providerKey}:${clientIp ?? 'unknown'}`,
+    key: (clientIp) => (clientIp ? `${providerKey}:${clientIp}` : null),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'payment_gateways',
+    telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
+  })
+}
+
+async function checkUnverifiedWebhookRateLimit(
+  container: { resolve: (name: string) => unknown },
+  req: Request,
+  providerKey: string,
+): Promise<NextResponse | null> {
+  return enforceIpRateLimit(req, paymentGatewayUnverifiedWebhookRateLimitConfig, {
+    container,
+    key: (clientIp) => (clientIp ? null : providerKey),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'payment_gateways',
+    telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
+  })
+}
+
+async function checkVerifiedWebhookRateLimit(
+  container: { resolve: (name: string) => unknown },
+  req: Request,
+  providerKey: string,
+  scope: { organizationId: string; tenantId: string },
+  transactionId: string,
+): Promise<NextResponse | null> {
+  return enforceIpRateLimit(req, paymentGatewayVerifiedWebhookRateLimitConfig, {
+    container,
+    key: (clientIp) => (clientIp ? null : buildVerifiedWebhookBucketKey(providerKey, scope, transactionId)),
     errorMessage: RATE_LIMIT_ERROR_FALLBACK,
     telemetryModule: 'payment_gateways',
     telemetryCode: 'payment_gateways.webhook_rate_limit_failed',

@@ -15,6 +15,8 @@ import {
 import {
   findAutopayCandidates,
   limitPublicRequest,
+  limitUnverifiedPublicRequest,
+  limitVerifiedPublicRequest,
   messageResponse,
   readTransactionMetadata,
   redirectResponse,
@@ -118,7 +120,11 @@ export async function GET(req: Request) {
   if (limited) return limited
 
   const query = readReturnQuery(new URL(req.url).searchParams)
-  if (!query || !isWellFormedOrderId(query.orderId)) return unavailable(400)
+  if (!query || !isWellFormedOrderId(query.orderId)) {
+    const unverifiedLimited = await limitUnverifiedPublicRequest(container, req, 'return')
+    if (unverifiedLimited) return unverifiedLimited
+    return unavailable(400)
+  }
 
   try {
     const em = container.resolve('em') as EntityManager
@@ -143,9 +149,15 @@ export async function GET(req: Request) {
       if (credentials && isValidReturnSignature(credentials, query)) verified.push(candidate)
     }
     if (verified.length === 0 && skippedForMissingKey) return temporarilyUnavailable()
-    if (verified.length !== 1) return unavailable(400)
+    if (verified.length !== 1) {
+      const unverifiedLimited = await limitUnverifiedPublicRequest(container, req, 'return')
+      if (unverifiedLimited) return unverifiedLimited
+      return unavailable(400)
+    }
 
     const [transaction] = verified
+    const verifiedLimited = await limitVerifiedPublicRequest(container, req, 'return', transaction)
+    if (verifiedLimited) return verifiedLimited
     let status = transaction.unifiedStatus as UnifiedPaymentStatus
     try {
       const service = container.resolve('paymentGatewayService') as PaymentGatewayService

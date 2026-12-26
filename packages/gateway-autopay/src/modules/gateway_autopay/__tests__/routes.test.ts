@@ -189,16 +189,71 @@ describe('GET /api/gateway_autopay/launch', () => {
     })
   })
 
-  it('answers with the rate limiter response when the caller is throttled', async () => {
+  it('answers with the rate limiter response before touching the database when a trusted IP is throttled', async () => {
     rateLimiterService = {
-      trustProxyDepth: 0,
+      trustProxyDepth: 1,
       consume: jest.fn(async () => ({ allowed: false, msBeforeNext: 2000, remainingPoints: 0, degraded: false })),
     }
 
-    const response = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
+    const response = await launchGet(
+      new Request(launchUrl(ORDER_ID, createLaunchGrant().token), {
+        headers: { 'x-forwarded-for': '203.0.113.9' },
+      }),
+    )
 
     expect(response.status).toBe(429)
     expect(findMock).not.toHaveBeenCalled()
+    expect(rateLimiterService.consume).toHaveBeenCalledWith('launch:203.0.113.9', {
+      points: 60,
+      duration: 60,
+      keyPrefix: 'gateway_autopay:public',
+    })
+  })
+
+  it('keeps valid launch links working at trustProxyDepth=0 after 60+ invalid requests and isolates verified transactions', async () => {
+    const counts = new Map<string, number>()
+    rateLimiterService = {
+      trustProxyDepth: 0,
+      consume: jest.fn(async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+        const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+        const nextCount = (counts.get(bucketKey) ?? 0) + 1
+        counts.set(bucketKey, nextCount)
+        const allowed = nextCount <= config.points
+        return {
+          allowed,
+          remainingPoints: Math.max(0, config.points - nextCount),
+          msBeforeNext: allowed ? 0 : config.duration * 1000,
+          consumedPoints: nextCount,
+        }
+      }),
+    }
+    const transactionA = makeTransaction({ id: 'txn-a', tenantId: 'tenant-a', organizationId: 'org-a' })
+    const transactionB = makeTransaction({ id: 'txn-b', tenantId: 'tenant-b', organizationId: 'org-b' })
+    findMock.mockResolvedValue([transactionA, transactionB] as never)
+
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const invalidRes = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
+      expect(invalidRes.status).toBe(404)
+    }
+
+    const throttledInvalid = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
+    expect(throttledInvalid.status).toBe(429)
+
+    // Valid launch request MUST still succeed after invalid flood at depth 0.
+    const validRes = await launchGet(new Request(launchUrl(ORDER_ID, transactionA.grant.token)))
+    expect(validRes.status).toBe(200)
+    expect(counts.has('gateway_autopay:public:launch:unknown')).toBe(false)
+
+    // Exhausting transaction A's verified bucket does not affect transaction B.
+    for (let attempt = 1; attempt < 60; attempt += 1) {
+      const res = await launchGet(new Request(launchUrl(ORDER_ID, transactionA.grant.token)))
+      expect(res.status).toBe(200)
+    }
+    const throttledA = await launchGet(new Request(launchUrl(ORDER_ID, transactionA.grant.token)))
+    expect(throttledA.status).toBe(429)
+
+    const validB = await launchGet(new Request(launchUrl(ORDER_ID, transactionB.grant.token)))
+    expect(validB.status).toBe(200)
   })
 })
 
@@ -479,15 +534,103 @@ describe('GET /api/gateway_autopay/return', () => {
     expect(response.headers.get('Location')).toBeNull()
   })
 
-  it('answers 429 when the caller is throttled', async () => {
+  it('answers 429 before touching the database when a trusted IP is throttled', async () => {
     rateLimiterService = {
-      trustProxyDepth: 0,
+      trustProxyDepth: 1,
       consume: jest.fn(async () => ({ allowed: false, msBeforeNext: 1000, remainingPoints: 0, degraded: false })),
     }
 
-    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+    const response = await returnGet(
+      new Request(returnUrl(signedReturn('key-a')), {
+        headers: { 'x-forwarded-for': '203.0.113.9' },
+      }),
+    )
 
     expect(response.status).toBe(429)
     expect(findMock).not.toHaveBeenCalled()
+    expect(rateLimiterService.consume).toHaveBeenCalledWith('return:203.0.113.9', {
+      points: 60,
+      duration: 60,
+      keyPrefix: 'gateway_autopay:public',
+    })
+  })
+
+  it('keeps valid signed returns working at trustProxyDepth=0 after 60+ invalid requests and isolates verified transactions', async () => {
+    const counts = new Map<string, number>()
+    rateLimiterService = {
+      trustProxyDepth: 0,
+      consume: jest.fn(async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+        const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+        const nextCount = (counts.get(bucketKey) ?? 0) + 1
+        counts.set(bucketKey, nextCount)
+        const allowed = nextCount <= config.points
+        return {
+          allowed,
+          remainingPoints: Math.max(0, config.points - nextCount),
+          msBeforeNext: allowed ? 0 : config.duration * 1000,
+          consumedPoints: nextCount,
+        }
+      }),
+    }
+    const tenantA = makeTransaction({ id: 'txn-a', tenantId: 'tenant-a', organizationId: 'org-a' })
+    const tenantB = makeTransaction({ id: 'txn-b', tenantId: 'tenant-b', organizationId: 'org-b' })
+    findMock.mockResolvedValue([tenantA, tenantB] as never)
+    paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'captured' })
+
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const invalidRes = await returnGet(new Request(returnUrl(signedReturn('wrong-key'))))
+      expect(invalidRes.status).toBe(400)
+    }
+
+    const throttledInvalid = await returnGet(new Request(returnUrl(signedReturn('wrong-key'))))
+    expect(throttledInvalid.status).toBe(429)
+
+    // Control: launch route unverified bucket is isolated from return route.
+    const launchRes = await launchGet(new Request(launchUrl(ORDER_ID, createLaunchGrant().token)))
+    expect(launchRes.status).toBe(404)
+
+    // Valid signed return MUST still succeed after invalid flood at depth 0.
+    const validA = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+    expect(validA.status).toBe(302)
+    expect(counts.has('gateway_autopay:public:return:unknown')).toBe(false)
+
+    // Exhausting tenant A's verified bucket throttles before getPaymentStatus without affecting tenant B.
+    for (let attempt = 1; attempt < 60; attempt += 1) {
+      const res = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+      expect(res.status).toBe(302)
+    }
+    paymentGatewayService.getPaymentStatus.mockClear()
+    const throttledA = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+    expect(throttledA.status).toBe(429)
+    expect(paymentGatewayService.getPaymentStatus).not.toHaveBeenCalled()
+
+    const validB = await returnGet(new Request(returnUrl(signedReturn('key-b'))))
+    expect(validB.status).toBe(302)
+    expect(paymentGatewayService.getPaymentStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails open and reports telemetry when the rate limiter throws', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+    rateLimiterService = {
+      trustProxyDepth: 1,
+      consume: jest.fn(async () => {
+        throw new Error('redis down')
+      }),
+    }
+    findMock.mockResolvedValue([makeTransaction()] as never)
+    paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'captured' })
+
+    const response = await returnGet(
+      new Request(returnUrl(signedReturn('key-a')), {
+        headers: { 'x-forwarded-for': '203.0.113.9' },
+      }),
+    )
+
+    expect(response.status).toBe(302)
+    expect(reportError).toHaveBeenCalledWith(expect.any(Error), {
+      module: 'gateway_autopay',
+      code: 'gateway_autopay.public_rate_limit_failed',
+    })
   })
 })
