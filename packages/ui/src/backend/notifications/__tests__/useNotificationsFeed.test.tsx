@@ -504,6 +504,45 @@ describe('useNotificationsSse transport', () => {
     expect(result.current.notifications).toEqual([listItems[0], read])
   })
 
+  it('accepts a fresh unread result for an item that arrived while marking all as read', async () => {
+    const original = makeNotification('existing')
+    const arrived = makeNotification('arrival')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const response = deferApiResult()
+    jest.mocked(apiCallOrThrow).mockReturnValueOnce(response.promise)
+    const request = result.current.markAllRead()
+    await flushMicrotasks()
+    deliverNotification(arrived)
+    await act(async () => {
+      response.resolve({ ok: true, result: { ok: true } } as MockApiResult)
+      await request
+    })
+    expect(result.current.notifications[0]).toEqual(arrived)
+    expect(result.current.notifications[1].status).toBe('read')
+    expect(result.current.unreadCount).toBe(1)
+    listItems = [arrived, makeNotification('existing', 'read')]
+    act(() => { result.current.refresh() })
+    await flushMicrotasks()
+    expect(result.current.notifications).toEqual(listItems)
+    expect(result.current.unreadCount).toBe(1)
+  })
+
+  it('restores a notification after a fresh list reports the provisional action was rolled back', async () => {
+    const original = makeNotification('action', 'read')
+    listItems = [{ ...original, status: 'actioned', actionTaken: 'accepted' }]
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    expect(result.current.notifications[0].status).toBe('actioned')
+    listItems = [original]
+    act(() => { result.current.refresh() })
+    await flushMicrotasks()
+    expect(result.current.notifications).toEqual([original])
+    expect(result.current.unreadCount).toBe(0)
+  })
+
   it('does not undo a completed action when its read arrives late', async () => {
     const original = makeNotification('action')
     const actioned = { ...original, status: 'actioned' as const, actionTaken: 'accepted' }

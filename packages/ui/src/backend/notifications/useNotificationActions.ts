@@ -256,20 +256,23 @@ export function useNotificationActions(
   }, [dismissUndo, setNotifications, setUnreadCount, runMutation, retryLastMutation])
 
   const markAllRead = React.useCallback(async () => {
+    const submitted = new Map(notificationsRef.current.map((item) => [item.id, item.createdAt]))
     await runMutation({
       operation: () => apiCallOrThrow('/api/notifications/mark-all-read', { method: 'PUT' }),
       context: { formId: NOTIFICATION_ACTIONS_CONTEXT_ID, resourceKind: 'notification', retryLastMutation },
       mutationPayload: {},
     })
-    setNotifications((prev) =>
-      prev.map((n) =>
-        n.status === 'unread'
-          ? { ...n, status: 'read', readAt: new Date().toISOString() }
-          : n,
-      ),
-    )
-    setUnreadCount(0)
-  }, [runMutation, retryLastMutation, setNotifications, setUnreadCount])
+    const inBatch = (item: NotificationDto) => submitted.get(item.id) === item.createdAt
+    const readAt = new Date().toISOString()
+    const applyRead = (items: NotificationDto[]) =>
+      items.map((item) => item.status === 'unread' && inBatch(item)
+        ? { ...item, status: 'read' as const, readAt }
+        : item,
+      )
+    notificationsRef.current = applyRead(notificationsRef.current)
+    setNotifications(applyRead)
+    setUnreadCount(notificationsRef.current.filter((item) => item.status === 'unread').length)
+  }, [runMutation, retryLastMutation, setNotifications, setUnreadCount, notificationsRef])
 
   React.useEffect(() => {
     return () => {

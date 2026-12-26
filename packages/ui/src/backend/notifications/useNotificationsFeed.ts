@@ -171,6 +171,7 @@ export function useNotificationsFeed(
     const seq = ++fetchSeqRef.current
     const isCurrentFetch = () => mountedRef.current && seq === fetchSeqRef.current
     const unreadRevision = localUnreadRevisionRef.current
+    const itemsAtStart = new Set(liveItemsRef?.current)
     try {
       const [notifResult, initialCountResult] = await Promise.all([
         apiCall<{ items: NotificationDto[] }>('/api/notifications?pageSize=50'),
@@ -186,7 +187,8 @@ export function useNotificationsFeed(
         const live = new Map(liveItemsRef?.current.map((item) => [item.id, item]))
         const fetched = items.map((item) => {
           const current = live.get(item.id)
-          return current && shouldKeepCurrentNotification(current, item) ? current : item
+          if (!current || itemsAtStart.has(current)) return item
+          return shouldKeepCurrentNotification(current, item) ? current : item
         })
         const fetchedById = new Map(fetched.map((item) => [item.id, item]))
         const pending = new Map<string, NotificationDto>()
