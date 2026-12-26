@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 
+export const integrationMeta = { dependsOnModules: ['configs', 'customers'] }
+
 /**
  * TC-CONF-13963: Cache statistics never expose raw cache keys
  * Source: issue #13963
