@@ -4,10 +4,13 @@
 // PESSIMISTIC_WRITE lock on the StaffTimeEntry row so concurrent requests on the
 // same entry serialize instead of racing on a shared in-memory snapshot.
 import { LockMode } from '@mikro-orm/core'
+import { emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { StaffTimeEntry, StaffTimeEntrySegment } from '@open-mercato/core/modules/staff/data/entities'
 
 const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
+const mockFindOtherRunningEntry = jest.fn()
 const mockGetStaffMemberByUserId = jest.fn()
 const mockRunStaffMutationGuards = jest.fn()
 const mockRunStaffMutationGuardAfterSuccess = jest.fn()
@@ -23,7 +26,7 @@ const mockEm: Record<string, jest.Mock> = {
   execute: jest.fn(async () => []),
   isInTransaction: jest.fn(() => true),
   create: jest.fn((_cls: unknown, data: Record<string, unknown>) => ({
-    id: 'segment-created',
+    id: SEGMENT_ID,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     ...data,
@@ -40,6 +43,7 @@ const mockEm: Record<string, jest.Mock> = {
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/commands/helpers'),
   emitCrudSideEffects: jest.fn(async () => undefined),
+  emitCrudUndoSideEffects: jest.fn(async () => undefined),
 }))
 
 const mockCommandBus = {
@@ -86,7 +90,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn((...args: unknown[]) => {
-    if (typeof (args[2] as { id?: unknown }).id === 'object') return null
+    if (typeof (args[2] as { id?: unknown }).id === 'object') return mockFindOtherRunningEntry(...args)
     return mockFindOneWithDecryption(...args)
   }),
   findWithDecryption: jest.fn((...args: unknown[]) => mockFindWithDecryption(...args)),
@@ -154,6 +158,7 @@ beforeEach(() => {
     return null
   })
   mockFindWithDecryption.mockResolvedValue([])
+  mockFindOtherRunningEntry.mockResolvedValue(null)
 })
 
 // The #2416 lock coverage for both timer endpoints now lives beside the
@@ -270,5 +275,122 @@ describe('segment edit atomic write (#2416)', () => {
     expect(transactionalCalls).toBe(1)
     expect(lockOptionWasUsed()).toBe(true)
     expect(lastTrxFlushCount).toBe(1)
+  })
+})
+
+describe('segment command undo', () => {
+  const tenantId = '44444444-4444-4444-8444-444444444444'
+  const organizationId = '55555555-5555-4555-8555-555555555555'
+  const scope = { tenantId, organizationId }
+  const timeEntryId = ENTRY_ID
+  const startedAt = new Date('2026-01-01T08:00:00.000Z')
+  const endedAt = new Date('2026-01-01T09:00:00.000Z')
+  const initialUpdatedAt = new Date('2026-01-01T07:00:00.000Z')
+
+  async function saveSegment(operation: 'create' | 'update', open = false) {
+    const { saveTimeEntrySegment: command } = await import('../../../../commands/timesheets-segments')
+    if (!command.buildLog || !command.undo) throw new Error('[internal] Expected an undoable segment command')
+
+    const initialEntryState = operation === 'create'
+      ? { startedAt: null, endedAt: null, durationMinutes: 45, roundedMinutes: 45 }
+      : { startedAt, endedAt: open ? null : endedAt, durationMinutes: open ? 0 : 60, roundedMinutes: open ? 0 : 60 }
+    const entry = makeEntry({ ...initialEntryState, updatedAt: initialUpdatedAt, deletedAt: null })
+    const existing = operation === 'update' ? Object.assign(new StaffTimeEntrySegment(), {
+      id: SEGMENT_ID, ...scope, timeEntryId, startedAt, endedAt: open ? null : endedAt,
+      updatedAt: initialUpdatedAt, deletedAt: null,
+    }) : null
+    let liveSegment = existing
+    mockFindOneWithDecryption.mockImplementation(async (_em, entity, where) => {
+      if (entity === StaffTimeEntry && where.id === timeEntryId) return entry
+      if (entity === StaffTimeEntrySegment && where.id === SEGMENT_ID) return liveSegment
+      return null
+    })
+    mockFindWithDecryption.mockResolvedValue(existing ? [existing] : [])
+    const ctx = {
+      container: { resolve: (token: string) => token === 'em' ? mockEm : null },
+      auth: { sub: 'user-1', ...scope, orgId: organizationId, roles: [] },
+      organizationScope: null, selectedOrganizationId: organizationId, organizationIds: [organizationId],
+    } as unknown as CommandRuntimeContext
+    const input = operation === 'create'
+      ? { operation, ...scope, timeEntryId, startedAt, endedAt, segmentType: 'work' as const }
+      : { operation, ...scope, timeEntryId, id: SEGMENT_ID, endedAt, segmentType: 'break' as const }
+    const result = await command.execute(input, ctx)
+    liveSegment = result
+    const metadata = await command.buildLog({ input, result, ctx, snapshots: {} })
+    const logEntry = JSON.parse(JSON.stringify({
+      ...scope, resourceId: result.id, commandPayload: { value: metadata?.payload },
+    }))
+    return { result, entry, initialEntryState, metadata, input, undo: () => command.undo?.({ input, ctx, logEntry }) }
+  }
+
+  test.each(['create', 'update'] as const)('restores the parent and segment state when undoing %s', async (operation) => {
+    const { result, entry, initialEntryState, metadata, undo } = await saveSegment(operation)
+    expect(entry.durationMinutes).toBe(operation === 'create' ? 60 : 0)
+    expect(metadata).toMatchObject({
+      snapshotBefore: { entry: { durationMinutes: initialEntryState.durationMinutes } },
+      snapshotAfter: { entry: { durationMinutes: entry.durationMinutes } },
+    })
+    await undo()
+
+    expect(entry).toMatchObject(initialEntryState)
+    expect(result.updatedAt).not.toEqual(initialUpdatedAt)
+    if (operation === 'create') {
+      expect(result.deletedAt).toBeInstanceOf(Date)
+    } else {
+      expect(result).toMatchObject({ startedAt, endedAt, segmentType: 'work', deletedAt: null })
+    }
+    const lastTimerLock = mockEm.execute.mock.invocationCallOrder.at(-1)
+    const lastEntryLockIndex = mockFindOneWithDecryption.mock.calls.findLastIndex(([, entity, , options]) =>
+      entity === StaffTimeEntry && options?.lockMode === LockMode.PESSIMISTIC_WRITE)
+    expect(lastTimerLock).toBeLessThan(mockFindOneWithDecryption.mock.invocationCallOrder[lastEntryLockIndex])
+    expect(mockFindOneWithDecryption).toHaveBeenLastCalledWith(
+      mockEm, StaffTimeEntrySegment, { id: SEGMENT_ID, timeEntryId, ...scope, deletedAt: null },
+      { refresh: true }, scope,
+    )
+    expect(emitCrudUndoSideEffects).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      action: 'updated', identifiers: { id: timeEntryId, ...scope }, indexer: expect.anything(),
+    }))
+    expect(emitCrudUndoSideEffects).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      action: operation === 'create' ? 'deleted' : 'updated', identifiers: { id: SEGMENT_ID, ...scope },
+    }))
+  })
+
+  test('refuses undo when a report froze the entry after the write', async () => {
+    const { result, entry, undo } = await saveSegment('update')
+    Object.assign(entry, { lockedReportId: 'report-id' })
+
+    await expect(undo()).rejects.toMatchObject({ status: 409, body: { code: 'time_entry_locked' } })
+
+    expect(result.segmentType).toBe('break')
+    expect(entry.durationMinutes).toBe(0)
+    expect(mockEm.flush).toHaveBeenCalledTimes(1)
+    expect(emitCrudUndoSideEffects).not.toHaveBeenCalled()
+  })
+
+  test('refuses to reopen a timer after another entry started running', async () => {
+    const { result, entry, undo } = await saveSegment('update', true)
+    mockFindOtherRunningEntry.mockResolvedValue({ id: 'later-entry' })
+
+    await expect(undo()).rejects.toMatchObject({ status: 409 })
+
+    expect(mockFindOtherRunningEntry).toHaveBeenCalledWith(mockEm, StaffTimeEntry, {
+      ...scope, staffMemberId: STAFF_MEMBER_ID, id: { $ne: timeEntryId }, deletedAt: null,
+      startedAt: { $ne: null }, endedAt: null,
+    }, { fields: ['id'] }, scope)
+    expect(result.endedAt).toEqual(endedAt)
+    expect(entry.endedAt).toEqual(endedAt)
+    expect(mockEm.flush).toHaveBeenCalledTimes(1)
+    expect(emitCrudUndoSideEffects).not.toHaveBeenCalled()
+  })
+
+  test('preserves a later parent edit even when the update timestamp is the same', async () => {
+    const { result, entry, undo } = await saveSegment('update')
+    entry.durationMinutes = 23
+
+    await expect(undo()).rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+
+    expect(entry.durationMinutes).toBe(23)
+    expect(result.segmentType).toBe('break')
+    expect(mockEm.flush).toHaveBeenCalledTimes(1)
   })
 })
