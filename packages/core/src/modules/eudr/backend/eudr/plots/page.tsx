@@ -27,6 +27,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { PlotImportDialog } from '../../../components/PlotImportDialog'
+import { useEudrPermissions } from '../../../components/useEudrPermissions'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 type PlotRow = {
@@ -98,6 +99,7 @@ export default function EudrPlotsPage() {
   const translate = useT()
   const locale = useLocale()
   const router = useRouter()
+  const { canManagePlots } = useEudrPermissions()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<PlotRow[]>([])
@@ -264,10 +266,14 @@ export default function EudrPlotsPage() {
     {
       accessorKey: 'name',
       header: translate('eudr.plots.list.columns.name'),
-      cell: ({ row }) => (
+      cell: ({ row }) => canManagePlots ? (
         <Link href={`/backend/eudr/plots/${row.original.id}`} className="line-clamp-2 w-36 max-w-full whitespace-normal font-medium hover:underline md:block md:w-60 md:truncate" title={row.original.name ?? undefined}>
           {row.original.name ?? translate('eudr.common.recordUnavailable')}
         </Link>
+      ) : (
+        <span className="line-clamp-2 w-36 max-w-full whitespace-normal font-medium md:block md:w-60 md:truncate" title={row.original.name ?? undefined}>
+          {row.original.name ?? translate('eudr.common.recordUnavailable')}
+        </span>
       ),
       meta: { truncate: false },
     },
@@ -319,7 +325,7 @@ export default function EudrPlotsPage() {
       header: translate('eudr.plots.list.columns.updatedAt'),
       cell: ({ row }) => formatDateTime(row.original.updatedAt, translate('eudr.common.empty'), locale),
     },
-  ], [locale, translate])
+  ], [canManagePlots, locale, translate])
 
   const filterDefs = React.useMemo<FilterDef[]>(() => [
     {
@@ -383,7 +389,7 @@ export default function EudrPlotsPage() {
             setFilters({})
             setPage(1)
           }}
-          actions={(
+          actions={canManagePlots ? (
             <div className="flex flex-wrap items-center gap-2">
               <Button type="button" variant="outline" onClick={() => setImportOpen(true)}>
                 <Upload className="mr-2 size-4" aria-hidden="true" />
@@ -396,8 +402,8 @@ export default function EudrPlotsPage() {
                 </Link>
               </Button>
             </div>
-          )}
-          rowActions={(row) => (
+          ) : undefined}
+          rowActions={canManagePlots ? (row) => (
             <RowActions
               items={[
                 {
@@ -415,14 +421,14 @@ export default function EudrPlotsPage() {
                 },
               ]}
             />
-          )}
-          onRowClick={(row) => router.push(`/backend/eudr/plots/${row.id}`)}
+          ) : undefined}
+          onRowClick={canManagePlots ? (row) => router.push(`/backend/eudr/plots/${row.id}`) : undefined}
           rowClickActionIds={['edit']}
           emptyState={(
             <ListEmptyState
               entityName={translate('eudr.plots.list.entityName')}
-              createHref="/backend/eudr/plots/create"
-              createLabel={translate('eudr.plots.list.actions.create')}
+              createHref={canManagePlots ? '/backend/eudr/plots/create' : undefined}
+              createLabel={canManagePlots ? translate('eudr.plots.list.actions.create') : undefined}
             />
           )}
           sortable
