@@ -357,10 +357,12 @@ export class DistributionService {
   // Reserve a response slot (atomic cap enforcement — R-2d-5)
   // --------------------------------------------------------------------------
 
-  async reserveResponseSlot(args: { distributionId: string; organizationId: string; tenantId: string }): Promise<void> {
-    const em = this.emFactory()
-    await em.transactional(async (trx) => {
-      const distribution = await trx.findOne(
+  async reserveResponseSlot(
+    args: { distributionId: string; organizationId: string; tenantId: string },
+    trx?: EntityManager,
+  ): Promise<void> {
+    const reserve = async (tx: EntityManager) => {
+      const distribution = await tx.findOne(
         FormDistribution,
         {
           id: args.distributionId,
@@ -375,8 +377,14 @@ export class DistributionService {
       }
       this.assertDistributionAvailable(distribution)
       distribution.responseCount += 1
-      await trx.flush()
-    })
+      await tx.flush()
+    }
+    if (trx) {
+      await reserve(trx)
+      return
+    }
+    const em = this.emFactory()
+    await em.transactional(reserve)
   }
 
   // --------------------------------------------------------------------------

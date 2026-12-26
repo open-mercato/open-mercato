@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { RuntimePrincipal } from './runtime-principal'
 import type { SubmissionService } from '../services/submission-service'
@@ -19,6 +20,7 @@ export type SubmissionCommandContext = CommandRuntimeContext & {
   respondent?: Respondent
   submissionTarget?: Record<string, unknown>
   beforeSubmissionWrite?: () => Promise<void>
+  beforeSubmissionCommit?: (trx: EntityManager) => Promise<void>
 }
 
 export function submissionContext(
