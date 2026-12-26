@@ -34,8 +34,8 @@ A stale write can erase a receipt. A retry can double stock. A stale selection o
 
 ### Phase 2 - Fulfillment
 
-- [ ] 2.1 Preserve rotation and align eligible stock with low-stock indicators
-- [ ] 2.2 Reserve, report and retry demand in stock units without starving the pool
+- [x] 2.1 Preserve rotation and align eligible stock with low-stock indicators (e0f9d68793)
+- [x] 2.2 Reserve, report and retry demand in stock units without starving the pool (e0f9d68793)
 
 ### Phase 3 - Warehouse operations
 
