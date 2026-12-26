@@ -51,6 +51,16 @@ describe('resolveLowStockVariantIds', () => {
     expect(params.slice(0, 2)).toEqual(['staging', 'dock'])
   })
 
+  it('sums available stock across warehouses before comparing it to the threshold', async () => {
+    const { em, execute } = makeEm()
+
+    await resolveLowStockVariantIds(em, { organizationId, tenantId }, 'belowReorder')
+
+    const [sql] = execute.mock.calls[0] as [string, unknown[]]
+    expect(sql).not.toContain('b.warehouse_id')
+    expect(sql).toMatch(/group by b\.catalog_variant_id\s*\)\s*availability/)
+  })
+
   it('binds the warehouse filter before the variant and profile scope parameters', async () => {
     const { em, execute } = makeEm()
 

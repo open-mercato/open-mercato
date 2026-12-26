@@ -102,7 +102,58 @@ describe('loadOperationalDashboard helpers', () => {
 
     expect(computeLowStockCounts(profiles, balances)).toEqual({
       lowStockCount: 0,
-      reorderCriticalCount: 2,
+      reorderCriticalCount: 0,
+    })
+    expect(computeLowStockCounts(profiles, balances, '11111111-1111-4111-8111-111111111111')).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 1,
+    })
+    expect(computeLowStockCounts(profiles, balances, '22222222-2222-4222-8222-222222222222')).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 1,
+    })
+    expect(computeLowStockCounts(profiles, balances, '33333333-3333-4333-8333-333333333333')).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 0,
+    })
+  })
+
+  it('computeLowStockCounts compares the total across warehouses when no warehouse is selected', () => {
+    const lowWarehouseId = '11111111-1111-4111-8111-111111111111'
+    const profiles = [makeProfile({ reorderPoint: '10', safetyStock: '5' })]
+    const balances = [
+      makeBalance({ warehouseId: lowWarehouseId, quantityOnHand: '2' }),
+      makeBalance({ warehouseId: '22222222-2222-4222-8222-222222222222', quantityOnHand: '50' }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 0,
+    })
+    expect(computeLowStockCounts(profiles, balances, lowWarehouseId)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 1,
+    })
+  })
+
+  it('computeLowStockCounts counts a variant once when it is low in several warehouses', () => {
+    const profiles = [
+      makeProfile({ reorderPoint: '5', safetyStock: '3' }),
+      makeProfile({ catalogVariantId: '66666666-6666-4666-8666-666666666666', reorderPoint: '5', safetyStock: '3' }),
+    ]
+    const balances = [
+      makeBalance({ quantityOnHand: '1' }),
+      makeBalance({ warehouseId: '22222222-2222-4222-8222-222222222222', quantityOnHand: '1' }),
+      makeBalance({
+        catalogVariantId: '66666666-6666-4666-8666-666666666666',
+        warehouseId: '22222222-2222-4222-8222-222222222222',
+        quantityOnHand: '4',
+      }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 2,
+      reorderCriticalCount: 1,
     })
   })
 

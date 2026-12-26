@@ -295,44 +295,36 @@ export function computeLowStockCounts(
   warehouseId?: string | null,
   variantIdsByProduct?: Map<string, string[]>,
 ): { lowStockCount: number; reorderCriticalCount: number } {
-  const availableByVariantWarehouse = new Map<string, number>()
+  const availableByVariant = new Map<string, number>()
   for (const balance of balances) {
+    if (warehouseId && balance.warehouse.id !== warehouseId) continue
     const available = isBalanceLocationReservable(balance)
       ? toOperationalDashboardNumber(balance.quantityOnHand)
         - toOperationalDashboardNumber(balance.quantityReserved)
         - toOperationalDashboardNumber(balance.quantityAllocated)
       : 0
-    const key = `${balance.catalogVariantId}::${balance.warehouse.id}`
-    availableByVariantWarehouse.set(key, (availableByVariantWarehouse.get(key) ?? 0) + available)
+    availableByVariant.set(
+      balance.catalogVariantId,
+      (availableByVariant.get(balance.catalogVariantId) ?? 0) + available,
+    )
   }
 
   let lowStockCount = 0
   let reorderCriticalCount = 0
-  const seenLowStockKeys = new Set<string>()
-  const warehouseIds = warehouseId
-    ? [warehouseId]
-    : Array.from(new Set(balances.map((balance) => balance.warehouse.id)))
 
   for (const [variantId, profile] of resolveEffectiveProfilesByVariant(profiles, variantIdsByProduct)) {
     const reorderPoint = toOperationalDashboardNumber(profile.reorderPoint)
     const safetyStock = toOperationalDashboardNumber(profile.safetyStock)
     if (reorderPoint <= 0 && safetyStock <= 0) continue
 
-    for (const scopedWarehouseId of warehouseIds) {
-      const key = `${variantId}::${scopedWarehouseId}`
-      const available = availableByVariantWarehouse.get(key)
-      if (available === undefined) continue
-      const evaluation = evaluateLowStock(
-        { reorderPoint: profile.reorderPoint, safetyStock: profile.safetyStock },
-        available,
-      )
-      const isReorderCritical = safetyStock > 0 && available <= safetyStock
-      if (!evaluation && !isReorderCritical) continue
-      if (seenLowStockKeys.has(key)) continue
-      seenLowStockKeys.add(key)
-      if (evaluation) lowStockCount += 1
-      if (isReorderCritical) reorderCriticalCount += 1
-    }
+    const available = availableByVariant.get(variantId)
+    if (available === undefined) continue
+    const evaluation = evaluateLowStock(
+      { reorderPoint: profile.reorderPoint, safetyStock: profile.safetyStock },
+      available,
+    )
+    if (evaluation) lowStockCount += 1
+    if (safetyStock > 0 && available <= safetyStock) reorderCriticalCount += 1
   }
 
   return { lowStockCount, reorderCriticalCount }
