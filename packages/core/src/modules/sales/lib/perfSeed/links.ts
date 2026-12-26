@@ -2,6 +2,7 @@ import { sql } from 'kysely'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { E as CoreEntities } from '#generated/entities.ids.generated'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
@@ -24,6 +25,18 @@ import type {
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const IN_CLAUSE_CHUNK = 5_000
 
+export class SalesPerfLinkUsageError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'SalesPerfLinkUsageError'
+  }
+}
+
+function resolveCustomerEntityId(key: 'customer_entity' | 'customer_person_profile' | 'customer_company_profile' | 'customer_address'): string {
+  const customers = (CoreEntities as { customers?: Record<string, string> }).customers
+  return customers?.[key] ?? `customers:${key}`
+}
+
 const catalogUpstreamSchema = z.object({
   tenantId: z.string().min(1),
   organizationId: z.string().min(1),
@@ -34,10 +47,11 @@ const catalogUpstreamSchema = z.object({
   }),
 }).passthrough()
 
-// Existing customers catalog.json omits `suite`, so validate people/companies shape directly.
+// Existing customers catalog.json omits `suite`, so allow optional `customers` suite and validate bucket shape directly.
 const customersUpstreamSchema = z.object({
   tenantId: z.string().min(1),
   organizationId: z.string().min(1),
+  suite: z.literal('customers').optional(),
   people: z.record(z.string(), z.array(z.string())).optional(),
   companies: z.record(z.string(), z.array(z.string())).optional(),
 }).passthrough().refine(
@@ -106,6 +120,16 @@ function fallbackPriceMinor(variantId: string): number {
   return 1_000 + (hashSeed(variantId) % 90_000)
 }
 
+function assertRowUnsealed(entityId: string, row: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(row)) {
+    if (typeof value === 'string' && isEncryptedPayloadShape(value)) {
+      throw new Error(
+        `[internal] perfSeed: tenant data encryption left ${entityId}.${key} sealed during --link-existing customer decryption`,
+      )
+    }
+  }
+}
+
 async function decryptRowsIfEnabled<TRow extends Record<string, unknown>>(input: {
   entityId: string
   rows: TRow[]
@@ -117,15 +141,30 @@ async function decryptRowsIfEnabled<TRow extends Record<string, unknown>>(input:
   const service = input.encryptionService
   if (!service) {
     throw new Error(
-      '[sales:seed-perf] tenant data encryption is enabled but TenantDataEncryptionService is unavailable for --link-existing customer decryption',
-    )
-  }
-  if (typeof service.decryptEntityPayload !== 'function') {
-    throw new Error(
-      '[sales:seed-perf] TenantDataEncryptionService.decryptEntityPayload is unavailable for --link-existing customer decryption',
+      '[internal] perfSeed: tenant data encryption is enabled but TenantDataEncryptionService is unavailable for --link-existing customer decryption',
     )
   }
   const output: TRow[] = []
+  if (typeof service.createFieldDecryptor === 'function') {
+    const decryptor = await service.createFieldDecryptor(
+      input.entityId,
+      input.scope.tenantId,
+      input.scope.organizationId,
+      { em: input.em },
+    )
+    for (const row of input.rows) {
+      const outcome = decryptor.decrypt({ ...row })
+      const decrypted = outcome.needsSlowPath ? await outcome.finish() : outcome.payload
+      assertRowUnsealed(input.entityId, decrypted)
+      output.push(decrypted as TRow)
+    }
+    return output
+  }
+  if (typeof service.decryptEntityPayload !== 'function') {
+    throw new Error(
+      '[internal] perfSeed: TenantDataEncryptionService.decryptEntityPayload is unavailable for --link-existing customer decryption',
+    )
+  }
   for (const row of input.rows) {
     const decrypted = await service.decryptEntityPayload(
       input.entityId,
@@ -134,6 +173,7 @@ async function decryptRowsIfEnabled<TRow extends Record<string, unknown>>(input:
       input.scope.organizationId,
       { em: input.em },
     )
+    assertRowUnsealed(input.entityId, decrypted)
     output.push(decrypted as TRow)
   }
   return output
@@ -346,8 +386,13 @@ async function queryVariantPrices(
         and customer_id is null
         and customer_group_id is null
         and channel_id is null
+        and user_id is null
+        and user_group_id is null
         and min_quantity <= 1
-      order by id asc
+      order by
+        case when kind = 'regular' then 0 else 1 end asc,
+        case when starts_at is null and ends_at is null then 0 else 1 end asc,
+        id asc
     `.execute(db)
     for (const row of result.rows) {
       const currency = asNonEmptyString(row.currency_code)?.toUpperCase()
@@ -371,8 +416,13 @@ async function queryVariantPrices(
         and customer_id is null
         and customer_group_id is null
         and channel_id is null
+        and user_id is null
+        and user_group_id is null
         and min_quantity <= 1
-      order by id asc
+      order by
+        case when kind = 'regular' then 0 else 1 end asc,
+        case when starts_at is null and ends_at is null then 0 else 1 end asc,
+        id asc
     `.execute(db)
     for (const row of result.rows) {
       const currency = asNonEmptyString(row.currency_code)?.toUpperCase()
@@ -397,31 +447,41 @@ export async function loadSalesLinkedPools(input: {
   let customerCandidateIds: string[] | null = null
   let customerCatalogPath: string | undefined
   if (input.customersCatalog) {
-    const loaded = await loadUpstreamCatalog(input.customersCatalog, {
-      schema: customersUpstreamSchema,
-      expectedScope: input.scope,
-    })
-    customerCatalogPath = loaded.catalogPath
-    customerCandidateIds = extractCustomersCandidateIds(loaded.catalog)
+    try {
+      const loaded = await loadUpstreamCatalog(input.customersCatalog, {
+        schema: customersUpstreamSchema,
+        expectedScope: input.scope,
+      })
+      customerCatalogPath = loaded.catalogPath
+      customerCandidateIds = extractCustomersCandidateIds(loaded.catalog)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new SalesPerfLinkUsageError(`invalid --customers-catalog: ${detail}`)
+    }
   }
 
   let variantCandidateIds: string[] | null = null
   let productCatalogPath: string | undefined
   if (input.catalogCatalog) {
-    const loaded = await loadUpstreamCatalog(input.catalogCatalog, {
-      schema: catalogUpstreamSchema,
-      expectedSuite: 'catalog',
-      expectedScope: input.scope,
-    })
-    productCatalogPath = loaded.catalogPath
-    variantCandidateIds = extractCatalogVariantCandidateIds(loaded.catalog)
+    try {
+      const loaded = await loadUpstreamCatalog(input.catalogCatalog, {
+        schema: catalogUpstreamSchema,
+        expectedSuite: 'catalog',
+        expectedScope: input.scope,
+      })
+      productCatalogPath = loaded.catalogPath
+      variantCandidateIds = extractCatalogVariantCandidateIds(loaded.catalog)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new SalesPerfLinkUsageError(`invalid --catalog-catalog: ${detail}`)
+    }
   }
 
   const rawCustomerEntities = await queryScopedCustomerEntities(input.db, input.scope, customerCandidateIds)
   if (rawCustomerEntities.length === 0) {
     const sourceHint = customerCatalogPath ? ` matching ${customerCatalogPath}` : ''
-    throw new Error(
-      `[sales:seed-perf] --link-existing requires at least one active customer in customer_entities${sourceHint} for tenant ${input.scope.tenantId} / org ${input.scope.organizationId}. Seed customers first or omit --link-existing.`,
+    throw new SalesPerfLinkUsageError(
+      `--link-existing requires at least one active customer in customer_entities${sourceHint} for tenant ${input.scope.tenantId} / org ${input.scope.organizationId}. Seed customers first or omit --link-existing.`,
     )
   }
 
@@ -471,28 +531,28 @@ export async function loadSalesLinkedPools(input: {
 
   const [customerEntities, peopleRows, companyRows, addressRows] = await Promise.all([
     decryptRowsIfEnabled({
-      entityId: CoreEntities.customers.customer_entity,
+      entityId: resolveCustomerEntityId('customer_entity'),
       rows: rawCustomerEntities,
       scope: input.scope,
       encryptionService: input.encryptionService,
       em: input.em,
     }),
     decryptRowsIfEnabled({
-      entityId: CoreEntities.customers.customer_person_profile,
+      entityId: resolveCustomerEntityId('customer_person_profile'),
       rows: rawPeople,
       scope: input.scope,
       encryptionService: input.encryptionService,
       em: input.em,
     }),
     decryptRowsIfEnabled({
-      entityId: CoreEntities.customers.customer_company_profile,
+      entityId: resolveCustomerEntityId('customer_company_profile'),
       rows: rawCompanies,
       scope: input.scope,
       encryptionService: input.encryptionService,
       em: input.em,
     }),
     decryptRowsIfEnabled({
-      entityId: CoreEntities.customers.customer_address,
+      entityId: resolveCustomerEntityId('customer_address'),
       rows: rawAddresses,
       scope: input.scope,
       encryptionService: input.encryptionService,
@@ -536,7 +596,7 @@ export async function loadSalesLinkedPools(input: {
     const addresses = addressesByEntity.get(id) ?? []
     const billingRow = addresses.find((entry) => entry.purpose === 'billing') ?? addresses[0]
     const shippingRow = addresses.find((entry) => entry.purpose === 'shipping') ?? billingRow
-    const contactId = asNonEmptyString(person?.id)?.toLowerCase() ?? id
+    const contactId = asNonEmptyString(person?.id)?.toLowerCase() ?? null
 
     return {
       id,
@@ -556,8 +616,8 @@ export async function loadSalesLinkedPools(input: {
   const rawVariants = await queryScopedVariants(input.db, input.scope, variantCandidateIds)
   if (rawVariants.length === 0) {
     const sourceHint = productCatalogPath ? ` matching ${productCatalogPath}` : ''
-    throw new Error(
-      `[sales:seed-perf] --link-existing requires at least one active catalog product variant in catalog_product_variants${sourceHint} for tenant ${input.scope.tenantId} / org ${input.scope.organizationId}. Seed catalog first or omit --link-existing.`,
+    throw new SalesPerfLinkUsageError(
+      `--link-existing requires at least one active catalog product variant in catalog_product_variants${sourceHint} for tenant ${input.scope.tenantId} / org ${input.scope.organizationId}. Seed catalog first or omit --link-existing.`,
     )
   }
 
@@ -606,12 +666,7 @@ export async function loadSalesLinkedPools(input: {
     rows: linkedCustomers,
     count: linkedCustomers.length,
     fingerprint: computeReferenceFingerprint(customerIds, {
-      customers: linkedCustomers.map(({ id, kind, displayName, primaryEmail }) => ({
-        id,
-        kind,
-        displayName,
-        primaryEmail,
-      })),
+      customers: linkedCustomers,
     }),
   }
 
@@ -624,14 +679,7 @@ export async function loadSalesLinkedPools(input: {
     rows: linkedProducts,
     count: linkedProducts.length,
     fingerprint: computeReferenceFingerprint(variantIds, {
-      products: linkedProducts.map(({ variantId, productId, sku, name, unitPriceMinor, quantityUnit }) => ({
-        variantId,
-        productId,
-        sku,
-        name,
-        unitPriceMinor,
-        quantityUnit,
-      })),
+      products: linkedProducts,
     }),
   }
 

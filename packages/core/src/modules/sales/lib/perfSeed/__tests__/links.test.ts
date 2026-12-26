@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createSalesCalculationRegistry } from '../../calculations'
 import { buildCatalog, buildManifest } from '../catalog'
@@ -10,6 +11,7 @@ import {
   extractCustomersCandidateIds,
   fallbackSkuForVariant,
   loadSalesLinkedPools,
+  SalesPerfLinkUsageError,
   sanitizeLinkedReferences,
 } from '../links'
 import { computeSalesInputsChecksum } from '../state'
@@ -259,6 +261,7 @@ describe('sales perfSeed --link-existing helpers', () => {
       })
 
       expect(decryptEntityPayload).toHaveBeenCalledTimes(3)
+      expect(pools.customers.rows[0].contactId).toBeNull()
       expect(pools.customers.rows[0].displayName).toBe('dec:company-name')
       expect(pools.customers.rows[0].primaryEmail).toBe('dec:email')
       expect(pools.customers.rows[0].billingAddress.addressLine1).toBe('dec:line1')
@@ -326,7 +329,7 @@ describe('sales perfSeed --link-existing helpers', () => {
         catalogCatalog: null,
         encryptionService: null,
       }),
-    ).rejects.toThrow(/at least one active customer/i)
+    ).rejects.toThrow(SalesPerfLinkUsageError)
 
     const emptyProductsDb = makeMockDb({
       customer_entities: [{ id: CUSTOMER_1, kind: 'company', display_name: 'Acme' }],
@@ -340,7 +343,111 @@ describe('sales perfSeed --link-existing helpers', () => {
         catalogCatalog: null,
         encryptionService: null,
       }),
-    ).rejects.toThrow(/at least one active catalog product variant/i)
+    ).rejects.toThrow(SalesPerfLinkUsageError)
+  })
+
+  it('uses createFieldDecryptor when available, fails closed on still-sealed ciphertext, and rejects wrong customers catalog suite', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const sealed = encryptWithAesGcm('Northwind Industrial', generateDek()).raw
+    const db = makeMockDb({
+      customer_entities: [{ id: CUSTOMER_1, kind: 'company', display_name: sealed, primary_email: null, primary_phone: null }],
+      catalog_product_variants: [
+        {
+          variant_id: VARIANT_1,
+          product_id: PRODUCT_1,
+          variant_sku: 'SKU-1',
+          variant_name: null,
+          product_sku: null,
+          product_title: 'Widget',
+          product_description: null,
+          default_sales_unit: null,
+          default_unit: 'pcs',
+        },
+      ],
+    })
+
+    const createFieldDecryptor = jest.fn(async () => ({
+      decrypt: (payload: Record<string, unknown>) => ({
+        payload: { ...payload, display_name: 'Northwind Industrial' },
+        needsSlowPath: false as const,
+      }),
+    }))
+    const pools = await loadSalesLinkedPools({
+      db,
+      scope: TEST_SCOPE,
+      customersCatalog: null,
+      catalogCatalog: null,
+      encryptionService: { createFieldDecryptor } as unknown as TenantDataEncryptionService,
+    })
+    expect(createFieldDecryptor).toHaveBeenCalledTimes(1)
+    expect(pools.customers.rows[0].displayName).toBe('Northwind Industrial')
+
+    const sealedService = {
+      decryptEntityPayload: jest.fn(async (_entityId: string, payload: Record<string, unknown>) => payload),
+    } as unknown as TenantDataEncryptionService
+    await expect(
+      loadSalesLinkedPools({
+        db,
+        scope: TEST_SCOPE,
+        customersCatalog: null,
+        catalogCatalog: null,
+        encryptionService: sealedService,
+      }),
+    ).rejects.toThrow(/left .* sealed/i)
+
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sales-perf-suite-'))
+    try {
+      const wrongSuitePath = path.join(dir, 'wrong-suite.json')
+      await writeFile(
+        wrongSuitePath,
+        JSON.stringify({
+          tenantId: TEST_SCOPE.tenantId,
+          organizationId: TEST_SCOPE.organizationId,
+          suite: 'catalog',
+          companies: { hot: [CUSTOMER_1] },
+        }),
+        'utf8',
+      )
+      await expect(
+        loadSalesLinkedPools({
+          db,
+          scope: TEST_SCOPE,
+          customersCatalog: wrongSuitePath,
+          catalogCatalog: null,
+          encryptionService: null,
+        }),
+      ).rejects.toThrow(SalesPerfLinkUsageError)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('changes linked pool fingerprints when currency-specific prices or customer addresses change', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const makePools = (eurPrice: string, billingCity: string) =>
+      loadSalesLinkedPools({
+        db: makeMockDb({
+          customer_entities: [{ id: CUSTOMER_1, kind: 'company', display_name: 'Acme', primary_email: 'a@b.test', primary_phone: '+1-555-0100' }],
+          customer_addresses: [{ id: 'a1', entity_id: CUSTOMER_1, purpose: 'billing', address_line1: '1 Main', city: billingCity, region: 'TX', postal_code: '78701', country: 'US', is_primary: true }],
+          catalog_product_variants: [{ variant_id: VARIANT_1, product_id: PRODUCT_1, variant_sku: 'SKU-1', product_title: 'Widget', default_unit: 'pcs' }],
+          catalog_product_variant_prices: [
+            { variant_id: VARIANT_1, product_id: PRODUCT_1, currency_code: 'USD', unit_price_net: '100.00', unit_price_gross: '107.00' },
+            { variant_id: VARIANT_1, product_id: PRODUCT_1, currency_code: 'EUR', unit_price_net: eurPrice, unit_price_gross: eurPrice },
+          ],
+        }),
+        scope: TEST_SCOPE,
+        customersCatalog: null,
+        catalogCatalog: null,
+        encryptionService: null,
+      })
+
+    const baseline = await makePools('90.00', 'Austin')
+    const eurChanged = await makePools('95.00', 'Austin')
+    const cityChanged = await makePools('90.00', 'Dallas')
+
+    expect(baseline.products.fingerprint).not.toBe(eurChanged.products.fingerprint)
+    expect(baseline.customers.fingerprint).not.toBe(cityChanged.customers.fingerprint)
   })
 
   it('uses linked customer and product pools across orders, quotes, catalog.json, manifest.json, and keeps salesCalculationService parity', async () => {

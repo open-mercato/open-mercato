@@ -30,7 +30,7 @@ import {
   type PerfSeedDatabase,
   type PerfSeedDb,
 } from './insert'
-import { loadSalesLinkedPools, sanitizeLinkedReferences } from './links'
+import { loadSalesLinkedPools, SalesPerfLinkUsageError, sanitizeLinkedReferences } from './links'
 import { parseSeedPerfOptions, readOwnersFile, SEED_PERF_USAGE, type SeedPerfOptions } from './options'
 import { PERF_PROFILES, type PerfProfile } from './profile'
 import {
@@ -367,7 +367,6 @@ async function runDatabaseSeed(input: {
   let encryptor: RowEncryptor
   let linkedPools: SalesLinkedPools | null = null
   let linkedReferences: Record<string, LinkedReferenceSummary> | undefined
-  let linkErrorMessage: string | null = null
   const changedInputs = new Error(
     'Checkpoint channels, methods, tax rates, tags, statuses, owners, linked references or encryption settings changed. Restore the original inputs to resume.',
   )
@@ -414,20 +413,15 @@ async function runDatabaseSeed(input: {
     }
 
     if (options.linkExisting) {
-      try {
-        linkedPools = await loadSalesLinkedPools({
-          db,
-          scope,
-          customersCatalog: options.customersCatalog,
-          catalogCatalog: options.catalogCatalog,
-          encryptionService,
-          em,
-        })
-        linkedReferences = sanitizeLinkedReferences([linkedPools.customers, linkedPools.products])
-      } catch (error) {
-        linkErrorMessage = errorMessage(error)
-        throw error
-      }
+      linkedPools = await loadSalesLinkedPools({
+        db,
+        scope,
+        customersCatalog: options.customersCatalog,
+        catalogCatalog: options.catalogCatalog,
+        encryptionService,
+        em,
+      })
+      linkedReferences = sanitizeLinkedReferences([linkedPools.customers, linkedPools.products])
     }
 
     const setupResult = await em.transactional(async (setupEm) => {
@@ -496,8 +490,8 @@ async function runDatabaseSeed(input: {
       deps.writeError(`[sales:seed-perf] ${changedInputs.message}`)
       return SEED_PERF_EXIT.usage
     }
-    if (linkErrorMessage !== null) {
-      deps.writeError(`[sales:seed-perf] ${linkErrorMessage}`)
+    if (error instanceof SalesPerfLinkUsageError) {
+      deps.writeError(`[sales:seed-perf] ${error.message}`)
       return SEED_PERF_EXIT.usage
     }
     reportTelemetryError(error, { module: 'sales', code: 'sales.perf_seed_setup_failed' })

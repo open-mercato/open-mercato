@@ -45,7 +45,7 @@ export type LinkedCustomerAddress = {
 
 export type LinkedCustomerRef = {
   id: string
-  contactId: string
+  contactId: string | null
   kind: 'company' | 'person'
   displayName: string
   companyName: string | null

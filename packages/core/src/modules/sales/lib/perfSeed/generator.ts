@@ -331,12 +331,14 @@ function buildCustomerSnapshot(customer: SyntheticCustomer): Record<string, unkn
       primaryEmail: customer.primaryEmail,
       primaryPhone: customer.primaryPhone,
     },
-    contact: {
-      id: customer.contactId,
-      firstName: customer.firstName,
-      lastName: customer.lastName,
-      primaryEmail: customer.primaryEmail,
-    },
+    contact: customer.contactId
+      ? {
+          id: customer.contactId,
+          firstName: customer.firstName,
+          lastName: customer.lastName,
+          primaryEmail: customer.primaryEmail,
+        }
+      : null,
   }
 }
 
