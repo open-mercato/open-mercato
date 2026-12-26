@@ -1,0 +1,35 @@
+# CRM workflow integrity
+
+Issue #14377 tracks the 20 cases and the acceptance criteria. The changes start from upstream main at 0a137b1fb1.
+
+## Goal
+
+Keep relationships, stored dates, recipient choices and amounts intact when staff perform unrelated CRM edits. Align reports with the saved outcome and preserve provider-owned meeting data.
+
+## Scope
+
+The work covers customers, sales documents, customer accounts, customer groups, communication channels and calendar sync. It uses the actual close date specification at `.ai/specs/2026-11-24-deal-actual-close-date.md`, the customer identity matching contract in SPEC-060, and the calendar sync and B2B terms specifications. No repair of existing customer data, guessed historical dates, live delivery, new exchange-rate policy or provider integration is included.
+
+## Implementation plan
+
+Implement independent workflows together, with tests beside the code. Preserve older payloads and existing permissions. Add a nullable database column and an upgrade migration for the realized close date. Use separate synthetic fixtures for end-to-end testing and fake services for remote delivery.
+
+## Risks
+
+The highest risks are replacing unseen associations, restoring stale snapshots, misaddressing documents, changing the reporting period, and sending stale participants or duplicate messages. Validate scoped writes, stale edits, partial failures, mixed currencies, empty values, and provider replays.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Correct the affected workflows and add regression tests
+
+- [ ] 1.1 Preserve links, reversible customer changes and unique account matching (01, 02, 04, 05, 18)
+- [ ] 1.2 Keep deal closure, reporting, note restoration and exact duplication consistent (06–09, 19)
+- [ ] 1.3 Preserve calendar edits and reconcile guest changes and delivery retries (10–14)
+- [ ] 1.4 Protect quote recipients, address edits and handoffs, live references and term explanations (03, 15–17, 20)
+
+### Phase 2: Verify the grouped change
+
+- [ ] 2.1 Exercise the cross-module paths and run the repository validation gate
+
