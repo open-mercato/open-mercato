@@ -384,8 +384,22 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
 
   function routeContext() {
     const mfaService = service()
+    const auth = { sub: userId, tenantId, orgId: organizationId, mfa_pending: true }
+    const container = {
+      resolve(name: string) {
+        if (name === 'mfaEnforcementService') {
+          return { checkUserCompliance: async () => ({ enforced: true, compliant: false }) }
+        }
+        if (name === 'sudoChallengeService') {
+          return { isProtected: async () => ({ protected: false }) }
+        }
+        throw new Error(`[internal] Unexpected test dependency: ${name}`)
+      },
+    }
     return {
-      auth: { sub: userId, tenantId, orgId: organizationId, mfa_pending: true },
+      auth,
+      container,
+      commandContext: { auth, container },
       mfaService,
       mfaVerificationService: { verifyRecoveryCode: mfaService.verifyRecoveryCode.bind(mfaService) },
     } as unknown as Awaited<ReturnType<typeof resolveMfaRequestContext>>

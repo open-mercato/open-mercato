@@ -2,14 +2,17 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   Asn,
-  InventoryBalance,
-  InventoryLot,
+  type InventoryBalance,
+  type InventoryLot,
   InventoryMovement,
-  InventoryReservation,
-  ProductInventoryProfile,
+  type ProductInventoryProfile,
   Warehouse,
 } from '../data/entities'
-import { evaluateLowStock, isBalanceLocationReservable } from './inventoryPolicy'
+import {
+  evaluateLowStock,
+  isBalanceLocationReservable,
+  NON_RESERVABLE_LOCATION_TYPES,
+} from './inventoryPolicy'
 import { addUtcDays, EXPIRING_SOON_DAYS, startOfUtcDay } from './expiry'
 
 const AGING_RESERVATION_DAYS = 7
@@ -111,6 +114,26 @@ type MonthlyTrendRow = {
   month_start: Date | string
   type: string
   count: string | number
+}
+
+type LowStockCountRow = {
+  low_stock_count: string | number
+  reorder_critical_count: string | number
+}
+
+type ExpiryCardLotRow = {
+  id: string
+  lot_number: string
+  sku: string
+  catalog_variant_id: string
+  expires_at: Date | string
+  available_quantity: string | number
+  status: string
+  updated_at: Date | string | null
+}
+
+function toIsoTimestamp(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
 }
 
 export function toOperationalDashboardNumber(value: string | number | null | undefined): number {
@@ -452,33 +475,121 @@ async function loadAsnReferenceNumbers(
   return map
 }
 
-async function loadVariantIdsForProductLevelProfiles(
+async function loadAgingReservationsCount(
   em: EntityManager,
   scope: OperationalDashboardScope,
-  profiles: ProductInventoryProfile[],
-): Promise<Map<string, string[]>> {
-  const productIds = Array.from(
-    new Set(
-      profiles
-        .filter((profile) => !profile.catalogVariantId && profile.catalogProductId)
-        .map((profile) => profile.catalogProductId),
-    ),
-  )
-  if (productIds.length === 0) return new Map()
-  const rows = await em.getConnection().execute<Array<{ id: string; product_id: string }>>(
-    `select id, product_id from catalog_product_variants
-     where organization_id = ? and tenant_id = ? and product_id in (${productIds.map(() => '?').join(', ')})
-     and is_active = true and deleted_at is null`,
-    [scope.organizationId, scope.tenantId, ...productIds],
-  )
-  const map = new Map<string, string[]>()
-  for (const row of rows) {
-    if (!row.id || !row.product_id) continue
-    const variantIds = map.get(row.product_id) ?? []
-    variantIds.push(row.id)
-    map.set(row.product_id, variantIds)
+  agingCutoff: Date,
+): Promise<number> {
+  const params: unknown[] = [scope.organizationId, scope.tenantId, agingCutoff]
+  let sql = `
+    select count(*)::int as count
+    from wms_inventory_reservations
+    where organization_id = ?
+      and tenant_id = ?
+      and deleted_at is null
+      and status = 'active'
+      and created_at <= ?
+  `
+  sql = appendWarehouseFilter(sql, params, scope.warehouseId)
+  const rows = await em.getConnection().execute<Array<{ count: string | number }>>(sql, params)
+  return toOperationalDashboardNumber(rows[0]?.count)
+}
+
+async function loadLowStockCounts(
+  em: EntityManager,
+  scope: OperationalDashboardScope,
+): Promise<{ lowStockCount: number; reorderCriticalCount: number }> {
+  const nonReservableTypes = Array.from(NON_RESERVABLE_LOCATION_TYPES)
+  const nonReservablePlaceholders = nonReservableTypes.map(() => '?').join(', ')
+  const params: unknown[] = [
+    ...nonReservableTypes,
+    scope.organizationId,
+    scope.tenantId,
+  ]
+  let warehouseClause = ''
+  if (scope.warehouseId) {
+    warehouseClause = 'and b.warehouse_id = ?'
+    params.push(scope.warehouseId)
   }
-  return map
+  params.push(
+    scope.organizationId,
+    scope.tenantId,
+    scope.organizationId,
+    scope.tenantId,
+    scope.organizationId,
+    scope.tenantId,
+  )
+
+  const sql = `
+    select
+      count(*) filter (
+        where availability.available <= coalesce(
+          case when vp.id is not null then vp.reorder_point else pp.reorder_point end,
+          0
+        )
+      )::int as low_stock_count,
+      count(*) filter (
+        where coalesce(
+          case when vp.id is not null then vp.safety_stock else pp.safety_stock end,
+          0
+        ) > 0
+          and availability.available <= coalesce(
+            case when vp.id is not null then vp.safety_stock else pp.safety_stock end,
+            0
+          )
+      )::int as reorder_critical_count
+    from (
+      select
+        b.catalog_variant_id,
+        b.warehouse_id,
+        sum(
+          case when l.type in (${nonReservablePlaceholders}) then 0
+          else
+            coalesce(b.quantity_on_hand, 0)
+            - coalesce(b.quantity_reserved, 0)
+            - coalesce(b.quantity_allocated, 0)
+          end
+        ) as available
+      from wms_inventory_balances b
+      left join wms_warehouse_locations l
+        on l.id = b.location_id
+       and l.organization_id = b.organization_id
+       and l.tenant_id = b.tenant_id
+      where b.organization_id = ?
+        and b.tenant_id = ?
+        and b.deleted_at is null
+        ${warehouseClause}
+      group by b.catalog_variant_id, b.warehouse_id
+    ) availability
+    left join wms_product_inventory_profiles vp
+      on vp.organization_id = ?
+     and vp.tenant_id = ?
+     and vp.deleted_at is null
+     and vp.catalog_variant_id = availability.catalog_variant_id
+    left join catalog_product_variants v
+      on v.id = availability.catalog_variant_id
+     and v.organization_id = ?
+     and v.tenant_id = ?
+     and v.is_active = true
+     and v.deleted_at is null
+    left join wms_product_inventory_profiles pp
+      on pp.organization_id = ?
+     and pp.tenant_id = ?
+     and pp.deleted_at is null
+     and pp.catalog_variant_id is null
+     and pp.catalog_product_id = v.product_id
+    where (vp.id is not null or pp.id is not null)
+      and (
+        coalesce(case when vp.id is not null then vp.reorder_point else pp.reorder_point end, 0) > 0
+        or coalesce(case when vp.id is not null then vp.safety_stock else pp.safety_stock end, 0) > 0
+      )
+  `
+
+  const rows = await em.getConnection().execute<LowStockCountRow[]>(sql, params)
+  return {
+    lowStockCount: toOperationalDashboardNumber(rows[0]?.low_stock_count),
+    reorderCriticalCount: toOperationalDashboardNumber(rows[0]?.reorder_critical_count),
+  }
 }
 
 async function countMovementsBetween(
@@ -668,52 +779,92 @@ async function loadExpiringSoonLotCount(
   return toOperationalDashboardNumber(rows[0]?.count)
 }
 
-function deriveExpiryCardLots(
-  balances: InventoryBalance[],
+async function loadExpiryCardLotRows(
+  em: EntityManager,
+  scope: OperationalDashboardScope,
   category: OperationalDashboardExpiryLotRow['category'],
   todayStart: Date,
   expiringCutoff: Date,
-  scope: Pick<OperationalDashboardScope, 'tenantId' | 'organizationId' | 'warehouseId'>,
   limit = EXPIRY_CARD_LIMIT,
-): InventoryLot[] {
-  const lotsById = new Map<string, InventoryLot>()
-  const balancesByLotId = new Map<string, InventoryBalance[]>()
-  for (const balance of balances) {
-    const lot = balance.lot
-    if (!lot) continue
-    if (lot.tenantId !== scope.tenantId || lot.organizationId !== scope.organizationId) continue
-    if (!lotsById.has(lot.id)) lotsById.set(lot.id, lot)
-    const lotBalances = balancesByLotId.get(lot.id)
-    if (lotBalances) lotBalances.push(balance)
-    else balancesByLotId.set(lot.id, [balance])
+): Promise<OperationalDashboardExpiryLotRow[]> {
+  const params: unknown[] = [scope.organizationId, scope.tenantId]
+  let expiryClause: string
+  if (category === 'expiringSoon') {
+    expiryClause = 'and l.expires_at >= ? and l.expires_at <= ?'
+    params.push(todayStart, expiringCutoff)
+  } else {
+    expiryClause = 'and l.expires_at < ?'
+    params.push(todayStart)
   }
+  let warehouseClause = ''
+  if (scope.warehouseId) {
+    warehouseClause = 'and b.warehouse_id = ?'
+    params.push(scope.warehouseId)
+  }
+  params.push(limit)
 
-  const todayStartMs = todayStart.getTime()
-  const expiringCutoffMs = expiringCutoff.getTime()
-  const candidates = Array.from(lotsById.values()).filter((lot) => {
-    if (lot.deletedAt) return false
-    if (lot.status !== 'available') return false
-    if (!lot.expiresAt) return false
-    const expiresAtMs = lot.expiresAt.getTime()
-    return category === 'expiringSoon'
-      ? expiresAtMs >= todayStartMs && expiresAtMs <= expiringCutoffMs
-      : expiresAtMs < todayStartMs
-  })
+  const sql = `
+    select
+      l.id,
+      l.lot_number,
+      l.sku,
+      l.catalog_variant_id,
+      l.expires_at,
+      l.status,
+      l.updated_at,
+      sum(
+        greatest(
+          0,
+          coalesce(b.quantity_on_hand, 0)
+          - coalesce(b.quantity_reserved, 0)
+          - coalesce(b.quantity_allocated, 0)
+        )
+      ) as available_quantity
+    from wms_inventory_lots l
+    join wms_inventory_balances b
+      on b.lot_id = l.id
+     and b.organization_id = l.organization_id
+     and b.tenant_id = l.tenant_id
+     and b.deleted_at is null
+    where l.organization_id = ?
+      and l.tenant_id = ?
+      and l.deleted_at is null
+      and l.status = 'available'
+      and l.expires_at is not null
+      ${expiryClause}
+      ${warehouseClause}
+    group by
+      l.id,
+      l.lot_number,
+      l.sku,
+      l.catalog_variant_id,
+      l.expires_at,
+      l.status,
+      l.updated_at
+    having sum(
+      greatest(
+        0,
+        coalesce(b.quantity_on_hand, 0)
+        - coalesce(b.quantity_reserved, 0)
+        - coalesce(b.quantity_allocated, 0)
+      )
+    ) > 0
+    order by l.expires_at asc, l.id asc
+    limit ?
+  `
 
-  return candidates
-    .map((lot) => ({
-      lot,
-      availableQuantity: resolveLotAvailableQuantity(lot.id, balancesByLotId.get(lot.id) ?? [], scope.warehouseId),
-    }))
-    .filter(({ availableQuantity }) => availableQuantity > 0)
-    .sort((left, right) => {
-      const leftTime = left.lot.expiresAt!.getTime()
-      const rightTime = right.lot.expiresAt!.getTime()
-      if (leftTime !== rightTime) return leftTime - rightTime
-      return left.lot.id < right.lot.id ? -1 : left.lot.id > right.lot.id ? 1 : 0
-    })
-    .slice(0, limit)
-    .map(({ lot }) => lot)
+  const rows = await em.getConnection().execute<ExpiryCardLotRow[]>(sql, params)
+  return rows.map((row) => ({
+    id: row.id,
+    lotNumber: row.lot_number,
+    sku: row.sku,
+    catalogVariantId: row.catalog_variant_id,
+    expiresAt: toIsoTimestamp(row.expires_at),
+    availableQuantity: toOperationalDashboardNumber(row.available_quantity),
+    status: row.status,
+    updatedAt: row.updated_at ? toIsoTimestamp(row.updated_at) : null,
+    category,
+  }))
 }
 
 async function loadPastDueDailyCounts(
@@ -824,27 +975,23 @@ export async function loadOperationalDashboard(
 
   const warehouseFilter = scope.warehouseId ? { warehouse: scope.warehouseId } : {}
 
-  const [profiles, balances, reservations, activityMovements] = await Promise.all([
-    findWithDecryption(em, ProductInventoryProfile, baseScope, undefined, decryptionScope),
-    findWithDecryption(
-      em,
-      InventoryBalance,
-      { ...baseScope, ...warehouseFilter },
-      { populate: ['warehouse', 'location', 'lot'] },
-      decryptionScope,
-    ),
-    findWithDecryption(
-      em,
-      InventoryReservation,
-      {
-        ...baseScope,
-        ...warehouseFilter,
-        status: 'active',
-        createdAt: { $lte: agingCutoff },
-      },
-      undefined,
-      decryptionScope,
-    ),
+  const [
+    activityMovements,
+    lowStockCounts,
+    agingReservationsCount,
+    todaysMoveCount,
+    yesterdaysMoveCount,
+    pastDueCount,
+    expiringSoonCount,
+    lowStockSparklineRows,
+    expiringSoonSparklineRows,
+    pastDueSparklineRows,
+    agingReservationsSparklineRows,
+    todaysMovesSparklineRows,
+    monthlyTrends,
+    expiringSoonRows,
+    pastDueRows,
+  ] = await Promise.all([
     findWithDecryption(
       em,
       InventoryMovement,
@@ -856,36 +1003,12 @@ export async function loadOperationalDashboard(
       },
       decryptionScope,
     ),
-  ])
-
-  const variantIdsByProduct = await loadVariantIdsForProductLevelProfiles(em, scope, profiles)
-  const { lowStockCount, reorderCriticalCount } = computeLowStockCounts(
-    profiles,
-    balances,
-    scope.warehouseId,
-    variantIdsByProduct,
-  )
-
-  const agingReservationsCount = reservations.length
-
-  const [
-    todaysMoveCount,
-    yesterdaysMoveCount,
-    pastDueCount,
-    expiringSoonCount,
-    lowStockSparklineRows,
-    reorderCriticalSparklineRows,
-    expiringSoonSparklineRows,
-    pastDueSparklineRows,
-    agingReservationsSparklineRows,
-    todaysMovesSparklineRows,
-    monthlyTrends,
-  ] = await Promise.all([
+    loadLowStockCounts(em, scope),
+    loadAgingReservationsCount(em, scope, agingCutoff),
     countMovementsBetween(em, scope, todayStart, tomorrowStart),
     countMovementsBetween(em, scope, yesterdayStart, todayStart),
     loadPastDueLotCount(em, scope, todayStart),
     loadExpiringSoonLotCount(em, scope, todayStart, expiringCutoff),
-    loadMovementDailyCounts(em, scope, trendStart, { types: ['adjust'], quantitySign: 'negative' }),
     loadMovementDailyCounts(em, scope, trendStart, { types: ['adjust'], quantitySign: 'negative' }),
     loadExpiringSoonDailyCounts(em, scope, dayBuckets),
     loadPastDueDailyCounts(em, scope, dayBuckets),
@@ -897,16 +1020,11 @@ export async function loadOperationalDashboard(
       new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (MONTHLY_TREND_MONTHS - 1), 1)),
       now,
     ),
+    loadExpiryCardLotRows(em, scope, 'expiringSoon', todayStart, expiringCutoff),
+    loadExpiryCardLotRows(em, scope, 'pastDue', todayStart, expiringCutoff),
   ])
 
-  const expiringSoonLots = deriveExpiryCardLots(
-    balances,
-    'expiringSoon',
-    todayStart,
-    expiringCutoff,
-    scope,
-  )
-  const pastDueLots = deriveExpiryCardLots(balances, 'pastDue', todayStart, expiringCutoff, scope)
+  const { lowStockCount, reorderCriticalCount } = lowStockCounts
 
   const kpis: OperationalDashboardKpi[] = [
     {
@@ -919,7 +1037,7 @@ export async function loadOperationalDashboard(
       id: 'reorderCritical',
       count: reorderCriticalCount,
       deltaSinceYesterday: null,
-      sparkline: mapDailyCountsToSparkline(dayBuckets, reorderCriticalSparklineRows),
+      sparkline: mapDailyCountsToSparkline(dayBuckets, lowStockSparklineRows),
     },
     {
       id: 'expiringSoon',
@@ -992,12 +1110,7 @@ export async function loadOperationalDashboard(
     }
   })
 
-  const expiryLots = buildExpiryLotRows(
-    expiringSoonLots,
-    pastDueLots,
-    balances,
-    scope.warehouseId,
-  )
+  const expiryLots = [...expiringSoonRows, ...pastDueRows]
 
   return {
     lastUpdatedAt: now.toISOString(),
