@@ -1,8 +1,32 @@
+import type { CustomerDisplayReferences } from '@open-mercato/core/helpers/customerReferences'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerAddress, CustomerEntity, CustomerPersonProfile } from '../data/entities'
 
 type Scope = { tenantId: string; organizationId: string }
+
+export const readCustomerDisplayReferences: CustomerDisplayReferences = async (
+  em, { tenantId, organizationId }, query,
+) => {
+  const scope = { tenantId, organizationId }
+  const ids = 'ids' in query ? [...new Set(query.ids)] : null
+  if (ids?.length === 0) return []
+  const includeEmail = 'ids' in query && query.includeEmail === true
+  const customers = await findWithDecryption(
+    em, CustomerEntity,
+    { ...scope, deletedAt: null, ...(ids ? { id: { $in: ids } } : { kind: 'company' as const }) },
+    {
+      fields: includeEmail
+        ? ['id', 'tenantId', 'organizationId', 'displayName', 'kind', 'primaryEmail']
+        : ['id', 'tenantId', 'organizationId', 'displayName', 'kind'],
+      ...(ids ? {} : { limit: 25, orderBy: { id: 'asc' as const } }),
+    },
+    scope,
+  )
+  return customers.map(({ id, kind, displayName, primaryEmail }) => ({
+    id, kind, displayName, primaryEmail: includeEmail ? primaryEmail ?? null : null,
+  }))
+}
 
 async function resolveCustomerSnapshot(
   em: EntityManager,

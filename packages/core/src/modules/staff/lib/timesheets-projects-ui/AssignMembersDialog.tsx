@@ -1,5 +1,7 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { todayIso } from '../time-tracking-ui/timesheetPeriod'
 import * as React from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -67,11 +69,12 @@ function toCandidate(item: StaffMemberItem): Candidate | null {
   return { id, name: displayName, subtitle: teamName }
 }
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10)
+export function AssignMembersDialog(props: AssignMembersDialogProps) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedAssignMembersDialog key={scopeVersion} {...props} />
 }
 
-export function AssignMembersDialog({
+function ScopedAssignMembersDialog({
   open,
   onOpenChange,
   labels,

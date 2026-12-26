@@ -43,6 +43,7 @@ export type LoadReportDataInput = {
    */
   currentReportId?: string | null
   lockEntries?: boolean
+  includeDeletedProjects?: boolean
 }
 
 export type ReportData = {
@@ -68,9 +69,9 @@ function toIsoDate(value: Date | string | null | undefined): string {
   if (!value) return ''
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return ''
-    const year = value.getFullYear()
-    const month = String(value.getMonth() + 1).padStart(2, '0')
-    const day = String(value.getDate()).padStart(2, '0')
+    const year = value.getUTCFullYear()
+    const month = String(value.getUTCMonth() + 1).padStart(2, '0')
+    const day = String(value.getUTCDate()).padStart(2, '0')
     return `${year}-${month}-${day}`
   }
   return String(value).slice(0, 10)
@@ -100,12 +101,18 @@ export async function loadReportData(input: LoadReportDataInput): Promise<Report
     }
   }
 
-  const projectRows = await em.find(StaffTimeProject, {
-    id: { $in: projectIds },
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    deletedAt: null,
-  })
+  const projectRows = await findWithDecryption<StaffTimeProject>(
+    em,
+    StaffTimeProject,
+    {
+      id: { $in: projectIds },
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      ...(input.includeDeletedProjects ? {} : { deletedAt: null }),
+    },
+    undefined,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
 
   const entryRows = await em.find(StaffTimeEntry, {
     timeProjectId: { $in: projectIds },
@@ -120,11 +127,17 @@ export async function loadReportData(input: LoadReportDataInput): Promise<Report
   )
   const taskRows =
     taskIds.length > 0
-      ? await em.find(StaffTimeTask, {
+      ? await findWithDecryption<StaffTimeTask>(
+        em,
+        StaffTimeTask,
+        {
           id: { $in: taskIds },
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
-        })
+        },
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      )
       : []
 
   // A child task's parent is not necessarily among the entries' tasks, so the
@@ -138,11 +151,17 @@ export async function loadReportData(input: LoadReportDataInput): Promise<Report
   )
   const parentRows =
     parentIds.length > 0
-      ? await em.find(StaffTimeTask, {
+      ? await findWithDecryption<StaffTimeTask>(
+        em,
+        StaffTimeTask,
+        {
           id: { $in: parentIds },
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
-        })
+        },
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      )
       : []
 
   const parentById = new Map<string, string | null>()
@@ -184,6 +203,7 @@ export async function loadReportData(input: LoadReportDataInput): Promise<Report
   )
 
   const entries: ReportInputEntry[] = entryRows.map((entry) => ({
+    scope,
     id: entry.id,
     timeProjectId: entry.timeProjectId ?? '',
     taskId: entry.taskId ?? null,
@@ -258,13 +278,19 @@ export async function loadClosedReportFreezes(
   if (rows.length === 0) return result
 
   const reportIds = Array.from(new Set(rows.map((row) => row.reportId)))
-  const reports = await em.find(StaffTimeReport, {
-    id: { $in: reportIds },
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    status: 'closed',
-    deletedAt: null,
-  })
+  const reports = await findWithDecryption<StaffTimeReport>(
+    em,
+    StaffTimeReport,
+    {
+      id: { $in: reportIds },
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      status: 'closed',
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
   const reportById = new Map(reports.map((report) => [report.id, report]))
 
   for (const row of rows) {

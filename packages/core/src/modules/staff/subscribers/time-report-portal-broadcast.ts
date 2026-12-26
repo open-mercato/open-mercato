@@ -4,7 +4,9 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitStaffEvent } from '../events'
 import { matchingOrganizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { StaffTimeReport } from '../data/entities'
-import { resolvePortalRecipientUserIds } from '../lib/time-tracking/portalRecipients'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { PORTAL_TIME_REPORTS_VIEW_FEATURE } from '../lib/time-tracking/portalReports'
+import { filterPortalRecipientsByFeatureStrict, resolvePortalRecipientUserIdsStrict } from '../lib/time-tracking/portalRecipients'
 
 const logger = createLogger('staff').child({ component: 'subscribers/time-report-portal-broadcast' })
 
@@ -14,7 +16,7 @@ const logger = createLogger('staff').child({ component: 'subscribers/time-report
  *
  * The glue lives here, in an optional consumer, rather than in the close command,
  * because resolving "which portal users belong to this customer" reads a
- * `customer_accounts` table. As a subscriber it is skippable: if the query fails
+ * `customer_accounts` table. As a subscriber it is skippable: if the module is disabled
  * the recipient list is empty and nothing is emitted, so a deployment without the
  * portal installed behaves exactly as it did before.
  *
@@ -90,11 +92,14 @@ export default async function handle(
     const customerId = readId(report.customerId)
     if (!customerId) return
 
-    const recipientUserIds = await resolvePortalRecipientUserIds(em, {
+    const users = await resolvePortalRecipientUserIdsStrict(em, {
       tenantId,
       organizationId,
       customerId,
     })
+    const recipientUserIds = await filterPortalRecipientsByFeatureStrict(
+      em, users, { tenantId, organizationId }, PORTAL_TIME_REPORTS_VIEW_FEATURE,
+    )
     if (recipientUserIds.length === 0) return
 
     const periodFrom = toIsoDate(report.periodFrom)
@@ -119,5 +124,7 @@ export default async function handle(
       subscriber: metadata.id,
       err,
     })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_report_portal_broadcast_failed' })
+    throw err
   }
 }

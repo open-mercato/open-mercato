@@ -1026,12 +1026,8 @@
         "empty": []
       },
       "planner": {
-        "count": 4,
-        "identical": [
-          "planner.attendees.form.fields.email",
-          "planner.attendees.form.fields.region",
-          "planner.attendees.table.email"
-        ],
+        "count": 1,
+        "identical": [],
         "short": [
           "planner.services.table.durationUnit"
         ],
@@ -1078,16 +1074,14 @@
         "empty": []
       },
       "resources": {
-        "count": 6,
+        "count": 4,
         "identical": [
-          "resources.attendees.form.fields.region",
           "resources.resources.detail.activities.dictionary.saveShortcut"
         ],
         "short": [
           "audit_logs.resource_kind.resources.resourceTagAssignment",
           "resources.resources.list.columns.tags",
-          "resources.resources.list.columns.type",
-          "resources.services.table.durationUnit"
+          "resources.resources.list.columns.type"
         ],
         "empty": []
       },
@@ -3419,13 +3413,8 @@
         "empty": []
       },
       "planner": {
-        "count": 5,
-        "identical": [
-          "planner.resourceTypes.form.appearance.colorLabel",
-          "planner.teamMembers.form.fields.roles",
-          "planner.teamMembers.table.roles",
-          "planner.teamRoles.form.appearance.colorLabel"
-        ],
+        "count": 1,
+        "identical": [],
         "short": [
           "planner.services.table.durationUnit"
         ],
@@ -3468,15 +3457,12 @@
         "empty": []
       },
       "resources": {
-        "count": 9,
+        "count": 6,
         "identical": [
           "resources.resourceTypes.form.appearance.colorLabel",
           "resources.resources.detail.activities.appearance.colorLabel",
           "resources.resources.detail.activities.dictionary.saveShortcut",
-          "resources.resources.form.appearance.colorLabel",
-          "resources.teamMembers.form.fields.roles",
-          "resources.teamMembers.table.roles",
-          "resources.teamRoles.form.appearance.colorLabel"
+          "resources.resources.form.appearance.colorLabel"
         ],
         "short": [
           "resources.resources.list.columns.tags",
@@ -7850,41 +7836,18 @@
         "empty": []
       },
       "planner": {
-        "count": 31,
+        "count": 8,
         "identical": [
-          "planner.attendees.customer.kind.person",
-          "planner.attendees.form.fields.region",
           "planner.availabilityRuleSets.tabs.details",
-          "planner.search.badge.service",
-          "planner.teamMembers.tabs.details",
-          "planner.teams.page.title",
-          "planner.teams.tabs.details"
+          "planner.search.badge.service"
         ],
         "short": [
-          "planner.attendees.form.fields.tags",
-          "planner.attendees.table.name",
           "planner.availabilityRuleSets.form.fields.name",
           "planner.availabilityRuleSets.table.name",
-          "planner.resourceTypes.form.name",
-          "planner.resourceTypes.table.name",
-          "planner.resources.list.filters.tags",
-          "planner.resources.tags.title",
           "planner.search.badge.team",
           "planner.services.filters.tags",
           "planner.services.table.name",
-          "planner.services.table.tags",
-          "planner.teamMembers.filters.team",
-          "planner.teamMembers.form.fields.tags",
-          "planner.teamMembers.form.fields.team",
-          "planner.teamMembers.table.name",
-          "planner.teamMembers.table.tags",
-          "planner.teamMembers.tags.title",
-          "planner.teamRoles.filters.team",
-          "planner.teamRoles.form.fields.name",
-          "planner.teamRoles.form.fields.team",
-          "planner.teamRoles.table.name",
-          "planner.teams.form.fields.name",
-          "planner.teams.table.name"
+          "planner.services.table.tags"
         ],
         "empty": []
       },
@@ -7930,23 +7893,15 @@
         "empty": []
       },
       "resources": {
-        "count": 32,
+        "count": 14,
         "identical": [
-          "resources.attendees.customer.kind.person",
-          "resources.attendees.form.fields.region",
-          "resources.availabilityRuleSets.tabs.details",
           "resources.resources.detail.activities.dictionary.saveShortcut",
           "resources.resources.detail.activities.fields.body",
           "resources.resources.tabs.details",
-          "resources.search.badge.service",
-          "resources.teamMembers.tabs.details",
-          "resources.teams.tabs.details"
+          "resources.search.badge.service"
         ],
         "short": [
           "audit_logs.resource_kind.resources.resourceTagAssignment",
-          "resources.attendees.table.name",
-          "resources.availabilityRuleSets.form.fields.name",
-          "resources.availabilityRuleSets.table.name",
           "resources.resourceTypes.form.name",
           "resources.resourceTypes.table.name",
           "resources.resources.detail.activities.dictionary.valueLabel",
@@ -7955,17 +7910,7 @@
           "resources.resources.list.columns.name",
           "resources.resources.list.columns.tags",
           "resources.resources.list.columns.type",
-          "resources.search.badge.team",
-          "resources.services.table.name",
-          "resources.teamMembers.filters.team",
-          "resources.teamMembers.form.fields.team",
-          "resources.teamMembers.table.name",
-          "resources.teamRoles.filters.team",
-          "resources.teamRoles.form.fields.name",
-          "resources.teamRoles.form.fields.team",
-          "resources.teamRoles.table.name",
-          "resources.teams.form.fields.name",
-          "resources.teams.table.name"
+          "resources.search.badge.team"
         ],
         "empty": []
       },

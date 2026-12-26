@@ -13,7 +13,7 @@ import {
 } from '../data/entities'
 import { calendarExternalEventPromoteSchema } from '../data/validators'
 import { runHubReadCommittedTx } from '../lib/lifecycle'
-import { acquireInteractionLock, acquireMeetingLocksOrdered, assertReadCommitted } from '../lib/meeting-locks'
+import { acquireInteractionLock, acquireMeetingLocksOrdered, assertReadCommitted, CalendarHubConflictError } from '../lib/meeting-locks'
 import { promoteExternalEvent } from '../lib/promote'
 import { isExternalEventRedactedForViewer } from '../lib/redaction'
 import { createRuntimeApplyDeps, type ResolverLike } from '../lib/runtime-deps'
@@ -177,6 +177,9 @@ const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
     const payload = extractUndoPayload<PromoteUndoPayload>(logEntry)
     const after = payload?.after
     if (!after?.interactionId) return
+    if (after.tenantId !== ctx.auth?.tenantId || after.organizationId !== commandOrganizationId(ctx)) {
+      throw new CrudHttpError(404, { error: (await resolveTranslations()).t('calendar_sync.errors.noMatch') })
+    }
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const applyDeps = createRuntimeApplyDeps(ctx.container as unknown as ResolverLike, em)
@@ -194,7 +197,7 @@ const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
           await executeInteractionUpdateWithWatermark(applyDeps, {
             connection: primary.connection, interactionId, expectedRow: row,
             updatePatch: current => {
-              const linkedEntities = current.linkedEntities?.filter(person => person.type !== 'person' || !added.has(person.id))
+              const linkedEntities = current.linkedEntities?.filter(person => (person.type !== 'person' && person.type !== 'company') || !added.has(person.id))
               return linkedEntities?.length === current.linkedEntities?.length ? null : { linkedEntities }
             },
           })
@@ -222,19 +225,16 @@ const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
     // Re-place all links currently pointing at this interaction as external with sticky suppression
     const replaceReqs: Array<{ connectionId: string; linkId: string }> = []
     await runHubReadCommittedTx(em.fork(), async (trx) => {
-      const links = await trx.find(
-        CalendarEventLink,
-        {
-          tenantId: after.tenantId,
-          organizationId: after.organizationId,
-          interactionId: after.interactionId,
-          deletedAt: null,
-        },
-        { populate: ['connection'] },
-      )
-      const uids = links.map((l) => l.icalUid).filter((u): u is string => Boolean(u))
+      const where = {
+        tenantId: after.tenantId, organizationId: after.organizationId,
+        interactionId: after.interactionId, deletedAt: null,
+      }
+      const candidates = await trx.find(CalendarEventLink, where, { fields: ['icalUid'] })
+      const uids = candidates.map((l) => l.icalUid).filter((u): u is string => Boolean(u))
       await acquireMeetingLocksOrdered(trx, after.organizationId, uids)
       await acquireInteractionLock(trx, after.interactionId)
+      const links = await trx.find(CalendarEventLink, where, { populate: ['connection'], refresh: true })
+      if (links.some(link => link.icalUid && !uids.includes(link.icalUid))) throw new CalendarHubConflictError()
 
       for (const link of links) {
         if (link.state === 'unlinked') continue

@@ -348,6 +348,10 @@ export class StaffTeamMemberAddress {
   @Property({ name: 'flat_number', type: 'text', nullable: true })
   flatNumber?: string | null
 
+  @Property({ name: 'coordinates', type: 'jsonb', nullable: true })
+  coordinates?: { latitude: number | null; longitude: number | null } | null
+
+  // Legacy floats are read until the organization's coordinate upgrade runs.
   @Property({ name: 'latitude', type: 'float', nullable: true })
   latitude?: number | null
 

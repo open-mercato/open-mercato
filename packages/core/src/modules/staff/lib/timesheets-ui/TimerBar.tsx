@@ -705,9 +705,11 @@ function DefaultTimerBar({
       try {
         await runMutation({
           operation: () =>
-            apiCallOrThrow(
-              `/api/staff/timesheets/time-entries/${entryId}/timer-stop`,
-              { method: 'POST' },
+            withScopedApiRequestHeaders(buildOptimisticLockHeader(noteBaseVersionRef.current ?? activeTimer.updatedAt), () =>
+              apiCallOrThrow(
+                `/api/staff/timesheets/time-entries/${entryId}/timer-stop`,
+                { method: 'POST' },
+              ),
             ),
           context: {
             formId: TIMER_MUTATION_CONTEXT_ID,
@@ -737,6 +739,7 @@ function DefaultTimerBar({
             return
           }
         }
+        if (surfaceRecordConflict(err, t)) return
         if (!noteOutcome.ok) surfaceNoteSaveError(noteOutcome.error, entryId)
         flash(
           isRecordLockedError(err)

@@ -14,11 +14,12 @@ const route = makeActivityRoute({
   parentFkParam: 'memberId',
   features: { view: 'staff.view', manage: 'staff.manage_team' },
   createSchema: staffTeamMemberActivityCreateSchema,
-  updateSchema: staffTeamMemberActivityUpdateSchema,
+  updateSchema: staffTeamMemberActivityUpdateSchema.omit({ tenantId: true, organizationId: true }),
   commandPrefix: 'staff.team-member-activities',
   logPrefix: '[staff.activities]',
   openApiFactory: createStaffCrudOpenApi,
   openApi: {
+    createSchema: staffTeamMemberActivityCreateSchema.omit({ tenantId: true, organizationId: true }),
     resourceName: 'TeamMemberActivity',
     createDescription: 'Adds an activity to a team member timeline.',
     updateDescription: 'Updates a team member activity.',

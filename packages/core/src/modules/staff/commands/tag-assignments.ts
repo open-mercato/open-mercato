@@ -1,4 +1,6 @@
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import { LockMode } from '@mikro-orm/core'
+import { E } from '#generated/entities.ids.generated'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -17,12 +19,8 @@ import {
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
-  explicitStaffCommandScope,
   extractUndoPayload,
   scopeForDecryption,
-  scopedStaffSnapshotWhere,
-  staffSnapshotDecryptionScope,
-  staffSnapshotScopeFromSnapshot,
 } from './shared'
 
 type TeamMemberTagAssignmentSnapshot = {
@@ -46,48 +44,57 @@ function normalizeTagList(values: Array<string | null | undefined>): string[] {
   return Array.from(set)
 }
 
-const assignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInput, { memberId: string }> = {
-  id: 'staff.team-members.tags.assign',
-  async execute(rawInput, ctx) {
-    const parsed = staffTeamMemberTagAssignmentSchema.parse(rawInput)
-    const tagValue = parsed.tag.trim()
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
-    const member = await findOneWithDecryption(
-      em,
+async function changeTag(
+  ctx: CommandRuntimeContext,
+  input: StaffTeamMemberTagAssignmentInput,
+  assign: boolean,
+  mode: 'execute' | 'undo' | 'redo',
+) {
+  const { tag, memberId, tenantId, organizationId } = staffTeamMemberTagAssignmentSchema.parse(input)
+  const scope = commandInputScope(ctx, tenantId, organizationId)
+  const em = ctx.container.resolve<EntityManager>('em').fork()
+  const member = await em.transactional(async (trx) => {
+    const record = await findOneWithDecryption(
+      trx,
       StaffTeamMember,
-      applyScopeToWhere<StaffTeamMember>({ id: parsed.memberId, deletedAt: null }, scope),
-      undefined,
+      applyScopeToWhere<StaffTeamMember>({ id: memberId, deletedAt: null }, scope),
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       scopeForDecryption(scope),
     )
-    if (!member) throw new CrudHttpError(404, { error: 'Team member not found.' })
-    ensureTenantScope(ctx, member.tenantId)
-    ensureOrganizationScope(ctx, member.organizationId)
-    const currentTags = normalizeTagList(Array.isArray(member.tags) ? member.tags : [])
-    if (currentTags.includes(tagValue)) {
-      throw new CrudHttpError(409, { error: 'Tag already assigned.' })
+    if (!record) {
+      if (mode === 'undo') return null
+      throw new CrudHttpError(404, { error: 'Team member not found.' })
     }
-    member.tags = normalizeTagList([...currentTags, tagValue])
-    member.updatedAt = new Date()
-    await em.flush()
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudSideEffects({
-      dataEngine,
+    ensureTenantScope(ctx, record.tenantId)
+    ensureOrganizationScope(ctx, record.organizationId)
+    const tags = normalizeTagList(Array.isArray(record.tags) ? record.tags : [])
+    if (tags.includes(tag) === assign) {
+      if (mode !== 'execute') return null
+      if (assign) throw new CrudHttpError(409, { error: 'Tag already assigned.' })
+      throw new CrudHttpError(404, { error: 'Tag assignment not found.' })
+    }
+    record.tags = assign ? [...tags, tag] : tags.filter((value) => value !== tag)
+    record.updatedAt = new Date()
+    await trx.flush()
+    return record
+  })
+  if (member) {
+    const emit = mode === 'undo' ? emitCrudUndoSideEffects : emitCrudSideEffects
+    await emit({
+      dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
       action: 'updated',
       entity: member,
-      identifiers: {
-        id: member.id,
-        tenantId: member.tenantId,
-        organizationId: member.organizationId,
-      },
+      identifiers: { id: member.id, tenantId, organizationId },
       events: staffTeamMemberCrudEvents,
+      indexer: { entityType: E.staff.staff_team_member },
     })
+  }
+  return { memberId }
+}
 
-    return { memberId: member.id }
-  },
+const assignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInput, { memberId: string }> = {
+  id: 'staff.team-members.tags.assign',
+  execute: (input, ctx) => changeTag(ctx, input, true, 'execute'),
   buildLog: async ({ input }) => {
     const { translate } = await resolveTranslations()
     const parsed = staffTeamMemberTagAssignmentSchema.parse(input)
@@ -112,119 +119,19 @@ const assignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInp
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<TeamMemberTagAssignmentUndoPayload>(logEntry)
-    const before = payload?.before
-    if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshotScope = staffSnapshotScopeFromSnapshot(before)
-    const member = await findOneWithDecryption(
-      em,
-      StaffTeamMember,
-      scopedStaffSnapshotWhere(before.memberId, snapshotScope),
-      undefined,
-      staffSnapshotDecryptionScope(snapshotScope),
-    )
-    if (!member) return
-    const nextTags = normalizeTagList(
-      Array.isArray(member.tags) ? member.tags.filter((tag) => tag !== before.tag) : [],
-    )
-    member.tags = nextTags
-    member.updatedAt = new Date()
-    await em.flush()
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudUndoSideEffects({
-      dataEngine,
-      action: 'updated',
-      entity: member,
-      identifiers: {
-        id: member.id,
-        tenantId: member.tenantId,
-        organizationId: member.organizationId,
-      },
-      events: staffTeamMemberCrudEvents,
-    })
+    const before = extractUndoPayload<TeamMemberTagAssignmentUndoPayload>(logEntry)?.before
+    if (before) await changeTag(ctx, before, false, 'undo')
   },
   redo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<TeamMemberTagAssignmentUndoPayload>(logEntry)
-    const before = payload?.before
+    const before = extractUndoPayload<TeamMemberTagAssignmentUndoPayload>(logEntry)?.before
     if (!before) return { memberId: logEntry.resourceId ?? '' }
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = explicitStaffCommandScope(before.tenantId, before.organizationId)
-    const member = await findOneWithDecryption(
-      em,
-      StaffTeamMember,
-      applyScopeToWhere<StaffTeamMember>({ id: before.memberId, deletedAt: null }, scope),
-      undefined,
-      scopeForDecryption(scope),
-    )
-    if (!member) throw new CrudHttpError(404, { error: 'Team member not found.' })
-    const currentTags = normalizeTagList(Array.isArray(member.tags) ? member.tags : [])
-    if (!currentTags.includes(before.tag)) {
-      member.tags = normalizeTagList([...currentTags, before.tag])
-      member.updatedAt = new Date()
-      await em.flush()
-    }
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudSideEffects({
-      dataEngine,
-      action: 'updated',
-      entity: member,
-      identifiers: {
-        id: member.id,
-        tenantId: member.tenantId,
-        organizationId: member.organizationId,
-      },
-      events: staffTeamMemberCrudEvents,
-    })
-
-    return { memberId: member.id }
+    return changeTag(ctx, before, true, 'redo')
   },
 }
 
 const unassignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentInput, { memberId: string }> = {
   id: 'staff.team-members.tags.unassign',
-  async execute(rawInput, ctx) {
-    const parsed = staffTeamMemberTagAssignmentSchema.parse(rawInput)
-    const tagValue = parsed.tag.trim()
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandInputScope(ctx, parsed.tenantId, parsed.organizationId)
-    const member = await findOneWithDecryption(
-      em,
-      StaffTeamMember,
-      applyScopeToWhere<StaffTeamMember>({ id: parsed.memberId, deletedAt: null }, scope),
-      undefined,
-      scopeForDecryption(scope),
-    )
-    if (!member) throw new CrudHttpError(404, { error: 'Team member not found.' })
-    ensureTenantScope(ctx, member.tenantId)
-    ensureOrganizationScope(ctx, member.organizationId)
-    const currentTags = normalizeTagList(Array.isArray(member.tags) ? member.tags : [])
-    if (!currentTags.includes(tagValue)) {
-      throw new CrudHttpError(404, { error: 'Tag assignment not found.' })
-    }
-    member.tags = normalizeTagList(currentTags.filter((tag) => tag !== tagValue))
-    member.updatedAt = new Date()
-    await em.flush()
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudSideEffects({
-      dataEngine,
-      action: 'updated',
-      entity: member,
-      identifiers: {
-        id: member.id,
-        tenantId: member.tenantId,
-        organizationId: member.organizationId,
-      },
-      events: staffTeamMemberCrudEvents,
-    })
-
-    return { memberId: member.id }
-  },
+  execute: (input, ctx) => changeTag(ctx, input, false, 'execute'),
   buildLog: async ({ input }) => {
     const { translate } = await resolveTranslations()
     const parsed = staffTeamMemberTagAssignmentSchema.parse(input)
@@ -249,38 +156,8 @@ const unassignTeamMemberTagCommand: CommandHandler<StaffTeamMemberTagAssignmentI
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<TeamMemberTagAssignmentUndoPayload>(logEntry)
-    const before = payload?.before
-    if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshotScope = staffSnapshotScopeFromSnapshot(before)
-    const member = await findOneWithDecryption(
-      em,
-      StaffTeamMember,
-      scopedStaffSnapshotWhere(before.memberId, snapshotScope),
-      undefined,
-      staffSnapshotDecryptionScope(snapshotScope),
-    )
-    if (!member) return
-    const currentTags = Array.isArray(member.tags) ? member.tags : []
-    if (!currentTags.includes(before.tag)) {
-      member.tags = normalizeTagList([...currentTags, before.tag])
-      member.updatedAt = new Date()
-      await em.flush()
-    }
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await emitCrudUndoSideEffects({
-      dataEngine,
-      action: 'updated',
-      entity: member,
-      identifiers: {
-        id: member.id,
-        tenantId: member.tenantId,
-        organizationId: member.organizationId,
-      },
-      events: staffTeamMemberCrudEvents,
-    })
+    const before = extractUndoPayload<TeamMemberTagAssignmentUndoPayload>(logEntry)?.before
+    if (before) await changeTag(ctx, before, true, 'undo')
   },
 }
 

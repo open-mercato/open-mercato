@@ -229,6 +229,7 @@ export const dataExit: DataExitModuleDeclaration = {
           'created_at',
           'updated_at',
         ],
+        allowNestedPaths: { coordinates: ['latitude', 'longitude'] },
       },
       'staff:staff_time_entry': {
         allowFields: [

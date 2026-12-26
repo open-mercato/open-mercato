@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -51,7 +52,13 @@ export default async function handle(payload: TaskAssigneeChangedPayload, ctx: R
     if (!plan || !taskId || !tenantId || !organizationId) return
     const scope = { tenantId, organizationId }
     const em = (ctx.resolve('em') as EntityManager).fork()
-    const task = await em.findOne(StaffTimeTask, { id: taskId, tenantId, organizationId, deletedAt: null })
+    const task = await findOneWithDecryption<StaffTimeTask>(
+      em,
+      StaffTimeTask,
+      { id: taskId, tenantId, organizationId, deletedAt: null },
+      undefined,
+      { tenantId, organizationId },
+    )
     if (!task) return
     const build = {
       bodyVariables: { reference: task.reference, title: task.title },
@@ -97,6 +104,7 @@ export default async function handle(payload: TaskAssigneeChangedPayload, ctx: R
     }
   } catch (err) {
     logger.error('staff task assignee notification failed', { err, taskId: payload.id ?? null })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_task_assignee_notification_failed' })
     throw err
   }
 }

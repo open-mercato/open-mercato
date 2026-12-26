@@ -318,6 +318,8 @@ export const searchConfig: SearchModuleConfig = {
       resolveUrl: async (ctx) => buildStaffTimeProjectHref(ctx.record.id),
       fieldPolicy: {
         searchable: ['name', 'code', 'description', 'project_type', 'cost_center'],
+        excluded: ['hourly_rate', 'budget_value', 'budget_kind', 'budget_warn_at_percent', 'currency_code', 'customer_snapshot'],
+        nonSearchableMetadataFields: ['hourly_rate', 'budget_value', 'budget_kind', 'budget_warn_at_percent', 'currency_code', 'customer_snapshot'],
       },
     },
     {
@@ -374,7 +376,8 @@ export const searchConfig: SearchModuleConfig = {
        */
       fieldPolicy: {
         searchable: ['reference', 'title'],
-        excluded: ['total_amount', 'customer_snapshot'],
+        excluded: ['total_amount', 'customer_snapshot', 'currency_code'],
+        nonSearchableMetadataFields: ['total_amount', 'customer_snapshot', 'currency_code'],
       },
     },
     {
@@ -441,6 +444,7 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['notes'],
         literalSearchFields: ['notes'],
         excluded: ['rate_override_amount', 'rate_currency_code'],
+        nonSearchableMetadataFields: ['rate_override_amount', 'rate_currency_code'],
       },
     },
   ],

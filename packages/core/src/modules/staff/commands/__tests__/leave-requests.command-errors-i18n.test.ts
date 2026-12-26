@@ -128,6 +128,7 @@ describe('leave-request command errors are translated', () => {
   })
 
   it('create returns the translated not-found error for a missing team member', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
     const command = await loadCommand('staff.leave-requests.create')
 
     const error = await captureError(() =>
@@ -149,7 +150,7 @@ describe('leave-request command errors are translated', () => {
   })
 
   it('update returns the translated not-found error when the new team member is missing', async () => {
-    mockFindOneWithDecryption.mockResolvedValue(makeLeaveRequest('pending'))
+    mockFindOneWithDecryption.mockResolvedValueOnce(makeLeaveRequest('pending')).mockResolvedValue(null)
     const command = await loadCommand('staff.leave-requests.update')
 
     const error = await captureError(() =>

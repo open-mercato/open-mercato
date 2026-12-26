@@ -1,5 +1,7 @@
 'use client'
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+
 import * as React from 'react'
 import { addDays } from 'date-fns/addDays'
 import { startOfDay } from 'date-fns/startOfDay'
@@ -28,6 +30,7 @@ export function MemberAvailabilityRulesEditor({
   ...props
 }: MemberAvailabilityRulesEditorProps) {
   const t = useT()
+  const plannerEnabled = useModuleEnabled('planner') !== false
   const untitledEvent = t('schedule.item.kind.event', 'Event')
   const scopeVersion = useOrganizationScopeVersion()
   const scope = React.useMemo(() => ({
@@ -66,6 +69,7 @@ export function MemberAvailabilityRulesEditor({
     },
   } : undefined
 
+  if (!plannerEnabled) return null
   return (
     <AvailabilityRulesEditor
       {...props}

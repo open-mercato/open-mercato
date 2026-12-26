@@ -1,20 +1,15 @@
-import { NextResponse } from 'next/server'
 import { sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CustomerAuthContext } from '@open-mercato/shared/modules/customer-auth'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveStaffPortalAccess } from '../portalAccess'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import { StaffSupportTicket, StaffTimeTask } from '../../data/entities'
+import { readCustomerReferences } from '../customerReferences'
 import { PORTAL_SUPPORT_NOT_LINKED_CODE } from '../support-ui/portalSupport'
-
-const logger = createLogger('staff').child({ component: 'lib/support/portalTickets' })
 
 export const PORTAL_SUPPORT_TICKETS_VIEW_FEATURE = 'portal.support_tickets.view'
 export const PORTAL_SUPPORT_TICKETS_MANAGE_FEATURE = 'portal.support_tickets.manage'
-
-type AppContainer = Awaited<ReturnType<typeof createRequestContainer>>
 
 export type SupportPortalScope = {
   auth: CustomerAuthContext
@@ -26,64 +21,20 @@ export type SupportPortalScope = {
   hasFeature: (feature: string) => Promise<boolean>
 }
 
-type CustomerFeatureGuard = (auth: CustomerAuthContext, features: string[], rbac: unknown) => Promise<void>
-
-/**
- * The portal identity is resolved through `customer_accounts` with a dynamic import,
- * exactly like the EP-50 time-reports routes, so `staff` keeps no static edge to the
- * portal module: a deployment without it answers 401 instead of failing to load.
- * A session with no `customerEntityId` is refused (403); a missing feature guard
- * fails closed (403) so a revoked grant keeps working as a revocation.
- */
 export async function resolveSupportPortalScope(
   req: Request,
   requiredFeature: string,
 ): Promise<SupportPortalScope | Response> {
-  let auth: CustomerAuthContext | null = null
-  let requireFeature: CustomerFeatureGuard | null = null
-  try {
-    const customerAuth = await import('@open-mercato/core/modules/customer_accounts/lib/customerAuth')
-    auth = await customerAuth.getCustomerAuthFromRequest(req)
-    const guard: unknown = (customerAuth as { requireCustomerFeature?: unknown }).requireCustomerFeature
-    requireFeature = typeof guard === 'function' ? (guard as CustomerFeatureGuard) : null
-  } catch (err) {
-    logger.warn('staff portal support could not resolve customer auth', { err })
-    return NextResponse.json({ ok: false, error: 'staff.errors.unauthorized' }, { status: 401 })
-  }
-  if (!auth) return NextResponse.json({ ok: false, error: 'staff.errors.unauthorized' }, { status: 401 })
-  const customerId =
-    typeof auth.customerEntityId === 'string' && auth.customerEntityId.trim().length > 0
-      ? auth.customerEntityId.trim()
-      : null
-  if (!customerId) {
-    return NextResponse.json(
-      { ok: false, error: 'staff.errors.customerAccountNotLinked', code: PORTAL_SUPPORT_NOT_LINKED_CODE },
-      { status: 403 },
-    )
-  }
-  if (!requireFeature) {
-    logger.error('staff portal support could not resolve requireCustomerFeature; refusing the request', {
-      feature: requiredFeature,
-    })
-    return NextResponse.json({ ok: false, error: 'staff.errors.forbidden' }, { status: 403 })
-  }
-  const guard = requireFeature
-  const container = await createRequestContainer()
-  const resolvedAuth = auth
+  const access = await resolveStaffPortalAccess(req, requiredFeature, PORTAL_SUPPORT_NOT_LINKED_CODE)
+  if (access instanceof Response) return access
+  const { auth, customerId, container, requireFeatures } = access
   const hasFeature = async (feature: string): Promise<boolean> => {
     try {
-      await guard(resolvedAuth, [feature], container.resolve('customerRbacService'))
+      await requireFeatures([feature])
       return true
     } catch {
       return false
     }
-  }
-  try {
-    await guard(auth, [requiredFeature], container.resolve('customerRbacService'))
-  } catch (response) {
-    if (response instanceof Response) return response
-    logger.warn('staff portal support feature check failed', { err: response })
-    return NextResponse.json({ ok: false, error: 'staff.errors.forbidden' }, { status: 403 })
   }
   return {
     auth,
@@ -116,7 +67,10 @@ export async function loadPortalOwnedTicket(
   scope: Pick<SupportPortalScope, 'tenantId' | 'organizationId' | 'customerId' | 'em'>,
   taskId: string,
 ): Promise<{ task: StaffTimeTask; ticket: StaffSupportTicket } | null> {
-  const task = await scope.em.findOne(StaffTimeTask, { id: taskId, ...portalOwnedTaskWhere(scope) })
+  const task = await findOneWithDecryption(
+    scope.em, StaffTimeTask, { id: taskId, ...portalOwnedTaskWhere(scope) }, undefined,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
   if (!task) return null
   const ticket = await findOneWithDecryption(
     scope.em,
@@ -130,22 +84,10 @@ export async function loadPortalOwnedTicket(
 }
 
 export async function resolveCustomerDisplay(
-  scope: Pick<SupportPortalScope, 'tenantId' | 'organizationId' | 'customerId' | 'em'>,
+  scope: Pick<SupportPortalScope, 'tenantId' | 'organizationId' | 'customerId' | 'em' | 'container'>,
 ): Promise<{ displayName: string | null; kind: string | null }> {
-  try {
-    const customer = await findOneWithDecryption(
-      scope.em,
-      CustomerEntity,
-      { id: scope.customerId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-      undefined,
-      { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    )
-    const displayName = typeof customer?.displayName === 'string' ? customer.displayName : null
-    const kind = typeof customer?.kind === 'string' ? customer.kind : null
-    return { displayName, kind }
-  } catch {
-    return { displayName: null, kind: null }
-  }
+  const [customer] = await readCustomerReferences(scope.container, scope.em, scope, { ids: [scope.customerId] })
+  return { displayName: customer?.displayName ?? null, kind: customer?.kind ?? null }
 }
 
 type PortalTicketActivityDb = {
@@ -157,6 +99,12 @@ type PortalTicketActivityDb = {
     source: string
     task_status_id: string
     created_at: Date
+    deleted_at: Date | null
+  }
+  staff_support_tickets: {
+    task_id: string
+    tenant_id: string
+    organization_id: string
     deleted_at: Date | null
   }
   staff_time_task_comments: {
@@ -196,6 +144,11 @@ export async function listPortalTicketPage(
   const db = scope.em.getKysely<PortalTicketActivityDb>()
   let owned = db
     .selectFrom('staff_time_tasks as task')
+    .innerJoin('staff_support_tickets as ticket', join => join
+      .onRef('ticket.task_id', '=', 'task.id')
+      .onRef('ticket.tenant_id', '=', 'task.tenant_id')
+      .onRef('ticket.organization_id', '=', 'task.organization_id')
+      .on('ticket.deleted_at', 'is', null))
     .where('task.tenant_id', '=', scope.tenantId)
     .where('task.organization_id', '=', scope.organizationId)
     .where('task.customer_id', '=', scope.customerId)

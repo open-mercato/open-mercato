@@ -1,3 +1,5 @@
+import { checkedScope, emitRuleChanges, toAvailabilityRuleSnapshot, type AvailabilityRuleSnapshot } from './ruleChanges'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -19,27 +21,11 @@ import {
   explicitPlannerCommandScope,
   extractUndoPayload,
   type PlannerCommandScope,
+  scopeForDecryption,
 } from './shared'
-import type { PlannerAvailabilityKind, PlannerAvailabilitySubjectType } from '../data/entities'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 
 const AVAILABILITY_RULE_RESOURCE_KIND = 'planner.availability.rule'
-
-type AvailabilityRuleSnapshot = {
-  id: string
-  tenantId: string
-  organizationId: string
-  subjectType: PlannerAvailabilitySubjectType
-  subjectId: string
-  timezone: string
-  rrule: string
-  exdates: string[]
-  kind: PlannerAvailabilityKind
-  note: string | null
-  unavailabilityReasonEntryId: string | null
-  unavailabilityReasonValue: string | null
-  deletedAt: Date | null
-}
 
 type AvailabilityRuleUndoPayload = {
   before?: AvailabilityRuleSnapshot | null
@@ -51,30 +37,15 @@ async function loadAvailabilityRuleSnapshot(
   id: string,
   scope: PlannerCommandScope,
 ): Promise<AvailabilityRuleSnapshot | null> {
-  const record = await em.findOne(
-    PlannerAvailabilityRule,
-    applyScopeToWhere<PlannerAvailabilityRule>({ id }, scope),
-  )
-  if (!record) return null
-  return {
-    id: record.id,
-    tenantId: record.tenantId,
-    organizationId: record.organizationId,
-    subjectType: record.subjectType,
-    subjectId: record.subjectId,
-    timezone: record.timezone,
-    rrule: record.rrule,
-    exdates: [...(record.exdates ?? [])],
-    kind: record.kind,
-    note: record.note ?? null,
-    unavailabilityReasonEntryId: record.unavailabilityReasonEntryId ?? null,
-    unavailabilityReasonValue: record.unavailabilityReasonValue ?? null,
-    deletedAt: record.deletedAt ?? null,
-  }
+  const record = await findOneWithDecryption(em, PlannerAvailabilityRule,
+    applyScopeToWhere<PlannerAvailabilityRule>({ id }, scope), undefined, scopeForDecryption(scope))
+  return record ? toAvailabilityRuleSnapshot(record) : null
 }
 
-async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: AvailabilityRuleSnapshot): Promise<void> {
-  let record = await em.findOne(PlannerAvailabilityRule, { id: snapshot.id })
+async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: AvailabilityRuleSnapshot) {
+  const { tenantId, organizationId } = snapshot
+  const scope = { tenantId, organizationId }
+  let record = await findOneWithDecryption(em, PlannerAvailabilityRule, { id: snapshot.id, ...scope }, undefined, scope)
   if (!record) {
     record = em.create(PlannerAvailabilityRule, {
       id: snapshot.id,
@@ -105,6 +76,7 @@ async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: 
     record.unavailabilityReasonValue = snapshot.unavailabilityReasonValue ?? null
     record.deletedAt = snapshot.deletedAt ?? null
   }
+  return record
 }
 
 const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreateInput, { ruleId: string }> = {
@@ -140,6 +112,7 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
     })
     em.persist(record)
     await em.flush()
+    await emitRuleChanges(ctx, { created: [record] })
     return { ruleId: record.id }
   },
   captureAfter: async (input, result, ctx) => {
@@ -157,8 +130,8 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
       actionLabel: translate('planner.audit.availability.create', 'Create availability rule'),
       resourceKind: AVAILABILITY_RULE_RESOURCE_KIND,
       resourceId: result?.ruleId ?? null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
       snapshotAfter: snapshot ?? null,
       payload: {
         undo: {
@@ -171,18 +144,26 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
     const ruleId = logEntry?.resourceId ?? null
     if (!ruleId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(PlannerAvailabilityRule, { id: ruleId })
+    const after = extractUndoPayload<AvailabilityRuleUndoPayload>(logEntry)?.after
+    const scope = after ? checkedScope(ctx, after) : scopeForDecryption(commandActorScope(ctx))
+    const where = after ? { id: ruleId, tenantId: after.tenantId, organizationId: after.organizationId }
+      : applyScopeToWhere<PlannerAvailabilityRule>({ id: ruleId }, commandActorScope(ctx))
+    const record = await findOneWithDecryption(em, PlannerAvailabilityRule, where, undefined, scope)
     if (record) {
+      checkedScope(ctx, record)
       record.deletedAt = new Date()
       await em.flush()
+      await emitRuleChanges(ctx, { deleted: [record] }, true)
     }
   },
   redo: async ({ logEntry, ctx }) => {
     const after = resolveRedoSnapshot<AvailabilityRuleSnapshot>(logEntry)
     if (!after) throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for availability rule create' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await restoreAvailabilityRuleFromSnapshot(em, { ...after, deletedAt: null })
+    checkedScope(ctx, after)
+    const record = await restoreAvailabilityRuleFromSnapshot(em, { ...after, deletedAt: null })
     await em.flush()
+    await emitRuleChanges(ctx, { created: [record] }, false)
     return { ruleId: after.id }
   },
 }
@@ -198,13 +179,10 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
   async execute(input, ctx) {
     const parsed = plannerAvailabilityRuleUpdateSchema.parse(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(
-      PlannerAvailabilityRule,
-      applyScopeToWhere<PlannerAvailabilityRule>(
-        { id: parsed.id, deletedAt: null },
-        commandActorScope(ctx),
-      ),
-    )
+    const scope = commandActorScope(ctx)
+    const record = await findOneWithDecryption(em, PlannerAvailabilityRule,
+      applyScopeToWhere<PlannerAvailabilityRule>({ id: parsed.id, deletedAt: null }, scope),
+      undefined, scopeForDecryption(scope))
     if (!record) throw new CrudHttpError(404, { error: 'Planner availability rule not found.' })
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
@@ -233,6 +211,7 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
     }
 
     await em.flush()
+    await emitRuleChanges(ctx, { updated: [record] })
     return { ruleId: record.id }
   },
   buildLog: async ({ snapshots, input, result, ctx }) => {
@@ -250,8 +229,8 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
       actionLabel: translate('planner.audit.availability.update', 'Update availability rule'),
       resourceKind: AVAILABILITY_RULE_RESOURCE_KIND,
       resourceId: result?.ruleId ?? input?.id ?? null,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: before?.tenantId ?? null,
+      organizationId: before?.organizationId ?? null,
       snapshotBefore: before ?? null,
       snapshotAfter: afterSnapshot ?? null,
       payload: {
@@ -267,8 +246,10 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await restoreAvailabilityRuleFromSnapshot(em, before)
+    checkedScope(ctx, before)
+    const record = await restoreAvailabilityRuleFromSnapshot(em, before)
     await em.flush()
+    await emitRuleChanges(ctx, { updated: [record] }, true)
   },
 }
 
@@ -285,15 +266,16 @@ const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: s
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Availability rule id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(
-      PlannerAvailabilityRule,
-      applyScopeToWhere<PlannerAvailabilityRule>({ id, deletedAt: null }, commandActorScope(ctx)),
-    )
-    if (!record) return { ruleId: id }
+    const scope = commandActorScope(ctx)
+    const record = await findOneWithDecryption(em, PlannerAvailabilityRule,
+      applyScopeToWhere<PlannerAvailabilityRule>({ id: id, deletedAt: null }, scope),
+      undefined, scopeForDecryption(scope))
+    if (!record) throw new CrudHttpError(404, { error: 'Planner availability rule not found.' })
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
     record.deletedAt = new Date()
     await em.flush()
+    await emitRuleChanges(ctx, { deleted: [record] })
     return { ruleId: record.id }
   },
   buildLog: async ({ snapshots, input, result, ctx }) => {
@@ -303,8 +285,8 @@ const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: s
       actionLabel: translate('planner.audit.availability.delete', 'Delete availability rule'),
       resourceKind: AVAILABILITY_RULE_RESOURCE_KIND,
       resourceId: result?.ruleId ?? input?.id ?? null,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: before?.tenantId ?? null,
+      organizationId: before?.organizationId ?? null,
       snapshotBefore: before ?? null,
       payload: {
         undo: {
@@ -318,8 +300,10 @@ const deleteAvailabilityRuleCommand: CommandHandler<{ id?: string }, { ruleId: s
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await restoreAvailabilityRuleFromSnapshot(em, { ...before, deletedAt: null })
+    checkedScope(ctx, before)
+    const record = await restoreAvailabilityRuleFromSnapshot(em, { ...before, deletedAt: null })
     await em.flush()
+    await emitRuleChanges(ctx, { created: [record] }, true)
   },
 }
 

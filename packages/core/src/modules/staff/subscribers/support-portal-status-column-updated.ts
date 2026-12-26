@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { fanOutStatusColumn, readEventScope } from '../lib/support/portalBroadcast'
@@ -31,6 +32,7 @@ export default async function handle(payload: Payload, ctx: ResolverContext): Pr
     await fanOutStatusColumn((ctx.resolve('em') as EntityManager).fork(), statusId, scope)
   } catch (err) {
     logger.error('staff:support-portal-status-column-updated failed', { err, id: payload?.id ?? null })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.support_portal_status_column_updated_failed' })
     throw err
   }
 }

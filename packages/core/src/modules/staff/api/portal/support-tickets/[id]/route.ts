@@ -81,10 +81,12 @@ export async function GET(req: Request) {
       const { task, ticket } = owned
       const decryptionScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
       const status = await scope.em.findOne(StaffTimeTaskStatus, { id: task.taskStatusId, ...decryptionScope }, { fields: ['id', 'isDefault', 'isDone'] })
-      const comments = await scope.em.find(
+      const comments = await findWithDecryption<StaffTimeTaskComment>(
+        scope.em,
         StaffTimeTaskComment,
         { taskId: task.id, ...decryptionScope, visibility: 'customer', deletedAt: null },
         { orderBy: { createdAt: 'asc', id: 'asc' } },
+        decryptionScope,
       )
       const staffUserIds = [...new Set(comments.map((comment) => comment.authorUserId).filter((id): id is string => typeof id === 'string'))]
       const staffNames = new Map<string, string | null>()

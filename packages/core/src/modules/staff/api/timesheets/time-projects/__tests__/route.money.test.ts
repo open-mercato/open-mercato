@@ -30,7 +30,7 @@ jest.mock('@open-mercato/cache', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async () => null,
-  findWithDecryption: async () => [],
+  findWithDecryption: async (_em: unknown, entity: unknown) => find(entity),
 }))
 jest.mock('../../../../lib/time-tracking/access', () => ({
   ...jest.requireActual('../../../../lib/time-tracking/access'),

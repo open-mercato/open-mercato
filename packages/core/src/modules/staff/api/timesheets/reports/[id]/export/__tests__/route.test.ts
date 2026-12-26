@@ -258,7 +258,7 @@ describe('report export money permissions', () => {
     expect((await exportReport('pdf')).status).toBe(200)
     expect(mockFindOne).toHaveBeenCalledWith(StaffTimeReport, {
       id: REPORT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null,
-    })
+    }, undefined)
     expect(loadReportProjectIds).toHaveBeenCalledWith(mockEm, REPORT_ID, { tenantId: TENANT_ID, organizationId: ORG_ID })
     expect(buildReportSheet).toHaveBeenCalledWith(expect.objectContaining({
       scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, report, timeProjectIds: ['project'],

@@ -124,6 +124,14 @@ describe('notifyProjectWork', () => {
     ).resolves.toEqual({ step: 4, notifiedCount: 0 })
   })
 
+  it('reports manager-delivery failures as unnotified work', async () => {
+    const failure = new Error('module unavailable')
+    mockCreateForFeature.mockRejectedValueOnce(failure)
+    const result = await notifyProjectWork(container, SCOPE, { typeDef: TYPE_DEF, recipients: { step: 4, userIds: [] }, build })
+    expect(result).toEqual({ step: 4, notifiedCount: 0 })
+    expect(mockReportError).toHaveBeenCalledWith(failure, expect.objectContaining({ code: 'staff.project_work_notification_failed' }))
+  })
+
   it('sends a batch to the resolved users for steps 1-3', async () => {
     mockCreateBatch.mockResolvedValue([{ id: 'n1' }])
     const result = await notifyProjectWork(container, SCOPE, { typeDef: TYPE_DEF, recipients: { step: 2, userIds: ['a1'] }, build })

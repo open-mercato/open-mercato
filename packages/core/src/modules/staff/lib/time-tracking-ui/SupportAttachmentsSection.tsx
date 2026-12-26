@@ -10,6 +10,8 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -54,7 +56,8 @@ export function SupportAttachmentsSection({ taskId }: SupportAttachmentsSectionP
     blockedMessage: t('staff.support.attachments.uploadFailed', 'Could not upload the file.'),
   })
   const { payload } = useBackendChrome()
-  const canUpload = hasFeature(payload?.grantedFeatures, ATTACHMENTS_MANAGE_FEATURE)
+  const canView = useModuleEnabled('attachments') !== false && hasFeature(payload?.grantedFeatures, 'attachments.view')
+  const canUpload = canView && hasFeature(payload?.grantedFeatures, ATTACHMENTS_MANAGE_FEATURE)
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
   const [uploading, setUploading] = React.useState(false)
@@ -67,7 +70,7 @@ export function SupportAttachmentsSection({ taskId }: SupportAttachmentsSectionP
   )
   const attachmentsQuery = useQuery<StaffAttachment[]>({
     queryKey: attachmentsQueryKey,
-    enabled: taskId.length > 0,
+    enabled: canView && taskId.length > 0,
     queryFn: async () => {
       const response = await apiCall<{ items?: StaffAttachment[] }>(
         `/api/attachments?entityId=${encodeURIComponent(ENTITY_ID)}&recordId=${encodeURIComponent(taskId)}`,
@@ -105,7 +108,8 @@ export function SupportAttachmentsSection({ taskId }: SupportAttachmentsSectionP
         if (!result.ok) flash(t('staff.support.attachments.uploadFailed', 'Could not upload the file.'), 'error')
       }
       await refreshAttachments()
-    } catch {
+    } catch (error) {
+      reportTelemetryError(error, { module: 'staff', code: 'staff.support_attachment_upload_failed' })
       flash(t('staff.support.attachments.uploadFailed', 'Could not upload the file.'), 'error')
     } finally {
       setUploading(false)
@@ -113,6 +117,7 @@ export function SupportAttachmentsSection({ taskId }: SupportAttachmentsSectionP
     }
   }, [canUpload, refreshAttachments, retryLastMutation, runMutation, share, t, taskId])
 
+  if (!canView) return null
   return (
     <section className="space-y-2" data-testid="support-attachments-section">
       <div className="flex items-center justify-between gap-2">

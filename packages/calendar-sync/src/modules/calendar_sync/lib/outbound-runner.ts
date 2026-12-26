@@ -1,3 +1,4 @@
+import { sanitizeExternalHttpUrl } from './external-url'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { calendarDayEndInstant, calendarInstantToWallTime, isCalendarTimezone } from '@open-mercato/core/helpers/calendar/timezone'
@@ -31,6 +32,8 @@ import {
 import { runHubReadCommittedTx } from './lifecycle'
 import {
   acquireInteractionLock,
+  CalendarFenceLostError,
+  checkHubFence,
   acquireMeetingLocksOrdered,
 } from './meeting-locks'
 import {
@@ -186,6 +189,29 @@ export async function runOutboundSync(
   const epochAtStart = String(conn.leaseEpoch)
   const generationAtStart = String(conn.channelGeneration)
 
+  const fence = { kind: 'work' as const, generation: generationAtStart, connectionId: conn.id, tenantId: conn.tenantId }
+  const insertGeneration = link.insertGeneration
+  const outboundState = link.state
+  const requestedAt = link.stateChangedAt.getTime()
+  const commit = async (
+    write: (trx: EntityManager, persisted: CalendarEventLink) => Promise<void>,
+    meetingKeys: string[] = [],
+  ) => runHubReadCommittedTx(deps.em.fork(), async trx => {
+    await checkHubFence(trx, fence)
+    await acquireMeetingLocksOrdered(trx, organizationId, meetingKeys)
+    await acquireInteractionLock(trx, interactionId)
+    const current = await trx.findOne(CalendarEventLink, {
+      id: input.linkId, tenantId: input.tenantId, organizationId, interactionId,
+      connection: conn.id, deletedAt: null, insertGeneration,
+    }, { refresh: true })
+    const restoredDuringDelete = outboundState === 'deleting' && current?.state === 'linked'
+    if (!current || (!restoredDuringDelete && (current.state !== outboundState || !current.pushEnabled ||
+        current.stateChangedAt.getTime() !== requestedAt))) {
+      throw new CalendarFenceLostError('connection_inactive')
+    }
+    await write(trx, current)
+  })
+
   const row = await deps.applyDeps.interactions.findById({
     interactionId,
     tenantId: conn.tenantId,
@@ -205,17 +231,13 @@ export async function runOutboundSync(
 
   // (4) Interaction hard-missing -> detach
   if (!row && link.state === 'linked') {
-    await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-      await acquireInteractionLock(trx, interactionId)
-      const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-      if (persisted) {
-        persisted.state = 'unlinked'
-        persisted.unlinkReason = 'sweep'
-        persisted.isPrimary = false
-        persisted.pushEnabled = false
-        persisted.stateChangedAt = now
-        await trx.flush()
-      }
+    await commit(async (trx, persisted) => {
+      persisted.state = 'unlinked'
+      persisted.unlinkReason = 'sweep'
+      persisted.isPrimary = false
+      persisted.pushEnabled = false
+      persisted.stateChangedAt = now
+      await trx.flush()
     })
     return { action: 'detached_missing' }
   }
@@ -263,10 +285,8 @@ export async function runOutboundSync(
         }
       }
 
-      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-        await acquireInteractionLock(trx, interactionId)
-        const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-        if (!persisted) return
+      const replacements: Array<{ connectionId: string; linkId: string }> = []
+      await commit(async (trx, persisted) => {
         if (
           persisted.state === 'deleting' &&
           persisted.stateChangedAt.getTime() === stateChangedAtRead.getTime()
@@ -277,7 +297,32 @@ export async function runOutboundSync(
           persisted.pendingExternalEventId = null
           persisted.stateChangedAt = nowFn()
         } else {
-          // Undo raced with provider delete -> CRM-only outcome
+          // Undo restored colleagues while deletion was in flight. They now
+          // need independent provider copies, without a restore marker.
+          const colleagues = await trx.find(CalendarEventLink, {
+            tenantId: conn.tenantId, organizationId, interactionId, state: 'linked',
+            id: { $ne: persisted.id }, deletedAt: null,
+          }, { populate: ['connection'] })
+          for (const copy of colleagues) {
+            copy.isPrimary = false
+            copy.placement = 'external'
+            copy.interactionId = null
+            copy.detachedFromInteractionId = null
+            copy.statusAtDetach = null
+            copy.contentHash = null
+            copy.pendingWriteHash = null
+            copy.pendingWriteWasPristine = null
+            copy.stateChangedAt = now
+            copy.autoPromoteSuppressedAt = now
+            copy.autoPromoteSuppressedHashes = [...copy.attendeeEmailHashes]
+            copy.replaceRequestedAt = now
+            copy.replaceNextAt = now
+            copy.replaceAttempts = 0
+            copy.replaceFailedAt = null
+            if (copy.connection.status !== 'paused' && !copy.connection.deletedAt) {
+              replacements.push({ connectionId: copy.connection.id, linkId: copy.id })
+            }
+          }
           persisted.state = 'unlinked'
           persisted.unlinkReason = 'crm_delete'
           persisted.isPrimary = false
@@ -286,11 +331,21 @@ export async function runOutboundSync(
           persisted.stateChangedAt = nowFn()
         }
         await trx.flush()
-      })
+      }, link.icalUid ? [link.icalUid] : [])
+      for (const replacement of replacements) {
+        await deps.applyDeps.queues.enqueueReplace({ ...replacement, tenantId: conn.tenantId, organizationId })
+      }
       return { action: 'deleted_provider' }
     }
 
     if (!row) return { action: 'noop' }
+
+    const advanceWatermark = (current: CalendarEventLink) => {
+      const updatedAt = new Date(row.updatedAt)
+      if (current.isPrimary && (!current.syncedInteractionUpdatedAt || current.syncedInteractionUpdatedAt < updatedAt)) {
+        current.syncedInteractionUpdatedAt = updatedAt
+      }
+    }
 
     // (5) Canceled interaction -> cancelEvent on provider
     if (row.status === 'canceled') {
@@ -302,8 +357,7 @@ export async function runOutboundSync(
 
       if (link.externalStatus === 'cancelled' && statusRow?.statusBasis === 'cancelled') {
         // Already cancelled on provider; compare-and-clear status flag
-        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-          await acquireInteractionLock(trx, interactionId)
+        await commit(async trx => {
           const st = await trx.findOne(CalendarInteractionStatus, {
             tenantId: conn.tenantId,
             organizationId,
@@ -319,16 +373,12 @@ export async function runOutboundSync(
       }
 
       if (!link.isOrganizer && link.origin !== 'crm') {
-        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-          await acquireInteractionLock(trx, interactionId)
-          const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-          if (persisted) {
-            persisted.state = 'unlinked'
-            persisted.unlinkReason = 'not_organizer'
-            persisted.isPrimary = false
-            persisted.stateChangedAt = nowFn()
-            await trx.flush()
-          }
+        await commit(async (trx, persisted) => {
+          persisted.state = 'unlinked'
+          persisted.unlinkReason = 'not_organizer'
+          persisted.isPrimary = false
+          persisted.stateChangedAt = nowFn()
+          await trx.flush()
         })
         return { action: 'noop' }
       }
@@ -336,12 +386,8 @@ export async function runOutboundSync(
       const targetExtId = link.externalEventId ?? link.pendingExternalEventId
       if (!targetExtId) {
         // No provider event exists yet -> record cancelled basis directly
-        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-          await acquireInteractionLock(trx, interactionId)
-          const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-          if (persisted) {
-            persisted.externalStatus = 'cancelled'
-          }
+        await commit(async (trx, persisted) => {
+          persisted.externalStatus = 'cancelled'
           await upsertInteractionStatus(trx, {
             tenantId: conn.tenantId,
             organizationId,
@@ -360,13 +406,11 @@ export async function runOutboundSync(
         notifyAttendees: link.notifyAttendees,
       })
 
-      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-        await acquireInteractionLock(trx, interactionId)
-        const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-        if (persisted && cancelledEvent) {
+      await commit(async (trx, persisted) => {
+        if (cancelledEvent) {
           persisted.externalVersion = cancelledEvent.version
           persisted.contentHash = computeEventContentHash(cancelledEvent)
-          if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
+          advanceWatermark(persisted)
           persisted.externalUpdatedAt = new Date(cancelledEvent.updatedAt)
           persisted.externalStatus = 'cancelled'
           persisted.lastSyncedAt = nowFn()
@@ -398,9 +442,8 @@ export async function runOutboundSync(
 
       // Store pendingExternalEventId BEFORE provider call so inbound can ADOPT
       if (predictedExternalId) {
-        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-          const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-          if (persisted && !persisted.externalEventId) {
+        await commit(async (trx, persisted) => {
+          if (!persisted.externalEventId) {
             persisted.pendingExternalEventId = predictedExternalId
             await trx.flush()
           }
@@ -417,16 +460,7 @@ export async function runOutboundSync(
       let mergeDuplicateId: string | null = null
       const providerUid = created.icalUid?.trim() || link.icalUid || null
 
-      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-        await acquireMeetingLocksOrdered(
-          trx,
-          organizationId,
-          [link.icalUid ?? '', providerUid ?? ''].filter(Boolean),
-        )
-        await acquireInteractionLock(trx, interactionId)
-
-        const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-        if (!persisted) return
+      await commit(async (trx, persisted) => {
         if (!persisted.externalEventId) {
           persisted.externalEventId = created.externalId
           persisted.externalIdentityAt = nowFn()
@@ -434,10 +468,10 @@ export async function runOutboundSync(
         persisted.pendingExternalEventId = null
         persisted.externalVersion = created.version
         persisted.contentHash = computeEventContentHash(created)
-        if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
+        advanceWatermark(persisted)
         persisted.externalUpdatedAt = new Date(created.updatedAt)
         persisted.externalStatus = created.status
-        persisted.htmlLink = created.htmlLink ?? persisted.htmlLink ?? null
+        persisted.htmlLink = sanitizeExternalHttpUrl(created.htmlLink ?? persisted.htmlLink)
         persisted.conferencePending = Boolean(created.conference?.pending)
         persisted.lastSyncedAt = nowFn()
         persisted.lastError = null
@@ -460,7 +494,7 @@ export async function runOutboundSync(
           }
         }
         await trx.flush()
-      })
+      }, [link.icalUid ?? '', providerUid ?? ''].filter(Boolean))
 
       if (mergeDuplicateId && providerUid) {
         await mergeUidCollision(deps.demotionDeps, {
@@ -477,7 +511,7 @@ export async function runOutboundSync(
       if (created.conference?.url && created.conference.url !== row.meetingUrl) {
         const conference = sanitizeConferenceData(created)
         await executeInteractionUpdateWithWatermark(deps.applyDeps, {
-          connection: conn, interactionId, expectedRow: row,
+          connection: conn, interactionId, expectedRow: row, fence,
           updatePatch: current => current.meetingUrl === row.meetingUrl ? {
             meetingUrl: conference.meetingUrl,
             meetingProvider: conference.meetingProvider,
@@ -498,21 +532,17 @@ export async function runOutboundSync(
         notifyAttendees: link.notifyAttendees,
       })
 
-      await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-        await acquireInteractionLock(trx, interactionId)
-        const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
-        if (persisted) {
-          persisted.externalVersion = patched.version
-          persisted.contentHash = computeEventContentHash(patched)
-          if (persisted.isPrimary && row) persisted.syncedInteractionUpdatedAt = new Date(row.updatedAt)
-          persisted.externalUpdatedAt = new Date(patched.updatedAt)
-          persisted.externalStatus = patched.status
-          persisted.htmlLink = patched.htmlLink ?? persisted.htmlLink ?? null
-          persisted.conferencePending = Boolean(patched.conference?.pending)
-          persisted.lastSyncedAt = nowFn()
-          persisted.lastError = null
-          await trx.flush()
-        }
+      await commit(async (trx, persisted) => {
+        persisted.externalVersion = patched.version
+        persisted.contentHash = computeEventContentHash(patched)
+        advanceWatermark(persisted)
+        persisted.externalUpdatedAt = new Date(patched.updatedAt)
+        persisted.externalStatus = patched.status
+        persisted.htmlLink = sanitizeExternalHttpUrl(patched.htmlLink ?? persisted.htmlLink)
+        persisted.conferencePending = Boolean(patched.conference?.pending)
+        persisted.lastSyncedAt = nowFn()
+        persisted.lastError = null
+        await trx.flush()
         await upsertInteractionStatus(trx, {
           tenantId: conn.tenantId,
           organizationId,
@@ -527,7 +557,7 @@ export async function runOutboundSync(
       if (patched.conference?.url && patched.conference.url !== row.meetingUrl) {
         const conference = sanitizeConferenceData(patched)
         await executeInteractionUpdateWithWatermark(deps.applyDeps, {
-          connection: conn, interactionId, expectedRow: row,
+          connection: conn, interactionId, expectedRow: row, fence,
           updatePatch: current => current.meetingUrl === row.meetingUrl ? {
             meetingUrl: conference.meetingUrl,
             meetingProvider: conference.meetingProvider,
@@ -544,7 +574,7 @@ export async function runOutboundSync(
         if (latest) {
           await applyNormalizedEvent(deps.applyDeps, {
             connection: conn,
-            rawEvent: latest,
+            rawEvent: latest, fence,
             runMode: 'incremental',
           })
         }
@@ -563,6 +593,7 @@ export async function runOutboundSync(
       throw err
     }
   } catch (err) {
+    if (err instanceof CalendarFenceLostError) return { action: 'noop' }
     if (err instanceof CalendarRateLimitError) {
       const delayMs = Math.max(5_000, err.retryAfter !== undefined ? err.retryAfter * 1000 : 60_000)
       await enqueueOutboundFn(
@@ -615,17 +646,8 @@ export async function runOutboundSync(
     getTelemetryRuntime()?.reportError(err, { module: 'calendar_sync', code: 'calendar_sync.outbound.failed' })
     if (link.state === 'linked') {
       try {
-        await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-          await acquireInteractionLock(trx, interactionId)
-          const current = await trx.findOne(CalendarEventLink, {
-            id: link.id,
-            tenantId: conn.tenantId,
-            organizationId,
-            state: 'linked',
-            pushEnabled: true,
-            deletedAt: null,
-          })
-          if (!current || current.stateChangedAt.getTime() !== link.stateChangedAt.getTime() ||
+        await commit(async (trx, current) => {
+          if (current.stateChangedAt.getTime() !== link.stateChangedAt.getTime() ||
               current.lastSyncedAt?.getTime() !== link.lastSyncedAt?.getTime() ||
               current.lastError === 'privacy_changed_kept') return
           current.lastError = isCalendarProviderUnavailableError(err) ? 'outbound_provider_unavailable' : 'outbound_sync_failed'

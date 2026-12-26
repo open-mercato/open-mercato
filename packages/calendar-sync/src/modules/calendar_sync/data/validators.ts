@@ -8,20 +8,20 @@ export const calendarConnectionUpdateSchema = z.object({
   importInteractionType: z.string().trim().min(1).max(100).optional(),
   pushDefaultEnabled: z.boolean().optional(),
   notifyAttendeesDefault: z.boolean().optional(),
-})
+}).strict()
 
 export type CalendarConnectionUpdateInput = z.infer<typeof calendarConnectionUpdateSchema>
 
 export const calendarConnectionRunSchema = z.object({
   id: z.string().uuid(),
   mode: z.enum(['incremental', 'full']),
-})
+}).strict()
 
 export type CalendarConnectionRunInput = z.infer<typeof calendarConnectionRunSchema>
 
 export const calendarSetupRetrySchema = z.object({
   channelId: z.string().uuid(),
-})
+}).strict()
 
 export type CalendarSetupRetryInput = z.infer<typeof calendarSetupRetrySchema>
 
@@ -38,7 +38,7 @@ export const calendarSyncSettingsUpdateSchema = z.object({
     .max(50)
     .transform((domains) => Array.from(new Set(domains))),
   autoCreateMaxAttendees: z.number().int().min(1).max(100),
-})
+}).strict()
 
 export type CalendarSyncSettingsUpdateInput = z.infer<typeof calendarSyncSettingsUpdateSchema>
 
@@ -46,7 +46,7 @@ export const calendarExternalEventPromoteSchema = z.object({
   externalEventId: z.string().uuid(),
   entityId: z.string().uuid().optional(),
   confirmSharePrivate: z.boolean().optional(),
-})
+}).strict()
 
 export type CalendarExternalEventPromoteInput = z.infer<typeof calendarExternalEventPromoteSchema>
 
@@ -56,7 +56,7 @@ export const calendarEventLinkUpdateSchema = z.object({
   pushEnabled: z.boolean(),
   conferenceRequested: z.boolean().optional(),
   notifyAttendees: z.boolean().optional(),
-})
+}).strict()
 
 export type CalendarEventLinkUpdateInput = z.infer<typeof calendarEventLinkUpdateSchema>
 

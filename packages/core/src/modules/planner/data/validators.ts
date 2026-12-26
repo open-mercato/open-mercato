@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import { MAX_EXDATES, MAX_RULE_LENGTH, MAX_RULE_MINUTES, readDurationMinutes } from '../lib/availabilitySchedule'
+
+const rruleSchema = z.string().min(1).max(MAX_RULE_LENGTH)
+  .refine((value) => (readDurationMinutes(value) ?? 0) <= MAX_RULE_MINUTES)
+
 
 const isoDateString = z.string().refine((value) => !Number.isNaN(Date.parse(value)), {
   message: 'Invalid ISO date string',
@@ -35,8 +40,8 @@ export const plannerAvailabilityRuleCreateSchema = z.object({
   subjectType: availabilitySubjectSchema,
   subjectId: z.string().uuid(),
   timezone: z.string().min(1),
-  rrule: z.string().min(1),
-  exdates: z.array(isoDateString).optional().default([]),
+  rrule: rruleSchema,
+  exdates: z.array(isoDateString).max(MAX_EXDATES).optional().default([]),
   kind: availabilityKindSchema.optional().default('availability'),
   note: z.string().trim().max(200).optional().nullable(),
   unavailabilityReasonEntryId: z.string().uuid().optional().nullable(),
@@ -48,8 +53,8 @@ export const plannerAvailabilityRuleUpdateSchema = z.object({
   subjectType: availabilitySubjectSchema.optional(),
   subjectId: z.string().uuid().optional(),
   timezone: z.string().min(1).optional(),
-  rrule: z.string().min(1).optional(),
-  exdates: z.array(isoDateString).optional(),
+  rrule: rruleSchema.optional(),
+  exdates: z.array(isoDateString).max(MAX_EXDATES).optional(),
   kind: availabilityKindSchema.optional(),
   note: z.string().trim().max(200).optional().nullable(),
   unavailabilityReasonEntryId: z.string().uuid().optional().nullable(),
@@ -67,14 +72,17 @@ const dateSpecificWindowSchema = z.object({
   end: z.string().regex(/^\d{2}:\d{2}$/),
 })
 
-const dateSpecificDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+const dateSpecificDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+  const date = new Date(value + 'T00:00:00Z')
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+})
 
 export const plannerAvailabilityWeeklyReplaceSchema = z.object({
   ...scopedCreateFields,
   subjectType: availabilitySubjectSchema,
   subjectId: z.string().uuid(),
   timezone: z.string().min(1),
-  windows: z.array(weeklyWindowSchema).default([]),
+  windows: z.array(weeklyWindowSchema).max(168).default([]),
 })
 
 export type PlannerAvailabilityWeeklyReplaceInput = z.infer<typeof plannerAvailabilityWeeklyReplaceSchema>
@@ -92,11 +100,12 @@ export function isDateSpecificReplacementLimitError(error: z.ZodError): boolean 
   ))
 }
 
-export const plannerAvailabilityDateSpecificReplaceSchema = z.object({
+export const dateSpecificBodySchema = z.object({
   ...scopedCreateFields,
   subjectType: availabilitySubjectSchema,
   subjectId: z.string().uuid(),
   timezone: z.string().min(1),
+  ruleSetUpdatedAt: z.string().datetime({ offset: true }).optional(),
   date: dateSpecificDateSchema.optional(),
   dates: z.array(dateSpecificDateSchema).max(PLANNER_DATE_SPECIFIC_MAX_DATES).optional(),
   windows: z.array(dateSpecificWindowSchema).max(PLANNER_DATE_SPECIFIC_MAX_WINDOWS).default([]),
@@ -105,7 +114,13 @@ export const plannerAvailabilityDateSpecificReplaceSchema = z.object({
   note: z.string().trim().max(200).optional().nullable(),
   unavailabilityReasonEntryId: z.string().uuid().optional().nullable(),
   unavailabilityReasonValue: z.string().trim().min(1).max(150).optional().nullable(),
-}).superRefine((value, ctx) => {
+})
+
+export function resolveDateSet(input: { date?: string; dates?: string[] }): Set<string> {
+  return new Set(input.dates?.length ? input.dates : input.date ? [input.date] : [])
+}
+
+export const plannerAvailabilityDateSpecificReplaceSchema = dateSpecificBodySchema.superRefine((value, ctx) => {
   const hasDate = typeof value.date === 'string' && value.date.length > 0
   const hasDates = Array.isArray(value.dates) && value.dates.length > 0
   if (!hasDate && !hasDates) {

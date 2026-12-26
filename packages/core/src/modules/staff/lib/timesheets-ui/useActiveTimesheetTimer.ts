@@ -1,5 +1,6 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import * as React from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
@@ -42,7 +43,8 @@ const EMPTY_ACTIVE_TIMER: ActiveTimesheetTimer = {
   updatedAt: null,
 }
 
-export const activeTimesheetTimerQueryKey = () => BASE_ACTIVE_TIMER_KEY
+export const activeTimesheetTimerQueryKey = (scopeVersion?: number, staffMemberId?: string | null) =>
+  scopeVersion === undefined ? BASE_ACTIVE_TIMER_KEY : [...BASE_ACTIVE_TIMER_KEY, scopeVersion, staffMemberId ?? 'self'] as const
 
 function getString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
@@ -124,8 +126,8 @@ async function fetchActiveTimesheetTimer(staffMemberId?: string | null): Promise
   }
 }
 
-export const activeTimesheetTimerQueryOptions = (staffMemberId?: string | null) => ({
-  queryKey: activeTimesheetTimerQueryKey(),
+export const activeTimesheetTimerQueryOptions = (staffMemberId?: string | null, scopeVersion = 0) => ({
+  queryKey: activeTimesheetTimerQueryKey(scopeVersion, staffMemberId),
   staleTime: ACTIVE_TIMER_REVALIDATE_MS,
   gcTime: ACTIVE_TIMER_REVALIDATE_MS,
   refetchInterval: ACTIVE_TIMER_REVALIDATE_MS,
@@ -135,29 +137,37 @@ export const activeTimesheetTimerQueryOptions = (staffMemberId?: string | null) 
 export async function refreshActiveTimesheetTimer(
   queryClient: QueryClient,
   staffMemberId?: string | null,
+  scopeVersion = 0,
 ): Promise<ActiveTimesheetTimer> {
-  const freshQuery = { ...activeTimesheetTimerQueryOptions(staffMemberId), staleTime: 0 }
+  const freshQuery = { ...activeTimesheetTimerQueryOptions(staffMemberId, scopeVersion), staleTime: 0 }
   // Callers refresh right after a write and must see it, but `fetchQuery` joins a
   // fetch already in flight: a 30s background refetch that started before the
   // write returned the pre-write entry, so the TimerBar reverted its note and
   // kept a stale version, and its next save raised a false conflict (#8236).
   // Let that fetch settle, then read again. Cancelling it instead would reject
   // a concurrent refresh that is waiting on the same fetch.
-  if (queryClient.isFetching({ queryKey: activeTimesheetTimerQueryKey() }) > 0) {
+  if (queryClient.isFetching({ queryKey: freshQuery.queryKey }) > 0) {
     await queryClient.fetchQuery(freshQuery).catch(() => undefined)
   }
-  return queryClient.fetchQuery(freshQuery)
+  const fresh = await queryClient.fetchQuery(freshQuery)
+  // Refresh self and explicit-member subscribers without copying data across scopes.
+  void queryClient.invalidateQueries({
+    queryKey: [...BASE_ACTIVE_TIMER_KEY, scopeVersion],
+    predicate: (query) => query.queryKey[4] !== freshQuery.queryKey[4],
+  })
+  return fresh
 }
 
 export function useActiveTimesheetTimer(
   options: ActiveTimesheetTimerOptions = {},
 ): ActiveTimesheetTimerResult {
   const queryClient = useQueryClient()
-  const query = useQuery(activeTimesheetTimerQueryOptions(options.staffMemberId))
+  const scopeVersion = useOrganizationScopeVersion()
+  const query = useQuery(activeTimesheetTimerQueryOptions(options.staffMemberId, scopeVersion))
   const data = query.data ?? EMPTY_ACTIVE_TIMER
   const refresh = React.useCallback(
-    () => refreshActiveTimesheetTimer(queryClient, options.staffMemberId),
-    [queryClient, options.staffMemberId],
+    () => refreshActiveTimesheetTimer(queryClient, options.staffMemberId, scopeVersion),
+    [queryClient, options.staffMemberId, scopeVersion],
   )
 
   return {

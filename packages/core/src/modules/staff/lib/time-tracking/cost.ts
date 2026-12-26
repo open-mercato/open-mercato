@@ -108,19 +108,12 @@ export function getTimeRateResolver(id: string | null | undefined): TimeRateReso
 
 export function round2(value: number): number {
   if (!Number.isFinite(value)) return 0
-  const sign = value < 0 ? -1 : 1
-  const magnitude = Math.abs(value)
-  const shifted = Number(`${magnitude}e2`)
-  if (!Number.isFinite(shifted)) return sign * (Math.round(magnitude * 100) / 100)
-  const rounded = Math.round(shifted)
-  const restored = Number(`${rounded}e-2`)
-  if (!Number.isFinite(restored)) return sign * (rounded / 100)
-  return sign * restored
+  return decimalToNumber(roundDecimal(toDecimal(value), 2))
 }
 
 function exactRate(value: unknown): string | null {
   const parsed = parseDecimal(value)
-  return parsed ? decimalToString(parsed) : null
+  return parsed && !parsed.lt(0) ? decimalToString(parsed) : null
 }
 
 function finiteNumberOrNull(exact: string | null): number | null {
@@ -221,6 +214,7 @@ export function entryAmountExact(
   if (!entry?.isBillable) return null
   const rate = applicableRateExact(entry, project, ctx)
   if (rate === null) return null
+  if (entry.roundedMinutes < 0 || toDecimal(rate).lt(0)) return null
   const minutes = Number.isFinite(entry.roundedMinutes) ? entry.roundedMinutes : 0
   const amount = divideDecimals(toDecimal(rate).times(minutes), 60, FX_DECIMAL_PLACES)
   return decimalToString(roundDecimal(amount, decimalPlaces))

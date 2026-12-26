@@ -11,7 +11,9 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { loadAvailability } from './loadAvailability'
+import { formatDuration, zonedWeekday, zonedWallDate, zonedWallTimeToInstant } from '../lib/availabilityTimezone'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
@@ -57,29 +59,16 @@ type AvailabilityFormValues = {
 
 const DAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const
 
-function formatDateTimeLocal(value: Date): string {
-  const offset = value.getTimezoneOffset()
-  const adjusted = new Date(value.getTime() - offset * 60000)
-  return adjusted.toISOString().slice(0, 16)
+function formatDateTimeLocal(value: Date, zone: string): string {
+  return zonedWallDate(value, zone).toISOString().slice(0, 16)
 }
 
-function parseDateTimeLocal(value: string): Date | null {
-  if (!value) return null
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return null
-  return parsed
+function parseDateTimeLocal(value: string, zone: string): Date | null {
+  const [day, time] = value.split('T')
+  return day && time ? zonedWallTimeToInstant(day, time, zone) : null
 }
 
-function formatDuration(minutes: number): string {
-  const clamped = Math.max(1, minutes)
-  const hours = Math.floor(clamped / 60)
-  const mins = clamped % 60
-  if (hours > 0 && mins > 0) return `PT${hours}H${mins}M`
-  if (hours > 0) return `PT${hours}H`
-  return `PT${mins}M`
-}
-
-function buildAvailabilityRrule(start: Date, end: Date, repeat: AvailabilityRepeat): string {
+function buildAvailabilityRrule(start: Date, end: Date, repeat: AvailabilityRepeat, zone: string): string {
   const dtStart = start.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z'
   const durationMinutes = Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000))
   const duration = formatDuration(durationMinutes)
@@ -87,7 +76,7 @@ function buildAvailabilityRrule(start: Date, end: Date, repeat: AvailabilityRepe
   if (repeat === 'once') {
     rule = 'FREQ=DAILY;COUNT=1'
   } else if (repeat === 'weekly') {
-    const dayCode = DAY_CODES[start.getDay()]
+    const dayCode = DAY_CODES[zonedWeekday(start, zone)]
     rule = `FREQ=WEEKLY;BYDAY=${dayCode}`
   } else {
     rule = 'FREQ=DAILY'
@@ -95,22 +84,14 @@ function buildAvailabilityRrule(start: Date, end: Date, repeat: AvailabilityRepe
   return `DTSTART:${dtStart}\nDURATION:${duration}\nRRULE:${rule}`
 }
 
-function normalizeExdatesInput(value: unknown): string[] {
-  const values = Array.isArray(value) ? value : []
-  return values
-    .map((item) => parseDateTimeLocal(String(item ?? '')))
-    .filter((item): item is Date => item !== null)
-    .map((item) => item.toISOString())
-}
-
-function formatExdatesInput(exdates: string[]): string[] {
-  return exdates
-    .map((value) => {
-      const parsed = new Date(value)
-      if (Number.isNaN(parsed.getTime())) return null
-      return formatDateTimeLocal(parsed)
-    })
-    .filter((value): value is string => value !== null)
+function normalizeExdatesInput(value: unknown, zone: string): string[] {
+  const list: unknown[] = Array.isArray(value) ? value : []
+  return list.flatMap((entry) => {
+    if (typeof entry !== 'string' || !entry) return []
+    if (/^\d{4}-\d{2}-\d{2}$/.test(entry)) return [entry]
+    const instant = parseDateTimeLocal(entry, zone)
+    return instant ? [instant.toISOString()] : []
+  })
 }
 
 export function AvailabilitySchedule({
@@ -142,16 +123,12 @@ export function AvailabilitySchedule({
     setAvailabilityLoading(true)
     setAvailabilityError(null)
     try {
-      const params = new URLSearchParams({
-        page: '1',
-        pageSize: '100',
-        subjectType,
-        subjectIds: subjectId,
-      })
-      const call = await apiCall<{ items?: AvailabilityRule[] }>(`/api/planner/availability?${params.toString()}`)
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
+      const items = await loadAvailability<AvailabilityRule>(
+        subjectType, subjectId, t(`${labelPrefix}.availability.error.load`, 'Failed to load availability.'),
+      )
       setAvailabilityRules(items)
     } catch (error) {
+      reportTelemetryError(error, { module: 'planner', code: 'planner.schedule_load_failed' })
       const message = error instanceof Error
         ? error.message
         : t(`${labelPrefix}.availability.error.load`, 'Failed to load availability.')
@@ -286,12 +263,17 @@ export function AvailabilitySchedule({
       description: availabilityLabels.exdatesHelp,
       type: 'custom',
       component: ({ value, setValue }) => {
-        const list = formatExdatesInput(Array.isArray(value) ? value.map(String) : [])
+        const list = Array.isArray(value) ? value.map(String) : []
         return (
           <div className="space-y-2">
             {list.map((entry, index) => (
-              <div key={`${entry}-${index}`} className="flex items-center gap-2">
-                <Input type="datetime-local" value={entry} onChange={() => {}} readOnly />
+              <div key={index} className="flex items-center gap-2">
+                <Input
+                  type={entry.length === 10 ? 'date' : 'datetime-local'}
+                  aria-label={availabilityLabels.exdatesLabel}
+                  value={entry}
+                  onChange={(event) => setValue(list.map((item, i) => i === index ? event.target.value : item))}
+                />
                 <Button
                   type="button"
                   variant="ghost"
@@ -299,7 +281,7 @@ export function AvailabilitySchedule({
                   onClick={() => {
                     const next = [...list]
                     next.splice(index, 1)
-                    setValue(normalizeExdatesInput(next))
+                    setValue(next)
                   }}
                 >
                   {availabilityLabels.exdatesRemove}
@@ -311,8 +293,8 @@ export function AvailabilitySchedule({
               variant="outline"
               size="sm"
               onClick={() => {
-                const next = [...list, formatDateTimeLocal(new Date())]
-                setValue(normalizeExdatesInput(next))
+                const next = [...list, formatDateTimeLocal(new Date(), editingRule?.timezone ?? timezone)]
+                setValue(next)
               }}
             >
               {availabilityLabels.exdatesAdd}
@@ -321,25 +303,26 @@ export function AvailabilitySchedule({
         )
       },
     },
-  ], [availabilityLabels, repeatOptions])
+  ], [availabilityLabels, editingRule?.timezone, repeatOptions, timezone])
 
   const availabilityInitialValues = React.useMemo<AvailabilityFormValues>(() => {
     if (editingRule) {
       const window = parseAvailabilityRuleWindow(editingRule)
       return {
         timezone: editingRule.timezone ?? timezone,
-        startAt: formatDateTimeLocal(window.startAt),
-        endAt: formatDateTimeLocal(window.endAt),
+        startAt: formatDateTimeLocal(window.startAt, editingRule.timezone),
+        endAt: formatDateTimeLocal(window.endAt, editingRule.timezone),
         repeat: window.repeat,
-        exdates: editingRule.exdates ?? [],
+        exdates: (editingRule.exdates ?? []).map((value) =>
+          value.length === 10 ? value : formatDateTimeLocal(new Date(value), editingRule.timezone)),
       }
     }
     const seed = slotSeed
     if (seed) {
       return {
         timezone,
-        startAt: formatDateTimeLocal(seed.start),
-        endAt: formatDateTimeLocal(seed.end),
+        startAt: formatDateTimeLocal(seed.start, timezone),
+        endAt: formatDateTimeLocal(seed.end, timezone),
         repeat: 'once',
         exdates: [],
       }
@@ -347,16 +330,17 @@ export function AvailabilitySchedule({
     const now = new Date()
     return {
       timezone,
-      startAt: formatDateTimeLocal(now),
-      endAt: formatDateTimeLocal(new Date(now.getTime() + 60 * 60 * 1000)),
+      startAt: formatDateTimeLocal(now, timezone),
+      endAt: formatDateTimeLocal(new Date(now.getTime() + 60 * 60 * 1000), timezone),
       repeat: 'once',
       exdates: [],
     }
   }, [editingRule, slotSeed, timezone])
 
   const handleAvailabilitySubmit = React.useCallback(async (values: Record<string, unknown>) => {
-    const start = parseDateTimeLocal(String(values.startAt ?? ''))
-    const end = parseDateTimeLocal(String(values.endAt ?? ''))
+    const zone = typeof values.timezone === 'string' && values.timezone.trim().length ? values.timezone.trim() : timezone
+    const start = parseDateTimeLocal(String(values.startAt ?? ''), zone)
+    const end = parseDateTimeLocal(String(values.endAt ?? ''), zone)
     if (!start || !end) {
       throw createCrudFormError(availabilityLabels.invalidDates)
     }
@@ -364,13 +348,14 @@ export function AvailabilitySchedule({
       throw createCrudFormError(availabilityLabels.invalidRange)
     }
     const repeat = (values.repeat as AvailabilityRepeat) ?? 'once'
-    const rule = buildAvailabilityRrule(start, end, repeat)
+    const rule = buildAvailabilityRrule(start, end, repeat, zone)
     const payload = {
       subjectType,
       subjectId,
-      timezone: typeof values.timezone === 'string' && values.timezone.trim().length ? values.timezone.trim() : timezone,
+      timezone: zone,
+      kind: editingRule?.kind ?? mode,
       rrule: rule,
-      exdates: normalizeExdatesInput(values.exdates),
+      exdates: normalizeExdatesInput(values.exdates, zone),
     }
     if (editingRule) {
       const headers = buildOptimisticLockHeader(editingRule.updatedAt ?? editingRule.updated_at ?? null)
@@ -390,7 +375,7 @@ export function AvailabilitySchedule({
     setEditingRule(null)
     setSlotSeed(null)
     await refreshAvailability()
-  }, [availabilityLabels, editingRule, refreshAvailability, subjectId, subjectType, timezone])
+  }, [availabilityLabels, editingRule, mode, refreshAvailability, subjectId, subjectType, timezone])
 
   const handleAvailabilityDelete = React.useCallback(async () => {
     if (!editingRule) return
@@ -413,8 +398,9 @@ export function AvailabilitySchedule({
 
   const handleItemClick = React.useCallback((item: ScheduleItem) => {
     const rule = item.metadata?.rule as AvailabilityRule | undefined
-    if (!rule) return
-    setEditingRule(ruleMap.get(rule.id) ?? rule)
+    const editable = rule && ruleMap.get(rule.id)
+    if (!editable) return
+    setEditingRule(editable)
     setSlotSeed(null)
     setDialogOpen(true)
   }, [ruleMap])
@@ -438,7 +424,7 @@ export function AvailabilitySchedule({
           <h2 className="text-lg font-semibold text-foreground">
             {availabilityLabels.sectionTitle}
           </h2>
-          <Button type="button" variant="outline" onClick={openCreateDialog}>
+          <Button type="button" variant="outline" onClick={openCreateDialog} disabled={scheduleLoading || !!scheduleError}>
             <GanttChart className="mr-2 h-4 w-4" aria-hidden="true" />
             {availabilityLabels.addAction}
           </Button>

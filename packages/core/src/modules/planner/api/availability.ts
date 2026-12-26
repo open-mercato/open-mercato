@@ -1,10 +1,12 @@
+import { idsSchema, parseIds } from './helpers'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { applyScopeToWhere, commandActorScope, scopeForDecryption } from '../commands/shared'
 import { PlannerAvailabilityRule } from '../data/entities'
 import { plannerAvailabilityRuleCrudEvents } from '../lib/crud'
 import { plannerAvailabilityRuleCreateSchema, plannerAvailabilityRuleUpdateSchema } from '../data/validators'
@@ -47,19 +49,11 @@ const listSchema = z
     page: z.coerce.number().min(1).default(1),
     pageSize: z.coerce.number().min(1).max(100).default(50),
     subjectType: z.enum(['member', 'resource', 'ruleset']).optional(),
-    subjectIds: z.string().optional(),
+    subjectIds: idsSchema.optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
   .passthrough()
-
-const parseIds = (value?: string) => {
-  if (!value) return []
-  return value
-    .split(',')
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0)
-}
 
 const crud = makeCrudRoute({
   metadata: routeMetadata,
@@ -134,44 +128,23 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const parsed = parseScopedCommandInput(plannerAvailabilityRuleUpdateSchema, raw ?? {}, ctx, translate)
-        const tenantId = ctx.auth?.tenantId ?? null
-        const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-        const em = ctx.container.resolve('em') as EntityManager
-        const recordScope: Record<string, unknown> = { id: parsed.id, deletedAt: null }
-        if (tenantId) recordScope.tenantId = tenantId
-        if (organizationId) recordScope.organizationId = organizationId
+        const parsed = parseScopedCommandInput(plannerAvailabilityRuleUpdateSchema, raw ?? {}, ctx, translate, { requireOrganization: false })
+        const scope = commandActorScope(ctx)
         const record = await findOneWithDecryption(
-          em,
-          PlannerAvailabilityRule,
-          recordScope,
-          undefined,
-          { tenantId, organizationId },
+          ctx.container.resolve<EntityManager>('em'), PlannerAvailabilityRule,
+          applyScopeToWhere<PlannerAvailabilityRule>({ id: parsed.id, deletedAt: null }, scope),
+          undefined, scopeForDecryption(scope),
         )
-        const subjectType = record?.subjectType ?? parsed.subjectType
-        const subjectId = record?.subjectId ?? parsed.subjectId
-        if (record && subjectType && subjectId) {
-          const requiresUnavailability = record.kind === 'unavailability' || parsed.kind === 'unavailability'
-          const access = await assertAvailabilityWriteAccess(
-            ctx,
-            { subjectType, subjectId, requiresUnavailability, organizationId: record.organizationId },
-            translate,
-          )
-          if (!access.canManageAll) {
-            if (parsed.subjectType && parsed.subjectType !== record.subjectType) {
-              throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
-            }
-            if (parsed.subjectId && parsed.subjectId !== record.subjectId) {
-              throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
-            }
-          }
-        } else if (subjectType && subjectId) {
-          const nextKind = parsed.kind ?? 'availability'
-          await assertAvailabilityWriteAccess(
-            ctx,
-            { subjectType, subjectId, requiresUnavailability: nextKind === 'unavailability', organizationId },
-            translate,
-          )
+        const access = await assertAvailabilityWriteAccess(ctx, {
+          subjectType: record?.subjectType ?? 'ruleset',
+          subjectId: record?.subjectId ?? parsed.id,
+          organizationId: record?.organizationId ?? scope.organizationId,
+          requiresUnavailability: record?.kind === 'unavailability' || parsed.kind === 'unavailability',
+        }, translate)
+        if (!record) throw notFound()
+        if (!access.canManageAll && ((parsed.subjectType && parsed.subjectType !== record.subjectType)
+          || (parsed.subjectId && parsed.subjectId !== record.subjectId))) {
+          throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
         }
         return parsed
       },
@@ -182,32 +155,20 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
-        const id = resolveCrudRecordId(parsed, ctx, translate)
-        const tenantId = ctx.auth?.tenantId ?? null
-        const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-        const em = ctx.container.resolve('em') as EntityManager
-        const recordScope: Record<string, unknown> = { id, deletedAt: null }
-        if (tenantId) recordScope.tenantId = tenantId
-        if (organizationId) recordScope.organizationId = organizationId
+        const id = z.string().uuid().parse(resolveCrudRecordId(parsed, ctx, translate))
+        const scope = commandActorScope(ctx)
         const record = await findOneWithDecryption(
-          em,
-          PlannerAvailabilityRule,
-          recordScope,
-          undefined,
-          { tenantId, organizationId },
+          ctx.container.resolve<EntityManager>('em'), PlannerAvailabilityRule,
+          applyScopeToWhere<PlannerAvailabilityRule>({ id, deletedAt: null }, scope),
+          undefined, scopeForDecryption(scope),
         )
-        if (record) {
-          await assertAvailabilityWriteAccess(
-            ctx,
-            {
-              subjectType: record.subjectType,
-              subjectId: record.subjectId,
-              requiresUnavailability: record.kind === 'unavailability',
-              organizationId: record.organizationId,
-            },
-            translate,
-          )
-        }
+        await assertAvailabilityWriteAccess(ctx, {
+          subjectType: record?.subjectType ?? 'ruleset',
+          subjectId: record?.subjectId ?? id,
+          requiresUnavailability: record?.kind === 'unavailability',
+          organizationId: record?.organizationId ?? scope.organizationId,
+        }, translate)
+        if (!record) throw notFound()
         return { id }
       },
       response: () => ({ ok: true }),
@@ -243,11 +204,11 @@ export const openApi = createPlannerCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(availabilityRuleListItemSchema),
   create: {
-    schema: plannerAvailabilityRuleCreateSchema,
+    schema: plannerAvailabilityRuleCreateSchema.partial({ tenantId: true, organizationId: true }).strict(),
     description: 'Creates an availability rule for the selected subject.',
   },
   update: {
-    schema: plannerAvailabilityRuleUpdateSchema,
+    schema: plannerAvailabilityRuleUpdateSchema.strict(),
     responseSchema: defaultOkResponseSchema,
     description: 'Updates an availability rule by id.',
   },

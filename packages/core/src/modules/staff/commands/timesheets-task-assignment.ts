@@ -83,7 +83,7 @@ function alreadyClaimed(translate: Translate): CrudHttpError {
 async function loadDoneStatusIds(em: EntityManager, task: StaffTimeTask): Promise<string[]> {
   const statuses = await em.find(
     StaffTimeTaskStatus,
-    { timeProjectId: task.timeProjectId, tenantId: task.tenantId, organizationId: task.organizationId, isDone: true },
+    { timeProjectId: task.timeProjectId, tenantId: task.tenantId, organizationId: task.organizationId, isDone: true, deletedAt: null },
     { fields: ['id'] },
   )
   return statuses.map((status) => status.id)

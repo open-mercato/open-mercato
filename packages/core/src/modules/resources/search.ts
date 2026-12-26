@@ -46,7 +46,7 @@ function formatSubtitle(...parts: Array<unknown>): string | undefined {
     .map((part) => part.trim())
     .filter(Boolean)
   if (text.length === 0) return undefined
-  return text.join(' · ')
+  return text.join(' / ')
 }
 
 function buildResourcePresenter(

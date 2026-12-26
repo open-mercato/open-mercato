@@ -28,7 +28,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
-import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
+import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { readCustomerReferences } from './customerReferences'
 import {
   StaffTeamMember,
   StaffTimeEntry,
@@ -427,29 +428,20 @@ type ResolvedCustomer = { id: string | null; name: string }
 async function resolveCustomers(
   em: EntityManager,
   scope: StaffTimeTrackingSeedScope,
+  container?: SoftResolver,
 ): Promise<ResolvedCustomer[]> {
   const fallback: ResolvedCustomer[] = [
     { id: null, name: 'Copperleaf Design Co.' },
     { id: null, name: 'Harborview Analytics' },
     { id: null, name: 'Northwind Retail Group' },
   ]
-  try {
-    const entities = await findWithDecryption(
-      em,
-      CustomerEntity,
-      { tenantId: scope.tenantId, organizationId: scope.organizationId, kind: 'company', deletedAt: null },
-      { limit: 25 },
-      scope,
-    )
-    const named = entities
-      .map((entity) => ({ id: entity.id, name: (entity.displayName ?? '').trim() }))
-      .filter((entity) => entity.name.length > 0)
-      .sort((left, right) => left.name.localeCompare(right.name))
-    if (named.length === 0) return fallback
-    return fallback.map((entry, index) => named[index % named.length] ?? entry)
-  } catch {
-    return fallback
-  }
+  const entities = await readCustomerReferences(container, em, scope, { sampleCompanies: true })
+  const named = entities
+    .map((entity) => ({ id: entity.id, name: (entity.displayName ?? '').trim() }))
+    .filter((entity) => entity.name.length > 0)
+    .sort((left, right) => left.name.localeCompare(right.name))
+  if (named.length === 0) return fallback
+  return fallback.map((entry, index) => named[index % named.length] ?? entry)
 }
 
 async function resolveMembers(
@@ -482,6 +474,7 @@ function memberAt(members: StaffTeamMember[], index: number): StaffTeamMember {
 export async function seedStaffTimeTrackingExamples(
   em: EntityManager,
   scope: StaffTimeTrackingSeedScope,
+  container?: SoftResolver,
 ): Promise<boolean> {
   const codes = DEMO_PROJECTS.map((project) => project.code)
   const existing = await em.find(StaffTimeProject, {
@@ -495,7 +488,7 @@ export async function seedStaffTimeTrackingExamples(
   const members = await resolveMembers(em, scope)
   if (members.length === 0) return false
 
-  const customers = await resolveCustomers(em, scope)
+  const customers = await resolveCustomers(em, scope, container)
   const users = await findWithDecryption(
     em,
     User,

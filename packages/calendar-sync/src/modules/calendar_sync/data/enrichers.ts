@@ -1,3 +1,4 @@
+import { sanitizeExternalHttpUrl } from '../lib/external-url'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EnricherContext, ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
 import { CalendarEventLink } from './entities'
@@ -21,7 +22,7 @@ const interactionCalendarLinkEnricher: ResponseEnricher<
   id: 'calendar_sync.interaction-link',
   targetEntity: 'customers.interaction',
   priority: 10,
-  features: ['calendar_sync.connect'],
+  features: ['calendar_sync.view'],
   cacheableOnListHit: false,
   async enrichOne(record, context: EnricherContext) {
     const [enriched] = await this.enrichMany!([record], context)
@@ -44,7 +45,7 @@ const interactionCalendarLinkEnricher: ResponseEnricher<
       placement: 'interaction',
       state: { $nin: ['unlinked', 'deleting'] },
       deletedAt: null,
-    })
+    }, { populate: ['connection'] })
 
     const byInteraction = new Map<string, CalendarEventLink[]>()
     for (const link of links) {
@@ -70,16 +71,17 @@ const interactionCalendarLinkEnricher: ResponseEnricher<
           },
         }
       }
-      const primary = group.find((l) => l.isPrimary) ?? group[0]
+      const own = group.filter((link) => context.userId && link.connection.userId === context.userId)
+      const primary = own.find((link) => link.isPrimary) ?? own[0]
       return {
         ...record,
         _calendarSync: {
           linked: true,
-          providerKey: primary.providerKey,
-          htmlLink: primary.htmlLink ?? null,
-          origin: primary.origin,
-          isOrganizer: primary.isOrganizer,
-          conferencePending: primary.conferencePending,
+          providerKey: primary?.providerKey ?? null,
+          htmlLink: sanitizeExternalHttpUrl(primary?.htmlLink),
+          origin: primary?.origin ?? null,
+          isOrganizer: primary?.isOrganizer ?? false,
+          conferencePending: primary?.conferencePending ?? false,
           sharedWith: Math.max(0, group.length - 1),
         },
       }

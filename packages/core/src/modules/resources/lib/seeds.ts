@@ -1,9 +1,10 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Dictionary, DictionaryEntry, type DictionaryManagerVisibility } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { normalizeDictionaryValue, sanitizeDictionaryColor, sanitizeDictionaryIcon } from '@open-mercato/core/modules/dictionaries/lib/utils'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ensureCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/field-definitions'
-import { CustomFieldEntityConfig, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
+import { CustomFieldEntityConfig } from '@open-mercato/core/modules/entities/data/entities'
 import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
 import {
   ResourcesResource,
@@ -92,21 +93,20 @@ const RESOURCES_ADDRESS_TYPE_DEFAULTS: DictionarySeedEntry[] = [
 
 async function ensureResourceFieldsetConfig(em: EntityManager, scope: ResourcesSeedScope) {
   const now = new Date()
-  let config = await em.findOne(CustomFieldEntityConfig, {
+  const existing = await findOneWithDecryption(em, CustomFieldEntityConfig, {
     entityId: E.resources.resources_resource,
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
+  }, undefined, scope)
+  if (existing) return
+  const config = em.create(CustomFieldEntityConfig, {
+    entityId: E.resources.resources_resource,
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
   })
-  if (!config) {
-    config = em.create(CustomFieldEntityConfig, {
-      entityId: E.resources.resources_resource,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    })
-  }
   config.configJson = {
     fieldsets: RESOURCES_RESOURCE_FIELDSETS,
     singleFieldsetPerRecord: true,
@@ -129,12 +129,12 @@ export async function seedResourcesCapacityUnits(
   em: EntityManager,
   scope: ResourcesSeedScope,
 ) {
-  let dictionary = await em.findOne(Dictionary, {
+  let dictionary = await findOneWithDecryption(em, Dictionary, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     key: RESOURCES_CAPACITY_UNIT_DICTIONARY_KEY,
     deletedAt: null,
-  })
+  }, undefined, scope)
   if (!dictionary) {
     dictionary = em.create(Dictionary, {
       key: RESOURCES_CAPACITY_UNIT_DICTIONARY_KEY,
@@ -152,11 +152,11 @@ export async function seedResourcesCapacityUnits(
     await em.flush()
   }
 
-  const existingEntries = await em.find(DictionaryEntry, {
+  const existingEntries = await findWithDecryption(em, DictionaryEntry, {
     dictionary,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  })
+  }, undefined, scope)
   const existingMap = new Map(existingEntries.map((entry) => [entry.normalizedValue, entry]))
   for (const unit of RESOURCES_CAPACITY_UNIT_DEFAULTS) {
     const normalized = unit.value.trim().toLowerCase()
@@ -183,12 +183,12 @@ async function ensureResourcesDictionary(
   scope: ResourcesSeedScope,
   definition: { key: string; name: string; description: string },
 ): Promise<Dictionary> {
-  let dictionary = await em.findOne(Dictionary, {
+  let dictionary = await findOneWithDecryption(em, Dictionary, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     key: definition.key,
     deletedAt: null,
-  })
+  }, undefined, scope)
   if (!dictionary) {
     dictionary = em.create(Dictionary, {
       key: definition.key,
@@ -217,11 +217,11 @@ export async function seedResourcesActivityTypes(
     name: 'Resource activity types',
     description: 'Activity types for resource timelines (maintenance, inspections, etc.).',
   })
-  const existingEntries = await em.find(DictionaryEntry, {
+  const existingEntries = await findWithDecryption(em, DictionaryEntry, {
     dictionary,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  })
+  }, undefined, scope)
   const existingByValue = new Map(existingEntries.map((entry) => [entry.normalizedValue, entry]))
   for (const seed of RESOURCES_ACTIVITY_TYPE_DEFAULTS) {
     const value = seed.value.trim()
@@ -277,11 +277,11 @@ export async function seedResourcesAddressTypes(
     name: 'Resource address types',
     description: 'Address types for resources (main, alternative, current).',
   })
-  const existingEntries = await em.find(DictionaryEntry, {
+  const existingEntries = await findWithDecryption(em, DictionaryEntry, {
     dictionary,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  })
+  }, undefined, scope)
   const existingByValue = new Map(existingEntries.map((entry) => [entry.normalizedValue, entry]))
   for (const seed of RESOURCES_ADDRESS_TYPE_DEFAULTS) {
     const value = seed.value.trim()
@@ -431,70 +431,6 @@ function buildVehicleCustomValues(seedKey?: string | null): Record<string, strin
   }
 }
 
-async function fillMissingResourceCustomFields(
-  em: EntityManager,
-  scope: ResourcesSeedScope,
-  resource: ResourcesResource,
-  customValues: Record<string, string | number | boolean | null>,
-) {
-  const keys = Object.keys(customValues)
-  if (!keys.length) return
-  const existingValues = await em.find(CustomFieldValue, {
-    entityId: E.resources.resources_resource,
-    recordId: resource.id,
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    fieldKey: { $in: keys },
-  })
-  const existingKeys = new Set(existingValues.map((value) => value.fieldKey))
-  const missingValues: Record<string, string | number | boolean | null> = {}
-  for (const key of keys) {
-    if (!existingKeys.has(key)) {
-      missingValues[key] = customValues[key] ?? null
-    }
-  }
-  if (Object.keys(missingValues).length === 0) return
-  await setRecordCustomFields(em, {
-    entityId: E.resources.resources_resource,
-    recordId: resource.id,
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    values: missingValues,
-  })
-}
-
-async function fillMissingResourceActivityCustomFields(
-  em: EntityManager,
-  scope: ResourcesSeedScope,
-  activity: ResourcesResourceActivity,
-  customValues: Record<string, string | number | boolean | null>,
-) {
-  const keys = Object.keys(customValues)
-  if (!keys.length) return
-  const existingValues = await em.find(CustomFieldValue, {
-    entityId: E.resources.resources_resource_activity,
-    recordId: activity.id,
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    fieldKey: { $in: keys },
-  })
-  const existingKeys = new Set(existingValues.map((value) => value.fieldKey))
-  const missingValues: Record<string, string | number | boolean | null> = {}
-  for (const key of keys) {
-    if (!existingKeys.has(key)) {
-      missingValues[key] = customValues[key] ?? null
-    }
-  }
-  if (Object.keys(missingValues).length === 0) return
-  await setRecordCustomFields(em, {
-    entityId: E.resources.resources_resource_activity,
-    recordId: activity.id,
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    values: missingValues,
-  })
-}
-
 const RESOURCE_TYPE_SEEDS: ResourcesResourceTypeSeed[] = [
   {
     key: 'meeting_room',
@@ -596,7 +532,7 @@ export async function seedResourcesResourceExamples(
   scope: ResourcesSeedScope,
 ) {
   const now = new Date()
-  if (isDictionariesModuleEnabled()) await seedResourcesActivityTypes(em, scope)
+  if (isDictionariesModuleEnabled() && (!hasEnabledModulesRegistry() || isModuleEnabled('dictionaries'))) await seedResourcesActivityTypes(em, scope)
   await ensureResourceCustomFields(em, scope)
   const typeNames = RESOURCE_TYPE_SEEDS.map((seed) => seed.name)
   const existingTypes = await findWithDecryption(
@@ -616,16 +552,6 @@ export async function seedResourcesResourceExamples(
   for (const seed of RESOURCE_TYPE_SEEDS) {
     const existing = typeByName.get(seed.name.toLowerCase())
     if (existing) {
-      if (!existing.appearanceIcon && seed.appearanceIcon) {
-        existing.appearanceIcon = seed.appearanceIcon
-      }
-      if (!existing.appearanceColor && seed.appearanceColor) {
-        existing.appearanceColor = seed.appearanceColor
-      }
-      if (existing.appearanceIcon || existing.appearanceColor) {
-        existing.updatedAt = now
-        em.persist(existing)
-      }
       typeByKey.set(seed.key, existing)
       continue
     }
@@ -643,19 +569,6 @@ export async function seedResourcesResourceExamples(
     typeByKey.set(seed.key, record)
   }
   await em.flush()
-
-  const allTypes = await findWithDecryption(
-    em,
-    ResourcesResourceType,
-    {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    scope,
-  )
-  const typeNameById = new Map(allTypes.map((type) => [type.id, type.name]))
 
   const tagSlugs = TAG_SEEDS.map((seed) => seed.slug)
   const existingTags = await findWithDecryption(
@@ -710,24 +623,8 @@ export async function seedResourcesResourceExamples(
   for (const seed of RESOURCE_SEEDS) {
     const seedType = seed.typeKey ? typeByKey.get(seed.typeKey) ?? null : null
     const seedFieldsetCode = resolveResourcesResourceFieldsetCode(seedType?.name ?? seed.name)
-    const existing = resourceByName.get(seed.name.toLowerCase())
-    if (existing) {
-      let touched = false
-      if (!existing.resourceTypeId && seedType?.id) {
-        existing.resourceTypeId = seedType.id
-        touched = true
-      }
-      if (!existing.customFieldsetCode) {
-        existing.customFieldsetCode = seedFieldsetCode
-        touched = true
-      }
-      if (touched) {
-        existing.updatedAt = now
-        em.persist(existing)
-      }
-      resourceByKey.set(seed.key, existing)
-      continue
-    }
+    // A name match may be a customer's own record. Only seed data for rows we create.
+    if (resourceByName.has(seed.name.toLowerCase())) continue
     const resource = em.create(ResourcesResource, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
@@ -743,28 +640,18 @@ export async function seedResourcesResourceExamples(
   }
   await em.flush()
 
-  const resourcesInScope = await findWithDecryption(
-    em,
-    ResourcesResource,
-    {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    scope,
-  )
-  const seedKeyByName = new Map(RESOURCE_SEEDS.map((seed) => [seed.name.toLowerCase(), seed.key]))
-  for (const resource of resourcesInScope) {
-    const resourceName = resource.name ?? 'Resource'
-    const seedKey = seedKeyByName.get(resourceName.toLowerCase()) ?? null
-    const typeName = resource.resourceTypeId ? typeNameById.get(resource.resourceTypeId) ?? null : null
-    const fieldsetCode = resolveResourcesResourceFieldsetCode(typeName ?? resourceName)
-    const customValues = {
-      ...buildBaseResourceCustomValues(resourceName, seedKey),
-      ...buildResourceTypeCustomValues(fieldsetCode, seedKey),
-    }
-    await fillMissingResourceCustomFields(em, scope, resource, customValues)
+  for (const [seedKey, resource] of resourceByKey) {
+    if (!resource.id) continue
+    const fieldsetCode = resource.customFieldsetCode ?? resolveResourcesResourceFieldsetCode(resource.name)
+    await setRecordCustomFields(em, {
+      entityId: E.resources.resources_resource,
+      recordId: resource.id,
+      ...scope,
+      values: {
+        ...buildBaseResourceCustomValues(resource.name, seedKey),
+        ...buildResourceTypeCustomValues(fieldsetCode, seedKey),
+      },
+    })
   }
 
   const activityDate = (daysAgo?: number) => {
@@ -775,47 +662,15 @@ export async function seedResourcesResourceExamples(
     return date
   }
 
-  const resourceIds = Array.from(resourceByKey.values())
-    .map((resource) => resource.id)
-    .filter((id): id is string => typeof id === 'string')
-
-  if (resourceIds.length > 0) {
-    const existingActivities = await findWithDecryption(
-      em,
-      ResourcesResourceActivity,
-      {
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        resource: { $in: resourceIds },
-      },
-      { populate: ['resource'] },
-      scope,
-    )
-    const activityByKey = new Map<string, ResourcesResourceActivity>()
-    for (const activity of existingActivities) {
-      const resourceId = typeof activity.resource === 'string' ? activity.resource : activity.resource.id
-      const subject = activity.subject?.trim().toLowerCase() ?? ''
-      const body = activity.body?.trim().toLowerCase() ?? ''
-      const occurredAt = activity.occurredAt ? activity.occurredAt.toISOString().slice(0, 10) : ''
-      const key = `${resourceId}:${activity.activityType}:${subject}:${body}:${occurredAt}`
-      activityByKey.set(key, activity)
-    }
-
+  if (resourceByKey.size > 0) {
+    const activityFields = new Map<ResourcesResourceActivity, NonNullable<ResourcesResourceActivitySeed['customFields']>>()
     for (const seed of RESOURCE_ACTIVITY_SEEDS) {
       const resource = resourceByKey.get(seed.resourceKey)
-      if (!resource) continue
+      if (!resource?.id) continue
       const resourceId = resource.id
       const occurredAt = activityDate(seed.daysAgo)
       const subject = seed.subject?.trim() ?? null
       const body = seed.body?.trim() ?? null
-      const key = `${resourceId}:${seed.activityType}:${subject?.toLowerCase() ?? ''}:${body?.toLowerCase() ?? ''}:${occurredAt.toISOString().slice(0, 10)}`
-      const existing = activityByKey.get(key)
-      if (existing) {
-        if (seed.customFields) {
-          await fillMissingResourceActivityCustomFields(em, scope, existing, seed.customFields)
-        }
-        continue
-      }
       const activity = em.create(ResourcesResourceActivity, {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
@@ -831,45 +686,24 @@ export async function seedResourcesResourceExamples(
         updatedAt: now,
       })
       em.persist(activity)
-      activityByKey.set(key, activity)
-      if (seed.customFields) {
-        await em.flush()
-        await fillMissingResourceActivityCustomFields(em, scope, activity, seed.customFields)
-      }
+      if (seed.customFields) activityFields.set(activity, seed.customFields)
     }
     await em.flush()
-  }
-
-  const resourceList = Array.from(resourceByKey.values())
-  if (resourceList.length > 0) {
-    const existingAssignments = await findWithDecryption(
-      em,
-      ResourcesResourceTagAssignment,
-      {
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        resource: { $in: resourceList.map((resource) => resource.id) },
-      },
-      { populate: ['resource', 'tag'] },
-      scope,
-    )
-    const assignmentMap = new Map<string, Set<string>>()
-    for (const assignment of existingAssignments) {
-      const resourceId = assignment.resource?.id
-      const tagId = assignment.tag?.id
-      if (!resourceId || !tagId) continue
-      const set = assignmentMap.get(resourceId) ?? new Set<string>()
-      set.add(tagId)
-      assignmentMap.set(resourceId, set)
+    for (const [activity, values] of activityFields) {
+      await setRecordCustomFields(em, {
+        entityId: E.resources.resources_resource_activity,
+        recordId: activity.id,
+        ...scope,
+        values,
+      })
     }
 
     for (const seed of RESOURCE_SEEDS) {
       const resource = resourceByKey.get(seed.key)
-      if (!resource) continue
-      const existing = assignmentMap.get(resource.id) ?? new Set<string>()
-      for (const tagKey of seed.tagKeys) {
+      if (!resource?.id) continue
+      for (const tagKey of new Set(seed.tagKeys)) {
         const tag = tagByKey.get(tagKey)
-        if (!tag || existing.has(tag.id)) continue
+        if (!tag?.id) continue
         const assignment = em.create(ResourcesResourceTagAssignment, {
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
@@ -879,9 +713,7 @@ export async function seedResourcesResourceExamples(
           updatedAt: now,
         })
         em.persist(assignment)
-        existing.add(tag.id)
       }
-      assignmentMap.set(resource.id, existing)
     }
     await em.flush()
   }

@@ -153,6 +153,8 @@ export type CreateScopedAttachmentInput = AttachmentOwner & {
   declaredMimeType?: string | null
   buffer: Buffer
   assignments?: AttachmentAssignment[]
+  /** Owner-defined visibility tags for the new private attachment. */
+  tags?: string[]
   requireConfiguredDriver?: boolean
   skipTextExtraction?: boolean
   /**
@@ -184,6 +186,7 @@ export type CreateScopedAttachmentInput = AttachmentOwner & {
 
 export type CreatedScopedAttachment = {
   id: string
+  createdAt?: Date
   url: string
   fileName: string
   mimeType: string
@@ -301,6 +304,8 @@ export type ReleaseScopedAttachmentInput = {
    * proceeds when that assignment is the attachment's sole reference.
    */
   expectedAssignment: AttachmentAssignment
+  /** Require these tags still to be present under the storage lock. */
+  expectedTags?: readonly string[]
   expectedPartitionCode?: string
 }
 
@@ -829,6 +834,7 @@ export class DefaultAttachmentService implements AttachmentService {
         buffer: input.buffer,
         declaredMimeType: input.declaredMimeType ?? null,
         assignments: input.assignments,
+        tags: input.tags,
         partitionCode: input.partitionCode,
         requirePrivatePartition: true,
         requireConfiguredDriver: input.requireConfiguredDriver,
@@ -851,6 +857,7 @@ export class DefaultAttachmentService implements AttachmentService {
       mimeType: attachment.mimeType,
       fileSize: attachment.fileSize,
     }
+    if (attachment.createdAt) created.createdAt = attachment.createdAt
     if (textExtraction === 'return') created.content = returnedContent
     return created
   }
@@ -1236,11 +1243,32 @@ export class DefaultAttachmentService implements AttachmentService {
 
     const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
     const deleteProviderBytes = () => driver.delete(attachment.partitionCode, attachment.storagePath)
+    const expectedTags = input.expectedTags
+    const beforeRemove = expectedTags?.length ? async () => {
+      // The initial read can predate an unshare or reassignment. Bypass the identity
+      // map while the storage lock prevents any further change until commit.
+      const current = await findOneWithDecryption(
+        em, Attachment,
+        { id: input.attachmentId, ...scope, entityId: input.expectedOwner.entityId, recordId: input.expectedOwner.recordId },
+        { refresh: true }, scope,
+      )
+      if (!current || (input.expectedPartitionCode && current.partitionCode !== input.expectedPartitionCode)) {
+        throw new CrudHttpError(404, { error: 'Attachment not found' })
+      }
+      const metadata = readAttachmentMetadata(current.storageMetadata)
+      if (!expectedTags.every(tag => metadata.tags?.includes(tag))) {
+        throw new CrudHttpError(404, { error: 'Attachment not found' })
+      }
+      if (!metadata.assignments?.length || !metadata.assignments.every(row => assignmentMatches(row, expectedAssignment))) {
+        throw new CrudHttpError(409, { error: 'Attachment is still referenced by another record' })
+      }
+    } : undefined
     if (options.flush === false) {
       const removal = deferredOutsideTransaction
         ? resolveAttachmentStorageRelease(await listAttachmentStorageReferences(em, attachment), attachment.id)
         : await lockAttachmentStorageForRemoval(em, attachment)
       if (!removal.removed) throw new CrudHttpError(404, { error: 'Attachment not found' })
+      await beforeRemove?.()
       const purge = await purgeDocumentStructure(
         em,
         { attachmentId: attachment.id, tenantId: input.tenantId, organizationId: input.organizationId },
@@ -1254,7 +1282,7 @@ export class DefaultAttachmentService implements AttachmentService {
         await this.emitReleasedSideEffects(attachment)
       }
     }
-    const removal = await removeAttachmentRecord(em, attachment)
+    const removal = await removeAttachmentRecord(em, attachment, { beforeRemove })
     if (!removal.removed) throw new CrudHttpError(404, { error: 'Attachment not found' })
     if (removal.releaseStorage) await deleteProviderBytes()
     await this.emitReleasedSideEffects(attachment)

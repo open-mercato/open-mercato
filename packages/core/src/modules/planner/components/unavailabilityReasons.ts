@@ -1,5 +1,6 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { fetchAllDictionaryEntries } from '@open-mercato/core/modules/dictionaries/lib/fetchAllEntries'
 import {
@@ -25,6 +26,7 @@ type DictionarySummary = {
 }
 
 async function ensureDictionary(key: string, name: string): Promise<DictionarySummary | null> {
+  if (isClientModuleEnabled('dictionaries') === false) return null
   const listCall = await apiCall<{ items?: DictionarySummary[] }>('/api/dictionaries')
   const items = Array.isArray(listCall.result?.items) ? listCall.result?.items ?? [] : []
   const existing = items.find((item) => item && item.key === key)

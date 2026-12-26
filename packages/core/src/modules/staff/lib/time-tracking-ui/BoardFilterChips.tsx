@@ -185,7 +185,7 @@ export function AddBoardFilterPopover({
 
           {otherMembers.length > 0 ? (
             <div className="mt-2 flex flex-col gap-0.5">
-              <span className="px-2.5 py-1 text-xs font-semibold uppercase leading-normal tracking-wide text-muted-foreground">
+              <span className="px-2.5 py-1 text-xs font-semibold leading-normal tracking-wide text-muted-foreground">
                 {t('staff.time_tracking.board.filters.assignee', 'Assignee')}
               </span>
               {otherMembers.map((member) => (
@@ -211,7 +211,7 @@ export function AddBoardFilterPopover({
 
           {statuses.length > 0 ? (
             <div className="mt-2 flex flex-col gap-0.5">
-              <span className="px-2.5 py-1 text-xs font-semibold uppercase leading-normal tracking-wide text-muted-foreground">
+              <span className="px-2.5 py-1 text-xs font-semibold leading-normal tracking-wide text-muted-foreground">
                 {t('staff.time_tracking.board.filters.status', 'Status')}
               </span>
               {statuses.map((status) => (
@@ -236,7 +236,7 @@ export function AddBoardFilterPopover({
 
           {tags.length > 0 ? (
             <div className="mt-2 flex flex-col gap-0.5">
-              <span className="px-2.5 py-1 text-xs font-semibold uppercase leading-normal tracking-wide text-muted-foreground">
+              <span className="px-2.5 py-1 text-xs font-semibold leading-normal tracking-wide text-muted-foreground">
                 {t('staff.time_tracking.board.filters.tag', 'Tag')}
               </span>
               {tags.map((tag) => {

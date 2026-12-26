@@ -23,7 +23,7 @@ const scopedUpdateFields = {
 
 export const resourcesResourceTypeCreateSchema = z.object({
   ...scopedCreateFields,
-  name: z.string().min(1),
+  name: z.string().trim().min(1),
   description: z.string().optional().nullable(),
   appearanceIcon: z.string().trim().max(100).optional().nullable(),
   appearanceColor: z
@@ -36,7 +36,7 @@ export const resourcesResourceTypeCreateSchema = z.object({
 
 export const resourcesResourceTypeUpdateSchema = z.object({
   ...scopedUpdateFields,
-  name: z.string().min(1).optional(),
+  name: z.string().trim().min(1).optional(),
   description: z.string().optional().nullable(),
   appearanceIcon: z.string().trim().max(100).optional().nullable(),
   appearanceColor: z
@@ -49,7 +49,7 @@ export const resourcesResourceTypeUpdateSchema = z.object({
 
 export const resourcesResourceCreateSchema = z.object({
   ...scopedCreateFields,
-  name: z.string().min(1),
+  name: z.string().trim().min(1),
   description: z.string().optional().nullable(),
   resourceTypeId: z.string().uuid().optional().nullable(),
   capacity: capacitySchema,
@@ -69,7 +69,7 @@ export const resourcesResourceCreateSchema = z.object({
 
 export const resourcesResourceUpdateSchema = z.object({
   ...scopedUpdateFields,
-  name: z.string().min(1).optional(),
+  name: z.string().trim().min(1).optional(),
   description: z.string().optional().nullable(),
   resourceTypeId: z.string().uuid().optional().nullable(),
   capacity: capacitySchema,
@@ -89,17 +89,17 @@ export const resourcesResourceUpdateSchema = z.object({
 
 export const resourcesResourceTagCreateSchema = z.object({
   ...scopedCreateFields,
-  slug: z.string().min(1).optional(),
-  label: z.string().min(1),
-  color: z.string().trim().max(50).optional().nullable(),
+  slug: z.string().trim().min(1).optional(),
+  label: z.string().trim().min(1),
+  color: z.string().trim().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i).optional().nullable(),
   description: z.string().optional().nullable(),
 })
 
 export const resourcesResourceTagUpdateSchema = z.object({
   ...scopedUpdateFields,
-  slug: z.string().min(1).optional(),
-  label: z.string().min(1).optional(),
-  color: z.string().trim().max(50).optional().nullable(),
+  slug: z.string().trim().min(1).optional(),
+  label: z.string().trim().min(1).optional(),
+  color: z.string().trim().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i).optional().nullable(),
   description: z.string().optional().nullable(),
 })
 
@@ -127,7 +127,7 @@ export const resourcesResourceCommentUpdateSchema = z
   .object({
     id: z.string().uuid(),
   })
-  .merge(resourcesResourceCommentCreateSchema.partial())
+  .merge(resourcesResourceCommentCreateSchema.omit({ authorUserId: true }).partial())
 
 export const resourcesResourceActivityCreateSchema = z.object({
   ...scopedCreateFields,
@@ -150,7 +150,7 @@ export const resourcesResourceActivityUpdateSchema = z
   .object({
     id: z.string().uuid(),
   })
-  .merge(resourcesResourceActivityCreateSchema.partial())
+  .merge(resourcesResourceActivityCreateSchema.omit({ authorUserId: true }).partial())
 
 export type ResourcesResourceTypeCreateInput = z.infer<typeof resourcesResourceTypeCreateSchema>
 export type ResourcesResourceTypeUpdateInput = z.infer<typeof resourcesResourceTypeUpdateSchema>
@@ -160,6 +160,6 @@ export type ResourcesResourceTagCreateInput = z.infer<typeof resourcesResourceTa
 export type ResourcesResourceTagUpdateInput = z.infer<typeof resourcesResourceTagUpdateSchema>
 export type ResourcesResourceTagAssignmentInput = z.infer<typeof resourcesResourceTagAssignmentSchema>
 export type ResourcesResourceCommentCreateInput = z.infer<typeof resourcesResourceCommentCreateSchema>
-export type ResourcesResourceCommentUpdateInput = z.infer<typeof resourcesResourceCommentUpdateSchema>
+export type ResourcesResourceCommentUpdateInput = z.infer<typeof resourcesResourceCommentUpdateSchema> & { authorUserId?: string }
 export type ResourcesResourceActivityCreateInput = z.infer<typeof resourcesResourceActivityCreateSchema>
-export type ResourcesResourceActivityUpdateInput = z.infer<typeof resourcesResourceActivityUpdateSchema>
+export type ResourcesResourceActivityUpdateInput = z.infer<typeof resourcesResourceActivityUpdateSchema> & { authorUserId?: string }

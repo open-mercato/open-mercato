@@ -501,6 +501,28 @@ describe('conflict rule, cancel/restore, privacy demotion, and delete/undo', () 
     expect(h.queuedOutbound).toHaveLength(1)
   })
 
+  it('reconciles changed provider attendees and recurrence while preserving the original customer', async () => {
+    const h = createInMemoryHarness()
+    const connection = h.addConnection(USER_A)
+    h.matchedEmails.set('client@customer.com', PERSON_1)
+    const original = makeEvent({ updatedAt: '2026-12-15T11:00:00.000Z' })
+    const created = await applyNormalizedEvent(h.deps, { connection, rawEvent: original, runMode: 'incremental' })
+    const nextPerson = randomUUID()
+    h.matchedEmails.set('second@customer.com', nextPerson)
+    const rawEvent = makeEvent({
+      updatedAt: '2026-12-15T11:10:00.000Z', version: 'v2',
+      attendees: [original.attendees[0], { ...original.attendees[1], email: 'second@customer.com', status: 'tentative' }],
+      recurrence: ['RRULE:FREQ=WEEKLY;UNTIL=20270101'],
+    })
+    await applyNormalizedEvent(h.deps, { connection, rawEvent, runMode: 'incremental' })
+    const row = h.store.interactions.get(created.interactionId!)!
+    expect(row.entityId).toBe(PERSON_1)
+    expect(row.linkedEntities).toContainEqual(expect.objectContaining({ id: nextPerson }))
+    expect(row.recurrenceRule).toBe('FREQ=WEEKLY;UNTIL=20270101')
+    expect(row.participants).toContainEqual(expect.objectContaining({ email: 'second@customer.com', rsvpStatus: 'tentative' }))
+    expect(row.participants).not.toContainEqual(expect.objectContaining({ email: 'client@customer.com' }))
+  })
+
   it('cancels interaction when organizer cancels and restores when organizer un-cancels', async () => {
     const h = createInMemoryHarness()
     const conn = h.addConnection(USER_A)
@@ -518,7 +540,11 @@ describe('conflict rule, cancel/restore, privacy demotion, and delete/undo', () 
       runMode: 'incremental',
     })
     expect(cancelled.action).toBe('cancelled_interaction')
-    expect(h.store.interactions.get(created.interactionId!)!.status).toBe('canceled')
+    const primary = h.store.links.find(link => link.id === created.linkId)!
+    const canceledRow = h.store.interactions.get(created.interactionId!)!
+    expect(canceledRow.status).toBe('canceled')
+    expect(primary.syncedInteractionUpdatedAt).toEqual(canceledRow.updatedAt)
+    expect(primary.pendingWriteHash).toBeNull()
 
     const restored = await applyNormalizedEvent(h.deps, {
       connection: conn,
@@ -526,7 +552,11 @@ describe('conflict rule, cancel/restore, privacy demotion, and delete/undo', () 
       runMode: 'incremental',
     })
     expect(restored.action).toBe('restored_interaction')
-    expect(h.store.interactions.get(created.interactionId!)!.status).toBe('planned')
+    const restoredRow = h.store.interactions.get(created.interactionId!)!
+    expect(restoredRow.status).toBe('planned')
+    expect(primary.syncedInteractionUpdatedAt).toEqual(restoredRow.updatedAt)
+    expect(primary.pendingWriteHash).toBeNull()
+    expect(h.queuedOutbound).toHaveLength(0)
   })
 
   it('demotes pristine interaction when organizer turns private, keeps non-pristine with privacy_changed_kept', async () => {

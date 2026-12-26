@@ -1,4 +1,5 @@
-import { resolveTimeZone, zonedWallDateToInstant } from './availabilityTimezone'
+import { MAX_EXDATES, MAX_RULE_LENGTH, MAX_RULE_MINUTES, readDurationMinutes, readRuleStart } from './availabilitySchedule'
+import { resolveTimeZone, zonedDateKey, zonedDayBounds, zonedWallDate, zonedWallDateToInstant } from './availabilityTimezone'
 
 type AvailabilityKind = 'availability' | 'unavailability'
 
@@ -22,182 +23,108 @@ export type AvailabilityWindow = {
   ruleId?: string
 }
 
-type ParsedRule = {
-  startAt: Date
-  durationMinutes: number
-  freq: 'DAILY' | 'WEEKLY'
-  repeat: 'once' | 'daily' | 'weekly'
-  count?: number
-}
-
 const DAY_MS = 24 * 60 * 60 * 1000
-const timezoneFormatters = new Map<string, Intl.DateTimeFormat>()
+const MAX_OCCURRENCES = 5000
+const DAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU']
 
-function zonedParts(instant: Date, timezone: string): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
-  let formatter = timezoneFormatters.get(timezone)
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-    })
-    if (timezoneFormatters.size >= 64) timezoneFormatters.delete(timezoneFormatters.keys().next().value!)
-    timezoneFormatters.set(timezone, formatter)
+function parseRrule(rule: AvailabilityRuleLike, respectTimezone: boolean) {
+  const value = rule.rrule
+  if (value.length > MAX_RULE_LENGTH || (rule.exdates?.length ?? 0) > MAX_EXDATES) return null
+  const start = readRuleStart(value)
+  const minutes = readDurationMinutes(value)
+  const freq = value.match(/FREQ=([A-Z]+)/)?.[1]
+  if (!start || !minutes || minutes > MAX_RULE_MINUTES || (freq !== 'DAILY' && freq !== 'WEEKLY')) return null
+  const timezone = resolveTimeZone(start.timezone ?? (respectTimezone ? rule.timezone : undefined))
+  const interval = Number(value.match(/INTERVAL=(\d+)/)?.[1] ?? 1)
+  if (!Number.isSafeInteger(interval) || interval < 1 || interval > 10_000_000) return null
+  const count = Number(value.match(/COUNT=(\d+)/)?.[1] ?? Infinity)
+  const untilMatch = value.match(/UNTIL=(\d{8})(T\d{6})?(Z?)/)
+  let until = Infinity
+  if (untilMatch) {
+    const [, date, time, utc] = untilMatch
+    const raw = readRuleStart('DTSTART:' + date + (time || 'T235959'))
+    if (!raw) return null
+    until = +(utc ? raw.startAt : zonedWallDateToInstant(raw.startAt, timezone))
   }
-  const parts = formatter.formatToParts(instant)
-  const number = (kind: string) => Number(parts.find((part) => part.type === kind)?.value)
-  return { year: number('year'), month: number('month'), day: number('day'), hour: number('hour'), minute: number('minute'), second: number('second') }
-}
-
-function dayKeyForRule(instant: Date, timezone?: string): string {
-  if (!timezone || timezone === 'UTC' || timezone === 'Etc/UTC' || timezone === 'Etc/GMT') return toDayKey(instant)
-  const parts = zonedParts(instant, timezone)
-  return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`
-}
-
-function parseRrule(rule: string): ParsedRule | null {
-  const dtStartMatch = rule.match(/DTSTART[:=](\d{8}T\d{6}Z?)/)
-  const durationMatch = rule.match(/DURATION:PT(?:(\d+)H)?(?:(\d+)M)?/)
-  const freqMatch = rule.match(/FREQ=([A-Z]+)/)
-  if (!dtStartMatch?.[1] || !durationMatch || !freqMatch?.[1]) return null
-  const raw = dtStartMatch[1].replace(/Z$/, '')
-  const parts = raw.match(/(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/)
-  if (!parts) return null
-  const [, year, month, day, hour, minute, second] = parts
-  const iso = `${year}-${month}-${day}T${hour}:${minute}:${second}Z`
-  const startAt = new Date(iso)
-  if (Number.isNaN(startAt.getTime())) return null
-
-  const hours = durationMatch[1] ? Number(durationMatch[1]) : 0
-  const minutes = durationMatch[2] ? Number(durationMatch[2]) : 0
-  const durationMinutes = Math.max(1, hours * 60 + minutes)
-  const freq = freqMatch[1]
-  if (freq !== 'DAILY' && freq !== 'WEEKLY') return null
-
-  const countMatch = rule.match(/COUNT=(\d+)/)
-  const count = countMatch?.[1] ? Number(countMatch[1]) : undefined
-  const repeat = freq === 'WEEKLY'
-    ? 'weekly'
-    : freq === 'DAILY' && count === 1
-      ? 'once'
-      : 'daily'
-  return { startAt, durationMinutes, freq, count, repeat }
-}
-
-function buildExdateSets(exdates?: string[]) {
-  const dateOnly = new Set<string>()
-  const dateTime = new Set<number>()
-  ;(exdates ?? []).forEach((value) => {
-    if (typeof value !== 'string') return
-    const trimmed = value.trim()
-    if (!trimmed) return
-    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-      dateOnly.add(trimmed)
-      return
-    }
-    const parsed = new Date(trimmed)
-    if (!Number.isNaN(parsed.getTime())) {
-      dateTime.add(parsed.getTime())
-    }
-  })
-  return { dateOnly, dateTime }
-}
-
-function shouldExcludeOccurrence(startAt: Date, exdates?: string[], timezone?: string): boolean {
-  const { dateOnly, dateTime } = buildExdateSets(exdates)
-  if (dateTime.has(startAt.getTime())) return true
-  const dayKey = dayKeyForRule(startAt, timezone)
-  return dateOnly.has(dayKey)
-}
-
-function toDayKey(value: Date): string {
-  return value.toISOString().slice(0, 10)
-}
-
-function expandZonedRule(rule: AvailabilityRuleLike, parsed: ParsedRule, range: AvailabilityRange, weeklyScheduleTemplate: boolean): AvailabilityWindow[] {
-  const timezone = rule.timezone!
-  const anchor = zonedParts(parsed.startAt, timezone)
-  const anchorWall = Date.UTC(anchor.year, anchor.month - 1, anchor.day, anchor.hour, anchor.minute, anchor.second)
-  const step = parsed.freq === 'WEEKLY' ? 7 * DAY_MS : DAY_MS
-  const duration = parsed.durationMinutes * 60000
-  const windows: AvailabilityWindow[] = []
-  const rangeAnchor = zonedParts(range.start, timezone)
-  const rangeStartWall = Date.UTC(rangeAnchor.year, rangeAnchor.month - 1, rangeAnchor.day, rangeAnchor.hour, rangeAnchor.minute, rangeAnchor.second)
-  const rangeOffset = Math.floor((rangeStartWall - duration - DAY_MS - anchorWall) / step)
-  const skipped = weeklyScheduleTemplate && parsed.freq === 'WEEKLY' && parsed.count === undefined ? rangeOffset : Math.max(0, rangeOffset)
-  let wall = new Date(anchorWall + skipped * step)
-  let remaining = (parsed.count ?? Number.POSITIVE_INFINITY) - skipped
-  while (wall.getTime() <= range.end.getTime() + DAY_MS && remaining > 0) {
-    const start = zonedWallDateToInstant(wall, timezone)
-    if (!shouldExcludeOccurrence(start, rule.exdates, timezone)) {
-      const end = zonedWallDateToInstant(new Date(wall.getTime() + duration), timezone)
-      if (end > start && end > range.start && start < range.end) windows.push({ start, end, ruleId: rule.id })
-    }
-    wall = new Date(wall.getTime() + step)
-    remaining -= 1
+  const byDay = value.match(/BYDAY=([A-Z,]+)/)?.[1].split(',').map((code) => DAYS.indexOf(code))
+  const excludedDates = new Set<string>()
+  const excludedTimes = new Set<number>()
+  for (const raw of rule.exdates ?? []) {
+    if (typeof raw !== 'string') continue
+    const exdate = raw.trim()
+    if (/^\d{4}-\d{2}-\d{2}$/.test(exdate)) excludedDates.add(exdate)
+    else excludedTimes.add(Date.parse(exdate))
   }
-  return windows
+  const isExcluded = (instant: Date) => excludedTimes.has(+instant)
+    || (excludedDates.size > 0 && excludedDates.has(zonedDateKey(instant, timezone)))
+  return {
+    startAt: start.startAt, timezone, duration: minutes * 60_000, freq,
+    once: freq === 'DAILY' && count === 1, interval, byDay, count, until, isExcluded,
+    calendarDays: /DURATION:P\d+D/.test(value), id: rule.id,
+  }
 }
 
-function expandRule(rule: AvailabilityRuleLike, parsed: ParsedRule, range: AvailabilityRange, weeklyScheduleTemplate: boolean): AvailabilityWindow[] {
-  const { startAt, durationMinutes, freq, count, repeat } = parsed
-  if (repeat === 'once') {
-    if (shouldExcludeOccurrence(startAt, rule.exdates, rule.timezone)) return []
-    const end = new Date(startAt.getTime() + durationMinutes * 60000)
-    if (end <= range.start || startAt >= range.end) return []
+type ParsedRule = NonNullable<ReturnType<typeof parseRrule>>
+
+// Each cycle has at most seven candidate starts. Skip whole cycles arithmetically
+// so COUNT is evaluated before EXDATE, including on ranges far after DTSTART.
+function expandRule(rule: ParsedRule, range: AvailabilityRange, template: boolean): AvailabilityWindow[] {
+  const { startAt, timezone, duration, count, until, byDay, interval } = rule
+  const utc = ['UTC', 'Etc/UTC', 'Etc/GMT'].includes(timezone)
+  const asWall = (date: Date) => utc ? date : zonedWallDate(date, timezone)
+  const asInstant = (wall: number) => utc ? new Date(wall) : zonedWallDateToInstant(new Date(wall), timezone)
+  if (rule.once) {
+    const end = rule.calendarDays ? asInstant(+asWall(startAt) + duration) : new Date(+startAt + duration)
+    if (rule.isExcluded(startAt) || +startAt > until || end <= range.start || startAt >= range.end) return []
     return [{ start: startAt, end, ruleId: rule.id }]
   }
-  if (rule.timezone && !['UTC', 'Etc/UTC', 'Etc/GMT'].includes(rule.timezone)) {
-    return expandZonedRule(rule, parsed, range, weeklyScheduleTemplate)
+  const anchor = asWall(startAt)
+  const weekday = (anchor.getUTCDay() + 6) % 7
+  const weekly = rule.freq === 'WEEKLY'
+  const step = interval * (weekly || byDay ? 7 : 1) * DAY_MS
+  const offsets = [0]
+  if (byDay && (byDay.length > 1 || !weekly)) {
+    offsets.length = 0
+    for (let day = 0; day < 7; day += 1) {
+      if (weekly && byDay.includes(day)) offsets.push((day - weekday) * DAY_MS)
+      if (!weekly && byDay.includes((weekday + day * interval) % 7)) offsets.push(day * interval * DAY_MS)
+    }
   }
-  const durationMs = durationMinutes * 60000
+  if (!offsets.length) return []
+  const allowBeforeStart = template && weekly && count === Infinity && until === Infinity
+  const first = Math.floor((+asWall(range.start) - duration - DAY_MS - +anchor) / step) - (offsets.length > 1 ? 1 : 0)
+  let cycle = allowBeforeStart ? first : Math.max(0, first)
+  let occurrence = cycle * offsets.length - offsets.filter((offset) => offset < 0).length
   const windows: AvailabilityWindow[] = []
-  const addWindow = (start: Date) => {
-    if (shouldExcludeOccurrence(start, rule.exdates)) return
-    const end = new Date(start.getTime() + durationMs)
-    if (end <= range.start || start >= range.end) return
-    windows.push({ start, end, ruleId: rule.id })
-  }
-
-  const step = freq === 'WEEKLY' ? 7 * DAY_MS : DAY_MS
-  const rangeOffset = Math.floor((range.start.getTime() - durationMs - startAt.getTime()) / step)
-  const skipped = weeklyScheduleTemplate && freq === 'WEEKLY' && count === undefined ? rangeOffset : Math.max(0, rangeOffset)
-  let cursor = new Date(startAt.getTime() + skipped * step)
-  let remaining = (count ?? Number.POSITIVE_INFINITY) - skipped
-  while (cursor < range.end && remaining > 0) {
-    addWindow(new Date(cursor))
-    cursor = new Date(cursor.getTime() + step)
-    remaining -= 1
+  let iterations = 0
+  while (iterations < MAX_OCCURRENCES && occurrence < count) {
+    for (const offset of offsets) {
+      if (occurrence++ >= count || iterations++ >= MAX_OCCURRENCES) return windows
+      const wall = +anchor + cycle * step + offset
+      if (wall > +range.end + DAY_MS) return windows
+      if (!allowBeforeStart && wall < +anchor) continue
+      const start = asInstant(wall)
+      if (+start > until || start >= range.end) return windows
+      if (rule.isExcluded(start)) continue
+      const end = asInstant(wall + duration)
+      if (end > start && end > range.start) windows.push({ start, end, ruleId: rule.id })
+    }
+    cycle += 1
   }
   return windows
 }
 
-function expandRules(rules: AvailabilityRuleLike[], range: AvailabilityRange, weeklyScheduleTemplate: boolean): AvailabilityWindow[] {
-  const expanded = rules.flatMap((rule) => {
-    const parsed = parseRrule(rule.rrule)
-    if (!parsed) return []
-    return expandRule(rule, parsed, range, weeklyScheduleTemplate)
-  })
-  return expanded.sort((a, b) => a.start.getTime() - b.start.getTime())
-}
-
-function subtractWindow(window: AvailabilityWindow, blockers: AvailabilityWindow[]): AvailabilityWindow[] {
-  let segments = [window]
-  blockers.forEach((blocker) => {
-    const next: AvailabilityWindow[] = []
-    segments.forEach((segment) => {
-      if (blocker.end <= segment.start || blocker.start >= segment.end) {
-        next.push(segment)
-        return
-      }
-      if (blocker.start > segment.start) {
-        next.push({ ...segment, end: new Date(blocker.start) })
-      }
-      if (blocker.end < segment.end) {
-        next.push({ ...segment, start: new Date(blocker.end) })
-      }
-    })
-    segments = next
-  })
+function subtractWindow(window: AvailabilityWindow, blockers: AvailabilityRange[]): AvailabilityWindow[] {
+  const segments: AvailabilityWindow[] = []
+  let start = window.start
+  for (const blocker of blockers) {
+    if (blocker.end <= start) continue
+    if (blocker.start >= window.end) break
+    if (blocker.start > start) segments.push({ ...window, start, end: blocker.start })
+    start = blocker.end
+    if (start >= window.end) break
+  }
+  if (start < window.end) segments.push({ ...window, start })
   return segments
 }
 
@@ -207,54 +134,34 @@ export function getMergedAvailabilityWindows(params: {
   respectTimezone?: boolean
   weeklyScheduleTemplate?: boolean
 }): AvailabilityWindow[] {
-  const rules: AvailabilityRuleLike[] = params.respectTimezone
-    ? params.rules.map((rule) => ({
-        ...rule,
-        timezone: rule.timezone ? resolveTimeZone(rule.timezone) : rule.timezone,
-      }))
-    : params.rules.map((rule) => ({ ...rule, timezone: undefined }))
-  const parsedRules = rules
-    .map((rule) => {
-      const parsed = parseRrule(rule.rrule)
-      if (!parsed) return null
-      return { rule, parsed }
-    })
-    .filter((entry): entry is { rule: AvailabilityRuleLike; parsed: ParsedRule } => entry !== null)
-
-  const overrideDays = new Map<string, { kind: AvailabilityKind }>()
-  parsedRules
-    .filter(({ parsed, rule }) => parsed.repeat === 'once' && !shouldExcludeOccurrence(parsed.startAt, rule.exdates, rule.timezone))
-    .forEach(({ rule, parsed }) => {
-      const dayKey = dayKeyForRule(parsed.startAt, rule.timezone)
-      const overrideKey = `${rule.timezone ?? 'UTC'}|${dayKey}`
-      const kind = rule.kind === 'unavailability' ? 'unavailability' : 'availability'
-      if (kind === 'unavailability') {
-        overrideDays.set(overrideKey, { kind })
-      } else if (!overrideDays.has(overrideKey)) {
-        overrideDays.set(overrideKey, { kind })
-      }
-    })
-
-  const availabilityRules = parsedRules
-    .filter(({ parsed, rule }) => parsed.repeat !== 'once' && rule.kind !== 'unavailability')
-    .map(({ rule }) => rule)
-  const unavailabilityRules = parsedRules
-    .filter(({ parsed, rule }) => parsed.repeat !== 'once' && rule.kind === 'unavailability')
-    .map(({ rule }) => rule)
-
-  const availabilityWindows = availabilityRules.flatMap((rule) =>
-    expandRules([rule], params.range, params.weeklyScheduleTemplate === true).filter((window) =>
-      !overrideDays.has(`${rule.timezone ?? 'UTC'}|${dayKeyForRule(window.start, rule.timezone)}`)))
-  const unavailabilityWindows = expandRules(unavailabilityRules, params.range, params.weeklyScheduleTemplate === true)
-
-  const merged = unavailabilityWindows.length === 0
-    ? availabilityWindows
-    : availabilityWindows.flatMap((window) => subtractWindow(window, unavailabilityWindows))
-
-  const overrideWindows = parsedRules
-    .filter(({ parsed, rule }) => parsed.repeat === 'once' && rule.kind !== 'unavailability')
-    .filter(({ parsed, rule }) => overrideDays.get(`${rule.timezone ?? 'UTC'}|${dayKeyForRule(parsed.startAt, rule.timezone)}`)?.kind === 'availability')
-    .flatMap(({ rule, parsed }) => expandRule(rule, parsed, params.range, false))
-
-  return [...merged, ...overrideWindows].sort((a, b) => a.start.getTime() - b.start.getTime())
+  const { range } = params
+  if (!(range.end > range.start)) return []
+  const recurring: AvailabilityWindow[] = []
+  const overrides: AvailabilityWindow[] = []
+  const overrideDays: AvailabilityRange[] = []
+  const blockers: AvailabilityWindow[] = []
+  for (const rule of params.rules) {
+    const parsed = parseRrule(rule, params.respectTimezone === true)
+    if (!parsed) continue
+    const windows = expandRule(parsed, range, params.weeklyScheduleTemplate === true)
+    if (rule.kind === 'unavailability') {
+      blockers.push(...windows)
+    } else if (parsed.once) {
+      // A replacement may fall outside the requested hours while still
+      // replacing the weekly schedule on the same local calendar day.
+      if (parsed.isExcluded(parsed.startAt) || +parsed.startAt > parsed.until) continue
+      const day = zonedDayBounds(zonedDateKey(parsed.startAt, parsed.timezone), parsed.timezone)
+      if (day && day.end > range.start && day.start < range.end) overrideDays.push(day)
+      overrides.push(...windows)
+    } else {
+      recurring.push(...windows)
+    }
+  }
+  const byStart = (a: AvailabilityRange, b: AvailabilityRange) => +a.start - +b.start
+  const recurringBlockers = [...overrideDays, ...blockers].sort(byStart)
+  blockers.sort(byStart)
+  return [
+    ...recurring.flatMap((window) => subtractWindow(window, recurringBlockers)),
+    ...overrides.flatMap((window) => subtractWindow(window, blockers)),
+  ].filter((window) => window.start < range.end && window.end > range.start).sort(byStart)
 }

@@ -71,6 +71,7 @@ export async function resolveFeatureAccess(
   userId: string | null,
   required: readonly string[],
   scope: { tenantId: string | null; organizationId: string | null },
+  options: { decisionOnly?: boolean } = {},
 ): Promise<FeatureAccess> {
   if (!userId) return { ...DENIED, resolved: true }
 
@@ -95,6 +96,10 @@ export async function resolveFeatureAccess(
     getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.feature_access_check_failed' })
     return { ...DENIED }
   }
+
+  // Consumers of only the decision need no second lookup. Keep the absent
+  // grant list explicitly unresolved so it cannot be used for authorization.
+  if (options.decisionOnly) return { allowed, grantedFeatures: [], resolved: false }
 
   // The grant list is a convenience, not the decision, so a failure to read it
   // downgrades the plumbing that wants a list without touching `allowed`.

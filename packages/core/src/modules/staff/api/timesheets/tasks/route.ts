@@ -23,6 +23,7 @@
  */
 
 import { z } from 'zod'
+import { resolveTaskListAccess, taskListCacheScope, taskIdListSchema } from '../../../lib/time-tracking/taskListAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { staffTimeTaskCrudEvents } from '../../../lib/crud'
@@ -33,7 +34,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { StaffSupportTicket, StaffTimeTask, StaffTimeTaskStatus, StaffTimeTaskTag } from '../../../data/entities'
+import { StaffSupportTicket, StaffTimeTask, StaffTimeTaskStatus } from '../../../data/entities'
 import { staffTimeTaskCreateSchema, staffTimeTaskUpdateSchema } from '../../../data/validators'
 import { staffTimeTaskCommandIds } from '../../../commands/timesheets-tasks'
 import { resolveListProjectAccess } from '../../../lib/time-tracking/listProjectAccess'
@@ -81,13 +82,13 @@ const listSchema = z
     q: z.string().optional(),
     /** Prefix match on the denormalised `<CODE>-<n>` reference. */
     reference: z.string().optional(),
-    id: z.string().optional(),
-    ids: z.string().optional(),
+    id: taskIdListSchema.optional(),
+    ids: taskIdListSchema.optional(),
     timeProjectId: z.string().uuid().optional(),
     taskStatusId: z.string().uuid().optional(),
     assigneeStaffMemberId: z.string().uuid().optional(),
     parentTaskId: z.string().uuid().optional(),
-    tagIds: z.string().optional(),
+    tagIds: taskIdListSchema.optional(),
     topLevelOnly: z.string().optional(),
     unassigned: z.string().optional(),
     source: z.enum(['internal', 'portal']).optional(),
@@ -157,25 +158,32 @@ function splitIdList(value: unknown): string[] | null {
  */
 async function resolveTaskIdsForTags(ctx: CrudCtx, tagIds: string[]): Promise<string[]> {
   const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) return []
+  const { organizationIds } = await resolveTaskListAccess(ctx)
+  if (!tenantId || !organizationIds.length) return []
   try {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const rows = await em.find(
-      StaffTimeTaskTag,
-      { tagId: { $in: tagIds }, tenantId, organizationId },
-      { fields: ['taskId', 'tagId'] },
-    )
-    const seen = new Map<string, Set<string>>()
-    for (const row of rows) {
-      const taskId = row.taskId
-      if (!taskId) continue
-      const bucket = seen.get(taskId) ?? new Set<string>()
-      bucket.add(row.tagId)
-      seen.set(taskId, bucket)
+    type TaskTagDb = {
+      staff_time_task_tags: { tenant_id: string; organization_id: string; task_id: string; tag_id: string }
     }
-    const required = new Set(tagIds).size
-    return [...seen.entries()].filter(([, tags]) => tags.size >= required).map(([taskId]) => taskId)
+    const em = ctx.container.resolve<EntityManager>('em').fork()
+    const ids = [...new Set(tagIds)]
+    const grouped = em.getKysely<TaskTagDb>().selectFrom('staff_time_task_tags')
+      .select('task_id')
+      .where('tenant_id', '=', tenantId)
+      .where('organization_id', 'in', organizationIds)
+      .where('tag_id', 'in', ids)
+      .groupBy('task_id')
+      .having(eb => eb.fn.count('tag_id').distinct(), '=', ids.length)
+      .orderBy('task_id')
+    // Preserve the full ID intersection for subsequent filters and pagination.
+    // Only the matching IDs cross the ORM boundary, one bounded page at a time.
+    const pageSize = 1000
+    const taskIds: string[] = []
+    for (;;) {
+      const cursor = taskIds.at(-1)
+      const page = await (cursor ? grouped.where('task_id', '>', cursor) : grouped).limit(pageSize).execute()
+      taskIds.push(...page.map(({ task_id }) => task_id))
+      if (page.length < pageSize) return taskIds
+    }
   } catch (err) {
     logger.error('staff.timesheets.tasks tag filter resolution failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.task_tag_filter_failed' })
@@ -195,8 +203,9 @@ type SupportFilterCriteria = {
  */
 async function resolveTaskIdsForSupport(ctx: CrudCtx, criteria: SupportFilterCriteria): Promise<string[]> {
   const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) return []
+  const { organizationIds } = await resolveTaskListAccess(ctx)
+  if (!tenantId || !organizationIds.length) return []
+  const organizationId = organizationIds.length === 1 ? organizationIds[0] : { $in: organizationIds }
   try {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const where: Record<string, unknown> = { tenantId, organizationId, deletedAt: null }
@@ -208,7 +217,7 @@ async function resolveTaskIdsForSupport(ctx: CrudCtx, criteria: SupportFilterCri
       StaffSupportTicket,
       where,
       { fields: ['taskId'], limit: SUPPORT_FILTER_MAX_TASK_IDS + 1, orderBy: { createdAt: 'desc' } },
-      { tenantId, organizationId },
+      { tenantId, organizationId: organizationIds.length === 1 ? organizationIds[0] : null },
     )
     if (rows.length > SUPPORT_FILTER_MAX_TASK_IDS && ctx.request) supportFilterTruncatedRequests.add(ctx.request)
     return Array.from(new Set(rows.slice(0, SUPPORT_FILTER_MAX_TASK_IDS).map((row) => row.taskId)))
@@ -225,8 +234,9 @@ async function resolveStatusIdsForPortalStatus(
   portalStatus: 'received' | 'in_progress' | 'resolved',
 ): Promise<string[]> {
   const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) return []
+  const { organizationIds } = await resolveTaskListAccess(ctx)
+  if (!tenantId || !organizationIds.length) return []
+  const organizationId = organizationIds.length === 1 ? organizationIds[0] : { $in: organizationIds }
   try {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const where: Record<string, unknown> = { tenantId, organizationId, deletedAt: null }
@@ -277,7 +287,7 @@ export async function buildTaskListFilters(
     narrowIds = intersectIds(narrowIds, supportTaskIds)
   }
 
-  const access = await resolveListProjectAccess(ctx)
+  const access = await resolveTaskListAccess(ctx)
   let projectIds: string[] | null = null
   if (!access.canManageAll) {
     projectIds = [...access.projectIds]
@@ -402,6 +412,7 @@ const crud = makeCrudRoute({
       closedAt: F.closed_at,
     },
     buildFilters: buildTaskListFilters,
+    cacheScope: (_query, ctx) => taskListCacheScope(ctx),
   },
   enrichers: { entityId: 'staff:staff_time_task' },
   hooks: {

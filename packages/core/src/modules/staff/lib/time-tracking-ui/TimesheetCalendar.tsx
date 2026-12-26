@@ -112,7 +112,7 @@ function DefaultTimesheetCalendar({
           ) : null}
           <div className="grid grid-cols-7 gap-1">
             {weekdays.map((label) => (
-              <div key={label} className="px-1 pb-1 text-xs font-medium uppercase text-muted-foreground">
+              <div key={label} className="px-1 pb-1 text-xs font-medium text-muted-foreground">
                 {label}
               </div>
             ))}

@@ -1,22 +1,27 @@
+import {
+  type AvailabilityRuleSnapshot, beginReplacement, emitRuleChanges, findSubjectRules,
+  toAvailabilityRuleSnapshot, touchRuleSet, undoReplacement,
+} from './ruleChanges'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
-import { warnOnUnresolvableTimeZone, zonedDateKey, zonedDayBounds, zonedWallTimeToInstant } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
+import { formatDuration, warnOnUnresolvableTimeZone, zonedDateKey, zonedDayBounds, zonedWallTimeToInstant } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import { PlannerAvailabilityRule } from '../data/entities'
 import {
   PLANNER_DATE_SPECIFIC_MAX_DATES,
   PLANNER_DATE_SPECIFIC_MAX_RULES,
   PLANNER_DATE_SPECIFIC_MAX_WINDOWS,
   isDateSpecificReplacementLimitError,
+  resolveDateSet,
   plannerAvailabilityDateSpecificReplaceSchema,
   type PlannerAvailabilityDateSpecificReplaceInput,
 } from '../data/validators'
 import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import type { PlannerAvailabilityKind, PlannerAvailabilitySubjectType } from '../data/entities'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import type { PlannerAvailabilitySubjectType } from '../data/entities'
 
 const AVAILABILITY_RULE_RESOURCE_KIND = 'planner.availability.rule'
 
@@ -37,22 +42,6 @@ function resolveAggregateLockVersion(rules: PlannerAvailabilityRule[]): Date | n
   return latest
 }
 
-type AvailabilityRuleSnapshot = {
-  id: string
-  tenantId: string
-  organizationId: string
-  subjectType: PlannerAvailabilitySubjectType
-  subjectId: string
-  timezone: string
-  rrule: string
-  exdates: string[]
-  kind: PlannerAvailabilityKind
-  note: string | null
-  unavailabilityReasonEntryId: string | null
-  unavailabilityReasonValue: string | null
-  deletedAt: Date | null
-}
-
 type DateSpecificUndoPayload = {
   before: AvailabilityRuleSnapshot[]
   after: AvailabilityRuleSnapshot[]
@@ -61,15 +50,6 @@ type DateSpecificUndoPayload = {
 function toDateForDay(dateKey: string, time: string, timeZone: string): Date | null {
   if (!dateKey) return null
   return zonedWallTimeToInstant(dateKey, time, timeZone)
-}
-
-function formatDuration(minutes: number): string {
-  const clamped = Math.max(1, minutes)
-  const hours = Math.floor(clamped / 60)
-  const mins = clamped % 60
-  if (hours > 0 && mins > 0) return `PT${hours}H${mins}M`
-  if (hours > 0) return `PT${hours}H`
-  return `PT${mins}M`
 }
 
 function buildAvailabilityRrule(start: Date, end: Date): string {
@@ -85,24 +65,6 @@ function buildFullDayRrule(date: string, timeZone: string): string | null {
   return buildAvailabilityRrule(bounds.start, bounds.end)
 }
 
-function toAvailabilityRuleSnapshot(record: PlannerAvailabilityRule): AvailabilityRuleSnapshot {
-  return {
-    id: record.id,
-    tenantId: record.tenantId,
-    organizationId: record.organizationId,
-    subjectType: record.subjectType,
-    subjectId: record.subjectId,
-    timezone: record.timezone,
-    rrule: record.rrule,
-    exdates: [...(record.exdates ?? [])],
-    kind: record.kind,
-    note: record.note ?? null,
-    unavailabilityReasonEntryId: record.unavailabilityReasonEntryId ?? null,
-    unavailabilityReasonValue: record.unavailabilityReasonValue ?? null,
-    deletedAt: record.deletedAt ?? null,
-  }
-}
-
 async function loadDateSpecificSnapshots(
   em: EntityManager,
   params: {
@@ -114,13 +76,7 @@ async function loadDateSpecificSnapshots(
   }
 ): Promise<AvailabilityRuleSnapshot[]> {
   if (!params.dates.size) return []
-  const existing = await em.find(PlannerAvailabilityRule, {
-    tenantId: params.tenantId,
-    organizationId: params.organizationId,
-    subjectType: params.subjectType,
-    subjectId: params.subjectId,
-    deletedAt: null,
-  })
+  const existing = await findSubjectRules(em, params)
   return existing
     .filter((rule) => {
       const window = parseAvailabilityRuleWindow(rule)
@@ -128,41 +84,6 @@ async function loadDateSpecificSnapshots(
       return params.dates.has(zonedDateKey(window.startAt, rule.timezone))
     })
     .map(toAvailabilityRuleSnapshot)
-}
-
-async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: AvailabilityRuleSnapshot): Promise<void> {
-  let record = await em.findOne(PlannerAvailabilityRule, { id: snapshot.id })
-  if (!record) {
-    record = em.create(PlannerAvailabilityRule, {
-      id: snapshot.id,
-      tenantId: snapshot.tenantId,
-      organizationId: snapshot.organizationId,
-      subjectType: snapshot.subjectType,
-      subjectId: snapshot.subjectId,
-      timezone: snapshot.timezone,
-      rrule: snapshot.rrule,
-      exdates: snapshot.exdates ?? [],
-      kind: snapshot.kind ?? 'availability',
-      note: snapshot.note ?? null,
-      unavailabilityReasonEntryId: snapshot.unavailabilityReasonEntryId ?? null,
-      unavailabilityReasonValue: snapshot.unavailabilityReasonValue ?? null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      deletedAt: snapshot.deletedAt ?? null,
-    })
-    em.persist(record)
-  } else {
-    record.subjectType = snapshot.subjectType
-    record.subjectId = snapshot.subjectId
-    record.timezone = snapshot.timezone
-    record.rrule = snapshot.rrule
-    record.exdates = snapshot.exdates ?? []
-    record.kind = snapshot.kind ?? 'availability'
-    record.note = snapshot.note ?? null
-    record.unavailabilityReasonEntryId = snapshot.unavailabilityReasonEntryId ?? null
-    record.unavailabilityReasonValue = snapshot.unavailabilityReasonValue ?? null
-    record.deletedAt = snapshot.deletedAt ?? null
-  }
 }
 
 const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailabilityDateSpecificReplaceInput, { ok: true }> = {
@@ -206,83 +127,55 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
       throw badRequest(translate('planner.availability.errors.invalidWindow', 'Window times must be between 00:00 and 23:59, with the end after the start.'))
     }
 
+    const rules = isAvailable
+      ? validRanges.map(({ start, end }) => buildAvailabilityRrule(start, end))
+      : Array.from(dates, (date) => buildFullDayRrule(date, parsed.timezone))
+    if (rules.some((rrule) => !rrule)) {
+      const { translate } = await resolveTranslations()
+      throw badRequest(translate('planner.availability.errors.invalidWindow', 'Window times must be between 00:00 and 23:59, with the end after the start.'))
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await em.transactional(async (trx) => {
-      if (dates.size) {
-        const existing = await trx.find(PlannerAvailabilityRule, {
+    const changes = await em.transactional(async (trx) => {
+      const ruleSet = await beginReplacement(trx, ctx, parsed, { ruleSetUpdatedAt: parsed.ruleSetUpdatedAt })
+      const existing = await findSubjectRules(trx, parsed)
+      const deleted = existing.filter((rule) => {
+        const window = parseAvailabilityRuleWindow(rule)
+        return window.repeat === 'once' && dates.has(zonedDateKey(window.startAt, rule.timezone))
+      })
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: AVAILABILITY_RULE_RESOURCE_KIND,
+        resourceId: parsed.subjectType + ':' + parsed.subjectId,
+        current: resolveAggregateLockVersion(deleted),
+        request: ctx.request ?? null,
+      })
+      for (const rule of deleted) {
+        rule.deletedAt = now
+        rule.updatedAt = now
+      }
+      const created = rules.filter((value): value is string => !!value).map((rrule) => {
+        const record = trx.create(PlannerAvailabilityRule, {
           tenantId: parsed.tenantId,
           organizationId: parsed.organizationId,
           subjectType: parsed.subjectType,
           subjectId: parsed.subjectId,
-          deletedAt: null,
+          timezone: parsed.timezone,
+          rrule,
+          exdates: [],
+          kind,
+          note: isAvailable ? null : note,
+          unavailabilityReasonEntryId,
+          unavailabilityReasonValue,
+          createdAt: now,
+          updatedAt: now,
         })
-        const toDelete = existing.filter((rule) => {
-          const window = parseAvailabilityRuleWindow(rule)
-          if (window.repeat !== 'once') return false
-          return dates.has(zonedDateKey(window.startAt, rule.timezone))
-        })
-        enforceCommandOptimisticLock({
-          resourceKind: AVAILABILITY_RULE_RESOURCE_KIND,
-          resourceId: `${parsed.subjectType}:${parsed.subjectId}`,
-          current: resolveAggregateLockVersion(toDelete),
-          request: ctx.request ?? null,
-        })
-        toDelete.forEach((rule) => {
-          rule.deletedAt = now
-          rule.updatedAt = now
-        })
-        if (toDelete.length) {
-          trx.persist(toDelete)
-        }
-      }
-
-      if (!dates.size) return
-
-      if (!isAvailable) {
-        dates.forEach((date) => {
-          const rrule = buildFullDayRrule(date, parsed.timezone)
-          if (!rrule) return
-          const record = trx.create(PlannerAvailabilityRule, {
-            tenantId: parsed.tenantId,
-            organizationId: parsed.organizationId,
-            subjectType: parsed.subjectType,
-            subjectId: parsed.subjectId,
-            timezone: parsed.timezone,
-            rrule,
-            exdates: [],
-            kind: 'unavailability',
-            note,
-            unavailabilityReasonEntryId,
-            unavailabilityReasonValue,
-            createdAt: now,
-            updatedAt: now,
-          })
-          trx.persist(record)
-        })
-      } else {
-        validRanges.forEach(({ start, end }) => {
-          const rrule = buildAvailabilityRrule(start, end)
-          const record = trx.create(PlannerAvailabilityRule, {
-            tenantId: parsed.tenantId,
-            organizationId: parsed.organizationId,
-            subjectType: parsed.subjectType,
-            subjectId: parsed.subjectId,
-            timezone: parsed.timezone,
-            rrule,
-            exdates: [],
-            kind: 'availability',
-            note: null,
-            unavailabilityReasonEntryId: null,
-            unavailabilityReasonValue: null,
-            createdAt: now,
-            updatedAt: now,
-          })
-          trx.persist(record)
-        })
-      }
-
+        trx.persist(record)
+        return record
+      })
+      touchRuleSet(trx, ruleSet)
       await trx.flush()
+      return { ruleSet, deleted, created }
     })
+    await emitRuleChanges(ctx, changes)
     return { ok: true }
   },
   buildLog: async ({ input, snapshots, ctx }) => {
@@ -318,25 +211,7 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
     const payload = extractUndoPayload<DateSpecificUndoPayload>(logEntry)
     const before = payload?.before ?? []
     const after = payload?.after ?? []
-    if (!before.length && !after.length) return
-
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await em.transactional(async (trx) => {
-      if (after.length) {
-        const ids = after.map((rule) => rule.id)
-        const records = await trx.find(PlannerAvailabilityRule, { id: { $in: ids } })
-        records.forEach((record) => {
-          record.deletedAt = new Date()
-        })
-        if (records.length) trx.persist(records)
-      }
-
-      for (const snapshot of before) {
-        await restoreAvailabilityRuleFromSnapshot(trx, { ...snapshot, deletedAt: null })
-      }
-
-      await trx.flush()
-    })
+    await undoReplacement(ctx, before, after)
   },
 }
 
@@ -376,13 +251,6 @@ async function resolveBoundedReplacement(input: PlannerAvailabilityDateSpecificR
     await throwReplacementLimitError()
   }
   return { dates, kind }
-}
-
-function resolveDateSet(input: PlannerAvailabilityDateSpecificReplaceInput): Set<string> {
-  const dates = Array.isArray(input.dates) ? input.dates.filter((value) => typeof value === 'string' && value.length > 0) : []
-  if (dates.length) return new Set(dates)
-  if (typeof input.date === 'string' && input.date.length > 0) return new Set([input.date])
-  return new Set()
 }
 
 registerCommand(replaceDateSpecificAvailabilityCommand)

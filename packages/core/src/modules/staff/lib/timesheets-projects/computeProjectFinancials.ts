@@ -18,6 +18,7 @@ import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyP
  */
 export type ProjectEntryGroup = {
   projectId: string
+  frozenAmount?: string | null
   isBillable: boolean
   /** A number, or an exact decimal string for rates beyond float precision. */
   rateOverrideAmount: number | string | null
@@ -42,6 +43,7 @@ export type ProjectFinancialsScope = {
   /** Decimals each project's amounts round to (its currency's); 2 when absent. */
   amountDecimalPlacesByProjectId?: Readonly<Record<string, number>>
   staffMemberId?: string | null
+  staffMemberIds?: readonly string[] | null
 }
 
 type CurrencyPrecisionContainer = Parameters<typeof resolveCurrencyDecimalPlaces>[0]
@@ -75,6 +77,8 @@ export async function resolveProjectAmountDecimalPlaces(
 
 type FinancialsRow = {
   project_id: string
+  frozen_amount?: string | null
+  locked?: boolean
   is_billable: boolean
   rate_override_amount: string | number | null
   billing_minutes: string | number | null
@@ -102,6 +106,7 @@ export function summarizeProjectEntryGroups(
   hourlyRateByProjectId: ReadonlyMap<string, number | string | null>,
   projectIds: readonly string[],
   amountDecimalPlacesByProjectId: Readonly<Record<string, number>> = {},
+  scope?: { tenantId: string; organizationId: string },
 ): Map<string, ProjectFinancials> {
   const decimalPlacesOf = (projectId: string) =>
     amountDecimalPlacesByProjectId[projectId] ?? DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES
@@ -115,14 +120,14 @@ export function summarizeProjectEntryGroups(
     bucket.totalMinutes += group.rawMinutes
     if (group.isBillable) bucket.billableMinutes += group.rawMinutes
 
-    const amount = entryAmountExact(
+    const amount = group.frozenAmount !== undefined ? group.frozenAmount : entryAmountExact(
       {
         isBillable: group.isBillable,
         roundedMinutes: group.billingMinutes,
         rateOverrideAmount: group.rateOverrideAmount,
       },
       { hourlyRate: hourlyRateByProjectId.get(group.projectId) ?? null },
-      null,
+      scope,
       decimalPlacesOf(group.projectId),
     )
     if (amount === null) continue
@@ -146,31 +151,38 @@ export async function computeProjectFinancials(
 ): Promise<Map<string, ProjectFinancials>> {
   if (scope.projectIds.length === 0) return new Map<string, ProjectFinancials>()
 
-  const memberFilter = scope.staffMemberId ? 'AND staff_member_id = ?' : ''
+  const members = scope.staffMemberIds ?? (scope.staffMemberId ? [scope.staffMemberId] : null)
+  const memberFilter = members ? (members.length ? 'AND staff_member_id IN (' + members.map(() => '?').join(', ') + ')' : 'AND FALSE') : ''
   const projectPlaceholders = scope.projectIds.map(() => '?').join(', ')
   const params: unknown[] = [scope.organizationId, scope.tenantId, ...scope.projectIds]
-  if (scope.staffMemberId) params.push(scope.staffMemberId)
+  if (members) params.push(...members)
 
   const sql = `
     SELECT
       time_project_id AS project_id,
-      is_billable,
+      COALESCE(f.frozen_is_billable, e.is_billable) AS is_billable,
       rate_override_amount,
       COALESCE(rounded_minutes, duration_minutes) AS billing_minutes,
       COALESCE(SUM(duration_minutes), 0)::bigint AS raw_minutes,
-      COUNT(*)::bigint AS entry_count
-    FROM staff_time_entries
-    WHERE organization_id = ?
-      AND tenant_id = ?
+      COUNT(*)::bigint AS entry_count,
+      e.locked_report_id IS NOT NULL AS locked,
+      f.frozen_amount
+    FROM staff_time_entries e
+    LEFT JOIN staff_time_report_entries f
+      ON f.report_id = e.locked_report_id AND f.time_entry_id = e.id
+      AND f.tenant_id = e.tenant_id AND f.organization_id = e.organization_id
+    WHERE e.organization_id = ?
+      AND e.tenant_id = ?
       AND time_project_id IN (${projectPlaceholders})
       AND deleted_at IS NULL
       ${memberFilter}
-    GROUP BY 1, 2, 3, 4
+    GROUP BY 1, 2, 3, 4, 7, 8
   `
 
   const rows = (await scope.em.getConnection().execute(sql, params)) as FinancialsRow[]
   const groups: ProjectEntryGroup[] = rows.map((row) => ({
     projectId: row.project_id,
+    frozenAmount: row.locked ? toNullableExact(row.frozen_amount) : undefined,
     isBillable: Boolean(row.is_billable),
     rateOverrideAmount: toNullableExact(row.rate_override_amount),
     billingMinutes: toNumber(row.billing_minutes),
@@ -183,5 +195,6 @@ export async function computeProjectFinancials(
     scope.hourlyRateByProjectId,
     scope.projectIds,
     scope.amountDecimalPlacesByProjectId,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
 }

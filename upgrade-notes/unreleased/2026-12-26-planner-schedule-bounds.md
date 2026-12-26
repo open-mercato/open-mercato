@@ -1,0 +1,11 @@
+---
+spec: .ai/specs/2026-11-10-planner-availability-window-validation.md
+---
+
+## Planner schedule size and date validation
+
+Planner rejects weekly replacements exceeding 168 windows and rules exceeding 512 recurrence characters, 366 days of duration or 1,000 exclusions. Impossible calendar dates and invalid UUID filters return HTTP 400. A deleted rule set cannot receive new replacements. Weekly edits preserve unavailable hours, and a one-off block removes only the covered interval.
+
+**Clients** should combine adjacent windows before sending each complete weekly schedule. Sending separate weekly batches overwrites earlier batches. Use bounded date-specific exceptions for exceptional days and query at most 100 UUIDs at once. After a successful rule-set edit, reload its version before sending another write.
+
+**Operators** should inspect existing oversized rules before upgrading. Oversized rules are skipped during expansion, and oversized writes and redos are rejected. Replace them with bounded schedules, check working hours after deployment, and monitor new 400 and 409 responses. No schema migration is required.

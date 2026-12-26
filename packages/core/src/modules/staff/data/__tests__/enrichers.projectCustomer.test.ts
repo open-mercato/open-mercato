@@ -4,10 +4,12 @@
 // written with a customer id but no snapshot therefore listed itself as having
 // no customer at all. The write path now denormalizes; this enricher is the
 // second line of defence for rows written before it did (or around it).
-const mockFindWithDecryption = jest.fn()
+const mockReadCustomerReferences = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn((...args: unknown[]) => mockFindWithDecryption(...args)),
+  findWithDecryption: jest.fn((em, entity, ...args: unknown[]) => entity.name === 'StaffTimeProject'
+    ? em.find(entity, ...args)
+    : []),
   findOneWithDecryption: jest.fn(async () => null),
 }))
 
@@ -40,7 +42,7 @@ type ProjectRow = {
   customerSnapshot?: Record<string, unknown> | null
 }
 
-type CustomerQuery = { where: Record<string, unknown>; scope: Record<string, unknown> }
+type CustomerQuery = { ids: string[]; scope: Record<string, unknown> }
 
 function createContext(projects: ProjectRow[]): EnricherContext {
   return {
@@ -52,16 +54,15 @@ function createContext(projects: ProjectRow[]): EnricherContext {
         find: async () => projects,
       }),
     },
-    container: { resolve: () => undefined },
+    container: { resolve: (name: string) => name === 'core.customerDisplayReferences' ? mockReadCustomerReferences : undefined },
   } as unknown as EnricherContext
 }
 
 function stubCustomers(customers: Array<Record<string, unknown>>): CustomerQuery[] {
   const queries: CustomerQuery[] = []
-  mockFindWithDecryption.mockImplementation(
-    async (_em: unknown, _entity: unknown, where: Record<string, unknown>, _options: unknown, scope: Record<string, unknown>) => {
-      queries.push({ where, scope })
-      const ids = ((where.id as { $in?: unknown[] })?.$in ?? []) as string[]
+  mockReadCustomerReferences.mockImplementation(
+    async (_em: unknown, scope: Record<string, unknown>, { ids }: { ids: string[] }) => {
+      queries.push({ ids, scope })
       return customers.filter((customer) => ids.includes(customer.id as string))
     },
   )
@@ -105,18 +106,13 @@ describe('staff.timesheets-projects-portfolio customer name', () => {
     expect(names).toEqual(['Alpha Customer', 'beata@example.com', null])
     // One scoped query answers the whole page, never one per row.
     expect(queries).toHaveLength(1)
-    expect(queries[0].where).toMatchObject({
-      id: { $in: [CUSTOMER_ID, OTHER_CUSTOMER_ID] },
-      tenantId: TENANT_ID,
-      organizationId: ORG_ID,
-      deletedAt: null,
-    })
+    expect(queries[0].ids).toEqual([CUSTOMER_ID, OTHER_CUSTOMER_ID])
     expect(queries[0].scope).toMatchObject({ tenantId: TENANT_ID, organizationId: ORG_ID })
   })
 
   it('degrades to no name when the customers module cannot answer', async () => {
-    mockFindWithDecryption.mockRejectedValue(new Error('customers module not loaded'))
     const context = createContext([{ id: 'project-1', customerId: CUSTOMER_ID, customerSnapshot: null }])
+    context.container = { resolve: () => undefined }
 
     const [enriched] = await portfolioEnricher.enrichMany!([{ id: 'project-1' }], context)
 

@@ -8,19 +8,22 @@ export { ensureOrganizationScope, ensureTenantScope, extractUndoPayload }
 export type PlannerCommandScope = {
   tenantId: string | null
   organizationId: string | null
+  organizationIds?: string[]
   requireTenant: boolean
   requireOrganization: boolean
 }
 
 export function commandActorScope(ctx: CommandRuntimeContext): PlannerCommandScope {
   const isPrivilegedActor = ctx.auth?.isSuperAdmin === true || ctx.systemActor === true
-  const tenantId = isPrivilegedActor ? null : (ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId ?? null)
-  const organizationId = isPrivilegedActor ? null : (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null)
+  const tenantId = ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId ?? null
+  const organizationId = ctx.selectedOrganizationId ?? null
+  const organizationIds = !organizationId ? ctx.organizationIds ?? ctx.organizationScope?.filterIds ?? undefined : undefined
   const organizationUnrestricted =
     isPrivilegedActor || (organizationId === null && tenantId !== null && ctx.organizationScope?.allowedIds === null)
   return {
     tenantId,
-    organizationId: organizationUnrestricted ? null : organizationId,
+    organizationId,
+    organizationIds,
     requireTenant: !isPrivilegedActor,
     requireOrganization: !organizationUnrestricted,
   }
@@ -44,7 +47,8 @@ export function applyScopeToWhere<TEntity extends object>(
 ): FilterQuery<TEntity> {
   const scoped = { ...(where as Record<string, unknown>) }
   if (scope.requireTenant || scope.tenantId !== null) scoped.tenantId = scope.tenantId
-  if (scope.requireOrganization || scope.organizationId !== null) scoped.organizationId = scope.organizationId
+  if (scope.organizationIds) scoped.organizationId = { $in: scope.organizationIds }
+  else if (scope.requireOrganization || scope.organizationId !== null) scoped.organizationId = scope.organizationId
   return scoped as FilterQuery<TEntity>
 }
 

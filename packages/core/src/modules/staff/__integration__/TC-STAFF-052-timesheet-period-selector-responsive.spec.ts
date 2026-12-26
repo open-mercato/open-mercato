@@ -12,7 +12,7 @@ const translations = {
     period: 'Period', previous: 'Previous period', next: 'Next period', today: 'Today',
     kinds: ['Week', 'Month', 'Quarter', 'Year'],
     labels: [
-      ['Dec 28 – Jan 3, 2027 · W53', 'Dec 21 – Dec 27, 2026 · W52', 'Jan 4 – Jan 10, 2027 · W1'],
+      ['Dec 28 – Jan 3, 2027, W53', 'Dec 21 – Dec 27, 2026, W52', 'Jan 4 – Jan 10, 2027, W1'],
       ['December 2026', 'November 2026', 'January 2027'],
       ['Q4 2026', 'Q3 2026', 'Q1 2027'],
       ['2026', '2025', '2027'],
@@ -22,7 +22,7 @@ const translations = {
     period: 'Okres', previous: 'Poprzedni okres', next: 'Następny okres', today: 'Dziś',
     kinds: ['Tydzień', 'Miesiąc', 'Kwartał', 'Rok'],
     labels: [
-      ['28 gru – 3 sty 2027 · W53', '21 gru – 27 gru 2026 · W52', '4 sty – 10 sty 2027 · W1'],
+      ['28 gru – 3 sty 2027, W53', '21 gru – 27 gru 2026, W52', '4 sty – 10 sty 2027, W1'],
       ['Grudzień 2026', 'Listopad 2026', 'Styczeń 2027'],
       ['Q4 2026', 'Q3 2026', 'Q1 2027'],
       ['2026', '2025', '2027'],

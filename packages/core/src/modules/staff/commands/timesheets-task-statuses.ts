@@ -21,6 +21,7 @@
  */
 
 import { z } from 'zod'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -157,7 +158,7 @@ async function loadBoard(
   timeProjectId: string,
   scope: StaffCommandScope,
 ): Promise<StaffTimeTaskStatus[]> {
-  const statuses = await em.find(StaffTimeTaskStatus, boardWhere(timeProjectId, scope))
+  const statuses = await em.find(StaffTimeTaskStatus, boardWhere(timeProjectId, scope), { refresh: true })
   return statuses.sort((left, right) => left.position - right.position || (left.id < right.id ? -1 : 1))
 }
 
@@ -236,7 +237,7 @@ async function requireProject(
   const project = await em.findOne(
     StaffTimeProject,
     applyScopeToWhere<StaffTimeProject>({ id: timeProjectId, deletedAt: null }, scope),
-    { fields: ['id'] },
+    { fields: ['id'], lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
   )
   if (!project) throw projectNotFoundError(translate)
 }
@@ -434,7 +435,9 @@ const updateTaskStatusCommand: CommandHandler<StaffTimeTaskStatusUpdateInput, { 
         em,
         [
           async () => {
+            await requireProject(em, status.timeProjectId, scope, translate)
             board = await loadBoard(em, status.timeProjectId, scope)
+            if (!board.some((row) => row.id === status.id)) throw notFoundError(translate)
           },
           () => {
             if (parsed.name !== undefined) status.name = parsed.name
@@ -610,7 +613,9 @@ const deleteTaskStatusCommand: CommandHandler<{ id?: string }, { taskStatusId: s
       em,
       [
         async () => {
+          await requireProject(em, status.timeProjectId, scope, translate)
           const board = await loadBoard(em, status.timeProjectId, scope)
+          if (!board.some((row) => row.id === status.id)) throw notFoundError(translate)
           survivors = board.filter((row) => row.id !== status.id)
           if (survivors.length === 0) {
             throw new CrudHttpError(409, {
@@ -832,7 +837,13 @@ const reorderTaskStatusesCommand: CommandHandler<
     const boardBefore = prepared?.boardBefore ?? null
     if (!boardBefore || boardBefore.length === 0) return null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = staffSnapshotScopeFromContext(ctx)
+    const project = await em.findOne(
+      StaffTimeProject,
+      applyScopeToWhere<StaffTimeProject>({ id: result.timeProjectId, deletedAt: null }, commandActorScope(ctx)),
+      { fields: ['tenantId', 'organizationId'] },
+    )
+    if (!project) return null
+    const scope = staffSnapshotScopeFromSnapshot(project)
     const boardAfter = await loadBoardSnapshot(em, result.timeProjectId, scope)
     const { translate } = await resolveTranslations()
     return {
@@ -840,7 +851,7 @@ const reorderTaskStatusesCommand: CommandHandler<
       resourceKind: 'staff.timesheets.task_status',
       resourceId: result.timeProjectId,
       tenantId: scope?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      organizationId: project.organizationId,
       snapshotBefore: { statuses: boardBefore },
       snapshotAfter: { statuses: boardAfter },
       payload: {

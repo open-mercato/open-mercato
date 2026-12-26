@@ -2,6 +2,8 @@ import { expect, test, type APIRequestContext, type APIResponse } from '@playwri
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures';
 
+export const integrationMeta = { dependsOnModules: ['resources', 'audit_logs'] }
+
 /**
  * TC-RES-REDO-KEEPS-ID: redo of a *.create must re-materialize the row with the
  * SAME id (no orphaned soft-deleted original, no new id). Covers the resources

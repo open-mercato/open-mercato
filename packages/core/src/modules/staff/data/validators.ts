@@ -186,7 +186,7 @@ export const staffTeamMemberAddressUpdateSchema = z
 export const staffTeamMemberTagAssignmentSchema = z.object({
   ...scopedCreateFields,
   memberId: z.string().uuid(),
-  tag: z.string().min(1),
+  tag: z.string().trim().min(1),
 })
 
 const staffLeaveRequestStatusSchema = z.enum(['pending', 'approved', 'rejected'])
@@ -228,7 +228,7 @@ const validateStaffLeaveRequestDateRange = (
   }
 }
 
-export const staffLeaveRequestCreateSchema = z
+const staffLeaveRequestCreateBaseSchema = z
   .object({
     ...scopedCreateFields,
     memberId: z.string().uuid(),
@@ -240,6 +240,10 @@ export const staffLeaveRequestCreateSchema = z
     note: z.string().max(2000).optional().nullable(),
     submittedByUserId: z.string().uuid().optional().nullable(),
   })
+
+export const staffLeaveRequestCreateSchema = staffLeaveRequestCreateBaseSchema.superRefine(validateStaffLeaveRequestDateRange)
+export const staffLeaveRequestPublicCreateSchema = staffLeaveRequestCreateBaseSchema
+  .omit({ tenantId: true, organizationId: true, submittedByUserId: true })
   .superRefine(validateStaffLeaveRequestDateRange)
 
 export const staffLeaveRequestUpdateSchema = z
@@ -258,7 +262,6 @@ export const staffLeaveRequestUpdateSchema = z
 export const staffLeaveRequestDecisionSchema = z.object({
   id: z.string().uuid(),
   decisionComment: z.string().max(2000).optional().nullable(),
-  decidedByUserId: z.string().uuid().optional().nullable(),
 })
 
 export const staffTeamMemberSelfCreateSchema = z.object({

@@ -1,5 +1,7 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+
 import * as React from 'react'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
@@ -80,6 +82,7 @@ export function TeamRoleForm(props: TeamRoleFormProps) {
     extraActions,
   } = props
   const t = useT()
+  const dictionariesEnabled = useModuleEnabled('dictionaries') !== false
 
   const appearanceLabels = React.useMemo(() => ({
     colorLabel: t('staff.teamRoles.form.appearance.colorLabel', 'Color'),
@@ -132,8 +135,8 @@ export function TeamRoleForm(props: TeamRoleFormProps) {
         },
       },
     )
-    return base
-  }, [appearanceLabels, t, teamOptions])
+    return dictionariesEnabled ? base : base.filter((field) => field.id !== 'appearance')
+  }, [appearanceLabels, dictionariesEnabled, t, teamOptions])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => [
     { id: 'details', fields: teamOptions ? ['teamId', 'name', 'description', 'appearance'] : ['name', 'description', 'appearance'] },

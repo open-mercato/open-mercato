@@ -63,6 +63,7 @@ const RESOLVABLE = ['Europe/Warsaw', 'UTC', 'Etc/GMT+2']
 function makeEm(existing: Record<string, unknown> | null = null) {
   const created: Record<string, unknown>[] = []
   const em: Record<string, unknown> = {
+    transactional: jest.fn(async (run) => run(em)),
     find: jest.fn(async () => []),
     findOne: jest.fn(async () => existing),
     create: jest.fn((_cls: unknown, data: Record<string, unknown>) => {

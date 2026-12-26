@@ -75,7 +75,12 @@ const db = new Kysely<unknown>({ dialect: {
 } })
 const dbExecutor = db.getExecutor() as unknown as { executeQuery: typeof scopedReportsQuery }
 dbExecutor.executeQuery = scopedReportsQuery
-const em = { fork: () => em, find, getKysely: () => db }
+const em = {
+  fork: () => em,
+  find,
+  getKysely: () => db,
+  getConnection: () => ({ execute: async () => [{ report_id: reportId, locked_count: 0, export_count: 0 }] }),
+}
 const query = jest.fn(async (_entity: string, _options: QueryOptions) => ({ items: [{ ...row }], total: 1 }))
 const store = new Map<string, unknown>()
 const cache = {
@@ -285,7 +290,7 @@ describe('time report list money visibility', () => {
     }))
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({
-      totalAmount: canSeeRates ? 25 : 0,
+      totalAmount: canSeeRates ? 25 : null,
       totalBillableMinutes: 120,
       status: 'closed',
     })

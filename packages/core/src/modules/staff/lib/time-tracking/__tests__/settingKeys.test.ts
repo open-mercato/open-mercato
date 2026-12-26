@@ -27,6 +27,15 @@ import {
   writeTimeTrackingSettings,
 } from '../settings'
 
+it.each(['__proto__', 'prototype', 'constructor', 'hasOwnProperty', 'toString', 'nested.key'])(
+  'rejects unsafe group and key segments (%s) before registration',
+  (segment) => {
+    const input = { group: 'support', key: 'name', schema: z.string(), default: 'ok', labelKey: 'test.settings.name' }
+    expect(() => registerTimeTrackingSettingKey({ ...input, group: segment })).toThrow(/Invalid/)
+    expect(() => registerTimeTrackingSettingKey({ ...input, key: segment })).toThrow(/Invalid/)
+  },
+)
+
 const TENANT = 'tenant-1'
 const SCOPE = { tenantId: TENANT }
 

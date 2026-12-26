@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -303,17 +304,22 @@ export default function StaffTeamEditPage({ params }: { params?: { id?: string }
       flash(memberLabels.messages.unassigned, 'success')
       handleMemberRefresh()
     } catch (error) {
+      if (surfaceRecordConflict(error, t)) { handleMemberRefresh(); return }
       logger.error('staff.teams.team-members.unassign', { err: error })
       flash(memberLabels.errors.unassign, 'error')
     }
-  }, [handleMemberRefresh, memberLabels.errors.unassign, memberLabels.messages.unassigned, teamId])
+  }, [handleMemberRefresh, memberLabels.errors.unassign, memberLabels.messages.unassigned, teamId, t])
 
   const handleSubmit = React.useCallback(async (values: TeamFormValues) => {
     if (!teamId) return
     const payload = buildTeamPayload(values, { id: teamId })
-    await updateCrud('staff/teams', payload, {
+    const response = await updateCrud('staff/teams', payload, {
       errorMessage: t('staff.teams.errors.save', 'Failed to save team.'),
     })
+    const updatedAt = response?.result?.updatedAt
+    if (typeof updatedAt === 'string') {
+      setInitialValues((current) => current?.id === teamId ? { ...current, ...values, updatedAt } : current)
+    }
     flash(t('staff.teams.messages.saved', 'Team saved.'), 'success')
   }, [teamId, t])
 

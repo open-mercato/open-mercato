@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async () => []),
+  findWithDecryption: jest.fn(async (em, entity, where) => em.find(entity, where)),
   findOneWithDecryption: jest.fn(async () => null),
 }))
 

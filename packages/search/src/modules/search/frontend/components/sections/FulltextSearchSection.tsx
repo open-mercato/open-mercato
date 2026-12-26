@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { searchReindexRequest } from '@open-mercato/shared/lib/search/reindexRequest'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -211,11 +212,9 @@ export function FulltextSearchSection({
     setReindexing(action)
 
     try {
-      const call = await apiCall<ReindexResponse>('/api/search/reindex', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, useQueue: action === 'reindex' }),
-      })
+      const call = await apiCall<ReindexResponse>(
+        ...searchReindexRequest({ backend: 'fulltext', action, useQueue: action === 'reindex' }),
+      )
 
       const body = call.result
 

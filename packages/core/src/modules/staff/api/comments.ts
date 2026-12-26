@@ -1,3 +1,4 @@
+import { staffListScope } from './helpers'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
@@ -125,14 +126,15 @@ const crud = makeCrudRoute({
         if (userId) userIds.add(userId)
       })
       if (!userIds.size) return
+      const { decryption } = staffListScope(ctx)
       try {
         const em = (ctx.container.resolve('em') as EntityManager).fork()
         const users = await findWithDecryption(
           em,
           User,
-          { id: { $in: Array.from(userIds) } },
+          { id: { $in: Array.from(userIds) }, tenantId: decryption.tenantId, deletedAt: null },
           undefined,
-          { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.selectedOrganizationId ?? null },
+          decryption,
         )
         const map = new Map<string, { name: string | null; email: string | null }>()
         users.forEach((user) => {
@@ -198,12 +200,12 @@ export const openApi = createStaffCrudOpenApi({
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(commentListItemSchema),
   create: {
-    schema: staffTeamMemberCommentCreateSchema,
+    schema: staffTeamMemberCommentCreateSchema.omit({ tenantId: true, organizationId: true }),
     responseSchema: commentCreateResponseSchema,
     description: 'Adds a note to a team member timeline.',
   },
   update: {
-    schema: staffTeamMemberCommentUpdateSchema,
+    schema: staffTeamMemberCommentUpdateSchema.omit({ tenantId: true, organizationId: true }),
     responseSchema: defaultOkResponseSchema,
     description: 'Updates a team member note.',
   },

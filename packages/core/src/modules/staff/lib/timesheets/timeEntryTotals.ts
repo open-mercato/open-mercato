@@ -60,6 +60,15 @@ type TotalsDb = {
     locked_report_id: string | null
     deleted_at: string | null
   }
+  staff_time_report_entries: {
+    time_entry_id: string
+    report_id: string
+    tenant_id: string
+    organization_id: string
+    frozen_amount: string | null
+    frozen_currency_code: string
+    frozen_is_billable: boolean
+  }
   staff_time_projects: {
     id: string
     tenant_id: string
@@ -113,7 +122,9 @@ function compileColumnCondition(
   if (!isPlainObject(condition)) return eb(ref, '=', condition as never)
   const parts: Expression<SqlBool>[] = []
   for (const [operator, operand] of Object.entries(condition)) {
-    if (operator === '$eq') {
+    if (operator === '$exists') {
+      parts.push(operand ? eb(ref, 'is not', null) : eb(ref, 'is', null))
+    } else if (operator === '$eq') {
       parts.push(operand === null ? eb(ref, 'is', null) : eb(ref, '=', operand as never))
     } else if (operator === '$ne') {
       parts.push(operand === null ? eb(ref, 'is not', null) : eb(ref, '<>', operand as never))
@@ -195,7 +206,7 @@ export function buildTimeEntryTotalsQuery(
   return baseQuery(db, filters, scope).select([
     sql<string>`count(*)`.as('entry_count'),
     sql<string>`coalesce(sum(e.duration_minutes), 0)`.as('duration_minutes'),
-    sql<string>`coalesce(sum(e.rounded_minutes), 0)`.as('rounded_minutes'),
+    sql<string>`coalesce(sum(coalesce(e.rounded_minutes, e.duration_minutes)), 0)`.as('rounded_minutes'),
   ])
 }
 
@@ -212,25 +223,36 @@ export function buildTimeEntryMoneyTotalsQuery(
         .onRef('p.organization_id', '=', 'e.organization_id')
         .on('p.deleted_at', 'is', null),
     )
-    .where('e.is_billable', '=', true)
-    .where(sql<SqlBool>`coalesce(e.rate_override_amount, p.hourly_rate) is not null`)
+    .leftJoin('staff_time_report_entries as f', (join) =>
+      join.onRef('f.time_entry_id', '=', 'e.id')
+        .onRef('f.report_id', '=', 'e.locked_report_id')
+        .onRef('f.tenant_id', '=', 'e.tenant_id')
+        .onRef('f.organization_id', '=', 'e.organization_id'),
+    )
+    .where(sql<SqlBool>`coalesce(f.frozen_is_billable, e.is_billable)`)
     .select([
-      sql<string | null>`coalesce(nullif(trim(e.rate_currency_code), ''), p.currency_code)`.as('currency_code'),
-      sql<string>`coalesce(e.rounded_minutes, 0)`.as('rounded_minutes'),
+      sql<string | null>`coalesce(f.frozen_currency_code, nullif(trim(e.rate_currency_code), ''), p.currency_code)`.as('currency_code'),
+      sql<string>`coalesce(e.rounded_minutes, e.duration_minutes)`.as('rounded_minutes'),
       sql<string | null>`e.rate_override_amount`.as('rate_override_amount'),
       sql<string | null>`p.hourly_rate`.as('hourly_rate'),
+      sql<string | null>`f.frozen_amount`.as('frozen_amount'),
+      sql<boolean>`e.locked_report_id is not null`.as('locked'),
+      'e.organization_id',
       sql<string>`count(*)`.as('entry_count'),
     ])
     .groupBy([
-      sql`coalesce(nullif(trim(e.rate_currency_code), ''), p.currency_code)`,
-      sql`coalesce(e.rounded_minutes, 0)`,
-      sql`e.rate_override_amount`,
-      sql`p.hourly_rate`,
+      sql`coalesce(f.frozen_currency_code, nullif(trim(e.rate_currency_code), ''), p.currency_code)`,
+      sql`coalesce(e.rounded_minutes, e.duration_minutes)`,
+      sql`e.rate_override_amount`, sql`p.hourly_rate`, sql`f.frozen_amount`,
+      sql`e.locked_report_id is not null`, 'e.organization_id',
     ])
-    .orderBy(sql`coalesce(nullif(trim(e.rate_currency_code), ''), p.currency_code)`)
+    .orderBy(sql`coalesce(f.frozen_currency_code, nullif(trim(e.rate_currency_code), ''), p.currency_code)`)
 }
 
 type MoneyGroupRow = {
+  organization_id?: string
+  locked?: boolean
+  frozen_amount?: string | null
   currency_code: string | null
   rounded_minutes: unknown
   rate_override_amount: unknown
@@ -241,18 +263,19 @@ type MoneyGroupRow = {
 export function sumTimeEntryMoneyGroups(
   groups: readonly MoneyGroupRow[],
   decimalPlacesByCurrency: Readonly<Record<string, number>> = {},
+  tenantId?: string,
 ): TimeEntryMoneyTotal[] {
   const totalByCurrency = new Map<string | null, string>()
   for (const group of groups) {
     const currencyCode = readCurrencyCode(group.currency_code)
-    const amount = entryAmountExact(
+    const amount = group.locked ? toNullableAmount(group.frozen_amount) : entryAmountExact(
       {
         isBillable: true,
         roundedMinutes: toNumber(group.rounded_minutes),
         rateOverrideAmount: toNullableAmount(group.rate_override_amount),
       },
       { hourlyRate: toNullableAmount(group.hourly_rate) },
-      null,
+      { tenantId, organizationId: group.organization_id },
       (currencyCode ? decimalPlacesByCurrency[currencyCode] : undefined) ?? DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES,
     )
     if (amount === null) continue
@@ -295,6 +318,6 @@ export async function computeTimeEntryTotals(
   }
   if (!scope.canSeeRates) return totals
   const groups = await buildTimeEntryMoneyTotalsQuery(typedDb, filters, scope).execute()
-  totals.money = sumTimeEntryMoneyGroups(groups, await resolveGroupDecimalPlaces(groups, scope.resolveDecimalPlaces))
+  totals.money = sumTimeEntryMoneyGroups(groups, await resolveGroupDecimalPlaces(groups, scope.resolveDecimalPlaces), scope.tenantId)
   return totals
 }

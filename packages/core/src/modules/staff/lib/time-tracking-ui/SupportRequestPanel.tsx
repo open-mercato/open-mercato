@@ -59,7 +59,7 @@ export function SupportRequestPanel({ ticket }: SupportRequestPanelProps) {
       data-testid="task-drawer-support-panel"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <h3 className="text-xs font-semibold text-muted-foreground">
           {t('staff.time_tracking.taskDrawer.support.title', 'Customer request')}
         </h3>
         {ticket.unnotifiedAt ? (

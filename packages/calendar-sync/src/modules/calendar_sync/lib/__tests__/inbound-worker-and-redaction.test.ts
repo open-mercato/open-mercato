@@ -88,6 +88,7 @@ function createMockEm(conn: CalendarConnection) {
     getReference: jest.fn((_e: unknown, id: string) => store.connections.find((c) => c.id === id) ?? { id }),
     flush: jest.fn(async () => {}),
     nativeUpdate: jest.fn(async () => 0),
+    nativeDelete: jest.fn(async () => 1),
     refresh: jest.fn(async () => {}),
     fork: jest.fn(),
     transactional: jest.fn(async (fn: (trx: unknown) => Promise<unknown>) => fn(em)),
@@ -230,6 +231,28 @@ describe('runInboundSync', () => {
       expect.objectContaining({ deletedAt: expect.any(Date) }))
   })
 
+  it('retires a missing master without requeueing the identity', async () => {
+    jest.mocked(enqueueInboundWork).mockClear()
+    const conn = createConnection()
+    const { em, store } = createMockEm(conn)
+    const seriesExternalId = 'removed-series'
+    store.identities.push(Object.assign(new CalendarSeriesIdentity(), {
+      tenantId: TENANT_ID, organizationId: ORG_ID, connectionId: conn.id, seriesExternalId, nextAt: new Date(),
+    }))
+    const fake = new FakeCalendarProviderAdapter({ providerKey: conn.providerKey })
+    const unregister = registerCalendarProviderAdapter(fake)
+    const payload = { kind: 'identity', connectionId: conn.id, tenantId: TENANT_ID, seriesExternalId }
+    try {
+      await inboundWork({ payload } as never, { resolve: (key: string) => key === 'em' ? em : null } as never)
+      expect(em.nativeDelete).toHaveBeenCalledWith(CalendarSeriesIdentity, expect.objectContaining({
+        tenantId: TENANT_ID, organizationId: ORG_ID, connectionId: conn.id, seriesExternalId, icalUid: null,
+      }))
+      expect(enqueueInboundWork).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+    }
+  })
+
   it('hands off a resolved identity to a durable expansion', async () => {
     const conn = createConnection()
     const { em, store } = createMockEm(conn)
@@ -354,6 +377,31 @@ describe('runInboundSync', () => {
     )
     expect(result.outcome).toBe('integration_disabled')
     expect(result.acquired).toBe(false)
+  })
+
+  it('records a stable failure reason and fails the progress job when the threshold is reached', async () => {
+    const conn = createConnection()
+    conn.consecutiveFailures = 100
+    const jobId = randomUUID()
+    conn.fullResyncProgressJobId = jobId
+    const { em } = createMockEm(conn)
+    const fake = new FakeCalendarProviderAdapter()
+    jest.spyOn(fake, 'listChanges').mockRejectedValueOnce(new Error('provider supplied private detail'))
+    const emit = jest.fn()
+    const failJob = jest.fn(async () => {})
+    const result = await runInboundSync({
+      em, getAdapter: () => fake, progressService: { failJob },
+      applyDeps: {
+        em, commands: { execute: jest.fn() },
+        interactions: { findById: jest.fn(), toStoredSyncedFields: (r) => r },
+        events: { emit },
+        queues: { enqueueReplace: jest.fn(), enqueueOutbound: jest.fn(), enqueueDemote: jest.fn() },
+      },
+    }, { connectionId: conn.id, tenantId: TENANT_ID })
+    expect(result.outcome).toBe('error')
+    expect(conn).toMatchObject({ status: 'error', lastError: 'sync_failed', fullResyncProgressJobId: null })
+    expect(emit).toHaveBeenCalledWith('calendar_sync.connection.failed', expect.objectContaining({ reason: 'sync_failed' }))
+    expect(failJob).toHaveBeenCalledWith(jobId, { errorMessage: 'sync_failed' }, { tenantId: TENANT_ID, organizationId: ORG_ID, userId: OWNER_ID })
   })
 
   it('routes CalendarAuthError to requires_reauth and marks channel', async () => {

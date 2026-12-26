@@ -121,6 +121,20 @@ export default function SupportTicketsPage() {
   const [customerLabels, setCustomerLabels] = React.useState<Record<string, string>>({})
   const [optionsError, setOptionsError] = React.useState(false)
 
+  const lastScope = React.useRef(scopeVersion)
+  React.useEffect(() => {
+    if (lastScope.current === scopeVersion) return
+    lastScope.current = scopeVersion
+    setRows([])
+    setPage(1)
+    setTotal(0)
+    setFilterValues({})
+    setProjectLabels({})
+    setCustomerLabels({})
+    setCategoryOptions([])
+    setAssigneeOptions([])
+  }, [scopeVersion])
+
   const drawerTaskId = searchParams?.get('task') ?? null
 
   const refresh = React.useCallback(() => setRefreshKey((value) => value + 1), [])

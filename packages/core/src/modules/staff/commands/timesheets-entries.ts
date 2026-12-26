@@ -13,6 +13,7 @@ import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib
 import {
   StaffTimeEntry,
   StaffTimeEntrySegment,
+  StaffTimeEntryTag,
   StaffTimeProject,
   StaffTimeTask,
   type StaffTimeEntrySource,
@@ -50,7 +51,7 @@ import { staffTimeTagCommandIds, TAG_TARGET_LOCKED_CODE } from './timesheets-tag
 // list cache. `cacheAliases` is declared for the `packages/core/AGENTS.md` convention
 // only — no runtime reader consumes `CrudIndexerConfig.cacheAliases` today (the bus
 // reads `buildLog(...).context.cacheAliases`), so do not rely on it to reach a tag.
-const timeEntryCrudIndexer: CrudIndexerConfig<StaffTimeEntry> = {
+export const timeEntryCrudIndexer: CrudIndexerConfig<StaffTimeEntry> = {
   entityType: 'staff:staff_time_entry',
   cacheAliases: ['staff.timesheet'],
 }
@@ -85,7 +86,6 @@ import { getOwnStaffMemberIds } from '../lib/staffMemberResolver'
 import { restoreSegmentsForEntry, softDeleteSegmentsForEntry } from '../lib/timesheets/timeEntrySegmentCascade'
 import { lockStaffMemberTimers } from '../lib/timesheets/staffTimerLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
 const logger = createLogger('staff')
@@ -93,18 +93,6 @@ const logger = createLogger('staff')
 type ContainerLike = { resolve: (token: string) => unknown }
 
 type Translate = (key: string, fallback?: string) => string
-
-type RbacServiceLike = {
-  userHasAllFeatures: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
-  getGrantedFeatures?: (
-    userId: string,
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-}
 
 /**
  * Returns true when the caller holds `feature` in the given target scope (or the
@@ -121,24 +109,11 @@ async function callerHasFeature(
   feature: string,
   scope?: { tenantId?: string | null; organizationId?: string | null },
 ): Promise<boolean> {
-  const userId = ctx.auth?.sub
-  if (!userId) return false
-  try {
-    const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.userHasAllFeatures) return false
-    return await rbac.userHasAllFeatures(
-      userId,
-      [feature],
-      {
-        tenantId: scope?.tenantId ?? ctx.auth?.tenantId ?? null,
-        organizationId: scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-      },
-    )
-  } catch (err) {
-    logger.warn('staff timesheet feature check failed; denying', { err, userId, feature })
-    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.feature_access_check_failed' })
-    return false
-  }
+  const access = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [feature], {
+    tenantId: scope?.tenantId ?? ctx.auth?.tenantId ?? null,
+    organizationId: scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+  })
+  return access.allowed
 }
 
 /**
@@ -381,24 +356,6 @@ export async function resolveRoundedMinutes(
 
 type EntryAccessCaller = Pick<CommandRuntimeContext, 'auth' | 'container'>
 
-async function resolveGrantedFeatures(
-  ctx: EntryAccessCaller,
-  tenantId: string,
-  organizationId: string,
-): Promise<string[]> {
-  const userId = ctx.auth?.sub
-  if (!userId) return []
-  try {
-    const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.getGrantedFeatures) return []
-    return (await rbac.getGrantedFeatures(userId, { tenantId, organizationId })) ?? []
-  } catch {
-    // Fail closed: an unreadable grant set is no grant set, so the caller falls
-    // back to their project memberships instead of being treated as a manager.
-    return []
-  }
-}
-
 async function resolveEntryProjectAccess(
   em: EntityManager,
   ctx: EntryAccessCaller,
@@ -411,7 +368,9 @@ async function resolveEntryProjectAccess(
     userId: ctx.auth?.sub ?? null,
     tenantId,
     organizationId,
-    userFeatures: await resolveGrantedFeatures(ctx, tenantId, organizationId),
+    canManageAll: (await resolveFeatureAccess(
+      ctx.container, ctx.auth?.sub ?? null, [MANAGE_PROJECTS_FEATURE], { tenantId, organizationId },
+    )).allowed,
     assignmentGraceDays: settings.access.assignmentGraceDays,
   })
 }
@@ -692,6 +651,10 @@ export function reconcileTimeEntryInterval(params: {
     }
   }
 
+  // Clock-only derivation discards whole days on absolute timestamps.
+  if (endedAt.getTime() - startedAt.getTime() >= MS_PER_DAY) {
+    return { startedAt, endedAt, durationMinutes: Math.round((endedAt.getTime() - startedAt.getTime()) / 60_000) }
+  }
   const derived = deriveInterval({ start: startClock, end: endClock, durationMinutes })
   return {
     startedAt,
@@ -889,6 +852,7 @@ type TimeEntrySnapshot = {
 }
 
 type TimeEntryUndoPayload = {
+  tagIdsBefore?: string[]
   before?: TimeEntrySnapshot | null
   after?: TimeEntrySnapshot | null
   /**
@@ -1022,6 +986,28 @@ function timeEntrySeedFromSnapshot(snapshot: TimeEntrySnapshot): Record<string, 
   }
 }
 
+async function requireRateOverrideAccess(
+  ctx: CommandRuntimeContext, scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  if (ctx.systemActor || await callerHasFeature(ctx, 'staff.timesheets.rates.view', scope)) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
+}
+
+async function ensureNoOtherTimer(
+  em: EntityManager, scope: { tenantId: string; organizationId: string }, staffMemberId: string, exceptId?: string,
+): Promise<void> {
+  await lockStaffMemberTimers(em, scope, staffMemberId)
+  const running = await findOneWithDecryption(em, StaffTimeEntry, {
+    ...scope, staffMemberId, startedAt: { $ne: null }, endedAt: null, deletedAt: null,
+    ...(exceptId ? { id: { $ne: exceptId } } : {}),
+  }, {}, scope)
+  if (running) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(409, { error: translate('staff.timesheets.errors.timerAlreadyRunning', 'Another timer is already running. Stop it before starting a new one.') })
+  }
+}
+
 const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.create',
   async execute(rawInput, ctx) {
@@ -1037,6 +1023,7 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
     // themselves (and must hold `staff.timesheets.manage_own` there when
     // targeting a different organization than the selected one).
     const entryScope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    if (parsed.rateOverrideAmount != null) await requireRateOverrideAccess(ctx, entryScope)
     const hasManageAll = await callerHasManageAll(ctx, entryScope)
     let effectiveStaffMemberId = parsed.staffMemberId
     if (!hasManageAll) {
@@ -1077,41 +1064,50 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
     )
 
     const now = new Date()
-    const entry = em.create(StaffTimeEntry, {
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-      staffMemberId: effectiveStaffMemberId,
-      date: parsed.date,
-      durationMinutes: parsed.durationMinutes,
-      roundedMinutes: roundedMinutesFor(parsed.durationMinutes, settings, {
+    const save = async (em: EntityManager) => {
+      const entry = em.create(StaffTimeEntry, {
         tenantId: parsed.tenantId,
         organizationId: parsed.organizationId,
-      }),
-      startedAt: parsed.startedAt ?? null,
-      endedAt: parsed.endedAt ?? null,
-      notes: resolveTimeEntryNotesInput(parsed) ?? null,
-      timeProjectId: project?.id ?? null,
-      taskId: task?.id ?? null,
-      customerId: parsed.customerId ?? null,
-      dealId: parsed.dealId ?? null,
-      orderId: parsed.orderId ?? null,
-      isBillable: resolveTimeEntryBillable({
-        requested: parsed.isBillable,
-        project,
-        settings,
-        scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-      }),
-      rateOverrideAmount: toStoredTimeEntryRateOverride(parsed.rateOverrideAmount, parsed.rateOverrideAmountExact),
-      // Snapshotted rather than joined at read time so a later project currency
-      // change cannot re-denominate money that has already been reported (D-3).
-      rateCurrencyCode: project?.currencyCode ?? null,
-      source: parsed.source ?? 'manual',
-      createdAt: now,
-      updatedAt: now,
-      deletedAt: null,
-    })
-    em.persist(entry)
-    await em.flush()
+        staffMemberId: effectiveStaffMemberId,
+        date: parsed.date,
+        durationMinutes: parsed.durationMinutes,
+        roundedMinutes: roundedMinutesFor(parsed.durationMinutes, settings, {
+          tenantId: parsed.tenantId,
+          organizationId: parsed.organizationId,
+        }),
+        startedAt: parsed.startedAt ?? null,
+        endedAt: parsed.endedAt ?? null,
+        notes: resolveTimeEntryNotesInput(parsed) ?? null,
+        timeProjectId: project?.id ?? null,
+        taskId: task?.id ?? null,
+        customerId: parsed.customerId ?? null,
+        dealId: parsed.dealId ?? null,
+        orderId: parsed.orderId ?? null,
+        isBillable: resolveTimeEntryBillable({
+          requested: parsed.isBillable,
+          project,
+          settings,
+          scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+        }),
+        rateOverrideAmount: toStoredTimeEntryRateOverride(parsed.rateOverrideAmount, parsed.rateOverrideAmountExact),
+        // Snapshotted rather than joined at read time so a later project currency
+        // change cannot re-denominate money that has already been reported (D-3).
+        rateCurrencyCode: project?.currencyCode ?? null,
+        source: parsed.source ?? 'manual',
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      })
+      em.persist(entry)
+      await em.flush()
+      return entry
+    }
+    const entry = parsed.startedAt && !parsed.endedAt
+      ? await em.transactional(async (trx) => {
+          await ensureNoOtherTimer(trx, entryScope, effectiveStaffMemberId)
+          return save(trx)
+        })
+      : await save(em)
 
     if (parsed.tagIds !== undefined) {
       await syncEntryTags(ctx, {
@@ -1348,6 +1344,8 @@ const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEnt
         customerId: null,
         dealId: null,
         orderId: null,
+        isBillable: resolveTimeEntryBillable({ requested: undefined, project, settings, scope: scopeCtx }),
+        rateCurrencyCode: project?.currencyCode ?? null,
         source: 'timer',
         createdAt: startedAt,
         updatedAt: startedAt,
@@ -2053,167 +2051,177 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadTimeEntrySnapshot(em, parsed.id, staffSnapshotScopeFromContext(ctx))
     if (!snapshot) return {}
-    return { before: snapshot }
+    const tagIdsBefore = parsed.tagIds === undefined ? undefined : (await em.find(StaffTimeEntryTag, {
+      timeEntryId: snapshot.id, tenantId: snapshot.tenantId, organizationId: snapshot.organizationId,
+    }, { fields: ['tagId'] })).map((row) => row.tagId)
+    return { before: snapshot, tagIdsBefore }
   },
   async execute(rawInput, ctx) {
     const parsed = withExactAmounts(staffTimeEntryUpdateSchema.parse(rawInput), rawInput, ['rateOverrideAmount'] as const)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
-    const entry = await findOneWithDecryption(
-      em,
-      StaffTimeEntry,
-      applyScopeToWhere<StaffTimeEntry>({ id: parsed.id, deletedAt: null }, scope),
-      undefined,
-      scopeForDecryption(scope),
-    )
-    if (!entry) throw new CrudHttpError(404, { error: 'Time entry not found.' })
-    ensureTenantScope(ctx, entry.tenantId)
-    ensureOrganizationScope(ctx, entry.organizationId)
+    const entry = await em.transactional(async (em) => {
+      const entry = await findOneWithDecryption(
+        em,
+        StaffTimeEntry,
+        applyScopeToWhere<StaffTimeEntry>({ id: parsed.id, deletedAt: null }, scope),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scopeForDecryption(scope),
+      )
+      if (!entry) throw new CrudHttpError(404, { error: 'Time entry not found.' })
+      ensureTenantScope(ctx, entry.tenantId)
+      ensureOrganizationScope(ctx, entry.organizationId)
 
-    // Before ownership, before access, before a single field is read off the
-    // request: a frozen entry is frozen for everyone, so nothing below can be
-    // reached with a lock in place.
-    assertTimeEntryUnlocked(entry, (await resolveTranslations()).translate)
+      // Before ownership, before access, before a single field is read off the
+      // request: a frozen entry is frozen for everyone, so nothing below can be
+      // reached with a lock in place.
+      assertTimeEntryUnlocked(entry, (await resolveTranslations()).translate)
 
-    // Ownership enforcement: callers without `staff.timesheets.manage_all`
-    // can only update entries they own (and must hold `staff.timesheets.manage_own`
-    // in the entry's organization when it differs from the selected organization).
-    const entryScope = { tenantId: entry.tenantId, organizationId: entry.organizationId }
-    const hasManageAll = await callerHasManageAll(ctx, entryScope)
-    if (!hasManageAll) {
-      const selectedOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-      if (selectedOrgId !== entry.organizationId) {
-        const hasManageOwn = await callerHasFeature(ctx, 'staff.timesheets.manage_own', entryScope)
-        if (!hasManageOwn) {
+      // Ownership enforcement: callers without `staff.timesheets.manage_all`
+      // can only update entries they own (and must hold `staff.timesheets.manage_own`
+      // in the entry's organization when it differs from the selected organization).
+      const entryScope = { tenantId: entry.tenantId, organizationId: entry.organizationId }
+      if (parsed.rateOverrideAmount !== undefined) await requireRateOverrideAccess(ctx, entryScope)
+      const hasManageAll = await callerHasManageAll(ctx, entryScope)
+      if (!hasManageAll) {
+        const selectedOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+        if (selectedOrgId !== entry.organizationId) {
+          const hasManageOwn = await callerHasFeature(ctx, 'staff.timesheets.manage_own', entryScope)
+          if (!hasManageOwn) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(403, {
+              error: translate('staff.errors.forbidden', 'Forbidden'),
+            })
+          }
+        }
+        const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, entryScope)
+        if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
           const { translate } = await resolveTranslations()
           throw new CrudHttpError(403, {
-            error: translate('staff.errors.forbidden', 'Forbidden'),
+            error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
           })
         }
       }
-      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, entryScope)
-      if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
-        const { translate } = await resolveTranslations()
-        throw new CrudHttpError(403, {
-          error: translate('staff.timesheets.errors.notOwner', 'You can only manage your own time entries.'),
+
+      const task =
+        parsed.taskId !== undefined
+          ? await requireTaskInScope(em, parsed.taskId, entry.tenantId, entry.organizationId)
+          : null
+
+      // A task carries its project (screen 8), so re-pointing an entry at a task
+      // moves the entry with it unless the request names a project explicitly.
+      const requestedProjectId =
+        parsed.timeProjectId !== undefined
+          ? parsed.timeProjectId ?? null
+          : task?.timeProjectId ?? entry.timeProjectId ?? null
+      // The request id is compared through the stored row, as create does: Postgres
+      // matches a uuid in any letter case, so the raw string can differ from the
+      // stored id while naming the same project.
+      const requestedProject =
+        requestedProjectId !== (entry.timeProjectId ?? null)
+          ? await requireTimeProjectInScope(em, requestedProjectId, entry.tenantId, entry.organizationId)
+          : null
+      const nextProjectId = requestedProjectId === null ? null : requestedProject?.id ?? entry.timeProjectId ?? null
+      const projectChanged = nextProjectId !== (entry.timeProjectId ?? null)
+      const project = projectChanged ? requestedProject : null
+      await assertTaskBelongsToProject(task, nextProjectId)
+      const storedTaskLeftBehind =
+        parsed.taskId === undefined && project && entry.taskId
+          ? timeEntryStoredTaskLeftBehind(
+              await findOneWithDecryption(
+                em,
+                StaffTimeTask,
+                { id: entry.taskId, tenantId: entry.tenantId, organizationId: entry.organizationId },
+                undefined,
+                { tenantId: entry.tenantId, organizationId: entry.organizationId },
+              ),
+              project.id,
+            )
+          : false
+
+      const settings = await readEntrySettings(ctx, entry.tenantId)
+      const write: TimeEntryWriteAccess = {
+        access: await resolveEntryProjectAccess(em, ctx, entry.tenantId, entry.organizationId, settings),
+        hasManageAll,
+      }
+      // Both ends of a move are checked: a caller may not lift an entry out of a
+      // project or day they cannot write, nor drop one into one they cannot write.
+      await assertEntryProjectAccess(write, {
+        projectId: entry.timeProjectId ?? null,
+        entryStaffMemberId: entry.staffMemberId,
+        date: entry.date,
+      })
+      if (projectChanged || parsed.date !== undefined) {
+        await assertEntryProjectAccess(write, {
+          projectId: nextProjectId,
+          entryStaffMemberId: entry.staffMemberId,
+          date: parsed.date ?? entry.date,
         })
       }
-    }
 
-    const task =
-      parsed.taskId !== undefined
-        ? await requireTaskInScope(em, parsed.taskId, entry.tenantId, entry.organizationId)
-        : null
+      const notes = resolveTimeEntryNotesInput(parsed)
 
-    // A task carries its project (screen 8), so re-pointing an entry at a task
-    // moves the entry with it unless the request names a project explicitly.
-    const requestedProjectId =
-      parsed.timeProjectId !== undefined
-        ? parsed.timeProjectId ?? null
-        : task?.timeProjectId ?? entry.timeProjectId ?? null
-    // The request id is compared through the stored row, as create does: Postgres
-    // matches a uuid in any letter case, so the raw string can differ from the
-    // stored id while naming the same project.
-    const requestedProject =
-      requestedProjectId !== (entry.timeProjectId ?? null)
-        ? await requireTimeProjectInScope(em, requestedProjectId, entry.tenantId, entry.organizationId)
-        : null
-    const nextProjectId = requestedProjectId === null ? null : requestedProject?.id ?? entry.timeProjectId ?? null
-    const projectChanged = nextProjectId !== (entry.timeProjectId ?? null)
-    const project = projectChanged ? requestedProject : null
-    await assertTaskBelongsToProject(task, nextProjectId)
-    const storedTaskLeftBehind =
-      parsed.taskId === undefined && project && entry.taskId
-        ? timeEntryStoredTaskLeftBehind(
-            await findOneWithDecryption(
-              em,
-              StaffTimeTask,
-              { id: entry.taskId, tenantId: entry.tenantId, organizationId: entry.organizationId },
-              undefined,
-              { tenantId: entry.tenantId, organizationId: entry.organizationId },
-            ),
-            project.id,
-          )
-        : false
-
-    const settings = await readEntrySettings(ctx, entry.tenantId)
-    const write: TimeEntryWriteAccess = {
-      access: await resolveEntryProjectAccess(em, ctx, entry.tenantId, entry.organizationId, settings),
-      hasManageAll,
-    }
-    // Both ends of a move are checked: a caller may not lift an entry out of a
-    // project or day they cannot write, nor drop one into one they cannot write.
-    await assertEntryProjectAccess(write, {
-      projectId: entry.timeProjectId ?? null,
-      entryStaffMemberId: entry.staffMemberId,
-      date: entry.date,
-    })
-    if (projectChanged || parsed.date !== undefined) {
-      await assertEntryProjectAccess(write, {
-        projectId: nextProjectId,
-        entryStaffMemberId: entry.staffMemberId,
-        date: parsed.date ?? entry.date,
+      // A `date` move re-anchors the STORED clocks first, so what reconciliation
+      // reasons about is the entry as it will exist on its new day. Order matters:
+      // clocks the request sends explicitly still win over the rebased ones (the
+      // entry dialog rebuilds all three from the new date and would otherwise be
+      // shifted twice), while clocks it omits travel with the entry instead of
+      // being stranded on the old day.
+      const stored = rebaseTimeEntryIntervalToDate({
+        stored: {
+          startedAt: entry.startedAt ?? null,
+          endedAt: entry.endedAt ?? null,
+          durationMinutes: entry.durationMinutes,
+        },
+        fromDate: entry.date,
+        toDate: parsed.date,
       })
-    }
 
-    const notes = resolveTimeEntryNotesInput(parsed)
-
-    // A `date` move re-anchors the STORED clocks first, so what reconciliation
-    // reasons about is the entry as it will exist on its new day. Order matters:
-    // clocks the request sends explicitly still win over the rebased ones (the
-    // entry dialog rebuilds all three from the new date and would otherwise be
-    // shifted twice), while clocks it omits travel with the entry instead of
-    // being stranded on the old day.
-    const stored = rebaseTimeEntryIntervalToDate({
-      stored: {
-        startedAt: entry.startedAt ?? null,
-        endedAt: entry.endedAt ?? null,
-        durationMinutes: entry.durationMinutes,
-      },
-      fromDate: entry.date,
-      toDate: parsed.date,
-    })
-
-    // The three time fields are settled together, before anything is assigned, so
-    // no combination of them can be stored contradicting itself (US-D3, D-8).
-    const interval = reconcileTimeEntryInterval({
-      stored,
-      startedAt: parsed.startedAt,
-      endedAt: parsed.endedAt,
-      durationMinutes: parsed.durationMinutes,
-    })
-
-    if (parsed.date !== undefined) entry.date = parsed.date
-    if (interval.startedAt !== (entry.startedAt ?? null)) entry.startedAt = interval.startedAt
-    if (interval.endedAt !== (entry.endedAt ?? null)) entry.endedAt = interval.endedAt
-    if (parsed.durationMinutes !== undefined || interval.durationMinutes !== entry.durationMinutes) {
-      entry.durationMinutes = interval.durationMinutes
-      // Raw minutes moved — because the duration was written, or because the
-      // clocks were edited and restated it — so the frozen rounded value is
-      // recomputed from the tenant's current rule. D-7 makes it the only input to
-      // cost, so a clock edit that changes the length of the work and leaves the
-      // rounded twin behind would mis-bill it.
-      entry.roundedMinutes = roundedMinutesFor(interval.durationMinutes, settings, {
-        tenantId: entry.tenantId,
-        organizationId: entry.organizationId,
+      // The three time fields are settled together, before anything is assigned, so
+      // no combination of them can be stored contradicting itself (US-D3, D-8).
+      const interval = reconcileTimeEntryInterval({
+        stored,
+        startedAt: parsed.startedAt,
+        endedAt: parsed.endedAt,
+        durationMinutes: parsed.durationMinutes,
       })
-    }
-    if (projectChanged) {
-      entry.timeProjectId = nextProjectId
-      entry.rateCurrencyCode = project?.currencyCode ?? null
-    }
-    if (parsed.taskId !== undefined || parsed.timeProjectId === null) entry.taskId = task?.id ?? null
-    else if (storedTaskLeftBehind) entry.taskId = null
-    if (parsed.customerId !== undefined) entry.customerId = parsed.customerId ?? null
-    if (parsed.dealId !== undefined) entry.dealId = parsed.dealId ?? null
-    if (parsed.orderId !== undefined) entry.orderId = parsed.orderId ?? null
-    if (parsed.isBillable !== undefined) entry.isBillable = parsed.isBillable
-    if (parsed.rateOverrideAmount !== undefined) {
-      entry.rateOverrideAmount = toStoredTimeEntryRateOverride(parsed.rateOverrideAmount, parsed.rateOverrideAmountExact)
-    }
-    if (notes !== undefined) entry.notes = notes
-    entry.updatedAt = new Date()
-    await em.flush()
+
+      if (parsed.date !== undefined) entry.date = parsed.date
+      if (interval.startedAt && !interval.endedAt && (!entry.startedAt || entry.endedAt)) {
+        await ensureNoOtherTimer(em, entryScope, entry.staffMemberId, entry.id)
+      }
+      if (interval.startedAt !== (entry.startedAt ?? null)) entry.startedAt = interval.startedAt
+      if (interval.endedAt !== (entry.endedAt ?? null)) entry.endedAt = interval.endedAt
+      if (parsed.durationMinutes !== undefined || interval.durationMinutes !== entry.durationMinutes) {
+        entry.durationMinutes = interval.durationMinutes
+        // Raw minutes moved — because the duration was written, or because the
+        // clocks were edited and restated it — so the frozen rounded value is
+        // recomputed from the tenant's current rule. D-7 makes it the only input to
+        // cost, so a clock edit that changes the length of the work and leaves the
+        // rounded twin behind would mis-bill it.
+        entry.roundedMinutes = roundedMinutesFor(interval.durationMinutes, settings, {
+          tenantId: entry.tenantId,
+          organizationId: entry.organizationId,
+        })
+      }
+      if (projectChanged) {
+        entry.timeProjectId = nextProjectId
+        entry.rateCurrencyCode = project?.currencyCode ?? null
+      }
+      if (parsed.taskId !== undefined || parsed.timeProjectId === null) entry.taskId = task?.id ?? null
+      else if (storedTaskLeftBehind) entry.taskId = null
+      if (parsed.customerId !== undefined) entry.customerId = parsed.customerId ?? null
+      if (parsed.dealId !== undefined) entry.dealId = parsed.dealId ?? null
+      if (parsed.orderId !== undefined) entry.orderId = parsed.orderId ?? null
+      if (parsed.isBillable !== undefined) entry.isBillable = parsed.isBillable
+      if (parsed.rateOverrideAmount !== undefined) {
+        entry.rateOverrideAmount = toStoredTimeEntryRateOverride(parsed.rateOverrideAmount, parsed.rateOverrideAmountExact)
+      }
+      if (notes !== undefined) entry.notes = notes
+      entry.updatedAt = new Date()
+      await em.flush()
+      return entry
+    })
 
     if (parsed.tagIds !== undefined) {
       await syncEntryTags(ctx, {
@@ -2274,6 +2282,7 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
         undo: {
           before,
           after,
+          tagIdsBefore: (snapshots as { tagIdsBefore?: string[] }).tagIdsBefore,
         } satisfies TimeEntryUndoPayload,
       },
     }
@@ -2283,44 +2292,61 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entry = await em.findOne(StaffTimeEntry, scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)))
+    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
+    commandInputScope(ctx, before.tenantId, before.organizationId)
+    const entry = await em.transactional(async (trx) => {
+      if (before.startedAt && !before.endedAt) await ensureNoOtherTimer(trx, scope, before.staffMemberId, before.id)
+      const entry = await findOneWithDecryption(trx, StaffTimeEntry, { id: before.id, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
+      if (!entry) return null
+      const { translate } = await resolveTranslations()
+      assertTimeEntryUnlocked(entry, translate)
+      // An entry deleted since the edit (a zeroed grid cell, which has no undo of
+      // its own, or a delete) keeps its segments deleted. Restoring the edit would
+      // write `deletedAt: null` and revive the entry without them, so refuse.
+      if (entry.deletedAt) {
+        throw new CrudHttpError(409, {
+          error: translate(
+            'staff.timesheets.errors.undoEntryDeleted',
+            'This time entry has been deleted since, so the change cannot be undone.',
+          ),
+        })
+      }
+      const settings = await readEntrySettings(ctx, before.tenantId)
+      const access = await resolveTimeEntryWriteAccess(trx, ctx, before.tenantId, before.organizationId, settings)
+      if (!access.hasManageAll && !(await resolveCallerStaffMemberIds(trx, ctx, scope)).includes(entry.staffMemberId)) {
+        throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
+      }
+      await assertEntryProjectAccess(access, { projectId: entry.timeProjectId ?? null, entryStaffMemberId: entry.staffMemberId, date: entry.date })
+      await assertEntryProjectAccess(access, { projectId: before.timeProjectId, entryStaffMemberId: before.staffMemberId, date: new Date(before.date) })
+      if ((entry.rateOverrideAmount ?? null) !== before.rateOverrideAmount) await requireRateOverrideAccess(ctx, scope)
+      entry.date = new Date(before.date)
+      entry.durationMinutes = before.durationMinutes
+      entry.roundedMinutes = before.roundedMinutes ?? null
+      // Restored beside the minutes they belong to: now that an update can move the
+      // clocks, an undo that left them where the edit put them would hand back an
+      // entry whose duration and span disagree.
+      entry.startedAt = before.startedAt ? new Date(before.startedAt) : null
+      entry.endedAt = before.endedAt ? new Date(before.endedAt) : null
+      entry.timeProjectId = before.timeProjectId ?? null
+      entry.taskId = before.taskId ?? null
+      entry.customerId = before.customerId ?? null
+      entry.dealId = before.dealId ?? null
+      entry.orderId = before.orderId ?? null
+      entry.isBillable = before.isBillable ?? true
+      entry.rateOverrideAmount = before.rateOverrideAmount ?? null
+      entry.rateCurrencyCode = before.rateCurrencyCode ?? null
+      entry.notes = before.notes ?? null
+      // Always resolves to null, so this is not a seventh uncascaded soft-delete site:
+      // `execute` only ever resolves entries with `deletedAt: null`, so a log written by
+      // this command can never carry a non-null `before.deletedAt` to restore.
+      entry.deletedAt = before.deletedAt ? new Date(before.deletedAt) : null
+      entry.updatedAt = new Date()
+      await trx.flush()
+      return entry
+    })
     if (!entry) return
-    const { translate } = await resolveTranslations()
-    assertTimeEntryUnlocked(entry, translate)
-    // An entry deleted since the edit (a zeroed grid cell, which has no undo of
-    // its own, or a delete) keeps its segments deleted. Restoring the edit would
-    // write `deletedAt: null` and revive the entry without them, so refuse.
-    if (entry.deletedAt) {
-      throw new CrudHttpError(409, {
-        error: translate(
-          'staff.timesheets.errors.undoEntryDeleted',
-          'This time entry has been deleted since, so the change cannot be undone.',
-        ),
-      })
-    }
-    entry.date = before.date as unknown as Date
-    entry.durationMinutes = before.durationMinutes
-    entry.roundedMinutes = before.roundedMinutes ?? null
-    // Restored beside the minutes they belong to: now that an update can move the
-    // clocks, an undo that left them where the edit put them would hand back an
-    // entry whose duration and span disagree.
-    entry.startedAt = before.startedAt ? new Date(before.startedAt) : null
-    entry.endedAt = before.endedAt ? new Date(before.endedAt) : null
-    entry.timeProjectId = before.timeProjectId ?? null
-    entry.taskId = before.taskId ?? null
-    entry.customerId = before.customerId ?? null
-    entry.dealId = before.dealId ?? null
-    entry.orderId = before.orderId ?? null
-    entry.isBillable = before.isBillable ?? true
-    entry.rateOverrideAmount = before.rateOverrideAmount ?? null
-    entry.rateCurrencyCode = before.rateCurrencyCode ?? null
-    entry.notes = before.notes ?? null
-    // Always resolves to null, so this is not a seventh uncascaded soft-delete site:
-    // `execute` only ever resolves entries with `deletedAt: null`, so a log written by
-    // this command can never carry a non-null `before.deletedAt` to restore.
-    entry.deletedAt = before.deletedAt ? new Date(before.deletedAt) : null
-    entry.updatedAt = new Date()
-    await em.flush()
+    if (payload.tagIdsBefore) await syncEntryTags(ctx, { ...scope, timeEntryId: entry.id, tagIds: payload.tagIdsBefore })
 
     await emitCrudUndoSideEffects({
       dataEngine: ctx.container.resolve('dataEngine'),
@@ -2639,6 +2665,13 @@ const duplicateTimeEntryCommand: CommandHandler<StaffTimeEntryDuplicateInput, { 
     ensureOrganizationScope(ctx, source.organizationId)
 
     assertTimeEntryUnlocked(source, (await resolveTranslations()).translate)
+    const sourceScope = { tenantId: source.tenantId, organizationId: source.organizationId }
+    if (!await callerHasManageAll(ctx, sourceScope) &&
+        !(await resolveCallerStaffMemberIds(em, ctx, sourceScope)).includes(source.staffMemberId)) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
+    }
+    const preserveRate = source.rateOverrideAmount != null && await callerHasFeature(ctx, 'staff.timesheets.rates.view', sourceScope)
 
     const bus = ctx.container.resolve('commandBus') as CommandBus
     const created = await bus.execute<unknown, { timeEntryId: string }>(createTimeEntryCommand.id, {
@@ -2654,7 +2687,7 @@ const duplicateTimeEntryCommand: CommandHandler<StaffTimeEntryDuplicateInput, { 
         dealId: source.dealId ?? null,
         orderId: source.orderId ?? null,
         isBillable: source.isBillable,
-        rateOverrideAmount: source.rateOverrideAmount ?? null,
+        ...(preserveRate ? { rateOverrideAmount: source.rateOverrideAmount } : {}),
         description: source.notes ?? null,
         // A copy is typed, not timed: carrying `started_at`/`ended_at` over would
         // manufacture an overlap with the entry it was copied from (US-D7).
@@ -2725,37 +2758,41 @@ const reapplyRoundingCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const settings = await readEntrySettings(ctx, parsed.tenantId)
 
-    const entries = await em.find(
-      StaffTimeEntry,
-      applyScopeToWhere<StaffTimeEntry>(
-        {
-          id: { $in: parsed.entryIds },
-          deletedAt: null,
-          // Non-negotiable: a frozen entry has already been billed at the value it
-          // carries, so it is excluded at the query, not at an `if`.
-          lockedReportId: null,
-        },
-        scope,
-      ),
-    )
+    const { entries, changed, unchangedCount } = await em.transactional(async (em) => {
+      const entries = await em.find(
+        StaffTimeEntry,
+        applyScopeToWhere<StaffTimeEntry>(
+          {
+            id: { $in: parsed.entryIds },
+            deletedAt: null,
+            // Non-negotiable: a frozen entry has already been billed at the value it
+            // carries, so it is excluded at the query, not at an `if`.
+            lockedReportId: null,
+          },
+          scope,
+        ),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
+      )
 
-    const changed: StaffTimeEntry[] = []
-    let unchangedCount = 0
-    for (const entry of entries) {
-      const next = roundedMinutesFor(entry.durationMinutes, settings, {
-        tenantId: entry.tenantId,
-        organizationId: entry.organizationId,
-      })
-      if (entry.roundedMinutes === next) {
-        unchangedCount += 1
-        continue
+      const changed: StaffTimeEntry[] = []
+      let unchangedCount = 0
+      for (const entry of entries) {
+        const next = roundedMinutesFor(entry.durationMinutes, settings, {
+          tenantId: entry.tenantId,
+          organizationId: entry.organizationId,
+        })
+        if (entry.roundedMinutes === next) {
+          unchangedCount += 1
+          continue
+        }
+        entry.roundedMinutes = next
+        entry.updatedAt = new Date()
+        changed.push(entry)
       }
-      entry.roundedMinutes = next
-      entry.updatedAt = new Date()
-      changed.push(entry)
-    }
 
-    if (changed.length > 0) await em.flush()
+      if (changed.length > 0) await em.flush()
+      return { entries, changed, unchangedCount }
+    })
 
     const dataEngine = ctx.container.resolve('dataEngine') as Parameters<
       typeof emitCrudSideEffects

@@ -4,6 +4,8 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { RESOURCES_CAPACITY_UNIT_DICTIONARY_KEY } from '../lib/capacityUnits'
 
+export const integrationMeta = { dependsOnModules: ['resources', 'dictionaries'] }
+
 const RESOURCES_PATH = '/api/resources/resources'
 const RESOURCE_TYPES_PATH = '/api/resources/resource-types'
 

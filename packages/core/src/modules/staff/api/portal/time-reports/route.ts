@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 /**
  * `GET /api/staff/portal/time-reports` — EP-50, the customer-facing half of the
@@ -38,7 +39,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CustomerAuthContext } from '@open-mercato/shared/modules/customer-auth'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveStaffPortalAccess } from '../../../lib/portalAccess'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -118,63 +119,10 @@ export function toMinutes(value: number | string | null | undefined): number {
   return Number.isFinite(parsed) ? Math.trunc(parsed) : 0
 }
 
-/**
- * Resolves the portal identity through `customer_accounts` with a dynamic import.
- * Staff must stay extractable into its own package, so the module graph carries no
- * static edge to `customer_accounts`; a deployment without the portal installed
- * answers `401` here instead of failing to load.
- */
-type CustomerFeatureGuard = (
-  auth: CustomerAuthContext,
-  features: string[],
-  rbac: unknown,
-) => Promise<void>
-
 export async function resolvePortalScope(req: Request): Promise<PortalScope | Response> {
-  let auth: CustomerAuthContext | null = null
-  let requireFeature: CustomerFeatureGuard | null = null
-  try {
-    const customerAuth = await import('@open-mercato/core/modules/customer_accounts/lib/customerAuth')
-    auth = await customerAuth.getCustomerAuthFromRequest(req)
-    const guard: unknown = (customerAuth as { requireCustomerFeature?: unknown }).requireCustomerFeature
-    requireFeature = typeof guard === 'function' ? (guard as CustomerFeatureGuard) : null
-  } catch (err) {
-    logger.warn('staff portal time-reports could not resolve customer auth', { err })
-    return NextResponse.json({ ok: false, error: 'staff.errors.unauthorized' }, { status: 401 })
-  }
-  if (!auth) {
-    return NextResponse.json({ ok: false, error: 'staff.errors.unauthorized' }, { status: 401 })
-  }
-  const customerId =
-    typeof auth.customerEntityId === 'string' && auth.customerEntityId.trim().length > 0
-      ? auth.customerEntityId.trim()
-      : null
-  if (!customerId) {
-    return NextResponse.json({ ok: false, error: 'staff.errors.customerAccountNotLinked' }, { status: 403 })
-  }
-
-  // A missing guard is a failed feature check, not an absent one: without it the
-  // tenant loses the ability to REVOKE `portal.time_reports.view`, since a customer
-  // role stripped of the grant would keep reading reports. (Not a disclosure —
-  // `portalOwnedReportClause` still pins tenant, organization, customer and
-  // `status = 'closed'` — but revocation has to keep working.)
-  if (!requireFeature) {
-    logger.error('staff portal time-reports could not resolve requireCustomerFeature; refusing the request', {
-      feature: PORTAL_TIME_REPORTS_VIEW_FEATURE,
-    })
-    return NextResponse.json({ ok: false, error: 'staff.errors.forbidden' }, { status: 403 })
-  }
-
-  const container = await createRequestContainer()
-  try {
-    const rbac = container.resolve('customerRbacService')
-    await requireFeature(auth, [PORTAL_TIME_REPORTS_VIEW_FEATURE], rbac)
-  } catch (response) {
-    if (response instanceof Response) return response
-    logger.warn('staff portal time-reports feature check failed', { err: response })
-    return NextResponse.json({ ok: false, error: 'staff.errors.forbidden' }, { status: 403 })
-  }
-
+  const access = await resolveStaffPortalAccess(req, PORTAL_TIME_REPORTS_VIEW_FEATURE)
+  if (access instanceof Response) return access
+  const { auth, customerId, container } = access
   return {
     auth,
     customerId,
@@ -251,6 +199,7 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     logger.error('staff portal time-reports list failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_time_reports_list_failed' })
     return NextResponse.json({ ok: false, error: 'staff.errors.internal' }, { status: 500 })
   }
 }

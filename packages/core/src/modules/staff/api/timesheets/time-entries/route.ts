@@ -226,6 +226,7 @@ async function loadProjectAccess(
     })
   } catch (err) {
     logger.error('staff.timesheets.time-entries access resolution failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entries_access_resolution_failed' })
     return { ...DENIED_ACCESS }
   }
 }
@@ -331,7 +332,7 @@ export async function buildScopedTimeEntryListFilters(
       { customerId: query.customerId.trim(), tenantId, organizationId, deletedAt: null },
       { fields: ['id'] },
     )
-    const ids = projects.map((project) => project.id)
+    const ids = projects.map((project) => project.id).filter((id) => !query.projectId || query.projectId === id)
     filters[F.time_project_id] = { $in: ids.length > 0 ? ids : [IMPOSSIBLE_ID] }
   }
 
@@ -346,7 +347,8 @@ export async function buildScopedTimeEntryListFilters(
           { tagId: { $in: tagIds }, tenantId, organizationId },
           { fields: ['timeEntryId'] },
         )
-    const entryIds = Array.from(new Set(assignments.map((row) => row.timeEntryId)))
+    const requestedIds = query.ids ? new Set(query.ids.split(',').map((id) => id.trim())) : null
+    const entryIds = Array.from(new Set(assignments.map((row) => row.timeEntryId))).filter((id) => !requestedIds || requestedIds.has(id))
     filters[F.id] = { $in: entryIds.length > 0 ? entryIds : [IMPOSSIBLE_ID] }
   }
 
@@ -440,7 +442,10 @@ export async function decorateTimeEntryList(payload: unknown, ctx: CrudCtx): Pro
     organizationId,
     canSeeRates: await callerHasRatesView(ctx),
     container: ctx.container,
-    onError: (err) => logger.error('staff.timesheets.time-entries response decoration failed', { err }),
+    onError: (err) => {
+      logger.error('staff.timesheets.time-entries response decoration failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entry_decoration_failed' })
+    },
   })
 }
 

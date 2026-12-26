@@ -83,6 +83,7 @@ function createCtx(em: unknown) {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === 'core.customerDisplayReferences') return undefined
         if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() }
         throw new Error(`[internal] unexpected resolve ${name}`)
       },

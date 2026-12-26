@@ -122,25 +122,17 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
         throw new CrudHttpError(409, { error: (await resolveTranslations()).t('calendar_sync.errors.channelDisconnected'), code: 'channel_not_connected' })
       }
 
-      if (guarded.mode === 'full') {
-        try {
-          const progressService = container.resolve<ProgressServiceLike>('progressService', { allowUnregistered: true })
-          if (progressService?.createJob) {
-            const job = await progressService.createJob(
-              {
-                jobType: 'calendar_sync.full_resync',
-                name: (await resolveTranslations()).t('calendar_sync.errors.progress'),
-                meta: { connectionId: guarded.id },
-              },
-              { tenantId: conn.tenantId, organizationId, userId: auth.sub },
-            )
-            progressJobId = job.id
-          }
-        } catch (error) {
-          reportCalendarRouteError(error, 'calendar_sync.createProgressJobFailed')
-          progressJobId = null
-        }
-      }
+      const previousStatus = conn.status === 'error' ? {
+        status: conn.status, lastError: conn.lastError, statusChangedAt: conn.statusChangedAt,
+        consecutiveFailures: conn.consecutiveFailures,
+      } : null
+      const previousTraversal = guarded.mode === 'full' ? {
+        fullResyncRequestedAt: conn.fullResyncRequestedAt ?? null, fullResyncProgressJobId: conn.fullResyncProgressJobId ?? null,
+        traversalMode: conn.traversalMode, traversalRunId: conn.traversalRunId,
+        traversalStartedAt: conn.traversalStartedAt, traversalHorizonFrom: conn.traversalHorizonFrom,
+        traversalHorizonTo: conn.traversalHorizonTo, providerPageState: conn.providerPageState,
+        traversalInvalidations: conn.traversalInvalidations,
+      } : null
 
       if (conn.status === 'error') {
         conn.status = 'active'
@@ -158,28 +150,62 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
         conn.traversalHorizonTo = null
         conn.providerPageState = null
         conn.traversalInvalidations = 0
-        if (progressJobId) {
-          conn.fullResyncProgressJobId = progressJobId
-        }
+        conn.fullResyncProgressJobId = null
       }
 
       await trx.flush()
-      return { connectionId: conn.id, tenantId: conn.tenantId, progressJobId }
+      return { connectionId: conn.id, tenantId: conn.tenantId, leaseEpoch: conn.leaseEpoch, previousStatus, previousTraversal }
     })
 
+    const reservation = {
+      id: outcome.connectionId, tenantId: outcome.tenantId, organizationId, userId: auth.sub,
+      deletedAt: null, status: 'active' as const, leaseEpoch: outcome.leaseEpoch,
+      ...(outcome.previousStatus ? { statusChangedAt: now } : {}),
+      ...(outcome.previousTraversal ? { fullResyncRequestedAt: now } : {}),
+    }
+    const progressScope = { tenantId: outcome.tenantId, organizationId, userId: auth.sub }
+    const failProgress = async (id: string) => {
+      try {
+        const progress = container.resolve<ProgressServiceLike>('progressService', { allowUnregistered: true })
+        await progress?.failJob?.(id, { errorMessage: (await resolveTranslations()).t('calendar_sync.errors.progress') }, progressScope)
+      } catch (error) {
+        reportCalendarRouteError(error, 'calendar_sync.failProgressJobFailed')
+      }
+    }
+
+    // Create progress only after the cooldown reservation commits. A worker
+    // or a newer request can take over before we attach the job.
+    if (outcome.previousTraversal) {
+      try {
+        const progress = container.resolve<ProgressServiceLike>('progressService', { allowUnregistered: true })
+        const job = await progress?.createJob?.({
+          jobType: 'calendar_sync.full_resync',
+          name: (await resolveTranslations()).t('calendar_sync.errors.progress'),
+          meta: { connectionId: guarded.id },
+        }, progressScope)
+        if (job) {
+          progressJobId = job.id
+          const attached = await em.nativeUpdate(CalendarConnection, { ...reservation, fullResyncProgressJobId: null },
+            { fullResyncProgressJobId: job.id })
+          if (!attached) {
+            await failProgress(job.id)
+            progressJobId = null
+          }
+        }
+      } catch (error) {
+        if (progressJobId) await failProgress(progressJobId)
+        progressJobId = null
+        reportCalendarRouteError(error, 'calendar_sync.createProgressJobFailed')
+      }
+    }
     try {
       await enqueueInboundSync({ connectionId: outcome.connectionId, tenantId: outcome.tenantId })
     } catch (error) {
-      if (guarded.mode === 'full') {
-        await em.nativeUpdate(CalendarConnection, {
-          id: outcome.connectionId, tenantId: outcome.tenantId, organizationId, userId: auth.sub,
-          fullResyncRequestedAt: now, deletedAt: null,
-        }, { fullResyncRequestedAt: null, fullResyncProgressJobId: null })
-        if (outcome.progressJobId) {
-          const progress = container.resolve<ProgressServiceLike>('progressService', { allowUnregistered: true })
-          await progress?.failJob?.(outcome.progressJobId, { errorMessage: (await resolveTranslations()).t('calendar_sync.errors.progress') },
-            { tenantId: outcome.tenantId, organizationId, userId: auth.sub })
-        }
+      if (outcome.previousStatus || outcome.previousTraversal) {
+        const restored = await em.nativeUpdate(CalendarConnection, reservation, {
+          ...outcome.previousStatus, ...outcome.previousTraversal,
+        })
+        if (restored && progressJobId) await failProgress(progressJobId)
       }
       throw error
     }
@@ -203,7 +229,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
 }
 
 export const openApi = {
-  tags: ['Calendar Sync'],
+  tag: 'Calendar Sync',
   summary: 'Trigger an incremental or full resync for a calendar connection',
   methods: {
     POST: {

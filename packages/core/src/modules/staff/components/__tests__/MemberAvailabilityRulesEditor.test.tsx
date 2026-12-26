@@ -13,7 +13,7 @@ jest.mock('@open-mercato/core/helpers/calendar/interactionCandidates', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
-  apiCall: jest.fn(async () => ({ ok: true, result: { items: [{
+  apiCallOrThrow: jest.fn(async () => ({ ok: true, result: { items: [{
     id: 'ordinary-rule',
     kind: 'availability',
     rrule: 'DTSTART:20260901T090000Z\nDURATION:PT8H\nRRULE:FREQ=WEEKLY',

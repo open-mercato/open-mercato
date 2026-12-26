@@ -1,5 +1,6 @@
 "use client"
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import * as React from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -81,6 +82,7 @@ export default function ResourcesResourceTypeEditPage({ params }: { params?: { i
               : 0)
         }
       } catch (err) {
+        reportTelemetryError(err, { module: 'resources', code: 'resources.type_detail_failed' })
         logger.error('Failed to load resource types', { err })
         if (!cancelled) setError(t('resources.resourceTypes.errors.load', 'Failed to load resource types.'))
       } finally {

@@ -32,6 +32,7 @@ export async function recoverInterruptedOperations(deps: DemotionDeps, tenantId:
       const result = await demoteInteractionToExternal(deps, { tenantId, organizationId, interactionId, staleBefore: cutoff })
       return result.demoted
     } else if (link.state === 'promoting' && link.isPrimary) {
+      const replacements: Array<{ connectionId: string; linkId: string }> = []
       await runHubReadCommittedTx(deps.em.fork(), async trx => {
         if (link.icalUid) await acquireMeetingLock(trx, organizationId, link.icalUid)
         await acquireInteractionLock(trx, interactionId)
@@ -42,7 +43,7 @@ export async function recoverInterruptedOperations(deps: DemotionDeps, tenantId:
         const row = await deps.interactions.findById({ tenantId, organizationId, interactionId, em: trx })
         const copies = await trx.find(CalendarEventLink, {
           ...scope, interactionId, state: { $in: ['promoting', 'linked'] },
-        })
+        }, { populate: ['connection'] })
         for (const copy of copies) {
           copy.state = 'linked'
           copy.stateChangedAt = now
@@ -57,6 +58,9 @@ export async function recoverInterruptedOperations(deps: DemotionDeps, tenantId:
             copy.replaceNextAt = now
             copy.replaceAttempts = 0
             copy.replaceFailedAt = null
+            if (copy.connection.status !== 'paused' && !copy.connection.deletedAt) {
+              replacements.push({ connectionId: copy.connection.id, linkId: copy.id })
+            }
           }
         }
         if (row) {
@@ -72,6 +76,9 @@ export async function recoverInterruptedOperations(deps: DemotionDeps, tenantId:
         }
         await trx.flush()
       })
+      for (const replacement of replacements) {
+        await deps.queues.enqueueReplace({ ...replacement, tenantId, organizationId })
+      }
     }
     return true
   }

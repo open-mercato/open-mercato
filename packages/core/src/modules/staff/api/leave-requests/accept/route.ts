@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveStaffRouteContext, type StaffRouteContext } from '../../../lib/hrRoute'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
-import type { CommandRuntimeContext, CommandBus } from '@open-mercato/shared/lib/commands'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
@@ -24,30 +24,12 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['staff.leave_requests.manage'] },
 }
 
-async function buildContext(
-  req: Request
-): Promise<{ ctx: CommandRuntimeContext; translate: (key: string, fallback?: string) => string }> {
+export async function POST(req: Request, context?: StaffRouteContext) {
   const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(req)
-  const { translate } = await resolveTranslations()
-  if (!auth) throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const ctx: CommandRuntimeContext = {
-    container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
-    request: req,
-  }
-  return { ctx, translate }
-}
-
-export async function POST(req: Request) {
   try {
-    const { ctx, translate } = await buildContext(req)
-    const body = await req.json().catch(() => ({}))
-    const input = parseScopedCommandInput(staffLeaveRequestDecisionSchema, body, ctx, translate)
+    const { ctx, translate } = await resolveStaffRouteContext(req, container, context, 'decision')
+    const body = await readJsonSafe(req, {})
+    const input = parseScopedCommandInput(staffLeaveRequestDecisionSchema, body, ctx, translate, { requireOrganization: false })
 
     const auth = ctx.auth
     const tenantId = auth?.tenantId ?? ''
@@ -117,8 +99,12 @@ export async function POST(req: Request) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
     const { translate } = await resolveTranslations()
+    if (err instanceof z.ZodError) return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+    reportTelemetryError(err, { module: 'staff', code: 'staff.decision_write_failed' })
     logger.error('staff.leave-requests.accept failed', { err })
-    return NextResponse.json({ error: translate('staff.leaveRequests.errors.accept', 'Failed to approve leave request.') }, { status: 400 })
+    return NextResponse.json({ error: translate('staff.leaveRequests.errors.accept', 'Failed to approve leave request.') }, { status: 500 })
+  } finally {
+    await container.dispose()
   }
 }
 

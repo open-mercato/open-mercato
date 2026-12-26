@@ -8,6 +8,8 @@ export const metadata: ModuleInfo = {
   author: 'Open Mercato Team',
   license: 'MIT',
   ejectable: true,
+  requires: ['entities'],
+  optionalRequires: ['dictionaries', 'planner'],
 }
 
 export { features } from './acl'

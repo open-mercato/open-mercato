@@ -1,5 +1,6 @@
 "use client"
 
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { fetchAllDictionaryEntries } from '@open-mercato/core/modules/dictionaries/lib/fetchAllEntries'
 
@@ -20,23 +21,11 @@ const RESOURCE_DICTIONARY_KEYS = {
   activityTypes: 'resources.activity-types',
 } as const
 
-async function ensureDictionary(key: string, name: string): Promise<DictionarySummary | null> {
+async function findDictionary(key: string): Promise<DictionarySummary | null> {
+  if (isClientModuleEnabled('dictionaries') === false) return null
   const listCall = await apiCall<{ items?: DictionarySummary[] }>('/api/dictionaries')
   const items = Array.isArray(listCall.result?.items) ? listCall.result?.items ?? [] : []
-  const existing = items.find((item) => item && item.key === key)
-  if (existing) return existing
-  if (!listCall.ok) return null
-  const created = await apiCallOrThrow<DictionarySummary>(
-    '/api/dictionaries',
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ key, name }),
-    },
-  )
-  const result = created.result as DictionarySummary | undefined
-  if (result && result.id && result.key) return result
-  return null
+  return items.find((item) => item?.key === key) ?? null
 }
 
 export async function loadResourceDictionaryEntries(
@@ -50,8 +39,7 @@ export async function loadResourceDictionary(
   kind: keyof typeof RESOURCE_DICTIONARY_KEYS,
 ): Promise<{ dictionary: DictionarySummary | null; entries: DictionaryEntryOption[] }> {
   const key = RESOURCE_DICTIONARY_KEYS[kind]
-  const name = 'Resource activity types'
-  const dictionary = await ensureDictionary(key, name)
+  const dictionary = await findDictionary(key)
   if (!dictionary) return { dictionary: null, entries: [] }
   const entriesCall = await fetchAllDictionaryEntries(dictionary.id)
   if (!entriesCall.ok) return { dictionary, entries: [] }
@@ -75,8 +63,7 @@ export async function createResourceDictionaryEntry(
   input: { value: string; label?: string; color?: string | null; icon?: string | null },
 ): Promise<DictionaryEntryOption | null> {
   const key = RESOURCE_DICTIONARY_KEYS[kind]
-  const name = 'Resource activity types'
-  const dictionary = await ensureDictionary(key, name)
+  const dictionary = await findDictionary(key)
   if (!dictionary) return null
   const response = await apiCallOrThrow<Record<string, unknown>>(
     `/api/dictionaries/${dictionary.id}/entries`,

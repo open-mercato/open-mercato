@@ -1,7 +1,7 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Dictionary, DictionaryEntry, type DictionaryManagerVisibility } from '@open-mercato/core/modules/dictionaries/data/entities'
-import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionaries/lib/utils'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { buildWeeklyRrule } from './availabilityTimezone'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { PlannerAvailabilityRule, PlannerAvailabilityRuleSet } from '../data/entities'
 import {
   DEFAULT_UNAVAILABILITY_REASONS,
@@ -34,28 +34,6 @@ const AVAILABILITY_RULESET_SEEDS = [
   },
 ] as const
 
-function formatDuration(minutes: number): string {
-  const clamped = Math.max(1, minutes)
-  const hours = Math.floor(clamped / 60)
-  const mins = clamped % 60
-  if (hours > 0 && mins > 0) return `PT${hours}H${mins}M`
-  if (hours > 0) return `PT${hours}H`
-  return `PT${mins}M`
-}
-
-function buildAvailabilityRrule(start: Date, end: Date, weekdayCode: string): string {
-  const dtStart = start.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z'
-  const durationMinutes = Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000))
-  const duration = formatDuration(durationMinutes)
-  const rule = `FREQ=WEEKLY;BYDAY=${weekdayCode}`
-  return `DTSTART:${dtStart}\nDURATION:${duration}\nRRULE:${rule}`
-}
-
-function weekdayCodeForIndex(index: number): string {
-  const codes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
-  return codes[index] ?? 'MO'
-}
-
 function buildWeeklyRuleForWeekday(weekdayIndex: number, hours: WorkingHours): string {
   const baseMonday = Date.UTC(2025, 0, 6, 0, 0, 0)
   const offsetDays = (weekdayIndex - 1 + 7) % 7
@@ -63,7 +41,7 @@ function buildWeeklyRuleForWeekday(weekdayIndex: number, hours: WorkingHours): s
   start.setUTCHours(hours.startHour, hours.startMinute, 0, 0)
   const end = new Date(baseMonday + offsetDays * 24 * 60 * 60 * 1000)
   end.setUTCHours(hours.endHour, hours.endMinute, 0, 0)
-  return buildAvailabilityRrule(start, end, weekdayCodeForIndex(weekdayIndex))
+  return buildWeeklyRrule(start, end, DEFAULT_AVAILABILITY_RULESET_TIMEZONE)
 }
 
 export async function seedPlannerAvailabilityRuleSetDefaults(
@@ -139,18 +117,21 @@ export async function seedPlannerUnavailabilityReasons(
   scope: PlannerSeedScope,
 ) {
   const now = new Date()
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('dictionaries')) return
+  const { Dictionary, DictionaryEntry } = await import('@open-mercato/core/modules/dictionaries/data/entities')
+  const { normalizeDictionaryValue } = await import('@open-mercato/core/modules/dictionaries/lib/utils')
   const dictionaryEntries = Object.entries(UNAVAILABILITY_REASON_DICTIONARIES) as Array<[
     UnavailabilityReasonSubjectType,
     (typeof UNAVAILABILITY_REASON_DICTIONARIES)[UnavailabilityReasonSubjectType],
   ]>
 
   for (const [subjectType, dictionaryConfig] of dictionaryEntries) {
-    let dictionary = await em.findOne(Dictionary, {
+    let dictionary = await findOneWithDecryption(em, Dictionary, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       key: dictionaryConfig.key,
       deletedAt: null,
-    })
+    }, undefined, scope)
     if (!dictionary) {
       dictionary = em.create(Dictionary, {
         key: dictionaryConfig.key,
@@ -160,7 +141,7 @@ export async function seedPlannerUnavailabilityReasons(
         organizationId: scope.organizationId,
         isSystem: true,
         isActive: true,
-        managerVisibility: 'default' satisfies DictionaryManagerVisibility,
+        managerVisibility: 'default',
         createdAt: now,
         updatedAt: now,
       })
@@ -168,11 +149,11 @@ export async function seedPlannerUnavailabilityReasons(
       await em.flush()
     }
 
-    const existingEntries = await em.find(DictionaryEntry, {
+    const existingEntries = await findWithDecryption(em, DictionaryEntry, {
       dictionary,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    })
+    }, undefined, scope)
     const existingMap = new Map(existingEntries.map((entry) => [entry.normalizedValue, entry]))
     for (const reason of DEFAULT_UNAVAILABILITY_REASONS[subjectType]) {
       const normalized = normalizeDictionaryValue(reason.value)

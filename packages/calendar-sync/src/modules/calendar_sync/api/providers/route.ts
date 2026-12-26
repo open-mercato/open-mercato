@@ -91,7 +91,7 @@ export async function GET(req: Request, context?: { auth?: AuthContext }) {
 }
 
 export const openApi = {
-  tags: ['Calendar Sync'],
+  tag: 'Calendar Sync',
   summary: 'List eligible calendar providers for the caller',
   methods: {
     GET: {

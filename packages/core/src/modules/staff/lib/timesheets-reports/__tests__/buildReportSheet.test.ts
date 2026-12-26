@@ -14,11 +14,6 @@ import {
 } from '../../../data/entities'
 import { buildReportSheet } from '../buildReportSheet'
 
-jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn().mockResolvedValue([]),
-  findOneWithDecryption: jest.fn().mockResolvedValue(null),
-}))
-
 const TENANT_ID = 'tenant-1'
 const ORG_ID = 'org-1'
 const PROJECT_ID = 'project-1'

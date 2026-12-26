@@ -6,6 +6,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   enforceCommandOptimisticLockWithGuards,
+  enforceRecordGoneIsConflict,
   optimisticLockConflictFromUniqueViolation,
   readOptimisticLockExpected,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -124,7 +125,7 @@ const updateSettingsCommand: CommandHandler<
         if (row) {
           await enforceCommandOptimisticLockWithGuards(ctx.container, {
             resourceKind: 'calendar_sync.settings',
-            resourceId: row.id,
+            resourceId: organizationId,
             current: row.updatedAt,
             expected,
           })
@@ -133,6 +134,7 @@ const updateSettingsCommand: CommandHandler<
           row.autoCreateMaxAttendees = parsed.autoCreateMaxAttendees
           row.updatedAt = new Date()
         } else {
+          enforceRecordGoneIsConflict({ resourceKind: 'calendar_sync.settings', resourceId: organizationId, expected })
           row = trx.create(CalendarSyncSettings, {
             tenantId,
             organizationId,

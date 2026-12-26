@@ -81,12 +81,19 @@ describe('staff timesheets change-currency route (D-3)', () => {
       features: [MANAGE_FEATURE],
     })
     mockResolveOrganizationScope.mockResolvedValue({ tenantId: 'tenant-1', selectedId: 'org-1', filterIds: ['org-1'] })
-    mockGetGrantedFeatures.mockResolvedValue([MANAGE_FEATURE])
+    mockGetGrantedFeatures.mockResolvedValue([MANAGE_FEATURE, 'staff.timesheets.rates.view'])
     mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess: mockRunAfterSuccess })
     mockExecute.mockResolvedValue({
       result: { timeProjectId: PROJECT_ID, currencyCode: 'EUR', previousCurrencyCode: 'PLN' },
       logEntry: null,
     })
+  })
+
+  it('requires access to rates even for a project manager', async () => {
+    mockGetGrantedFeatures.mockResolvedValue([MANAGE_FEATURE])
+    const response = await postHandler(buildRequest({ currencyCode: 'EUR', acknowledged: true }))
+    expect(response.status).toBe(403)
+    expect(mockExecute).not.toHaveBeenCalled()
   })
 
   it('relabels the currency on an acknowledged request', async () => {
@@ -140,7 +147,7 @@ describe('staff timesheets change-currency route (D-3)', () => {
           userId: 'user-1',
           tenantId: 'tenant-1',
           organizationId: 'org-1',
-          userFeatures: [MANAGE_FEATURE],
+          userFeatures: [MANAGE_FEATURE, 'staff.timesheets.rates.view'],
         }),
         input: expect.objectContaining({
           resourceKind: 'staff.timesheets.time_project',

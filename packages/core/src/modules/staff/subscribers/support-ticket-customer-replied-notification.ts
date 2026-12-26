@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { notifySupportTicket } from '../lib/support/notifications'
 
@@ -22,6 +23,7 @@ export default async function handle(payload: Payload, ctx: ResolverContext): Pr
     await notifySupportTicket(ctx, { taskId, tenantId, organizationId, kind: 'customer_replied' })
   } catch (err) {
     logger.error('staff:support-ticket-customer-replied-notification failed', { err, id: payload?.id ?? null })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.support_ticket_customer_replied_notification_failed' })
     throw err
   }
 }

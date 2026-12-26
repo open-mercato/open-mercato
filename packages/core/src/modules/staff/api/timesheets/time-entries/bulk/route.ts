@@ -1,11 +1,13 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveMoneyVisibility } from '../../../../lib/time-tracking/moneyVisibility'
 import { findCurrentTimesheetStaffMember } from '../../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -22,6 +24,7 @@ import {
   type StaffTimeEntryBulkSaveInput,
 } from '../../../../data/validators'
 import {
+  timeEntryCrudIndexer,
   buildTimeEntryLockedError,
   rebaseTimeEntryIntervalToDate,
   reconcileTimeEntryInterval,
@@ -104,7 +107,7 @@ export async function POST(req: Request) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, { error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.') })
     }
@@ -155,6 +158,10 @@ export async function POST(req: Request) {
 
     const em = (container.resolve('em') as EntityManager).fork()
     const scopeCtx = { tenantId, organizationId }
+    if (entries.some((entry) => entry.rateOverrideAmount !== undefined) &&
+        !await resolveMoneyVisibility(container, auth.sub ?? null, scopeCtx)) {
+      throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
+    }
 
     const staffMember = await findCurrentTimesheetStaffMember(em, auth, scopeCtx)
     if (!staffMember) {
@@ -265,7 +272,7 @@ export async function POST(req: Request) {
       requestHeaders: req.headers,
       mutationPayload: parsed.data as unknown as Record<string, unknown>,
     }
-    const guardResult = await runStaffMutationGuards(container, guardInput)
+    const guardResult = await runStaffMutationGuards(container, guardInput, [], scope)
     if (!guardResult.ok) {
       return NextResponse.json(
         guardResult.errorBody ?? { error: 'Operation blocked by guard' },
@@ -441,11 +448,13 @@ export async function POST(req: Request) {
             trx,
             StaffTimeEntry,
             { id: { $in: existingIds }, tenantId, organizationId, staffMemberId, deletedAt: null },
-            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
             scopeCtx,
           )
         : []
 
+      const locked = existingEntries.filter((entry) => entry.lockedReportId)
+      if (locked.length) throw buildTimeEntryLockedError(locked, translate)
       const existingMap = new Map(existingEntries.map((entry) => [entry.id, entry]))
 
       // Zeroing a cell cascades to the entry's segments. Their read happens here,
@@ -626,6 +635,7 @@ export async function POST(req: Request) {
           tenantId: change.entity.tenantId,
         },
         events: staffTimeEntryCrudEvents,
+        indexer: timeEntryCrudIndexer,
       })
     }
     await flushCrudSideEffects(dataEngine)
@@ -670,6 +680,7 @@ export async function POST(req: Request) {
       entryIds: pendingChanges.map((change) => change.entity.id),
     }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
       logger.error('staff.timesheets emit time_entry.bulk_updated failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.emit_time_entry_bulk_updated_failed' })
     })
 
     return session.respond(200, { ok: true, ...counts })
@@ -679,6 +690,7 @@ export async function POST(req: Request) {
     }
     const { translate } = await resolveTranslations()
     logger.error('staff.timesheets.time-entries.bulk failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entries_bulk_failed' })
     return NextResponse.json(
       { error: translate('staff.timesheets.errors.bulkSave', 'Failed to bulk save time entries.') },
       { status: 400 },

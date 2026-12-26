@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -69,6 +70,7 @@ async function resolveAccessRequestContext(req: Request): Promise<AccessRequestC
   if (!auth || !auth.tenantId) {
     throw new CrudHttpError(401, { error: translate('staff.errors.unauthorized', 'Unauthorized') })
   }
+  if (auth.isApiKey || auth.sub?.startsWith('api_key:')) throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
   const requesterUserId =
     (typeof auth.sub === 'string' && auth.sub.trim().length > 0 && auth.sub) ||
     (typeof auth.userId === 'string' && auth.userId.trim().length > 0 && auth.userId) ||
@@ -262,6 +264,7 @@ async function errorResponse(err: unknown, message: string) {
     )
   }
   logger.error(message, { err })
+  getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.access_requests_failed' })
   return NextResponse.json(
     { error: translate('staff.errors.internal', 'Internal server error') },
     { status: 500 },

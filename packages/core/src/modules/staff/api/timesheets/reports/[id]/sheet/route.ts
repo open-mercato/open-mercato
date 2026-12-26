@@ -14,6 +14,8 @@
  * same grand total (D-7).
  */
 
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -69,12 +71,18 @@ export async function GET(req: Request) {
     const { session } = interceptors
 
     const em = (container.resolve('em') as EntityManager).fork()
-    const report = await em.findOne(StaffTimeReport, {
-      id: reportId,
-      tenantId,
-      organizationId,
-      deletedAt: null,
-    })
+    const report = await findOneWithDecryption<StaffTimeReport>(
+      em,
+      StaffTimeReport,
+      {
+        id: reportId,
+        tenantId,
+        organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId, organizationId },
+    )
     if (!report) {
       throw new CrudHttpError(404, {
         error: translate('staff.time_tracking.reports.errors.notFound', 'Report not found or not accessible.'),
@@ -125,7 +133,7 @@ export async function GET(req: Request) {
         periodKind: report.periodKind,
         periodFrom: formatReportPeriodDate(report.periodFrom),
         periodTo: formatReportPeriodDate(report.periodTo),
-        currencyCode: sheet.currencyCode,
+        currencyCode: canSeeMoney ? sheet.currencyCode : null,
         grouping: sheet.grouping,
         nonbillableMode: sheet.nonbillableMode,
         includeAlreadyReported: report.includeAlreadyReported ?? false,
@@ -174,6 +182,7 @@ export async function GET(req: Request) {
     }
     const { translate } = await resolveTranslations()
     logger.error('staff.timesheets.reports.sheet failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.reports_sheet_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },
@@ -215,7 +224,7 @@ function stripAmounts(groups: SheetGroups): SheetGroups {
     amount: 0,
     amountExact: '0',
     lines: group.lines.map(function strip(line): SheetGroups[number]['lines'][number] {
-      return { ...line, rate: null, rateExact: null, amount: 0, amountExact: '0', children: line.children.map(strip) }
+      return { ...line, hasOverride: false, rate: null, rateExact: null, amount: 0, amountExact: '0', children: line.children.map(strip) }
     }),
   }))
 }

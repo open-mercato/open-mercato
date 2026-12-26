@@ -1,6 +1,6 @@
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['resources.manage_resources'],
+  requireFeatures: ['resources.view'],
   pageTitle: 'Resource types',
   pageTitleKey: 'resources.resourceTypes.page.title',
   pageGroup: 'Resource planning',

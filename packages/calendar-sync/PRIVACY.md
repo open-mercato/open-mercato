@@ -1,7 +1,9 @@
 # Calendar Sync subject requests
 
-The `calendar_sync.events` class supports export only. The owner export contains scoped calendar settings, setup history, imported event details, link state and series identifiers. It omits attendee lists, organizer addresses, meeting credentials and provider state. A matched CRM person can be counted without exposing another user's calendar.
+The `calendar_sync.events` class supports export and anonymization. An owner export includes scoped settings, setup history, imported event details, organizer and attendee data, meeting details, link state and series identifiers. Handle the export as sensitive data. It excludes provider state and authentication tokens.
 
-Automatic erasure is unsupported. Connections can still receive provider changes, and a meeting can have links from several owners. Deleting a connection directly could leave the provider active or strand a shared meeting without a primary. The required legacy `eraseMode` field does not confer an erase capability. Data Exit blocks erasure as `handler_unsupported` when matching rows remain.
+A CRM person receives only their own link references and matching attendee or organizer details. Matching uses the scoped CRM email reader and verified lookup addresses. Supply known previous addresses in the privacy lookup to cover changes of address.
 
-For an erasure request, disconnect the applicable channel, verify that fenced cleanup has purged imported event copies and handed over shared primaries, and review remaining links, setup records and CRM interactions with the responsible administrator. Disconnect alone does not erase every record. Keep the request open until the remaining records and the provider account have been addressed.
+Anonymization removes the person's references and matching email hashes from calendar links, plus matching attendees and organizer addresses in imported copies. Owner anonymization clears the imported event content, meeting links and guest details. Connection identifiers, setup records and series identifiers remain available for cleanup and are reported as retained. Strict hard deletion is blocked because shared meetings can require primary handover.
+
+Disconnect the applicable channel and verify cleanup to prevent later provider imports. Handle CRM interactions and the external provider account separately.

@@ -1,6 +1,6 @@
 import { calculateBackoffDelayMs } from '@open-mercato/shared/lib/delivery/retry'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { scheduledRows, scheduledPageSize } from './scheduled-pages'
+import { scheduledPages, scheduledPageSize } from './scheduled-pages'
 import { randomUUID } from 'node:crypto'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -304,6 +304,16 @@ export async function runInboundSync(
   let lastRenewedMs = nowFn().getTime()
   const conn = lease.connection
 
+  async function reportFailure(reason: string, progressJobId?: string | null) {
+    const scope = { tenantId: conn.tenantId, organizationId: conn.organizationId, userId: conn.userId }
+    await deps.applyDeps.events?.emit('calendar_sync.connection.failed', { ...scope, connectionId: conn.id, reason })
+    if (progressJobId && deps.progressService?.failJob) {
+      await deps.progressService.failJob(progressJobId, { errorMessage: reason }, scope).catch(error => {
+        getTelemetryRuntime()?.reportError(error, { module: 'calendar_sync', code: 'calendar_sync.progress_failure_failed' })
+      })
+    }
+  }
+
   try {
     await recoverInboundIntents(deps.em, fence, nowFn(), enqueueWorkFn)
 
@@ -390,7 +400,7 @@ export async function runInboundSync(
       pagesProcessed += 1
 
       if (pageResult.fullResyncRequired) {
-        const exceeded = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+        const invalidation = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
           const { connection } = await checkHubFence(trx, fence)
           const now = nowFn()
           connection.traversalInvalidations = (connection.traversalInvalidations ?? 0) + 1
@@ -406,16 +416,18 @@ export async function runInboundSync(
               connection.status = 'error'
               connection.lastError = 'stale_sync_state'
               connection.statusChangedAt = now
+              connection.fullResyncProgressJobId = null
             }
             await trx.flush()
-            return true
+            return connection.status === 'error' ? 'failed' : 'exceeded'
           }
           connection.fullResyncRequestedAt = now
           await trx.flush()
-          return false
+          return 'retry'
         })
 
-        if (!exceeded) {
+        if (invalidation === 'failed') await reportFailure('stale_sync_state', traversal.progressJobId)
+        if (invalidation === 'retry') {
           await enqueueInboundFn({ connectionId: conn.id, tenantId: conn.tenantId })
         }
         return {
@@ -423,7 +435,7 @@ export async function runInboundSync(
           pagesProcessed,
           eventsApplied,
           completedTraversal: false,
-          outcome: exceeded ? 'error' : 'full_resync_requested',
+          outcome: invalidation === 'retry' ? 'full_resync_requested' : 'error',
         }
       }
 
@@ -551,7 +563,7 @@ export async function runInboundSync(
 
       // Commit page progress (or complete traversal when hasMore === false)
       if (!hasMore && traversal.mode === 'full') {
-        const unseen = scheduledRows(
+        const unseen = scheduledPages(
           after => deps.em.fork().find(CalendarEventLink, {
             connection: conn.id,
             tenantId: conn.tenantId,
@@ -560,18 +572,28 @@ export async function runInboundSync(
             state: { $nin: ['unlinked', 'deleting'] },
             externalEventId: { $ne: null },
             $and: [
-              { $or: [{ startsAt: null }, { startsAt: { $gte: traversal.horizonFrom } }] },
+              { $or: [{ startsAt: null }, { startsAt: { $gte: traversal.horizonFrom, $lt: traversal.horizonTo } }] },
               { externalIdentityAt: { $lt: traversal.startedAt } },
               { $or: [{ lastSeenAt: null }, { lastSeenAt: { $lt: traversal.startedAt } }] },
             ],
             ...(after ? { id: { $gt: after } } : {}),
-          }, { fields: ['id'], orderBy: { id: 'asc' }, limit: scheduledPageSize }),
+          }, { fields: ['id', 'externalSeriesId'], orderBy: { id: 'asc' }, limit: scheduledPageSize }),
           link => link.id,
         )
-        for await (const link of unseen) {
-          await enqueueWorkFn({
-            kind: 'confirm', connectionId: conn.id, tenantId: conn.tenantId, linkId: link.id, attempt: 1,
-          })
+        for await (const page of unseen) {
+          const series = [...new Set(page.flatMap(link => link.externalSeriesId ? [link.externalSeriesId] : []))]
+          const deferred = series.length ? await deps.em.fork().find(CalendarEventLink, {
+            connection: conn.id, tenantId: conn.tenantId, organizationId: conn.organizationId!,
+            externalEventId: { $in: series }, deletedAt: null, skipReason: 'series_master',
+            expansionNextAt: { $ne: null }, expansionFailedAt: null, retiredAt: null,
+          }, { fields: ['externalEventId'] }) : []
+          const pending = new Set(deferred.map(master => master.externalEventId))
+          for (const link of page) {
+            if (link.externalSeriesId && pending.has(link.externalSeriesId)) continue
+            await enqueueWorkFn({
+              kind: 'confirm', connectionId: conn.id, tenantId: conn.tenantId, linkId: link.id, attempt: 1,
+            })
+          }
         }
       }
       await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
@@ -682,13 +704,8 @@ export async function runInboundSync(
     }
 
     // Other provider / transient error -> increment consecutiveFailures under lease fence
-    const errorCode =
-      err instanceof CalendarProviderUnavailableError
-        ? 'provider_unavailable'
-        : err instanceof Error && err.message
-          ? err.message.slice(0, 120)
-          : 'sync_failed'
-    await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
+    const errorCode = err instanceof CalendarProviderUnavailableError ? 'provider_unavailable' : 'sync_failed'
+    const failed = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
       const { connection } = await checkHubFence(trx, fence)
       const now = nowFn()
       connection.consecutiveFailures = (connection.consecutiveFailures ?? 0) + 1
@@ -699,9 +716,15 @@ export async function runInboundSync(
         connection.leaseEpoch = String(BigInt(connection.leaseEpoch || '0') + 1n)
         connection.syncLeaseOwner = null
         connection.syncLeaseUntil = null
+        const progressJobId = connection.fullResyncProgressJobId
+        connection.fullResyncProgressJobId = null
+        await trx.flush()
+        return { progressJobId }
       }
       await trx.flush()
+      return null
     })
+    if (failed) await reportFailure(errorCode, failed.progressJobId)
 
     return { acquired: true, pagesProcessed, eventsApplied, completedTraversal: false, outcome: 'error' }
   } finally {

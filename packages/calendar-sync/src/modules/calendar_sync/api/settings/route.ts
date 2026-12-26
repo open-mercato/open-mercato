@@ -177,7 +177,7 @@ const settingsResponseSchema = z.object({
 })
 
 export const openApi = {
-  tags: ['Calendar Sync'],
+  tag: 'Calendar Sync',
   summary: 'Read and update organization calendar sync settings',
   methods: {
     GET: {

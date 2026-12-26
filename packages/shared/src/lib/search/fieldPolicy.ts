@@ -129,6 +129,7 @@ export const DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS: readonly string[] = 
 export const DEFAULT_SEARCH_LITERAL_SEARCH_FIELDS: readonly string[] = []
 
 export type ResolvedEntitySearchFieldPolicy = {
+  excludedFields?: ReadonlySet<string>
   enumFields: ReadonlySet<string>
   longTextFields: ReadonlySet<string>
   literalSearchFields: ReadonlySet<string>
@@ -137,6 +138,7 @@ export type ResolvedEntitySearchFieldPolicy = {
 }
 
 type ModuleEntityPolicyEntry = {
+  excludedFields: Set<string>
   enumFields: Set<string>
   hashOnlyFields: Set<string>
   longTextFields: Set<string>
@@ -187,6 +189,7 @@ function getModulePolicyMap(): Map<string, ModuleEntityPolicyEntry> {
       let entry = byEntity.get(entityKey)
       if (!entry) {
         entry = {
+          excludedFields: new Set<string>(),
           enumFields: new Set<string>(),
           hashOnlyFields: new Set<string>(),
           longTextFields: new Set<string>(),
@@ -196,6 +199,7 @@ function getModulePolicyMap(): Map<string, ModuleEntityPolicyEntry> {
         byEntity.set(entityKey, entry)
       }
       if (entity.fieldPolicy) {
+        addNormalizedFields(entry.excludedFields, entity.fieldPolicy.excluded)
         addNormalizedFields(entry.enumFields, entity.fieldPolicy.enumFields)
         addNormalizedFields(entry.hashOnlyFields, entity.fieldPolicy.hashOnly)
         addNormalizedFields(entry.longTextFields, entity.fieldPolicy.longTextFields)
@@ -249,6 +253,7 @@ export function resolveEntitySearchFieldPolicy(
   const moduleEntry = entityKey ? getModulePolicyMap().get(entityKey) : undefined
 
   return {
+    excludedFields: moduleEntry?.excludedFields ?? new Set<string>(),
     enumFields: applyScopedFieldOverrides(
       DEFAULT_SEARCH_ENUM_FIELDS,
       moduleEntry?.enumFields,

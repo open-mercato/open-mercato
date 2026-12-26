@@ -1,11 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { parseDecryptedFieldValue, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { ApplyEventDeps, PersonEmailMatcherService } from './apply-normalized-event'
 import { createAutoCreatePeopleHandler } from './auto-create-people'
 import type { DemotionDeps, HubCommandRunner, HubEventEmitter, HubInteractionReader, HubQueueDispatcher } from './demotion'
-import type { InteractionSnapshotRow } from './interaction-status'
 import {
   enqueueDemote,
   enqueueInboundWork,
@@ -49,6 +48,8 @@ export type ProgressServiceLike = {
 }
 
 type CustomerInteractionAccessLike = {
+  readSyncSnapshot?: HubInteractionReader['findById']
+  resolveCustomerLinks?: HubInteractionReader['resolveCustomerLinks']
   resolvePersonLabels: NonNullable<HubInteractionReader['resolvePersonLabels']>
   toStoredSyncedFields: (input: Record<string, unknown>) => Record<string, unknown>
 }
@@ -79,7 +80,7 @@ function fallbackToStoredSyncedFields(row: Record<string, unknown>): Record<stri
     recurrenceEnd: row.recurrenceEnd ? new Date(String(row.recurrenceEnd)).toISOString() : null,
     reminderMinutes: row.reminderMinutes ?? null,
     guestPermissions: row.guestPermissions ?? null,
-    customFields: row.customFields ?? null,
+    customValues: row.customValues ?? row.customFields ?? null,
   }
 }
 
@@ -95,73 +96,11 @@ export function createRuntimeInteractionReader(resolver: ResolverLike, baseEm: E
       if (!access?.resolvePersonLabels) throw new Error('[internal] CRM person resolution unavailable')
       return access.resolvePersonLabels(input)
     },
-    async findById({ interactionId, tenantId, organizationId, includeDeleted, em }) {
-      const targetEm = em ?? baseEm.fork()
-      const conn = typeof targetEm.getConnection === 'function' ? targetEm.getConnection() : null
-      if (!conn || typeof conn.execute !== 'function') return null
-      const rows = (await conn.execute(
-        `select id, entity_id, interaction_type, title, body, status, scheduled_at, occurred_at,
-                duration_minutes, all_day, timezone, location, meeting_url, meeting_provider,
-                meeting_details, participants, linked_entities, deal_id, owner_user_id,
-                visibility, priority, recurrence_rule, recurrence_end, reminder_minutes,
-                guest_permissions, updated_at, deleted_at
-         from customer_interactions
-         where id = ? and tenant_id = ? and organization_id = ?
-         ${includeDeleted ? '' : 'and deleted_at is null'}
-         limit 1`,
-        [interactionId, tenantId, organizationId],
-        'all',
-        targetEm.getTransactionContext?.(),
-      )) as Array<Record<string, unknown>>
-      const raw = rows?.[0]
-      if (!raw) return null
-
-      let mapped: Record<string, unknown> = {
-        id: String(raw.id),
-        entityId: raw.entity_id ? String(raw.entity_id) : null,
-        interactionType: raw.interaction_type ? String(raw.interaction_type) : null,
-        title: raw.title != null ? String(raw.title) : null,
-        body: raw.body != null ? String(raw.body) : null,
-        status: raw.status ? String(raw.status) : null,
-        scheduledAt: raw.scheduled_at ? new Date(String(raw.scheduled_at)) : null,
-        occurredAt: raw.occurred_at ? new Date(String(raw.occurred_at)) : null,
-        durationMinutes: raw.duration_minutes != null ? Number(raw.duration_minutes) : null,
-        allDay: Boolean(raw.all_day),
-        timezone: raw.timezone != null ? String(raw.timezone) : null,
-        location: raw.location != null ? String(raw.location) : null,
-        meetingUrl: raw.meeting_url != null ? String(raw.meeting_url) : null,
-        meetingProvider: raw.meeting_provider != null ? String(raw.meeting_provider) : null,
-        meetingDetails: (raw.meeting_details as Record<string, unknown> | null) ?? null,
-        participants: (raw.participants as Array<Record<string, unknown>> | null) ?? null,
-        linkedEntities: (raw.linked_entities as Array<{ type: string; id: string }> | null) ?? null,
-        dealId: raw.deal_id ? String(raw.deal_id) : null,
-        ownerUserId: raw.owner_user_id ? String(raw.owner_user_id) : null,
-        visibility: raw.visibility != null ? String(raw.visibility) : null,
-        priority: raw.priority != null ? String(raw.priority) : null,
-        recurrenceRule: raw.recurrence_rule != null ? String(raw.recurrence_rule) : null,
-        recurrenceEnd: raw.recurrence_end ? new Date(String(raw.recurrence_end)) : null,
-        reminderMinutes: raw.reminder_minutes != null ? Number(raw.reminder_minutes) : null,
-        guestPermissions: (raw.guest_permissions as Record<string, unknown> | null) ?? null,
-        updatedAt: raw.updated_at ? new Date(String(raw.updated_at)) : new Date(),
-        deletedAt: raw.deleted_at ? new Date(String(raw.deleted_at)) : null,
-      }
-
-      const encryptionService = tryResolve<TenantDataEncryptionService>(resolver, 'tenantEncryptionService')
-      if (encryptionService) {
-        mapped = await encryptionService.decryptEntityPayload(
-          'customers:customer_interaction',
-          mapped,
-          tenantId,
-          organizationId,
-          { em: targetEm },
-        )
-        for (const field of ['participants', 'meetingDetails']) {
-          const value = mapped[field]
-          if (typeof value === 'string') mapped[field] = parseDecryptedFieldValue(value)
-        }
-      }
-
-      return mapped as unknown as InteractionSnapshotRow
+    resolveCustomerLinks: access?.resolveCustomerLinks?.bind(access),
+    async findById(input) {
+      // Unavailable CRM is not a deleted interaction. Abort rather than detaching a live link.
+      if (!access?.readSyncSnapshot) throw new Error('[internal] CRM interaction reader unavailable')
+      return access.readSyncSnapshot({ ...input, em: input.em ?? baseEm.fork() })
     },
   }
 }
@@ -170,7 +109,7 @@ export function createRuntimeCommandRunner(resolver: ResolverLike): HubCommandRu
   const commandBus = tryResolve<{
     execute: (
       commandId: string,
-      opts: { input: unknown; ctx: Record<string, unknown> },
+      opts: { input: unknown; ctx: Record<string, unknown>; metadata?: { onBehalfOfUserId: string } },
     ) => Promise<{ result: unknown }>
   }>(resolver, 'commandBus')
 
@@ -191,6 +130,7 @@ export function createRuntimeCommandRunner(resolver: ResolverLike): HubCommandRu
       }
       const res = await commandBus.execute(commandId, {
         input,
+        ...(options?.userId ? { metadata: { onBehalfOfUserId: options.userId } } : {}),
         ctx: {
           container: resolver,
           syncOrigin: options?.syncOrigin,
@@ -221,14 +161,20 @@ export function createRuntimeCommandRunner(resolver: ResolverLike): HubCommandRu
 
 export function createRuntimeEventEmitter(resolver: ResolverLike): HubEventEmitter {
   const eventBus = tryResolve<{
-    emit: (event: string, payload: Record<string, unknown>) => Promise<void>
+    emit: (event: string, payload: Record<string, unknown>, options: Record<string, unknown>) => Promise<void>
   }>(resolver, 'eventBus')
 
   return {
     async emit(event, payload) {
       if (!eventBus) return
       try {
-        await eventBus.emit(event, payload)
+        await eventBus.emit(event, payload, {
+          persistent: true,
+          ...organizationEventScope({
+            tenantId: typeof payload.tenantId === 'string' ? payload.tenantId : null,
+            organizationId: typeof payload.organizationId === 'string' ? payload.organizationId : null,
+          }),
+        })
       } catch {
         const attributes = { event }
         const message = 'Failed to emit calendar_sync event'

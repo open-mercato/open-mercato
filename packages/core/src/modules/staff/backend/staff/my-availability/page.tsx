@@ -1,5 +1,7 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+
 import * as React from 'react'
 import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -27,6 +29,7 @@ type FeatureCheckResponse = {
 
 export default function StaffMyAvailabilityPage() {
   const t = useT()
+  const plannerEnabled = useModuleEnabled('planner') !== false
   const [member, setMember] = React.useState<SelfMemberResponse['member']>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -40,6 +43,7 @@ export default function StaffMyAvailabilityPage() {
       setError(null)
       try {
         const memberCall = await apiCall<SelfMemberResponse>('/api/staff/team-members/self')
+        if (!memberCall.ok) throw new Error(t('staff.myAvailability.errors.load', 'Failed to load availability.'))
         const featureCall = await apiCall<FeatureCheckResponse>('/api/auth/feature-check', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -54,7 +58,7 @@ export default function StaffMyAvailabilityPage() {
         if (!cancelled) {
           setMember(memberCall.result?.member ?? null)
           const granted = Array.isArray(featureCall.result?.granted) ? featureCall.result?.granted ?? [] : []
-          const hasPlannerManage = granted.includes('planner.manage_availability')
+          const hasPlannerManage = plannerEnabled && granted.includes('planner.manage_availability')
           const hasSelfManage = granted.includes('staff.my_availability.manage')
           const hasSelfUnavailability = granted.includes('staff.my_availability.unavailability')
           const canManage = hasPlannerManage || hasSelfManage
@@ -71,7 +75,7 @@ export default function StaffMyAvailabilityPage() {
     }
     void load()
     return () => { cancelled = true }
-  }, [t])
+  }, [plannerEnabled, t])
 
   if (isLoading) {
     return (
@@ -83,11 +87,11 @@ export default function StaffMyAvailabilityPage() {
     )
   }
 
-  if (error) {
+  if (error || !plannerEnabled) {
     return (
       <Page>
         <PageBody>
-          <ErrorMessage label={error} />
+          <ErrorMessage label={error ?? t('staff.myAvailability.errors.load', 'Failed to load availability.')} />
         </PageBody>
       </Page>
     )

@@ -64,6 +64,14 @@ const entityExtensions: EntityExtension[] = [
   },
   {
     base: 'customers:customer_entity',
+    extension: 'staff:staff_time_report',
+    join: { baseKey: 'id', extensionKey: 'customer_id' },
+    table: 'staff_time_reports',
+    cardinality: 'one-to-many',
+    description: 'Time reports prepared for a customer',
+  },
+  {
+    base: 'customers:customer_entity',
     extension: 'staff:staff_time_task',
     join: { baseKey: 'id', extensionKey: 'customer_id' },
     table: 'staff_time_tasks',

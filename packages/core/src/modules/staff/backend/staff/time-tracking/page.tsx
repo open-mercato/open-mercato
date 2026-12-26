@@ -362,7 +362,7 @@ export default function TimeTrackingMyWorkPage() {
               <div className="text-xs text-muted-foreground">
                 {[entry.projectName, entry.taskTitle ? entry.description : null]
                   .filter((part): part is string => Boolean(part))
-                  .join(' · ')}
+                  .join(', ')}
               </div>
             </div>
           )
@@ -535,7 +535,7 @@ export default function TimeTrackingMyWorkPage() {
 
   const subtitle = [formatLongDayLabel(data.today), data.staffMember?.displayName]
     .filter((part): part is string => Boolean(part))
-    .join(' · ')
+    .join(', ')
 
   const noAssignments = data.projects.length === 0 && data.entries.length === 0
 
@@ -766,7 +766,7 @@ export default function TimeTrackingMyWorkPage() {
                                 : null,
                             ]
                               .filter((part): part is string => Boolean(part))
-                              .join(' · ')}
+                              .join(', ')}
                           </p>
                           {project.budget ? (
                             <>

@@ -1,46 +1,17 @@
 import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { resolveFeatureAccess } from '../lib/time-tracking/featureAccess'
 import { getStaffMembersByUserId, spansSeveralOrganizations } from '../lib/staffMemberResolver'
 import { denyMissingStaffMember, scopeStaffProjectWidget } from '../lib/time-tracking/dashboardProjectScope'
 import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
 import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
-type RbacServiceLike = {
-  userHasAllFeatures: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
-}
-
-/**
- * Checks whether the caller has manage_all rights, honoring wildcard ACL grants
- * (`staff.*`, `*`) and the super-admin flag.
- *
- * `context.userFeatures` is populated only on CRUD-factory routes (factory.ts
- * calls `rbacService.getGrantedFeatures`). Custom routes that wire interceptors
- * manually (like `dashboards/widgets/data`) pass `auth.features` directly, and
- * the JWT does NOT include features — so we must fall back to loading the ACL
- * from `rbacService.userHasAllFeatures`, which is cached and wildcard-aware.
- */
 async function hasManageAllFeature(context: InterceptorContext): Promise<boolean> {
-  try {
-    const rbac = context.container.resolve('rbacService') as RbacServiceLike | undefined
-    if (rbac?.userHasAllFeatures) {
-      return await rbac.userHasAllFeatures(
-        context.userId,
-        ['staff.timesheets.manage_all'],
-        { tenantId: context.tenantId || null, organizationId: context.organizationId || null },
-      )
-    }
-  } catch {
-    // Fall back to the already-loaded snapshot below.
-  }
-  return authorizeFeatures(
-    ['staff.timesheets.manage_all'],
-    { grantedFeatures: context.userFeatures ?? [] },
-  )
+  const access = await resolveFeatureAccess(context.container, context.userId, ['staff.timesheets.manage_all'], {
+    tenantId: context.tenantId || null,
+    organizationId: context.organizationId || null,
+  })
+  return access.allowed
 }
 
 /**

@@ -14,6 +14,8 @@ import {
 import { deleteStaffEntityIfExists } from '@open-mercato/core/helpers/integration/staffFixtures'
 import { expectOperation, skipIfUndoTestsDisabled, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs', 'customers', 'planner'] }
+
 const MEMBERS_PATH = '/api/staff/team-members'
 const LEAVE_PATH = '/api/staff/leave-requests'
 const WINDOWS_PATH = '/api/staff/availability/windows'

@@ -73,6 +73,17 @@ const registry = createStrategyRegistry<TimeTrackingRecalculation>(
   TIME_TRACKING_RECALCULATION_REGISTRY_ID,
 )
 
+// Reserve the built-in id before loading a worker or any contributed hooks.
+registry.registerBuiltIn({
+  id: BUILT_IN_RECALCULATION_ID,
+  labelKey: 'staff.time_tracking.settings.retro.jobName',
+  priority: BUILT_IN_STRATEGY_PRIORITY,
+  async run(context) {
+    const { reapplyRoundingBatches } = await import('./reapplyRounding')
+    return reapplyRoundingBatches(context)
+  },
+})
+
 export function registerTimeTrackingRecalculation(
   recalculation: TimeTrackingRecalculation,
 ): () => void {

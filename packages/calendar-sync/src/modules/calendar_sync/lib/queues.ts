@@ -1,4 +1,4 @@
-import { createQueue } from '@open-mercato/queue'
+import { createRoutedQueueProducer } from '@open-mercato/queue'
 
 export const CALENDAR_SYNC_QUEUES = {
   lifecycle: 'calendar-sync-lifecycle',
@@ -52,6 +52,8 @@ export type DemoteJobPayload = {
 
 export type PromoteJobPayload = {
   meetingKey: string
+  icalUid?: string
+  instanceKey?: string
   organizationId: string
   tenantId: string
   externalEventId?: string
@@ -73,15 +75,21 @@ function enqueueOptions(key: string | null, delayMs?: number) {
   return key ? { coalesce: { key } } : {}
 }
 
-function getQueueStrategy(): 'local' | 'async' {
-  return process.env.QUEUE_STRATEGY === 'async' ? 'async' : 'local'
+const producers = new Map<string, ReturnType<typeof createRoutedQueueProducer>>()
+
+function producer(name: string) {
+  const existing = producers.get(name)
+  if (existing) return existing
+  const queue = createRoutedQueueProducer(name)
+  producers.set(name, queue)
+  return queue
 }
 
 export async function enqueueLifecycleReconcile(
   payload: LifecycleReconcileJobPayload,
   options?: { delayMs?: number },
 ): Promise<void> {
-  const queue = createQueue<LifecycleReconcileJobPayload>(CALENDAR_SYNC_QUEUES.lifecycle, getQueueStrategy())
+  const queue = producer(CALENDAR_SYNC_QUEUES.lifecycle)
   await queue.enqueue(payload, enqueueOptions(`channel:${payload.channelId}`, options?.delayMs))
 }
 
@@ -89,7 +97,7 @@ export async function enqueueInboundSync(
   payload: InboundSyncJobPayload,
   options?: { delayMs?: number },
 ): Promise<void> {
-  const queue = createQueue<InboundSyncJobPayload>(CALENDAR_SYNC_QUEUES.inbound, getQueueStrategy())
+  const queue = producer(CALENDAR_SYNC_QUEUES.inbound)
   await queue.enqueue(payload, enqueueOptions(`connection:${payload.connectionId}`, options?.delayMs))
 }
 
@@ -97,7 +105,7 @@ export async function enqueueInboundWork(
   payload: InboundWorkJobPayload,
   options?: { delayMs?: number },
 ): Promise<void> {
-  const queue = createQueue<InboundWorkJobPayload>(CALENDAR_SYNC_QUEUES.inboundWork, getQueueStrategy())
+  const queue = producer(CALENDAR_SYNC_QUEUES.inboundWork)
   const suffix = payload.linkId ?? payload.externalId ?? payload.seriesExternalId ?? 'default'
   const key = payload.kind === 'confirm' || payload.kind === 'recheck' || payload.afterLinkId
     ? null
@@ -109,7 +117,7 @@ export async function enqueueDemote(
   payload: DemoteJobPayload,
   options?: { delayMs?: number },
 ): Promise<void> {
-  const queue = createQueue<DemoteJobPayload>(CALENDAR_SYNC_QUEUES.demote, getQueueStrategy())
+  const queue = producer(CALENDAR_SYNC_QUEUES.demote)
   await queue.enqueue(payload, enqueueOptions(`interaction:${payload.interactionId}`, options?.delayMs))
 }
 
@@ -117,7 +125,7 @@ export async function enqueuePromote(
   payload: PromoteJobPayload,
   options?: { delayMs?: number },
 ): Promise<void> {
-  const queue = createQueue<PromoteJobPayload>(CALENDAR_SYNC_QUEUES.promote, getQueueStrategy())
+  const queue = producer(CALENDAR_SYNC_QUEUES.promote)
   await queue.enqueue(payload, enqueueOptions(`meeting:${payload.organizationId}:${payload.meetingKey}:${payload.entityId ?? ''}`, options?.delayMs))
 }
 
@@ -125,6 +133,6 @@ export async function enqueueOutbound(
   payload: OutboundJobPayload,
   options?: { delayMs?: number },
 ): Promise<void> {
-  const queue = createQueue<OutboundJobPayload>(CALENDAR_SYNC_QUEUES.outbound, getQueueStrategy())
+  const queue = producer(CALENDAR_SYNC_QUEUES.outbound)
   await queue.enqueue(payload, enqueueOptions(`link:${payload.linkId}`, options?.delayMs))
 }

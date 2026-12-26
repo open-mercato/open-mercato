@@ -17,7 +17,7 @@
  *     `staff.timesheets.manage_all`. Deleting follows the same rule — a thread
  *     someone else can rewrite is not a record. The manager exemption exists
  *     because a client-facing thread sometimes has to have something removed,
- *     and the grant is checked through `authorizeFeatures` so a wildcard
+ *     and the grant is checked through `resolveFeatureAccess` so a wildcard
  *     (`staff.*`, `staff.timesheets.*`) counts the way it does everywhere else.
  *  3. **Delete is soft.** The row keeps its body, its author and its timestamps,
  *     so the audit trail (and undo) survives a comment leaving the thread.
@@ -29,6 +29,7 @@
  * command invocation cannot write a comment onto a foreign row.
  */
 
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -37,7 +38,7 @@ import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { resolveFeatureAccess } from '../lib/time-tracking/featureAccess'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { StaffTimeTask, StaffTimeTaskComment, type StaffTimeTaskCommentVisibility } from '../data/entities'
 import { staffTimeTaskCommentCrudEvents } from '../lib/crud'
@@ -153,13 +154,6 @@ type CommentUndoPayload = {
   after?: CommentSnapshot | null
 }
 
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    options: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-}
-
 function toCommentSnapshot(comment: StaffTimeTaskComment): CommentSnapshot {
   return {
     id: comment.id,
@@ -180,7 +174,13 @@ async function loadCommentSnapshot(
   id: string,
   scope?: StaffSnapshotScope | null,
 ): Promise<CommentSnapshot | null> {
-  const comment = await em.findOne(StaffTimeTaskComment, scopedStaffSnapshotWhere(id, scope))
+  const comment = await findOneWithDecryption<StaffTimeTaskComment>(
+    em,
+    StaffTimeTaskComment,
+    scopedStaffSnapshotWhere(id, scope),
+    undefined,
+    scope ?? undefined,
+  )
   return comment ? toCommentSnapshot(comment) : null
 }
 
@@ -219,32 +219,13 @@ function stampAuthorUserId(ctx: CommandRuntimeContext): string | null {
   return sub
 }
 
-/**
- * Wildcard-aware `staff.timesheets.manage_all` check. Reads the grants from
- * `rbacService` rather than the token's feature array so a stale or trimmed
- * browser payload cannot widen the exemption, and fails closed when the grants
- * cannot be read — the caller then falls back to "author only", which is the
- * safe half of the rule.
- */
-async function callerCanManageAll(ctx: CommandRuntimeContext): Promise<boolean> {
-  if (ctx.auth?.isSuperAdmin === true || ctx.systemActor === true) return true
-  const userId = ctx.auth?.sub ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!userId || !tenantId) return false
-  let grantedFeatures: string[] = []
-  try {
-    const rbac = ctx.container.resolve('rbacService') as RbacServiceLike | undefined
-    if (rbac?.getGrantedFeatures) {
-      grantedFeatures = (await rbac.getGrantedFeatures(userId, { tenantId, organizationId })) ?? []
-    }
-  } catch {
-    return false
-  }
-  return authorizeFeatures([MANAGE_ALL_FEATURE], {
-    grantedFeatures,
-    scopeAllowed: Boolean(tenantId) && Boolean(organizationId),
+async function callerCanManageAll(ctx: CommandRuntimeContext, comment: StaffTimeTaskComment): Promise<boolean> {
+  if (ctx.systemActor === true) return true
+  const access = await resolveFeatureAccess(ctx.container, ctx.auth?.sub ?? null, [MANAGE_ALL_FEATURE], {
+    tenantId: comment.tenantId,
+    organizationId: comment.organizationId,
   })
+  return access.allowed
 }
 
 async function requireEditableComment(
@@ -255,7 +236,7 @@ async function requireEditableComment(
   if (comment.authorKind === 'customer') throw customerCommentImmutableError(translate)
   const actorId = stampAuthorUserId(ctx)
   if (actorId && comment.authorUserId === actorId) return
-  if (await callerCanManageAll(ctx)) return
+  if (await callerCanManageAll(ctx, comment)) return
   throw notAuthorError(translate)
 }
 
@@ -274,7 +255,13 @@ async function requireTaskInScope(
   scope: StaffCommandScope,
   translate: Translate,
 ): Promise<StaffTimeTask> {
-  const task = await em.findOne(StaffTimeTask, applyScopeToWhere<StaffTimeTask>({ id: taskId, deletedAt: null }, scope))
+  const task = await findOneWithDecryption<StaffTimeTask>(
+    em,
+    StaffTimeTask,
+    applyScopeToWhere<StaffTimeTask>({ id: taskId, deletedAt: null }, scope),
+    undefined,
+    scope,
+  )
   if (!task) throw taskNotFoundError(translate)
   return task
 }
@@ -365,9 +352,12 @@ const createTaskCommentCommand: CommandHandler<
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const comment = await em.findOne(
+    const comment = await findOneWithDecryption<StaffTimeTaskComment>(
+      em,
       StaffTimeTaskComment,
       scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(after) ?? undefined,
     )
     if (!comment) return
 
@@ -412,9 +402,12 @@ const updateTaskCommentCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
 
-    const comment = await em.findOne(
+    const comment = await findOneWithDecryption<StaffTimeTaskComment>(
+      em,
       StaffTimeTaskComment,
       applyScopeToWhere<StaffTimeTaskComment>({ id: parsed.id, deletedAt: null }, scope),
+      undefined,
+      scope,
     )
     if (!comment) throw commentNotFoundError(translate)
     ensureTenantScope(ctx, comment.tenantId)
@@ -482,12 +475,16 @@ const updateTaskCommentCommand: CommandHandler<
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const comment = await em.findOne(
+    const comment = await findOneWithDecryption<StaffTimeTaskComment>(
+      em,
       StaffTimeTaskComment,
       scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(before) ?? undefined,
     )
     if (!comment) return
 
+    const wasCustomerVisible = comment.visibility === 'customer'
     await withAtomicFlush(
       em,
       [
@@ -505,7 +502,7 @@ const updateTaskCommentCommand: CommandHandler<
       action: 'updated',
       entity: comment,
       identifiers: { id: comment.id, organizationId: comment.organizationId, tenantId: comment.tenantId },
-      events: commentEvents(true),
+      events: commentEvents(wasCustomerVisible || comment.visibility === 'customer'),
       indexer: commentCrudIndexer,
     })
   },
@@ -531,9 +528,12 @@ const deleteTaskCommentCommand: CommandHandler<{ id?: string }, { commentId: str
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
-    const comment = await em.findOne(
+    const comment = await findOneWithDecryption<StaffTimeTaskComment>(
+      em,
       StaffTimeTaskComment,
       applyScopeToWhere<StaffTimeTaskComment>({ id, deletedAt: null }, scope),
+      undefined,
+      scope,
     )
     if (!comment) throw commentNotFoundError(translate)
     ensureTenantScope(ctx, comment.tenantId)
@@ -588,9 +588,12 @@ const deleteTaskCommentCommand: CommandHandler<{ id?: string }, { commentId: str
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let comment = await em.findOne(
+    let comment = await findOneWithDecryption<StaffTimeTaskComment>(
+      em,
       StaffTimeTaskComment,
       scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+      undefined,
+      staffSnapshotScopeFromSnapshot(before) ?? undefined,
     )
 
     await withAtomicFlush(

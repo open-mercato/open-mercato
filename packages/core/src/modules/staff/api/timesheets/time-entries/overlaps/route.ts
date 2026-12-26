@@ -1,10 +1,11 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -55,6 +56,7 @@ const querySchema = z.object({
   startedAt: z.string().optional(),
   endedAt: z.string().optional(),
   durationMinutes: z.coerce.number().int().min(0).max(1440).optional(),
+  timezoneOffset: z.coerce.number().int().min(-840).max(840).optional(),
   excludeId: z.string().uuid().optional(),
   staffMemberId: z.string().uuid().optional(),
 })
@@ -130,10 +132,12 @@ function toDayString(value: unknown): string | null {
  * timestamp (what the timer endpoints persist), and always answers in the
  * calendar the rest of the module reads dates in.
  */
-function toClock(value: unknown): string | null {
+function toClock(value: unknown, offset?: number): string | null {
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return null
-    return formatClock(value.getHours() * 60 + value.getMinutes())
+    return formatClock(offset === undefined
+      ? value.getHours() * 60 + value.getMinutes()
+      : (value.getUTCHours() * 60 + value.getUTCMinutes() - offset + 1440) % 1440)
   }
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -142,29 +146,29 @@ function toClock(value: unknown): string | null {
   if (clock !== null) return formatClock(clock)
   const parsed = new Date(trimmed)
   if (Number.isNaN(parsed.getTime())) return null
-  return formatClock(parsed.getHours() * 60 + parsed.getMinutes())
+  return toClock(parsed, offset)
 }
 
-function toRowSpan(row: EntryRow): OverlapSpan | null {
-  const start = toClock(row.startedAt)
+function toRowSpan(row: EntryRow, offset?: number): OverlapSpan | null {
+  const start = toClock(row.startedAt, offset)
   if (!start) return null
   const date =
     (row.startedAt instanceof Date && !Number.isNaN(row.startedAt.getTime())
-      ? formatLocalDate(row.startedAt)
+      ? offset === undefined ? formatLocalDate(row.startedAt) : new Date(row.startedAt.getTime() - offset * 60_000).toISOString().slice(0, 10)
       : null) ?? toDayString(row.date)
   if (!date) return null
   return {
     id: row.id,
     date,
     start,
-    end: toClock(row.endedAt),
+    end: toClock(row.endedAt, offset),
     durationMinutes: typeof row.durationMinutes === 'number' ? row.durationMinutes : null,
   }
 }
 
 function readQuery(params: URLSearchParams): z.infer<typeof querySchema> {
   const raw: Record<string, string> = {}
-  for (const key of ['date', 'startedAt', 'endedAt', 'durationMinutes', 'excludeId', 'staffMemberId']) {
+  for (const key of ['date', 'startedAt', 'endedAt', 'durationMinutes', 'timezoneOffset', 'excludeId', 'staffMemberId']) {
     const value = params.get(key)
     if (value !== null && value.trim().length > 0) raw[key] = value.trim()
   }
@@ -256,7 +260,7 @@ export async function GET(req: Request) {
 
     const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = orgScope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(orgScope, auth) ?? null
+    const organizationId = resolveTimesheetOrganizationId(orgScope, auth) ?? null
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, {
         error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.'),
@@ -275,8 +279,8 @@ export async function GET(req: Request) {
     const query = readQuery(session.searchParams)
     const candidate: OverlapSpan = {
       date: query.date,
-      start: toClock(query.startedAt),
-      end: toClock(query.endedAt),
+      start: toClock(query.startedAt, query.timezoneOffset),
+      end: toClock(query.endedAt, query.timezoneOffset),
       durationMinutes: query.durationMinutes ?? null,
     }
     const derived = deriveInterval({
@@ -335,13 +339,13 @@ export async function GET(req: Request) {
     )
     const byId = new Map(visible.map((row) => [row.id, row]))
     const spans = visible
-      .map((row) => toRowSpan(row))
+      .map((row) => toRowSpan(row, query.timezoneOffset))
       .filter((span): span is OverlapSpan => span !== null)
 
     const candidateSpan: OverlapSpan = {
       date: query.date,
-      start: derived.start,
-      end: derived.end,
+      start: candidate.start,
+      end: candidate.end,
       durationMinutes: derived.durationMinutes,
     }
     const overlaps = findOverlaps(
@@ -411,6 +415,7 @@ export async function GET(req: Request) {
       )
     }
     logger.error('staff.timesheets.time-entries.overlaps GET failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entries_overlaps_get_failed' })
     return NextResponse.json(
       { error: translate('staff.errors.internal', 'Internal server error') },
       { status: 500 },

@@ -77,7 +77,7 @@ export function TaskCommentThread({
 
   return (
     <section className="flex flex-col gap-3" data-testid="task-drawer-comments">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+      <h3 className="text-xs font-semibold text-muted-foreground">
         {t('staff.time_tracking.taskDrawer.comments.title', 'Comments ({count})', { count: comments.length })}
       </h3>
 

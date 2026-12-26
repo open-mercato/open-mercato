@@ -29,11 +29,6 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildSqlInClause } from './sqlInClause'
-import {
-  BUILT_IN_RECALCULATION_ID,
-  registerTimeTrackingRecalculation,
-} from './recalculations'
-import { BUILT_IN_STRATEGY_PRIORITY } from './registries/registry'
 import type { ProgressService, ProgressServiceContext } from '../../../progress/lib/progressService'
 import {
   staffTimeEntryCommandIds,
@@ -219,8 +214,11 @@ export async function reapplyRoundingBatches(params: {
     if (page.length === 0) break
     cursor = page[page.length - 1].id
 
-    let pageProcessed = 0
     for (const [organizationId, entryIds] of groupByOrganization(page)) {
+      if (await report.isCancellationRequested()) {
+        summary.cancelled = true
+        return summary
+      }
       const executed = await commandBus.execute<
         { tenantId: string; organizationId: string; entryIds: string[] },
         StaffTimeEntryReapplyRoundingResult
@@ -233,14 +231,7 @@ export async function reapplyRoundingBatches(params: {
       summary.unchangedCount += result?.unchangedCount ?? 0
       summary.skippedCount += result?.skippedCount ?? 0
       summary.processedCount += entryIds.length
-      pageProcessed += entryIds.length
-    }
-
-    await report.advance(pageProcessed)
-
-    if (await report.isCancellationRequested()) {
-      summary.cancelled = true
-      return summary
+      await report.advance(entryIds.length)
     }
   }
 
@@ -297,17 +288,3 @@ export async function reapplyRoundingWithProgress(params: {
   }
   return summary
 }
-
-/**
- * EP-51. The retro-rounding pass registers itself as the built-in recalculation,
- * so `registerTimeTrackingRecalculation` has a working reference implementation
- * and the worker has one code path for the shipped hook and a contributed one.
- * `BUILT_IN_STRATEGY_PRIORITY` keeps it last in the registry's order, the same as
- * every other built-in in this module.
- */
-registerTimeTrackingRecalculation({
-  id: BUILT_IN_RECALCULATION_ID,
-  labelKey: 'staff.time_tracking.settings.retro.jobName',
-  priority: BUILT_IN_STRATEGY_PRIORITY,
-  run: ({ container, scope, report }) => reapplyRoundingBatches({ container, scope, report }),
-})

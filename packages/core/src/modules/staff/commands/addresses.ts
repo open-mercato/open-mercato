@@ -1,9 +1,13 @@
+import { readAddressCoordinates, storeAddressCoordinates } from '../lib/addressCoordinates'
+import { LockMode, FlushMode } from '@mikro-orm/core'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { StaffTeamMemberAddress } from '../data/entities'
+import { StaffTeamMember, StaffTeamMemberAddress } from '../data/entities'
 import {
   staffTeamMemberAddressCreateSchema,
   staffTeamMemberAddressUpdateSchema,
@@ -21,6 +25,8 @@ import {
   extractUndoPayload,
   requireTeamMember,
   scopedStaffSnapshotWhere,
+  scopeForDecryption,
+  staffSnapshotDecryptionScope,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
   type StaffSnapshotScope,
@@ -62,7 +68,7 @@ type AddressUndoPayload = {
 }
 
 async function loadAddressSnapshot(em: EntityManager, id: string, scope?: StaffSnapshotScope | null): Promise<AddressSnapshot | null> {
-  const address = await em.findOne(StaffTeamMemberAddress, scopedStaffSnapshotWhere(id, scope))
+  const address = await findOneWithDecryption(em, StaffTeamMemberAddress, scopedStaffSnapshotWhere(id, scope), undefined, staffSnapshotDecryptionScope(scope))
   if (!address) return null
   return {
     id: address.id,
@@ -80,18 +86,30 @@ async function loadAddressSnapshot(em: EntityManager, id: string, scope?: StaffS
     region: address.region ?? null,
     postalCode: address.postalCode ?? null,
     country: address.country ?? null,
-    latitude: address.latitude ?? null,
-    longitude: address.longitude ?? null,
+    ...readAddressCoordinates(address),
     isPrimary: address.isPrimary,
   }
 }
 
-async function enforcePrimaryAddress(em: EntityManager, memberId: string, addressId: string): Promise<void> {
-  await em.nativeUpdate(
-    StaffTeamMemberAddress,
-    { member: memberId, id: { $ne: addressId }, isPrimary: true },
-    { isPrimary: false }
-  )
+async function flushAddress(em: EntityManager, address: StaffTeamMemberAddress): Promise<void> {
+  if (!address.isPrimary) return em.flush()
+  const memberId = typeof address.member === 'string' ? address.member : address.member.id
+  const scope = { tenantId: address.tenantId, organizationId: address.organizationId }
+  // Serialize all primary changes on the parent, including the first primary
+  // where there is no existing address row to lock.
+  await withAtomicFlush(em, [
+    async () => {
+      const member = await findOneWithDecryption(em, StaffTeamMember, { id: memberId, ...scope, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, flushMode: FlushMode.COMMIT }, scope)
+      if (!member) throw new CrudHttpError(404, { error: 'Team member not found' })
+    },
+    async () => {
+      await em.nativeUpdate(StaffTeamMemberAddress,
+        { ...scope, member: memberId, id: { $ne: address.id }, isPrimary: true },
+        { isPrimary: false },
+      )
+    },
+  ], { transaction: true })
 }
 
 const createAddressCommand: CommandHandler<StaffTeamMemberAddressCreateInput, { addressId: string }> = {
@@ -122,19 +140,13 @@ const createAddressCommand: CommandHandler<StaffTeamMemberAddressCreateInput, { 
       region: parsed.region ?? null,
       postalCode: parsed.postalCode ?? null,
       country: parsed.country ?? null,
-      latitude: parsed.latitude ?? null,
-      longitude: parsed.longitude ?? null,
+      ...storeAddressCoordinates(parsed),
       isPrimary: parsed.isPrimary ?? false,
       createdAt: new Date(),
       updatedAt: new Date(),
     })
     em.persist(address)
-    await em.flush()
-
-    if (address.isPrimary) {
-      await enforcePrimaryAddress(em, member.id, address.id)
-      await em.flush()
-    }
+    await flushAddress(em, address)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -181,10 +193,19 @@ const createAddressCommand: CommandHandler<StaffTeamMemberAddressCreateInput, { 
     const addressId = after?.id ?? logEntry?.resourceId ?? null
     if (!addressId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const address = await em.findOne(StaffTeamMemberAddress, scopedStaffSnapshotWhere(addressId, staffSnapshotScopeFromSnapshot(after)))
+    const scope = staffSnapshotScopeFromSnapshot(after) ?? staffSnapshotScopeFromContext(ctx)
+    const address = await findOneWithDecryption(em, StaffTeamMemberAddress, scopedStaffSnapshotWhere(addressId, scope), undefined, staffSnapshotDecryptionScope(scope))
     if (address) {
       em.remove(address)
       await em.flush()
+      await emitCrudUndoSideEffects({
+        dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
+        action: 'deleted',
+        entity: address,
+        identifiers: { id: address.id, tenantId: address.tenantId, organizationId: address.organizationId },
+        events: staffTeamMemberAddressCrudEvents,
+        indexer: addressCrudIndexer,
+      })
     }
   },
   redo: async ({ logEntry, ctx }) => {
@@ -199,7 +220,7 @@ const createAddressCommand: CommandHandler<StaffTeamMemberAddressCreateInput, { 
       after.memberId,
       explicitStaffCommandScope(after.tenantId, after.organizationId),
     )
-    let address = await em.findOne(StaffTeamMemberAddress, scopedStaffSnapshotWhere(after.id, snapshotScope))
+    let address = await findOneWithDecryption(em, StaffTeamMemberAddress, scopedStaffSnapshotWhere(after.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
     if (!address) {
       address = em.create(StaffTeamMemberAddress, {
         id: after.id,
@@ -217,8 +238,7 @@ const createAddressCommand: CommandHandler<StaffTeamMemberAddressCreateInput, { 
         region: after.region,
         postalCode: after.postalCode,
         country: after.country,
-        latitude: after.latitude,
-        longitude: after.longitude,
+        ...storeAddressCoordinates(after),
         isPrimary: after.isPrimary,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -237,15 +257,10 @@ const createAddressCommand: CommandHandler<StaffTeamMemberAddressCreateInput, { 
       address.region = after.region
       address.postalCode = after.postalCode
       address.country = after.country
-      address.latitude = after.latitude
-      address.longitude = after.longitude
+      Object.assign(address, storeAddressCoordinates(after))
       address.isPrimary = after.isPrimary
     }
-    await em.flush()
-    if (after.isPrimary) {
-      await enforcePrimaryAddress(em, after.memberId, after.id)
-      await em.flush()
-    }
+    await flushAddress(em, address)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -277,10 +292,7 @@ const updateAddressCommand: CommandHandler<StaffTeamMemberAddressUpdateInput, { 
     const parsed = staffTeamMemberAddressUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
-    const address = await em.findOne(
-      StaffTeamMemberAddress,
-      applyScopeToWhere<StaffTeamMemberAddress>({ id: parsed.id }, scope),
-    )
+    const address = await findOneWithDecryption(em, StaffTeamMemberAddress, applyScopeToWhere<StaffTeamMemberAddress>({ id: parsed.id }, scope), undefined, scopeForDecryption(scope))
     if (!address) throw new CrudHttpError(404, { error: 'Address not found' })
     ensureTenantScope(ctx, address.tenantId)
     ensureOrganizationScope(ctx, address.organizationId)
@@ -302,16 +314,12 @@ const updateAddressCommand: CommandHandler<StaffTeamMemberAddressUpdateInput, { 
     if (parsed.region !== undefined) address.region = parsed.region ?? null
     if (parsed.postalCode !== undefined) address.postalCode = parsed.postalCode ?? null
     if (parsed.country !== undefined) address.country = parsed.country ?? null
-    if (parsed.latitude !== undefined) address.latitude = parsed.latitude ?? null
-    if (parsed.longitude !== undefined) address.longitude = parsed.longitude ?? null
+    if (parsed.latitude !== undefined || parsed.longitude !== undefined) {
+      Object.assign(address, storeAddressCoordinates(parsed, address))
+    }
     if (parsed.isPrimary !== undefined) address.isPrimary = parsed.isPrimary
 
-    await em.flush()
-
-    if (address.isPrimary) {
-      await enforcePrimaryAddress(em, typeof address.member === 'string' ? address.member : address.member.id, address.id)
-      await em.flush()
-    }
+    await flushAddress(em, address)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -387,7 +395,7 @@ const updateAddressCommand: CommandHandler<StaffTeamMemberAddressUpdateInput, { 
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshotScope = staffSnapshotScopeFromSnapshot(before)
-    let address = await em.findOne(StaffTeamMemberAddress, scopedStaffSnapshotWhere(before.id, snapshotScope))
+    let address = await findOneWithDecryption(em, StaffTeamMemberAddress, scopedStaffSnapshotWhere(before.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
     const member = await requireTeamMember(
       em,
       before.memberId,
@@ -411,8 +419,7 @@ const updateAddressCommand: CommandHandler<StaffTeamMemberAddressUpdateInput, { 
         region: before.region,
         postalCode: before.postalCode,
         country: before.country,
-        latitude: before.latitude,
-        longitude: before.longitude,
+        ...storeAddressCoordinates(before),
         isPrimary: before.isPrimary,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -431,15 +438,10 @@ const updateAddressCommand: CommandHandler<StaffTeamMemberAddressUpdateInput, { 
       address.region = before.region
       address.postalCode = before.postalCode
       address.country = before.country
-      address.latitude = before.latitude
-      address.longitude = before.longitude
+      Object.assign(address, storeAddressCoordinates(before))
       address.isPrimary = before.isPrimary
     }
-    await em.flush()
-    if (before.isPrimary) {
-      await enforcePrimaryAddress(em, before.memberId, before.id)
-      await em.flush()
-    }
+    await flushAddress(em, address)
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudUndoSideEffects({
@@ -470,10 +472,7 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
       const id = requireId(input, 'Address id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const scope = commandActorScope(ctx)
-      const address = await em.findOne(
-        StaffTeamMemberAddress,
-        applyScopeToWhere<StaffTeamMemberAddress>({ id }, scope),
-      )
+      const address = await findOneWithDecryption(em, StaffTeamMemberAddress, applyScopeToWhere<StaffTeamMemberAddress>({ id }, scope), undefined, scopeForDecryption(scope))
       if (!address) throw new CrudHttpError(404, { error: 'Address not found' })
       ensureTenantScope(ctx, address.tenantId)
       ensureOrganizationScope(ctx, address.organizationId)
@@ -526,7 +525,7 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
         before.memberId,
         explicitStaffCommandScope(before.tenantId, before.organizationId),
       )
-      let address = await em.findOne(StaffTeamMemberAddress, scopedStaffSnapshotWhere(before.id, snapshotScope))
+      let address = await findOneWithDecryption(em, StaffTeamMemberAddress, scopedStaffSnapshotWhere(before.id, snapshotScope), undefined, staffSnapshotDecryptionScope(snapshotScope))
       if (!address) {
         address = em.create(StaffTeamMemberAddress, {
           id: before.id,
@@ -544,8 +543,7 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
           region: before.region,
           postalCode: before.postalCode,
           country: before.country,
-          latitude: before.latitude,
-          longitude: before.longitude,
+          ...storeAddressCoordinates(before),
           isPrimary: before.isPrimary,
           createdAt: new Date(),
           updatedAt: new Date(),
@@ -564,15 +562,10 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
         address.region = before.region
         address.postalCode = before.postalCode
         address.country = before.country
-        address.latitude = before.latitude
-        address.longitude = before.longitude
+        Object.assign(address, storeAddressCoordinates(before))
         address.isPrimary = before.isPrimary
       }
-      await em.flush()
-      if (before.isPrimary) {
-        await enforcePrimaryAddress(em, before.memberId, before.id)
-        await em.flush()
-      }
+      await flushAddress(em, address)
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       await emitCrudUndoSideEffects({

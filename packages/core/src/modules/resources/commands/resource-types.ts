@@ -1,8 +1,7 @@
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects, parseWithCustomFields, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
 import { buildCustomFieldResetMap, diffCustomFieldChanges, loadCustomFieldSnapshot, type CustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -19,7 +18,7 @@ import {
 import { resourcesResourceTypeCrudEvents } from '../lib/crud'
 import { lockResourceType } from '../lib/resourceTypeLock'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
-import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
+import { ensureResourceScope, findResourceRecord, requireResourceRecordId, extractUndoPayload } from './shared'
 import { E } from '#generated/entities.ids.generated'
 
 const resourceTypeCrudIndexer: CrudIndexerConfig<ResourcesResourceType> = {
@@ -44,14 +43,8 @@ type ResourceTypeUndoPayload = {
   customAfter?: CustomFieldSnapshot | null
 }
 
-async function loadResourceTypeSnapshot(em: EntityManager, id: string): Promise<ResourceTypeSnapshot | null> {
-  const resourceType = await findOneWithDecryption(
-    em,
-    ResourcesResourceType,
-    { id },
-    undefined,
-    { tenantId: null, organizationId: null },
-  )
+async function loadResourceTypeSnapshot(em: EntityManager, ctx: CommandRuntimeContext, id: string): Promise<ResourceTypeSnapshot | null> {
+  const resourceType = await findResourceRecord(em, ResourcesResourceType, ctx, id, { live: true })
   if (!resourceType) return null
   return {
     id: resourceType.id,
@@ -97,8 +90,7 @@ const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput
   id: 'resources.resourceTypes.create',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceTypeCreateSchema, rawInput)
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
+    ensureResourceScope(ctx, parsed)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const now = new Date()
@@ -113,16 +105,21 @@ const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput
       updatedAt: now,
     })
     em.persist(record)
-    await em.flush()
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await setCustomFieldsIfAny({
-      dataEngine,
-      entityId: E.resources.resources_resource_type,
-      recordId: record.id,
-      tenantId: record.tenantId,
-      organizationId: record.organizationId,
-      values: custom,
-    })
+    const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
+    await withAtomicFlush(em, [
+      () => undefined,
+      async () => {
+        await setCustomFieldsIfAny({
+          dataEngine,
+          transactionalEm: em,
+          entityId: E.resources.resources_resource_type,
+          recordId: record.id,
+          tenantId: record.tenantId,
+          organizationId: record.organizationId,
+          values: custom,
+        })
+      },
+    ], { transaction: true })
 
     await emitCrudSideEffects({
       dataEngine,
@@ -140,14 +137,14 @@ const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadResourceTypeSnapshot(em, result.resourceTypeId)
+    const snapshot = await loadResourceTypeSnapshot(em, ctx, result.resourceTypeId)
     if (!snapshot) return null
     const custom = await loadResourceTypeCustomSnapshot(em, snapshot)
     return { snapshot, custom }
   },
   buildLog: async ({ result, ctx }) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadResourceTypeSnapshot(em, result.resourceTypeId)
+    const snapshot = await loadResourceTypeSnapshot(em, ctx, result.resourceTypeId)
     if (!snapshot) return null
     const custom = await loadResourceTypeCustomSnapshot(em, snapshot)
     const { translate } = await resolveTranslations()
@@ -171,7 +168,7 @@ const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resourceType = await em.findOne(ResourcesResourceType, { id: after.id })
+    const resourceType = await findResourceRecord(em, ResourcesResourceType, ctx, after.id, { snapshot: after })
     if (resourceType) {
       let deleted = false
       await withAtomicFlush(em, [
@@ -209,10 +206,12 @@ const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput
   },
   redo: makeCreateRedo<ResourcesResourceType, ResourceTypeSnapshot, ResourcesResourceTypeCreateInput, { resourceTypeId: string }>({
     entityClass: ResourcesResourceType,
+    transaction: true,
+    findRow: ({ em, ctx, id, snapshot }) => findResourceRecord(em, ResourcesResourceType, ctx, id, { snapshot }),
     buildResult: (entity) => ({ resourceTypeId: entity.id }),
     events: resourcesResourceTypeCrudEvents,
     indexer: resourceTypeCrudIndexer,
-    afterRestore: async ({ ctx, entity, logEntry }) => {
+    afterRestore: async ({ em, ctx, entity, logEntry }) => {
       const payload = extractUndoPayload<ResourceTypeUndoPayload>(logEntry)
       if (!payload?.customAfter) return
       const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -220,6 +219,7 @@ const createResourceTypeCommand: CommandHandler<ResourcesResourceTypeCreateInput
       await setCustomFieldsIfAny({
         dataEngine,
         entityId: E.resources.resources_resource_type,
+        transactionalEm: em,
         recordId: entity.id,
         tenantId: entity.tenantId,
         organizationId: entity.organizationId,
@@ -234,7 +234,7 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(resourcesResourceTypeUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadResourceTypeSnapshot(em, parsed.id)
+    const snapshot = await loadResourceTypeSnapshot(em, ctx, parsed.id)
     if (!snapshot) return {}
     const custom = await loadResourceTypeCustomSnapshot(em, snapshot)
     return { before: snapshot, customBefore: custom }
@@ -242,16 +242,8 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceTypeUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await findOneWithDecryption(
-      em,
-      ResourcesResourceType,
-      { id: parsed.id, deletedAt: null },
-      undefined,
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
-    )
+    const record = await findResourceRecord(em, ResourcesResourceType, ctx, parsed.id, { live: true })
     if (!record) throw new CrudHttpError(404, { error: 'Resources resource type not found.' })
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
 
     if (parsed.name !== undefined) record.name = parsed.name
     if (parsed.description !== undefined) record.description = parsed.description ?? null
@@ -259,16 +251,21 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
     if (parsed.appearanceColor !== undefined) record.appearanceColor = parsed.appearanceColor ?? null
     record.updatedAt = new Date()
 
-    await em.flush()
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    await setCustomFieldsIfAny({
-      dataEngine,
-      entityId: E.resources.resources_resource_type,
-      recordId: record.id,
-      tenantId: record.tenantId,
-      organizationId: record.organizationId,
-      values: custom,
-    })
+    const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
+    await withAtomicFlush(em, [
+      () => undefined,
+      async () => {
+        await setCustomFieldsIfAny({
+          dataEngine,
+          transactionalEm: em,
+          entityId: E.resources.resources_resource_type,
+          recordId: record.id,
+          tenantId: record.tenantId,
+          organizationId: record.organizationId,
+          values: custom,
+        })
+      },
+    ], { transaction: true })
 
     await emitCrudSideEffects({
       dataEngine,
@@ -288,7 +285,7 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
     const before = snapshots.before as ResourceTypeSnapshot | undefined
     if (!before) return null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const after = await loadResourceTypeSnapshot(em, before.id)
+    const after = await loadResourceTypeSnapshot(em, ctx, before.id)
     if (!after) return null
     const customBefore = (snapshots as { customBefore?: CustomFieldSnapshot | null }).customBefore ?? undefined
     const customAfter = await loadResourceTypeCustomSnapshot(em, after)
@@ -328,7 +325,7 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resourceType = await em.findOne(ResourcesResourceType, { id: before.id })
+    const resourceType = await findResourceRecord(em, ResourcesResourceType, ctx, before.id, { snapshot: before })
     if (!resourceType) return
     resourceType.name = before.name
     resourceType.description = before.description ?? null
@@ -336,26 +333,30 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
     resourceType.appearanceColor = before.appearanceColor ?? null
     resourceType.deletedAt = before.deletedAt ? new Date(before.deletedAt) : null
     resourceType.updatedAt = new Date()
-    await em.flush()
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    if (payload.customBefore || payload.customAfter) {
-      const currentCustom = await loadCustomFieldSnapshot(em, {
-        entityId: E.resources.resources_resource_type,
-        recordId: resourceType.id,
-        tenantId: resourceType.tenantId,
-        organizationId: resourceType.organizationId,
-      })
-      const reset = buildCustomFieldResetMap(payload.customBefore ?? undefined, currentCustom ?? undefined)
-      await setCustomFieldsIfAny({
-        dataEngine,
-        entityId: E.resources.resources_resource_type,
-        recordId: resourceType.id,
-        tenantId: resourceType.tenantId,
-        organizationId: resourceType.organizationId,
-        values: reset,
-      })
-    }
+    const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
+    await withAtomicFlush(em, [
+      () => undefined,
+      async () => {
+        if (payload.customBefore || payload.customAfter) {
+          const currentCustom = await loadCustomFieldSnapshot(em, {
+            entityId: E.resources.resources_resource_type,
+            recordId: resourceType.id,
+            tenantId: resourceType.tenantId,
+            organizationId: resourceType.organizationId,
+          })
+          const reset = buildCustomFieldResetMap(payload.customBefore ?? undefined, currentCustom ?? undefined)
+          await setCustomFieldsIfAny({
+            dataEngine,
+            transactionalEm: em,
+            entityId: E.resources.resources_resource_type,
+            recordId: resourceType.id,
+            tenantId: resourceType.tenantId,
+            organizationId: resourceType.organizationId,
+            values: reset,
+          })
+        }
+      },
+    ], { transaction: true })
 
     await emitCrudUndoSideEffects({
       dataEngine,
@@ -375,28 +376,18 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
 const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeId: string }> = {
   id: 'resources.resourceTypes.delete',
   async prepare(input, ctx) {
-    const id = input?.id
-    if (!id) throw new CrudHttpError(400, { error: 'Resource type id is required.' })
+    const id = requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadResourceTypeSnapshot(em, id)
+    const snapshot = await loadResourceTypeSnapshot(em, ctx, id)
     if (!snapshot) return {}
     const custom = await loadResourceTypeCustomSnapshot(em, snapshot)
     return { before: snapshot, customBefore: custom }
   },
   async execute(input, ctx) {
-    const id = input?.id
-    if (!id) throw new CrudHttpError(400, { error: 'Resource type id is required.' })
+    const id = requireResourceRecordId(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await findOneWithDecryption(
-      em,
-      ResourcesResourceType,
-      { id, deletedAt: null },
-      undefined,
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
-    )
+    const record = await findResourceRecord(em, ResourcesResourceType, ctx, id, { live: true })
     if (!record) throw new CrudHttpError(404, { error: 'Resources resource type not found.' })
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
     await withAtomicFlush(em, [
       async () => {
         await lockResourceType(em, record.id)
@@ -446,7 +437,7 @@ const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeI
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let resourceType = await em.findOne(ResourcesResourceType, { id: before.id })
+    let resourceType = await findResourceRecord(em, ResourcesResourceType, ctx, before.id, { snapshot: before })
     if (!resourceType) {
       resourceType = em.create(ResourcesResourceType, {
         id: before.id,
@@ -469,20 +460,24 @@ const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeI
       resourceType.deletedAt = null
       resourceType.updatedAt = new Date()
     }
-    await em.flush()
-
-    const dataEngine = (ctx.container.resolve('dataEngine') as DataEngine)
-    if (payload.customBefore) {
-      const reset = buildCustomFieldResetMap(payload.customBefore, undefined)
-      await setCustomFieldsIfAny({
-        dataEngine,
-        entityId: E.resources.resources_resource_type,
-        recordId: resourceType.id,
-        tenantId: resourceType.tenantId,
-        organizationId: resourceType.organizationId,
-        values: reset,
-      })
-    }
+    const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
+    await withAtomicFlush(em, [
+      () => undefined,
+      async () => {
+        if (payload.customBefore) {
+          const reset = buildCustomFieldResetMap(payload.customBefore, undefined)
+          await setCustomFieldsIfAny({
+            dataEngine,
+            transactionalEm: em,
+            entityId: E.resources.resources_resource_type,
+            recordId: resourceType.id,
+            tenantId: resourceType.tenantId,
+            organizationId: resourceType.organizationId,
+            values: reset,
+          })
+        }
+      },
+    ], { transaction: true })
 
     await emitCrudUndoSideEffects({
       dataEngine,

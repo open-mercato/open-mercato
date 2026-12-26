@@ -1,7 +1,9 @@
 "use client"
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import * as React from 'react'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
+import { fetchResourceTypeOptions } from './resourceTypeOptions'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { DictionarySelectControl } from '@open-mercato/core/modules/dictionaries/components/DictionarySelectControl'
@@ -23,8 +25,6 @@ import { RESOURCES_RESOURCE_FIELDSET_DEFAULT, resolveResourcesResourceFieldsetCo
 import Link from 'next/link'
 import { Plus, Settings } from 'lucide-react'
 
-const DEFAULT_PAGE_SIZE = 100
-const DICTIONARIES_MODULE_ID = 'dictionaries'
 
 type ResourceTypeRow = {
   id: string
@@ -63,19 +63,16 @@ export function useResourcesResourceFormConfig(options: {
   const [resourceTypes, setResourceTypes] = React.useState<ResourceTypeRow[]>([])
   const [resourceTypesLoaded, setResourceTypesLoaded] = React.useState(false)
   const [capacityUnitDictionaryId, setCapacityUnitDictionaryId] = React.useState<string | null>(null)
-  const dictionariesEnabled = useModuleEnabled(DICTIONARIES_MODULE_ID)
+  const dictionariesEnabled = useModuleEnabled('dictionaries')
 
   React.useEffect(() => {
     let cancelled = false
     async function loadResourceTypes() {
       try {
-        const params = new URLSearchParams({ page: '1', pageSize: String(DEFAULT_PAGE_SIZE) })
-        const call = await apiCall<ResourceTypesResponse>(`/api/resources/resource-types?${params.toString()}`)
-        if (!cancelled) {
-          const items = Array.isArray(call.result?.items) ? call.result.items : []
-          setResourceTypes(items)
-        }
-      } catch {
+        const items = await fetchResourceTypeOptions<ResourceTypeRow>(() => cancelled)
+        if (!cancelled) setResourceTypes(items)
+      } catch (error) {
+        reportTelemetryError(error, { module: 'resources', code: 'resources.types_load_failed' })
         if (!cancelled) setResourceTypes([])
       } finally {
         if (!cancelled) setResourceTypesLoaded(true)
@@ -108,8 +105,8 @@ export function useResourcesResourceFormConfig(options: {
             return [{ id: entryId, name: entryName }, ...prev]
           })
         }
-      } catch {
-        if (!cancelled) setResourceTypes((prev) => prev)
+      } catch (error) {
+        reportTelemetryError(error, { module: 'resources', code: 'resources.selected_type_load_failed' })
       }
     }
     loadSelectedResourceType()
@@ -129,7 +126,8 @@ export function useResourcesResourceFormConfig(options: {
         const matches = items.filter((item) => item?.key === RESOURCES_CAPACITY_UNIT_DICTIONARY_KEY)
         const preferred = matches.find((item) => item?.isInherited === false) ?? matches[0] ?? null
         if (!cancelled) setCapacityUnitDictionaryId(preferred?.id ?? null)
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'resources', code: 'resources.units_load_failed' })
         if (!cancelled) setCapacityUnitDictionaryId(null)
       }
     }
@@ -180,12 +178,10 @@ export function useResourcesResourceFormConfig(options: {
         component: ({ value, setValue, setFormValue, disabled }) => {
           const selectedValue = typeof value === 'string' ? value : ''
           const selectedOption = resourceTypes.find((type) => type.id === selectedValue)
-          const optionsKey = resourceTypes.map((type) => `${type.id}:${type.name}`).join('\0')
 
           return (
             <div className="flex items-center gap-2">
               <Select
-                key={`resource-type:${selectedValue}:${optionsKey}`}
                 value={selectedValue}
                 onValueChange={(next) => {
                   const value = next || ''
@@ -368,6 +364,7 @@ export type ResourcesResourceFormProps = {
   backHref: string
   cancelHref: string
   embedded?: boolean
+  readOnly?: boolean
   successRedirect?: string
   initialValues?: Record<string, unknown>
   optimisticLockUpdatedAt?: string | null
@@ -416,6 +413,8 @@ export function ResourcesResourceForm(props: ResourcesResourceFormProps) {
   return (
     <CrudForm
       embedded={embedded}
+      readOnly={props.readOnly}
+      readOnlyDisplay="readable"
       title={title}
       titleHeadingLevel={titleHeadingLevel}
       backHref={backHref}

@@ -8,7 +8,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
-import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
+import { usePortalLiveRefetch } from '@open-mercato/ui/portal/hooks/usePortalLiveRefetch'
 import {
   PORTAL_SUPPORT_STATUS_VARIANTS,
   PORTAL_SUPPORT_UPDATED_EVENT,
@@ -84,9 +84,9 @@ export default function PortalSupportTicketsWidget({ context }: InjectionWidgetC
     void load()
   }, [load])
 
-  usePortalAppEvent(PORTAL_SUPPORT_UPDATED_EVENT, () => {
+  usePortalLiveRefetch(PORTAL_SUPPORT_UPDATED_EVENT, () => {
     void load()
-  }, [load])
+  }, { deps: [load] })
 
   if (loading) {
     return <LoadingMessage label={t('staff.portal.support.widget.loading', 'Loading your tickets…')} />

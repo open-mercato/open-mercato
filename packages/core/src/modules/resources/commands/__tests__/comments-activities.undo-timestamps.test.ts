@@ -46,6 +46,9 @@ function buildHarness() {
     appearanceColor: null,
   }
   const em = {
+    begin: jest.fn(),
+    commit: jest.fn(),
+    rollback: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
     persist: jest.fn(),
     remove: jest.fn(() => { record = null }),

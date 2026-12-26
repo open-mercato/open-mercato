@@ -57,6 +57,7 @@ const forkedEntityManager = {
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
+    if (token === 'rbacService') return { userHasAllFeatures: async (_user: string, features: string[]) => features.every((feature) => feature === 'staff.timesheets.rates.view') }
     if (token === 'em') return { fork: () => forkedEntityManager }
     if (token === 'dataEngine') return { markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn() }
     if (token === 'cache') return { get: jest.fn(), set: jest.fn(), deleteByTags: jest.fn() }

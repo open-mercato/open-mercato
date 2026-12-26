@@ -1,3 +1,5 @@
+import { readSearchParamsRecord, runTimesheetInterceptors } from '../../_shared/withTimesheetInterceptors'
+import { resolveTimesheetOrganizationId } from '../../../../lib/time-tracking/organizationScope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -37,7 +39,7 @@ export async function POST(req: Request): Promise<Response> {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = scope?.selectedId ?? auth.orgId ?? null
+    const organizationId = resolveTimesheetOrganizationId(scope, auth)
     if (!tenantId || !organizationId) {
       throw new CrudHttpError(400, { error: translate('staff.errors.missingScope', 'Missing tenant or organization scope.') })
     }
@@ -45,6 +47,15 @@ export async function POST(req: Request): Promise<Response> {
     const actorId = auth.sub ?? ''
     const access = await resolveFeatureAccess(container, actorId, [SETTINGS_FEATURE], { tenantId, organizationId })
     if (!access.allowed) throw forbidden(translate('staff.errors.forbidden', 'Forbidden'))
+
+    const interceptors = await runTimesheetInterceptors({
+      request: req,
+      method: 'POST',
+      scope: { container, userId: actorId, tenantId, organizationId, userFeatures: access.grantedFeatures },
+      query: readSearchParamsRecord(req.url),
+    })
+    if (!interceptors.ok) return interceptors.response
+    const { session } = interceptors
 
     const input: StaffSupportFallbackProjectCreateInput = { tenantId, organizationId }
     const guardResult = await runRouteMutationGuards({
@@ -65,7 +76,7 @@ export async function POST(req: Request): Promise<Response> {
       auth,
       organizationScope: scope,
       selectedOrganizationId: organizationId,
-      organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      organizationIds: scope?.filterIds ?? null,
       request: req,
     }
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -74,10 +85,11 @@ export async function POST(req: Request): Promise<Response> {
       { input, ctx: routeCtx },
     )
     await guardResult.runAfterSuccess()
-    const response = NextResponse.json(
+    const response = await session.respond(
+      result?.created ? 201 : 200,
       { ruleId: result?.ruleId ?? null, timeProjectId: result?.timeProjectId ?? null, created: result?.created === true },
-      { status: result?.created ? 201 : 200 },
     )
+    if (!response.ok) return response
     if (logEntry?.undoToken && logEntry?.id && logEntry?.commandId) {
       response.headers.set(
         'x-om-operation',

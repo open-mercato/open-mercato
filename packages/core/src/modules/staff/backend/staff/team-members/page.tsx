@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
@@ -74,12 +75,14 @@ export default function StaffTeamMembersPage() {
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'displayName', desc: false }])
   const [search, setSearch] = useUrlSearchState()
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [teamFilterOptions, setTeamFilterOptions] = React.useState<Array<{ value: string; label: string }>>([])
   const [roleFilterOptions, setRoleFilterOptions] = React.useState<Array<{ value: string; label: string }>>([])
   const teamFilterParam = searchParams?.get('teamId')
   const roleFilterParam = searchParams?.get('roleId')
+  const resolvedRoleId = typeof filterValues.roleId === 'string' && filterValues.roleId.length ? filterValues.roleId : roleFilterParam
   const resolvedTeamId = typeof filterValues.teamId === 'string' && filterValues.teamId.length
     ? filterValues.teamId
     : teamFilterParam
@@ -234,10 +237,11 @@ export default function StaffTeamMembersPage() {
         ? <span className="text-xs text-muted-foreground">{formatDisplayDateTime(row.original.updatedAt)}</span>
         : <span className="text-xs text-muted-foreground">-</span>,
     },
-  ], [groupedSortingFn, labels.table.active, labels.table.name, labels.table.roles, labels.table.tags, labels.table.updatedAt, labels.table.user])
+  ], [groupedSortingFn, labels.actions.editTeam, labels.table.active, labels.table.name, labels.table.roles, labels.table.tags, labels.table.updatedAt, labels.table.user])
 
   const loadTeamMembers = React.useCallback(async () => {
     setIsLoading(true)
+    setLoadError(null)
     try {
       const params = new URLSearchParams({
         page: String(page),
@@ -250,7 +254,7 @@ export default function StaffTeamMembersPage() {
       }
       if (search.trim()) params.set('search', search.trim())
       if (resolvedTeamId) params.set('teamId', String(resolvedTeamId))
-      if (filterValues.roleId) params.set('roleId', String(filterValues.roleId))
+      if (resolvedRoleId) params.set('roleId', resolvedRoleId)
       const payload = await readApiResultOrThrow<TeamMembersResponse>(
         `/api/staff/team-members?${params.toString()}`,
         undefined,
@@ -258,7 +262,7 @@ export default function StaffTeamMembersPage() {
       )
       const items = Array.isArray(payload.items) ? payload.items : []
       const mappedItems = items.map(mapApiTeamMember)
-      const roleFilterId = typeof filterValues.roleId === 'string' ? filterValues.roleId : null
+      const roleFilterId = resolvedRoleId
       const filteredItems = roleFilterId
         ? mappedItems.filter((member) => member.roleIds.includes(roleFilterId))
         : mappedItems
@@ -280,11 +284,11 @@ export default function StaffTeamMembersPage() {
       setTotalIsCapped(!roleFilterApplied && payload.totalIsCapped === true)
     } catch (error) {
       logger.error('staff.team-members.list', { err: error })
-      flash(labels.errors.load, 'error')
+      setLoadError(labels.errors.load)
     } finally {
       setIsLoading(false)
     }
-  }, [filterValues.roleId, labels.errors.load, labels.groups, page, resolvedTeamId, search, sorting])
+  }, [resolvedRoleId, labels.errors.load, labels.groups, page, resolvedTeamId, search, sorting])
 
   React.useEffect(() => {
     void loadTeamMembers()
@@ -334,7 +338,7 @@ export default function StaffTeamMembersPage() {
     }
     loadFilters()
     return () => { cancelled = true }
-  }, [scopeVersion])
+  }, [labels.groups.unassignedTeam, scopeVersion])
 
   const filters = React.useMemo<FilterDef[]>(() => [
     {
@@ -411,10 +415,11 @@ export default function StaffTeamMembersPage() {
       flash(labels.messages.deleted, 'success')
       handleRefresh()
     } catch (error) {
+      if (surfaceRecordConflict(error, t)) { handleRefresh(); return }
       logger.error('staff.team-members.delete', { err: error })
       flash(labels.errors.delete, 'error')
     }
-  }, [confirm, handleRefresh, labels.actions.deleteConfirm, labels.actions.delete, labels.errors.delete, labels.messages.deleted])
+  }, [confirm, handleRefresh, labels.actions.deleteConfirm, labels.actions.delete, labels.errors.delete, labels.messages.deleted, t])
 
   return (
     <Page>
@@ -425,6 +430,7 @@ export default function StaffTeamMembersPage() {
           data={rows}
           columns={columns}
           isLoading={isLoading}
+          error={loadError}
           searchValue={search}
           onSearchChange={handleSearchChange}
           searchPlaceholder={labels.table.search}
@@ -615,8 +621,8 @@ function buildTeamMemberRows(
     })
     const sortedMembers = [...team.members].sort((a, b) => a.displayName.localeCompare(b.displayName))
     for (const member of sortedMembers) {
-      rows.push({
-        kind: 'member',
+      rows.push(withDataTableNamespaces({
+        kind: 'member' as const,
         id: member.id,
         teamId: member.teamId,
         teamName: member.teamName,
@@ -630,7 +636,7 @@ function buildTeamMemberRows(
         tags: member.tags,
         isActive: member.isActive,
         updatedAt: member.updatedAt,
-      })
+      }, member))
     }
   }
   return rows
