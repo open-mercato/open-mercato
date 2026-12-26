@@ -264,7 +264,7 @@ const listTasksTool: CustomersAiToolDefinition = {
   description:
     'List customer tasks scoped to tenant + organization. Returns canonical interaction tasks (interactionType="task") merged with legacy todo links for compatibility.',
   inputSchema: listTasksInput,
-  requiredFeatures: ['customers.activities.view'],
+  requiredFeatures: ['customers.interactions.view'],
   tags: ['read', 'customers'],
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
