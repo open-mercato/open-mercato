@@ -45,5 +45,7 @@ describe('onboarding legal entity resolution and rendering', () => {
     expect(configured.getElementById('marketingConsent')?.closest('label')?.textContent)
       .toContain('direct marketing from Contoso Corp')
     expect(configured.body.textContent).toContain('Data controller: Contoso Corp, 42 Harbor Way, Reg 99999')
+    expect(configured.querySelector('input[name="password"]')).toBeNull()
+    expect(configured.querySelector('input[name="confirmPassword"]')).toBeNull()
   })
 })
