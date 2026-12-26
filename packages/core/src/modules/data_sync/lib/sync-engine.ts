@@ -808,7 +808,8 @@ export function createSyncEngine(deps: EngineDeps) {
               'data_sync.batch_size': batch.items.length,
             })
 
-            if (cancellation.signal.aborted || await isRunCancelled(run, scope)) {
+            const cancelledBeforeCommit = cancellation.signal.aborted || await isRunCancelled(run, scope)
+            if (cancelledBeforeCommit && !batch.writesCommitted) {
               await finalizeRun(run.id, 'cancelled', scope, undefined, operationalTelemetry)
               return 'stop'
             }
@@ -826,7 +827,7 @@ export function createSyncEngine(deps: EngineDeps) {
               'data_sync.failed_count': delta.failedCount,
             })
 
-            await syncRunService.commitBatchProgress(
+            const committedRun = await syncRunService.commitBatchProgress(
               run.id,
               {
                 ...delta,
@@ -834,10 +835,15 @@ export function createSyncEngine(deps: EngineDeps) {
               },
               batch.cursor,
               scope,
-              { expectedBatchesCompleted: committedBatches, persistSharedCursor },
+              {
+                expectedBatchesCompleted: committedBatches,
+                persistSharedCursor,
+                ...(batch.writesCommitted ? { allowCancelled: true } : {}),
+              },
             )
             committedBatches += 1
-            streamReportedDone = batch.hasMore === false
+            const cancelledDuringCommit = committedRun?.status === 'cancelled'
+            streamReportedDone = batch.hasMore === false && !cancelledBeforeCommit && !cancelledDuringCommit
 
             await updateProgress(run.progressJobId, processedCount, totalCount, scope)
             await refreshCoverageSnapshots(batch.refreshCoverageEntityTypes, scope)
@@ -862,7 +868,7 @@ export function createSyncEngine(deps: EngineDeps) {
               },
             })
 
-            if (!streamReportedDone && (cancellation.signal.aborted || await isRunCancelled(run, scope))) {
+            if (cancelledBeforeCommit || cancelledDuringCommit || (!streamReportedDone && (cancellation.signal.aborted || await isRunCancelled(run, scope)))) {
               await finalizeRun(run.id, 'cancelled', scope, undefined, operationalTelemetry)
               return 'stop'
             }

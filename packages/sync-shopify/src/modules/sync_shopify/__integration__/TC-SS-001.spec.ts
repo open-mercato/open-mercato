@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { config as loadEnv } from 'dotenv'
 import { Client } from 'pg'
@@ -8,8 +9,13 @@ import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/qu
 import {
   FAKE_SHOPIFY_CLIENT_ID,
   FAKE_SHOPIFY_CLIENT_SECRET,
+  FAKE_SHOPIFY_IMPORTED_VARIANT_ID,
+  FAKE_SHOPIFY_LOCATION_ID,
+  FAKE_SHOPIFY_LOCATION_NAME,
+  FAKE_SHOPIFY_ON_HAND,
   FAKE_SHOPIFY_SHOP_DOMAIN,
 } from '../lib/fake-api'
+import { warehouseCodeForShopifyLocation } from '../lib/inventory'
 
 type JsonRecord = Record<string, unknown>
 
@@ -145,6 +151,43 @@ async function findMappedLocalId(
   return result.rows[0]?.internal_entity_id ?? null
 }
 
+async function archiveShopifyWarehouses(scope: { tenantId: string; orgId: string }): Promise<void> {
+  const client = await getDbClient()
+  const code = warehouseCodeForShopifyLocation(FAKE_SHOPIFY_LOCATION_NAME, FAKE_SHOPIFY_LOCATION_ID)
+  const archived = await client.query<{ id: string }>(
+    `
+      update wms_warehouses
+      set deleted_at = now(), updated_at = now()
+      where organization_id = $1
+        and tenant_id = $2
+        and code = $3
+        and deleted_at is null
+      returning id
+    `,
+    [scope.orgId, scope.tenantId, code],
+  )
+  const ids = archived.rows.map((row) => row.id)
+  if (ids.length === 0) return
+  await client.query(
+    `
+      update wms_inventory_balances
+      set deleted_at = now(), updated_at = now()
+      where warehouse_id = any($1::uuid[])
+        and deleted_at is null
+    `,
+    [ids],
+  )
+  await client.query(
+    `
+      update wms_warehouse_locations
+      set deleted_at = now(), updated_at = now()
+      where warehouse_id = any($1::uuid[])
+        and deleted_at is null
+    `,
+    [ids],
+  )
+}
+
 async function softDeleteScopedMappings(scope: { tenantId: string; orgId: string }): Promise<void> {
   const client = await getDbClient()
   await client.query(
@@ -229,6 +272,7 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       if (stalePersonId) await deleteEntityIfExists(request, token, '/api/customers/people', stalePersonId)
       if (staleProductId) await deleteEntityIfExists(request, token, '/api/catalog/products', staleProductId)
       await softDeleteScopedMappings(scope)
+      await archiveShopifyWarehouses(scope)
 
       const saveCredentials = await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
         token,
@@ -285,6 +329,128 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       const variantListBody = await readJson(variantListResponse)
       const variantItems = Array.isArray(variantListBody.items) ? variantListBody.items as JsonRecord[] : []
       expect(variantItems.length).toBeGreaterThanOrEqual(100)
+
+      const importedVariantId = await findMappedLocalId('catalog_product_variant', FAKE_SHOPIFY_IMPORTED_VARIANT_ID, scope)
+      expect(importedVariantId).toMatch(/^[0-9a-f-]{36}$/i)
+      const inventoryRunId = await startImport(request, token, 'inventory')
+      runIds.push(inventoryRunId)
+      const inventorySummary = await waitForCompletedRun(request, token, inventoryRunId)
+      expect(Number(inventorySummary.failedCount ?? 0)).toBe(0)
+      expect(Number(inventorySummary.skippedCount ?? 0)).toBeGreaterThanOrEqual(1)
+      expect(
+        Number(inventorySummary.createdCount ?? 0) + Number(inventorySummary.updatedCount ?? 0),
+      ).toBeGreaterThanOrEqual(1)
+
+      const warehouseId = await findMappedLocalId('wms_warehouse', FAKE_SHOPIFY_LOCATION_ID, scope)
+      expect(warehouseId).toMatch(/^[0-9a-f-]{36}$/i)
+      const binId = await findMappedLocalId('wms_warehouse_location', FAKE_SHOPIFY_LOCATION_ID, scope)
+      expect(binId).toMatch(/^[0-9a-f-]{36}$/i)
+      const warehouse = await fetchListItem(request, token, '/api/wms/warehouses', warehouseId!)
+      expect(warehouse).not.toBeNull()
+      expect(String(warehouse?.name ?? '')).toBe(FAKE_SHOPIFY_LOCATION_NAME)
+      expect(String(warehouse?.code ?? '')).toBe(
+        warehouseCodeForShopifyLocation(FAKE_SHOPIFY_LOCATION_NAME, FAKE_SHOPIFY_LOCATION_ID),
+      )
+      expect(warehouse?.is_primary).toBe(false)
+
+      const locationsResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/wms/locations?warehouseId=${encodeURIComponent(warehouseId!)}&pageSize=10`,
+        { token },
+      )
+      expect(locationsResponse.status()).toBe(200)
+      const locationsBody = await readJson(locationsResponse)
+      const locationItems = Array.isArray(locationsBody.items) ? locationsBody.items as JsonRecord[] : []
+      expect(locationItems.some((item) => item.id === binId && item.code === 'STOCK')).toBe(true)
+
+      const balancesResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/wms/inventory/balances?catalogVariantId=${encodeURIComponent(importedVariantId!)}&warehouseId=${encodeURIComponent(warehouseId!)}&pageSize=10`,
+        { token },
+      )
+      expect(balancesResponse.status()).toBe(200)
+      const balancesBody = await readJson(balancesResponse)
+      const balances = Array.isArray(balancesBody.items) ? balancesBody.items as JsonRecord[] : []
+      expect(Number(balances[0]?.quantity_on_hand ?? NaN)).toBe(FAKE_SHOPIFY_ON_HAND)
+
+      const movementsResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/wms/inventory/movements?catalogVariantId=${encodeURIComponent(importedVariantId!)}&warehouseId=${encodeURIComponent(warehouseId!)}&type=cycle_count&pageSize=10`,
+        { token },
+      )
+      expect(movementsResponse.status()).toBe(200)
+      const movementsBody = await readJson(movementsResponse)
+      const movementCount = Array.isArray(movementsBody.items) ? movementsBody.items.length : 0
+      expect(movementCount).toBeGreaterThanOrEqual(1)
+
+      const secondInventoryRunId = await startImport(request, token, 'inventory')
+      runIds.push(secondInventoryRunId)
+      const secondInventorySummary = await waitForCompletedRun(request, token, secondInventoryRunId)
+      expect(Number(secondInventorySummary.createdCount ?? 0)).toBe(0)
+      expect(Number(secondInventorySummary.updatedCount ?? 0)).toBe(0)
+      expect(Number(secondInventorySummary.skippedCount ?? 0)).toBeGreaterThanOrEqual(3)
+      expect(Number(secondInventorySummary.failedCount ?? 0)).toBe(0)
+
+      const balancesAgain = await apiRequest(
+        request,
+        'GET',
+        `/api/wms/inventory/balances?catalogVariantId=${encodeURIComponent(importedVariantId!)}&warehouseId=${encodeURIComponent(warehouseId!)}&pageSize=10`,
+        { token },
+      )
+      expect(balancesAgain.status()).toBe(200)
+      const balancesAgainBody = await readJson(balancesAgain)
+      const balancesAfter = Array.isArray(balancesAgainBody.items) ? balancesAgainBody.items as JsonRecord[] : []
+      expect(Number(balancesAfter[0]?.quantity_on_hand ?? NaN)).toBe(FAKE_SHOPIFY_ON_HAND)
+      const movementsAgain = await apiRequest(
+        request,
+        'GET',
+        `/api/wms/inventory/movements?catalogVariantId=${encodeURIComponent(importedVariantId!)}&warehouseId=${encodeURIComponent(warehouseId!)}&type=cycle_count&pageSize=10`,
+        { token },
+      )
+      const movementsAgainBody = await readJson(movementsAgain)
+      const movementCountAgain = Array.isArray(movementsAgainBody.items) ? movementsAgainBody.items.length : 0
+      expect(movementCountAgain).toBe(movementCount)
+
+      const absentVariantId = await findMappedLocalId('catalog_product_variant', 'gid://shopify/ProductVariant/9101', scope)
+      const unrelatedVariantId = await findMappedLocalId('catalog_product_variant', 'gid://shopify/ProductVariant/9102', scope)
+      expect(absentVariantId).toMatch(/^[0-9a-f-]{36}$/i)
+      expect(unrelatedVariantId).toMatch(/^[0-9a-f-]{36}$/i)
+      for (const [catalogVariantId, metadata] of [
+        [absentVariantId!, {
+          source: INTEGRATION_ID,
+          shopifyLocationGid: FAKE_SHOPIFY_LOCATION_ID,
+          shopifyInventoryItemId: 'gid://shopify/InventoryItem/removed-level',
+        }],
+        [unrelatedVariantId!, { source: 'local-stock' }],
+      ] as const) {
+        const seeded = await apiRequest(request, 'POST', '/api/wms/inventory/cycle-count', {
+          token,
+          data: {
+            organizationId: scope.orgId, tenantId: scope.tenantId,
+            warehouseId, locationId: binId, catalogVariantId,
+            countedQuantity: 7, autoAdjust: true, reason: 'TC-SS-001 seeded stock', referenceId: randomUUID(), performedBy: randomUUID(), metadata,
+          },
+        })
+        expect(seeded.status(), JSON.stringify(await readJson(seeded))).toBe(200)
+      }
+      const reconcileRunId = await startImport(request, token, 'inventory')
+      runIds.push(reconcileRunId)
+      const reconcileSummary = await waitForCompletedRun(request, token, reconcileRunId)
+      expect(Number(reconcileSummary.failedCount ?? 0)).toBe(0)
+      expect(Number(reconcileSummary.updatedCount ?? 0)).toBe(1)
+      for (const [catalogVariantId, expected] of [[absentVariantId!, 0], [unrelatedVariantId!, 7]] as const) {
+        const response = await apiRequest(request, 'GET',
+          `/api/wms/inventory/balances?catalogVariantId=${encodeURIComponent(catalogVariantId)}&warehouseId=${encodeURIComponent(warehouseId!)}&pageSize=10`,
+          { token },
+        )
+        expect(response.status()).toBe(200)
+        const body = await readJson(response)
+        const rows = Array.isArray(body.items) ? body.items as JsonRecord[] : []
+        expect(Number(rows[0]?.quantity_on_hand ?? NaN)).toBe(expected)
+      }
 
       const personId = await findMappedLocalId('customer_person', 'gid://shopify/Customer/9001', scope)
       expect(personId).toMatch(/^[0-9a-f-]{36}$/i)
@@ -427,6 +593,7 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       for (const productId of createdProductIds) {
         await deleteEntityIfExists(request, token, '/api/catalog/products', productId)
       }
+      await archiveShopifyWarehouses(scope).catch(() => undefined)
       await softDeleteScopedMappings(scope).catch(() => undefined)
       await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
         token,
