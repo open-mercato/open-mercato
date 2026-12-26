@@ -45,6 +45,8 @@ Migrate `packages/core/src/modules/catalog/lib/perfSeed/` onto the shared `@open
 
 ## Progress
 
+PR: #14394
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared kit wiring & infrastructure migration
@@ -59,4 +61,4 @@ Migrate `packages/core/src/modules/catalog/lib/perfSeed/` onto the shared `@open
 
 ### Phase 3: Verification & smoke check
 
-- [ ] 3.1 Run scoped validation and `catalog seed-perf --dry-run` smoke check
+- [x] 3.1 Run scoped validation and `catalog seed-perf --dry-run` smoke check — 7ec3729831f
