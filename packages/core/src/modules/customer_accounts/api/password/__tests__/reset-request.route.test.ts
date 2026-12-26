@@ -55,6 +55,16 @@ describe('customer /api/customer_accounts/password/reset-request — account-ind
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+<<<<<<< HEAD
+=======
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
+      compoundIdentifier: 'buyer@example.com',
+    }))
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.not.objectContaining({
+      accountConfig: expect.anything(),
+    }))
+    expect(readBoundedRequestBytes).toHaveBeenCalledTimes(1)
+>>>>>>> 5c10918d63 (fix(auth): group IPv6 /64 prefixes and add per-account and recipient rate limits (#13907) (#14226))
     expect(mockEnqueue).toHaveBeenCalledTimes(1)
     expect(mockEnqueue).toHaveBeenCalledWith({ email: 'buyer@example.com', tenantId, locale: 'en' })
   })
