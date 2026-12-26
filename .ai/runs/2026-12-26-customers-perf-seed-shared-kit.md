@@ -51,8 +51,8 @@ Migrate `packages/core/src/modules/customers/lib/perfSeed/` onto the shared `@op
 
 ### Phase 1: Core infrastructure migration
 
-- [ ] 1.1 Migrate `types.ts` and `profile.ts` to shared types and remove duplicated `prng.ts`
-- [ ] 1.2 Migrate `options.ts`, `state.ts`, `insert.ts`, and `encryption.ts` onto thin wrappers over `@open-mercato/shared/lib/perfSeed`
+- [x] 1.1 Migrate `types.ts` and `profile.ts` to shared types and remove duplicated `prng.ts` — e22b49ea43a
+- [x] 1.2 Migrate `options.ts`, `state.ts`, `insert.ts`, and `encryption.ts` onto thin wrappers over `@open-mercato/shared/lib/perfSeed` — 052a3c2542c
 
 ### Phase 2: Generator, setup, catalog, verify, and orchestration
 
