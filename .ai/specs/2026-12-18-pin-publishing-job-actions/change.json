@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-18-pin-publishing-job-actions",
+  "title": "npm publishing jobs run mutable-tag actions with the npm token and OIDC identity",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/pin-publishing-job-actions",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T23:49:45.525Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "node --test scripts/__tests__/publishing-job-action-pins.test.mjs",
+    "red": {
+      "state": "b2c4aef36083",
+      "code": 1,
+      "at": "2026-12-18T23:49:08.022Z"
+    },
+    "green": {
+      "state": "6d6b74f0c86c",
+      "at": "2026-12-18T23:50:05.011Z"
+    }
+  },
+  "gate": {
+    "state": "6d6b74f0c86c",
+    "at": "2026-12-18T23:50:53.528Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 14
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 19
+      }
+    ],
+    "complete": false
+  }
+}
