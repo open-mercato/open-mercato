@@ -66,6 +66,15 @@ test.describe('TC-NOTIF-13980: deactivated users receive no notifications', () =
 
     try {
       roleId = await createRoleFixture(request, token, { name: `notif-13980-${stamp}` })
+      const roleAclResponse = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+        token,
+        data: {
+          roleId,
+          organizations: [scope.organizationId],
+          features: [],
+        },
+      })
+      expect(roleAclResponse.ok(), 'PUT /api/auth/roles/acl should succeed').toBeTruthy()
       const createMember = (label: string) => createUserFixture(request, token, {
         email: `notif-13980-${label}-${stamp}@example.test`,
         password: `Notif-13980-${randomUUID()}!`,

@@ -528,7 +528,12 @@ export class ScimService {
   ): Promise<void> {
     const user = await findOneWithDecryption(
       txEm, User,
-      { id: userId, organizationId: scope.organizationId, deletedAt: null },
+      {
+        id: userId,
+        organizationId: scope.organizationId,
+        ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
+        deletedAt: null,
+      },
       {},
       { tenantId: scope.tenantId ?? null, organizationId: scope.organizationId },
     )
