@@ -15,6 +15,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn((request: Request) => mockGetAuthFromRequest(request)),
 }))
 
+const mockResolveOrganizationScope = jest.fn<(...args: unknown[]) => Promise<unknown>>()
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScope(...args),
+}))
+
 type LogsRouteModule = typeof import('../logs/route')
 let GET: LogsRouteModule['GET']
 let metadata: LogsRouteModule['metadata']
@@ -299,6 +304,93 @@ describe('Business Rules API - /api/business_rules/logs', () => {
       expect(response.status).toBe(400)
       const body = await response.json()
       expect(body.error).toBe('Invalid query parameters')
+    })
+  })
+
+  describe('GET - organization scope for callers without an organization (#13950)', () => {
+    const otherOrgId = '523e4567-e89b-12d3-a456-426614174003'
+    const childOrgId = '623e4567-e89b-12d3-a456-426614174004'
+
+    beforeEach(() => {
+      mockGetAuthFromRequest.mockResolvedValue({
+        sub: 'api_key:key-1',
+        tenantId: validTenantId,
+        orgId: null,
+        isApiKey: true,
+      })
+      mockEm.findAndCount.mockResolvedValue([[], 0])
+    })
+
+    test('limits an org-less API key to the organizations its role allows', async () => {
+      mockResolveOrganizationScope.mockResolvedValue({
+        selectedId: null,
+        filterIds: [otherOrgId, childOrgId],
+        allowedIds: [otherOrgId, childOrgId],
+        tenantId: validTenantId,
+      })
+
+      const request = new Request('http://localhost:3000/api/business_rules/logs')
+      const response = await GET(request)
+
+      expect(response.status).toBe(200)
+      expect(mockResolveOrganizationScope).toHaveBeenCalledWith(expect.objectContaining({ request }))
+      expect(mockEm.findAndCount).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          tenantId: validTenantId,
+          organizationId: { $in: [otherOrgId, childOrgId] },
+        }),
+        expect.anything(),
+      )
+    })
+
+    test('returns no rows for an org-less API key whose role allows no organization', async () => {
+      mockResolveOrganizationScope.mockResolvedValue({
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        tenantId: validTenantId,
+      })
+
+      await GET(new Request('http://localhost:3000/api/business_rules/logs'))
+
+      expect(mockEm.findAndCount).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ organizationId: { $in: [] } }),
+        expect.anything(),
+      )
+    })
+
+    test('keeps tenant-wide rows for an org-less API key whose role covers all organizations', async () => {
+      mockResolveOrganizationScope.mockResolvedValue({
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: validTenantId,
+      })
+
+      await GET(new Request('http://localhost:3000/api/business_rules/logs'))
+
+      const filters = mockEm.findAndCount.mock.calls[0][1] as Record<string, unknown>
+      expect(filters.tenantId).toBe(validTenantId)
+      expect(filters).not.toHaveProperty('organizationId')
+    })
+
+    test('keeps filtering a caller with an organization by that organization only', async () => {
+      mockGetAuthFromRequest.mockResolvedValue({
+        sub: 'user-1',
+        tenantId: validTenantId,
+        orgId: validOrgId,
+      })
+
+      await GET(new Request('http://localhost:3000/api/business_rules/logs'))
+
+      expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
+      expect(mockEm.findAndCount).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tenantId: validTenantId, organizationId: validOrgId }),
+        expect.anything(),
+      )
     })
   })
 })

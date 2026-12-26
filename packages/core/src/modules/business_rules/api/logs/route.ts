@@ -7,6 +7,8 @@ import { RuleExecutionLog } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { executionResultSchema } from '../../data/validators'
 import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { extractLogEventType, serializeLogRule } from '../../lib/execution-log'
 
 const querySchema = z.looseObject({
@@ -103,9 +105,11 @@ export async function GET(req: Request) {
     tenantId: auth.tenantId,
   }
 
-  // Organization filter is optional for logs (can be null)
   if (auth.orgId) {
     filters.organizationId = auth.orgId
+  } else {
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    Object.assign(filters, resolveOrganizationScopeFilter(scope, auth).where)
   }
 
   if (id) filters.id = id.toString()
