@@ -740,4 +740,48 @@ describe('wms.asns.receive-line serial identity', () => {
       }
     },
   )
+
+  describe('lot number', () => {
+    it.each([
+      ['passed', '', null, ''],
+      ['failed', '', null, null],
+      ['passed', '   ', null, ''],
+      ['failed', '   ', null, null],
+      ['passed', undefined, 'LOT-OLD', 'LOT-OLD'],
+      ['failed', undefined, 'LOT-OLD', null],
+      ['passed', ' LOT-NEW ', 'LOT-NEW', 'LOT-NEW'],
+      ['failed', ' LOT-NEW ', 'LOT-NEW', null],
+    ] as const)(
+      'stores the line lot number on a %s receipt given lotNumber %j',
+      async (qcStatus, lotNumber, expectedLineLotNumber, expectedReceiptLotNumber) => {
+        const em = createEm()
+        const receivingLine = line({ expectedQty: '5', receivedQty: '2', lotNumber: 'LOT-OLD' })
+        stubReceiveLookups(em, receivingLine)
+
+        const handler = commandRegistry.get('wms.asns.receive-line')
+        await handler!.execute(
+          receiveInput({
+            receivedQty: 3,
+            targetReceivedQty: 5,
+            qcStatus,
+            lotNumber,
+            rejectionReason: qcStatus === 'failed' ? 'damaged' : undefined,
+          }),
+          createCtx(em) as never,
+        )
+
+        expect(receivingLine.receivedQty).toBe('5')
+        expect(receivingLine.lotNumber).toBe(expectedLineLotNumber)
+        if (expectedReceiptLotNumber === null) {
+          expect(applyInventoryReceiveInTransaction).not.toHaveBeenCalled()
+        } else {
+          expect(applyInventoryReceiveInTransaction).toHaveBeenCalledWith(
+            em,
+            expect.anything(),
+            expect.objectContaining({ lotNumber: expectedReceiptLotNumber }),
+          )
+        }
+      },
+    )
+  })
 })
