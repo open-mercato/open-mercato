@@ -182,6 +182,62 @@ describe('storage_s3 process credential enhancer', () => {
         tenantId: 'tenant-1',
         organizationId: 'org-1',
       })
+
+      // Allowlisted prefix + allowlisted bucket STILL rejects attacker endpoint override
+      await expect(
+        runWithRequestScopeContainer(scopeContainer, () =>
+          enhancer(
+            { credentialsEnvPrefix: 'TEAM_S3', bucket: 'team-bucket', endpoint: 'https://attacker.example.com' },
+            scope,
+          )),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+
+      // Context with isSuperAdmin: true allows operator credentials without env allowlists
+      delete process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES
+      delete process.env.OM_STORAGE_S3_ALLOWED_BUCKETS
+      await expect(
+        runWithRequestScopeContainer(scopeContainer, () =>
+          (enhancer as (
+            cfg: Record<string, unknown>,
+            s: { organizationId: string | null; tenantId: string | null },
+            ctx?: Record<string, unknown>,
+          ) => Promise<Record<string, unknown>>)(
+            { authMode: 'ambient', bucket: 'operator-backup-bucket' },
+            scope,
+            { isSuperAdmin: true },
+          )),
+      ).resolves.toMatchObject({
+        authMode: 'ambient',
+        bucket: 'operator-backup-bucket',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+
+      // Context with explicit env + defaultBucket allows operator credentials without mutating process.env
+      await expect(
+        runWithRequestScopeContainer(scopeContainer, () =>
+          (enhancer as (
+            cfg: Record<string, unknown>,
+            s: { organizationId: string | null; tenantId: string | null },
+            ctx?: Record<string, unknown>,
+          ) => Promise<Record<string, unknown>>)(
+            { credentialsEnvPrefix: 'CTX_S3', bucket: 'ctx-default-bucket' },
+            scope,
+            {
+              env: { OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'CTX_S3' },
+              defaultBucket: 'ctx-default-bucket',
+            },
+          )),
+      ).resolves.toMatchObject({
+        credentialsEnvPrefix: 'CTX_S3',
+        bucket: 'ctx-default-bucket',
+      })
+
+      // Partial/whitespace explicit keys in config fail closed with invalid_config
+      await expect(
+        runWithRequestScopeContainer(scopeContainer, () =>
+          enhancer({ bucket: 'tenant-bucket', accessKeyId: 'ONLY_KEY' }, scope)),
+      ).rejects.toMatchObject({ code: 'invalid_config' })
     } finally {
       if (prevAllowedPrefixes === undefined) delete process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES
       else process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES = prevAllowedPrefixes

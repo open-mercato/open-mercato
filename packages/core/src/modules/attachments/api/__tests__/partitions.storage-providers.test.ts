@@ -382,6 +382,35 @@ describe('Attachment Partitions API — pluggable storage providers & guards', (
       }),
     )
     expect(allowed.status).toBe(201)
+
+    // PUT omitting configJson on an existing partition storing restricted keys re-validates persisted configJson and returns 403
+    const existingId = '55555555-5555-4555-8555-555555555555'
+    store.partitions.push({
+      id: existingId,
+      code: 'legacy-restricted-r2',
+      title: 'Legacy Restricted R2',
+      description: null,
+      storageDriver: 'cloudflare-r2',
+      configJson: { bucket: 'unallowlisted-bucket', credentialsEnvPrefix: 'UNALLOWLISTED_PREFIX' },
+      isPublic: false,
+      requiresOcr: false,
+      ocrModel: null,
+      extractDocumentStructure: false,
+      indexDocumentSections: false,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      createdAt: new Date('2026-12-14T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-14T10:00:00.000Z'),
+    })
+    const putOmittedConfigRes = await PUT(
+      makeReq('PUT', {
+        id: existingId,
+        code: 'legacy-restricted-r2',
+        title: 'Legacy Restricted R2 Renamed',
+        storageDriver: 'cloudflare-r2',
+      }),
+    )
+    expect(putOmittedConfigRes.status).toBe(403)
   })
 
   it('canonicalizes provider ID to driverKey and reports hasAttachments in GET', async () => {

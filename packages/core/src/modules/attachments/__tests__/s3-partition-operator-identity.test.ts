@@ -250,4 +250,55 @@ describe('Security #13881: S3/GCS/R2 partition operator identity & bucket guard'
       })
     },
   )
+
+  it('refuses previously saved manifest-registered S3 partitions attempting ambient auth, prefix, static operator key bucket/endpoint hijack', async () => {
+    registerStorageProviderManifest([
+      defineStorageProviderRegistration({
+        packageMetadata: s3PackageJson,
+        load: async () => s3DriverDefinition,
+        settings: () => ({
+          bucket: 'operator-static-bucket',
+          region: 'eu-central-1',
+          endpoint: 'https://s3-operator.example.com',
+          accessKeyId: 'STATIC_OP_AK',
+          secretAccessKey: 'STATIC_OP_SK',
+        }),
+      }),
+    ])
+
+    const root = createContainer()
+    await getProcessDiRegistrar(registerStorageS3Di)!(root)
+    runProcessActivations(root)
+
+    const reqScope = root.createScope().register({
+      integrationCredentialsService: asValue({
+        resolve: jest.fn(async () => null),
+      }),
+    })
+
+    const savedPartitionRow = (configJson: Record<string, unknown>) => ({
+      code: 'probe',
+      storageDriver: 's3',
+      configJson,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+
+    await runWithRequestScopeContainer(reqScope, async () => {
+      for (const badConfig of [
+        { authMode: 'ambient', bucket: 'operator-static-bucket' },
+        { credentialsEnvPrefix: 'OM_BACKUP_S3', bucket: 'operator-static-bucket' },
+        { bucket: 'attacker-bucket' },
+        { bucket: 'operator-static-bucket', endpoint: 'https://attacker.example.com' },
+      ]) {
+        const em = {
+          findOne: jest.fn(async () => savedPartitionRow(badConfig)),
+        } as unknown as import('@mikro-orm/postgresql').EntityManager
+        await expect(
+          new StorageDriverFactory(em).resolveForPartition('probe', scope),
+        ).rejects.toThrow()
+      }
+      expect(mockS3ClientConfigs).toHaveLength(0)
+    })
+  })
 })

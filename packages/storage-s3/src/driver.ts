@@ -10,6 +10,7 @@ import {
 import {
   isAmbientAuthAllowed,
   isBucketAllowedForOperatorCredentials,
+  isEndpointAllowedForOperatorCredentials,
   readAllowedCredentialPrefixes,
   type StorageProviderStaticDescriptor,
 } from '@open-mercato/shared/lib/storage/storage-host'
@@ -212,6 +213,22 @@ export function normalizeS3Binding(input: {
   }
 }
 
+function hasSettingsStaticCredentials(settings: S3StorageSettings): boolean {
+  return Boolean(
+    settings.accessKeyId?.trim() ||
+      settings.secretAccessKey?.trim() ||
+      settings.sessionToken?.trim(),
+  )
+}
+
+function hasConfigExplicitCredentials(config: Readonly<Record<string, unknown>>): boolean {
+  return Boolean(
+    config.credentialSource === 'tenant_integration' ||
+      (typeof config.accessKeyId === 'string' && config.accessKeyId.trim().length > 0) ||
+      (typeof config.secretAccessKey === 'string' && config.secretAccessKey.trim().length > 0),
+  )
+}
+
 export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSettings, S3StorageConfig> =
   defineStorageDriver<S3StorageSettings, S3StorageConfig>({
     contractVersion: STORAGE_DRIVER_CONTRACT_VERSION,
@@ -237,13 +254,21 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
           : ''
       const configAuthMode =
         typeof context.config.authMode === 'string' ? context.config.authMode.trim() : ''
+      const configEndpoint =
+        typeof context.config.endpoint === 'string' ? context.config.endpoint.trim() : ''
       const effectivePrefix =
         typeof merged.credentialsEnvPrefix === 'string' ? merged.credentialsEnvPrefix.trim() : ''
       const effectiveAuthMode =
         typeof merged.authMode === 'string' ? merged.authMode.trim() : ''
       const hasAccessKey = typeof merged.accessKeyId === 'string' && merged.accessKeyId.trim().length > 0
+      const usedSettingsStaticKeys =
+        !hasConfigExplicitCredentials(context.config) &&
+        !configPrefix &&
+        !configAuthMode &&
+        hasSettingsStaticCredentials(context.settings)
       const bucket = typeof merged.bucket === 'string' ? merged.bucket.trim() : ''
       const bucketPolicy = { defaultBucket: context.settings.bucket }
+      const endpointPolicy = { defaultEndpoint: context.settings.endpoint }
 
       // At `configured` stage, inspect only caller/partition-supplied fields so
       // deployment-level settings.authMode does not pre-empt tenant Marketplace
@@ -265,6 +290,12 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
               'S3 bucket override is not allowed with operator credentials.',
             )
           }
+          if (configEndpoint && !isEndpointAllowedForOperatorCredentials('s3', configEndpoint, env, endpointPolicy)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              'S3 endpoint override is not allowed with operator credentials.',
+            )
+          }
         }
         if (authModeToCheck === 'ambient') {
           if (!isAmbientAuthAllowed('s3', env)) {
@@ -279,11 +310,32 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
               'S3 bucket override is not allowed with operator credentials.',
             )
           }
+          if (configEndpoint && !isEndpointAllowedForOperatorCredentials('s3', configEndpoint, env, endpointPolicy)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              'S3 endpoint override is not allowed with operator credentials.',
+            )
+          }
+        }
+        if (context.stage === 'resolved' && usedSettingsStaticKeys) {
+          if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, env, bucketPolicy)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              'S3 bucket override is not allowed with operator credentials.',
+            )
+          }
+          if (configEndpoint && !isEndpointAllowedForOperatorCredentials('s3', configEndpoint, env, endpointPolicy)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              'S3 endpoint override is not allowed with operator credentials.',
+            )
+          }
         }
         if (context.stage === 'resolved' && !hasAccessKey && !effectivePrefix) {
           if (
             !isAmbientAuthAllowed('s3', env) ||
-            (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, env, bucketPolicy))
+            (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, env, bucketPolicy)) ||
+            (configEndpoint && !isEndpointAllowedForOperatorCredentials('s3', configEndpoint, env, endpointPolicy))
           ) {
             throw new StorageDriverError(
               'permission_denied',
@@ -312,6 +364,7 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
         scope: context.scope,
         stage: context.stage,
         operatorDefaultBucket: context.settings.bucket,
+        operatorDefaultEndpoint: context.settings.endpoint,
         env,
       })
     },
@@ -320,9 +373,31 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
     },
     create({ settings, rawConfig }, host) {
       const merged = mergeS3SettingsAndConfig(settings, rawConfig)
+      const isScoped = Boolean(host.scope || merged.organizationId || merged.tenantId)
       if (host.scope && !merged.organizationId && !merged.tenantId) {
         merged.organizationId = host.scope.organizationId
         merged.tenantId = host.scope.tenantId
+      }
+      const usedSettingsStaticKeys =
+        !hasConfigExplicitCredentials(rawConfig) &&
+        !(typeof rawConfig.credentialsEnvPrefix === 'string' && rawConfig.credentialsEnvPrefix.trim().length > 0) &&
+        !(typeof rawConfig.authMode === 'string' && rawConfig.authMode.trim().length > 0) &&
+        hasSettingsStaticCredentials(settings)
+      if (isScoped && host.isSuperAdmin !== true && usedSettingsStaticKeys) {
+        const bucket = typeof merged.bucket === 'string' ? merged.bucket.trim() : ''
+        const configEndpoint = typeof rawConfig.endpoint === 'string' ? rawConfig.endpoint.trim() : ''
+        if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, host.env, { defaultBucket: settings.bucket })) {
+          throw new StorageDriverError(
+            'permission_denied',
+            'S3 bucket override is not allowed with operator credentials.',
+          )
+        }
+        if (configEndpoint && !isEndpointAllowedForOperatorCredentials('s3', configEndpoint, host.env, { defaultEndpoint: settings.endpoint })) {
+          throw new StorageDriverError(
+            'permission_denied',
+            'S3 endpoint override is not allowed with operator credentials.',
+          )
+        }
       }
       if (host.isSuperAdmin === true && merged.credentialSource !== 'tenant_integration') {
         merged.credentialSource = 'operator'
@@ -330,6 +405,7 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
       return new S3StorageDriver({
         ...merged,
         ...(settings.bucket ? { operatorDefaultBucket: settings.bucket } : {}),
+        ...(settings.endpoint ? { operatorDefaultEndpoint: settings.endpoint } : {}),
         env: host.env,
       })
     },

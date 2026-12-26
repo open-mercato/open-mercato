@@ -404,7 +404,7 @@ export function readCloudflareR2SettingsFromEnv(
   const rawAllowedBuckets = rawAllowedBucketParts.length > 0 ? rawAllowedBucketParts.join(',') : undefined
   return {
     accountId: env.OM_STORAGE_R2_ACCOUNT_ID?.trim() || undefined,
-    bucket: env.OM_STORAGE_R2_BUCKET?.trim() || undefined,
+    bucket: env.OM_STORAGE_R2_BUCKET?.trim() || env.OM_STORAGE_CLOUDFLARE_R2_BUCKET?.trim() || undefined,
     accessKeyId: env.OM_STORAGE_R2_ACCESS_KEY_ID?.trim() || undefined,
     secretAccessKey: env.OM_STORAGE_R2_SECRET_ACCESS_KEY?.trim() || undefined,
     sessionToken: env.OM_STORAGE_R2_SESSION_TOKEN?.trim() || undefined,

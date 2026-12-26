@@ -2,6 +2,7 @@ import type { AttachmentStorageValidationContext } from '@open-mercato/core/modu
 import {
   isAmbientAuthAllowed,
   isBucketAllowedForOperatorCredentials,
+  isEndpointAllowedForOperatorCredentials,
   readAllowedCredentialPrefixes,
 } from '@open-mercato/shared/lib/storage/storage-host'
 import { s3StorageConfigurationSchema, tenantS3AuthenticationSchema } from '../data/validators'
@@ -9,6 +10,7 @@ import { assertStaticallySafeS3Endpoint } from './endpoint-safety'
 
 export type S3StorageValidationContext = AttachmentStorageValidationContext & {
   readonly operatorDefaultBucket?: string
+  readonly operatorDefaultEndpoint?: string
   readonly env?: Record<string, string | undefined>
 }
 
@@ -26,9 +28,12 @@ export function validateS3StorageConfiguration(context: S3StorageValidationConte
       return false
     }
   }
-  const hasAccessKey = Boolean(config.accessKeyId)
-  const hasSecretKey = Boolean(config.secretAccessKey)
-  if (hasAccessKey !== hasSecretKey) return false
+  const hasRawAccessKey = config.accessKeyId !== undefined
+  const hasRawSecretKey = config.secretAccessKey !== undefined
+  const hasAccessKey = typeof config.accessKeyId === 'string' && config.accessKeyId.trim().length > 0
+  const hasSecretKey = typeof config.secretAccessKey === 'string' && config.secretAccessKey.trim().length > 0
+  if (hasRawAccessKey !== hasRawSecretKey || hasAccessKey !== hasSecretKey) return false
+  if ((hasRawAccessKey && !hasAccessKey) || (hasRawSecretKey && !hasSecretKey)) return false
   if (config.credentialsEnvPrefix && (hasAccessKey || hasSecretKey || config.sessionToken)) return false
   if (config.authMode === 'ambient' && (hasAccessKey || config.credentialsEnvPrefix || config.sessionToken)) return false
   if (config.sessionToken && !hasAccessKey) return false
@@ -46,19 +51,24 @@ export function validateS3StorageConfiguration(context: S3StorageValidationConte
   const isScoped = Boolean(context.scope || config.tenantId || config.organizationId)
   const isOperatorAuthorized = config.credentialSource === 'operator'
   const bucketPolicyOptions = { defaultBucket: context.operatorDefaultBucket }
+  const endpointPolicyOptions = { defaultEndpoint: context.operatorDefaultEndpoint }
 
   if (config.credentialsEnvPrefix) {
+    const prefix = config.credentialsEnvPrefix.trim()
     if (isScoped && !isOperatorAuthorized) {
-      if (!readAllowedCredentialPrefixes('s3', env).includes(config.credentialsEnvPrefix.trim())) {
+      if (!readAllowedCredentialPrefixes('s3', env).includes(prefix)) {
         return false
       }
       if (config.bucket && !isBucketAllowedForOperatorCredentials('s3', config.bucket, env, bucketPolicyOptions)) {
         return false
       }
+      if (config.endpoint && !isEndpointAllowedForOperatorCredentials('s3', config.endpoint, env, endpointPolicyOptions)) {
+        return false
+      }
     }
     if (
-      !env[`${config.credentialsEnvPrefix}_ACCESS_KEY_ID`]
-      || !env[`${config.credentialsEnvPrefix}_SECRET_ACCESS_KEY`]
+      !env[`${prefix}_ACCESS_KEY_ID`]?.trim()
+      || !env[`${prefix}_SECRET_ACCESS_KEY`]?.trim()
     ) {
       return false
     }
@@ -67,6 +77,9 @@ export function validateS3StorageConfiguration(context: S3StorageValidationConte
   if (config.authMode === 'ambient' && isScoped && !isOperatorAuthorized) {
     if (!isAmbientAuthAllowed('s3', env)) return false
     if (config.bucket && !isBucketAllowedForOperatorCredentials('s3', config.bucket, env, bucketPolicyOptions)) {
+      return false
+    }
+    if (config.endpoint && !isEndpointAllowedForOperatorCredentials('s3', config.endpoint, env, endpointPolicyOptions)) {
       return false
     }
   }
@@ -78,6 +91,7 @@ export function validateS3StorageConfiguration(context: S3StorageValidationConte
       if (
         !isAmbientAuthAllowed('s3', env)
         || !isBucketAllowedForOperatorCredentials('s3', config.bucket, env, bucketPolicyOptions)
+        || (config.endpoint && !isEndpointAllowedForOperatorCredentials('s3', config.endpoint, env, endpointPolicyOptions))
       ) {
         return false
       }

@@ -48,9 +48,18 @@ export interface StorageProviderCatalogEntry {
   readonly missingEnv: readonly StorageEnvHint[]
 }
 
+export interface StorageCredentialEnhancerContext {
+  readonly isSuperAdmin?: boolean
+  readonly env?: Record<string, string | undefined>
+  readonly defaultBucket?: string
+  readonly allowedBuckets?: readonly string[]
+  readonly defaultEndpoint?: string
+}
+
 export type StorageCredentialEnhancer = (
   config: Record<string, unknown>,
   scope: StorageDriverScope,
+  context?: StorageCredentialEnhancerContext,
 ) => Promise<Record<string, unknown>>
 
 export type LegacyStorageDriverFactory = (
@@ -244,7 +253,7 @@ export function readDefaultStorageBucket(
   env: Record<string, string | undefined> = process.env,
 ): string | undefined {
   const normalizedToken = driverKey.toUpperCase().replace(/[^A-Z0-9]+/g, '_')
-  const tokens = new Set<string>([normalizedToken, ...(PROVIDER_ENV_TOKEN_ALIASES[driverKey] ?? [])])
+  const tokens = new Set<string>([...(PROVIDER_ENV_TOKEN_ALIASES[driverKey] ?? []), normalizedToken])
   for (const token of tokens) {
     const raw = env[`OM_STORAGE_${token}_BUCKET`]?.trim()
     if (raw) return raw
@@ -254,6 +263,58 @@ export function readDefaultStorageBucket(
     if (legacyS3Bucket) return legacyS3Bucket
   }
   return undefined
+}
+
+export function readDefaultStorageEndpoint(
+  driverKey: string,
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const normalizedToken = driverKey.toUpperCase().replace(/[^A-Z0-9]+/g, '_')
+  const tokens = new Set<string>([...(PROVIDER_ENV_TOKEN_ALIASES[driverKey] ?? []), normalizedToken])
+  for (const token of tokens) {
+    const raw = env[`OM_STORAGE_${token}_ENDPOINT`]?.trim()
+    if (raw) return raw
+  }
+  if (driverKey === 's3') {
+    const legacyS3Endpoint = env.STORAGE_S3_ENDPOINT?.trim()
+    if (legacyS3Endpoint) return legacyS3Endpoint
+  }
+  return undefined
+}
+
+function normalizeEndpointForComparison(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    let path = parsed.pathname
+    while (path.length > 0 && path.charCodeAt(path.length - 1) === 47) path = path.slice(0, -1)
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${path}`
+  } catch {
+    let end = trimmed.length
+    while (end > 0 && trimmed.charCodeAt(end - 1) === 47) end -= 1
+    return trimmed.slice(0, end)
+  }
+}
+
+export function isEndpointAllowedForOperatorCredentials(
+  driverKey: string,
+  endpoint: string | null | undefined,
+  env: Record<string, string | undefined> = process.env,
+  options: { readonly defaultEndpoint?: string | null } = {},
+): boolean {
+  const trimmed = typeof endpoint === 'string' ? endpoint.trim() : ''
+  if (!trimmed) return true
+  const normalizedCandidate = normalizeEndpointForComparison(trimmed)
+  const configuredDefault = options.defaultEndpoint?.trim()
+  if (configuredDefault && normalizeEndpointForComparison(configuredDefault) === normalizedCandidate) {
+    return true
+  }
+  const envDefault = readDefaultStorageEndpoint(driverKey, env)
+  if (envDefault && normalizeEndpointForComparison(envDefault) === normalizedCandidate) {
+    return true
+  }
+  return false
 }
 
 export function isAmbientAuthAllowed(
@@ -751,8 +812,9 @@ export interface ResolveStorageProviderOptions {
   readonly partitionCode?: string
   readonly isSuperAdmin?: boolean
   /**
-   * @deprecated Persisted partition configs no longer bypass runtime security policies or elevate
-   * `host.isSuperAdmin`; restricted fields are re-checked against operator allowlists at build time.
+   * @deprecated earliest-removal=0.13.0 Persisted partition configs no longer bypass runtime
+   * security policies or elevate `host.isSuperAdmin`; restricted fields are re-checked against
+   * operator allowlists at build time.
    */
   readonly trustedPartitionConfig?: boolean
   readonly env?: Record<string, string | undefined>
@@ -777,15 +839,20 @@ function hasCredentialSourceField(config: Readonly<Record<string, unknown>>): st
   return null
 }
 
-function extractSettingsBucketPolicy(rawSettings: unknown): {
+function extractSettingsOperatorPolicy(rawSettings: unknown): {
   readonly defaultBucket?: string
   readonly allowedBuckets?: readonly string[]
+  readonly defaultEndpoint?: string
 } {
   if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) return {}
   const record = rawSettings as Record<string, unknown>
   const defaultBucket =
     typeof record.bucket === 'string' && record.bucket.trim().length > 0
       ? record.bucket.trim()
+      : undefined
+  const defaultEndpoint =
+    typeof record.endpoint === 'string' && record.endpoint.trim().length > 0
+      ? record.endpoint.trim()
       : undefined
   let allowedBuckets: string[] | undefined
   if (Array.isArray(record.allowedBuckets)) {
@@ -801,6 +868,7 @@ function extractSettingsBucketPolicy(rawSettings: unknown): {
   return {
     ...(defaultBucket ? { defaultBucket } : {}),
     ...(allowedBuckets && allowedBuckets.length > 0 ? { allowedBuckets } : {}),
+    ...(defaultEndpoint ? { defaultEndpoint } : {}),
   }
 }
 
@@ -812,6 +880,7 @@ function findRestrictedConfigViolation(
     readonly skipSecretKeyCheck?: boolean
     readonly defaultBucket?: string
     readonly allowedBuckets?: readonly string[]
+    readonly defaultEndpoint?: string
   },
   env: Record<string, string | undefined>,
 ): { readonly fieldKey: string; readonly message: string } | null {
@@ -844,6 +913,10 @@ function findRestrictedConfigViolation(
     restrictedKeys.add('bucket')
   }
 
+  if (requestsS3OperatorCredentials) {
+    restrictedKeys.add('endpoint')
+  }
+
   for (const fieldKey of restrictedKeys) {
     const rawVal = config[fieldKey]
     if (!isNonEmptyConfigValue(rawVal)) continue
@@ -871,6 +944,16 @@ function findRestrictedConfigViolation(
       }
     }
 
+    if (fieldKey === 'endpoint' && typeof rawVal === 'string') {
+      if (
+        isEndpointAllowedForOperatorCredentials(provider.driverKey, rawVal, env, {
+          defaultEndpoint: options.defaultEndpoint,
+        })
+      ) {
+        continue
+      }
+    }
+
     return {
       fieldKey,
       message: `Field "${fieldKey}" on storage provider "${provider.driverKey}" requires superadmin privileges or an operator-declared allowlist.`,
@@ -885,7 +968,11 @@ function assertConfigSecurityPolicies(
   config: Readonly<Record<string, unknown>>,
   options: ResolveStorageProviderOptions,
   env: Record<string, string | undefined>,
-  bucketPolicy: { readonly defaultBucket?: string; readonly allowedBuckets?: readonly string[] } = {},
+  operatorPolicy: {
+    readonly defaultBucket?: string
+    readonly allowedBuckets?: readonly string[]
+    readonly defaultEndpoint?: string
+  } = {},
 ): void {
   if (!options.skipSecretKeyCheck) {
     const secretKeys = findForbiddenStorageConfigSecretKeys(config)
@@ -903,8 +990,9 @@ function assertConfigSecurityPolicies(
     {
       isSuperAdmin: options.isSuperAdmin === true,
       skipSecretKeyCheck: options.skipSecretKeyCheck,
-      defaultBucket: bucketPolicy.defaultBucket,
-      allowedBuckets: bucketPolicy.allowedBuckets,
+      defaultBucket: operatorPolicy.defaultBucket,
+      allowedBuckets: operatorPolicy.allowedBuckets,
+      defaultEndpoint: operatorPolicy.defaultEndpoint,
     },
     env,
   )
@@ -954,8 +1042,8 @@ export async function resolveStorageProvider(
     // Edition gate BEFORE load(), settings(), or create()
     assertEditionAllowed(registration, env)
     const rawSettings = registration.settings(env)
-    const settingsBucketPolicy = extractSettingsBucketPolicy(rawSettings)
-    assertConfigSecurityPolicies(registration, rawInputConfig, options, env, settingsBucketPolicy)
+    const settingsOperatorPolicy = extractSettingsOperatorPolicy(rawSettings)
+    assertConfigSecurityPolicies(registration, rawInputConfig, options, env, settingsOperatorPolicy)
 
     const definition = await loadRegistrationDefinition(registration, env)
     const parsedSettings = definition.settingsSchema.safeParse(rawSettings)
@@ -989,7 +1077,13 @@ export async function resolveStorageProvider(
     let enhancedConfig: Record<string, unknown> = { ...rawInputConfig }
     const enhancer = options.credentialEnhancer ?? getHostState().credentialEnhancers.get(registration.driverKey)
     if (options.scope && enhancer) {
-      enhancedConfig = await enhancer(enhancedConfig, options.scope)
+      enhancedConfig = await enhancer(enhancedConfig, options.scope, {
+        isSuperAdmin: options.isSuperAdmin === true,
+        env,
+        defaultBucket: settingsOperatorPolicy.defaultBucket,
+        allowedBuckets: settingsOperatorPolicy.allowedBuckets,
+        defaultEndpoint: settingsOperatorPolicy.defaultEndpoint,
+      })
     }
 
     const resolvedAccepted = definition.validateConfig({
@@ -1065,7 +1159,10 @@ export async function resolveStorageProvider(
     let enhancedConfig = { ...rawInputConfig }
     const enhancer = options.credentialEnhancer ?? state.credentialEnhancers.get(canonicalKey)
     if (options.scope && enhancer) {
-      enhancedConfig = await enhancer(enhancedConfig, options.scope)
+      enhancedConfig = await enhancer(enhancedConfig, options.scope, {
+        isSuperAdmin: options.isSuperAdmin === true,
+        env,
+      })
     }
     return wrapLegacyDriverInstance(canonicalKey, legacyFactory(enhancedConfig))
   }
@@ -1103,8 +1200,8 @@ export function resolvePreloadedStorageProviderSync(
     assertEditionAllowed(registration, env)
     const rawConfig = options.config ? { ...options.config } : {}
     const rawSettings = registration.settings(env)
-    const settingsBucketPolicy = extractSettingsBucketPolicy(rawSettings)
-    assertConfigSecurityPolicies(registration, rawConfig, options, env, settingsBucketPolicy)
+    const settingsOperatorPolicy = extractSettingsOperatorPolicy(rawSettings)
+    assertConfigSecurityPolicies(registration, rawConfig, options, env, settingsOperatorPolicy)
     const state = getHostState()
     const definition = state.loadedDefinitions.get(registration.driverKey)
     if (!definition) {
@@ -1293,18 +1390,30 @@ export async function validatePartitionProviderConfig(
   }
 
   const registration = findRegistration(manifest.storageProviders, entry.driverKey)
-  const settingsBucketPolicy =
-    registration && !(registration.edition === 'enterprise' && !isEnterpriseStorageEnabled(env))
-      ? extractSettingsBucketPolicy(registration.settings(env))
-      : {}
+  let settingsOperatorPolicy: ReturnType<typeof extractSettingsOperatorPolicy> = {}
+  if (registration && !(registration.edition === 'enterprise' && !isEnterpriseStorageEnabled(env))) {
+    try {
+      settingsOperatorPolicy = extractSettingsOperatorPolicy(registration.settings(env))
+    } catch (err) {
+      const message = isStorageDriverError(err) ? err.message : 'Invalid storage provider configuration.'
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_PROVIDER_CONFIG',
+        error: message,
+        fieldErrors: { configJson: message },
+      }
+    }
+  }
 
   const restrictedViolation = findRestrictedConfigViolation(
     entry,
     rawConfig,
     {
       isSuperAdmin: options.isSuperAdmin === true,
-      defaultBucket: settingsBucketPolicy.defaultBucket,
-      allowedBuckets: settingsBucketPolicy.allowedBuckets,
+      defaultBucket: settingsOperatorPolicy.defaultBucket,
+      allowedBuckets: settingsOperatorPolicy.allowedBuckets,
+      defaultEndpoint: settingsOperatorPolicy.defaultEndpoint,
     },
     env,
   )

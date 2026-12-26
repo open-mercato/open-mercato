@@ -11,9 +11,11 @@ import {
 } from '../storage-driver'
 import {
   getStorageProviderCatalog,
+  readDefaultStorageBucket,
   registerLegacyStorageDriver,
   registerStorageCredentialEnhancer,
   resetStorageHostForTests,
+  resolvePreloadedStorageProviderSync,
   resolveStorageProvider,
   validatePartitionProviderConfig,
 } from '../storage-host'
@@ -413,5 +415,158 @@ describe('storage-host', () => {
         config: { credentialsEnvPrefix: 'OM_BACKUP_S3', bucket: 'operator-backup-bucket' },
       }),
     ).rejects.toMatchObject({ code: 'permission_denied' })
+
+    // Alternate-case credentialSource and non-string authMode are rejected with 403
+    const altCaseSource = await validatePartitionProviderConfig(
+      's3',
+      { CredentialSource: 'operator', bucket: 'operator-backup-bucket' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(altCaseSource).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+
+    const nonStringAuthMode = await validatePartitionProviderConfig(
+      's3',
+      { authMode: ['ambient'], bucket: 'operator-backup-bucket' },
+      { isSuperAdmin: false, env: s3Env },
+    )
+    expect(nonStringAuthMode).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+
+    // S3 operator endpoint override is rejected unless matching operator default endpoint or isSuperAdmin
+    const endpointDenied = await validatePartitionProviderConfig(
+      's3',
+      {
+        credentialsEnvPrefix: 'TEAM_S3',
+        bucket: 'team-bucket',
+        endpoint: 'https://attacker.example.com',
+      },
+      {
+        isSuperAdmin: false,
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'team-bucket',
+        },
+      },
+    )
+    expect(endpointDenied).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    expect(endpointDenied.fieldErrors?.['configJson.endpoint']).toBeTruthy()
+
+    const endpointMatchesOperator = await validatePartitionProviderConfig(
+      's3',
+      {
+        credentialsEnvPrefix: 'TEAM_S3',
+        bucket: 'team-bucket',
+        endpoint: 'https://s3-operator.example.com/',
+      },
+      {
+        isSuperAdmin: false,
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'team-bucket',
+          STORAGE_S3_ENDPOINT: 'https://s3-operator.example.com',
+        },
+      },
+    )
+    expect(endpointMatchesOperator).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
+
+    await expect(
+      resolveStorageProvider('s3', {
+        env: {
+          ...s3Env,
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'TEAM_S3',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'team-bucket',
+        },
+        trustedPartitionConfig: true,
+        config: {
+          credentialsEnvPrefix: 'TEAM_S3',
+          bucket: 'team-bucket',
+          endpoint: 'https://attacker.example.com',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+
+    // Sync resolver refuses persisted restricted fields even when trustedPartitionConfig: true
+    expect(() =>
+      resolvePreloadedStorageProviderSync('s3', {
+        env: s3Env,
+        trustedPartitionConfig: true,
+        config: { authMode: 'ambient', bucket: 'operator-backup-bucket' },
+      }),
+    ).toThrow(/requires superadmin privileges/)
+    expect(() =>
+      resolvePreloadedStorageProviderSync('s3', {
+        env: s3Env,
+        trustedPartitionConfig: true,
+        config: { credentialsEnvPrefix: 'OM_BACKUP_S3', bucket: 'operator-backup-bucket' },
+      }),
+    ).toThrow(/requires superadmin privileges/)
+  })
+
+  it('returns 400 INVALID_PROVIDER_CONFIG when registration.settings() throws and respects OM_STORAGE_R2_BUCKET precedence', async () => {
+    expect(
+      readDefaultStorageBucket('cloudflare-r2', {
+        OM_STORAGE_R2_BUCKET: 'canonical-r2-bucket',
+        OM_STORAGE_CLOUDFLARE_R2_BUCKET: 'fallback-r2-bucket',
+      }),
+    ).toBe('canonical-r2-bucket')
+    expect(
+      readDefaultStorageBucket('cloudflare-r2', {
+        OM_STORAGE_CLOUDFLARE_R2_BUCKET: 'fallback-r2-bucket',
+      }),
+    ).toBe('fallback-r2-bucket')
+
+    const brokenSettingsReg = defineStorageProviderRegistration({
+      packageMetadata: {
+        name: '@open-mercato/enterprise-storage-gcs',
+        openMercato: {
+          storageDriver: {
+            contractVersion: 1,
+            id: 'open-mercato/gcs',
+            driverKey: 'gcs',
+            mode: 'remote',
+            edition: 'enterprise',
+            credentialModes: ['workload_identity'],
+          },
+        },
+      },
+      load: async () =>
+        defineStorageDriver({
+          contractVersion: 1,
+          id: 'open-mercato/gcs',
+          driverKey: 'gcs',
+          mode: 'remote',
+          edition: 'enterprise',
+          capabilities: {
+            streamingUpload: true,
+            streamingDownload: true,
+            conditionalCreateOnly: true,
+            signedUrls: true,
+            listObjects: true,
+            pendingUploadCleanup: true,
+          },
+          settingsSchema: { safeParse: (v) => ({ success: true, data: v }) },
+          configSchema: { safeParse: (v) => ({ success: true, data: v as Record<string, unknown> }) },
+          validateConfig: () => true,
+          create: () => makeDummyInstance('gcs', 'open-mercato/gcs'),
+        }),
+      settings: () => {
+        throw new Error('Malformed GCS settings JSON')
+      },
+    })
+    registerStorageProviderManifest([brokenSettingsReg])
+
+    const res = await validatePartitionProviderConfig(
+      'gcs',
+      { bucket: 'any-bucket' },
+      { env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' } },
+    )
+    expect(res).toMatchObject({
+      ok: false,
+      status: 400,
+      code: 'INVALID_PROVIDER_CONFIG',
+      error: 'Invalid storage provider configuration.',
+    })
+    expect(res.error).not.toContain('Malformed GCS settings JSON')
   })
 })

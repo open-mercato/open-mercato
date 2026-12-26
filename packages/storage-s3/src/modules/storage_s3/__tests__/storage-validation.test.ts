@@ -115,6 +115,39 @@ it('rejects unallowlisted scoped ambient auth, omitted keys, and credentialsEnvP
     scope,
     config: { bucket: 'other-bucket', credentialsEnvPrefix: 'OM_TEST_STORAGE', ...scope },
   })).toBe(false)
+
+  // Attacker endpoint override is rejected under operator credentials unless matching operatorDefaultEndpoint
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: {
+      bucket: 'example',
+      endpoint: 'https://attacker.example.com',
+      credentialsEnvPrefix: 'OM_TEST_STORAGE',
+      ...scope,
+    },
+  })).toBe(false)
+
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    operatorDefaultEndpoint: 'https://s3-operator.example.com',
+    config: {
+      bucket: 'example',
+      endpoint: 'https://s3-operator.example.com/',
+      credentialsEnvPrefix: 'OM_TEST_STORAGE',
+      ...scope,
+    },
+  })).toBe(true)
+
+  // Whitespace-only direct keys fail validation
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    config: { bucket: 'example', accessKeyId: '   ', secretAccessKey: 'test-secret' },
+  })).toBe(false)
 })
 
 it.each([

@@ -29,6 +29,7 @@ import {
 import {
   isAmbientAuthAllowed,
   isBucketAllowedForOperatorCredentials,
+  isEndpointAllowedForOperatorCredentials,
   readAllowedCredentialPrefixes,
 } from '@open-mercato/shared/lib/storage/storage-host'
 import type {
@@ -80,6 +81,8 @@ export type S3DriverConfig = {
   credentialSource?: 'operator' | 'tenant_integration'
   /** Optional operator-configured default bucket from deployment settings */
   operatorDefaultBucket?: string
+  /** Optional operator-configured default endpoint from deployment settings */
+  operatorDefaultEndpoint?: string
   /** Optional operator-configured bucket allowlist */
   allowedBuckets?: readonly string[]
   /** Optional env map override for credentialsEnvPrefix resolution */
@@ -256,7 +259,7 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
   constructor(config: Record<string, unknown>) {
     const cfg = config as S3DriverConfig
     const env = cfg.env ?? process.env
-    this.bucket = cfg.bucket
+    this.bucket = typeof cfg.bucket === 'string' ? cfg.bucket.trim() : cfg.bucket
     this.endpoint = cfg.endpoint
     this.pathPrefix = normalizeS3PathPrefix(cfg.pathPrefix)
     this.scope = cfg.organizationId && cfg.tenantId
@@ -298,6 +301,9 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
       defaultBucket: cfg.operatorDefaultBucket,
       allowedBuckets: cfg.allowedBuckets,
     }
+    const endpointPolicyOptions = {
+      defaultEndpoint: cfg.operatorDefaultEndpoint,
+    }
 
     let credentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | undefined
 
@@ -309,10 +315,16 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
             '[internal] Ambient AWS credentials are not allowed for scoped S3 storage',
           )
         }
-        if (cfg.bucket && !isBucketAllowedForOperatorCredentials('s3', cfg.bucket, env, bucketPolicyOptions)) {
+        if (!this.bucket || !isBucketAllowedForOperatorCredentials('s3', this.bucket, env, bucketPolicyOptions)) {
           throw new StorageDriverError(
             'permission_denied',
             '[internal] S3 bucket is not allowed with operator credentials',
+          )
+        }
+        if (cfg.endpoint && !isEndpointAllowedForOperatorCredentials('s3', cfg.endpoint, env, endpointPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 endpoint override is not allowed with operator credentials',
           )
         }
       }
@@ -324,10 +336,16 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
             '[internal] S3 credentialsEnvPrefix requires superadmin privileges or an operator-declared allowlist',
           )
         }
-        if (cfg.bucket && !isBucketAllowedForOperatorCredentials('s3', cfg.bucket, env, bucketPolicyOptions)) {
+        if (!this.bucket || !isBucketAllowedForOperatorCredentials('s3', this.bucket, env, bucketPolicyOptions)) {
           throw new StorageDriverError(
             'permission_denied',
             '[internal] S3 bucket is not allowed with operator credentials',
+          )
+        }
+        if (cfg.endpoint && !isEndpointAllowedForOperatorCredentials('s3', cfg.endpoint, env, endpointPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 endpoint override is not allowed with operator credentials',
           )
         }
       }
@@ -341,7 +359,13 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
         )
       }
       credentials = { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }
-    } else if (directAccessKeyId && directSecretAccessKey) {
+    } else if (cfg.accessKeyId !== undefined || cfg.secretAccessKey !== undefined) {
+      if (!directAccessKeyId || !directSecretAccessKey) {
+        throw new StorageDriverError(
+          'invalid_config',
+          '[internal] S3 requires both non-blank accessKeyId and secretAccessKey',
+        )
+      }
       credentials = {
         accessKeyId: directAccessKeyId,
         secretAccessKey: directSecretAccessKey,
@@ -360,7 +384,9 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
     } else if (isScoped && !isOperatorAuthorized) {
       if (
         !isAmbientAuthAllowed('s3', env) ||
-        (cfg.bucket && !isBucketAllowedForOperatorCredentials('s3', cfg.bucket, env, bucketPolicyOptions))
+        !this.bucket ||
+        !isBucketAllowedForOperatorCredentials('s3', this.bucket, env, bucketPolicyOptions) ||
+        (cfg.endpoint && !isEndpointAllowedForOperatorCredentials('s3', cfg.endpoint, env, endpointPolicyOptions))
       ) {
         throw new StorageDriverError(
           'permission_denied',

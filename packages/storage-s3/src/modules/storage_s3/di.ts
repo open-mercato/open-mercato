@@ -10,6 +10,7 @@ import {
 import {
   isAmbientAuthAllowed,
   isBucketAllowedForOperatorCredentials,
+  isEndpointAllowedForOperatorCredentials,
   readAllowedCredentialPrefixes,
   registerStorageCredentialEnhancer,
   registerStorageProviderMetadata,
@@ -57,7 +58,17 @@ registerExternalStorageDriver('s3', (config: Record<string, unknown>) => {
 function registerCredentialEnhancer(
   resolveCredentials: (scope: { tenantId: string; organizationId: string }) => Promise<Record<string, unknown> | null>,
 ) {
-  const enhancer: StorageCredentialEnhancer = async (config, scope) => {
+  const enhancer: StorageCredentialEnhancer = async (config, scope, context) => {
+    const env = context?.env ?? process.env
+    const isSuperAdmin = context?.isSuperAdmin === true
+    const bucketPolicy = {
+      defaultBucket: context?.defaultBucket,
+      allowedBuckets: context?.allowedBuckets,
+    }
+    const endpointPolicy = {
+      defaultEndpoint: context?.defaultEndpoint,
+    }
+
     const rawCredentialSource = config.credentialSource
     if (rawCredentialSource !== undefined && rawCredentialSource !== 'tenant_integration') {
       throw new StorageDriverError(
@@ -78,20 +89,29 @@ function registerCredentialEnhancer(
     }
 
     const bucket = typeof sanitizedConfig.bucket === 'string' ? sanitizedConfig.bucket.trim() : undefined
+    const endpoint = typeof sanitizedConfig.endpoint === 'string' ? sanitizedConfig.endpoint.trim() : undefined
 
     if (sanitizedConfig.credentialsEnvPrefix !== undefined && sanitizedConfig.credentialsEnvPrefix !== null && sanitizedConfig.credentialsEnvPrefix !== '') {
       const prefix = typeof sanitizedConfig.credentialsEnvPrefix === 'string' ? sanitizedConfig.credentialsEnvPrefix.trim() : ''
-      if (!prefix || !readAllowedCredentialPrefixes('s3', process.env).includes(prefix)) {
-        throw new StorageDriverError(
-          'permission_denied',
-          '[internal] S3 credentialsEnvPrefix requires superadmin privileges or an operator-declared allowlist',
-        )
-      }
-      if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, process.env)) {
-        throw new StorageDriverError(
-          'permission_denied',
-          '[internal] S3 bucket override is not allowed with operator credentials',
-        )
+      if (!isSuperAdmin) {
+        if (!prefix || !readAllowedCredentialPrefixes('s3', env).includes(prefix)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 credentialsEnvPrefix requires superadmin privileges or an operator-declared allowlist',
+          )
+        }
+        if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, env, bucketPolicy)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 bucket override is not allowed with operator credentials',
+          )
+        }
+        if (endpoint && !isEndpointAllowedForOperatorCredentials('s3', endpoint, env, endpointPolicy)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 endpoint override is not allowed with operator credentials',
+          )
+        }
       }
       return scopedConfig
     }
@@ -99,17 +119,25 @@ function registerCredentialEnhancer(
     if (sanitizedConfig.authMode !== undefined && sanitizedConfig.authMode !== null && sanitizedConfig.authMode !== '') {
       const authMode = typeof sanitizedConfig.authMode === 'string' ? sanitizedConfig.authMode.trim() : ''
       if (authMode === 'ambient') {
-        if (!isAmbientAuthAllowed('s3', process.env)) {
-          throw new StorageDriverError(
-            'permission_denied',
-            '[internal] Ambient AWS credentials are not allowed for scoped S3 storage',
-          )
-        }
-        if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, process.env)) {
-          throw new StorageDriverError(
-            'permission_denied',
-            '[internal] S3 bucket override is not allowed with operator credentials',
-          )
+        if (!isSuperAdmin) {
+          if (!isAmbientAuthAllowed('s3', env)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              '[internal] Ambient AWS credentials are not allowed for scoped S3 storage',
+            )
+          }
+          if (bucket && !isBucketAllowedForOperatorCredentials('s3', bucket, env, bucketPolicy)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              '[internal] S3 bucket override is not allowed with operator credentials',
+            )
+          }
+          if (endpoint && !isEndpointAllowedForOperatorCredentials('s3', endpoint, env, endpointPolicy)) {
+            throw new StorageDriverError(
+              'permission_denied',
+              '[internal] S3 endpoint override is not allowed with operator credentials',
+            )
+          }
         }
         return scopedConfig
       }
@@ -119,12 +147,21 @@ function registerCredentialEnhancer(
           '[internal] Unsupported authMode for scoped S3 storage',
         )
       }
-      if (sanitizedConfig.accessKeyId && sanitizedConfig.secretAccessKey) {
-        return scopedConfig
-      }
     }
 
-    if (sanitizedConfig.accessKeyId) return scopedConfig
+    const hasRawAccessKey = sanitizedConfig.accessKeyId !== undefined
+    const hasRawSecretKey = sanitizedConfig.secretAccessKey !== undefined
+    if (hasRawAccessKey || hasRawSecretKey) {
+      const validAccessKey = typeof sanitizedConfig.accessKeyId === 'string' && sanitizedConfig.accessKeyId.trim().length > 0
+      const validSecretKey = typeof sanitizedConfig.secretAccessKey === 'string' && sanitizedConfig.secretAccessKey.trim().length > 0
+      if (!validAccessKey || !validSecretKey) {
+        throw new StorageDriverError(
+          'invalid_config',
+          '[internal] S3 requires both non-blank accessKeyId and secretAccessKey',
+        )
+      }
+      return scopedConfig
+    }
     let creds: Record<string, unknown> | null
     try {
       creds = await resolveCredentials(scope)

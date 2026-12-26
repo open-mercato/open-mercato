@@ -145,6 +145,50 @@ describe('S3StorageDriver', () => {
         },
       })).toThrow(/bucket is not allowed with operator credentials/)
 
+      // Allowlisted prefix with blank bucket or attacker endpoint is also refused
+      expect(() => new S3StorageDriver({
+        bucket: '   ',
+        region: 'eu-central-1',
+        credentialsEnvPrefix: 'OPPFX',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        env: {
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPPFX',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'test-bucket',
+          OPPFX_ACCESS_KEY_ID: 'OP_AKID',
+          OPPFX_SECRET_ACCESS_KEY: 'OP_SECRET',
+        },
+      })).toThrow(/bucket is not allowed with operator credentials/)
+
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        credentialsEnvPrefix: 'OPPFX',
+        endpoint: 'https://attacker.example.com',
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        env: {
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPPFX',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'test-bucket',
+          OPPFX_ACCESS_KEY_ID: 'OP_AKID',
+          OPPFX_SECRET_ACCESS_KEY: 'OP_SECRET',
+        },
+      })).toThrow(/endpoint override is not allowed with operator credentials/)
+
+      // Partial or whitespace accessKeyId / secretAccessKey fail closed instead of falling back to default AWS chain
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        accessKeyId: 'AKID_ONLY',
+      })).toThrow(/both non-blank accessKeyId and secretAccessKey/)
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        secretAccessKey: 'SECRET_ONLY',
+      })).toThrow(/both non-blank accessKeyId and secretAccessKey/)
+      expect(() => new S3StorageDriver({
+        ...BASE_CONFIG,
+        accessKeyId: '   ',
+        secretAccessKey: 'SECRET',
+      })).toThrow(/both non-blank accessKeyId and secretAccessKey/)
+
       expect(S3Client).not.toHaveBeenCalled()
     })
 
