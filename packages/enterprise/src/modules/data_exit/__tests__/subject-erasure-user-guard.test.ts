@@ -17,9 +17,11 @@ import { POST as batchPreviewPost } from '../api/subjects/erasure/batch/preview/
 import { POST as batchSubmitPost } from '../api/subjects/erasure/batch/route'
 import { POST as approvalPreviewPost } from '../api/runs/[id]/approval-preview/route'
 import { POST as approvePost } from '../api/runs/[id]/approve/route'
+import { POST as cancelPost } from '../api/runs/[id]/cancel/route'
 import { POST as rejectPost } from '../api/runs/[id]/reject/route'
 import { POST as retryPost } from '../api/runs/[id]/retry/route'
-import type { DataExitRun } from '../data/entities'
+import { executeSubjectErasure } from '../lib/subjectErasureExecutor'
+import type { DataExitRun, DataExitRunItem } from '../data/entities'
 import type { DataExitSubjectActor } from '../../../lib/data-exit-subject-contract'
 
 jest.mock('../lib/subjectAudit', () => ({
@@ -41,6 +43,8 @@ const SECOND_ORG_ADMIN_ID = '00000000-0000-4000-8000-000000000102'
 const SUPERADMIN_ACTOR_ID = '00000000-0000-4000-8000-000000000103'
 const MIXED_ROLE_ADMIN_ID = '00000000-0000-4000-8000-000000000104'
 const SUPERADMIN_API_KEY_ID = '00000000-0000-4000-8000-000000000105'
+const UNOWNED_API_KEY_ID = '00000000-0000-4000-8000-000000000106'
+const DEMOTED_GLOBAL_USER_ID = '00000000-0000-4000-8000-000000000107'
 
 const TARGET_SUPERADMIN_IN_ORG_A = '00000000-0000-4000-8000-000000000201'
 const TARGET_SUPERADMIN_ORGLESS = '00000000-0000-4000-8000-000000000202'
@@ -89,6 +93,11 @@ function createGuardHarness(options: {
   const now = new Date('2026-12-26T15:00:00.000Z')
   const users = new Map<string, UserFixture>()
   const defaultUsers: UserFixture[] = [
+    { id: ORG_ADMIN_ID, tenantId: TENANT_A, organizationId: ORG_A },
+    { id: SECOND_ORG_ADMIN_ID, tenantId: TENANT_A, organizationId: ORG_A },
+    { id: SUPERADMIN_ACTOR_ID, tenantId: TENANT_A, organizationId: null, directSuperAdmin: true },
+    { id: MIXED_ROLE_ADMIN_ID, tenantId: TENANT_A, organizationId: ORG_A },
+    { id: DEMOTED_GLOBAL_USER_ID, tenantId: null, organizationId: null },
     { id: TARGET_SUPERADMIN_IN_ORG_A, tenantId: TENANT_A, organizationId: ORG_A, directSuperAdmin: true },
     { id: TARGET_SUPERADMIN_ORGLESS, tenantId: TENANT_A, organizationId: null, roleSuperAdmin: true },
     { id: TARGET_USER_ORG_A, tenantId: TENANT_A, organizationId: ORG_A },
@@ -111,6 +120,9 @@ function createGuardHarness(options: {
         { id: ORG_A_CHILD, ancestorIds: [ORG_A] },
         { id: ORG_B, ancestorIds: [] },
       ]
+    }
+    if (sql.includes('from api_keys') && (params?.[0] === SUPERADMIN_API_KEY_ID || params?.[0] === UNOWNED_API_KEY_ID)) {
+      return [{ tenantId: TENANT_A, organizationId: ORG_A }]
     }
     return []
   })
@@ -203,6 +215,20 @@ function createGuardHarness(options: {
       }
       if (userId === `api_key:${SUPERADMIN_API_KEY_ID}`) {
         return { isSuperAdmin: true, features: ['*'], organizations: [ORG_A] }
+      }
+      if (userId === `api_key:${UNOWNED_API_KEY_ID}`) {
+        return {
+          isSuperAdmin: false,
+          features: ['data_exit.view', 'data_exit.subject_anonymize', 'data_exit.subject_delete'],
+          organizations: [ORG_A],
+        }
+      }
+      if (userId === DEMOTED_GLOBAL_USER_ID) {
+        return {
+          isSuperAdmin: false,
+          features: ['data_exit.view', 'data_exit.subject_anonymize'],
+          organizations: null,
+        }
       }
       if (userId === MIXED_ROLE_ADMIN_ID) {
         return {
@@ -624,7 +650,7 @@ describe('subject erasure auth:user target guards (#13877)', () => {
     ).resolves.toMatchObject({ planDigest: okPreview.planDigest })
   })
 
-  it('returns HTTP 403 with exact auth error message across all 7 data_exit erasure API routes', async () => {
+  it('returns HTTP 403 with exact auth error message across all 9 data_exit erasure API routes', async () => {
     const { container, em, service, runs, now } = createGuardHarness({ requireApproval: true })
     const orgAdminCtx = {
       auth: { sub: SECOND_ORG_ADMIN_ID, tenantId: TENANT_A, orgId: ORG_A, isApiKey: false },
@@ -763,6 +789,13 @@ describe('subject erasure auth:user target guards (#13877)', () => {
     )
     expect(resReject.status).toBe(403)
     expect(await resReject.json()).toMatchObject({ code: 'erasure_forbidden' })
+
+    const resCancel = await cancelPost(
+      new Request(`http://localhost/api/data_exit/runs/${RUN_ID}/cancel`, { method: 'POST' }),
+      { params: Promise.resolve({ id: RUN_ID }) },
+    )
+    expect(resCancel.status).toBe(403)
+    expect(await resCancel.json()).toMatchObject({ code: 'erasure_forbidden' })
   })
 
   it('prefers transaction-bound resolveFeatureOrganizationAccessWithEntityManager and deduplicates mixed-case UUIDs', async () => {
@@ -875,5 +908,186 @@ describe('subject erasure auth:user target guards (#13877)', () => {
         requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
       }),
     ).resolves.toEqual([])
+  })
+
+  it('verifies API-key submitting principal (never escalating to creator human ACL) and enforces actor own tenant on worker preflight', async () => {
+    const { container, em, service, runs } = createGuardHarness()
+
+    // Persisting submittedByActorId + submittedByIsApiKey on submitErasure
+    const apiKeyOperator = {
+      actorUserId: `api_key:${UNOWNED_API_KEY_ID}`,
+      isApiKey: true,
+      apiKeyOwnerUserId: null,
+      actorTenantId: TENANT_A,
+      actorOrganizationId: ORG_A,
+      allowedOrganizationIds: [ORG_A],
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      via: 'api' as const,
+    }
+    const keyPreview = await service.previewErasure(apiKeyOperator, {
+      mode: 'anonymize',
+      target: { subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_A }] },
+    })
+    const keySubmitted = await service.submitErasure(apiKeyOperator, {
+      mode: 'anonymize',
+      target: { subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_A }] },
+      planHash: keyPreview.planHash,
+      confirmationText: keyPreview.confirmationPhrase,
+    })
+    const storedKeyRun = runs.get(keySubmitted.runId)
+    expect(storedKeyRun?.requestedByUserId).toBeNull()
+    expect(storedKeyRun?.subjectRequest).toMatchObject({
+      submittedByActorId: `api_key:${UNOWNED_API_KEY_ID}`,
+      submittedByIsApiKey: true,
+    })
+
+    // Unowned static API key succeeds in worker preflight for in-org non-superadmin, blocks superadmin/other-org
+    await expect(
+      verifyWorkerAuthUserErasureTargets({
+        container,
+        em,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        requestedByUserId: null,
+        submittedByActorId: `api_key:${UNOWNED_API_KEY_ID}`,
+        submittedByIsApiKey: true,
+        approvedByUserId: null,
+        subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_A }],
+        requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+      }),
+    ).resolves.toEqual([])
+
+    await expect(
+      verifyWorkerAuthUserErasureTargets({
+        container,
+        em,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        requestedByUserId: null,
+        submittedByActorId: `api_key:${UNOWNED_API_KEY_ID}`,
+        submittedByIsApiKey: true,
+        approvedByUserId: null,
+        subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_B }],
+        requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+      }),
+    ).resolves.toHaveLength(1)
+
+    // Superadmin-created API key MUST be evaluated as API key (not creator's superadmin human ACL) -> blocked on superadmin target
+    const escalatedKeyBlockers = await verifyWorkerAuthUserErasureTargets({
+      container,
+      em,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      requestedByUserId: SUPERADMIN_ACTOR_ID,
+      submittedByActorId: `api_key:${SUPERADMIN_API_KEY_ID}`,
+      submittedByIsApiKey: true,
+      approvedByUserId: null,
+      subjects: [{ kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A }],
+      requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+    })
+    expect(escalatedKeyBlockers).toHaveLength(1)
+
+    // Explicit actorTenantId: null MUST NOT fall back to target tenantId; demoted global user is blocked in worker preflight
+    await expect(
+      assertOperatorCanEraseAuthUserTargets({
+        container,
+        em,
+        operator: {
+          actorUserId: DEMOTED_GLOBAL_USER_ID,
+          actorTenantId: null,
+          actorOrganizationId: null,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+        },
+        subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_A }],
+      }),
+    ).rejects.toMatchObject({ code: 'not_found' })
+
+    const demotedGlobalBlockers = await verifyWorkerAuthUserErasureTargets({
+      container,
+      em,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      requestedByUserId: DEMOTED_GLOBAL_USER_ID,
+      submittedByActorId: DEMOTED_GLOBAL_USER_ID,
+      submittedByIsApiKey: false,
+      approvedByUserId: null,
+      subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_A }],
+      requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+    })
+    expect(demotedGlobalBlockers).toHaveLength(1)
+  })
+
+  it('re-runs verifyPreflightTargets on retry/recovery when partial dependant receipts exist but auth.users has not completed', async () => {
+    const { container, eraseSpy, now } = createGuardHarness()
+    const registry = buildRegistry()
+    const verifyPreflightTargets = jest.fn(async () => [
+      {
+        classId: 'auth.users',
+        moduleId: 'auth',
+        table: 'users',
+        count: 1,
+        reason: 'protected_principal' as const,
+        subject: { kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A },
+        retainedUntil: null,
+        canFallbackAnonymize: false,
+      },
+    ])
+
+    const run = {
+      id: RUN_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      kind: 'subject_anonymize',
+      erasurePolicy: 'strict',
+      status: 'incomplete',
+      requestedByUserId: ORG_ADMIN_ID,
+      createdAt: now,
+      startedAt: now,
+      planHash: 'stale-digest',
+    } as unknown as DataExitRun
+
+    const existingItems = [
+      {
+        strategyId: 'privacy:auth.users',
+        status: 'queued',
+        recordsDone: '0',
+        filesDone: 0,
+        errorCode: null,
+        erasureCheckpoint: null,
+      },
+    ] as unknown as DataExitRunItem[]
+
+    const result = await executeSubjectErasure(
+      {
+        run,
+        subjectRequest: { subjects: [{ kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A }] },
+        registry,
+        existingItems,
+        existingCheckpoint: {
+          version: 1,
+          via: 'api',
+          lockedSubjects: [{ kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A }],
+          escalatedSubjects: [],
+          touchedRefs: [],
+          deletedRefs: [],
+          anonymizedRefs: [],
+          filesToDelete: [],
+          receiptWatermark: 1,
+          cleanupWatermark: 0,
+          effectsStarted: true,
+          domainEffectsCommitted: false,
+          ownerReceipts: { lock: { 'lock-1': { locked: true } } },
+        },
+      },
+      { container, verifyPreflightTargets, now: () => now },
+    )
+
+    expect(verifyPreflightTargets).toHaveBeenCalledTimes(1)
+    expect(result.status).toBe('incomplete')
+    expect(result.errorCode).toBe('erasure_refused_preflight')
+    expect(result.blockers).toHaveLength(1)
+    expect(eraseSpy).not.toHaveBeenCalled()
   })
 })

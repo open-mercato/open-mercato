@@ -346,6 +346,8 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
               tenantId: run.tenantId,
               organizationId: run.organizationId ?? null,
               requestedByUserId: run.requestedByUserId ?? null,
+              submittedByActorId: subjectRequest?.submittedByActorId ?? null,
+              submittedByIsApiKey: subjectRequest?.submittedByIsApiKey,
               approvedByUserId: run.approvedByUserId ?? null,
               subjects: subjectRequest?.subjects,
               subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,

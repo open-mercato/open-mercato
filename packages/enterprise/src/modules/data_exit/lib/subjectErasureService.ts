@@ -187,7 +187,9 @@ function toStoredSubjectRequest(
     subjects?: Array<PrivacySubject & { maskedLabel?: string }>
     verifiedIdentifiers?: PrivacyIdentifier[]
   },
+  operator: Pick<DataExitSubjectOperator, 'actorUserId' | 'isApiKey'>,
 ): DataExitSubjectRequest {
+  const actorId = operator.actorUserId.trim()
   return {
     subjects: (target.subjects ?? []).map((entry) => {
       const safeLabel = sanitizeMaskedLabel(entry.maskedLabel)
@@ -196,6 +198,8 @@ function toStoredSubjectRequest(
     ...(target.verifiedIdentifiers && target.verifiedIdentifiers.length > 0
       ? { identifiers: target.verifiedIdentifiers }
       : {}),
+    submittedByActorId: actorId.length > 0 ? actorId : null,
+    submittedByIsApiKey: isApiKeyOperator(operator),
   }
 }
 
@@ -373,7 +377,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         organizationId: operator.organizationId,
         mode: input.mode,
         erasurePolicy: policy,
-        subjectRequest: toStoredSubjectRequest(input.target),
+        subjectRequest: toStoredSubjectRequest(input.target, operator),
         subjectKeys: freshPreview.subjectKeys,
         planHash: freshPreview.planDigest,
         reasonCode: input.reasonCode ?? 'dsr_art17_request',
@@ -582,7 +586,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
             organizationId: operator.organizationId,
             mode: input.mode,
             erasurePolicy: policy,
-            subjectRequest: toStoredSubjectRequest({ subjects: [subject] }),
+            subjectRequest: toStoredSubjectRequest({ subjects: [subject] }, operator),
             subjectKeys: fresh.subjectKeys,
             planHash: fresh.planDigest,
             reasonCode: input.reasonCode ?? 'dsr_art17_request',
@@ -993,10 +997,13 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         tenantId: operator.tenantId,
         organizationId: operator.organizationId,
         kind: 'subject',
-        subjectRequest: toStoredSubjectRequest({
-          subjects: input.subjects,
-          verifiedIdentifiers: input.identifiers,
-        }),
+        subjectRequest: toStoredSubjectRequest(
+          {
+            subjects: input.subjects,
+            verifiedIdentifiers: input.identifiers,
+          },
+          operator,
+        ),
         mode: 'plain',
         includeFiles,
         archivePassword: input.archivePassword ?? null,

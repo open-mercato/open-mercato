@@ -337,6 +337,12 @@ test('TC-DXERASURE-13877: org admin gets 403 erasing superadmin or out-of-org/or
     })
     expect(orgRejectRes.status()).toBe(403)
 
+    const orgCancelRes = await apiRequest(request, 'POST', `/api/data_exit/runs/${saRunId}/cancel`, {
+      token: approvalOrgAdmin.token,
+      data: {},
+    })
+    expect(orgCancelRes.status()).toBe(403)
+
     // Simulate incomplete state and verify org admin cannot retry the superadmin erasure run either
     await withClient((client) =>
       client.query("update data_exit_runs set status = 'incomplete' where id = $1", [saRunId]),

@@ -425,23 +425,40 @@ export async function executeSubjectErasure(
     Object.keys(checkpoint.ownerReceipts?.erase ?? {}).length ||
     Object.keys(checkpoint.ownerReceipts?.lock ?? {}).length,
   )
-  if (!hasOwnerReceipts && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0) {
-    const targetAuthBlockers = deps.verifyPreflightTargets ? await deps.verifyPreflightTargets() : []
+  const isFreshRun =
+    !hasOwnerReceipts && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0
+  const authUserRoots = ordered.roots.filter((dc) => dc.subjectKinds.includes('auth:user'))
+  const authUserRootPending =
+    authUserRoots.length > 0
+      ? authUserRoots.some((dc) => itemStates.get(strategyIdForClass(dc.id))?.status !== 'done')
+      : true
+
+  if (
+    !hasCoverageGap &&
+    deps.verifyPreflightTargets &&
+    (isFreshRun || (!checkpoint.domainEffectsCommitted && authUserRootPending))
+  ) {
+    const targetAuthBlockers = await deps.verifyPreflightTargets()
     if (targetAuthBlockers.length > 0) {
-      const effectsUncertain = checkpoint.effectsStarted === true
+      const effectsStarted = !isFreshRun || checkpoint.effectsStarted === true
+      const items = orderedItemArray()
       return {
-        status: effectsUncertain ? 'incomplete' : 'refused',
-        items: orderedItemArray(),
+        status: effectsStarted ? 'incomplete' : 'refused',
+        items,
         checkpoint,
-        scrubbedSubjectRequest: effectsUncertain ? null : scrubSubjectRequestPii(input.subjectRequest),
+        scrubbedSubjectRequest: effectsStarted ? null : scrubSubjectRequestPii(input.subjectRequest),
         report: null,
-        reportExpiresAt: effectsUncertain ? erasureReportExpiry(config, nowFn()) : null,
+        reportExpiresAt: effectsStarted ? erasureReportExpiry(config, nowFn()) : null,
         blockers: targetAuthBlockers,
         errorCode: 'erasure_refused_preflight',
-        totals: { deleted: 0, anonymized: 0, retained: 0, files: 0, records: 0 },
+        totals: effectsStarted
+          ? summarizeTotals(items, checkpoint)
+          : { deleted: 0, anonymized: 0, retained: 0, files: 0, records: 0 },
       }
     }
+  }
 
+  if (isFreshRun) {
     const preflight = await previewSubjectErasure(
       {
         container: deps.container,

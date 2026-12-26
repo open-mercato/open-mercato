@@ -1,5 +1,6 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   assertActorCanAccessUserTarget,
   assertActorCanModifySuperAdminUserTarget,
@@ -220,7 +221,10 @@ export async function assertOperatorCanEraseAuthUserTargets(
 
   const forkedEm = typeof input.em?.fork === 'function' ? input.em.fork() : null
   const guardEm = forkedEm ?? input.em
-  const actorTenantId = normalizeNullableString(input.operator.actorTenantId) ?? normalizeNullableString(input.operator.tenantId)
+  const actorTenantId =
+    input.operator.actorTenantId !== undefined
+      ? normalizeNullableString(input.operator.actorTenantId)
+      : normalizeNullableString(input.operator.tenantId)
   const actorOrganizationId =
     input.operator.actorOrganizationId !== undefined
       ? normalizeNullableString(input.operator.actorOrganizationId)
@@ -286,10 +290,61 @@ export async function assertOperatorCanEraseAuthUserTargets(
   }
 }
 
+type WorkerPrincipal = {
+  actorUserId: string
+  isApiKey: boolean
+}
+
+type ResolvedWorkerActorScope =
+  | { ok: true; tenantId: string | null; organizationId: string | null }
+  | { ok: false }
+
+async function resolveWorkerActorScope(
+  em: EntityManager,
+  principal: WorkerPrincipal,
+): Promise<ResolvedWorkerActorScope> {
+  const forked = typeof em?.fork === 'function' ? em.fork() : null
+  const queryEm = forked ?? em
+  if (principal.isApiKey) {
+    const trimmed = principal.actorUserId.trim()
+    const rawKeyId = trimmed.toLowerCase().startsWith(API_KEY_SUBJECT_PREFIX)
+      ? trimmed.slice(API_KEY_SUBJECT_PREFIX.length).trim()
+      : trimmed
+    if (!UUID_RE.test(rawKeyId)) return { ok: false }
+    const connection = typeof queryEm?.getConnection === 'function' ? queryEm.getConnection() : null
+    if (!connection || typeof connection.execute !== 'function') return { ok: false }
+    const rows = (await connection.execute(
+      'select tenant_id as "tenantId", organization_id as "organizationId" from api_keys where id = ? and deleted_at is null limit 1',
+      [rawKeyId],
+    )) as Array<{ tenantId?: string | null; organizationId?: string | null }>
+    const row = rows[0]
+    if (!row) return { ok: false }
+    return {
+      ok: true,
+      tenantId: normalizeNullableString(row.tenantId),
+      organizationId: normalizeNullableString(row.organizationId),
+    }
+  }
+
+  if (typeof queryEm?.findOne !== 'function') return { ok: false }
+  const user = await queryEm.findOne(
+    User,
+    { id: principal.actorUserId, deletedAt: null } as FilterQuery<User>,
+    { fields: ['id', 'tenantId', 'organizationId'] },
+  )
+  if (!user) return { ok: false }
+  return {
+    ok: true,
+    tenantId: normalizeNullableString((user as { tenantId?: string | null }).tenantId),
+    organizationId: normalizeNullableString((user as { organizationId?: string | null }).organizationId),
+  }
+}
+
 /**
- * Worker-side preflight TOCTOU guard: before locking or mutating any data,
- * re-verifies that the originating requester (and independent approver, when
- * present) is still authorized to erase every `auth:user` target — blocking
+ * Worker-side preflight TOCTOU guard: before locking or mutating any data (and
+ * on retries before `auth.users` completes), re-verifies that the exact
+ * submitting principal (API key or human requester) and any independent
+ * approver are still authorized to erase every `auth:user` target — blocking
  * targets promoted to superadmin or moved outside the caller's organizations
  * after submission/approval.
  */
@@ -299,6 +354,8 @@ export async function verifyWorkerAuthUserErasureTargets(input: {
   tenantId: string
   organizationId: string | null
   requestedByUserId: string | null
+  submittedByActorId?: string | null
+  submittedByIsApiKey?: boolean
   approvedByUserId: string | null
   subjects?: ReadonlyArray<Pick<PrivacySubject, 'kind' | 'id'>>
   subjectKeys?: readonly string[]
@@ -310,13 +367,24 @@ export async function verifyWorkerAuthUserErasureTargets(input: {
   })
   if (targetUserIds.length === 0) return []
 
-  const actorIds = Array.from(
-    new Set(
-      [input.requestedByUserId, input.approvedByUserId]
-        .map((id) => normalizeNullableString(id))
-        .filter((id): id is string => id !== null),
-    ),
-  )
+  const principals = new Map<string, WorkerPrincipal>()
+  const addPrincipal = (actorId: string | null | undefined, isApiKey: boolean) => {
+    const normalized = normalizeNullableString(actorId)
+    if (!normalized) return
+    const effectiveIsApiKey = isApiKey || normalized.toLowerCase().startsWith(API_KEY_SUBJECT_PREFIX)
+    const key = `${effectiveIsApiKey ? 'key' : 'user'}:${normalized.toLowerCase()}`
+    if (!principals.has(key)) {
+      principals.set(key, { actorUserId: normalized, isApiKey: effectiveIsApiKey })
+    }
+  }
+
+  const submittedActorId = normalizeNullableString(input.submittedByActorId)
+  if (submittedActorId) {
+    addPrincipal(submittedActorId, input.submittedByIsApiKey === true)
+  } else {
+    addPrincipal(input.requestedByUserId, false)
+  }
+  addPrincipal(input.approvedByUserId, false)
 
   const makeBlockers = (): SubjectErasurePreviewBlocker[] =>
     targetUserIds.map((id) => ({
@@ -331,15 +399,20 @@ export async function verifyWorkerAuthUserErasureTargets(input: {
       detailKey: 'data_exit.erasure.blockers.protectedPrincipal',
     }))
 
-  if (actorIds.length === 0) return makeBlockers()
+  if (principals.size === 0) return makeBlockers()
 
-  for (const actorUserId of actorIds) {
+  for (const principal of principals.values()) {
+    const actorScope = await resolveWorkerActorScope(input.em, principal)
+    if (!actorScope.ok) return makeBlockers()
     try {
       await assertOperatorCanEraseAuthUserTargets({
         container: input.container,
         em: input.em,
         operator: {
-          actorUserId,
+          actorUserId: principal.actorUserId,
+          isApiKey: principal.isApiKey,
+          actorTenantId: actorScope.tenantId,
+          actorOrganizationId: input.organizationId ?? actorScope.organizationId,
           tenantId: input.tenantId,
           organizationId: input.organizationId,
         },
