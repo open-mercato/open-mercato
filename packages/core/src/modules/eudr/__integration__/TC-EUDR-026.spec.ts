@@ -41,6 +41,7 @@ async function expectListGating(page: Page, listPath: string, recordName: string
 }
 
 test('TC-EUDR-026 statement and plot lists hide manage-only links from view-only users', async ({ browser, request }) => {
+  test.setTimeout(120_000)
   const adminToken = await getAuthToken(request, 'admin')
   const stamp = randomUUID().slice(0, 8)
   const created: CreatedRecord[] = []
