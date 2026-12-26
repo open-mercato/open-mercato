@@ -69,12 +69,16 @@ function registerCredentialEnhancer(
       defaultEndpoint: context?.defaultEndpoint,
     }
 
-    const rawCredentialSource = config.credentialSource
-    if (rawCredentialSource !== undefined && rawCredentialSource !== 'tenant_integration') {
-      throw new StorageDriverError(
-        'permission_denied',
-        '[internal] Partition S3 configuration cannot declare operator credentialSource',
-      )
+    for (const [key, value] of Object.entries(config)) {
+      if (value === undefined || value === null) continue
+      if (typeof value === 'string' && value.trim().length === 0) continue
+      const normalized = key.trim().toLowerCase().replace(/[_-]/g, '')
+      if (normalized === 'credentialsource' && (key !== 'credentialSource' || value !== 'tenant_integration')) {
+        throw new StorageDriverError(
+          'permission_denied',
+          '[internal] Partition S3 configuration cannot declare operator credentialSource',
+        )
+      }
     }
 
     const sanitizedConfig: Record<string, unknown> = { ...config }
@@ -86,6 +90,13 @@ function registerCredentialEnhancer(
       ...sanitizedConfig,
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
+    }
+    const operatorContextMeta: Record<string, unknown> = {
+      ...(isSuperAdmin ? { credentialSource: 'operator' } : {}),
+      ...(context?.env !== undefined ? { env: context.env } : {}),
+      ...(context?.defaultBucket ? { operatorDefaultBucket: context.defaultBucket } : {}),
+      ...(context?.allowedBuckets && context.allowedBuckets.length > 0 ? { allowedBuckets: context.allowedBuckets } : {}),
+      ...(context?.defaultEndpoint ? { operatorDefaultEndpoint: context.defaultEndpoint } : {}),
     }
 
     const bucket = typeof sanitizedConfig.bucket === 'string' ? sanitizedConfig.bucket.trim() : undefined
@@ -113,7 +124,7 @@ function registerCredentialEnhancer(
           )
         }
       }
-      return scopedConfig
+      return { ...scopedConfig, ...operatorContextMeta }
     }
 
     if (sanitizedConfig.authMode !== undefined && sanitizedConfig.authMode !== null && sanitizedConfig.authMode !== '') {
@@ -139,7 +150,7 @@ function registerCredentialEnhancer(
             )
           }
         }
-        return scopedConfig
+        return { ...scopedConfig, ...operatorContextMeta }
       }
       if (authMode !== 'access_keys') {
         throw new StorageDriverError(
@@ -175,7 +186,7 @@ function registerCredentialEnhancer(
     }
     if (!creds) {
       logger.debug('No marketplace credentials found for scope', { tenantId: scope.tenantId, organizationId: scope.organizationId })
-      return scopedConfig
+      return { ...scopedConfig, ...operatorContextMeta }
     }
     const tenantConfig = buildTenantS3DriverConfig(creds, scope, sanitizedConfig.bucket)
     if (!tenantConfig) {

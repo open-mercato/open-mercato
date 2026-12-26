@@ -11,6 +11,7 @@ import {
 } from '../storage-driver'
 import {
   getStorageProviderCatalog,
+  isEndpointAllowedForOperatorCredentials,
   readDefaultStorageBucket,
   registerLegacyStorageDriver,
   registerStorageCredentialEnhancer,
@@ -19,6 +20,7 @@ import {
   resolveStorageProvider,
   validatePartitionProviderConfig,
 } from '../storage-host'
+import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 
 function makeDummyInstance(key: string, providerId: string): StorageDriverInstance {
   return {
@@ -470,6 +472,63 @@ describe('storage-host', () => {
     )
     expect(endpointMatchesOperator).toMatchObject({ ok: true, canonicalDriverKey: 's3' })
 
+    // Query strings, fragments, userinfo, non-http(s) schemes, and malformed URLs fail closed
+    for (const smuggledEndpoint of [
+      'https://s3-operator.example.com/?x=1',
+      'https://s3-operator.example.com/#frag',
+      'https://user:pass@s3-operator.example.com',
+      'ftp://s3-operator.example.com',
+      'not-a-valid-url',
+    ]) {
+      expect(
+        isEndpointAllowedForOperatorCredentials('s3', smuggledEndpoint, {
+          STORAGE_S3_ENDPOINT: 'https://s3-operator.example.com',
+        }),
+      ).toBe(false)
+    }
+
+    // Legacy sync and enhancer-less async paths propagate scope, env, and superadmin provenance safely
+    const legacyCaptured: Array<Record<string, unknown>> = []
+    registerLegacyStorageDriver('legacy-s3-check', (cfg) => {
+      legacyCaptured.push(cfg)
+      return makeDummyInstance('legacy-s3-check', 'open-mercato/legacy-s3-check')
+    })
+    const testScope = { tenantId: 't-1', organizationId: 'o-1' }
+    const customEnv = { CUSTOM_FLAG: '1' }
+    resolvePreloadedStorageProviderSync('legacy-s3-check', {
+      scope: testScope,
+      env: customEnv,
+      config: { bucket: 'b1' },
+    })
+    expect(legacyCaptured.at(-1)).toMatchObject({
+      bucket: 'b1',
+      tenantId: 't-1',
+      organizationId: 'o-1',
+      env: customEnv,
+    })
+    expect(legacyCaptured.at(-1)?.credentialSource).toBeUndefined()
+
+    await resolveStorageProvider('legacy-s3-check', {
+      scope: testScope,
+      env: customEnv,
+      isSuperAdmin: true,
+      config: { bucket: 'b2' },
+    })
+    expect(legacyCaptured.at(-1)).toMatchObject({
+      bucket: 'b2',
+      tenantId: 't-1',
+      organizationId: 'o-1',
+      env: customEnv,
+      credentialSource: 'operator',
+    })
+
+    expect(() =>
+      resolvePreloadedStorageProviderSync('legacy-s3-check', {
+        scope: testScope,
+        config: { bucket: 'b1', tenantId: 'other-tenant', organizationId: 'o-1' },
+      }),
+    ).toThrow(/scope does not match/)
+
     await expect(
       resolveStorageProvider('s3', {
         env: {
@@ -556,17 +615,31 @@ describe('storage-host', () => {
     })
     registerStorageProviderManifest([brokenSettingsReg])
 
-    const res = await validatePartitionProviderConfig(
-      'gcs',
-      { bucket: 'any-bucket' },
-      { env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' } },
-    )
-    expect(res).toMatchObject({
-      ok: false,
-      status: 400,
-      code: 'INVALID_PROVIDER_CONFIG',
-      error: 'Invalid storage provider configuration.',
+    const reportedErrors: Array<{ error: unknown; context: unknown }> = []
+    const unregisterReporter = registerTelemetryErrorReporter((error, context) => {
+      reportedErrors.push({ error, context })
     })
-    expect(res.error).not.toContain('Malformed GCS settings JSON')
+    try {
+      const res = await validatePartitionProviderConfig(
+        'gcs',
+        { bucket: 'any-bucket' },
+        { env: { OM_ENABLE_ENTERPRISE_MODULES: 'true' } },
+      )
+      expect(res).toMatchObject({
+        ok: false,
+        status: 400,
+        code: 'INVALID_PROVIDER_CONFIG',
+        error: 'Invalid storage provider configuration.',
+      })
+      expect(res.error).not.toContain('Malformed GCS settings JSON')
+      expect(reportedErrors).toHaveLength(1)
+      expect(reportedErrors[0]?.context).toEqual({
+        module: 'storage',
+        code: 'storage.provider_settings_invalid',
+        attributes: { driverKey: 'gcs' },
+      })
+    } finally {
+      unregisterReporter()
+    }
   })
 })

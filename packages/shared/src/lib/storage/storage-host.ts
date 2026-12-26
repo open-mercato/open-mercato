@@ -9,6 +9,8 @@
  */
 import { parseBooleanWithDefault } from '../boolean'
 import { createLogger } from '../logger'
+import { parseCommaSeparatedList } from '../string'
+import { reportTelemetryError } from '../telemetry/runtime'
 import {
   DEFAULT_STORAGE_PROVIDER_ENV,
   STORAGE_DRIVER_CONTRACT_VERSION,
@@ -221,10 +223,8 @@ export function readAllowedCredentialPrefixes(
   const prefixes = new Set<string>()
   for (const token of tokens) {
     const raw = env[`OM_STORAGE_${token}_ALLOWED_CREDENTIAL_PREFIXES`]
-    if (!raw) continue
-    for (const part of raw.split(',')) {
-      const trimmed = part.trim()
-      if (trimmed) prefixes.add(trimmed)
+    for (const entry of parseCommaSeparatedList(raw)) {
+      prefixes.add(entry)
     }
   }
   return Object.freeze([...prefixes])
@@ -239,10 +239,8 @@ export function readAllowedStorageBuckets(
   const buckets = new Set<string>()
   for (const token of tokens) {
     const raw = env[`OM_STORAGE_${token}_ALLOWED_BUCKETS`]
-    if (!raw) continue
-    for (const part of raw.split(',')) {
-      const trimmed = part.trim()
-      if (trimmed) buckets.add(trimmed)
+    for (const entry of parseCommaSeparatedList(raw)) {
+      buckets.add(entry)
     }
   }
   return Object.freeze([...buckets])
@@ -282,18 +280,18 @@ export function readDefaultStorageEndpoint(
   return undefined
 }
 
-function normalizeEndpointForComparison(value: string): string {
+function normalizeEndpointForComparison(value: string): string | null {
   const trimmed = value.trim()
-  if (!trimmed) return ''
+  if (!trimmed || trimmed.includes('?') || trimmed.includes('#')) return null
   try {
     const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null
     let path = parsed.pathname
     while (path.length > 0 && path.charCodeAt(path.length - 1) === 47) path = path.slice(0, -1)
     return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${path}`
   } catch {
-    let end = trimmed.length
-    while (end > 0 && trimmed.charCodeAt(end - 1) === 47) end -= 1
-    return trimmed.slice(0, end)
+    return null
   }
 }
 
@@ -306,13 +304,20 @@ export function isEndpointAllowedForOperatorCredentials(
   const trimmed = typeof endpoint === 'string' ? endpoint.trim() : ''
   if (!trimmed) return true
   const normalizedCandidate = normalizeEndpointForComparison(trimmed)
+  if (!normalizedCandidate) return false
   const configuredDefault = options.defaultEndpoint?.trim()
-  if (configuredDefault && normalizeEndpointForComparison(configuredDefault) === normalizedCandidate) {
-    return true
+  if (configuredDefault) {
+    const normalizedDefault = normalizeEndpointForComparison(configuredDefault)
+    if (normalizedDefault && normalizedDefault === normalizedCandidate) {
+      return true
+    }
   }
   const envDefault = readDefaultStorageEndpoint(driverKey, env)
-  if (envDefault && normalizeEndpointForComparison(envDefault) === normalizedCandidate) {
-    return true
+  if (envDefault) {
+    const normalizedEnvDefault = normalizeEndpointForComparison(envDefault)
+    if (normalizedEnvDefault && normalizedEnvDefault === normalizedCandidate) {
+      return true
+    }
   }
   return false
 }
@@ -860,10 +865,7 @@ function extractSettingsOperatorPolicy(rawSettings: unknown): {
       .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       .map((item) => item.trim())
   } else if (typeof record.allowedBuckets === 'string' && record.allowedBuckets.trim().length > 0) {
-    allowedBuckets = record.allowedBuckets
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean)
+    allowedBuckets = parseCommaSeparatedList(record.allowedBuckets)
   }
   return {
     ...(defaultBucket ? { defaultBucket } : {}),
@@ -999,6 +1001,35 @@ function assertConfigSecurityPolicies(
   if (violation) {
     throw new StorageDriverError('permission_denied', violation.message)
   }
+}
+
+function prepareLegacyDriverConfig(
+  config: Readonly<Record<string, unknown>>,
+  options: ResolveStorageProviderOptions,
+): Record<string, unknown> {
+  const prepared: Record<string, unknown> = { ...config }
+  if (options.scope) {
+    const existingTenantId = typeof prepared.tenantId === 'string' ? prepared.tenantId.trim() : undefined
+    const existingOrgId = typeof prepared.organizationId === 'string' ? prepared.organizationId.trim() : undefined
+    if (
+      (existingTenantId && existingTenantId !== options.scope.tenantId) ||
+      (existingOrgId && existingOrgId !== options.scope.organizationId)
+    ) {
+      throw new StorageDriverError(
+        'scope_violation',
+        'Storage configuration scope does not match the active tenant or organization scope.',
+      )
+    }
+    prepared.tenantId = options.scope.tenantId
+    prepared.organizationId = options.scope.organizationId
+  }
+  if (options.env !== undefined && prepared.env === undefined) {
+    prepared.env = options.env
+  }
+  if (options.isSuperAdmin === true && prepared.credentialSource !== 'tenant_integration') {
+    prepared.credentialSource = 'operator'
+  }
+  return prepared
 }
 
 /**
@@ -1164,7 +1195,8 @@ export async function resolveStorageProvider(
         env,
       })
     }
-    return wrapLegacyDriverInstance(canonicalKey, legacyFactory(enhancedConfig))
+    const legacyConfig = prepareLegacyDriverConfig(enhancedConfig, options)
+    return wrapLegacyDriverInstance(canonicalKey, legacyFactory(legacyConfig))
   }
 
   throw new StorageDriverError(
@@ -1253,9 +1285,10 @@ export function resolvePreloadedStorageProviderSync(
       options,
       env,
     )
+    const legacyConfig = prepareLegacyDriverConfig(rawConfig, options)
     return {
       status: 'resolved',
-      driver: wrapLegacyDriverInstance(canonicalKey, legacyFactory(rawConfig)),
+      driver: wrapLegacyDriverInstance(canonicalKey, legacyFactory(legacyConfig)),
     }
   }
 
@@ -1395,6 +1428,11 @@ export async function validatePartitionProviderConfig(
     try {
       settingsOperatorPolicy = extractSettingsOperatorPolicy(registration.settings(env))
     } catch (err) {
+      reportTelemetryError(err, {
+        module: 'storage',
+        code: 'storage.provider_settings_invalid',
+        attributes: { driverKey: registration.driverKey },
+      })
       const message = isStorageDriverError(err) ? err.message : 'Invalid storage provider configuration.'
       return {
         ok: false,

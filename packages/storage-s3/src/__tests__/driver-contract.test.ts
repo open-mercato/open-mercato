@@ -200,6 +200,8 @@ import {
   getStorageProviderCatalog,
   registerLegacyStorageDriver,
   resetStorageHostForTests,
+  resolvePreloadedStorageProviderSync,
+  resolveStorageProvider,
 } from '@open-mercato/shared/lib/storage/storage-host'
 import { createStorageProviderService } from '@open-mercato/shared/lib/storage/storage-service'
 import { describeStorageDriverContract } from '@open-mercato/shared/lib/storage/testing'
@@ -616,6 +618,93 @@ describe('storageProviderService.forProvider("s3", { scope }) Marketplace creden
       })
       const downloaded = await client.getObject({ namespace: 'exports', key: uploaded.key })
       expect(downloaded.buffer.toString('utf8')).toBe('a,b\n1,2\n')
+    })
+
+    // Legacy S3 path with NO manifest registration: verify superadmin, options.env allowlists,
+    // non-superadmin refusal, and resolvePreloadedStorageProviderSync scope enforcement end-to-end
+    const emptyCredsScope = root.createScope().register({
+      integrationCredentialsService: asValue({ resolve: jest.fn(async () => null) }),
+    })
+    s3ClientConfigs.length = 0
+    const envOnly = {
+      ...baseEnv,
+      OPS_LEGACY_S3_ACCESS_KEY_ID: 'OPS_LEGACY_AK',
+      OPS_LEGACY_S3_SECRET_ACCESS_KEY: 'OPS_LEGACY_SK',
+    }
+    await runWithRequestScopeContainer(emptyCredsScope, async () => {
+      // Non-superadmin is refused across default chain, ambient, prefix, and sync preloaded path
+      await expect(
+        resolveStorageProvider('s3', {
+          scope,
+          env: envOnly,
+          config: { bucket: 'victim-bucket', region: 'eu-central-1' },
+        }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+      await expect(
+        resolveStorageProvider('s3', {
+          scope,
+          env: envOnly,
+          config: { authMode: 'ambient', bucket: 'victim-bucket', region: 'eu-central-1' },
+        }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+      await expect(
+        resolveStorageProvider('s3', {
+          scope,
+          env: envOnly,
+          config: { credentialsEnvPrefix: 'OPS_LEGACY_S3', bucket: 'victim-bucket', region: 'eu-central-1' },
+        }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+      expect(() =>
+        resolvePreloadedStorageProviderSync('s3', {
+          scope,
+          env: envOnly,
+          config: { bucket: 'victim-bucket', region: 'eu-central-1' },
+        }),
+      ).toThrow(/default AWS credential chain/)
+      expect(s3ClientConfigs).toHaveLength(0)
+
+      // Superadmin succeeds on legacy S3 path without env allowlists for ambient, prefix, and custom endpoint
+      const superAmbient = await resolveStorageProvider('s3', {
+        scope,
+        env: envOnly,
+        isSuperAdmin: true,
+        config: { authMode: 'ambient', bucket: 'ops-bucket', region: 'eu-central-1' },
+      })
+      expect(superAmbient.key).toBe('s3')
+      expect(s3ClientConfigs.at(-1)?.credentials).toBeUndefined()
+
+      const superPrefix = await resolveStorageProvider('s3', {
+        scope,
+        env: envOnly,
+        isSuperAdmin: true,
+        config: {
+          credentialsEnvPrefix: 'OPS_LEGACY_S3',
+          bucket: 'ops-bucket',
+          region: 'eu-central-1',
+          endpoint: 'https://93.184.216.34',
+        },
+      })
+      expect(superPrefix.key).toBe('s3')
+      expect(s3ClientConfigs.at(-1)?.credentials).toEqual({
+        accessKeyId: 'OPS_LEGACY_AK',
+        secretAccessKey: 'OPS_LEGACY_SK',
+      })
+
+      // Non-superadmin succeeds via supplied options.env allowlists (without mutating process.env)
+      const allowlistedLegacy = await resolveStorageProvider('s3', {
+        scope,
+        env: {
+          ...envOnly,
+          OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPS_LEGACY_S3',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'ops-bucket',
+        },
+        config: { credentialsEnvPrefix: 'OPS_LEGACY_S3', bucket: 'ops-bucket', region: 'eu-central-1' },
+      })
+      expect(allowlistedLegacy.key).toBe('s3')
+      expect(s3ClientConfigs.at(-1)?.credentials).toEqual({
+        accessKeyId: 'OPS_LEGACY_AK',
+        secretAccessKey: 'OPS_LEGACY_SK',
+      })
     })
   })
 

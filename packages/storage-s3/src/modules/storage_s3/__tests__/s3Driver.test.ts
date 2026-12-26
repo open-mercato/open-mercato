@@ -174,6 +174,28 @@ describe('S3StorageDriver', () => {
         },
       })).toThrow(/endpoint override is not allowed with operator credentials/)
 
+      // Query/fragment/userinfo variants of operator default endpoint are also rejected
+      for (const smuggledEndpoint of [
+        'https://s3-operator.example.com/?x=1',
+        'https://s3-operator.example.com/#frag',
+        'https://user:pass@s3-operator.example.com',
+      ]) {
+        expect(() => new S3StorageDriver({
+          ...BASE_CONFIG,
+          credentialsEnvPrefix: 'OPPFX',
+          endpoint: smuggledEndpoint,
+          operatorDefaultEndpoint: 'https://s3-operator.example.com',
+          organizationId: 'org-1',
+          tenantId: 'tenant-1',
+          env: {
+            OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES: 'OPPFX',
+            OM_STORAGE_S3_ALLOWED_BUCKETS: 'test-bucket',
+            OPPFX_ACCESS_KEY_ID: 'OP_AKID',
+            OPPFX_SECRET_ACCESS_KEY: 'OP_SECRET',
+          },
+        })).toThrow(/endpoint override is not allowed with operator credentials/)
+      }
+
       // Partial or whitespace accessKeyId / secretAccessKey fail closed instead of falling back to default AWS chain
       expect(() => new S3StorageDriver({
         ...BASE_CONFIG,

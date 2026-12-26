@@ -120,7 +120,7 @@ export interface StorageDriverHost {
   readonly namespace?: string
   /** Alias preserved for Attachment partition compatibility */
   readonly partitionCode?: string
-  /** True when caller is superadmin or resolving an already-validated persisted partition config. */
+  /** True only when the active caller has explicit superadmin privileges. */
   readonly isSuperAdmin?: boolean
 }
 
