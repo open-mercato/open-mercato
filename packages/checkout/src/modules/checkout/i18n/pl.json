@@ -113,6 +113,7 @@
   "checkout.common.enabled": "Włączone",
   "checkout.common.flash.deleted": "Usunięto",
   "checkout.common.flash.saved": "Zapisano",
+  "checkout.common.flash.savedWithRounding": "Zapisano. Kwoty zaokrąglono do precyzji waluty: {changes}",
   "checkout.common.status.active": "Aktywny",
   "checkout.common.status.draft": "Szkic",
   "checkout.common.status.inactive": "Nieaktywny",
