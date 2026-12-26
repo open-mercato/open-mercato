@@ -29,6 +29,19 @@ export const features = [
 
 The generators collect these declarations into `modules.generated.ts`, making them available to admin UIs and DI services. Avoid introducing features dynamically at runtime—keep the list static so tooling can reason about permissions.
 
+### Feature dependencies (`dependsOn`)
+
+A feature declared as an object can list the features it needs in order to be useful:
+
+```ts
+export const features = [
+  { id: 'inventory.view', title: 'View inventory', module: 'inventory' },
+  { id: 'inventory.manage', title: 'Manage inventory', module: 'inventory', dependsOn: ['inventory.view'] },
+];
+```
+
+`dependsOn` is advisory. The role and user ACL editors show a warning when a grant set has a gap (for example `inventory.manage` without `inventory.view`), but the save still succeeds. Runtime checks ignore it: `requireFeatures` and `userHasAllFeatures` match each feature on its own, and granting `inventory.manage` does not grant `inventory.view`. If an action needs both features, list both in `requireFeatures` or check both in the handler. Background: [ACL dependency bundles spec](https://github.com/open-mercato/open-mercato/blob/main/.ai/specs/2026-05-27-acl-dependency-bundles.md).
+
 ## Using Feature Guards in Metadata
 
 Pages, layouts, and API handlers can declare access requirements through colocated metadata files (`page.meta.ts`, `<route>.meta.ts`, etc.) or by exporting `metadata` directly:
