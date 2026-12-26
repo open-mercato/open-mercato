@@ -41,6 +41,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
 import { isUnattendedWorkflowInitiator } from './unattended-initiator'
 import { isSubWorkflowUuid } from './sub-workflow-labels'
+import { isRunClosedToUserTasks } from './instance-status'
 import { reportErrorSafely } from './report-error-safely'
 import {
   ExternalRuntimeNotDeferrableError,
@@ -104,6 +105,7 @@ export function createActivityWorkerHandler(
         await fireTimer(em, container, {
           instanceId: payload.workflowInstanceId,
           stepInstanceId: payload.stepInstanceId,
+          branchInstanceId: payload.branchInstanceId,
           tenantId: payload.tenantId,
           organizationId: payload.organizationId,
           userId: payload.userId,
@@ -166,6 +168,7 @@ export function createActivityWorkerHandler(
           branchInstanceId: payload.branchInstanceId,
           phase: payload.phase,
           deadlineAt: payload.deadlineAt,
+          fireAt: payload.fireAt,
           tenantId: payload.tenantId,
           organizationId: payload.organizationId,
           userId: payload.userId,
@@ -860,6 +863,13 @@ export async function resumeParentAfterSubWorkflow(
     )
     return
   }
+  if (isRunClosedToUserTasks(parent.status)) {
+    logger.info(
+      'resume_subworkflow_parent skipped — parent is already in a terminal or compensating status',
+      { parentInstanceId, status: parent.status, parentStepId, childInstanceId },
+    )
+    return
+  }
   if (parent.status !== 'PAUSED') {
     // Parking transaction has not committed yet; retry before resuming.
     throw new Error(
@@ -925,27 +935,88 @@ export async function resumeParentAfterSubWorkflow(
 
   const { completeWorkflow } = await import('./workflow-executor')
 
-  const failParent = async (error: string): Promise<void> => {
-    const now = new Date()
-    activeStep.status = 'FAILED'
-    activeStep.errorData = { error }
-    activeStep.exitedAt = now
-    activeStep.updatedAt = now
-    await em.flush()
-    await completeWorkflow(em, container, parentInstanceId, 'FAILED', { error })
+  const failParent = async (
+    error: string,
+    failureEventData: Record<string, unknown>,
+  ): Promise<void> => {
+    const transactionalEm = em as EntityManager & {
+      isInTransaction?: () => boolean
+      transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
+    }
+    const run = async (trx: EntityManager): Promise<void> => {
+      const lockedParent = await trx.findOne(
+        WorkflowInstance,
+        { id: parentInstanceId, tenantId, organizationId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (!lockedParent || lockedParent.currentStepId !== parentStepId || lockedParent.status !== 'PAUSED') {
+        logger.info(
+          'resume_subworkflow_parent fail skipped — parent is no longer paused on the SUB_WORKFLOW step',
+          {
+            parentInstanceId,
+            parentStepId,
+            status: lockedParent?.status ?? null,
+            currentStepId: lockedParent?.currentStepId ?? null,
+            childInstanceId,
+          },
+        )
+        return
+      }
+
+      const lockedStep = await trx.findOne(
+        StepInstance,
+        {
+          id: parentStepInstanceId,
+          workflowInstanceId: parentInstanceId,
+          stepId: parentStepId,
+          stepType: 'SUB_WORKFLOW',
+          status: 'ACTIVE',
+          tenantId,
+          organizationId,
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (!lockedStep) {
+        logger.info(
+          'resume_subworkflow_parent fail skipped — SUB_WORKFLOW step instance is no longer active',
+          { parentInstanceId, parentStepId, parentStepInstanceId, childInstanceId },
+        )
+        return
+      }
+
+      await logWorkflowEvent(trx, {
+        workflowInstanceId: parentInstanceId,
+        stepInstanceId: parentStepInstanceId,
+        eventType: 'SUB_WORKFLOW_FAILED',
+        eventData: failureEventData,
+        tenantId,
+        organizationId,
+      })
+
+      const now = new Date()
+      lockedStep.status = 'FAILED'
+      lockedStep.errorData = { error }
+      lockedStep.exitedAt = now
+      lockedStep.updatedAt = now
+      await trx.flush()
+
+      await completeWorkflow(trx, container, parentInstanceId, 'FAILED', { error })
+    }
+
+    if (typeof transactionalEm.isInTransaction === 'function' && transactionalEm.isInTransaction()) {
+      await run(em)
+      return
+    }
+    if (typeof transactionalEm.transactional === 'function') {
+      await transactionalEm.transactional(run)
+      return
+    }
+    await run(em)
   }
 
   if (childStatus === 'FAILED') {
     const message = `Sub-workflow child ${childInstanceId} failed`
-    await logWorkflowEvent(em, {
-      workflowInstanceId: parentInstanceId,
-      stepInstanceId: parentStepInstanceId,
-      eventType: 'SUB_WORKFLOW_FAILED',
-      eventData: { childInstanceId, error: message },
-      tenantId,
-      organizationId,
-    })
-    await failParent(message)
+    await failParent(message, { childInstanceId, error: message })
     return
   }
 
@@ -978,15 +1049,7 @@ export async function resumeParentAfterSubWorkflow(
   const mapped = mapSubWorkflowOutput(childInstance.context || {}, outputMapping || {}, ioContract)
 
   if (mapped.error) {
-    await logWorkflowEvent(em, {
-      workflowInstanceId: parentInstanceId,
-      stepInstanceId: parentStepInstanceId,
-      eventType: 'SUB_WORKFLOW_FAILED',
-      eventData: { childInstanceId, reason: 'OUTPUT_VALIDATION', error: mapped.error },
-      tenantId,
-      organizationId,
-    })
-    await failParent(mapped.error)
+    await failParent(mapped.error, { childInstanceId, reason: 'OUTPUT_VALIDATION', error: mapped.error })
     return
   }
 

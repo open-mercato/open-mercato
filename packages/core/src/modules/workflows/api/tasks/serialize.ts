@@ -102,6 +102,7 @@ export function serializeUserTask(task: UserTask): SerializedUserTask {
     dueDate: toIso(task.dueDate),
     escalatedAt: toIso(task.escalatedAt),
     escalatedTo: task.escalatedTo ?? null,
+    remindersSent: task.remindersSent ?? null,
     completedBy: task.completedBy ?? null,
     completedAt: toIso(task.completedAt),
     comments: task.comments ?? null,

@@ -9,6 +9,7 @@ import { completeWorkflow } from '../workflow-executor'
 import { runTaskSlaJob } from '../task-sla'
 import { logWorkflowEvent } from '../event-logger'
 import { emitWorkflowsEvent } from '../../events'
+import { Migration20261226220000_workflows } from '../../migrations/Migration20261226220000_workflows'
 
 jest.mock('../../events', () => ({
   ...jest.requireActual<Record<string, unknown>>('../../events'),
@@ -178,5 +179,163 @@ describePostgres('persisted workflow task transitions', () => {
     expect(cancelledEvents).toEqual([
       expect.objectContaining({ eventData: expect.objectContaining({ taskId: pending.id, taskName: 'Review order' }) }),
     ])
+  })
+
+  test('claims task_sla reminders atomically in user_tasks.reminders_sent across concurrent deliveries without changing updatedAt', async () => {
+    const instance = await seedRun()
+    const task = await seedTask(instance, { assignedTo: randomUUID() })
+    const initialTask = await orm.em.fork().findOneOrFail(UserTask, { id: task.id, ...scope })
+    const initialUpdatedAtMs = initialTask.updatedAt.getTime()
+
+    const container = { resolve: () => ({ logWorkflowEvent }) } as unknown as AwilixContainer
+    const deadlineAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+    const fireAt1 = new Date(Date.now() + 30 * 60 * 1000).toISOString()
+    const fireAt2 = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+
+    jest.mocked(emitWorkflowsEvent).mockClear()
+
+    // Two concurrent deliveries for fireAt1 must fire exactly once.
+    const outcomes1 = await Promise.all([
+      runTaskSlaJob(orm.em.fork(), container, {
+        userTaskId: task.id,
+        stepInstanceId: task.stepInstanceId,
+        workflowInstanceId: instance.id,
+        phase: 'reminder',
+        deadlineAt,
+        fireAt: fireAt1,
+        ...scope,
+      }),
+      runTaskSlaJob(orm.em.fork(), container, {
+        userTaskId: task.id,
+        stepInstanceId: task.stepInstanceId,
+        workflowInstanceId: instance.id,
+        phase: 'reminder',
+        deadlineAt,
+        fireAt: fireAt1,
+        ...scope,
+      }),
+    ])
+
+    expect(outcomes1.sort()).toEqual(['noop', 'reminded'])
+    expect(emitWorkflowsEvent).toHaveBeenCalledTimes(1)
+
+    // A distinct second reminder (fireAt2) on the same task must still fire once even under concurrent delivery.
+    const outcomes2 = await Promise.all([
+      runTaskSlaJob(orm.em.fork(), container, {
+        userTaskId: task.id,
+        stepInstanceId: task.stepInstanceId,
+        workflowInstanceId: instance.id,
+        phase: 'reminder',
+        deadlineAt,
+        fireAt: fireAt2,
+        ...scope,
+      }),
+      runTaskSlaJob(orm.em.fork(), container, {
+        userTaskId: task.id,
+        stepInstanceId: task.stepInstanceId,
+        workflowInstanceId: instance.id,
+        phase: 'reminder',
+        deadlineAt,
+        fireAt: fireAt2,
+        ...scope,
+      }),
+    ])
+
+    expect(outcomes2.sort()).toEqual(['noop', 'reminded'])
+    expect(emitWorkflowsEvent).toHaveBeenCalledTimes(2)
+
+    const refreshed = await orm.em.fork().findOneOrFail(UserTask, { id: task.id, ...scope })
+    expect(Object.keys(refreshed.remindersSent ?? {}).sort()).toEqual([fireAt1, fireAt2].sort())
+    // updated_at must stay untouched so optimistic locking on /reassign never sees false 409s.
+    expect(refreshed.updatedAt.getTime()).toBe(initialUpdatedAtMs)
+    expect(await orm.em.fork().count(WorkflowEvent, {
+      workflowInstanceId: instance.id,
+      eventType: 'USER_TASK_REMINDER_DUE',
+      ...scope,
+    })).toBe(2)
+  })
+
+  test('Migration20261226220000_workflows up -> down -> up round-trips user_tasks.reminders_sent cleanly on existing rows', async () => {
+    const collectMigrationSql = async (direction: 'up' | 'down'): Promise<string[]> => {
+      const migration = Object.create(
+        Migration20261226220000_workflows.prototype,
+      ) as Migration20261226220000_workflows
+      const statements: string[] = []
+      Object.defineProperty(migration, 'addSql', {
+        value: (sql: string) => {
+          statements.push(sql)
+        },
+      })
+      await migration[direction]()
+      return statements
+    }
+
+    const upSql = await collectMigrationSql('up')
+    const downSql = await collectMigrationSql('down')
+    expect(upSql.length).toBeGreaterThan(0)
+    expect(downSql.length).toBeGreaterThan(0)
+
+    const schema = `wf_mig_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+    const readColumn = async (trx: ReturnType<typeof orm.em.fork>) => {
+      const rows = await trx.getConnection().execute<Array<{ data_type: string; is_nullable: string }>>(
+        `select data_type, is_nullable
+           from information_schema.columns
+          where table_schema = ? and table_name = 'user_tasks' and column_name = 'reminders_sent'`,
+        [schema],
+        'all',
+        trx.getTransactionContext(),
+      )
+      return rows[0] ?? null
+    }
+
+    await orm.em.fork().transactional(async (trx) => {
+      const conn = trx.getConnection()
+      const ctx = trx.getTransactionContext()
+      await conn.execute(`create schema "${schema}"`, [], 'run', ctx)
+      await conn.execute(`set local search_path to "${schema}"`, [], 'run', ctx)
+      await conn.execute(
+        `create table user_tasks (like public.user_tasks including defaults)`,
+        [],
+        'run',
+        ctx,
+      )
+      await conn.execute(`alter table user_tasks drop column reminders_sent`, [], 'run', ctx)
+
+      // Seed a pre-migration row to prove additive up() preserves existing rows with null reminders_sent.
+      const existingTaskId = randomUUID()
+      await conn.execute(
+        `insert into user_tasks (id, workflow_instance_id, step_instance_id, task_name, status, assignee_kind, tenant_id, organization_id, created_at, updated_at)
+         values (?, ?, ?, 'Pre-migration task', 'PENDING', 'user', ?, ?, now(), now())`,
+        [existingTaskId, randomUUID(), randomUUID(), scope.tenantId, scope.organizationId],
+        'run',
+        ctx,
+      )
+
+      expect(await readColumn(trx)).toBeNull()
+
+      for (const sql of upSql) {
+        await conn.execute(sql, [], 'run', ctx)
+      }
+      expect(await readColumn(trx)).toEqual({ data_type: 'jsonb', is_nullable: 'YES' })
+      const afterUpRows = await conn.execute<Array<{ reminders_sent: unknown }>>(
+        `select reminders_sent from user_tasks where id = ?`,
+        [existingTaskId],
+        'all',
+        ctx,
+      )
+      expect(afterUpRows).toEqual([{ reminders_sent: null }])
+
+      for (const sql of downSql) {
+        await conn.execute(sql, [], 'run', ctx)
+      }
+      expect(await readColumn(trx)).toBeNull()
+
+      for (const sql of upSql) {
+        await conn.execute(sql, [], 'run', ctx)
+      }
+      expect(await readColumn(trx)).toEqual({ data_type: 'jsonb', is_nullable: 'YES' })
+
+      await conn.execute(`drop schema "${schema}" cascade`, [], 'run', ctx)
+    })
   })
 })

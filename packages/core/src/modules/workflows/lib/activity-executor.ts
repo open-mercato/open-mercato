@@ -74,6 +74,10 @@ import {
   WORKFLOW_ACTIVITIES_QUEUE_NAME,
   WORKFLOW_INVOKE_AGENT_QUEUE_NAME,
 } from './activity-queue-types'
+import {
+  resolveWorkflowActivitiesConcurrency,
+  resolveWorkflowInvokeAgentConcurrency,
+} from './worker-concurrency'
 import './activity-registry-bootstrap'
 import { bindActivityExecutor } from './activity-types'
 import { getActivityType } from './activity-registry'
@@ -390,7 +394,7 @@ function getActivityQueue(): Queue<WorkflowActivityJob> {
   if (!activityQueue) {
     activityQueue = createModuleQueue<WorkflowActivityJob>(
       WORKFLOW_ACTIVITIES_QUEUE_NAME,
-      { concurrency: parseInt(process.env.WORKFLOW_WORKER_CONCURRENCY || '5') },
+      { concurrency: resolveWorkflowActivitiesConcurrency() },
     )
   }
 
@@ -408,7 +412,7 @@ function getInvokeAgentQueue(): Queue<WorkflowActivityJob> {
   if (!invokeAgentQueue) {
     invokeAgentQueue = createModuleQueue<WorkflowActivityJob>(
       WORKFLOW_INVOKE_AGENT_QUEUE_NAME,
-      { concurrency: parseInt(process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY || '5', 10) },
+      { concurrency: resolveWorkflowInvokeAgentConcurrency() },
     )
   }
 

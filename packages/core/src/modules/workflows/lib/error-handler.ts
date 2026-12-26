@@ -19,7 +19,7 @@
  * handler that fails cannot schedule another handler.
  */
 
-import type { EntityManager } from '@mikro-orm/core'
+import { LockMode, type EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { WorkflowInstance } from '../data/entities'
 import { logWorkflowEvent } from './event-logger'
@@ -29,6 +29,7 @@ import { resolveErrorHandlerInitiatedBy } from './unattended-initiator'
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
 import type { WorkflowActivityJob, WorkflowActivityJobErrorHandler } from './activity-queue-types'
 import { WORKFLOW_ACTIVITIES_QUEUE_NAME } from './activity-queue-types'
+import { resolveWorkflowActivitiesConcurrency } from './worker-concurrency'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('workflows').child({ component: 'error-handler' })
@@ -107,6 +108,7 @@ export async function scheduleWorkflowErrorHandler(
     error: failure.error ?? null,
     contextSnapshot,
     depth: depth + 1,
+    retryCount: instance.retryCount ?? 0,
     tenantId: instance.tenantId,
     organizationId: instance.organizationId,
   }
@@ -114,7 +116,7 @@ export async function scheduleWorkflowErrorHandler(
   try {
     const { createModuleQueue } = await import('@open-mercato/queue')
     const queue = createModuleQueue<WorkflowActivityJob>(WORKFLOW_ACTIVITIES_QUEUE_NAME, {
-      concurrency: parseInt(process.env.WORKFLOW_WORKER_CONCURRENCY || '5'),
+      concurrency: resolveWorkflowActivitiesConcurrency(),
     })
     await queue.enqueue(job)
   } catch (error) {
@@ -139,62 +141,119 @@ export async function runWorkflowErrorHandler(
   container: AwilixContainer,
   payload: WorkflowActivityJobErrorHandler
 ): Promise<string | null> {
-  const failedInstance = await em.findOne(WorkflowInstance, {
-    id: payload.workflowInstanceId,
-    tenantId: payload.tenantId,
-    organizationId: payload.organizationId,
-  })
-  if (!failedInstance) {
-    logger.warn('Error handler job references an unknown instance', {
-      instanceId: payload.workflowInstanceId,
-    })
-    return null
+  const transactionalEm = em as EntityManager & {
+    transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
   }
-
-  assertTrustedEventTriggerIdentity(failedInstance)
+  const runInTx = <T>(cb: (trx: EntityManager) => Promise<T>): Promise<T> =>
+    typeof transactionalEm.transactional === 'function' ? transactionalEm.transactional(cb) : cb(em)
 
   const { startWorkflow, executeWorkflow } = await import('./workflow-executor')
 
-  const handlerInstance = await startWorkflow(em, {
-    workflowId: payload.handlerWorkflowId,
-    version: payload.handlerVersion,
-    initialContext: {
-      failedStepId: payload.failedStepId,
-      error: payload.error,
-      contextSnapshot: payload.contextSnapshot,
-    },
-    metadata: {
-      initiatedBy: resolveErrorHandlerInitiatedBy(
-        failedInstance.metadata?.initiatedBy,
-        payload.workflowInstanceId,
-      ),
-      labels: {
-        errorHandlerForInstanceId: payload.workflowInstanceId,
+  const startResult = await runInTx(async (trx) => {
+    const failedInstance = await trx.findOne(
+      WorkflowInstance,
+      {
+        id: payload.workflowInstanceId,
+        tenantId: payload.tenantId,
+        organizationId: payload.organizationId,
       },
-      errorHandler: {
-        depth: payload.depth,
-        forInstanceId: payload.workflowInstanceId,
-        forStepId: payload.failedStepId ?? undefined,
-      },
-    },
-    tenantId: payload.tenantId,
-    organizationId: payload.organizationId,
-  }, container)
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
+    if (!failedInstance) {
+      logger.warn('Error handler job references an unknown instance', {
+        instanceId: payload.workflowInstanceId,
+      })
+      return null
+    }
 
-  await logWorkflowEvent(em, {
-    workflowInstanceId: payload.workflowInstanceId,
-    eventType: 'ERROR_HANDLER_STARTED',
-    eventData: {
-      handlerInstanceId: handlerInstance.id,
-      handlerWorkflowId: payload.handlerWorkflowId,
-      failedStepId: payload.failedStepId,
-      depth: payload.depth,
-    },
-    tenantId: payload.tenantId,
-    organizationId: payload.organizationId,
+    assertTrustedEventTriggerIdentity(failedInstance)
+
+    const attemptKey = String(
+      typeof payload.retryCount === 'number' && Number.isFinite(payload.retryCount)
+        ? payload.retryCount
+        : (failedInstance.retryCount ?? 0),
+    )
+    const existingRuns = failedInstance.metadata?.errorHandlerRuns ?? {}
+    const existingHandlerId = existingRuns[attemptKey]
+    if (typeof existingHandlerId === 'string' && existingHandlerId.length > 0) {
+      logger.info('Workflow error handler already started for this failure attempt; reusing existing handler', {
+        instanceId: payload.workflowInstanceId,
+        attemptKey,
+        handlerInstanceId: existingHandlerId,
+      })
+      return { handlerInstanceId: existingHandlerId, created: false }
+    }
+
+    const canDeferLifecycleEvents =
+      typeof (trx as { getContext?: unknown }).getContext === 'function'
+
+    const handlerInstance = await startWorkflow(trx, {
+      workflowId: payload.handlerWorkflowId,
+      version: payload.handlerVersion,
+      initialContext: {
+        failedStepId: payload.failedStepId,
+        error: payload.error,
+        contextSnapshot: payload.contextSnapshot,
+      },
+      metadata: {
+        initiatedBy: resolveErrorHandlerInitiatedBy(
+          failedInstance.metadata?.initiatedBy,
+          payload.workflowInstanceId,
+        ),
+        labels: {
+          errorHandlerForInstanceId: payload.workflowInstanceId,
+        },
+        errorHandler: {
+          depth: payload.depth,
+          forInstanceId: payload.workflowInstanceId,
+          forStepId: payload.failedStepId ?? undefined,
+        },
+      },
+      ...(canDeferLifecycleEvents ? { deferLifecycleEventsUntilCommit: true } : {}),
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+    }, container)
+
+    failedInstance.metadata = {
+      ...(failedInstance.metadata || {}),
+      errorHandlerRuns: {
+        ...existingRuns,
+        [attemptKey]: handlerInstance.id,
+      },
+    }
+    failedInstance.updatedAt = new Date()
+    await trx.flush()
+
+    await logWorkflowEvent(trx, {
+      workflowInstanceId: payload.workflowInstanceId,
+      eventType: 'ERROR_HANDLER_STARTED',
+      eventData: {
+        handlerInstanceId: handlerInstance.id,
+        handlerWorkflowId: payload.handlerWorkflowId,
+        failedStepId: payload.failedStepId,
+        depth: payload.depth,
+      },
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+    })
+
+    return { handlerInstanceId: handlerInstance.id, created: true }
   })
 
-  await executeWorkflow(em, container, handlerInstance.id)
+  if (!startResult) return null
 
-  return handlerInstance.id
+  try {
+    await executeWorkflow(em, container, startResult.handlerInstanceId, { initialExecutionOnly: true })
+  } catch (error) {
+    if (!startResult.created && (error as { code?: string })?.code === 'INSTANCE_NOT_FOUND') {
+      logger.info('Existing workflow error handler instance no longer exists; skipping stale replay', {
+        instanceId: payload.workflowInstanceId,
+        handlerInstanceId: startResult.handlerInstanceId,
+      })
+      return startResult.handlerInstanceId
+    }
+    throw error
+  }
+
+  return startResult.handlerInstanceId
 }

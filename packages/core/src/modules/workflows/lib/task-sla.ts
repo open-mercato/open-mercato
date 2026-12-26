@@ -86,6 +86,7 @@ export function computeTaskSlaSchedule(options: {
   const entries: TaskSlaScheduleEntry[] = []
   const invalidOffsets: string[] = []
 
+  const seenReminderFireAt = new Set<string>()
   for (const reminder of options.reminders ?? []) {
     const offset = reminder?.offset
     if (typeof offset !== 'string' || !offset.length) continue
@@ -102,9 +103,13 @@ export function computeTaskSlaSchedule(options: {
     const remindAtMs = deadlineMs - offsetMs
     if (remindAtMs <= nowMs || remindAtMs >= deadlineMs) continue
 
+    const fireAt = new Date(remindAtMs).toISOString()
+    if (seenReminderFireAt.has(fireAt)) continue
+    seenReminderFireAt.add(fireAt)
+
     entries.push({
       phase: 'reminder',
-      fireAt: new Date(remindAtMs).toISOString(),
+      fireAt,
       delayMs: remindAtMs - nowMs,
     })
   }
@@ -200,9 +205,82 @@ export interface RunTaskSlaJobOptions {
   branchInstanceId?: string | null
   phase: TaskSlaPhase
   deadlineAt: string
+  /** Scheduled ISO timestamp of this SLA job; uniquely identifies a reminder slot on a multi-reminder task. */
+  fireAt?: string
   tenantId: string
   organizationId: string
   userId?: string
+}
+
+type SqlConnectionLike = {
+  execute: (sql: string, params?: unknown[], method?: 'all' | 'get' | 'run', ctx?: unknown) => Promise<unknown>
+}
+
+type SqlCapableEntityManager = EntityManager & {
+  getConnection?: () => SqlConnectionLike
+  getTransactionContext?: () => unknown
+}
+
+/**
+ * Atomically claim one reminder slot (`reminderKey`) in `user_tasks.reminders_sent`
+ * without touching `updated_at` so reminder delivery never triggers spurious 409
+ * optimistic-lock conflicts on concurrent `/reassign` requests.
+ */
+async function claimTaskReminder(
+  em: EntityManager,
+  task: UserTask,
+  reminderKey: string,
+  sentAt: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  const scopedEm = em as SqlCapableEntityManager
+  if (typeof scopedEm.getConnection === 'function') {
+    const ctx = typeof scopedEm.getTransactionContext === 'function'
+      ? scopedEm.getTransactionContext()
+      : undefined
+    const rows = await scopedEm.getConnection().execute(
+      `update user_tasks
+          set reminders_sent = coalesce(reminders_sent, '{}'::jsonb) || jsonb_build_object(?::text, ?::text)
+        where id = ?
+          and tenant_id = ?
+          and organization_id = ?
+          and status in ('PENDING', 'IN_PROGRESS')
+          and escalated_at is null
+          and not jsonb_exists(coalesce(reminders_sent, '{}'::jsonb), ?)
+        returning id`,
+      [reminderKey, sentAt, task.id, scope.tenantId, scope.organizationId, reminderKey],
+      'all',
+      ctx,
+    )
+    if (Array.isArray(rows) && rows.length > 0) {
+      task.remindersSent = { ...(task.remindersSent ?? {}), [reminderKey]: sentAt }
+      return true
+    }
+    return false
+  }
+
+  // Fallback for unit-test mock EntityManagers that do not expose `getConnection()`.
+  const existing = task.remindersSent ?? {}
+  if (Object.prototype.hasOwnProperty.call(existing, reminderKey)) {
+    return false
+  }
+  const nextRemindersSent = { ...existing, [reminderKey]: sentAt }
+  const claimed = await em.nativeUpdate(
+    UserTask,
+    {
+      id: task.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      status: task.status,
+      escalatedAt: null,
+    },
+    { remindersSent: nextRemindersSent },
+  )
+  if (claimed > 0) {
+    task.remindersSent = nextRemindersSent
+    return true
+  }
+  return false
 }
 
 /**
@@ -237,10 +315,20 @@ export async function runTaskSlaJob(
     if (task.escalatedAt) return 'noop'
     if (Date.now() >= deadlineMs) return 'noop'
 
+    const reminderKey = options.fireAt ?? options.deadlineAt
+    if (task.remindersSent && Object.prototype.hasOwnProperty.call(task.remindersSent, reminderKey)) {
+      return 'noop'
+    }
+
+    const sentAt = new Date().toISOString()
+    const claimed = await claimTaskReminder(em, task, reminderKey, sentAt, { tenantId, organizationId })
+    if (!claimed) return 'noop'
+
     await logTaskSlaEvent(em, container, options, 'USER_TASK_REMINDER_DUE', {
       taskId: task.id,
       taskName: task.taskName,
       dueDate: options.deadlineAt,
+      fireAt: reminderKey,
     })
 
     await emitTaskSlaEvent(em, 'workflows.task.reminder_due', task, options)
