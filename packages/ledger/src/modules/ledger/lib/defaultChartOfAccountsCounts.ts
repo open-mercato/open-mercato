@@ -9,3 +9,7 @@ export const DEFAULT_CHART_OF_ACCOUNTS_PL_COUNTS = {
   typeCount: 42,
   accountCount: 46,
 } as const
+
+export function chartImportResponse(createdAccountTypeCount: number, createdAccountCount: number) {
+  return { ok: true, createdAccountTypeCount, createdAccountCount } as const
+}

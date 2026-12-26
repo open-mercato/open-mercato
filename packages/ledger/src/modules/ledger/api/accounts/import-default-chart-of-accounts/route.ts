@@ -28,7 +28,7 @@ import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -37,6 +37,8 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
+import { chartImportResponse } from '../../../lib/defaultChartOfAccountsCounts'
+import { withIdempotencyKey } from '../../../lib/idempotencyHttp'
 import type {
   ImportDefaultChartOfAccountsInput,
   ImportDefaultChartOfAccountsResult,
@@ -99,20 +101,7 @@ export async function POST(req: Request) {
     }
     const tenantId = organizationScope.tenantId ?? auth.tenantId
 
-    const guardResult = await runRouteMutationGuards({
-      container,
-      req,
-      auth: { userId: auth.sub, tenantId, organizationId },
-      input: {
-        resourceKind: RESOURCE_KIND,
-        resourceId: null,
-        operation: 'create',
-        mutationPayload: { organizationId, tenantId },
-      },
-    })
-    if (!guardResult.ok) return guardResult.response
-
-    const ctx: CommandRuntimeContext = {
+    const ctx = {
       container,
       auth,
       organizationScope,
@@ -121,27 +110,40 @@ export async function POST(req: Request) {
       request: req,
     }
 
-    const commandBus = container.resolve('commandBus') as CommandBus
-    const { result } = await commandBus.execute<ImportDefaultChartOfAccountsInput, ImportDefaultChartOfAccountsResult>(
-      'ledger.importDefaultChartOfAccounts',
-      { input: { organizationId, tenantId }, ctx },
-    )
+    return await withIdempotencyKey(req, {
+      operation: 'ledger.accounts.import_default_chart',
+      ctx,
+      handle: async () => {
+        try {
+          const guardResult = await runRouteMutationGuards({
+            container,
+            req,
+            auth: { userId: auth.sub, tenantId, organizationId },
+            input: {
+              resourceKind: RESOURCE_KIND,
+              resourceId: null,
+              operation: 'create',
+              mutationPayload: { organizationId, tenantId },
+            },
+          })
+          if (!guardResult.ok) return guardResult.response
 
-    await guardResult.runAfterSuccess()
-
-    return NextResponse.json({
-      ok: true,
-      createdAccountTypeCount: result.createdAccountTypeIds.length,
-      createdAccountCount: result.createdAccountIds.length,
+          const commandBus = container.resolve('commandBus') as CommandBus
+          const { result } = await commandBus.execute<ImportDefaultChartOfAccountsInput, ImportDefaultChartOfAccountsResult>(
+            'ledger.importDefaultChartOfAccounts',
+            { input: { organizationId, tenantId }, ctx },
+          )
+          await guardResult.runAfterSuccess()
+          return NextResponse.json(chartImportResponse(result.createdAccountTypeIds.length, result.createdAccountIds.length))
+        } catch (error) {
+          if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+          const rejection = getCommandInterceptorHttpRejection(error)
+          if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
+          throw error
+        }
+      },
     })
   } catch (err) {
-    if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
-    }
-    const interceptorRejection = getCommandInterceptorHttpRejection(err)
-    if (interceptorRejection) {
-      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
-    }
     logger.error('ledger.accounts.import_default_chart_of_accounts failed', { err })
     // Same reporting as this module's other custom write routes
     // (`api/fiscal-periods/generate`, `.../lock`), plus a `module.reason` code
@@ -168,9 +170,12 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Import the default Polish chart-of-accounts template',
       description:
-        'Bulk-creates the hardcoded Phase 1 "wzorcowy plan kont" template (see `lib/defaultChartOfAccounts.ts` for its exact contents) as ordinary, editable LedgerAccountType/LedgerAccount rows in one transaction, provisioning any missing Polish account groups (zespoły 0-8) first. Refuses to run against a non-empty chart of accounts. Requires ledger.accounts.manage. See 2026-09-15-default-chart-of-accounts.md.',
+        'Imports the default Polish chart into an empty organization in one transaction. Requires ledger.accounts.manage. Send the same Idempotency-Key on retries to recover the original response. GET /api/ledger/idempotency provides the epoch, date and whether keys are required.',
       responses: [{ status: 200, description: 'Template imported', schema: importResponseSchema }],
       errors: [
+        { status: 400, description: 'Invalid idempotency key or scope' },
+        { status: 428, description: 'An Idempotency-Key header is required' },
+        { status: 503, description: 'An earlier attempt is still pending' },
         { status: 422, description: 'No single organization selected ("All organizations"), or the selected organization is no longer available' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Missing ledger.accounts.manage' },

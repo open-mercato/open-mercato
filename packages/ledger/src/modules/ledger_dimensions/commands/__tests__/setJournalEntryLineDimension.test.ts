@@ -309,6 +309,31 @@ describe('ledger_dimensions.dimensions.set', () => {
     expect(dimensionRows.map((r) => r.writer)).toEqual(['fixed_assets', 'fixed_assets'])
   })
 
+  it('refuses stale undo within one writer and leaves the newer action undoable', async () => {
+    const { em, dimensionRows } = makeFakeEm({ dimensionRows: [dimRow('CostCenter', 'cc-1', 'posting_rules')] })
+    const handler = getHandler()
+    const assign = async (dimensionIds: string[], actor: string) => {
+      const ctx = makeCtx(em, TENANT_A, ORG_A)
+      ctx.auth = { ...ctx.auth!, sub: actor }
+      const input = { ...baseInput, dimensionIds }
+      const prepared = await handler.prepare!(input, ctx)
+      const result = await handler.execute(input, ctx)
+      const log = await handler.buildLog!({ input, result, snapshots: { before: prepared?.before }, ctx })
+      const logEntry = { commandPayload: log!.payload } as unknown as CommandUndoLogEntry
+      return () => handler.undo!({ input, ctx, logEntry })
+    }
+
+    const firstUndo = await assign(['cc-2'], 'user-1')
+    const secondUndo = await assign(['cc-3', 'cc-4'], 'user-2')
+    await expect(firstUndo()).rejects.toMatchObject({ status: 409 })
+    expect(dimensionRows.map((row) => row.dimensionId)).toEqual(['cc-3', 'cc-4'])
+    dimensionRows.reverse()
+    await secondUndo()
+    expect(dimensionRows.map((row) => row.dimensionId)).toEqual(['cc-2'])
+    await firstUndo()
+    expect(dimensionRows.map((row) => row.dimensionId)).toEqual(['cc-1'])
+  })
+
   it('undo restores exactly the pre-replace rows for that pair', async () => {
     const { em, dimensionRows } = makeFakeEm({ dimensionRows: [dimRow('CostCenter', 'cc-old', 'posting_rules')] })
     const handler = getHandler()
@@ -640,6 +665,24 @@ describe('ledger_dimensions.dimensions.set', () => {
   })
 
   describe('transaction and concurrency', () => {
+    it('uses the stored UUID for the lock, ownership check and audit across alternate spellings', async () => {
+      const lineId = 'aaaaaaaa-abcd-4555-8555-555555555555'
+      const { em, dimensionRows } = makeFakeEm({ lines: [{ ...defaultLines()[0], id: lineId }] })
+      const handler = getHandler()
+      const ctx = makeCtx(em, TENANT_A, ORG_A)
+      const input = { ...baseInput, journalEntryLineId: lineId.toUpperCase() }
+      const result = await handler.execute(input, ctx)
+      const log = await handler.buildLog!({ input, result, snapshots: {}, ctx })
+      expect(log?.resourceId).toBe(`${lineId}:CostCenter`)
+      await expect(handler.execute({ ...input, journalEntryLineId: lineId, writer: 'fixed_assets' }, ctx))
+        .rejects.toMatchObject({ status: 409 })
+      const locks = em.execute.mock.calls.filter(([sql]: [string]) => sql.includes('pg_advisory_xact_lock'))
+      expect(locks).toHaveLength(2)
+      expect(locks[0][1]).toEqual([`journal_entry_line_dimensions:${TENANT_A}:${ORG_A}:${lineId}:CostCenter`])
+      expect(locks[0][1]).toEqual(locks[1][1])
+      expect(dimensionRows).toHaveLength(1)
+    })
+
     it('takes the pair advisory lock before it reads ownership and deletes', async () => {
       const { em, calls } = makeFakeEm({ dimensionRows: [dimRow('CostCenter', 'cc-old', 'posting_rules')] })
 

@@ -1,4 +1,5 @@
 {
+  "ledger_invoices.errors.accountInUse": "Cambie la configuración de contabilización de facturas de venta o desactívela antes de eliminar esta cuenta.",
   "ledger_invoices.errors.accountOutOfScope": "Cada cuenta debe ser una cuenta activa del libro mayor de la organización seleccionada.",
   "ledger_invoices.errors.forbidden": "Prohibido",
   "ledger_invoices.errors.invalidJson": "El cuerpo de la solicitud no es un JSON válido.",
@@ -12,8 +13,8 @@
   "ledger_invoices.settings.errors.load": "No se pudo cargar la configuración",
   "ledger_invoices.settings.flash.saved": "Configuración guardada",
   "ledger_invoices.settings.form.action.save": "Guardar configuración",
-  "ledger_invoices.settings.form.field.postingEnabled": "Contabilizar en el libro mayor las facturas de venta de esta organización",
-  "ledger_invoices.settings.form.field.postingEnabledHelp": "Déjelo desactivado para una organización cuyas facturas se emiten y contabilizan en otro sistema y se importan aquí.",
+  "ledger_invoices.settings.form.field.postingEnabled": "Preparar esta organización para contabilizar facturas de venta",
+  "ledger_invoices.settings.form.field.postingEnabledHelp": "La contabilización de facturas aún no está disponible. Guardar esta configuración no genera asientos contables.",
   "ledger_invoices.settings.form.field.receivableAccount": "Cuenta de clientes",
   "ledger_invoices.settings.form.field.roundingAccount": "Cuenta de redondeo",
   "ledger_invoices.settings.form.field.roundingAccountHelp": "Solo es necesaria para facturas en moneda extranjera que dejan una diferencia de redondeo.",

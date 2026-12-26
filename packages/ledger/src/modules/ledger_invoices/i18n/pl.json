@@ -1,4 +1,5 @@
 {
+  "ledger_invoices.errors.accountInUse": "Przed usunięciem konta zmień ustawienia księgowania faktur sprzedaży lub wyłącz księgowanie.",
   "ledger_invoices.errors.accountOutOfScope": "Każde konto musi być aktywnym kontem księgi wybranej organizacji.",
   "ledger_invoices.errors.forbidden": "Brak dostępu",
   "ledger_invoices.errors.invalidJson": "Treść żądania nie jest poprawnym JSON-em.",
@@ -12,8 +13,8 @@
   "ledger_invoices.settings.errors.load": "Nie udało się wczytać ustawień",
   "ledger_invoices.settings.flash.saved": "Ustawienia zapisane",
   "ledger_invoices.settings.form.action.save": "Zapisz ustawienia",
-  "ledger_invoices.settings.form.field.postingEnabled": "Księguj faktury sprzedaży tej organizacji w księdze głównej",
-  "ledger_invoices.settings.form.field.postingEnabledHelp": "Pozostaw wyłączone dla organizacji, której faktury są wystawiane i księgowane w innym systemie i importowane tutaj.",
+  "ledger_invoices.settings.form.field.postingEnabled": "Przygotuj organizację do księgowania faktur sprzedaży",
+  "ledger_invoices.settings.form.field.postingEnabledHelp": "Księgowanie faktur nie jest jeszcze dostępne. Zapisanie ustawień nie tworzy zapisów księgowych.",
   "ledger_invoices.settings.form.field.receivableAccount": "Konto należności",
   "ledger_invoices.settings.form.field.roundingAccount": "Konto różnic z zaokrągleń",
   "ledger_invoices.settings.form.field.roundingAccountHelp": "Potrzebne tylko dla faktur w walucie obcej, które zostawiają różnicę z zaokrągleń.",

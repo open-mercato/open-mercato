@@ -147,11 +147,11 @@ export default function SalesInvoiceGlPostingSettingsPage() {
             type: 'checkbox',
             label: t(
               'ledger_invoices.settings.form.field.postingEnabled',
-              'Post sales invoices of this organization to the ledger',
+              'Prepare this organization for sales invoice posting',
             ),
             helpText: t(
               'ledger_invoices.settings.form.field.postingEnabledHelp',
-              'Leave this off for an organization whose invoices are issued and booked in another system and imported here.',
+              'Invoice posting is not available yet. Saving these settings does not create journal entries.',
             ),
           },
         ],

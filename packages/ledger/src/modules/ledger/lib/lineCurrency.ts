@@ -78,19 +78,21 @@ export function resolveLineCurrency(
 /**
  * `|amountCurrency x exchangeRate - base|` must not exceed half the smallest
  * unit of the base currency (team decision, not yet confirmed by a controller).
- * A line with `amountCurrency = 0` is exempt: an exchange-difference line
+ * A base line must match exactly. A foreign line with `amountCurrency = 0` is exempt: an exchange-difference line
  * changes the base value of an open item without changing its foreign amount.
  */
 export function isLineConsistent(
   resolved: ResolvedLineCurrency,
   line: { debit?: string; credit?: string },
   baseDecimalPlaces: number,
+  baseCurrencyId?: string,
 ): boolean {
   const amount = toScaledUnits(resolved.amountCurrency, AMOUNT_SCALE)
-  if (amount === 0n) return true
-  const rate = toScaledUnits(resolved.exchangeRate, RATE_SCALE)
   const baseAmount = toScaledUnits(line.debit, AMOUNT_SCALE) > 0n ? line.debit : line.credit
   const base = toScaledUnits(baseAmount, AMOUNT_SCALE)
+  if (resolved.currencyId === baseCurrencyId) return amount === base
+  if (amount === 0n) return true
+  const rate = toScaledUnits(resolved.exchangeRate, RATE_SCALE)
   // Common scale: 10^-(AMOUNT_SCALE + RATE_SCALE).
   const product = amount * rate
   const baseScaled = base * 10n ** BigInt(RATE_SCALE)

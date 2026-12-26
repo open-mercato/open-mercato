@@ -101,6 +101,18 @@ test.describe('TC-GL-013: report refusals on a real database', () => {
       // Exactly one base: both reports work.
       const promote = await apiRequest(request, 'PUT', '/api/currencies/currencies', { token, headers, data: { id: firstCurrency, isBase: true } });
       expect(promote.status()).toBe(200);
+      const setBaseActive = (active: boolean) => withClient((client) => client.query(
+        'update currencies set is_active = $1 where id = $2 and tenant_id = $3 and organization_id = $4',
+        [active, firstCurrency, tenantId, organizationId],
+      ));
+      await setBaseActive(false);
+      try {
+        expectRefusal(await balance(), 422, 'accounting_policy_unavailable');
+        expectRefusal(await trial(), 422, 'accounting_policy_unavailable');
+      } finally {
+        await setBaseActive(true);
+      }
+
       // Postings are seeded through the DB (bypassing postJournalEntry), so the base they use is attested here.
       // Postings come after the base: once the scope has postings the base can no longer change.
       await seedJournalEntryInDb({
@@ -113,14 +125,12 @@ test.describe('TC-GL-013: report refusals on a real database', () => {
       expect(okBalance.body.balance).toEqual(money('10.0000'));
       expect((await trial()).status).toBe(200);
 
-      const setBaseActive = (active: boolean) => withClient((client) => client.query(
-        'update currencies set is_active = $1 where id = $2 and tenant_id = $3 and organization_id = $4',
-        [active, firstCurrency, tenantId, organizationId],
-      ));
       await setBaseActive(false);
       try {
-        expectRefusal(await balance(), 422, 'accounting_policy_unavailable');
-        expectRefusal(await trial(), 422, 'accounting_policy_unavailable');
+        const inactive = await balance();
+        expect(inactive.status).toBe(200);
+        expect(inactive.body.balance).toEqual(money('10.0000'));
+        expect((await trial()).status).toBe(200);
       } finally {
         await setBaseActive(true);
       }

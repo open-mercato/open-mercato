@@ -168,7 +168,7 @@ test.describe('TC-SIGP-003: sales invoice GL posting settings browser UI', () =>
 
       const receivableInput = page.getByLabel(/receivable account/i);
       const vatInput = page.getByLabel(/output vat account/i);
-      const postingCheckbox = page.getByLabel(/post sales invoices of this organization to the ledger/i);
+      const postingCheckbox = page.getByLabel(/prepare this organization for sales invoice posting/i);
 
       await expect(receivableInput).toBeVisible({ timeout: 10_000 });
       await receivableInput.click();
@@ -189,7 +189,8 @@ test.describe('TC-SIGP-003: sales invoice GL posting settings browser UI', () =>
       await expect(page.getByRole('heading', { name: /sales invoice posting settings/i })).toBeVisible({ timeout: 15_000 });
       await expect(page.getByLabel(/receivable account/i)).toHaveValue(new RegExp(receivableNum), { timeout: 10_000 });
       await expect(page.getByLabel(/output vat account/i)).toHaveValue(new RegExp(vatNum), { timeout: 10_000 });
-      await expect(page.getByLabel(/post sales invoices of this organization to the ledger/i)).toBeChecked();
+      await expect(postingCheckbox).toBeChecked();
+      await expect(page.getByText(/invoice posting is not available yet/i)).toBeVisible();
 
       // 2. Concurrent API update advances updatedAt; browser save with stale version must hit 409.
       const currentRes = await apiRequest(request, 'GET', SETTINGS_API_PATH, { token: superadminToken, headers });
@@ -214,7 +215,7 @@ test.describe('TC-SIGP-003: sales invoice GL posting settings browser UI', () =>
       const staleResponsePromise = page.waitForResponse(
         (res) => res.url().includes(SETTINGS_API_PATH) && res.request().method() === 'PUT',
       );
-      await page.getByLabel(/post sales invoices of this organization to the ledger/i).uncheck();
+      await postingCheckbox.uncheck();
       await page.getByRole('button', { name: /save settings/i }).first().click();
       const staleResponse = await staleResponsePromise;
       expect(staleResponse.status(), 'stale browser save should return 409').toBe(409);

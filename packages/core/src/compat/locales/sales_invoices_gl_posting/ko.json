@@ -1,4 +1,5 @@
 {
+  "ledger_invoices.errors.accountInUse": "이 계정을 삭제하기 전에 매출 송장 전기 설정을 변경하거나 전기를 비활성화하세요.",
   "ledger_invoices.errors.accountOutOfScope": "각 계정은 선택한 조직의 활성 원장 계정이어야 합니다.",
   "ledger_invoices.errors.forbidden": "접근 금지",
   "ledger_invoices.errors.invalidJson": "요청 본문이 올바른 JSON이 아닙니다.",
@@ -12,8 +13,8 @@
   "ledger_invoices.settings.errors.load": "설정을 불러오지 못했습니다",
   "ledger_invoices.settings.flash.saved": "설정이 저장되었습니다",
   "ledger_invoices.settings.form.action.save": "설정 저장",
-  "ledger_invoices.settings.form.field.postingEnabled": "이 조직의 매출 송장을 원장에 전기",
-  "ledger_invoices.settings.form.field.postingEnabledHelp": "다른 시스템에서 송장을 발행하고 전기한 뒤 여기로 가져오는 조직은 꺼 두세요.",
+  "ledger_invoices.settings.form.field.postingEnabled": "이 조직의 매출 송장 전기 준비",
+  "ledger_invoices.settings.form.field.postingEnabledHelp": "송장 전기 기능은 아직 제공되지 않습니다. 이 설정을 저장해도 분개가 생성되지 않습니다.",
   "ledger_invoices.settings.form.field.receivableAccount": "매출채권 계정",
   "ledger_invoices.settings.form.field.roundingAccount": "반올림 차이 계정",
   "ledger_invoices.settings.form.field.roundingAccountHelp": "반올림 차이가 생기는 외화 송장에만 필요합니다.",

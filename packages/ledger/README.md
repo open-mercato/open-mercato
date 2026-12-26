@@ -8,6 +8,10 @@ Financial accounting and General Ledger package for Open Mercato.
 - `ledger_invoices` — Organization-scoped sales invoice GL posting settings (receivable, output VAT, rounding accounts, and `postingEnabled` toggle). Formerly `sales_invoices_gl_posting`; the legacy id, routes and feature ids are deprecated bridges until 0.13.0.
 - `ledger_dimensions` — Multi-dimensional analytical tagging for posted journal entry lines. Formerly `journal_entry_line_dimensions`; the legacy id and command id are deprecated bridges until 0.13.0. The `journal_entry_line_dimensions` table keeps its name.
 
+### Invoice posting availability
+
+The invoice settings page saves an organization's account choices and posting preference. It does not post invoices. When the manual posting workflow ships, verify a finalized invoice by checking its posting link and confirming that the linked journal entry has equal debit and credit totals. Retrying the same invoice must leave a single link to the same entry.
+
 ## Usage
 
 Install the package and enable the desired modules in `src/modules.ts`:
