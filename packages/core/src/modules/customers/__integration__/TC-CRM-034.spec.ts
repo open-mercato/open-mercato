@@ -62,6 +62,21 @@ test.describe('TC-CRM-034: Dashboard widgets, address format settings, and check
     })
   })
 
+  test('should let an employee read but not update the address format', async ({ request }) => {
+    const token = await getAuthToken(request, 'employee')
+
+    const getResponse = await apiRequest(request, 'GET', '/api/customers/settings/address-format', { token })
+    expect(getResponse.status(), 'GET /api/customers/settings/address-format should return 200').toBe(200)
+    const body = await readJsonSafe<{ addressFormat?: string }>(getResponse)
+    expect(['line_first', 'street_first']).toContain(body?.addressFormat)
+
+    const putResponse = await apiRequest(request, 'PUT', '/api/customers/settings/address-format', {
+      token,
+      data: { addressFormat: 'street_first' },
+    })
+    expect(putResponse.status(), 'PUT /api/customers/settings/address-format should return 403').toBe(403)
+  })
+
   test('should check phone digits and return null match for non-existent number', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
 

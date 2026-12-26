@@ -44,7 +44,7 @@ jest.mock('../../../../commands/settings', () => ({
   loadCustomerSettings: (...args: unknown[]) => loadCustomerSettingsMock(...args),
 }))
 
-import { PUT } from '../route'
+import { GET, PUT, metadata } from '../route'
 
 const putRequest = () =>
   new Request('http://localhost/api/customers/settings/address-format', {
@@ -52,6 +52,27 @@ const putRequest = () =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ addressFormat: 'street_first' }),
   })
+
+describe('customers settings address-format route access', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('lets any signed-in user read the format and keeps the update behind the settings permission', () => {
+    expect(metadata.GET).toEqual({ requireAuth: true })
+    expect(metadata.PUT).toEqual({ requireAuth: true, requireFeatures: ['customers.settings.manage'] })
+  })
+
+  it('returns the format of the organization of the request', async () => {
+    loadCustomerSettingsMock.mockResolvedValue({ addressFormat: 'street_first' })
+
+    const response = await GET(new Request('http://localhost/api/customers/settings/address-format'))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ addressFormat: 'street_first' })
+    expect(loadCustomerSettingsMock).toHaveBeenCalledWith(expect.anything(), { tenantId, organizationId })
+  })
+})
 
 describe('customers settings address-format route mutation guard', () => {
   beforeEach(() => {
