@@ -241,6 +241,35 @@ function setUpIsolatedSubscriptions(scope: { tenantId: string; organizationId: s
   return bus
 }
 
+async function withWebhookEventWorker(
+  bus: ReturnType<typeof setUpIsolatedSubscriptions>,
+  run: (processNext: () => Promise<void>) => Promise<void>,
+) {
+  const queueDirectory = await mkdtemp(join(tmpdir(), 'outbound-webhook-'))
+  const originalDirectory = process.cwd()
+  const env = jest.replaceProperty(process, 'env', { ...process.env, OM_EVENTS_SINGLE_DELIVERY: 'true' })
+  try {
+    process.chdir(queueDirectory)
+    const queue = createQueue<Parameters<typeof handleQueuedEvent>[0]['payload']>(EVENTS_QUEUE_NAME, 'local')
+    try {
+      const workerServices: Record<string, unknown> = { eventBus: bus, em: createDispatchEntityManagers().rootEm }
+      await run(async () => {
+        const result = await queue.process((job, context) => handleQueuedEvent(job, {
+          ...context,
+          resolve: <T,>(name: string): T => workerServices[name] as T,
+        }), { limit: 2 })
+        expect(result).toMatchObject({ processed: 1, failed: 0 })
+      })
+    } finally {
+      await queue.close()
+    }
+  } finally {
+    env.restore()
+    process.chdir(originalDirectory)
+    await rm(queueDirectory, { recursive: true, force: true })
+  }
+}
+
 describe('outbound dispatch through a real producer', () => {
   afterEach(() => {
     setGlobalEventBus({ emit: jest.fn() } as never)
@@ -456,21 +485,26 @@ describe('outbound dispatch through a real producer', () => {
           run: (_context, callback) => callback(),
         })
       }
-      await service.create(input, { tenantId: scope.tenantId, organizationId: null })
-      expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
-        tenantId: scope.tenantId, organizationId: null, recipientUserId,
-      }), tenantRuntime ? { tenantId: scope.tenantId } : undefined)
-      expect(transaction.flush).toHaveBeenCalled()
-      expect(createWebhookDelivery).not.toHaveBeenCalled()
+      await withWebhookEventWorker(bus, async (processNext) => {
+        await service.create(input, { tenantId: scope.tenantId, organizationId: null })
+        expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
+          tenantId: scope.tenantId, organizationId: null, recipientUserId,
+        }), tenantRuntime ? { tenantId: scope.tenantId } : undefined)
+        expect(transaction.flush).toHaveBeenCalled()
+        await processNext()
+        expect(createWebhookDelivery).not.toHaveBeenCalled()
 
-      await service.create(input, scope)
-      expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
-        ...scope, recipientUserId,
-      }), scope)
+        await service.create(input, scope)
+        expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
+          ...scope, recipientUserId,
+        }), scope)
+        expect(createWebhookDelivery).toHaveBeenCalledTimes(1)
+        await processNext()
+      })
       const deliveries = jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
         delivery.eventId, delivery.webhook.id,
       ])
-      expect(deliveries).toEqual([['notifications.created', 'matching'], [NOTIFICATION_SSE_EVENTS.CREATED, 'matching']])
+      expect(deliveries).toEqual([[NOTIFICATION_SSE_EVENTS.CREATED, 'matching'], ['notifications.created', 'matching']])
 
       await bus.emit('test.tenant.announced', {}, { tenantId: scope.tenantId })
       const tenantWide = jest.mocked(createWebhookDelivery).mock.calls
@@ -528,30 +562,12 @@ describe('outbound dispatch through a real producer', () => {
       resolve: (name: keyof typeof services) => services[name],
     })
     const bus = setUpIsolatedSubscriptions(scope)
-    const queueDirectory = await mkdtemp(join(tmpdir(), 'deletion-webhook-'))
-    const originalDirectory = process.cwd()
-    const env = jest.replaceProperty(process, 'env', { ...process.env, OM_EVENTS_SINGLE_DELIVERY: 'true' })
-    try {
-      process.chdir(queueDirectory)
-      const queue = createQueue<Parameters<typeof handleQueuedEvent>[0]['payload']>(EVENTS_QUEUE_NAME, 'local')
-      try {
-        const response = await remove(new Request('https://merchant.example', { method: 'DELETE' }), { params: { id: user.id } })
-        expect(response.status).toBe(200)
-        expect(createWebhookDelivery).not.toHaveBeenCalled()
-        const workerServices: Record<string, unknown> = { eventBus: bus, em: createDispatchEntityManagers().rootEm }
-        const result = await queue.process((job, context) => handleQueuedEvent(job, {
-          ...context,
-          resolve: <T,>(name: string): T => workerServices[name] as T,
-        }), { limit: 1 })
-        expect(result).toMatchObject({ processed: 1, failed: 0 })
-      } finally {
-        await queue.close()
-      }
-    } finally {
-      env.restore()
-      process.chdir(originalDirectory)
-      await rm(queueDirectory, { recursive: true, force: true })
-    }
+    await withWebhookEventWorker(bus, async (processNext) => {
+      const response = await remove(new Request('https://merchant.example', { method: 'DELETE' }), { params: { id: user.id } })
+      expect(response.status).toBe(200)
+      expect(createWebhookDelivery).not.toHaveBeenCalled()
+      await processNext()
+    })
     if (_role === 'portal') expect(services.customerRbacService.loadAcl).toHaveBeenCalledWith(identity.sub, scope)
     expect(services.customerUserService.softDelete).toHaveBeenCalled()
     expect(jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
