@@ -114,12 +114,14 @@ function buildBoundary() {
     return tenants.find((tenant) => tenant.scope.tenantId === scope.tenantId)?.credentials ?? null
   })
 
+  const writeLog = jest.fn(async () => {})
   const service = createPaymentGatewayService({
+    integrationLogService: { write: writeLog } as never,
     em: em as never,
     integrationCredentialsService: { resolve: resolveCredentials } as never,
   })
 
-  return { service, transactions, operations, resolveCredentials }
+  return { service, transactions, operations, resolveCredentials, writeLog }
 }
 
 function seedTransaction(
@@ -265,6 +267,53 @@ describe('Autopay through the payment gateway service', () => {
     })
   })
 
+  describe('settlement validation', () => {
+    it.each([
+      ['10.00', 'PLN', ORDER_A],
+      ['110.00', 'PLN', ORDER_A],
+      ['100.00', 'EUR', ORDER_A],
+      ['100.00', 'PLN', ORDER_B],
+      ['100.000000000000000001', 'PLN', ORDER_A],
+    ])('holds %s %s on order %s for reconciliation until the exact payment arrives', async (amount, currency, orderID) => {
+      const emit = jest.fn(async () => {})
+      setGlobalEventBus({ emit })
+      const boundary = buildBoundary()
+      const transaction = seedTransaction(boundary, tenantA, { id: 'txn-mismatch', orderId: ORDER_A, status: 'pending' })
+      let corrected = false
+      stubAutopay(() => new Response(corrected ? settledStatusXml(tenantA, ORDER_A) : statusResponseXml([
+        { orderID, remoteID: 'attempt', amount, currency, paymentDate: '20260910120000', paymentStatus: 'SUCCESS' },
+      ], tenantA.credentials)))
+
+      for (let poll = 0; poll < 2; poll++) {
+        const status = await boundary.service.getPaymentStatus(transaction.id, tenantA.scope)
+        expect(status).toMatchObject({ status: 'pending', providerData: { reconciliationRequired: true } })
+      }
+      expect(transaction).toMatchObject({ unifiedStatus: 'pending', capturedAmount: '0.0000' })
+      expect(emit).not.toHaveBeenCalled()
+      expect(boundary.writeLog).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'payment_gateways.settlement_mismatch' }), tenantA.scope,
+      )
+      corrected = true
+      await boundary.service.getPaymentStatus(transaction.id, tenantA.scope)
+      await boundary.service.getPaymentStatus(transaction.id, tenantA.scope)
+      expect(transaction).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '100' })
+      expect(emit).toHaveBeenCalledTimes(1)
+    })
+
+    it('repairs a legacy zero capture on a repeated status without a second event', async () => {
+      const emit = jest.fn(async () => {})
+      setGlobalEventBus({ emit })
+      const boundary = buildBoundary()
+      const transaction = seedTransaction(boundary, tenantA, { id: 'txn-zero', orderId: ORDER_A, status: 'captured' })
+      transaction.capturedAmount = '0'
+      stubAutopay(() => new Response(settledStatusXml(tenantA, ORDER_A)))
+      await boundary.service.getPaymentStatus(transaction.id, tenantA.scope)
+      await boundary.service.getPaymentStatus(transaction.id, tenantA.scope)
+      expect(transaction.capturedAmount).toBe('100')
+      expect(emit).not.toHaveBeenCalled()
+    })
+  })
+
   describe('cancellation and reconciliation', () => {
     it('persists a confirmed full cancellation and replays it without another provider call', async () => {
       const boundary = buildBoundary()
@@ -284,6 +333,8 @@ describe('Autopay through the payment gateway service', () => {
     })
 
     it('reconciles a partial cancellation to the settled payment instead of reporting a cancel', async () => {
+      const emit = jest.fn(async () => {})
+      setGlobalEventBus({ emit })
       const boundary = buildBoundary()
       const transaction = seedTransaction(boundary, tenantA, { id: 'txn-partial', orderId: ORDER_A, status: 'pending' })
       stubAutopay((endpoint, body) => (
@@ -298,7 +349,31 @@ describe('Autopay through the payment gateway service', () => {
       const result = await boundary.service.cancelPayment('txn-partial', undefined, tenantA.scope, 'cancel-op-partial')
 
       expect(result.status).toBe('captured')
-      expect(transaction.unifiedStatus).toBe('captured')
+      expect(transaction).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '100' })
+      expect(boundary.writeLog).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Payment settled during cancellation' }), tenantA.scope,
+      )
+      await boundary.service.getPaymentStatus(transaction.id, tenantA.scope)
+      await boundary.service.getPaymentStatus(transaction.id, tenantA.scope)
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(transaction.capturedAmount).toBe('100')
+    })
+
+    it('does not complete a partial cancellation on a mismatched settlement', async () => {
+      const boundary = buildBoundary()
+      const transaction = seedTransaction(boundary, tenantA, { id: 'txn-short', orderId: ORDER_A, status: 'pending' })
+      const emit = jest.fn(async () => {})
+      setGlobalEventBus({ emit })
+      stubAutopay((endpoint, body) => new Response(endpoint === 'transactionCancel'
+        ? cancelResponseXml({ confirmation: 'CONFIRMED', reason: 'CANCELED_PARTIALLY', messageId: body.get('MessageID') ?? '' })
+        : statusResponseXml([
+          { orderID: ORDER_A, remoteID: 'attempt', amount: '10.00', currency: 'PLN', paymentDate: '20260910120000', paymentStatus: 'SUCCESS' },
+        ], tenantA.credentials)))
+
+      const result = await boundary.service.cancelPayment(transaction.id, undefined, tenantA.scope, 'cancel-short')
+      expect(result).toMatchObject({ status: 'pending', providerData: { reconciliationRequired: true } })
+      expect(transaction).toMatchObject({ unifiedStatus: 'pending', capturedAmount: '0.0000' })
+      expect(emit).not.toHaveBeenCalled()
     })
 
     it('fails closed on a partial cancellation with no settled payment and leaves the transaction pending', async () => {

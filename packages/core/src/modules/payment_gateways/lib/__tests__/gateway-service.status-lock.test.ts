@@ -260,7 +260,7 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(committed.unifiedStatus).toBe('captured')
       expect(committed.capturedAmount).toBe('100')
       expect(committed.gatewayMetadata).toEqual({ statusResult: { pollMarker: true } })
-      expect(harness.txFlush).toHaveBeenCalledTimes(1)
+      expect(harness.txFlush).toHaveBeenCalledTimes(2)
       expect(harness.callerEm.nativeUpdate).not.toHaveBeenCalled()
       expect(findCallsWith((options, targetEm) => options?.refresh === true && targetEm === (harness.callerEm as unknown))).toHaveLength(1)
       expect(callerCopy.unifiedStatus).toBe('captured')
@@ -342,6 +342,58 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(committed.unifiedStatus).toBe('refunded')
       expect(emit).toHaveBeenCalledTimes(1)
       expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.refunded')
+    })
+
+    it('recovers a committed notification across a failed dispatch and a partial delivery', async () => {
+      const committed = makeRow('pending')
+      const deliver = async () => {
+        const { service } = buildHarness({ committed, callerCopy: { ...committed } })
+        return service.syncTransactionStatus(committed.id, {
+          unifiedStatus: 'captured',
+          webhookEvent: { eventType: 'captured', idempotencyKey: 'retry-event', processed: true },
+        }, scope)
+      }
+      const firstConsumer = new Set<string>()
+      const secondConsumer = new Set<string>()
+      let attempts = 0
+      emit.mockImplementation(async (_event, payload) => {
+        const { deliveryId } = payload as { deliveryId: string }
+        expect(committed.unifiedStatus).toBe('captured')
+        expect(committed.gatewayMetadata.pendingStatusEvents).toEqual([
+          expect.objectContaining({ deliveryId, previousStatus: 'pending', status: 'captured' }),
+        ])
+        if (++attempts === 1) throw new Error('bus offline')
+        firstConsumer.add(deliveryId)
+        if (attempts === 2) throw new Error('interrupted after first consumer')
+        secondConsumer.add(deliveryId)
+      })
+      try {
+        await expect(deliver()).rejects.toThrow('bus offline')
+        await expect(deliver()).rejects.toThrow('interrupted after first consumer')
+        await deliver()
+        await deliver()
+        expect(attempts).toBe(3)
+        expect(firstConsumer.size).toBe(1)
+        expect(secondConsumer).toEqual(firstConsumer)
+        expect(committed.capturedAmount).toBe('100')
+        expect(committed.gatewayMetadata.pendingStatusEvents).toBeUndefined()
+      } finally {
+        emit.mockImplementation(async () => {})
+      }
+    })
+
+    it('replays only the unacknowledged refund when its implied capture was delivered', async () => {
+      const committed = makeRow('pending')
+      const { service } = buildHarness({ committed, callerCopy: makeRow('pending') })
+      emit.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('dispatch failed'))
+      const deliver = () => service.syncTransactionStatus(committed.id, { unifiedStatus: 'refunded' }, scope)
+      await expect(deliver()).rejects.toThrow('dispatch failed')
+      expect(committed.unifiedStatus).toBe('refunded')
+      await deliver()
+      expect(emit.mock.calls.map(([event]) => event)).toEqual([
+        'payment_gateways.payment.captured', 'payment_gateways.payment.refunded', 'payment_gateways.payment.refunded',
+      ])
+      expect(emit.mock.calls[2][1]).toEqual(emit.mock.calls[1][1])
     })
 
     it('still cancels an authorization with no captured or reserved funds', async () => {
@@ -499,6 +551,51 @@ describe('payment gateway service — status writers evaluate the locked committ
   })
 
   describe('manual completion', () => {
+    it.each(['before', 'after'])('settles a final partial capture when the webhook arrives %s the response', async (order) => {
+      const committed = makeRow('authorized')
+      const { adapter, service } = buildHarness({ committed, callerCopy: makeRow('authorized') })
+      const deliver = () => service.syncTransactionStatus(committed.id, {
+        unifiedStatus: 'captured',
+        providerData: { currency: 'usd', amountReceived: '60' },
+        webhookEvent: { eventType: 'succeeded', idempotencyKey: 'settled', processed: true },
+      }, scope)
+      adapter.capture.mockImplementation(async () => {
+        expect(committed.capturedAmount).toBe('60')
+        if (order === 'before') await deliver()
+        return {
+          status: 'captured', capturedAmount: 60, capturedAmountExact: '60',
+          providerData: { finalCapture: true, currencyCode: 'usd' },
+        }
+      })
+      const operation = () => service.capturePayment(committed.id, '60', scope, 'manual-60')
+      await operation()
+      if (order === 'after') await deliver()
+      await deliver()
+      adapter.getStatus.mockResolvedValue({
+        status: 'captured', amount: 100, amountReceived: 60, amountReceivedExact: '60', currencyCode: 'USD',
+      })
+      await service.getPaymentStatus(committed.id, scope)
+      await expect(operation()).resolves.toMatchObject({ status: 'captured', capturedAmountExact: '60' })
+      await expect(service.capturePayment(committed.id, '40', scope, 'manual-40')).rejects.toMatchObject({ status: 409 })
+      expect(committed).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '60' })
+      expect(adapter.capture).toHaveBeenCalledTimes(1)
+      expect(emit).toHaveBeenCalledTimes(1)
+    })
+
+    it('preserves the provider-confirmed total across a contradictory poll and reports the discrepancy', async () => {
+      const committed = makeRow('authorized')
+      const { adapter, service, integrationLogService } = buildHarness({ committed, callerCopy: makeRow('authorized') })
+      adapter.getStatus.mockResolvedValueOnce({ status: 'captured', amountReceivedExact: '60', currencyCode: 'USD' })
+        .mockResolvedValueOnce({ status: 'captured', amountReceivedExact: '100', currencyCode: 'USD' })
+      await service.getPaymentStatus(committed.id, scope)
+      await service.getPaymentStatus(committed.id, scope)
+      expect(committed.capturedAmount).toBe('60')
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(integrationLogService.write).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'payment_gateways.settlement_mismatch' }), scope,
+      )
+    })
+
     it('completes without a second captured event when a concurrent poll already captured the payment', async () => {
       const committed = makeRow('authorized')
       const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })

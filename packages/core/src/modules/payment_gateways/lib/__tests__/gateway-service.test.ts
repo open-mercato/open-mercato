@@ -186,6 +186,7 @@ function buildConcurrentService(transaction: GatewayTransaction) {
 
   const requestManager = makeManager()
   fixture.em.fork.mockImplementation(() => makeManager())
+  fixture.em.transactional.mockImplementation(requestManager.transactional)
   fixture.em.nativeUpdate.mockImplementation(requestManager.nativeUpdate)
   fixture.em.flush.mockImplementation(async () => {
     const snapshot = snapshots.get(fixture.em)
@@ -486,7 +487,7 @@ describe('payment gateway service — status-machine guard (#3271)', () => {
     expect(captureFn).toHaveBeenCalledTimes(1)
     expect(result.status).toBe('captured')
     expect(transaction.unifiedStatus).toBe('captured')
-    expect(flush).toHaveBeenCalledTimes(1)
+    expect(flush).toHaveBeenCalledTimes(2)
   })
 
   it('rejects a capture above the authorized transaction amount before calling the adapter', async () => {
@@ -922,13 +923,13 @@ describe('payment gateway service — refund webhook that overtakes the capture'
     expect(emitted).toEqual(expectedEvents)
   })
 
-  it('reads and writes the transaction under a row lock inside one database transaction', async () => {
+  it('commits the transition under a row lock before acknowledging delivery in a second transaction', async () => {
     const transaction = makeTransaction('captured', '100.0000')
     const { service, em } = buildService(transaction, {})
 
     await service.syncTransactionStatus(transaction.id, { unifiedStatus: 'refunded' }, scope)
 
-    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.transactional).toHaveBeenCalledTimes(2)
     expect(findOneMock).toHaveBeenCalledWith(
       em,
       expect.anything(),

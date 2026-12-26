@@ -98,7 +98,7 @@ export const stripeAdapterV20241218: GatewayAdapter = {
       status: mapStripeStatus(captured.status),
       capturedAmount: fromCents(captured.amount_received, capturedCurrencyCode),
       capturedAmountExact: fromCentsExact(captured.amount_received, capturedCurrencyCode),
-      providerData: { chargeId: captured.latest_charge },
+      providerData: { chargeId: captured.latest_charge, currencyCode: captured.currency, finalCapture: true },
     }
   },
 

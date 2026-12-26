@@ -4,6 +4,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import type { UnifiedPaymentStatus } from '@open-mercato/shared/modules/payment_gateways/types'
 import { decimalToString, parseDecimal, toDecimal, type DecimalValue } from '@open-mercato/shared/lib/decimal'
+import { readGatewayMetadata } from './transaction-fields'
 import { GatewayPaymentOperation, GatewayTransaction } from '../data/entities'
 
 type Scope = { organizationId: string; tenantId: string }
@@ -163,14 +164,21 @@ export function settleCapturedAmountExact(
   transaction.capturedAmount = decimalToString(nonNegative(settled))
 }
 
-/**
- * Keeps the ledger honest for captures that happened outside the capture endpoint. A webhook or a
- * status poll reports money that already moved but carries no captured amount, so only `captured`
- * — the provider saying the whole authorization was taken — can be translated into a number: the
- * full amount. The ledger is raised, never lowered, so an already recorded capture survives.
- * `partially_captured` carries no recoverable amount, so it is left alone and the remainder stays
- * capturable.
- */
+export function reconcileCapturedTotal(
+  transaction: GatewayTransaction,
+  amountReceived: unknown,
+  currency: unknown,
+): boolean {
+  const reported = parseDecimal(amountReceived)
+  const metadata = readGatewayMetadata(transaction.gatewayMetadata)
+  if (typeof currency !== 'string' || currency.trim().toUpperCase() !== transaction.currencyCode?.trim().toUpperCase()
+    || !reported || reported.lte(0) || reported.gt(toLedgerAmount(transaction.amount))) return false
+  if (metadata.finalCapture === true && !reported.eq(toLedgerAmount(transaction.capturedAmount))) return false
+  transaction.capturedAmount = decimalToString(reported)
+  transaction.gatewayMetadata = { ...metadata, finalCapture: true }
+  return true
+}
+
 export function alignCapturedAmountWithStatus(
   transaction: GatewayTransaction,
   status: UnifiedPaymentStatus,
@@ -232,7 +240,7 @@ export async function releaseCaptureAmountExact(em: EntityManager, input: {
         undefined,
         input.scope,
       )
-      if (!current) return false
+      if (!current || readGatewayMetadata(current.gatewayMetadata).finalCapture === true) return false
       const released = toLedgerAmount(current.capturedAmount).minus(reservedAmount)
       const updated = await tx.nativeUpdate(
         GatewayTransaction,
@@ -241,6 +249,7 @@ export async function releaseCaptureAmountExact(em: EntityManager, input: {
           organizationId: input.scope.organizationId,
           tenantId: input.scope.tenantId,
           capturedAmount: current.capturedAmount,
+          unifiedStatus: current.unifiedStatus,
         },
         { capturedAmount: decimalToString(nonNegative(released)), updatedAt: new Date() },
       )
