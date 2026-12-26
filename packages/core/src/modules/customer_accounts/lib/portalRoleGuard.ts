@@ -6,6 +6,7 @@ import {
   CustomerRoleAcl,
   CustomerUserRole,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { organizationCustomerRoleSlug } from './customerRoleSlugs'
 
 export type PortalRbacScope = {
   tenantId: string
@@ -26,8 +27,10 @@ export type PortalUserMutationDenialCode =
   | 'cannot_modify_own_roles'
   | 'cannot_modify_protected_user_roles'
   | 'cannot_modify_portal_admin_roles'
+  | 'cannot_modify_higher_privileged_user_roles'
   | 'cannot_delete_protected_user'
   | 'cannot_delete_portal_admin'
+  | 'cannot_delete_higher_privileged_user'
 
 const PORTAL_USER_MUTATION_DENIAL_COPY: Record<
   PortalUserMutationDenialCode,
@@ -53,6 +56,10 @@ const PORTAL_USER_MUTATION_DENIAL_COPY: Record<
     key: 'customer_accounts.portal.users.errors.cannotModifyPortalAdminRoles',
     fallback: 'Cannot modify roles of a Portal Admin',
   },
+  cannot_modify_higher_privileged_user_roles: {
+    key: 'customer_accounts.portal.users.errors.cannotModifyHigherPrivilegedUserRoles',
+    fallback: 'Cannot modify roles of a user with permissions you do not hold',
+  },
   cannot_delete_protected_user: {
     key: 'customer_accounts.portal.users.errors.cannotDeleteProtectedUser',
     fallback: 'Cannot delete a user with protected roles',
@@ -60,6 +67,10 @@ const PORTAL_USER_MUTATION_DENIAL_COPY: Record<
   cannot_delete_portal_admin: {
     key: 'customer_accounts.portal.users.errors.cannotDeletePortalAdmin',
     fallback: 'Cannot delete a Portal Admin',
+  },
+  cannot_delete_higher_privileged_user: {
+    key: 'customer_accounts.portal.users.errors.cannotDeleteHigherPrivilegedUser',
+    fallback: 'Cannot delete a user with permissions you do not hold',
   },
 }
 
@@ -93,9 +104,75 @@ export async function findActiveTargetUserRoles(
   )
 }
 
+export function isPortalAdminRoleSlug(
+  role: { slug?: string | null; organizationId?: string | null },
+): boolean {
+  const slug = role.slug ?? ''
+  if (slug === 'portal_admin') return true
+  if (role.organizationId && slug === organizationCustomerRoleSlug('portal_admin', role.organizationId)) {
+    return true
+  }
+  return false
+}
+
+function normalizePortalFeaturesForCeiling(features: readonly string[] | undefined): string[] {
+  return Array.isArray(features)
+    ? features
+        .filter((feature): feature is string => typeof feature === 'string' && feature.trim().length > 0)
+        .map((feature) => feature.trim())
+    : []
+}
+
+export function mergePortalAcls(
+  primary: PortalCallerAcl,
+  secondary: PortalCallerAcl,
+): PortalCallerAcl {
+  const mergedFeatures = new Set<string>()
+  for (const feature of primary.features ?? []) mergedFeatures.add(feature)
+  for (const feature of secondary.features ?? []) mergedFeatures.add(feature)
+  return {
+    isPortalAdmin: Boolean(primary.isPortalAdmin || secondary.isPortalAdmin),
+    features: Array.from(mergedFeatures),
+  }
+}
+
+export async function loadPortalRolesEffectiveAcl(
+  em: EntityManager,
+  roles: ReadonlyArray<Pick<CustomerRole, 'id' | 'slug' | 'organizationId'>>,
+  scope: PortalRbacScope,
+): Promise<PortalCallerAcl> {
+  if (roles.length === 0) {
+    return { isPortalAdmin: false, features: [] }
+  }
+  let isPortalAdmin = roles.some((role) => isPortalAdminRoleSlug(role))
+  const roleAclWhere: FilterQuery<CustomerRoleAcl> = {
+    tenantId: scope.tenantId,
+    role: { $in: roles.map((role) => role.id) },
+  }
+  const roleAcls = await findWithDecryption(
+    em,
+    CustomerRoleAcl,
+    roleAclWhere,
+    undefined,
+    scope,
+  )
+  const features = new Set<string>()
+  for (const roleAcl of roleAcls) {
+    if (roleAcl.isPortalAdmin) isPortalAdmin = true
+    if (Array.isArray(roleAcl.featuresJson)) {
+      for (const feature of roleAcl.featuresJson) {
+        if (typeof feature === 'string' && feature.trim().length > 0) {
+          features.add(feature)
+        }
+      }
+    }
+  }
+  return { isPortalAdmin, features: Array.from(features) }
+}
+
 /**
  * Verify a non-Portal-Admin caller is allowed to assign every requested role:
- * - Rejects `portal_admin` by slug even if no ACL row exists.
+ * - Rejects `portal_admin` (including org-scoped `portal_admin:<orgId>`) by slug even if no ACL row exists.
  * - Rejects any role whose CustomerRoleAcl grants `isPortalAdmin`.
  * - Enforces a wildcard-aware feature ceiling against `callerAcl.features`.
  *
@@ -112,7 +189,7 @@ export async function checkPortalRoleAssignmentCeiling(
   }
 
   for (const role of requestedRoles) {
-    if (role.slug === 'portal_admin') {
+    if (isPortalAdminRoleSlug(role)) {
       return 'portal_admin_role_forbidden'
     }
   }
@@ -139,14 +216,40 @@ export async function checkPortalRoleAssignmentCeiling(
       : []
     if (
       roleFeatures.length > 0 &&
-      !authorizeFeatures(roleFeatures, {
-        grantedFeatures: callerAcl.features,
-        unrestricted: false,
-      })
+      !hasPortalCallerPrivilegeCeilingOverTarget(callerAcl, { isPortalAdmin: false, features: roleFeatures })
     ) {
       return 'role_permissions_exceed_caller'
     }
   }
 
   return null
+}
+
+/**
+ * Verify a non-Portal-Admin caller holds every permission currently granted to the
+ * target portal user (wildcard-aware), so a delegated manager cannot delete or
+ * strip roles from a colleague with higher or disjoint permissions (#13952).
+ */
+export function hasPortalCallerPrivilegeCeilingOverTarget(
+  callerAcl: PortalCallerAcl,
+  targetAcl: PortalCallerAcl,
+): boolean {
+  if (callerAcl.isPortalAdmin) {
+    return true
+  }
+  if (targetAcl.isPortalAdmin) {
+    return false
+  }
+  const targetFeatures = normalizePortalFeaturesForCeiling(targetAcl.features)
+  if (targetFeatures.length === 0) {
+    return true
+  }
+  const callerFeatures = normalizePortalFeaturesForCeiling(callerAcl.features)
+  if (targetFeatures.includes('*')) {
+    return callerFeatures.includes('*')
+  }
+  return authorizeFeatures(targetFeatures, {
+    grantedFeatures: callerFeatures,
+    unrestricted: false,
+  })
 }

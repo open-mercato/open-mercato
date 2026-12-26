@@ -107,6 +107,7 @@ export class CustomerInvitationService {
       invitedByUserId?: string | null
       invitedByCustomerUserId?: string | null
       displayName?: string | null
+      assertCanReplaceExisting?: (existing: CustomerUserInvitation, tx: EntityManager) => Promise<void>
     },
   ): Promise<{
     invitation: CustomerUserInvitation
@@ -148,6 +149,9 @@ export class CustomerInvitationService {
           || existing.invitedByUserId
         )) {
           throw new CustomerInvitationOwnershipConflictError()
+        }
+        if (options.assertCanReplaceExisting) {
+          await options.assertCanReplaceExisting(existing, transactionEm)
         }
         if (
           existing.personEntityId && options.personEntityId
