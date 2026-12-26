@@ -258,6 +258,8 @@ export interface WorkflowInstanceMetadata {
   subWorkflowAncestors?: readonly string[]
   /** @internal Engine-owned acknowledgement of a replayable initial kickoff. */
   initialExecutionStarted?: boolean
+  /** @internal Map of failed attempt (`retryCount`) -> started error-handler instance id. */
+  errorHandlerRuns?: Record<string, string>
   /**
    * Step-through release token (spec section 8.2). Engine-owned and never
    * user-writable: the start route sets it from a feature-gated flag and the

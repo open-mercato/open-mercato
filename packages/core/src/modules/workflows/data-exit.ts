@@ -21,7 +21,8 @@ const WORKFLOW_DEFINITION_METADATA_PATHS = [
  *
  * Explicitly omits `labels` (arbitrary map), `attention.error` (unredacted
  * runtime error message), `initialExecutionStarted` (`@internal` replay flag),
- * and `stepThrough` (engine-owned step-through release token).
+ * `errorHandlerRuns` (`@internal` idempotency map), and `stepThrough`
+ * (engine-owned step-through release token).
  */
 const WORKFLOW_INSTANCE_METADATA_PATHS = [
   'entityType',
