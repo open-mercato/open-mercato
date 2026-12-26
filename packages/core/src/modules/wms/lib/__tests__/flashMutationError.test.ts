@@ -2,6 +2,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import {
   flashMutationError,
+  hasServerFieldErrors,
   readWmsErrorCode,
   resolveWmsErrorCodeMessage,
 } from '../flashMutationError'
@@ -133,5 +134,33 @@ describe('flashMutationError', () => {
 
     expect(resolveWmsErrorCodeMessage(error)).toBeNull()
     expect(readWmsErrorCode(error)).toBe('toString')
+  })
+})
+
+describe('hasServerFieldErrors', () => {
+  it('detects zod issues returned in the response details', () => {
+    const error = Object.assign(new Error('Invalid input'), {
+      status: 400,
+      error: 'Invalid input',
+      details: [{ code: 'custom', path: ['defaultStrategy'], message: 'FEFO is required when expiration tracking is enabled.' }],
+    })
+
+    expect(hasServerFieldErrors(error)).toBe(true)
+  })
+
+  it('detects a fieldErrors map', () => {
+    const error = Object.assign(new Error('Invalid input'), { fieldErrors: { reorderPoint: 'Too large' } })
+
+    expect(hasServerFieldErrors(error)).toBe(true)
+  })
+
+  it('returns false for errors without a field', () => {
+    const forbidden = Object.assign(new Error('Forbidden'), { status: 403, requiredFeatures: ['wms.manage_inventory'] })
+    const coded = Object.assign(new Error('insufficient_stock'), { status: 422, error: 'insufficient_stock' })
+
+    expect(hasServerFieldErrors(forbidden)).toBe(false)
+    expect(hasServerFieldErrors(coded)).toBe(false)
+    expect(hasServerFieldErrors(new Error('Network down'))).toBe(false)
+    expect(hasServerFieldErrors(null)).toBe(false)
   })
 })

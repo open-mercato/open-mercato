@@ -1,5 +1,6 @@
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
 
 /**
  * Maps a `requireFeatures` ACL feature id to the i18n key that names the
@@ -131,6 +132,17 @@ export function readWmsErrorCode(error: unknown): string | null {
 export function resolveWmsErrorCodeMessage(error: unknown, t?: TranslateFn): string | null {
   const code = readWmsErrorCode(error)
   return code ? resolveErrorCodeMessage(code, t) : null
+}
+
+/**
+ * Reports whether a mutation error carries field-level server errors (zod
+ * `details` issues or a `fieldErrors` map). CrudForm dialogs rethrow such
+ * errors so CrudForm shows them under the matching fields instead of a
+ * generic toast (#13246).
+ */
+export function hasServerFieldErrors(error: unknown): boolean {
+  const { fieldErrors } = normalizeCrudServerError(error)
+  return fieldErrors !== undefined && Object.keys(fieldErrors).length > 0
 }
 
 /**
