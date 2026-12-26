@@ -61,16 +61,17 @@ export async function loadCustomFieldDefIndex(
 }
 
 export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
+  const em = options.em
   return createSharedRowEncryptor({
     service: options.service,
-    em: options.em,
+    em,
     scope: options.scope,
     schema: options.schema,
     tableColumns: options.tableColumns,
     customFields: {
       definitions: options.customFieldDefs,
-      loadDefinitions: options.customFieldDefs === undefined && options.em
-        ? (entityIds) => loadCustomFieldDefIndex(options.em!, options.scope, entityIds)
+      loadDefinitions: options.customFieldDefs === undefined && em
+        ? (entityIds) => loadCustomFieldDefIndex(em, options.scope, entityIds)
         : undefined,
       rowId: options.customFieldRowId,
       createdAt: options.createdAt,
