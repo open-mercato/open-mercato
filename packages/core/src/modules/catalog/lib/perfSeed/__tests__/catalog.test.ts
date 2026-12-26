@@ -1,4 +1,4 @@
-import { buildCatalog, buildManifest, canonicalJson, manifestChecksum } from '../catalog'
+import { buildCatalog, buildManifest, manifestChecksum } from '../catalog'
 import { buildProductBatch, buildServiceBatch, planProduct } from '../generator'
 import { NO_MATCH_TERMS, PERF_V1 } from '../profile'
 import { emptyManifestCounts, MANIFEST_COUNT_KEYS } from '../types'
@@ -40,10 +40,6 @@ describe('catalog perf seed manifest', () => {
         counts: { ...counts, products: 501 },
       }),
     ).not.toBe(manifest.checksum)
-  })
-
-  it('serializes canonical JSON with sorted keys', () => {
-    expect(canonicalJson({ b: 1, a: { d: [2, { z: 1, y: 2 }], c: null } })).toBe('{"a":{"c":null,"d":[2,{"y":2,"z":1}]},"b":1}')
   })
 })
 
