@@ -50,6 +50,8 @@ IMAP + SMTP email channel provider for the Communications Hub (`communication_ch
 | `OM_CHANNEL_IMAP_ALLOW_INSECURE_TRANSPORT` | `false` | Permit `'none'` (cleartext) TLS mode in credential validation |
 | `OM_CHANNEL_IMAP_ALLOW_INTERNAL_HOSTS` | `false` | Permit private/loopback IMAP/SMTP hosts (bypasses SSRF guard) |
 | `OM_CHANNEL_IMAP_HARD_CAP_PER_POLL` | `200` | Max UIDs fetched per `fetchHistory` poll (across all selected mailboxes) |
+| `OM_CHANNEL_IMAP_MAX_MIME_BYTES` | 50 MB | Largest message downloaded (by `RFC822.SIZE`, read before the body); larger ones are skipped and logged. Also the imapflow `maxLiteralSize` backstop |
+| `OM_CHANNEL_IMAP_MAX_PAGE_BYTES` | 100 MB | Raw bytes one sync/import call holds; the rest is returned in `deferredUids` and resumed by the next call |
 
 ## After Changes
 

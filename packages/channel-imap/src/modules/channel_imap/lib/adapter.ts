@@ -28,11 +28,13 @@ import { imapCapabilities } from './capabilities'
 import { imapCredentialsSchema, imapChannelStateSchema, type ImapCredentials, type ImapChannelState } from './credentials'
 import {
   credentialsToConnection,
+  fetchedRawBytes,
   getImapClient,
+  resolveImapMaxPageBytes,
   type ImapClient,
   type ImapConnectionOptions,
   ImapUidValidityChangedError,
-  type ImapFetchedMessage,
+  type ImapFetchResult,
   type ImapMailboxStatus,
 } from './imap-client'
 import {
@@ -301,6 +303,7 @@ class ImapChannelAdapter implements ChannelAdapter {
 
     let fetched: { uid: number; rawBody: Buffer; internalDate?: Date; flags?: string[] }[]
     let hasMore = false
+    let skippedThrough = 0
     if (needsBootstrap) {
       // ── Bootstrap: persist cursor only, fetch zero messages ─────────────
       // Spec B § Bootstrap. The "1M inbox" failure mode is fixed by
@@ -328,16 +331,13 @@ class ImapChannelAdapter implements ChannelAdapter {
       const probeLimit = HARD_CAP + 1
       // `<n>:*` also matches the highest existing message when its UID is below
       // `n`, which would import mail from before the cursor.
-      const raw = (await imap.fetchUidRange(connection, range, { limit: probeLimit })).filter(
-        (item) => item.uid >= Number(previousUidNext),
-      )
-      if (raw.length > HARD_CAP) {
-        fetched = raw.slice(0, HARD_CAP)
-        hasMore = true
-      } else {
-        fetched = raw
-        hasMore = false
-      }
+      const result = await imap.fetchUidRange(connection, range, { limit: probeLimit })
+      const raw = result.filter((item) => item.uid >= Number(previousUidNext))
+      const skipped = (result.skippedUids ?? []).filter((uid) => uid >= Number(previousUidNext))
+      const deferred = (result.deferredUids ?? []).filter((uid) => uid >= Number(previousUidNext))
+      fetched = raw.slice(0, HARD_CAP)
+      hasMore = raw.length + skipped.length + deferred.length > HARD_CAP || deferred.length > 0
+      skippedThrough = highestSkippedBelow(skipped, [...raw.slice(HARD_CAP).map((item) => item.uid), ...deferred])
     }
 
     const messages: NormalizedInboundMessage[] = []
@@ -362,8 +362,8 @@ class ImapChannelAdapter implements ChannelAdapter {
     //     next poll resumes from the same point.
     const advancedUidNext = (() => {
       if (needsBootstrap) return serverUidNext
-      if (fetched.length === 0) return previousUidNext
-      const highest = fetched.reduce((max, item) => (item.uid > max ? item.uid : max), 0)
+      if (fetched.length === 0 && skippedThrough === 0) return previousUidNext
+      const highest = fetched.reduce((max, item) => (item.uid > max ? item.uid : max), skippedThrough)
       // Anchor the cursor to the highest UID we ACTUALLY fetched — never to the
       // server's UIDNEXT. Providers like Gmail report a UIDNEXT that runs ahead
       // of the highest message currently in the folder (UID gaps from
@@ -416,6 +416,8 @@ class ImapChannelAdapter implements ChannelAdapter {
     const seenMessageIds = new Set<string>()
     let remaining = hardCap
     let hasMore = false
+    const maxPageBytes = resolveImapMaxPageBytes()
+    let heldBytes = 0
 
     for (const path of order) {
       const previous = previousCursors.get(path)
@@ -446,17 +448,18 @@ class ImapChannelAdapter implements ChannelAdapter {
         nextCursors.set(path, { uidValidity, uidNext: fromUid })
         continue
       }
-      if (remaining <= 0) {
+      if (remaining <= 0 || heldBytes >= maxPageBytes) {
         nextCursors.set(path, { uidValidity, uidNext: fromUid })
         hasMore = true
         continue
       }
-      let fetched: ImapFetchedMessage[]
+      let fetched: ImapFetchResult
       try {
         fetched = await imap.fetchUidRange(connection, `${fromUid}:*`, {
           limit: remaining + 1,
           mailbox: path,
           ...(uidValidity !== undefined ? { expectedUidValidity: uidValidity } : {}),
+          ...(heldBytes > 0 ? { heldBytes } : {}),
         })
       } catch (error) {
         logger.warn('could not fetch a selected mailbox; keeping its cursor', { mailbox: path, err: error })
@@ -467,7 +470,11 @@ class ImapChannelAdapter implements ChannelAdapter {
       }
       const fresh = fetched.filter((item) => item.uid >= fromUid)
       const taken = fresh.length > remaining ? fresh.slice(0, remaining) : fresh
-      if (fresh.length > remaining) hasMore = true
+      const skipped = (fetched.skippedUids ?? []).filter((uid) => uid >= fromUid)
+      const deferred = (fetched.deferredUids ?? []).filter((uid) => uid >= fromUid)
+      if (fresh.length + skipped.length + deferred.length > remaining || deferred.length > 0) hasMore = true
+      const skippedThrough = highestSkippedBelow(skipped, [...fresh.slice(remaining).map((item) => item.uid), ...deferred])
+      heldBytes += fetchedRawBytes(fetched)
       remaining -= taken.length
       for (const item of taken) {
         const normalized = await normalizeInboundImapMessage({
@@ -482,8 +489,8 @@ class ImapChannelAdapter implements ChannelAdapter {
         seenMessageIds.add(normalized.externalMessageId)
         messages.push(normalized)
       }
-      const highest = taken.reduce((max, item) => (item.uid > max ? item.uid : max), 0)
-      nextCursors.set(path, { uidValidity, uidNext: taken.length > 0 ? highest + 1 : fromUid })
+      const highest = taken.reduce((max, item) => (item.uid > max ? item.uid : max), skippedThrough)
+      nextCursors.set(path, { uidValidity, uidNext: highest > 0 ? highest + 1 : fromUid })
     }
 
     const nextChannelState: ImapChannelState = {}
@@ -576,9 +583,10 @@ class ImapChannelAdapter implements ChannelAdapter {
     }
 
     const batchUids = remainingUids.slice(0, PAGE_SIZE)
-    const stillRemaining = remainingUids.slice(PAGE_SIZE)
     const uidSetExpression = batchUids.join(',')
     const fetched = await imap.fetchUidRange(connection, uidSetExpression, { limit: PAGE_SIZE })
+    const deferredSet = new Set(fetched.deferredUids ?? [])
+    const stillRemaining = [...batchUids.filter((uid) => deferredSet.has(uid)), ...remainingUids.slice(PAGE_SIZE)]
 
     const messages: NormalizedInboundMessage[] = []
     for (const item of fetched) {
@@ -695,9 +703,16 @@ class ImapChannelAdapter implements ChannelAdapter {
     }
     const messages: NormalizedInboundMessage[] = []
     const droppedFolders = new Set<number>()
+    const deferredGroups: FolderImportCursor['remaining'] = []
+    const maxPageBytes = resolveImapMaxPageBytes()
+    let heldBytes = 0
     for (const batch of batches) {
       const folder = cursor.folders[batch.folder]
       if (!folder) continue
+      if (heldBytes >= maxPageBytes) {
+        deferredGroups.push(batch)
+        continue
+      }
       // The UIDs were found under this UIDVALIDITY; a mailbox rebuilt (or
       // removed) since then would map them to different messages, so skip it.
       // The fetch re-checks the epoch on the mailbox it selects, which closes
@@ -714,12 +729,13 @@ class ImapChannelAdapter implements ChannelAdapter {
         droppedFolders.add(batch.folder)
         continue
       }
-      let fetched: ImapFetchedMessage[]
+      let fetched: ImapFetchResult
       try {
         fetched = await imap.fetchUidRange(connection, batch.uids.join(','), {
           limit: batch.uids.length,
           mailbox: folder.path,
           ...(folder.uidValidity !== undefined ? { expectedUidValidity: folder.uidValidity } : {}),
+          ...(heldBytes > 0 ? { heldBytes } : {}),
         })
       } catch (error) {
         if (!(error instanceof ImapUidValidityChangedError)) throw error
@@ -727,6 +743,9 @@ class ImapChannelAdapter implements ChannelAdapter {
         droppedFolders.add(batch.folder)
         continue
       }
+      heldBytes += fetchedRawBytes(fetched)
+      const deferredSet = new Set(fetched.deferredUids ?? [])
+      if (deferredSet.size > 0) deferredGroups.push({ folder: batch.folder, uids: batch.uids.filter((uid) => deferredSet.has(uid)) })
       for (const item of fetched) {
         messages.push(
           await normalizeInboundImapMessage({
@@ -742,7 +761,8 @@ class ImapChannelAdapter implements ChannelAdapter {
     }
 
     const collected = cursor.collected + messages.length
-    const remainingGroups = droppedFolders.size > 0 ? rest.filter((group) => !droppedFolders.has(group.folder)) : rest
+    const pendingGroups = [...deferredGroups, ...rest]
+    const remainingGroups = droppedFolders.size > 0 ? pendingGroups.filter((group) => !droppedFolders.has(group.folder)) : pendingGroups
     const hasMore = remainingGroups.length > 0 && collected < cursor.maxMessages
     const nextCursor = hasMore ? encodeCursor({ ...cursor, remaining: remainingGroups, collected } satisfies FolderImportCursor) : undefined
     return { messages, nextCursor, hasMore, totalCandidates, ...(issues.length > 0 ? { sourceIssues: issues } : {}) }
@@ -838,6 +858,15 @@ function pickUid(raw: InboundMessage): number | undefined {
  *
  * Configurable via `OM_CHANNEL_IMAP_HARD_CAP_PER_POLL` (default 200).
  */
+/**
+ * Highest skipped (oversized) UID the cursor may step over: one below every UID
+ * still owed to a later call, so advancing past it never skips deliverable mail.
+ */
+function highestSkippedBelow(skippedUids: number[], pendingUids: number[]): number {
+  const boundary = pendingUids.length > 0 ? Math.min(...pendingUids) : Number.POSITIVE_INFINITY
+  return skippedUids.reduce((max, uid) => (uid < boundary && uid > max ? uid : max), 0)
+}
+
 function clampHardCap(callerLimit: number | undefined): number {
   const envOverride = Number.parseInt(process.env.OM_CHANNEL_IMAP_HARD_CAP_PER_POLL ?? '', 10)
   const HARD_CAP_MAX = Number.isFinite(envOverride) && envOverride > 0 ? envOverride : 200
