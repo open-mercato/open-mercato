@@ -69,15 +69,25 @@ function registerCredentialEnhancer(
       defaultEndpoint: context?.defaultEndpoint,
     }
 
+    const prototypePollutionKeys = new Set(['__proto__', 'constructor', 'prototype'])
     const reservedInternalKeys = new Set([
       'credentialsource',
       'env',
       'operatordefaultbucket',
       'operatordefaultendpoint',
       'allowedbuckets',
+      'proto',
+      'constructor',
+      'prototype',
     ])
     for (const [key, value] of Object.entries(config)) {
       if (value === undefined) continue
+      if (prototypePollutionKeys.has(key)) {
+        throw new StorageDriverError(
+          'permission_denied',
+          `[internal] Partition S3 configuration cannot declare internal field "${key}"`,
+        )
+      }
       const normalized = key.trim().toLowerCase().replace(/[_-]/g, '')
       if (!reservedInternalKeys.has(normalized)) continue
       if (normalized === 'credentialsource' && key === 'credentialSource' && value === 'tenant_integration') {
@@ -91,14 +101,25 @@ function registerCredentialEnhancer(
 
     const sanitizedConfig: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(config)) {
+      if (prototypePollutionKeys.has(key)) continue
       const normalized = key.trim().toLowerCase().replace(/[_-]/g, '')
       if (reservedInternalKeys.has(normalized)) {
         if (key === 'credentialSource' && value === 'tenant_integration') {
-          sanitizedConfig[key] = value
+          Object.defineProperty(sanitizedConfig, key, {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          })
         }
         continue
       }
-      sanitizedConfig[key] = value
+      Object.defineProperty(sanitizedConfig, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
     }
 
     const scopedConfig: Record<string, unknown> = {

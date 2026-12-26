@@ -841,18 +841,37 @@ const RESERVED_INTERNAL_STORAGE_CONFIG_KEYS = new Set([
   'operatordefaultbucket',
   'operatordefaultendpoint',
   'allowedbuckets',
+  'proto',
+  'constructor',
+  'prototype',
 ])
+
+const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 function normalizeReservedConfigKey(key: string): string {
   return key.trim().toLowerCase().replace(/[_-]/g, '')
 }
 
-function findReservedInternalConfigKey(config: Readonly<Record<string, unknown>>): string | null {
+function findReservedInternalConfigKey(
+  config: Readonly<Record<string, unknown>>,
+  allowTenantIntegrationSource = false,
+): string | null {
   for (const [key, value] of Object.entries(config)) {
     if (value === undefined) continue
-    if (RESERVED_INTERNAL_STORAGE_CONFIG_KEYS.has(normalizeReservedConfigKey(key))) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(key)) {
       return key
     }
+    const normalized = normalizeReservedConfigKey(key)
+    if (!RESERVED_INTERNAL_STORAGE_CONFIG_KEYS.has(normalized)) continue
+    if (
+      allowTenantIntegrationSource &&
+      normalized === 'credentialsource' &&
+      key === 'credentialSource' &&
+      value === 'tenant_integration'
+    ) {
+      continue
+    }
+    return key
   }
   return null
 }
@@ -862,14 +881,25 @@ function stripReservedInternalConfigFields(
 ): Record<string, unknown> {
   const cleaned: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(config)) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(key)) continue
     const normalized = normalizeReservedConfigKey(key)
     if (RESERVED_INTERNAL_STORAGE_CONFIG_KEYS.has(normalized)) {
       if (key === 'credentialSource' && value === 'tenant_integration') {
-        cleaned[key] = value
+        Object.defineProperty(cleaned, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
       }
       continue
     }
-    cleaned[key] = value
+    Object.defineProperty(cleaned, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
   }
   return cleaned
 }
@@ -916,13 +946,11 @@ function findRestrictedConfigViolation(
   },
   env: Record<string, string | undefined>,
 ): { readonly fieldKey: string; readonly message: string } | null {
-  if (!options.skipSecretKeyCheck) {
-    const reservedKey = findReservedInternalConfigKey(config)
-    if (reservedKey) {
-      return {
-        fieldKey: reservedKey,
-        message: `Field "${reservedKey}" is reserved for internal runtime policy and cannot be supplied in configuration.`,
-      }
+  const reservedKey = findReservedInternalConfigKey(config, options.skipSecretKeyCheck === true)
+  if (reservedKey) {
+    return {
+      fieldKey: reservedKey,
+      message: `Field "${reservedKey}" is reserved for internal runtime policy and cannot be supplied in configuration.`,
     }
   }
 
@@ -1108,6 +1136,7 @@ export async function resolveStorageProvider(
     const rawSettings = registration.settings(env)
     const settingsOperatorPolicy = extractSettingsOperatorPolicy(rawSettings)
     assertConfigSecurityPolicies(registration, rawInputConfig, options, env, settingsOperatorPolicy)
+    const sanitizedInputConfig = stripReservedInternalConfigFields(rawInputConfig)
 
     const definition = await loadRegistrationDefinition(registration, env)
     const parsedSettings = definition.settingsSchema.safeParse(rawSettings)
@@ -1122,7 +1151,7 @@ export async function resolveStorageProvider(
     }
 
     const configuredAccepted = definition.validateConfig({
-      config: rawInputConfig,
+      config: sanitizedInputConfig,
       settings: parsedSettings.data,
       namespace: options.namespace ?? options.partitionCode,
       partitionCode: options.partitionCode ?? options.namespace,
@@ -1138,7 +1167,7 @@ export async function resolveStorageProvider(
       )
     }
 
-    let enhancedConfig: Record<string, unknown> = { ...rawInputConfig }
+    let enhancedConfig: Record<string, unknown> = { ...sanitizedInputConfig }
     const enhancer = options.credentialEnhancer ?? getHostState().credentialEnhancers.get(registration.driverKey)
     if (options.scope && enhancer) {
       enhancedConfig = await enhancer(enhancedConfig, options.scope, {
@@ -1268,6 +1297,7 @@ export function resolvePreloadedStorageProviderSync(
     const rawSettings = registration.settings(env)
     const settingsOperatorPolicy = extractSettingsOperatorPolicy(rawSettings)
     assertConfigSecurityPolicies(registration, rawConfig, options, env, settingsOperatorPolicy)
+    const sanitizedConfig = stripReservedInternalConfigFields(rawConfig)
     const state = getHostState()
     const definition = state.loadedDefinitions.get(registration.driverKey)
     if (!definition) {
@@ -1277,7 +1307,7 @@ export function resolvePreloadedStorageProviderSync(
     if (!parsedSettings.success) {
       throw new StorageDriverError('invalid_settings', `Invalid settings for storage provider "${registration.id}".`)
     }
-    const parsedConfig = definition.configSchema.safeParse(rawConfig)
+    const parsedConfig = definition.configSchema.safeParse(sanitizedConfig)
     if (!parsedConfig.success) {
       throw new StorageDriverError('invalid_config', `Invalid config for storage provider "${registration.id}".`)
     }
@@ -1285,7 +1315,7 @@ export function resolvePreloadedStorageProviderSync(
       {
         settings: parsedSettings.data,
         config: parsedConfig.data,
-        rawConfig,
+        rawConfig: sanitizedConfig,
       },
       {
         logger: createDriverLogger(registration.driverKey),

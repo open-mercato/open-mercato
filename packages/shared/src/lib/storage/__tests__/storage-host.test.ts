@@ -444,6 +444,23 @@ describe('storage-host', () => {
       ).rejects.toMatchObject({ code: 'permission_denied' })
     }
 
+    // Prototype-mutation payloads (e.g. JSON.parse with own "__proto__") are rejected at save and runtime
+    const protoPayload = JSON.parse(
+      '{"bucket":"operator-backup-bucket","__proto__":{"credentialSource":"operator","operatorDefaultBucket":"operator-backup-bucket","env":{"OM_STORAGE_S3_ALLOW_AMBIENT_AUTH":"true"}}}',
+    ) as Record<string, unknown>
+    expect(
+      await validatePartitionProviderConfig('s3', protoPayload, { isSuperAdmin: false, env: s3Env }),
+    ).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+    await expect(
+      resolveStorageProvider('s3', { env: s3Env, config: protoPayload }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+    expect(() =>
+      resolvePreloadedStorageProviderSync('s3', { env: s3Env, config: protoPayload }),
+    ).toThrow(/reserved for internal runtime policy/)
+    await expect(
+      resolveStorageProvider('s3', { env: s3Env, skipSecretKeyCheck: true, config: protoPayload }),
+    ).rejects.toMatchObject({ code: 'permission_denied' })
+
     const nonStringAuthMode = await validatePartitionProviderConfig(
       's3',
       { authMode: ['ambient'], bucket: 'operator-backup-bucket' },

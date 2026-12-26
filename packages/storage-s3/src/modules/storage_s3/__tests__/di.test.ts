@@ -178,6 +178,7 @@ describe('storage_s3 process credential enhancer', () => {
         { bucket: 'operator-backup-bucket', operatorDefaultBucket: 'operator-backup-bucket' },
         { bucket: 'operator-backup-bucket', operator_default_endpoint: 'https://attacker.example.com' },
         { bucket: 'operator-backup-bucket', allowedBuckets: ['operator-backup-bucket'] },
+        JSON.parse('{"bucket":"operator-backup-bucket","__proto__":{"credentialSource":"operator"}}') as Record<string, unknown>,
       ]) {
         await expect(
           runWithRequestScopeContainer(scopeContainer, () => enhancer(forged, scope)),

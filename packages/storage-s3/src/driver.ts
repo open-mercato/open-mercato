@@ -106,10 +106,18 @@ export const s3StorageSettingsSchema = z
 export type S3StorageSettings = z.infer<typeof s3StorageSettingsSchema>
 export type S3StorageConfig = z.infer<typeof s3StorageConfigurationSchema>
 
+const PROTOTYPE_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 function stripUndefinedEntries(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(record)) {
-    if (value !== undefined) result[key] = value
+    if (value === undefined || PROTOTYPE_POLLUTION_KEYS.has(key)) continue
+    Object.defineProperty(result, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
   }
   return result
 }
@@ -120,6 +128,9 @@ const RESERVED_INTERNAL_S3_CONFIG_KEYS = new Set([
   'operatordefaultbucket',
   'operatordefaultendpoint',
   'allowedbuckets',
+  'proto',
+  'constructor',
+  'prototype',
 ])
 
 function mergeS3SettingsAndConfig(
@@ -129,14 +140,25 @@ function mergeS3SettingsAndConfig(
   const rawDefined = stripUndefinedEntries(config)
   const definedConfig: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(rawDefined)) {
+    if (PROTOTYPE_POLLUTION_KEYS.has(key)) continue
     const normalized = key.trim().toLowerCase().replace(/[_-]/g, '')
     if (RESERVED_INTERNAL_S3_CONFIG_KEYS.has(normalized)) {
       if (key === 'credentialSource' && value === 'tenant_integration') {
-        definedConfig[key] = value
+        Object.defineProperty(definedConfig, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
       }
       continue
     }
-    definedConfig[key] = value
+    Object.defineProperty(definedConfig, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
   }
   const hasConfigCredentials = Boolean(
     definedConfig.credentialSource === 'tenant_integration' ||

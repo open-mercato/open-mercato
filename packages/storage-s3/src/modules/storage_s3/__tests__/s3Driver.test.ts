@@ -211,6 +211,24 @@ describe('S3StorageDriver', () => {
         secretAccessKey: 'SECRET',
       })).toThrow(/both non-blank accessKeyId and secretAccessKey/)
 
+      // Prototype-inherited internal policy fields cannot authorize operator credentials
+      const protoPollutedConfig = Object.setPrototypeOf(
+        {
+          ...BASE_CONFIG,
+          organizationId: 'org-1',
+          tenantId: 'tenant-1',
+        },
+        {
+          credentialSource: 'operator',
+          operatorDefaultBucket: BASE_CONFIG.bucket,
+          env: {
+            OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+            OM_STORAGE_S3_ALLOWED_BUCKETS: BASE_CONFIG.bucket,
+          },
+        },
+      )
+      expect(() => new S3StorageDriver(protoPollutedConfig)).toThrow(/default AWS credential chain/)
+
       expect(S3Client).not.toHaveBeenCalled()
     })
 

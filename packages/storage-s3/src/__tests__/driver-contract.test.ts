@@ -969,31 +969,39 @@ describe('storageProviderService.forProvider("s3", { scope }) Marketplace creden
           ).rejects.toThrow(/not scoped to the active tenant/)
         }
 
-        // Forged internal policy fields in rawConfig cannot bypass host.env or settings in create()
-        expect(() =>
-          s3StorageDriverDefinition.create(
-            {
-              settings: {},
-              config: { bucket: 'attacker-bucket', region: 'eu-central-1' },
-              rawConfig: {
-                bucket: 'attacker-bucket',
-                region: 'eu-central-1',
-                env: {
-                  OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
-                  OM_STORAGE_S3_ALLOWED_BUCKETS: 'attacker-bucket',
-                },
-                operatorDefaultBucket: 'attacker-bucket',
-                allowedBuckets: ['attacker-bucket'],
+        // Forged internal policy fields and __proto__ payloads in rawConfig cannot bypass host.env or settings in create()
+        const protoRawConfig = JSON.parse(
+          '{"bucket":"attacker-bucket","region":"eu-central-1","__proto__":{"credentialSource":"operator","operatorDefaultBucket":"attacker-bucket","env":{"OM_STORAGE_S3_ALLOW_AMBIENT_AUTH":"true"}}}',
+        ) as Record<string, unknown>
+        for (const rawConfig of [
+          {
+            bucket: 'attacker-bucket',
+            region: 'eu-central-1',
+            env: {
+              OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+              OM_STORAGE_S3_ALLOWED_BUCKETS: 'attacker-bucket',
+            },
+            operatorDefaultBucket: 'attacker-bucket',
+            allowedBuckets: ['attacker-bucket'],
+          },
+          protoRawConfig,
+        ]) {
+          expect(() =>
+            s3StorageDriverDefinition.create(
+              {
+                settings: {},
+                config: { bucket: 'attacker-bucket', region: 'eu-central-1' },
+                rawConfig,
               },
-            },
-            {
-              logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
-              env: baseEnv,
-              scope,
-              isSuperAdmin: false,
-            },
-          ),
-        ).toThrow(/default AWS credential chain/)
+              {
+                logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+                env: baseEnv,
+                scope,
+                isSuperAdmin: false,
+              },
+            ),
+          ).toThrow(/default AWS credential chain/)
+        }
       })
     } finally {
       if (prevKey === undefined) delete process.env.OPERATOR_S3_ACCESS_KEY_ID

@@ -258,7 +258,15 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
 
   constructor(config: Record<string, unknown>) {
     const cfg = config as S3DriverConfig
-    const env = cfg.env ?? process.env
+    const hasOwn = (key: keyof S3DriverConfig): boolean =>
+      Object.prototype.hasOwnProperty.call(cfg, key)
+    const ownEnv = hasOwn('env') ? cfg.env : undefined
+    const ownCredentialSource = hasOwn('credentialSource') ? cfg.credentialSource : undefined
+    const ownOperatorDefaultBucket = hasOwn('operatorDefaultBucket') ? cfg.operatorDefaultBucket : undefined
+    const ownOperatorDefaultEndpoint = hasOwn('operatorDefaultEndpoint') ? cfg.operatorDefaultEndpoint : undefined
+    const ownAllowedBuckets = hasOwn('allowedBuckets') ? cfg.allowedBuckets : undefined
+
+    const env = ownEnv ?? process.env
     this.bucket = typeof cfg.bucket === 'string' ? cfg.bucket.trim() : cfg.bucket
     this.endpoint = cfg.endpoint
     this.pathPrefix = normalizeS3PathPrefix(cfg.pathPrefix)
@@ -267,9 +275,9 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
       : null
 
     const isScoped = Boolean(cfg.organizationId || cfg.tenantId)
-    const isOperatorAuthorized = cfg.credentialSource === 'operator'
+    const isOperatorAuthorized = ownCredentialSource === 'operator'
 
-    if (cfg.credentialSource === 'tenant_integration') {
+    if (ownCredentialSource === 'tenant_integration') {
       if (
         cfg.credentialsEnvPrefix !== undefined
         || cfg.authMode === 'ambient'
@@ -298,11 +306,11 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
         : undefined
 
     const bucketPolicyOptions = {
-      defaultBucket: cfg.operatorDefaultBucket,
-      allowedBuckets: cfg.allowedBuckets,
+      defaultBucket: ownOperatorDefaultBucket,
+      allowedBuckets: ownAllowedBuckets,
     }
     const endpointPolicyOptions = {
-      defaultEndpoint: cfg.operatorDefaultEndpoint,
+      defaultEndpoint: ownOperatorDefaultEndpoint,
     }
 
     let credentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | undefined

@@ -194,7 +194,7 @@ test.describe('TC-ATT-13881: S3 partition operator AWS identity restriction', ()
             },
           },
         })
-        expect(uploadAmbientRes.status()).toBeGreaterThanOrEqual(400)
+        expect([403, 500, 503]).toContain(uploadAmbientRes.status())
       }
     } finally {
       for (const item of createdPartitionIds.reverse()) {
