@@ -669,6 +669,18 @@ export class SearchIndexer {
    * Delete a record from the search index.
    */
   async deleteRecord(params: DeleteRecordParams): Promise<void> {
+<<<<<<< HEAD
+=======
+    if (params.requireAcknowledgement) {
+      await this.searchService.delete(params.entityId, params.recordId, params.tenantId, { requireAcknowledgement: true })
+      return
+    }
+    // A type this indexer never indexes (unconfigured or `enabled: false`) has no documents of its
+    // own. Some full-text backends key documents by the bare record id across all types, so
+    // forwarding the delete could remove an unrelated record of another type that shares the id
+    // (for example a client-chosen id). Acknowledged erasure deletes above stay unconditional.
+    if (!this.entityConfigMap.has(params.entityId)) return
+>>>>>>> 2d73d5db66 (fix(search): keep other records in full-text search when an unindexed record is deleted (#14307))
     await this.searchService.delete(params.entityId, params.recordId, params.tenantId)
   }
 
