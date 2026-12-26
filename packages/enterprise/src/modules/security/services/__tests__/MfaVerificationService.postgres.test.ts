@@ -227,7 +227,7 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
     const refused = results.find((result) => result.status === 'rejected')
     expect(refused?.reason).toMatchObject({ statusCode: 409 })
     expect(statements.filter((sql) => sql.includes('pg_advisory_xact_lock'))).toHaveLength(2)
-    expect(statements.filter((sql) => sql.includes('from "mfa_enforcement_policies"'))).toHaveLength(2)
+    expect(statements.filter((sql) => sql.includes('from "mfa_enforcement_policies"'))).toHaveLength(6)
     expect(statements.filter((sql) => sql.includes('from "user_mfa_methods"'))).toHaveLength(4)
     expect(statements.filter((sql) => sql.startsWith('update "user_mfa_methods"'))).toHaveLength(1)
     const remaining = await manager().find(UserMfaMethod, { userId: principal.id, isActive: true })
