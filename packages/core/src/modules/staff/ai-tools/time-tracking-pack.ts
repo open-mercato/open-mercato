@@ -257,7 +257,8 @@ const stopTimerTool = defineApiBackedAiTool<StopTimerInput, { durationMinutes?: 
   description:
     'Stop the running timer on a time entry and freeze its duration. Mutation tool — held for approval before it runs.',
   inputSchema: stopTimerInput,
-  requiredFeatures: [MANAGE_OWN_FEATURE],
+  // Both the approval preview and execution read the active timer before stopping it.
+  requiredFeatures: [VIEW_FEATURE, MANAGE_OWN_FEATURE],
   isMutation: true,
   loadBeforeRecord: async (input, ctx) => {
     const version = await loadRunningTimer(input, { ...ctx, tool: stopTimerTool } as AiToolExecutionContext)

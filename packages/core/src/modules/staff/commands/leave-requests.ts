@@ -58,9 +58,11 @@ const leaveRequestCrudIndexer: CrudIndexerConfig<StaffLeaveRequest> = {
   entityType: E.staff.staff_leave_request,
 }
 
-function availabilityRuleCrudIndexer(): CrudIndexerConfig<PlannerAvailabilityRule> {
+function availabilityRuleCrudIndexer(): CrudIndexerConfig<PlannerAvailabilityRule> | undefined {
+  const entityType = E.planner?.planner_availability_rule
+  if (!entityType) return undefined
   return {
-    entityType: E.planner.planner_availability_rule,
+    entityType,
     cacheAliases: ['planner.availability'],
   }
 }

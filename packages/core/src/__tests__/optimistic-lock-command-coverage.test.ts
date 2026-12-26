@@ -26,7 +26,7 @@ import { assertGuardAllowlist } from '../../../../scripts/lib/guard-allowlist.cj
 // "enabled" site was migrated to `enforceCommandOptimisticLockWithGuards` and
 // therefore no longer appears here. The entries below are intentional OSS-only /
 // exempt sites (the OSS `updated_at` floor still runs via the synchronous helper).
-const COMMAND_GUARD_CEILING = 35
+const COMMAND_GUARD_CEILING = 33
 const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }> = {
   // OSS-only / exempt — record_locks intentionally not engaged; the OSS floor
   // (synchronous `enforceCommandOptimisticLock`) still guards concurrent edits.
@@ -72,10 +72,6 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
     reason: 'OSS-only — integration version admin endpoint (integrations.integration); OSS floor guards concurrent admin edits. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
-  'packages/core/src/modules/planner/commands/availability-date-specific.ts': {
-    reason: 'OSS-only — date-specific availability rule edit; OSS floor guards concurrent edits. Enterprise record_locks migration deferred.',
-    issue: '#12237',
-  },
   'packages/core/src/modules/currencies/api/fetch-configs/route.ts': {
     reason: 'OSS-only — currency fetch-config admin settings added on develop; OSS floor guards concurrent admin edits. Enterprise record_locks migration deferred.',
     issue: '#12237',
@@ -86,10 +82,6 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
   },
   'packages/core/src/modules/feature_toggles/commands/global.ts': {
     reason: 'OSS-only — global feature-toggle command (feature_toggles.global), instance-level admin config added on develop; OSS floor guards concurrent edits. Enterprise record_locks migration deferred.',
-    issue: '#12237',
-  },
-  'packages/core/src/modules/planner/commands/availability-weekly.ts': {
-    reason: 'OSS-only — weekly availability rule-set edit (sibling of the allowlisted availability-date-specific site) added on develop; OSS floor guards concurrent edits. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
   'packages/core/src/modules/messages/api/[id]/route.ts': {

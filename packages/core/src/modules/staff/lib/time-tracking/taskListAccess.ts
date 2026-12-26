@@ -81,5 +81,9 @@ export function resolveTaskListAccess(ctx: TaskContext): Promise<TaskListAccess>
 
 export async function taskListCacheScope(ctx: TaskContext): Promise<string> {
   const access = await resolveTaskListAccess(ctx)
-  return JSON.stringify([[...access.organizationIds].sort(), access.canManageAll ? '*' : [...access.projectIds].sort()])
+  const compareIds = (left: string, right: string) => left.localeCompare(right)
+  return JSON.stringify([
+    [...access.organizationIds].sort(compareIds),
+    access.canManageAll ? '*' : [...access.projectIds].sort(compareIds),
+  ])
 }

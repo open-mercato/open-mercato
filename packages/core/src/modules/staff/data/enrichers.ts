@@ -624,7 +624,8 @@ async function readTaskBatch(ctx: InternalContext, ids: string[]) {
 const taskBatches = new WeakMap<InternalContext, { key: string; pending: ReturnType<typeof readTaskBatch> }>()
 
 function loadTaskBatch(ctx: InternalContext, records: EntityRecord[]) {
-  const ids = [...new Set(records.map(({ id }) => id).filter((id) => typeof id === 'string'))].sort()
+  const ids = [...new Set(records.map(({ id }) => id).filter((id) => typeof id === 'string'))]
+    .sort((left, right) => left.localeCompare(right))
   const key = JSON.stringify([ctx.tenantId, ctx.organizationId, ids])
   const cached = taskBatches.get(ctx)
   if (cached?.key === key) return cached.pending
