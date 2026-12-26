@@ -1039,6 +1039,7 @@ export type InventoryReceiveMutationResult = {
   catalogVariantId: string
   quantity: number
   lotId: string | null
+  serialNumber: string | null
   tenantId: string
   organizationId: string
   movementEntity: InventoryMovement
@@ -1111,6 +1112,7 @@ export async function applyInventoryReceiveInTransaction(
       catalogVariantId: input.catalogVariantId,
       quantity: input.quantity,
       lotId: existingLotId,
+      serialNumber: input.serialNumber ?? null,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       movementEntity: existingMovement,
@@ -1136,6 +1138,7 @@ export async function applyInventoryReceiveInTransaction(
       catalogVariantId: input.catalogVariantId,
       quantity: input.quantity,
       lotId: resolvedLotId ?? null,
+      serialNumber: input.serialNumber ?? null,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       movementEntity: movement,
@@ -1157,6 +1160,7 @@ export async function applyInventoryReceiveInTransaction(
     catalogVariantId: input.catalogVariantId,
     quantity: input.quantity,
     lotId: resolvedLotId ?? null,
+    serialNumber: input.serialNumber ?? null,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     movementEntity: movement,
@@ -1193,7 +1197,12 @@ export async function emitInventoryReceiveSideEffects(
   )
 }
 
-const receiveInventoryCommand: CommandHandler<InventoryReceiveInput, { movementId: string }> = {
+export type InventoryReceiveCommandResult = Pick<
+  InventoryReceiveMutationResult,
+  'movementId' | 'warehouseId' | 'locationId' | 'catalogVariantId' | 'lotId' | 'serialNumber' | 'quantity'
+>
+
+const receiveInventoryCommand: CommandHandler<InventoryReceiveInput, InventoryReceiveCommandResult> = {
   id: 'wms.inventory.receive',
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
@@ -1206,7 +1215,15 @@ const receiveInventoryCommand: CommandHandler<InventoryReceiveInput, { movementI
       applyInventoryReceiveInTransaction(trx, ctx, input),
     )
     await emitInventoryReceiveSideEffects(ctx, result)
-    return { movementId: result.movementId }
+    return {
+      movementId: result.movementId,
+      warehouseId: result.warehouseId,
+      locationId: result.locationId,
+      catalogVariantId: result.catalogVariantId,
+      lotId: result.lotId,
+      serialNumber: result.serialNumber,
+      quantity: result.quantity,
+    }
   },
   buildLog: async ({ input, result, ctx }) =>
     buildMutationLog({

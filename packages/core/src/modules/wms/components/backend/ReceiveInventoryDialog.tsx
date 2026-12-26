@@ -60,6 +60,17 @@ type ReceiveFormValues = {
   serialNumber: string
 }
 
+type ReceiveInventoryResponse = {
+  ok?: boolean
+  movementId?: string
+  warehouseId?: string
+  locationId?: string
+  catalogVariantId?: string
+  lotId?: string | null
+  serialNumber?: string | null
+  quantity?: number
+}
+
 type ReceiveInventoryDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -68,7 +79,14 @@ type ReceiveInventoryDialogProps = {
   initialWarehouseId?: string
   initialLocationId?: string
   initialLotId?: string
-  onSuccess?: (ctx: { catalogVariantId: string; warehouseId: string; locationId: string; quantity: number }) => void
+  onSuccess?: (ctx: {
+    catalogVariantId: string
+    warehouseId: string
+    locationId: string
+    lotId?: string
+    serialNumber?: string
+    quantity: number
+  }) => void
 }
 
 const EMPTY_FORM: ReceiveFormValues = {
@@ -340,9 +358,9 @@ export function ReceiveInventoryDialog({
         const notes = parsed.data.notes?.trim()
         if (notes) payload.reason = notes
 
-        await runMutation({
+        const result = await runMutation({
           operation: async () => {
-            const call = await apiCall<{ ok?: boolean; movementId?: string }>(
+            const call = await apiCall<ReceiveInventoryResponse>(
               '/api/wms/inventory/receive',
               {
                 method: 'POST',
@@ -366,10 +384,12 @@ export function ReceiveInventoryDialog({
         await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
         await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
         onSuccess?.({
-          catalogVariantId: parsed.data.catalogVariantId,
-          warehouseId: parsed.data.warehouseId,
-          locationId: parsed.data.locationId,
-          quantity: parsed.data.quantity,
+          catalogVariantId: result?.catalogVariantId ?? parsed.data.catalogVariantId,
+          warehouseId: result?.warehouseId ?? parsed.data.warehouseId,
+          locationId: result?.locationId ?? parsed.data.locationId,
+          lotId: result?.lotId ?? undefined,
+          serialNumber: result?.serialNumber ?? undefined,
+          quantity: result?.quantity ?? parsed.data.quantity,
         })
         closeDialog()
       } catch (error) {

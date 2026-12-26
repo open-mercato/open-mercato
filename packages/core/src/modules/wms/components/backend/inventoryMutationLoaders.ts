@@ -812,6 +812,7 @@ export async function fetchBalanceAvailable(input: {
   locationId: string
   catalogVariantId: string
   lotId?: string | null
+  serialNumber?: string | null
 }): Promise<number> {
   const params = buildQuery({
     page: 1,
@@ -820,6 +821,7 @@ export async function fetchBalanceAvailable(input: {
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
     lotId: input.lotId?.trim() || undefined,
+    serialNumber: input.serialNumber?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<InventoryBalanceLookupRow>>(
     `/api/wms/inventory/balances?${params}`,
