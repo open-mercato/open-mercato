@@ -8,7 +8,7 @@ import { withScopedPayload } from '@open-mercato/shared/lib/api/scoped'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
-import { EudrEvidenceSubmission } from '../../data/entities'
+import { EudrDueDiligenceStatement, EudrEvidenceSubmission } from '../../data/entities'
 import { labelIdFilter } from '../../lib/list-search'
 import { resolveDetailReadScope } from '../../lib/detail-read-scope'
 import { computeHarvestCutoffWarning } from '../../lib/completeness'
@@ -273,6 +273,23 @@ const crud = makeCrudRoute({
         { tenantId: scope.tenantId, organizationId: scope.decryptionOrganizationId },
       )
       const byId = new Map(decrypted.map((submission) => [submission.id, submission]))
+      const statementIds = decrypted.flatMap((submission) => (submission.statementId ? [submission.statementId] : []))
+      const draftStatements = statementIds.length
+        ? await findWithDecryption(
+          em,
+          EudrDueDiligenceStatement,
+          {
+            id: { $in: statementIds },
+            status: 'draft',
+            deletedAt: null,
+            tenantId: scope.tenantId,
+            ...(scope.organizationFilter === null ? {} : { organizationId: scope.organizationFilter }),
+          },
+          {},
+          { tenantId: scope.tenantId, organizationId: scope.decryptionOrganizationId },
+        )
+        : []
+      const draftStatementOrganizations = new Map(draftStatements.map((statement) => [statement.id, statement.organizationId]))
       for (const item of items) {
         if (!item || typeof item !== 'object') continue
         const record = item as Record<string, unknown>
@@ -281,6 +298,10 @@ const crud = makeCrudRoute({
         if (!submission) continue
         record.producerName = submission.producerName ?? null
         record.notes = submission.notes ?? null
+        record.statementIsDraft = Boolean(
+          submission.statementId
+          && draftStatementOrganizations.get(submission.statementId) === submission.organizationId,
+        )
       }
     },
   },
@@ -300,6 +321,7 @@ const evidenceSubmissionListItemSchema = z.object({
   commodity: z.enum(EUDR_COMMODITIES).nullable().optional(),
   productMappingId: z.string().uuid().nullable().optional(),
   statementId: z.string().uuid().nullable().optional(),
+  statementIsDraft: z.boolean().optional(),
   originCountry: z.string().nullable().optional(),
   geolocation: z.unknown().nullable().optional(),
   quantityKg: z.union([z.string(), z.number()]).nullable().optional(),
