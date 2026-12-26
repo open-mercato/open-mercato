@@ -14,12 +14,10 @@ import {
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCrudFixture,
-  ensureRoleFeatures,
   postAction,
 } from './helpers/wmsFixtures'
 import {
   fillCombobox,
-  waitForInventoryMutationScope,
 } from './helpers/wmsUi'
 
 export const integrationMeta = {
@@ -43,23 +41,8 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
     test.slow()
 
     const adminToken = await getAuthToken(request, 'admin')
-    const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
     const suffix = randomUUID().slice(0, 8)
-
-    const restoreAdminAcl = await ensureRoleFeatures(
-      request,
-      superadminToken,
-      scope.tenantId,
-      'admin',
-      [
-        'wms.view',
-        'wms.manage_warehouses',
-        'wms.manage_locations',
-        'wms.manage_inventory',
-        'wms.adjust_inventory',
-      ],
-    )
 
     let productId: string | null = null
     let variantAId: string | null = null
@@ -147,7 +130,6 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       await expect(page.getByRole('heading', { level: 1, name: locationCode })).toBeVisible({
         timeout: 15_000,
       })
-      await waitForInventoryMutationScope(page)
 
       const skusCard = page.locator('section').filter({ hasText: 'SKUs occupied' }).first()
       await expect(skusCard).toContainText('1 active', { timeout: 15_000 })
@@ -220,7 +202,6 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
       await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
     }
   })
 
@@ -231,23 +212,8 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
     test.slow()
 
     const adminToken = await getAuthToken(request, 'admin')
-    const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
     const suffix = randomUUID().slice(0, 8)
-
-    const restoreAdminAcl = await ensureRoleFeatures(
-      request,
-      superadminToken,
-      scope.tenantId,
-      'admin',
-      [
-        'wms.view',
-        'wms.manage_warehouses',
-        'wms.manage_locations',
-        'wms.manage_inventory',
-        'wms.adjust_inventory',
-      ],
-    )
 
     let productId: string | null = null
     let variantId: string | null = null
@@ -332,7 +298,6 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
         timeout: 15_000,
       })
       await expect(page.getByText(/Loading lot view/i)).toHaveCount(0, { timeout: 30_000 })
-      await waitForInventoryMutationScope(page)
 
       const totalOnHandCard = page.locator('section').filter({ hasText: 'Total on hand' }).first()
       await expect(totalOnHandCard).toContainText('5 units', { timeout: 15_000 })
@@ -389,7 +354,6 @@ test.describe('TC-WMS-7958: Location and lot detail pages refresh immediately af
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
       await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
     }
   })
 })
