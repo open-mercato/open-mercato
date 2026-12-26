@@ -57,6 +57,10 @@ async function hasManageAllFeature(context: InterceptorContext): Promise<boolean
  * Dashboard widget data aggregates over every organization the request may read,
  * so it is narrowed to the set of all the caller's own staff members in the
  * tenant; the widget service bounds that set to the readable organizations.
+ *
+ * The limit is returned as access terms as well as a query value: a full export
+ * drops the query filters when the query did not change, which is the case when
+ * the request already names the caller's own staff member.
  */
 export async function scopeTimeEntryList(
   query: Record<string, unknown> | undefined,
@@ -86,12 +90,14 @@ export async function scopeTimeEntryList(
     }
   }
 
+  const staffMemberIds = staffMembers.map((member) => member.id)
   return {
     ok: true,
     query: {
       ...(query ?? {}),
-      staffMemberId: staffMembers.map((member) => member.id).join(','),
+      staffMemberId: staffMemberIds.join(','),
     },
+    accessTerms: [{ op: 'in' as const, column: 'staff_member_id', values: staffMemberIds }],
   }
 }
 
