@@ -12,7 +12,7 @@ import {
 } from './helpers/businessRulesApi'
 
 test.describe('TC-BR-008: Dry-run execution mode', () => {
-  test('evaluates a matching rule without persisting execution logs until dryRun is false', async ({ request }) => {
+  test('evaluates conditions but skips actions and logs until dryRun is false', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const stamp = Date.now()
     const entityId = crypto.randomUUID()
@@ -56,7 +56,7 @@ test.describe('TC-BR-008: Dry-run execution mode', () => {
       expect(dryRunBody?.allowed).toBe(true)
       const dryRunEntry = dryRunBody?.executedRules?.find((entry) => entry.ruleId === ruleKey)
       expect(dryRunEntry?.conditionResult).toBe(true)
-      expect(dryRunEntry?.actionsExecuted?.success).toBe(true)
+      expect(dryRunEntry?.actionsExecuted, 'dry runs must not execute either action branch').toBeNull()
       expect(dryRunEntry?.logId, 'dry-run rule entry should not include a persisted log id').toBeUndefined()
       expect(dryRunBody?.logIds, 'dry-run response should not include persisted log ids').toBeUndefined()
 
@@ -81,6 +81,9 @@ test.describe('TC-BR-008: Dry-run execution mode', () => {
       expect(liveResponse.status(), 'non-dry-run execution should succeed').toBe(200)
       const liveBody = await readJsonSafe<{ executedRules?: ExecutionRuleEntry[]; logIds?: string[] }>(liveResponse)
       const liveEntry = liveBody?.executedRules?.find((entry) => entry.ruleId === ruleKey)
+      expect(liveEntry?.conditionResult).toBe(true)
+      expect(liveEntry?.actionsExecuted?.success).toBe(true)
+      expect(liveEntry?.actionsExecuted?.results).toEqual([{ type: 'SET_FIELD', success: true }])
       expect(liveEntry?.logId, 'non-dry-run entry should include a persisted log id').toBeTruthy()
       expect(liveBody?.logIds?.length, 'non-dry-run response should include persisted log ids').toBeGreaterThan(0)
 

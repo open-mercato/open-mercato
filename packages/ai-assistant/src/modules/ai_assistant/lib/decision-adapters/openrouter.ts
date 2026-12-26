@@ -8,6 +8,7 @@ import type {
   DecisionResult,
 } from '@open-mercato/shared/lib/ai/decision-model'
 import { DecisionModelError, normalizeDecisionAnswers, type RawDecisionAnswer } from '../decision-model-schemas'
+import { createHardenedAiFetch } from '../llm-fetch'
 
 const DEFAULT_BASE_URL = 'https://openrouter.ai/api'
 const API_KEY_ENV = 'OPENROUTER_API_KEY'
@@ -234,7 +235,8 @@ export function createOpenRouterDecisionAdapter(): DecisionModelAdapter {
         throw new DecisionModelError('unavailable', 'OpenRouter decision adapter is not configured')
       }
       const startedAt = Date.now()
-      const response = await fetch(`${resolveBaseUrl(options.env)}/alpha/decisions`, {
+      const hardenedFetch = createHardenedAiFetch({ env: options.env })
+      const response = await hardenedFetch(`${resolveBaseUrl(options.env)}/alpha/decisions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -195,6 +195,10 @@ const runCommand: ModuleCli = {
       return
     }
 
+    if (job.targetType === 'command') {
+      throw new Error('Manual command triggers require an authenticated user. Run this schedule from the scheduler page.')
+    }
+
     const databaseContext = isDatabaseRuntimeEnabled() ? await resolveScheduleDatabaseContext(job) : undefined
 
     writeLine(`\n🚀 Manually triggering schedule: ${job.name}\n`)
@@ -468,15 +472,16 @@ const auditQueueTargetsCommand: ModuleCli = {
 export default [listCommand, statusCommand, runCommand, startCommand, auditQueueTargetsCommand].map((command): ModuleCli => ({
   ...command,
   async run(rest) {
-    if (!isDatabaseRuntimeEnabled() || command === startCommand) return command.run(rest)
-    return runWithFreshDatabaseExecutionContext({
-      kind: 'maintenance', tenantId: null, source: 'scheduler', operation: `scheduler.cli.${command.command}`,
-    }, () => invocationContainers.run([], async () => {
+    const run = () => invocationContainers.run([], async () => {
       try { return await command.run(rest) } finally {
         for (const container of invocationContainers.getStore() ?? []) {
           try { container.resolve<EntityManager>('em').clear?.() } finally { await container.dispose() }
         }
       }
-    }))
+    })
+    if (!isDatabaseRuntimeEnabled() || command === startCommand) return run()
+    return runWithFreshDatabaseExecutionContext({
+      kind: 'maintenance', tenantId: null, source: 'scheduler', operation: `scheduler.cli.${command.command}`,
+    }, run)
   },
 }))

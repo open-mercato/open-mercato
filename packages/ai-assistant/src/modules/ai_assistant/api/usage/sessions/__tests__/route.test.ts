@@ -11,6 +11,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
 }))
 
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { GET } from '../route'
 
 function buildRequest(params: Record<string, string> = {}) {
@@ -48,11 +49,9 @@ function makeSessionRow(overrides: Record<string, unknown> = {}) {
 }
 
 describe('GET /api/ai_assistant/usage/sessions', () => {
-  let consoleErrorSpy: jest.SpyInstance
-
   beforeEach(() => {
     jest.clearAllMocks()
-    consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    jest.spyOn(console, 'error').mockImplementation(() => {})
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: null })
     loadAclMock.mockResolvedValue({ features: ['ai_assistant.settings.manage'], isSuperAdmin: false })
     executeMock
@@ -68,7 +67,7 @@ describe('GET /api/ai_assistant/usage/sessions', () => {
   })
 
   afterEach(() => {
-    consoleErrorSpy.mockRestore()
+    jest.restoreAllMocks()
   })
 
   it('returns 401 when unauthenticated', async () => {
@@ -111,6 +110,18 @@ describe('GET /api/ai_assistant/usage/sessions', () => {
       cachedInputTokens: 10,
       reasoningTokens: 20,
     })
+  })
+
+  it('binds selected organizations individually in the count and aggregate queries', async () => {
+    jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue({
+      tenantId: 'tenant-1', selectedId: null, allowedIds: ['org-1', 'org-2'], filterIds: ['org-1', 'org-2'],
+    })
+    const response = await GET(buildRequest(defaultParams({ agentId: 'catalog.assistant' })) as Parameters<typeof GET>[0])
+    expect(response.status).toBe(200)
+    const common = ['tenant-1', '2026-05-01', '2026-05-31', 'catalog.assistant', 'org-1', 'org-2']
+    expect(executeMock.mock.calls[0][1]).toEqual(common)
+    expect(executeMock.mock.calls[1][1]).toEqual([...common, 100, 0])
+    for (const [sql] of executeMock.mock.calls) expect(sql).toContain('organization_id in (?, ?)')
   })
 
   it('passes the agent filter to the aggregate queries', async () => {

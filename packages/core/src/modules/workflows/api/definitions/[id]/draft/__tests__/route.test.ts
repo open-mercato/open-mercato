@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { GET, PUT, DELETE } from '../route'
 import { WorkflowDefinition, WorkflowDefinitionDraft } from '../../../../../data/entities'
 
@@ -37,6 +38,7 @@ function matches(record: Record<string, unknown>, where: Record<string, unknown>
 }
 
 const mockEm = {
+  transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(mockEm)),
   findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     if (entity === WorkflowDefinition) {
       return definitionRecords.find((record) => matches(record, where)) ?? null
@@ -62,10 +64,13 @@ const mockRbacService = {
   userHasAllFeatures: jest.fn(async () => true),
 }
 
+const mockCommandGuard = { enforce: jest.fn() }
+
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
     if (token === 'rbacService') return mockRbacService
+    if (token === 'commandOptimisticLockGuardService') return mockCommandGuard
     return null
   }),
 }
@@ -139,6 +144,14 @@ beforeEach(() => {
 })
 
 describe('GET /api/workflows/definitions/[id]/draft', () => {
+  it('lets the owner retrieve and trim an oversized draft from an earlier release', async () => {
+    const extension = 'x'.repeat(1_048_576)
+    seedDraft({ definition: { steps: [], transitions: [], extension } })
+    const response = await GET(makeRequest('GET') as never, makeContext())
+    expect(response.status).toBe(200)
+    expect((await response.json()).data.definition.extension).toBe(extension)
+  })
+
   it('returns 404 when the user has no draft', async () => {
     const response = await GET(makeRequest('GET') as never, makeContext())
     expect(response.status).toBe(404)
@@ -182,6 +195,41 @@ describe('GET /api/workflows/definitions/[id]/draft', () => {
 })
 
 describe('PUT /api/workflows/definitions/[id]/draft', () => {
+  it.each([
+    { definition: { steps: [], transitions: [], extra: 'x'.repeat(1_048_576) } },
+    { ...validDraftBody, metadata: { editor: { extra: 'x'.repeat(65_536) } } },
+  ])('refuses oversized draft writes before persistence', async body => {
+    const response = await PUT(makeRequest('PUT', body) as never, makeContext())
+    expect(response.status).toBe(400)
+    expect(mockEm.persist).not.toHaveBeenCalled()
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects a stale draft before running the optional guard or writing', async () => {
+    seedDraft()
+    const request = makeRequest('PUT', validDraftBody)
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', '2026-07-27T09:00:00.000Z')
+    const response = await PUT(request as never, makeContext())
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({ code: 'optimistic_lock_conflict' })
+    expect(mockCommandGuard.enforce).not.toHaveBeenCalled()
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('awaits the injected draft guard before updating a current version', async () => {
+    const draft = seedDraft()
+    mockCommandGuard.enforce.mockRejectedValueOnce(new CrudHttpError(409, { code: 'record_lock_conflict' }))
+    const request = makeRequest('PUT', validDraftBody)
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', draft.updatedAt.toISOString())
+    const response = await PUT(request as never, makeContext())
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({ code: 'record_lock_conflict' })
+    expect(mockCommandGuard.enforce).toHaveBeenCalledWith(expect.objectContaining({
+      resourceKind: 'workflows.definition_draft', resourceId: DRAFT_ID, current: draft.updatedAt,
+    }))
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
   it('creates a draft for the current user', async () => {
     const response = await PUT(makeRequest('PUT', validDraftBody) as never, makeContext())
     expect(response.status).toBe(200)
@@ -263,6 +311,18 @@ describe('PUT /api/workflows/definitions/[id]/draft', () => {
 })
 
 describe('DELETE /api/workflows/definitions/[id]/draft', () => {
+  it('rejects a discard from an earlier draft version inside the transaction', async () => {
+    const draft = seedDraft()
+    const request = makeRequest('DELETE')
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', '2026-07-27T09:00:00.000Z')
+    const response = await DELETE(request as never, makeContext())
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({ code: 'optimistic_lock_conflict' })
+    expect(mockEm.transactional).toHaveBeenCalledTimes(1)
+    expect(draft.deletedAt).toBeNull()
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
   it('soft-deletes the current user draft', async () => {
     const existing = seedDraft()
     const response = await DELETE(makeRequest('DELETE') as never, makeContext())

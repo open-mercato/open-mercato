@@ -8,15 +8,13 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { apiFetch, withScopedApiHeaders } from '@open-mercato/ui/backend/utils/api'
+import { apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
-import { readJsonSafe } from '@open-mercato/ui/backend/utils/serverErrors'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
-  businessRuleFormSchema,
+  createBusinessRuleFormSchema,
   createFormGroups,
   createFieldDefinitions,
   type BusinessRuleFormValues,
@@ -25,6 +23,13 @@ import { ConditionBuilder } from '../../../components/ConditionBuilder'
 import { ActionBuilder } from '../../../components/ActionBuilder'
 import { buildRulePayload, parseRuleToFormValues } from '../../../components/utils/formHelpers'
 
+type RuleRecord = Record<string, unknown> & {
+  tenantId?: string
+  organizationId?: string
+  updatedAt?: string | null
+  updated_at?: string | null
+}
+
 export default function EditBusinessRulePage({ params }: { params?: { id?: string } }) {
   const router = useRouter()
   const pathname = usePathname()
@@ -32,17 +37,14 @@ export default function EditBusinessRulePage({ params }: { params?: { id?: strin
 
   const t = useT()
   const { organizationId, tenantId } = useOrganizationScopeDetail()
+  const orgScopeVersion = useOrganizationScopeVersion()
 
   const { data: rule, isLoading, error } = useQuery({
-    queryKey: ['business_rule', ruleId],
-    queryFn: async () => {
-      const response = await apiFetch(`/api/business_rules/rules/${ruleId}`)
-      if (!response.ok) {
-        throw new Error(t('business_rules.errors.fetchFailed'))
-      }
-      const result = await response.json()
-      return result
-    },
+    queryKey: ['business-rules', 'detail', ruleId, orgScopeVersion],
+    queryFn: ({ signal }) => readApiResultOrThrow<RuleRecord>(
+      '/api/business_rules/rules/' + encodeURIComponent(ruleId ?? ''), { signal },
+      { errorMessage: t('business_rules.errors.fetchFailed') },
+    ),
     enabled: !!ruleId,
   })
 
@@ -64,32 +66,17 @@ export default function EditBusinessRulePage({ params }: { params?: { id?: strin
 
     const payload = buildRulePayload(values, effectiveTenantId, effectiveOrgId, undefined)
 
-    const updateRule = () => apiFetch('/api/business_rules/rules', {
+    await apiCallOrThrow('/api/business_rules/rules', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...payload,
-        id: ruleId,
-      }),
-    })
-    const headers = buildOptimisticLockHeader(rule?.updatedAt ?? rule?.updated_at ?? null)
-    const response = Object.keys(headers).length
-      ? await withScopedApiHeaders(headers, updateRule)
-      : await updateRule()
-
-    if (!response.ok) {
-      const body = (await readJsonSafe<Record<string, unknown>>(response)) ?? {}
-      const message =
-        (typeof body.error === 'string' && body.error) ||
-        (typeof body.message === 'string' && body.message) ||
-        t('business_rules.errors.updateFailed')
-      throw new CrudHttpError(response.status, { ...body, error: message })
-    }
+      headers: { 'Content-Type': 'application/json', ...buildOptimisticLockHeader(rule?.updatedAt ?? rule?.updated_at) },
+      body: JSON.stringify({ ...payload, id: ruleId }),
+    }, { errorMessage: t('business_rules.errors.updateFailed') })
 
     router.push('/backend/rules')
     router.refresh()
   }
 
+  const formSchema = React.useMemo(() => createBusinessRuleFormSchema(t), [t])
   const fields = React.useMemo(() => createFieldDefinitions(t), [t])
 
   const formGroups = React.useMemo(
@@ -147,11 +134,11 @@ export default function EditBusinessRulePage({ params }: { params?: { id?: strin
     <Page>
       <PageBody>
         <CrudForm
-          key={ruleId}
+          key={String(orgScopeVersion) + '/' + ruleId}
           title={t('business_rules.rules.edit.title')}
           titleHeadingLevel={1}
           backHref="/backend/rules"
-          schema={businessRuleFormSchema}
+          schema={formSchema}
           fields={fields}
           initialValues={initialValues}
           optimisticLockUpdatedAt={rule?.updatedAt ?? rule?.updated_at ?? null}

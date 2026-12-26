@@ -106,7 +106,7 @@ async function reconcileSessionCounts(
       on e.tenant_id = d.tenant_id
       and e.agent_id = d.agent_id
       and e.model_id = d.model_id
-      and date_trunc('day', e.created_at)::date = d.day
+      and date_trunc('day', e.created_at at time zone 'UTC')::date = d.day
       and (
         (d.organization_id is null and e.organization_id is null)
         or (d.organization_id is not null and e.organization_id = d.organization_id)
@@ -189,20 +189,27 @@ export default async function handle(
   ctx: HandlerContext,
 ): Promise<void> {
   const em = ctx.resolve<EntityManager>('em')
+  await runTokenUsagePruneForTenants(em)
+}
+
+export async function runTokenUsagePruneForTenants(em: EntityManager) {
   if (!isDatabaseRuntimeEnabled()) {
-    await runTokenUsagePrune({ em })
-    return
+    return runTokenUsagePrune({ em })
   }
+  const summary = { eventsDeleted: 0, dailyRowsReconciled: 0 }
   const tenants: unknown = await em.getConnection().execute('select distinct tenant_id from ai_token_usage_events union select distinct tenant_id from ai_token_usage_daily')
   if (!Array.isArray(tenants)) throw new Error('[internal] Invalid AI usage tenant discovery result')
   for (const row of tenants as Array<{ tenant_id: string }>) {
     try {
       await runAiMaintenanceTenant({ tenantId: row.tenant_id }, em, async (tenantEm) => {
-        await runTokenUsagePrune({ em: tenantEm, tenantId: row.tenant_id })
+        const result = await runTokenUsagePrune({ em: tenantEm, tenantId: row.tenant_id })
+        summary.eventsDeleted += result.eventsDeleted
+        summary.dailyRowsReconciled += result.dailyRowsReconciled
       })
     } catch (error) {
       logger.error('Token-usage tenant maintenance failed', { err: error })
       getTelemetryRuntime()?.reportError(error, { module: 'ai_assistant', code: 'ai_assistant.usage_tenant_maintenance_failed' })
     }
   }
+  return summary
 }

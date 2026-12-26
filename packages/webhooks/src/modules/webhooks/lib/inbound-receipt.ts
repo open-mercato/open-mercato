@@ -88,11 +88,17 @@ export async function receiveInboundWebhook(em: EntityManager, input: InboundRec
           return { state: 'waiting' } as const
         }
         const ingestion = receipt.ingestionId
-          ? await findOneWithDecryption(transaction, WebhookIngestionEntity, {
-            id: receipt.ingestionId,
-            tenantId: input.tenantId,
-            organizationId: input.organizationId,
-          })
+          ? await findOneWithDecryption(
+            transaction,
+            WebhookIngestionEntity,
+            {
+              id: receipt.ingestionId,
+              tenantId: input.tenantId,
+              organizationId: input.organizationId,
+            },
+            { fields: ['id'] },
+            { tenantId: input.tenantId, organizationId: input.organizationId },
+          )
           : null
         if (receipt.ingestionId && !ingestion) {
           throw new Error('[internal] Inbound ingestion not found in verified scope')
@@ -107,7 +113,6 @@ export async function receiveInboundWebhook(em: EntityManager, input: InboundRec
         return {
           state: 'owned', token, receiptId: receipt.id, ingestionId: receipt.ingestionId,
           providerKey: receipt.providerKey, eventType: receipt.eventType ?? input.eventType,
-          payload: ingestion?.payload ?? input.payload,
         } as const
       })
       if (claim.state === 'complete') {
@@ -146,11 +151,34 @@ export async function receiveInboundWebhook(em: EntityManager, input: InboundRec
               tenantId: input.tenantId!, organizationId: input.organizationId!,
             }, { startLocalWorker: false, jobId, timeoutMs: remainingMs })
           } else {
-            await emitWebhooksEvent('webhooks.inbound.received', {
-              providerKey: claim.providerKey, endpointId: input.endpointId, messageId: input.messageId,
-              eventType: claim.eventType, payload: claim.payload,
-              tenantId: input.tenantId, organizationId: input.organizationId,
-            }, { persistent: true, enqueue: { jobId, timeoutMs: remainingMs } })
+            await emitWebhooksEvent(
+              'webhooks.inbound.received',
+              sourceKey
+                ? {
+                    providerKey: claim.providerKey,
+                    sourceKey,
+                    endpointId: input.endpointId,
+                    messageId: input.messageId,
+                    eventType: claim.eventType,
+                    ingestionId: claim.ingestionId,
+                    tenantId: input.tenantId,
+                    organizationId: input.organizationId,
+                  }
+                : {
+                    providerKey: claim.providerKey,
+                    endpointId: input.endpointId,
+                    messageId: input.messageId,
+                    eventType: claim.eventType,
+                    payload: input.payload,
+                    tenantId: input.tenantId,
+                    organizationId: input.organizationId,
+                  },
+              {
+                persistent: true,
+                ...(sourceKey ? { tenantId: input.tenantId, organizationId: input.organizationId } : {}),
+                enqueue: { jobId, timeoutMs: remainingMs },
+              },
+            )
           }
         }, remainingMs)
         if (!await checkpoint(true)) {

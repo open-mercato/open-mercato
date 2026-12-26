@@ -6,7 +6,7 @@ function unsafePath(): never {
   throw new Error('[internal] Unsafe hybrid MCP key path. Use a private, user-owned directory (0700) and a regular key file (0600). Move unsafe entries aside and restart development to rotate the key.')
 }
 
-export async function readHybridMcpFile(filePath: string): Promise<string | null> {
+async function ensureSecureParentDirectory(filePath: string): Promise<void> {
   const directory = dirname(filePath)
   const uid = process.getuid?.()
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
@@ -26,6 +26,11 @@ export async function readHybridMcpFile(filePath: string): Promise<string | null
       }
     }
   }
+}
+
+export async function readHybridMcpFile(filePath: string): Promise<string | null> {
+  const uid = process.getuid?.()
+  await ensureSecureParentDirectory(filePath)
 
   const entry = await fs.lstat(filePath).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
@@ -45,6 +50,12 @@ export async function readHybridMcpFile(filePath: string): Promise<string | null
 }
 
 export async function writeHybridMcpFile(filePath: string, secret: string): Promise<void> {
+  await ensureSecureParentDirectory(filePath)
+  const existing = await fs.lstat(filePath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (existing && (!existing.isFile() || existing.isSymbolicLink())) unsafePath()
   const temporary = `${filePath}.${randomUUID()}.tmp`
   const file = await fs.open(temporary, 'wx', 0o600)
   try {

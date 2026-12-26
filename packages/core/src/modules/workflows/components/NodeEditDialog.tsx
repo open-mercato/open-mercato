@@ -497,7 +497,7 @@ export function NodeEditDialog({ node, isOpen, onClose, onSave, onDelete }: Node
     // Validate and sanitize step ID
     const sanitizedId = sanitizeId(node.id)
     if (sanitizedId !== node.id) {
-      alert(t('workflows.nodeEditor.stepIdSanitized', { from: node.id, to: sanitizedId }))
+      flash(t('workflows.nodeEditor.stepIdSanitized', { from: node.id, to: sanitizedId }), 'info')
     }
 
     const updates: Partial<Node['data']> = {

@@ -1,3 +1,4 @@
+import { createContainer } from 'awilix'
 import { resolveWebhookIntegrationSettings } from '../integration-settings'
 
 describe('resolveWebhookIntegrationSettings', () => {
@@ -55,5 +56,16 @@ describe('resolveWebhookIntegrationSettings', () => {
     expect(settings).toEqual({
       notifyOnFailedDelivery: true,
     })
+  })
+
+  it('returns false without throwing when integrationCredentialsService is unregistered (WHK-07)', async () => {
+    const container = createContainer().createScope()
+
+    const settings = await resolveWebhookIntegrationSettings(
+      { resolve: container.resolve.bind(container) },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+
+    expect(settings).toEqual({ notifyOnFailedDelivery: false })
   })
 })

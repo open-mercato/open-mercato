@@ -38,6 +38,7 @@ import {
 const logger = createLogger('ai_assistant')
 
 export interface PendingActionCancelContext {
+  canApproveAny?: boolean
   tenantId: string
   organizationId: string | null
   userId: string
@@ -103,13 +104,13 @@ async function clearNotificationsForResolvedRow(
 async function reconcileCancelStateError(
   repo: AiPendingActionRepository,
   action: AiPendingAction,
-  scope: { tenantId: string; organizationId: string | null; userId: string },
+  scope: { tenantId: string; organizationId: string | null; userId: string; canApproveAny: boolean },
   error: AiPendingActionStateError,
 ): Promise<PendingActionCancelResult> {
   const current = await repo.getByIdForApprover(
     action.id,
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
+    { userId: scope.userId, canApproveAny: scope.canApproveAny },
   )
   if (!current) throw error
   if (current.status === 'cancelled') {
@@ -147,6 +148,7 @@ export async function executePendingActionCancel(
   const { action, ctx, now } = input
   const repo = input.repo ?? new AiPendingActionRepository(ctx.container.resolve('em'))
   const scope = {
+    canApproveAny: ctx.canApproveAny === true,
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     userId: ctx.userId,

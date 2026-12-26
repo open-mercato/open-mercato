@@ -375,10 +375,11 @@ describe('executeTool other channels are unchanged by external options', () => {
   )
 
   it.each<ExecuteToolOptions['channel']>(['mcp', 'tools-api'])(
-    'keeps the platform direct default for writes on the %s channel',
+    'denies writes by default on the %s channel',
     async (channel) => {
       const result = await executeTool('customers.plain_write', { personId: OTHER_ID }, buildContext(), { channel })
-      expect(result.success).toBe(true)
+      expect(result.success).toBe(false)
+      expect(handler).not.toHaveBeenCalled()
     },
   )
 

@@ -287,7 +287,8 @@ describe('unresolved executing pending actions remain non-replayable (#5807)', (
       emitEvent: jest.fn().mockResolvedValue(undefined),
       now: new Date('2026-04-18T11:00:00.000Z'),
     })
-    expect(secondConfirm.ok).toBe(true)
+    expect(secondConfirm.ok).toBe(false)
+    expect(secondConfirm.executionResult.error?.code).toBe('execution_still_active')
     expect(secondConfirm.action.status).toBe('executing')
     expect(slowHandler).toHaveBeenCalledTimes(1)
 

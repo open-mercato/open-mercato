@@ -1,3 +1,8 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
 const createRequestContainerMock = jest.fn()
@@ -94,11 +99,10 @@ describe('GET /api/ai_assistant/moderation-flags', () => {
     expect(json.page).toBe(2)
     expect(json.pageSize).toBe(25)
     expect(json.items[0]).toMatchObject({ id: 'flag-1', userId: 'user-9', categories: { hate: { flagged: true, score: 0.97 } } })
-    // Tenant-scoped only — the listing does NOT narrow by organization_id.
     expect(listMock).toHaveBeenCalledWith(
       expect.objectContaining({ tenantId: 'tenant-1', page: 2, pageSize: 25 }),
     )
-    expect(listMock.mock.calls[0][0].organizationId).toBeUndefined()
+    expect(listMock.mock.calls[0][0].organizationIds).toEqual(['org-1'])
   })
 
   it('passes agentId/userId/date filters through to the repository', async () => {

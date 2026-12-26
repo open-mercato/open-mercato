@@ -33,6 +33,8 @@ export type JobContext = {
   attemptNumber: number
   /** Name of the queue being processed */
   queueName: string
+  /** Optional non-sensitive progress to retain in job.metadata.retryState on the next attempt. */
+  saveRetryState?: (state: Record<string, unknown>) => Promise<void>
 }
 
 /**

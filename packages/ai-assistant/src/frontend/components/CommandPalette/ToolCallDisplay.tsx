@@ -1,5 +1,7 @@
 'use client'
 
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+
 import * as React from 'react'
 import { Wrench, Check, X, Loader2 } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -11,6 +13,7 @@ interface ToolCallDisplayProps {
 }
 
 export function ToolCallDisplay({ toolCall }: ToolCallDisplayProps) {
+  const t = useT()
   const displayName = humanizeToolName(toolCall.toolName)
 
   return (
@@ -18,10 +21,10 @@ export function ToolCallDisplay({ toolCall }: ToolCallDisplayProps) {
       <div
         className={cn(
           'flex items-center justify-center w-6 h-6 rounded shrink-0',
-          toolCall.status === 'completed' && 'bg-green-100 text-green-600',
-          toolCall.status === 'error' && 'bg-red-100 text-red-600',
-          toolCall.status === 'running' && 'bg-blue-100 text-blue-600',
-          toolCall.status === 'pending' && 'bg-gray-100 text-gray-600'
+          toolCall.status === 'completed' && 'bg-status-success-bg text-status-success-text',
+          toolCall.status === 'error' && 'bg-status-error-bg text-status-error-text',
+          toolCall.status === 'running' && 'bg-status-info-bg text-status-info-text',
+          toolCall.status === 'pending' && 'bg-muted text-muted-foreground'
         )}
       >
         {toolCall.status === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
@@ -43,13 +46,13 @@ export function ToolCallDisplay({ toolCall }: ToolCallDisplayProps) {
         )}
 
         {toolCall.status === 'completed' && toolCall.result !== undefined && (
-          <div className="text-green-600 mt-1">
-            Result: {typeof toolCall.result === 'object' ? 'Success' : String(toolCall.result)}
+          <div className="text-status-success-text mt-1">
+            {t('ai_assistant.palette.result')} · {typeof toolCall.result === 'object' ? t('ai_assistant.palette.success') : String(toolCall.result)}
           </div>
         )}
 
         {toolCall.status === 'error' && toolCall.error && (
-          <div className="text-red-600 mt-1">Error: {toolCall.error}</div>
+          <div className="text-status-error-text mt-1">{t('ai_assistant.palette.error')} · {toolCall.error}</div>
         )}
       </div>
     </div>

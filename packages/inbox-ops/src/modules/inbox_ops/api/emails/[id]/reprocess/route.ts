@@ -1,3 +1,4 @@
+import { limitInboxGeneration } from '../../../mutation'
 import { LockMode } from '@mikro-orm/core'
 import { dispatchExtraction } from '../../../../lib/extractionDispatch'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
@@ -142,6 +143,7 @@ async function reprocessEmail(ctx: RequestContext, id: string, translate: Transl
         state.retiredCounts = await retireActiveProposalsForEmail(ctx.em, id, ctx.userId, ctx.scope)
         email.status = 'received'
         email.processingError = null
+        if (email.metadata) delete email.metadata.extractionRetries
       }
       state.outcome = 'dispatch'
     }], { transaction: true, label: 'inbox_ops.email.reprocess' })
@@ -246,6 +248,8 @@ export async function POST(req: Request) {
       return guardResult.response
     }
 
+    const limited = await limitInboxGeneration(ctx)
+    if (limited) return limited
     const response = await reprocessEmail(ctx, id, translate)
     if (response.ok) {
       await guardResult.runAfterSuccess()

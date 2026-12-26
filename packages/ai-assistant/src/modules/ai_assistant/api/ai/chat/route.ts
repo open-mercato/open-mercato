@@ -1,3 +1,4 @@
+import { validateChatUploads } from '../../../lib/chat-attachment-access'
 import { AI_CITATIONS_COMPONENT_ID } from '@open-mercato/shared/lib/ai/citations'
 import { AI_CITATIONS_STREAM_CHUNK_TYPE } from '../../../lib/task-plan-stream'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -7,9 +8,8 @@ import type { UIMessage } from 'ai'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { llmProviderRegistry } from '../../../lib/llm-registry'
 import { loadAgentRegistry } from '../../../lib/agent-registry'
@@ -20,7 +20,6 @@ import {
   type AiAgentLoopBudgetPreset,
 } from '../../../lib/agent-runtime'
 import { AgentPolicyError } from '../../../lib/agent-tools'
-import type { AiAgentRunChannel } from '../../../lib/agent-call-contract'
 import { CORRELATION_ID_HEADER, resolveCorrelationId } from '../../../lib/mcp-audit'
 import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
 import { AiModerationBlockedError, AiModerationUnavailableError } from '../../../lib/moderation'
@@ -32,6 +31,8 @@ import {
   StoredAiBaseUrlNotAllowlistedError,
 } from '../../../lib/baseurl-allowlist'
 import {
+  AiModelFactoryError,
+  resolveRequestedModel,
   assertRuntimeBaseurlForModelInput,
   resolveAllowRuntimeOverride,
   type AiModelFactoryInput,
@@ -61,7 +62,7 @@ const agentIdPattern = /^[a-z0-9_]+\.[a-z0-9_]+$/
 
 const chatMessageSchema = z.object({
   id: z.string().min(1).max(128).optional(),
-  role: z.enum(['user', 'assistant', 'system']),
+  role: z.enum(['user', 'assistant']),
   content: z.string(),
   uiParts: z.array(z.unknown()).optional(),
   files: z
@@ -74,7 +75,7 @@ const chatMessageSchema = z.object({
           mimeType: z.string().optional(),
           size: z.number().optional(),
         })
-        .passthrough(),
+        .strip(),
     )
     .optional(),
 })
@@ -85,14 +86,14 @@ const pageContextSchema = z
     entityType: z.string().nullable().optional(),
     recordId: z.string().nullable().optional(),
   })
-  .passthrough()
+  .strip()
 
 const chatRequestSchema = z.object({
   messages: z
     .array(chatMessageSchema)
     .min(1, 'messages must contain at least one message')
     .max(MAX_MESSAGES, `messages must contain at most ${MAX_MESSAGES} entries`),
-  attachmentIds: z.array(z.string()).optional(),
+  attachmentIds: z.array(z.string().uuid()).max(20).optional(),
   debug: z.boolean().optional(),
   pageContext: pageContextSchema.optional(),
   /**
@@ -233,9 +234,6 @@ function statusForDenyCode(code: AgentPolicyDenyCode): number {
   }
 }
 
-function resolveChatChannel(pageContext: AiChatRequest['pageContext']): AiAgentRunChannel {
-  return pageContext?.source === 'playground' ? 'playground' : 'chat'
-}
 
 function extractDataPayload(eventBlock: string): string | null {
   const dataLines = eventBlock
@@ -321,7 +319,7 @@ function extractAssistantSnapshot(
 }
 
 async function persistChatTurnStart(input: {
-  container: Awaited<ReturnType<typeof createRequestContainer>>
+  container: Awaited<ReturnType<typeof getAiRequestContainer>>
   tenantId: string | null | undefined
   organizationId: string | null | undefined
   userId: string
@@ -379,7 +377,7 @@ async function persistChatTurnStart(input: {
 
 function persistAssistantOnStreamCompletion(input: {
   response: Response
-  container: Awaited<ReturnType<typeof createRequestContainer>>
+  container: Awaited<ReturnType<typeof getAiRequestContainer>>
   tenantId: string | null | undefined
   organizationId: string | null | undefined
   userId: string
@@ -428,6 +426,7 @@ function persistAssistantOnStreamCompletion(input: {
         )
       }
     } catch (error) {
+      reportAiAssistantError(error, 'ai_assistant.ai_chat_storage_failed')
       logger.error('AI Chat Agent — Conversation persistence failure', { err: error })
     } finally {
       reader.releaseLock()
@@ -444,7 +443,7 @@ function persistAssistantOnStreamCompletion(input: {
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -485,7 +484,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   try {
     await loadAgentRegistry()
 
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
 
     const rateLimited = await checkAiChatRateLimit({
       req,
@@ -501,6 +500,12 @@ export async function POST(req: NextRequest): Promise<Response> {
       organizationId: auth.orgId,
     })
 
+    const attachmentMediaTypes = await validateChatUploads(container, auth, bodyResult.data.attachmentIds)
+    if (!attachmentMediaTypes) {
+      const { t } = await resolveTranslations()
+      return jsonError(403, t('ai_assistant.errors.attachmentAccessDenied'), 'attachment_access_denied')
+    }
+
     const decision = checkAgentPolicy({
       agentId,
       authContext: {
@@ -508,11 +513,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         isSuperAdmin: acl.isSuperAdmin,
       },
       requestedExecutionMode: 'chat',
-      // TODO(step-3.7): resolve attachmentIds -> media types via attachment-bridge
-      // once the attachment-to-model conversion bridge lands. Until then the
-      // policy gate skips attachment-type validation because media types are
-      // not known at dispatch time.
-      attachmentMediaTypes: undefined,
+      attachmentMediaTypes,
     })
 
     if (!decision.ok) {
@@ -560,8 +561,8 @@ export async function POST(req: NextRequest): Promise<Response> {
           organizationId: auth.orgId ?? null,
           agentId,
         })
-        if (matchesScopedOrigin) {
-          const savedOverride = agentRuntimeOverrideRow ?? await runtimeOverrideRepo.getDefault({
+        if (matchesScopedOrigin || rawModel?.trim()) {
+          const savedOverride = await runtimeOverrideRepo.getDefault({
             tenantId: auth.tenantId,
             organizationId: auth.orgId ?? null,
             agentId,
@@ -581,6 +582,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         // Fail closed: refuse to dispatch if we cannot confirm the tenant allowlist.
         // Silently falling back to env-only would widen the effective allowlist when
         // the DB is unavailable, which is the opposite of what an admin intends.
+        reportAiAssistantError(snapshotError, 'ai_assistant.ai_chat_post_failed')
         logger.error('Tenant allowlist lookup failed; refusing to dispatch', { err: snapshotError })
         return jsonError(
           503,
@@ -669,6 +671,24 @@ export async function POST(req: NextRequest): Promise<Response> {
           }
         : undefined
 
+    if (rawModel?.trim() && !normalizedProvider) {
+      const pair = resolveRequestedModel({
+        moduleId: agentDef.moduleId,
+        agentDefaultProvider: agentDef.defaultProvider,
+        agentDefaultModel: agentDef.defaultModel,
+        requestOverride,
+        tenantOverride: savedProviderModel,
+        tenantAllowlist: tenantAllowlistSnapshot,
+      })
+      if (!isProviderAllowedInEffective(effectiveAllowlist, pair.providerId)) {
+        const { t } = await resolveTranslations()
+        return jsonError(400, t('ai_assistant.errors.providerNotAllowed'), 'provider_not_allowlisted')
+      }
+      if (!isModelAllowedForProviderInEffective(effectiveAllowlist, pair.providerId, pair.modelId)) {
+        const { t } = await resolveTranslations()
+        return jsonError(400, t('ai_assistant.errors.modelNotAllowed'), 'model_not_allowlisted')
+      }
+    }
     if (requestBaseUrl && requiresScopedCheck) {
       if (!matchesScopedOrigin) throw new RuntimeBaseurlNotAllowlistedError()
       assertRuntimeBaseurlForModelInput(requestBaseUrl, baseurlAllowlist, {
@@ -709,15 +729,17 @@ export async function POST(req: NextRequest): Promise<Response> {
       if (error instanceof Error && error.name === 'AiChatConversationAccessError') {
         return jsonError(403, error.message, 'conversation_read_only')
       }
+      reportAiAssistantError(error, 'ai_assistant.ai_chat_post_failed')
       logger.error('AI Chat Agent — Failed to persist user message', { err: error })
     }
 
     const runId = randomUUID()
     const response = await runAiAgentText({
+      abortSignal: req.signal,
       agentId,
       runId,
       trace: {
-        channel: resolveChatChannel(bodyResult.data.pageContext),
+        channel: 'chat',
         correlationId: resolveCorrelationId(req.headers.get(CORRELATION_ID_HEADER)),
       },
       messages: bodyResult.data.messages as unknown as UIMessage[],
@@ -757,6 +779,10 @@ export async function POST(req: NextRequest): Promise<Response> {
       runId,
     })
   } catch (error) {
+    if (error instanceof AiModelFactoryError) {
+      const { t } = await resolveTranslations()
+      return jsonError(400, t('ai_assistant.errors.modelSelectionUnavailable'), error.code)
+    }
     if (error instanceof RuntimeBaseurlNotAllowlistedError || error instanceof StoredAiBaseUrlNotAllowlistedError) {
       const { t } = await resolveTranslations()
       const messageKey = error instanceof StoredAiBaseUrlNotAllowlistedError

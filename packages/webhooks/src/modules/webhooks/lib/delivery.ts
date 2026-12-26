@@ -9,10 +9,13 @@ import { enqueueWebhookDeliveryFromJob } from './queue'
 import { isWebhookIntegrationEnabled, WEBHOOK_INTEGRATION_DISABLED_MESSAGE } from './integration-state'
 import { sanitizeWebhookCustomHeaders } from './custom-headers'
 import {
-  assertSafeWebhookDeliveryUrl,
   safeWebhookFetch,
   UnsafeWebhookUrlError,
 } from './url-safety'
+import {
+  isWebhookPreviousSecretWithinGraceWindow,
+  resolveWebhookSecretRotationGraceMs,
+} from './secret-rotation'
 import { readWebhookResponseBody, WEBHOOK_RESPONSE_BODY_LIMIT_BYTES } from './response-body'
 import {
   invalidateWebhookSubscriptionCacheFor,
@@ -31,6 +34,7 @@ export interface CreateWebhookDeliveryInput {
   eventId: string
   payload: Record<string, unknown>
   messageId?: string
+  emitEvent?: boolean
 }
 
 const logger = createLogger('webhooks')
@@ -39,16 +43,31 @@ const CLAIMABLE_DELIVERY_STATUSES: ReadonlySet<string> = new Set(['pending', 'se
 const SENDING_LEASE_GRACE_MS = 15_000
 const CLAIM_RECHECK_MARGIN_MS = 1_000
 const RETRY_DUE_TOLERANCE_MS = 1_000
+const MAX_INT4 = 2_147_483_647
+export const MAX_WEBHOOK_RETRY_DELAY_MS = 60 * 60 * 1000 // 1 hour
 
 type ProcessWebhookDeliveryOptions = {
   scheduleRetries?: boolean
   resolver?: WebhookCacheDependencyResolver
+  timeoutMs?: number
 }
 
 type WebhookBody = {
   type: string
   timestamp: string
   data: Record<string, unknown>
+}
+
+export async function emitWebhookDeliveryEnqueued(
+  delivery: Pick<WebhookDeliveryEntity, 'id' | 'webhookId' | 'eventType' | 'organizationId' | 'tenantId'>,
+): Promise<void> {
+  await emitWebhooksEvent('webhooks.delivery.enqueued', {
+    deliveryId: delivery.id,
+    webhookId: delivery.webhookId,
+    eventType: delivery.eventType,
+    organizationId: delivery.organizationId,
+    tenantId: delivery.tenantId,
+  })
 }
 
 export async function createWebhookDelivery(input: CreateWebhookDeliveryInput): Promise<WebhookDeliveryEntity> {
@@ -76,13 +95,9 @@ export async function createWebhookDelivery(input: CreateWebhookDeliveryInput): 
   })
 
   await input.em.flush()
-  await emitWebhooksEvent('webhooks.delivery.enqueued', {
-    deliveryId: delivery.id,
-    webhookId: input.webhook.id,
-    eventType: input.eventId,
-    organizationId: input.webhook.organizationId,
-    tenantId: input.webhook.tenantId,
-  })
+  if (input.emitEvent !== false) {
+    await emitWebhookDeliveryEnqueued(delivery)
+  }
   return delivery
 }
 
@@ -91,11 +106,17 @@ export async function processWebhookDeliveryJob(
   job: WebhookDeliveryJob,
   options: ProcessWebhookDeliveryOptions = {},
 ): Promise<{ status: string; deliveryId: string } | null> {
-  const delivery = await em.findOne(WebhookDeliveryEntity, {
-    id: job.deliveryId,
-    tenantId: job.tenantId,
-    organizationId: job.organizationId,
-  })
+  const delivery = await findOneWithDecryption(
+    em,
+    WebhookDeliveryEntity,
+    {
+      id: job.deliveryId,
+      tenantId: job.tenantId,
+      organizationId: job.organizationId,
+    },
+    {},
+    { tenantId: job.tenantId, organizationId: job.organizationId },
+  )
 
   if (!delivery) return null
   if (!CLAIMABLE_DELIVERY_STATUSES.has(delivery.status)) return null
@@ -168,18 +189,19 @@ async function processClaimedWebhookDelivery(
     return { status: delivery.status, deliveryId: delivery.id }
   }
 
-  try {
-    await assertSafeWebhookDeliveryUrl(webhook.url)
-  } catch (error) {
-    return await recordWebhookSafetyFailure({
-      em,
-      delivery,
-      webhook,
-      error,
-    })
+  const bodyPayload = normalizeWebhookBody(delivery.eventType, delivery.payload)
+  const nowMs = Date.now()
+  const rotationGraceMs = resolveWebhookSecretRotationGraceMs()
+  let activePreviousSecret: string | null = null
+  if (webhook.previousSecret) {
+    if (isWebhookPreviousSecretWithinGraceWindow(webhook.previousSecretSetAt, nowMs, rotationGraceMs)) {
+      activePreviousSecret = webhook.previousSecret
+    } else {
+      webhook.previousSecret = null
+      webhook.previousSecretSetAt = null
+    }
   }
 
-  const bodyPayload = normalizeWebhookBody(delivery.eventType, delivery.payload)
   delivery.payload = bodyPayload
   delivery.status = 'sending'
   delivery.lastAttemptAt = claimedAt
@@ -196,92 +218,39 @@ async function processClaimedWebhookDelivery(
     timestamp,
     body,
     webhook.secret,
-    webhook.previousSecret,
+    activePreviousSecret,
   )
 
+  const effectiveTimeoutMs = options.timeoutMs !== undefined
+    ? Math.min(webhook.timeoutMs, options.timeoutMs)
+    : webhook.timeoutMs
   const attemptStartedAt = Date.now()
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), effectiveTimeoutMs)
 
+  let response: Response
+  let responseBody: string
   try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), webhook.timeoutMs)
-
-    let response: Response
-    let responseBody: string
-    try {
-      response = await safeWebhookFetch(webhook.url, {
-        method: webhook.httpMethod,
-        redirect: 'manual',
-        headers: {
-          'content-type': 'application/json',
-          ...sanitizeWebhookCustomHeaders(webhook.customHeaders),
-          ...headers,
-        },
-        body,
-        signal: controller.signal,
-      })
-      delivery.responseStatus = response.status
-      delivery.responseHeaders = Object.fromEntries(response.headers.entries())
-      responseBody = await readWebhookResponseBody(response, {
-        maxBytes: WEBHOOK_RESPONSE_BODY_LIMIT_BYTES,
-        signal: controller.signal,
-      })
-    } finally {
-      clearTimeout(timeoutId)
-    }
-
-    delivery.attemptNumber += 1
-    delivery.responseBody = responseBody
-    delivery.durationMs = Date.now() - delivery.enqueuedAt.getTime()
-    delivery.lastAttemptAt = new Date()
-
-    if (response.ok) {
-      delivery.status = 'delivered'
-      delivery.deliveredAt = new Date()
-      delivery.nextRetryAt = null
-      webhook.consecutiveFailures = 0
-      webhook.lastSuccessAt = new Date()
-
-      await emitWebhooksEvent('webhooks.delivery.succeeded', {
-        deliveryId: delivery.id,
-        webhookId: webhook.id,
-        eventType: delivery.eventType,
-        organizationId: delivery.organizationId,
-        tenantId: delivery.tenantId,
-      })
-
-      await em.flush()
-      return { status: delivery.status, deliveryId: delivery.id }
-    }
-
-    webhook.consecutiveFailures += 1
-    webhook.lastFailureAt = new Date()
-
-    await handleFailedDelivery({
-      em,
-      webhook,
-      delivery,
-      canRetry: shouldRetryStatus(response.status),
-      scheduleRetries: options.scheduleRetries !== false,
-      resolver: options.resolver,
-      fallbackMessage: `HTTP ${response.status}`,
+    response = await safeWebhookFetch(webhook.url, {
+      method: webhook.httpMethod,
+      redirect: 'manual',
+      headers: {
+        'content-type': 'application/json',
+        ...sanitizeWebhookCustomHeaders(webhook.customHeaders),
+        ...headers,
+      },
+      body,
+      signal: controller.signal,
+    }, { dnsTimeoutMs: effectiveTimeoutMs })
+    delivery.responseStatus = response.status
+    delivery.responseHeaders = Object.fromEntries(response.headers.entries())
+    responseBody = await readWebhookResponseBody(response, {
+      maxBytes: WEBHOOK_RESPONSE_BODY_LIMIT_BYTES,
+      signal: controller.signal,
     })
-
-    await emitWebhooksEvent('webhooks.delivery.failed', {
-      deliveryId: delivery.id,
-      webhookId: webhook.id,
-      eventType: delivery.eventType,
-      responseStatus: response.status,
-      organizationId: delivery.organizationId,
-      tenantId: delivery.tenantId,
-      willRetry: delivery.status === 'pending',
-    })
-
-    return { status: delivery.status, deliveryId: delivery.id }
   } catch (error) {
+    const durationMs = computeAttemptDurationMs(attemptStartedAt)
     if (error instanceof UnsafeWebhookUrlError) {
-      // DNS rebinding caught between the upfront safety check and the pinned connect:
-      // the same attacker-controlled DNS would defeat retries too, so fail terminally.
-      const durationMs = Date.now() - delivery.enqueuedAt.getTime()
       delivery.durationMs = durationMs
       return await recordWebhookSafetyFailure({
         em,
@@ -289,11 +258,12 @@ async function processClaimedWebhookDelivery(
         webhook,
         error,
         durationMs,
+        resolver: options.resolver,
       })
     }
 
     delivery.attemptNumber += 1
-    delivery.durationMs = Date.now() - delivery.enqueuedAt.getTime()
+    delivery.durationMs = durationMs
     delivery.lastAttemptAt = new Date()
     delivery.errorMessage = error instanceof Error ? error.message : 'Unknown delivery error'
 
@@ -315,14 +285,67 @@ async function processClaimedWebhookDelivery(
       webhookId: webhook.id,
       eventType: delivery.eventType,
       errorMessage: delivery.errorMessage,
-      durationMs: Date.now() - attemptStartedAt,
+      durationMs,
       organizationId: delivery.organizationId,
       tenantId: delivery.tenantId,
       willRetry: delivery.status === 'pending',
     })
 
     return { status: delivery.status, deliveryId: delivery.id }
+  } finally {
+    clearTimeout(timeoutId)
   }
+
+  const durationMs = computeAttemptDurationMs(attemptStartedAt)
+  delivery.attemptNumber += 1
+  delivery.responseBody = responseBody
+  delivery.durationMs = durationMs
+  delivery.lastAttemptAt = new Date()
+
+  if (response.ok) {
+    delivery.status = 'delivered'
+    delivery.deliveredAt = new Date()
+    delivery.nextRetryAt = null
+    webhook.consecutiveFailures = 0
+    webhook.lastSuccessAt = new Date()
+
+    await em.flush()
+
+    await emitWebhooksEvent('webhooks.delivery.succeeded', {
+      deliveryId: delivery.id,
+      webhookId: webhook.id,
+      eventType: delivery.eventType,
+      organizationId: delivery.organizationId,
+      tenantId: delivery.tenantId,
+    })
+
+    return { status: delivery.status, deliveryId: delivery.id }
+  }
+
+  webhook.consecutiveFailures += 1
+  webhook.lastFailureAt = new Date()
+
+  await handleFailedDelivery({
+    em,
+    webhook,
+    delivery,
+    canRetry: shouldRetryStatus(response.status),
+    scheduleRetries: options.scheduleRetries !== false,
+    resolver: options.resolver,
+    fallbackMessage: `HTTP ${response.status}`,
+  })
+
+  await emitWebhooksEvent('webhooks.delivery.failed', {
+    deliveryId: delivery.id,
+    webhookId: webhook.id,
+    eventType: delivery.eventType,
+    responseStatus: response.status,
+    organizationId: delivery.organizationId,
+    tenantId: delivery.tenantId,
+    willRetry: delivery.status === 'pending',
+  })
+
+  return { status: delivery.status, deliveryId: delivery.id }
 }
 
 async function claimWebhookDelivery(
@@ -415,6 +438,7 @@ type RecordWebhookSafetyFailureInput = {
   webhook: WebhookEntity
   error: unknown
   durationMs?: number | null
+  resolver?: WebhookCacheDependencyResolver
 }
 
 async function recordWebhookSafetyFailure(
@@ -434,6 +458,8 @@ async function recordWebhookSafetyFailure(
   webhook.lastFailureAt = new Date()
   await em.flush()
 
+  await maybeAutoDisableWebhook(em, webhook, input.resolver)
+
   await emitWebhooksEvent('webhooks.delivery.failed', {
     deliveryId: delivery.id,
     webhookId: webhook.id,
@@ -446,6 +472,24 @@ async function recordWebhookSafetyFailure(
   })
 
   return { status: delivery.status, deliveryId: delivery.id }
+}
+
+async function maybeAutoDisableWebhook(
+  em: EntityManager,
+  webhook: WebhookEntity,
+  resolver?: WebhookCacheDependencyResolver,
+): Promise<void> {
+  if (webhook.autoDisableThreshold > 0 && webhook.consecutiveFailures >= webhook.autoDisableThreshold) {
+    webhook.isActive = false
+    await em.flush()
+    await emitWebhooksEvent('webhooks.webhook.disabled', {
+      webhookId: webhook.id,
+      organizationId: webhook.organizationId,
+      tenantId: webhook.tenantId,
+      consecutiveFailures: webhook.consecutiveFailures,
+    })
+    await invalidateWebhookSubscriptionCacheFor(resolver, webhook.tenantId)
+  }
 }
 
 type HandleFailedDeliveryInput = {
@@ -486,6 +530,25 @@ async function handleFailedDelivery(input: HandleFailedDeliveryInput): Promise<v
         delivery.errorMessage = error instanceof Error
           ? `Retry scheduling failed: ${error.message}`
           : 'Retry scheduling failed'
+        logger.error('Failed to schedule webhook delivery retry', {
+          deliveryId: delivery.id,
+          webhookId: webhook.id,
+          tenantId: delivery.tenantId,
+          organizationId: delivery.organizationId,
+          err: error,
+        })
+        try {
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'webhooks',
+            code: 'webhooks.retry_schedule_failed',
+            attributes: { webhookId: webhook.id, deliveryId: delivery.id },
+          })
+        } catch {
+          logger.warn('Failed to report webhook retry scheduling error', {
+            deliveryId: delivery.id,
+            webhookId: webhook.id,
+          })
+        }
       }
     }
   } else {
@@ -504,17 +567,7 @@ async function handleFailedDelivery(input: HandleFailedDeliveryInput): Promise<v
 
   await input.em.flush()
 
-  if (webhook.autoDisableThreshold > 0 && webhook.consecutiveFailures >= webhook.autoDisableThreshold) {
-    webhook.isActive = false
-    await input.em.flush()
-    await emitWebhooksEvent('webhooks.webhook.disabled', {
-      webhookId: webhook.id,
-      organizationId: webhook.organizationId,
-      tenantId: webhook.tenantId,
-      consecutiveFailures: webhook.consecutiveFailures,
-    })
-    await invalidateWebhookSubscriptionCacheFor(input.resolver, webhook.tenantId)
-  }
+  await maybeAutoDisableWebhook(input.em, webhook, input.resolver)
 }
 
 function normalizeWebhookBody(eventType: string, payload: Record<string, unknown>): WebhookBody {
@@ -547,9 +600,19 @@ function shouldRetryStatus(status: number): boolean {
   return status >= 500
 }
 
-function calculateNextRetry(attemptNumber: number): Date {
+function computeAttemptDurationMs(attemptStartedAt: number): number {
+  return Math.min(MAX_INT4, Math.max(0, Date.now() - attemptStartedAt))
+}
+
+export function calculateNextRetry(
+  attemptNumber: number,
+  nowMs: number = Date.now(),
+  randomFn: () => number = Math.random,
+): Date {
   const baseDelayMs = 1000
-  const jitterMs = Math.floor(Math.random() * 1000)
-  const delayMs = baseDelayMs * Math.pow(2, Math.max(attemptNumber - 1, 0)) + jitterMs
-  return new Date(Date.now() + delayMs)
+  const jitterMs = Math.floor(randomFn() * 1000)
+  const exponent = Math.min(Math.max(attemptNumber - 1, 0), 20)
+  const uncappedDelayMs = baseDelayMs * Math.pow(2, exponent)
+  const delayMs = Math.min(uncappedDelayMs, MAX_WEBHOOK_RETRY_DELAY_MS) + jitterMs
+  return new Date(nowMs + delayMs)
 }

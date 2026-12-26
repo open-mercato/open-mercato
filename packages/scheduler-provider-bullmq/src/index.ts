@@ -180,11 +180,37 @@ function toProviderNextRun(state: BullJobScheduler | undefined): SchedulerProvid
   }
 }
 
+function jobSchedulerMatchesProjection(
+  existing: Pick<BullJobScheduler, 'pattern' | 'every' | 'tz'>,
+  schedule: Pick<SchedulerTimingProjection, 'scheduleType' | 'scheduleValue' | 'timezone'>,
+): boolean {
+  const expectedTz = schedule.timezone || 'UTC'
+  const existingTz = existing.tz || 'UTC'
+  if (schedule.scheduleType === 'cron') {
+    return existing.pattern === schedule.scheduleValue
+      && existing.every == null
+      && existingTz === expectedTz
+  }
+  if (schedule.scheduleType === 'interval') {
+    let expectedEvery: number
+    try {
+      expectedEvery = resolveScheduleIntervalMs(schedule.scheduleValue)
+    } catch {
+      return false
+    }
+    return existing.every === expectedEvery
+      && existing.pattern == null
+      && (existing.tz == null || existingTz === expectedTz)
+  }
+  return false
+}
+
 export function createBullmqTriggerProvider(
   settings: BullmqTriggerProviderSettings = {},
 ): SchedulerTriggerProvider {
   const queueName = settings.queueName ?? BULLMQ_SCHEDULER_QUEUE_NAME
   let sharedQueue: BullQueueLike | null = null
+  let sharedQueuePromise: Promise<BullQueueLike> | null = null
 
   async function openQueue(targetQueueName: string): Promise<BullQueueLike> {
     let Queue: new (name: string, opts: { connection: unknown }) => unknown
@@ -199,10 +225,22 @@ export function createBullmqTriggerProvider(
   }
 
   async function getSharedQueue(): Promise<BullQueueLike> {
-    if (!sharedQueue) {
-      sharedQueue = await openQueue(queueName)
+    if (sharedQueue) return sharedQueue
+    if (!sharedQueuePromise) {
+      const pending = openQueue(queueName)
+        .then((opened) => {
+          sharedQueue = opened
+          return opened
+        })
+        .catch((error) => {
+          if (sharedQueuePromise === pending) {
+            sharedQueuePromise = null
+          }
+          throw error
+        })
+      sharedQueuePromise = pending
     }
-    return sharedQueue
+    return sharedQueuePromise
   }
 
   async function removeLegacyRepeatableJobs(queue: BullQueueLike, scheduleId: string): Promise<number> {
@@ -293,7 +331,7 @@ export function createBullmqTriggerProvider(
       const queue = await getSharedQueue()
       const bullmqScheduleIds = new Set<string>()
       const bullmqScheduleCounts = new Map<string, number>()
-      const canonicalIds = new Set<string>()
+      const canonicalSchedulers = new Map<string, BullJobScheduler>()
 
       if (supportsJobSchedulers(queue)) {
         const jobSchedulers = await queue.getJobSchedulers()
@@ -303,7 +341,7 @@ export function createBullmqTriggerProvider(
           bullmqScheduleIds.add(scheduleId)
           bullmqScheduleCounts.set(scheduleId, (bullmqScheduleCounts.get(scheduleId) ?? 0) + 1)
           if (isCanonicalJobScheduler(job, scheduleId)) {
-            canonicalIds.add(scheduleId)
+            canonicalSchedulers.set(scheduleId, job)
           }
         }
       } else {
@@ -326,10 +364,14 @@ export function createBullmqTriggerProvider(
       let removed = 0
 
       for (const schedule of schedules) {
+        const canonical = canonicalSchedulers.get(schedule.scheduleId)
+        const timingDrifted = supportsJobSchedulers(queue)
+          && canonical !== undefined
+          && !jobSchedulerMatchesProjection(canonical, schedule)
         if (
           !bullmqScheduleIds.has(schedule.scheduleId)
           || (bullmqScheduleCounts.get(schedule.scheduleId) ?? 0) > 1
-          || (supportsJobSchedulers(queue) && !canonicalIds.has(schedule.scheduleId))
+          || (supportsJobSchedulers(queue) && (!canonical || timingDrifted))
         ) {
           await upsertSchedule(schedule)
           registered += 1
@@ -382,6 +424,7 @@ export function createBullmqTriggerProvider(
           })
         }
       })()
+      void read.catch(() => undefined)
 
       try {
         return await Promise.race([read, deadline])
@@ -400,6 +443,7 @@ export function createBullmqTriggerProvider(
       const timeoutMs = options?.timeoutMs ?? DEFAULT_BULLMQ_HEALTH_TIMEOUT_MS
       let probeQueue: BullQueueLike | null = null
       let timer: ReturnType<typeof setTimeout> | undefined
+      let onAbort: (() => void) | undefined
       let timedOut = false
 
       try {
@@ -420,16 +464,23 @@ export function createBullmqTriggerProvider(
             observedAt: new Date().toISOString(),
           }
         })()
+        void probe.catch(() => undefined)
 
         const deadline = new Promise<never>((_resolve, reject) => {
+          if (options?.signal?.aborted) {
+            timedOut = true
+            reject(new Error('timeout'))
+            return
+          }
           timer = setTimeout(() => {
             timedOut = true
             reject(new Error('timeout'))
           }, timeoutMs)
-          options?.signal?.addEventListener('abort', () => {
+          onAbort = () => {
             timedOut = true
             reject(new Error('timeout'))
-          }, { once: true })
+          }
+          options?.signal?.addEventListener('abort', onAbort, { once: true })
         })
 
         return await Promise.race([probe, deadline])
@@ -443,6 +494,9 @@ export function createBullmqTriggerProvider(
         }
       } finally {
         if (timer) clearTimeout(timer)
+        if (onAbort) {
+          options?.signal?.removeEventListener('abort', onAbort)
+        }
         if (probeQueue) {
           if (timedOut) {
             probeQueue.close().catch(() => reportBullmqFailure('scheduler.bullmq_close_failed'))
@@ -465,12 +519,13 @@ export function createBullmqTriggerProvider(
     async listExecutions({ scheduleId, limit }: { scheduleId: string; limit: number }): Promise<SchedulerExecutionRecord[]> {
       const queue = await openQueue(queueName)
       try {
+        const scanEnd = Math.min(500, Math.max(limit * 10, 100)) - 1
         const [completed, failed, active, waiting, delayed] = await Promise.all([
-          queue.getCompleted?.(0, limit - 1) ?? [],
-          queue.getFailed?.(0, limit - 1) ?? [],
-          queue.getActive?.(0, limit - 1) ?? [],
-          queue.getWaiting?.(0, limit - 1) ?? [],
-          queue.getDelayed?.(0, limit - 1) ?? [],
+          queue.getCompleted?.(0, scanEnd) ?? [],
+          queue.getFailed?.(0, scanEnd) ?? [],
+          queue.getActive?.(0, scanEnd) ?? [],
+          queue.getWaiting?.(0, scanEnd) ?? [],
+          queue.getDelayed?.(0, scanEnd) ?? [],
         ])
 
         const allJobs = [...completed, ...failed, ...active, ...waiting, ...delayed]
@@ -486,6 +541,7 @@ export function createBullmqTriggerProvider(
             const data = job.data as BullJobData | undefined
             return data?.payload?.scheduleId === scheduleId || data?.scheduleId === scheduleId
           })
+          .sort((a, b) => (b.processedOn ?? b.timestamp ?? 0) - (a.processedOn ?? a.timestamp ?? 0))
           .slice(0, limit)
 
         const jobsWithState = await Promise.all(
@@ -565,9 +621,17 @@ export function createBullmqTriggerProvider(
     },
 
     async close(): Promise<void> {
-      if (sharedQueue) {
-        const toClose = sharedQueue
-        sharedQueue = null
+      const pending = sharedQueuePromise
+      sharedQueuePromise = null
+      let toClose = sharedQueue
+      sharedQueue = null
+      if (!toClose && pending) {
+        toClose = await pending.catch(() => null)
+        if (sharedQueue === toClose) {
+          sharedQueue = null
+        }
+      }
+      if (toClose) {
         try {
           await toClose.close()
         } catch {

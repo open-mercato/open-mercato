@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { type AuthContext, getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { checkLiveInstallationSuperAdmin } from '@open-mercato/shared/lib/auth/installationSuperAdmin'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -39,9 +39,9 @@ const errorResponseSchema = z.object({
   error: z.string(),
 })
 
-export async function GET(req: NextRequest) {
+export async function GET(req: NextRequest, context?: { auth?: AuthContext }) {
   const { translate } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth?.sub) {
     return NextResponse.json(
       { error: translate('scheduler.error.unauthorized', 'Unauthorized') },

@@ -35,7 +35,17 @@ export interface WorkflowCommandPaletteProps {
  */
 export function WorkflowCommandPalette({ open, onOpenChange, commands }: WorkflowCommandPaletteProps) {
   const t = useT()
-  const sections = React.useMemo(() => groupWorkflowEditorCommands(commands), [commands])
+  const [query, setQuery] = React.useState('')
+  React.useEffect(() => {
+    if (!open) setQuery('')
+  }, [open])
+  const sections = React.useMemo(() => {
+    // An earlier group can win cmdk's fuzzy match for a complete command
+    // (for example, "Go to step: Approved" when the author types "Save").
+    const search = query.trim().toLowerCase()
+    const exact = search ? commands.filter((command) => command.label.trim().toLowerCase() === search) : []
+    return groupWorkflowEditorCommands(exact.length ? exact : commands)
+  }, [commands, query])
 
   const groupHeadings: Record<WorkflowCommandGroupId, string> = {
     edit: t('workflows.commandPalette.groups.edit', 'Edit'),
@@ -49,6 +59,7 @@ export function WorkflowCommandPalette({ open, onOpenChange, commands }: Workflo
     <CommandMenu open={open} onOpenChange={onOpenChange}>
       <CommandMenuContent title={t('workflows.commandPalette.title', 'Workflow commands')}>
         <CommandMenuInput
+          onValueChange={setQuery}
           placeholder={t('workflows.commandPalette.placeholder', 'Search commands…')}
           clearAriaLabel={t('workflows.commandPalette.clear', 'Clear search')}
         />

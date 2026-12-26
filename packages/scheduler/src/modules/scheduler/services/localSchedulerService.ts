@@ -10,17 +10,22 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { ScheduledJob } from '../data/entities.js'
 import { LocalLockStrategy } from '../lib/localLockStrategy'
 import { recalculateNextRun } from '../lib/nextRunCalculator'
-import { recordScheduleRuntimeTimestamps } from '../lib/nextRunSync.js'
+import { clearScheduleNextRunAt, recordScheduleRuntimeTimestamps } from '../lib/nextRunSync.js'
 import { emitSchedulerEvent } from '../events.js'
 import { getGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { assertSchedulerSafeCommandAuthorized } from '../lib/scheduler-safe-commands.js'
-import { buildScheduledCommandContext, resolveScheduledCommandActorUserId } from '../lib/commandContext.js'
+import {
+  buildScheduledCommandContextWithLiveAcl,
+  resolveScheduledCommandActorUserId,
+  type ScheduledCommandAclService,
+} from '../lib/commandContext.js'
 import { buildQueueTargetPayload, buildSchedulerIdempotencyKey } from '../lib/queueTargetPayload.js'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { beginWorkerJob, notifyWorkerRunnerStarted, shouldPauseWork } from '@open-mercato/shared/lib/runtime/worker-gate'
 import {
   canDispatchScheduleQueueTarget,
   getSchedulerQueueRequiredFeatures,
+  sanitizeSchedulerCommandPayload,
   sanitizeSchedulerTargetPayload,
   validateSchedulerTargetPayload,
 } from '../lib/safeQueueTargets'
@@ -28,7 +33,38 @@ import { describeDisabledSourceModule, isScheduleSourceModuleDisabled } from '..
 
 const logger = createLogger('scheduler').child({ component: 'local' })
 
-export interface RbacServiceLike {
+export const DEFAULT_LOCAL_SCHEDULER_POLL_INTERVAL_MS = 30_000
+export const MIN_LOCAL_SCHEDULER_POLL_INTERVAL_MS = 100
+export const MAX_LOCAL_SCHEDULER_POLL_INTERVAL_MS = 3_600_000
+
+export function resolveLocalSchedulerPollIntervalMs(raw: unknown): number {
+  const parsed = typeof raw === 'number'
+    ? raw
+    : typeof raw === 'string' && /^\s*\d+\s*$/.test(raw)
+      ? Number.parseInt(raw.trim(), 10)
+      : Number.NaN
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_LOCAL_SCHEDULER_POLL_INTERVAL_MS
+  }
+  return Math.max(
+    MIN_LOCAL_SCHEDULER_POLL_INTERVAL_MS,
+    Math.min(MAX_LOCAL_SCHEDULER_POLL_INTERVAL_MS, Math.floor(parsed)),
+  )
+}
+
+function reportLocalSchedulerError(
+  error: unknown,
+  code: string,
+  attributes?: Record<string, string | number | boolean | undefined>,
+): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code, attributes })
+  } catch {
+    logger.debug('Failed to report local scheduler error to telemetry', { code })
+  }
+}
+
+export interface RbacServiceLike extends ScheduledCommandAclService {
   tenantHasFeature(tenantId: string | null | undefined, feature: string, opts?: { organizationId?: string | null }): Promise<boolean>
   userHasAllFeatures(userId: string, required: readonly string[], scope: { tenantId: string | null; organizationId: string | null }): Promise<boolean>
 }
@@ -72,8 +108,12 @@ export class LocalSchedulerService {
     private em: () => EntityManager,
     private queueFactory: (name: string) => Queue,
     private rbacService: RbacServiceLike,
-    private config: LocalSchedulerConfig = { pollIntervalMs: 30000 },
+    private config: LocalSchedulerConfig = { pollIntervalMs: DEFAULT_LOCAL_SCHEDULER_POLL_INTERVAL_MS },
   ) {
+    this.config = {
+      ...config,
+      pollIntervalMs: resolveLocalSchedulerPollIntervalMs(config?.pollIntervalMs),
+    }
     this.lockStrategy = new LocalLockStrategy(em)
   }
 
@@ -107,6 +147,7 @@ export class LocalSchedulerService {
       }
       this.runPoll().catch((error) => {
         logger.error('Poll error', { err: error })
+        reportLocalSchedulerError(error, 'scheduler.local_poll_failed')
       })
     }, this.config.pollIntervalMs)
 
@@ -226,6 +267,7 @@ export class LocalSchedulerService {
     } catch (error: unknown) {
       if (options) throw error
       logger.error('Poll failed', { err: error })
+      reportLocalSchedulerError(error, 'scheduler.local_poll_failed')
     }
   }
 
@@ -251,7 +293,7 @@ export class LocalSchedulerService {
           scopeType: schedule.scopeType,
           reason: describeDisabledSourceModule(schedule),
           skippedAt: new Date(),
-        })
+        }, organizationEventScope(schedule))
         await this.updateNextRun(schedule)
         return
       }
@@ -319,12 +361,23 @@ export class LocalSchedulerService {
           
           if (nextRun) {
             freshSchedule.nextRunAt = nextRun
+            await recordScheduleRuntimeTimestamps(em, freshSchedule, {
+              lastRunAt,
+              nextRunAt: nextRun,
+            })
+          } else {
+            freshSchedule.nextRunAt = null
+            await recordScheduleRuntimeTimestamps(em, freshSchedule, { lastRunAt })
+            await clearScheduleNextRunAt(em, freshSchedule)
+            scheduleLogger.warn('Cleared next_run_at because next run could not be calculated', {
+              scheduleType: freshSchedule.scheduleType,
+            })
+            reportLocalSchedulerError(
+              new Error('[internal] Failed to calculate next run time for local schedule; cleared next_run_at'),
+              'scheduler.next_run_calculation_failed',
+              { scheduleId: freshSchedule.id },
+            )
           }
-          
-          await recordScheduleRuntimeTimestamps(em, freshSchedule, {
-            lastRunAt,
-            nextRunAt: nextRun ?? null,
-          })
         }
 
         scheduleLogger.info('Schedule completed')
@@ -340,6 +393,7 @@ export class LocalSchedulerService {
         }, organizationEventScope(schedule))
       } catch (error: unknown) {
         scheduleLogger.error('Schedule failed', { err: error })
+        reportLocalSchedulerError(error, 'scheduler.local_execution_failed', { scheduleId: schedule.id })
 
         // Emit failed event
         await emitSchedulerEvent('scheduler.job.failed', {
@@ -432,14 +486,14 @@ export class LocalSchedulerService {
       rbacService: this.rbacService,
     })
     
-    const commandInput = {
-      ...((schedule.targetPayload as Record<string, unknown>) || {}),
-      tenantId: schedule.tenantId,
-      organizationId: schedule.organizationId,
-    }
+    const commandInput = sanitizeSchedulerCommandPayload(
+      schedule.targetPayload as Record<string, unknown> | null | undefined,
+      schedule,
+    )
     
-    // Build the schedule-scoped command context after the allowlist/RBAC gate.
-    const commandCtx = buildScheduledCommandContext(
+    // Build the schedule-scoped command context after the allowlist/RBAC gate,
+    // resolving the actor's live allowedOrganizationIds for tenant-scoped schedules.
+    const commandCtx = await buildScheduledCommandContextWithLiveAcl(
       schedule,
       {
         resolve: (name: string) => {
@@ -450,6 +504,7 @@ export class LocalSchedulerService {
           throw new Error(`Service not available in scheduler context: ${name}`)
         },
       } as AppContainer,
+      this.rbacService,
     )
 
     await commandBus.execute(schedule.targetCommand, {
@@ -488,6 +543,7 @@ export class LocalSchedulerService {
       return hasFeature
     } catch (error: unknown) {
       logger.error('Feature check failed', { scheduleId: schedule.id, err: error })
+      reportLocalSchedulerError(error, 'scheduler.feature_check_failed', { scheduleId: schedule.id })
       return false
     }
   }
@@ -509,6 +565,18 @@ export class LocalSchedulerService {
       if (nextRun) {
         freshSchedule.nextRunAt = nextRun
         await recordScheduleRuntimeTimestamps(em, freshSchedule, { nextRunAt: nextRun })
+      } else {
+        freshSchedule.nextRunAt = null
+        await clearScheduleNextRunAt(em, freshSchedule)
+        logger.warn('Cleared next_run_at because next run could not be calculated', {
+          scheduleId: freshSchedule.id,
+          scheduleType: freshSchedule.scheduleType,
+        })
+        reportLocalSchedulerError(
+          new Error('[internal] Failed to calculate next run time for local schedule; cleared next_run_at'),
+          'scheduler.next_run_calculation_failed',
+          { scheduleId: freshSchedule.id },
+        )
       }
     }
   }

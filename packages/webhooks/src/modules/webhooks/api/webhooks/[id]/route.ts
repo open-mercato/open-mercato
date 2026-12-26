@@ -1,5 +1,7 @@
 import { z } from 'zod'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { getZodIssueTranslation } from '@open-mercato/shared/lib/i18n/translate'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { emitWebhooksEvent } from '../../../events'
 import {
@@ -25,6 +27,7 @@ export const metadata = {
 
 interface RouteContext {
   params: Promise<{ id: string }>
+  auth?: AuthContext | null
 }
 
 const webhookDetailResponseSchema = z.object({
@@ -56,11 +59,11 @@ const webhookDetailResponseSchema = z.object({
   previousSecretSetAt: z.string().nullable(),
 })
 
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), details: z.unknown().optional() })
 const deleteResponseSchema = z.object({ success: z.literal(true) })
 
 export async function GET(request: Request, context: RouteContext): Promise<Response> {
-  const scope = await resolveWebhookRequestScope(request)
+  const scope = await resolveWebhookRequestScope(request, context.auth)
   if (scope instanceof Response) return scope
 
   const params = await context.params
@@ -75,7 +78,7 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
 }
 
 export async function PUT(request: Request, context: RouteContext): Promise<Response> {
-  const scope = await resolveWebhookRequestScope(request)
+  const scope = await resolveWebhookRequestScope(request, context.auth)
   if (scope instanceof Response) return scope
 
   const params = await context.params
@@ -100,7 +103,19 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
 
   const parsed = webhookUpdateSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) {
-    return json({ error: 'Invalid request payload' }, { status: 400 })
+    const { translate } = await resolveTranslations()
+    const translateIssue = (issue: z.ZodIssue) => {
+      const message = getZodIssueTranslation(issue)
+      return message ? translate(message.key, message.fallback) : issue.message
+    }
+    const firstIssue = parsed.error.issues[0]
+    return json(
+      {
+        error: firstIssue ? translateIssue(firstIssue) : translate('webhooks.errors.invalidRequest', 'Invalid request payload'),
+        details: parsed.error.flatten(translateIssue),
+      },
+      { status: 400 },
+    )
   }
 
   const input = parsed.data
@@ -143,7 +158,7 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
 }
 
 export async function DELETE(request: Request, context: RouteContext): Promise<Response> {
-  const scope = await resolveWebhookRequestScope(request)
+  const scope = await resolveWebhookRequestScope(request, context.auth)
   if (scope instanceof Response) return scope
 
   const params = await context.params

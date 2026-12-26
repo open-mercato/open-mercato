@@ -50,7 +50,7 @@ export interface ResolveAgentRunMutationPolicyOverrideInput {
 
 /**
  * Effective mutation-policy override for one agent run: the tenant override
- * merged with the channel rule. A non-`agent` channel that cannot queue
+ * merged with the channel rule. Any channel that cannot queue
  * pending actions (no DI container) is forced to `read-only` so its writes
  * can never run unapproved. Defaults reproduce the plain tenant override.
  */
@@ -59,11 +59,11 @@ export function resolveAgentRunMutationPolicyOverride(
 ): AiAgentMutationPolicy | null {
   const channel = input.channel ?? 'agent'
   const channelOverride =
-    channel !== 'agent' && !input.canQueueMutations
+    !input.canQueueMutations
       ? 'read-only'
       : resolveAgentMutationPolicyForChannel({
           channel,
-          mutationMode: input.mutationMode ?? 'direct',
+          mutationMode: input.mutationMode ?? 'deny',
           declaredPolicy: input.declaredPolicy,
         })
   return mergeMutationPolicyOverrides(input.tenantOverride, channelOverride)

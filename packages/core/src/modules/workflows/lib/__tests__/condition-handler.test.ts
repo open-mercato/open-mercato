@@ -1099,7 +1099,7 @@ describe('WAIT_FOR_CONDITION', () => {
         organizationId,
       })
       expect(won.outcome).toBe('met')
-      expect(instance.status).toBe('RUNNING')
+      expect(instance.status).toBe('PAUSED')
       expect(stepInstance.status).toBe('COMPLETED')
       expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
       expect(mockExecuteWorkflow).not.toHaveBeenCalled()

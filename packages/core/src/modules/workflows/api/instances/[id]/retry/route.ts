@@ -5,15 +5,16 @@
  * - POST /api/workflows/instances/[id]/retry - Retry a failed workflow instance
  */
 
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WorkflowInstance } from '../../../../data/entities'
-import * as workflowExecutor from '../../../../lib/workflow-executor'
+import type * as WorkflowExecutor from '../../../../lib/workflow-executor'
+import { WorkflowExecutionError } from '../../../../lib/workflow-executor'
 import { isRetryableRunOutcome } from '../../../../lib/run-outcome'
 import { workflowInstanceResponseSchema, workflowExecutionResultSchema } from '../../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -41,13 +42,15 @@ interface RouteContext {
  */
 export async function POST(
   request: NextRequest,
-  context: RouteContext
+  context: RouteContext & WorkflowRouteAuth
 ) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
+    const workflowExecutor = container.resolve<typeof WorkflowExecutor>('workflowExecutor')
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -55,7 +58,7 @@ export async function POST(
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -83,10 +86,11 @@ export async function POST(
     }
 
     const instance = await findOneWithDecryption(em, WorkflowInstance, {
+      deletedAt: null,
       id: params.id,
       tenantId,
       organizationId,
-    })
+    }, undefined, { tenantId, organizationId })
 
     if (!instance) {
       return NextResponse.json(
@@ -120,9 +124,6 @@ export async function POST(
       )
     }
 
-    const previousErrorMessage = instance.errorMessage
-    const previousErrorDetails = instance.errorDetails
-
     await reopenWorkflowInstance(em, instance, {
       reopen: () => {
         instance.status = 'RUNNING'
@@ -135,13 +136,12 @@ export async function POST(
 
     let result
     try {
-      result = await workflowExecutor.executeWorkflow(em, container, instance.id)
+      result = await workflowExecutor.executeWorkflow(em, container, instance.id, { userId: auth.sub })
     } catch (executionError) {
-      instance.status = 'FAILED'
-      instance.errorMessage = previousErrorMessage
-      instance.errorDetails = previousErrorDetails
-      instance.updatedAt = new Date()
-      await em.flush()
+      await em.nativeUpdate(WorkflowInstance, {
+        id: instance.id, tenantId, organizationId, deletedAt: null, status: 'RUNNING', retryCount: instance.retryCount,
+      }, { status: 'FAILED', errorMessage: 'Workflow retry failed', updatedAt: new Date() })
+      await em.refresh(instance)
       throw executionError
     }
 
@@ -173,13 +173,14 @@ export async function POST(
     logger.error('Error retrying workflow instance', { err: error })
 
     // Handle specific errors
-    if (error instanceof workflowExecutor.WorkflowExecutionError) {
+    if (error instanceof WorkflowExecutionError) {
       return NextResponse.json(
         { error: error.message },
         { status: 400 }
       )
     }
 
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_by_id_retry.post' })
     return NextResponse.json(
       { error: 'Failed to retry workflow instance' },
       { status: 500 }
@@ -193,7 +194,7 @@ export const openApi = {
       summary: 'Retry failed workflow instance',
       description: 'Retry a failed workflow instance from its current step. The workflow will be reset to RUNNING status and execution will continue.',
       tags: ['Workflows'],
-      params: z.object({
+      pathParams: z.object({
         id: z.string().uuid(),
       }),
       responses: [

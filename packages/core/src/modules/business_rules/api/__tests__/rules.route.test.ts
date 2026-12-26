@@ -29,7 +29,10 @@ const mockGetAuthFromRequest = createAuthMock()
 const mockEm = createMockEntityManager()
 const mockCache = createMockCache()
 const mockUserHasAllFeatures = jest.fn(async () => true)
-const mockContainer = createMockContainer(mockEm, mockCache, { userHasAllFeatures: mockUserHasAllFeatures })
+const mockContainer = createMockContainer(mockEm, mockCache, {
+  userHasAllFeatures: mockUserHasAllFeatures,
+  loadAcl: jest.fn(async () => ({ organizations: null, isSuperAdmin: false })),
+})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
@@ -112,6 +115,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
     mockUserHasAllFeatures.mockResolvedValue(true)
     mockAssertActorCanGrantRoles.mockResolvedValue(undefined)
     mockEm.find.mockImplementation(async (Entity: any, query: any) => {
+      if (Entity?.name === 'Organization') return [{ id: validOrgId, descendantIds: [] }]
       if (Entity?.name === 'Role' && Array.isArray(query?.id?.$in)) {
         return query.id.$in.map((id: string) => ({ id, tenantId: validTenantId }))
       }
@@ -133,7 +137,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       tenantId: validTenantId,
       organizationId: validOrgId,
     }, { cache: mockCache })
-    expect(mockEm.find).toHaveBeenCalledTimes(1)
+    expect(mockEm.find.mock.calls.filter(([entity]) => entity.name === 'BusinessRule')).toHaveLength(1)
   }
 
   async function expectRuleDiscoveryCacheInvalidated() {
@@ -144,7 +148,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       tenantId: validTenantId,
       organizationId: validOrgId,
     }, { cache: mockCache })
-    expect(mockEm.find).toHaveBeenCalledTimes(2)
+    expect(mockEm.find.mock.calls.filter(([entity]) => entity.name === 'BusinessRule')).toHaveLength(2)
   }
 
   describe('Metadata', () => {
@@ -238,7 +242,10 @@ describe('Business Rules API - /api/business_rules/rules', () => {
 
       expect(mockEm.findAndCount).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ ruleName: { $ilike: '%validation%' } }),
+        expect.objectContaining({ $or: [
+          { ruleName: { $ilike: '%validation%' } },
+          { ruleId: { $ilike: '%validation%' } },
+        ] }),
         expect.anything()
       )
     })
@@ -501,7 +508,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(mockLogger.error).not.toHaveBeenCalled()
     })
 
-    test('should return 409 when reusing the Rule ID of a soft-deleted rule', async () => {
+    test('returns 409 rather than exposing the database error when a concurrent create wins', async () => {
       const newRule = {
         ruleId: 'QA_DUP_1',
         ruleName: 'Rule After Delete',

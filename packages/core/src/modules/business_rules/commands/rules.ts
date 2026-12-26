@@ -19,6 +19,7 @@ async function restore(state: WriteContext, input: Record<string, unknown>) {
   checkConfiguration(state, rule)
   await validateRule(state, {}, rule)
   rule.deletedAt = null
+  rule.updatedBy = state.actor
   await state.em.persist(rule).flush()
   return finishWrite(state, 'rule', 'created', rule)
 }

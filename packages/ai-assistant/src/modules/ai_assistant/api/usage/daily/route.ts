@@ -1,10 +1,10 @@
+import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { AiTokenUsageRepository } from '../../../data/repositories/AiTokenUsageRepository'
 import { hasRequiredFeatures } from '../../../lib/auth'
@@ -15,8 +15,8 @@ const logger = createLogger('ai_assistant')
 const REQUIRED_FEATURE = 'ai_assistant.settings.manage'
 
 const querySchema = z.object({
-  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'from must be a date in YYYY-MM-DD format'),
-  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'to must be a date in YYYY-MM-DD format'),
+  from: z.iso.date(),
+  to: z.iso.date(),
   agentId: z.string().min(1).max(256).optional(),
   modelId: z.string().min(1).max(256).optional(),
 })
@@ -60,7 +60,7 @@ function jsonError(status: number, message: string, code: string, extra?: Record
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req, true)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -83,7 +83,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   const { from, to, agentId, modelId } = queryResult.data
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -100,7 +100,7 @@ export async function GET(req: NextRequest): Promise<Response> {
 
     const em = container.resolve<EntityManager>('em')
     const repo = new AiTokenUsageRepository(em)
-    const rows = await repo.listDailyRollup(auth.tenantId, from, to, { agentId, modelId })
+    const rows = await repo.listDailyRollup(auth.tenantId, from, to, { agentId, modelId, organizationIds: auth.filterIds ?? null })
 
     const serialized = rows.map((row) => ({
       id: row.id,
@@ -123,6 +123,7 @@ export async function GET(req: NextRequest): Promise<Response> {
 
     return NextResponse.json({ rows: serialized, total: serialized.length })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.usage_daily_get_failed')
     logger.error('AI Usage Daily — GET error', { err: error })
     return jsonError(500, 'Failed to fetch daily usage data.', 'internal_error')
   }

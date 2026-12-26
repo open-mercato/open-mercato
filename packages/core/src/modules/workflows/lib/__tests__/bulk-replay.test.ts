@@ -45,6 +45,7 @@ type FakeInstance = {
   status: string
   tenantId: string
   organizationId: string
+  deletedAt: null
   retryCount: number
   errorMessage: string | null
   errorDetails: unknown
@@ -60,6 +61,7 @@ function makeInstance(id: string, status: string, metadata: Record<string, unkno
     status,
     tenantId: SCOPE.tenantId,
     organizationId: SCOPE.organizationId,
+    deletedAt: null,
     retryCount: 0,
     errorMessage: 'boom',
     errorDetails: { stack: 'x' },
@@ -174,7 +176,7 @@ describe('runBulkReplay', () => {
     expect(summary).toMatchObject({ affectedCount: 1, skippedCount: 1, failedCount: 0 })
     expect(parked).toMatchObject({ status: 'PAUSED', retryCount: 0, metadata: { attention } })
     expect(executeWorkflow).toHaveBeenCalledTimes(1)
-    expect(executeWorkflow).toHaveBeenCalledWith(expect.anything(), container, relaunch.id)
+    expect(executeWorkflow).toHaveBeenCalledWith(expect.anything(), container, relaunch.id, { userId: SCOPE.userId })
   })
 
   test('clears the attention marker so a replayed instance leaves the failure queue', async () => {
@@ -219,7 +221,7 @@ describe('runBulkReplay', () => {
     expect(waiting.retryCount).toBe(0)
     expect(waiting.metadata).toEqual({ labels: { k: 'v' } })
     expect(executeWorkflow).toHaveBeenCalledTimes(1)
-    expect(executeWorkflow).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'a')
+    expect(executeWorkflow).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'a', { userId: SCOPE.userId })
   })
 
   test('a parked run another caller resumed first is skipped, not replayed or announced twice (#7186)', async () => {
@@ -263,7 +265,10 @@ describe('runBulkReplay', () => {
     const resumed = busEmit.mock.calls.filter((call) => call[0] === 'workflows.instance.resumed')
     expect(resumed).toHaveLength(1)
     expect(resumed[0][1]).toMatchObject({ id: 'a', status: 'RUNNING' })
-    expect(harness.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(harness.nativeUpdate).toHaveBeenCalledTimes(2)
+    expect(harness.nativeUpdate).toHaveBeenLastCalledWith(
+      expect.anything(), expect.objectContaining({ id: 'b', status: 'FAILED', deletedAt: null }), { status: 'RUNNING' },
+    )
     setGlobalEventBus({ emit: async () => {} })
   })
 

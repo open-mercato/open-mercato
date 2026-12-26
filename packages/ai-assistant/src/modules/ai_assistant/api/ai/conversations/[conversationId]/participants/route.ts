@@ -4,8 +4,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../request-scope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -85,7 +84,7 @@ export const openApi: OpenApiRouteDoc = {
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [REQUIRED_FEATURE] },
-  POST: { requireAuth: true, requireFeatures: [REQUIRED_FEATURE] },
+  POST: { requireAuth: true, requireFeatures: [REQUIRED_FEATURE, SHARE_CONVERSATIONS_FEATURE] },
 }
 
 interface RouteContext {
@@ -116,14 +115,14 @@ async function resolveCallerContext(req: NextRequest, context: RouteContext): Pr
       canShare: boolean
     }
 > {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) return { kind: 'unauthorized' }
   const rawParams = await context.params
   const parseResult = conversationIdParamSchema.safeParse(rawParams)
   if (!parseResult.success) {
     return { kind: 'invalid-id', issues: parseResult.error.issues }
   }
-  const container = await createRequestContainer()
+  const container = await getAiRequestContainer(req)
   const rbacService = container.resolve<RbacService>('rbacService')
   const acl = await rbacService.loadAcl(auth.sub, {
     tenantId: auth.tenantId,
@@ -170,7 +169,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const repo = createConversationStorage(container)
     const repoCtx = {
       tenantId: callerCtx.tenantId,
@@ -243,13 +242,13 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const em = container.resolve<EntityManager>('em')
     const targetUserFilter: FilterQuery<User> = {
       id: targetUserId,
       tenantId: callerCtx.tenantId,
       deletedAt: null,
-      ...(callerCtx.organizationId ? { organizationId: callerCtx.organizationId } : {}),
+      isConfirmed: true,
     }
     const targetUser = await findOneWithDecryption<User>(
       em,
@@ -258,7 +257,13 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
       {},
       { tenantId: callerCtx.tenantId, organizationId: callerCtx.organizationId },
     )
-    if (!targetUser) {
+    const targetAcl = targetUser && callerCtx.organizationId
+      ? await container.resolve<RbacService>('rbacService').loadAcl(targetUserId, {
+          tenantId: callerCtx.tenantId, organizationId: callerCtx.organizationId,
+        })
+      : null
+    if (!targetUser || (targetAcl && Array.isArray(targetAcl.organizations) &&
+        !targetAcl.organizations.includes(callerCtx.organizationId!))) {
       return jsonError(
         400,
         'Target user must be a staff user in the same tenant and organization.',
@@ -290,10 +295,10 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
           role: participant.role,
           recipientUserIds: [callerCtx.userId, participant.userId],
         },
-        { persistent: false },
+        { persistent: true },
       )
-    } catch {
-      // non-fatal
+    } catch (error) {
+      reportAiAssistantError(error, 'ai_assistant.conversation_shared_emit_failed')
     }
     return NextResponse.json(
       {

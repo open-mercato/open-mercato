@@ -19,12 +19,17 @@ export const metadata = {
 export async function GET(req: Request) {
   try {
     const url = new URL(req.url)
-    const query = emailListQuerySchema.parse({
+    const parsed = emailListQuerySchema.safeParse({
       status: url.searchParams.get('status') || undefined,
       page: url.searchParams.get('page') || undefined,
       pageSize: url.searchParams.get('pageSize') || undefined,
     })
 
+    if (!parsed.success) {
+      const translate = await resolveErrorTranslate()
+      return NextResponse.json({ error: translate('inbox_ops.errors.invalidQuery', 'Invalid query') }, { status: 400 })
+    }
+    const query = parsed.data
     const ctx = await resolveRequestContext(req)
 
     const where: Record<string, unknown> = {

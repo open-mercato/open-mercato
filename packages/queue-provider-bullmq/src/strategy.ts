@@ -172,6 +172,7 @@ interface BullWorkerInterface {
 }
 
 type BullProcessingJob<T> = {
+  updateData: (data: T) => Promise<void>
   id?: string
   data: T
   attemptsMade: number
@@ -1010,6 +1011,10 @@ export function createAsyncQueue<T = unknown>(
           jobId: job.id ?? jobData.id,
           attemptNumber,
           queueName: name,
+          saveRetryState: async (retryState: Record<string, unknown>) => {
+            // Retain the stored envelope, including any sealed payload.
+            await job.updateData({ ...job.data, metadata: { ...job.data.metadata, retryState } })
+          },
         }
         const startedAtMs = typeof job.processedOn === 'number' && Number.isFinite(job.processedOn)
           ? job.processedOn

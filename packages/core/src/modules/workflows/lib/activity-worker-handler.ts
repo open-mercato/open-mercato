@@ -6,13 +6,15 @@
  */
 
 import type { InvokeAgentCallSettings } from '../data/activity-config-schemas'
-import { JobHandler } from '@open-mercato/queue'
+import type { JobContext, JobHandler, QueuedJob } from '@open-mercato/queue'
 import {
   WorkflowActivityJob,
   WorkflowActivityJobActivity,
   WorkflowActivityJobInvokeAgent,
   WorkflowActivityJobResumeSubWorkflowParent,
 } from './activity-queue-types'
+import { readPendingAsyncJobIds } from './async-activity-wait'
+import { WorkflowExecutionPrincipalMissingError } from './definition-grant'
 import { mapAgentResultToContext } from './agent-result-mapping'
 import type { AgentDispositionReview } from './agent-disposition-task'
 import {
@@ -28,7 +30,7 @@ import { EntityManager, LockMode } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { WorkflowInstance, StepInstance, WorkflowEvent } from '../data/entities'
+import { WorkflowBranchInstance, WorkflowInstance, StepInstance, WorkflowEvent } from '../data/entities'
 import type { StepInstanceStatus } from '../data/entities'
 import type { WorkflowIoContract } from '../data/validators'
 import { logWorkflowEvent } from './event-logger'
@@ -52,7 +54,275 @@ import {
 } from './invoke-agent-deferred-envelope'
 
 const logger = createLogger('workflows').child({ component: 'activity-worker' })
-const INVOKE_AGENT_QUEUE_MAX_ATTEMPTS = 3
+export const INVOKE_AGENT_QUEUE_MAX_ATTEMPTS = 3
+
+function isActivityRefusalError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  return (error as { activityRefused?: unknown }).activityRefused === true
+}
+
+/**
+ * Shared generic async activity execution used by BOTH the auto-discovered
+ * `workers/workflow-activities.worker.ts` and `createActivityWorkerHandler`
+ * so cancellation, idempotency, timeout cleanup, and final-failure tagging
+ * stay identical across both workers.
+ */
+export async function executeQueuedActivityJob(
+  em: EntityManager,
+  container: AwilixContainer,
+  job: QueuedJob<WorkflowActivityJobActivity>,
+  ctx: Pick<JobContext, 'jobId' | 'attemptNumber'>,
+): Promise<void> {
+  const { payload } = job
+  const startTime = Date.now()
+  const effectiveJobId = ctx.jobId || job.id
+
+  logger.debug('Processing activity', {
+    activityId: payload.activityId,
+    activityType: payload.activityType,
+    instanceId: payload.workflowInstanceId,
+    jobId: effectiveJobId,
+    attemptNumber: ctx.attemptNumber,
+  })
+
+  try {
+    // Wait for any enclosing parking transaction on the workflow instance to
+    // commit before inspecting status and `_pendingAsyncActivities`.
+    await awaitStepParkingCommit(em, payload.workflowInstanceId)
+
+    // Fetch workflow instance with tenant/org scoping
+    const instance = await em.findOne(WorkflowInstance, {
+      id: payload.workflowInstanceId,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+    })
+
+    if (!instance) {
+      throw new Error(
+        `Workflow instance ${payload.workflowInstanceId} not found (tenant: ${payload.tenantId}, org: ${payload.organizationId})`
+      )
+    }
+
+    // Idempotency guard: if this jobId already completed (e.g. BullMQ redelivery
+    // after a crash before job ack), skip re-executing the side effect and go
+    // straight to workflow resume reconciliation.
+    const existingCompleted = await em.findOne(WorkflowEvent, {
+      workflowInstanceId: payload.workflowInstanceId,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+      eventType: 'ACTIVITY_COMPLETED',
+      eventData: { jobId: effectiveJobId },
+    })
+    if (
+      existingCompleted &&
+      existingCompleted.eventType === 'ACTIVITY_COMPLETED' &&
+      existingCompleted.eventData?.jobId === effectiveJobId
+    ) {
+      logger.debug('Async activity job already completed; skipping duplicate execution and resuming', {
+        activityId: payload.activityId,
+        instanceId: payload.workflowInstanceId,
+        jobId: effectiveJobId,
+      })
+      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
+      return
+    }
+
+    // Cancellation & active-wait guard: never execute side effects for a
+    // cancelled/failed/completed workflow or a superseded jobId no longer listed
+    // in the waiting token's `_pendingAsyncActivities`.
+    if (payload.branchInstanceId) {
+      if (instance.status !== 'FORKED') {
+        logger.info('Async branch activity job skipped — workflow instance is no longer FORKED', {
+          activityId: payload.activityId,
+          instanceId: payload.workflowInstanceId,
+          branchInstanceId: payload.branchInstanceId,
+          instanceStatus: instance.status,
+          jobId: effectiveJobId,
+        })
+        return
+      }
+      const branch = await em.findOne(WorkflowBranchInstance, {
+        id: payload.branchInstanceId,
+        workflowInstanceId: payload.workflowInstanceId,
+        tenantId: payload.tenantId,
+        organizationId: payload.organizationId,
+      })
+      if (!branch || branch.status !== 'WAITING_FOR_ACTIVITIES') {
+        logger.info('Async branch activity job skipped — branch is not waiting for activities', {
+          activityId: payload.activityId,
+          instanceId: payload.workflowInstanceId,
+          branchInstanceId: payload.branchInstanceId,
+          branchStatus: branch?.status ?? null,
+          jobId: effectiveJobId,
+        })
+        return
+      }
+      const pendingBranchJobs = readPendingAsyncJobIds(branch.contextNamespace?._pendingAsyncActivities)
+      if (!pendingBranchJobs.includes(effectiveJobId)) {
+        logger.info('Async branch activity job skipped — jobId is no longer pending on branch', {
+          activityId: payload.activityId,
+          instanceId: payload.workflowInstanceId,
+          branchInstanceId: payload.branchInstanceId,
+          jobId: effectiveJobId,
+        })
+        return
+      }
+    } else {
+      if (instance.status !== 'WAITING_FOR_ACTIVITIES') {
+        logger.info('Async activity job skipped — workflow instance is not waiting for activities', {
+          activityId: payload.activityId,
+          instanceId: payload.workflowInstanceId,
+          status: instance.status,
+          jobId: effectiveJobId,
+        })
+        return
+      }
+      const pendingJobs = readPendingAsyncJobIds(instance.context?._pendingAsyncActivities)
+      if (!pendingJobs.includes(effectiveJobId)) {
+        logger.info('Async activity job skipped — jobId is no longer pending on instance', {
+          activityId: payload.activityId,
+          instanceId: payload.workflowInstanceId,
+          jobId: effectiveJobId,
+        })
+        return
+      }
+    }
+
+    // Build activity execution context
+    const activityContext: ActivityContext = {
+      workflowInstance: instance,
+      workflowContext: payload.workflowContext,
+      stepContext: payload.stepContext,
+      stepInstanceId: payload.stepInstanceId,
+      branchInstanceId: payload.branchInstanceId,
+      userId: payload.userId,
+    }
+
+    const executeActivityByType = (signal?: AbortSignal) =>
+      executeRegistryActivity(payload, activityContext, {
+        em: em as PostgreSqlEntityManager,
+        container,
+        signal,
+      })
+
+    // Execute with a single cleared timeout handle (no leaked timer).
+    let result: unknown
+    if (payload.timeoutMs && payload.timeoutMs > 0) {
+      const ac = new AbortController()
+      let timerId: NodeJS.Timeout
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timerId = setTimeout(() => {
+          ac.abort()
+          reject(new Error(`Activity timeout after ${payload.timeoutMs}ms`))
+        }, payload.timeoutMs)
+      })
+      try {
+        result = await Promise.race([executeActivityByType(ac.signal), timeoutPromise])
+      } finally {
+        clearTimeout(timerId!)
+      }
+    } else {
+      result = await executeActivityByType()
+    }
+
+    const executionTimeMs = Date.now() - startTime
+
+    // Log success event
+    await logWorkflowEvent(em, {
+      workflowInstanceId: payload.workflowInstanceId,
+      stepInstanceId: payload.stepInstanceId,
+      branchInstanceId: payload.branchInstanceId,
+      eventType: 'ACTIVITY_COMPLETED',
+      eventData: {
+        activityId: payload.activityId,
+        activityName: payload.activityName,
+        activityType: payload.activityType,
+        async: true,
+        jobId: effectiveJobId,
+        attemptNumber: ctx.attemptNumber,
+        executionTimeMs,
+        output: result,
+      },
+      userId: payload.userId,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+    })
+
+    logger.debug('Activity completed', {
+      activityId: payload.activityId,
+      activityType: payload.activityType,
+      instanceId: payload.workflowInstanceId,
+      executionTimeMs,
+    })
+
+    await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
+  } catch (error: any) {
+    const executionTimeMs = Date.now() - startTime
+    const maxAttempts = payload.retryPolicy?.maxAttempts || 1
+    const isRefusal =
+      error instanceof CallApiRefusalError ||
+      isActivityRefusalError(error) ||
+      error instanceof WorkflowExecutionPrincipalMissingError
+    const isFinalFailure = isRefusal || ctx.attemptNumber >= maxAttempts
+
+    logger.error('Activity failed', {
+      activityId: payload.activityId,
+      activityType: payload.activityType,
+      instanceId: payload.workflowInstanceId,
+      attemptNumber: ctx.attemptNumber,
+      maxAttempts,
+      final: isFinalFailure,
+      err: error,
+    })
+
+    // Log failure event WITHOUT raw errorStack (keeps server internals out of
+    // tenant-facing WorkflowEvent rows while preserving stacks in server logs).
+    await logWorkflowEvent(em, {
+      workflowInstanceId: payload.workflowInstanceId,
+      stepInstanceId: payload.stepInstanceId,
+      branchInstanceId: payload.branchInstanceId,
+      eventType: 'ACTIVITY_FAILED',
+      eventData: {
+        activityId: payload.activityId,
+        activityName: payload.activityName,
+        activityType: payload.activityType,
+        async: true,
+        jobId: effectiveJobId,
+        attemptNumber: ctx.attemptNumber,
+        maxAttempts,
+        final: isFinalFailure,
+        error: error instanceof Error ? error.message : String(error),
+        executionTimeMs,
+      },
+      userId: payload.userId,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+    })
+
+    if (error instanceof CallApiRefusalError) {
+      reportCallApiRefusal(error)
+      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
+      return
+    }
+
+    if (isFinalFailure) {
+      logger.error('Activity failed after all attempts - triggering workflow failure handling', {
+        activityId: payload.activityId,
+        activityType: payload.activityType,
+        maxAttempts,
+        instanceId: payload.workflowInstanceId,
+      })
+      reportErrorSafely(error, {
+        module: 'workflows',
+        code: 'workflows.async_activity_failed',
+      })
+      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
+    }
+
+    // Re-throw to let BullMQ handle retry/dead-letter
+    throw error
+  }
+}
 
 /**
  * Shared async dispatch through the Activity Registry — the single lookup
@@ -93,7 +363,6 @@ export function createActivityWorkerHandler(
 ): JobHandler<WorkflowActivityJob> {
   return async (job, ctx) => {
     const { payload } = job
-    const startTime = Date.now()
 
     // Timer jobs (kind: 'timer') are a distinct flow — they resume a paused
     // workflow instance rather than executing an activity. Handle them first.
@@ -104,11 +373,13 @@ export function createActivityWorkerHandler(
         await fireTimer(em, container, {
           instanceId: payload.workflowInstanceId,
           stepInstanceId: payload.stepInstanceId,
+          branchInstanceId: payload.branchInstanceId,
           tenantId: payload.tenantId,
           organizationId: payload.organizationId,
           userId: payload.userId,
         })
       } catch (error: any) {
+        reportErrorSafely(error, { module: 'workflows', code: 'workflows.fire_timer_failed' })
         logger.error('Failed to fire timer for instance', { instanceId: payload.workflowInstanceId, err: error })
         throw error
       }
@@ -138,6 +409,7 @@ export function createActivityWorkerHandler(
           userId: payload.userId,
         })
       } catch (error: unknown) {
+        reportErrorSafely(error, { module: 'workflows', code: 'workflows.condition_evaluation_failed' })
         logger.error('Failed to evaluate wait condition', {
           instanceId: payload.workflowInstanceId,
           err: error,
@@ -166,11 +438,13 @@ export function createActivityWorkerHandler(
           branchInstanceId: payload.branchInstanceId,
           phase: payload.phase,
           deadlineAt: payload.deadlineAt,
+          fireAt: payload.fireAt,
           tenantId: payload.tenantId,
           organizationId: payload.organizationId,
           userId: payload.userId,
         })
       } catch (error: unknown) {
+        reportErrorSafely(error, { module: 'workflows', code: 'workflows.task_sla_failed' })
         logger.error('Failed to run task SLA job', {
           instanceId: payload.workflowInstanceId,
           userTaskId: payload.userTaskId,
@@ -181,8 +455,13 @@ export function createActivityWorkerHandler(
       return
     }
 
-    // Invoke-agent jobs run an INVOKE_AGENT step's agent OUTSIDE the workflow
-    // transaction, then resume the parked step (see handleInvokeAgentJob).
+    /**
+     * @deprecated earliest-removal=0.14.0 Drain bridge for the `workflow-invoke-agent` queue cutover.
+     * `executeInvokeAgent` now enqueues to the dedicated 'workflow-invoke-agent'
+     * queue; this branch only drains invoke_agent jobs enqueued before the
+     * cutover deploy. Retained for >=1 minor version per BACKWARD_COMPATIBILITY.md;
+     * removal is tracked in RELEASE_NOTES.md.
+     */
     if (payload.kind === 'invoke_agent') {
       await handleInvokeAgentJob(em, container, payload, {
         attemptNumber: ctx.attemptNumber,
@@ -211,124 +490,7 @@ export function createActivityWorkerHandler(
       return
     }
 
-    logger.debug('Processing activity', { activityId: payload.activityId, jobId: ctx.jobId })
-
-    try {
-      // Fetch workflow instance
-      const instance = await em.findOne(WorkflowInstance, {
-        id: payload.workflowInstanceId,
-        tenantId: payload.tenantId,
-        organizationId: payload.organizationId,
-      })
-
-      if (!instance) {
-        throw new Error(`Workflow instance ${payload.workflowInstanceId} not found`)
-      }
-
-      // Build activity context
-      const activityContext = {
-        workflowInstance: instance,
-        workflowContext: payload.workflowContext,
-        stepContext: payload.stepContext,
-        stepInstanceId: payload.stepInstanceId,
-        branchInstanceId: payload.branchInstanceId,
-        userId: payload.userId,
-      }
-
-      // Execute activity by type (with timeout and abort signal if specified)
-      let result: any
-
-      const executeActivityByType = (signal?: AbortSignal) =>
-        executeRegistryActivity(payload, activityContext, {
-          em: em as PostgreSqlEntityManager,
-          container,
-          signal,
-        })
-
-      if (payload.timeoutMs) {
-        const ac = new AbortController()
-        let timerId: NodeJS.Timeout
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          timerId = setTimeout(() => {
-            ac.abort()
-            reject(new Error(`Activity timeout after ${payload.timeoutMs}ms`))
-          }, payload.timeoutMs)
-        })
-        try {
-          result = await Promise.race([executeActivityByType(ac.signal), timeoutPromise])
-        } finally {
-          clearTimeout(timerId!)
-        }
-      } else {
-        result = await executeActivityByType()
-      }
-
-      const executionTimeMs = Date.now() - startTime
-
-      // Log success event
-      await logWorkflowEvent(em, {
-        workflowInstanceId: payload.workflowInstanceId,
-        stepInstanceId: payload.stepInstanceId,
-        branchInstanceId: payload.branchInstanceId,
-        eventType: 'ACTIVITY_COMPLETED',
-        eventData: {
-          activityId: payload.activityId,
-          activityName: payload.activityName,
-          async: true,
-          jobId: ctx.jobId,
-          attemptNumber: ctx.attemptNumber,
-          executionTimeMs,
-          output: result,
-        },
-        userId: payload.userId,
-        tenantId: payload.tenantId,
-        organizationId: payload.organizationId,
-      })
-
-      logger.debug('Activity completed', { activityId: payload.activityId, executionTimeMs })
-
-      // Trigger workflow resume check (via event or direct call)
-      await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
-    } catch (error: any) {
-      const executionTimeMs = Date.now() - startTime
-
-      logger.error('Activity failed', { activityId: payload.activityId, err: error })
-
-      // Log failure event
-      await logWorkflowEvent(em, {
-        workflowInstanceId: payload.workflowInstanceId,
-        stepInstanceId: payload.stepInstanceId,
-        branchInstanceId: payload.branchInstanceId,
-        eventType: 'ACTIVITY_FAILED',
-        eventData: {
-          activityId: payload.activityId,
-          activityName: payload.activityName,
-          async: true,
-          jobId: ctx.jobId,
-          attemptNumber: ctx.attemptNumber,
-          error: error.message,
-          executionTimeMs,
-        },
-        userId: payload.userId,
-        tenantId: payload.tenantId,
-        organizationId: payload.organizationId,
-      })
-
-      if (error instanceof CallApiRefusalError) {
-        reportCallApiRefusal(error)
-        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
-        return
-      }
-
-      // Check if this was final attempt (BullMQ handles retries automatically)
-      if (ctx.attemptNumber >= (payload.retryPolicy?.maxAttempts || 1)) {
-        // Final failure - fail workflow
-        await checkAndResumeWorkflow(em, container, payload.workflowInstanceId, payload.branchInstanceId)
-      }
-
-      // Re-throw to let BullMQ handle retry
-      throw error
-    }
+    await executeQueuedActivityJob(em, container, job as QueuedJob<WorkflowActivityJobActivity>, ctx)
   }
 }
 
@@ -509,7 +671,15 @@ export async function handleInvokeAgentJob(
     })
     return
   }
-  if (instance.status !== 'PAUSED') {
+  if (instance.status === 'FORKED') {
+    const { isAgentBranchParked } = await import('./parallel-handler')
+    if (stepAttempt.stepId !== payload.stepId || !(await isAgentBranchParked(em, instance, stepAttempt))) {
+      logger.info('invoke_agent job skipped because its branch is no longer waiting', {
+        instanceId: instance.id, stepInstanceId: payload.stepInstanceId,
+      })
+      return
+    }
+  } else if (instance.status !== 'PAUSED') {
     // Parking transaction has not committed yet; retry before running the agent.
     throw new Error(
       `invoke_agent: instance ${payload.workflowInstanceId} not parked yet (status=${instance.status}); retrying`
@@ -780,6 +950,7 @@ export async function applyInvokeAgentOutcome(
     await sendSignal(em, container, {
       instanceId: payload.workflowInstanceId,
       signalName: payload.signalName,
+      ...(instance.status === 'FORKED' ? { expectedStepId: payload.stepId } : {}),
       payload: signalPayload,
       // `none_proposed` and `artifact` both take the researcher handle — the agent
       // reported something rather than deciding something, which is what that
@@ -799,6 +970,10 @@ export async function applyInvokeAgentOutcome(
       agentId: payload.agentId,
       workflowInstanceId: payload.workflowInstanceId,
       error: resumeError instanceof Error ? resumeError.message : String(resumeError),
+    })
+    reportErrorSafely(resumeError, {
+      module: 'workflows',
+      code: 'workflows.invoke_agent_resume_failed',
     })
     return 'parked'
   }
@@ -853,22 +1028,26 @@ export async function resumeParentAfterSubWorkflow(
     throw new Error(`Parent workflow instance ${parentInstanceId} not found for resume_subworkflow_parent job`)
   }
 
-  if (parent.currentStepId !== parentStepId) {
-    logger.info(
-      'resume_subworkflow_parent skipped — parent is on a different step (already resolved or synchronous fast path)',
-      { parentInstanceId, currentStepId: parent.currentStepId, parentStepId },
-    )
-    return
-  }
-  if (parent.status !== 'PAUSED') {
-    // Parking transaction has not committed yet; retry before resuming.
-    throw new Error(
-      `resume_subworkflow_parent: parent ${parentInstanceId} not parked yet (status=${parent.status}); retrying`
-    )
-  }
-
   // Verify that the waiting parent step is an active SUB_WORKFLOW step instance
   // matching `parentStepInstanceId` and that it actually launched `childInstanceId`.
+  // Check parent status / step alignment supporting BOTH single-token PAUSED
+  // parents and FORKED parents whose parallel branch parked on SUB_WORKFLOW.
+  if (parent.status !== 'FORKED') {
+    if (parent.currentStepId !== parentStepId) {
+      logger.info(
+        'resume_subworkflow_parent skipped — parent is on a different step (already resolved or synchronous fast path)',
+        { parentInstanceId, currentStepId: parent.currentStepId, parentStepId },
+      )
+      return
+    }
+    if (parent.status !== 'PAUSED') {
+      // Parking transaction has not committed yet; retry before resuming.
+      throw new Error(
+        `resume_subworkflow_parent: parent ${parentInstanceId} not parked yet (status=${parent.status}); retrying`
+      )
+    }
+  }
+
   const activeStep = await findOneWithDecryption(
     em as PostgreSqlEntityManager,
     StepInstance,
@@ -890,6 +1069,37 @@ export async function resumeParentAfterSubWorkflow(
       { parentInstanceId, parentStepId, parentStepInstanceId, childInstanceId },
     )
     return
+  }
+
+  let parentBranch: WorkflowBranchInstance | null = null
+  if (parent.status === 'FORKED') {
+    if (!activeStep.branchInstanceId) {
+      logger.warn('resume_subworkflow_parent skipped — FORKED parent step has no branchInstanceId', {
+        parentInstanceId,
+        parentStepId,
+        parentStepInstanceId,
+      })
+      return
+    }
+    parentBranch = await em.findOne(WorkflowBranchInstance, {
+      id: activeStep.branchInstanceId,
+      workflowInstanceId: parentInstanceId,
+      tenantId,
+      organizationId,
+    })
+    if (!parentBranch || parentBranch.currentStepId !== parentStepId) {
+      logger.info('resume_subworkflow_parent skipped — branch already moved off sub-workflow step', {
+        parentInstanceId,
+        branchInstanceId: activeStep.branchInstanceId,
+        parentStepId,
+      })
+      return
+    }
+    if (parentBranch.status !== 'PAUSED') {
+      throw new Error(
+        `resume_subworkflow_parent: branch ${parentBranch.id} not parked yet (status=${parentBranch.status}); retrying`
+      )
+    }
   }
 
   const startedEvent = await findOneWithDecryption(
@@ -931,7 +1141,18 @@ export async function resumeParentAfterSubWorkflow(
     activeStep.errorData = { error }
     activeStep.exitedAt = now
     activeStep.updatedAt = now
+    if (parentBranch) {
+      parentBranch.status = 'FAILED'
+      parentBranch.errorMessage = error
+      parentBranch.updatedAt = now
+    }
     await em.flush()
+    if (parentBranch) {
+      const { cancelSiblings } = await import('./parallel-handler')
+      if (typeof cancelSiblings === 'function') {
+        await cancelSiblings(em, parent, parentBranch)
+      }
+    }
     await completeWorkflow(em, container, parentInstanceId, 'FAILED', { error })
   }
 
@@ -1010,6 +1231,7 @@ export async function resumeParentAfterSubWorkflow(
     await sendSignal(em, container, {
       instanceId: parentInstanceId,
       signalName: SUB_WORKFLOW_SIGNAL_NAME,
+      ...(parentBranch ? { expectedStepId: parentStepId } : {}),
       payload: outputData,
       userId: payload.userId,
       tenantId,
@@ -1020,6 +1242,10 @@ export async function resumeParentAfterSubWorkflow(
       childInstanceId,
       parentInstanceId,
       error: resumeError instanceof Error ? resumeError.message : String(resumeError),
+    })
+    reportErrorSafely(resumeError, {
+      module: 'workflows',
+      code: 'workflows.sub_workflow_parent_resume_failed',
     })
   }
 }
@@ -1054,6 +1280,7 @@ async function resumeInvokeAgentWithOutcome(
     await sendSignal(em, container, {
       instanceId: payload.workflowInstanceId,
       signalName: payload.signalName,
+      ...(instance.status === 'FORKED' ? { expectedStepId: payload.stepId } : {}),
       payload: contextPayload,
       agentOutcome: outcome,
       userId: payload.userId,
@@ -1062,6 +1289,7 @@ async function resumeInvokeAgentWithOutcome(
     })
     return true
   } catch (resumeError: unknown) {
+    reportErrorSafely(resumeError, { module: 'workflows', code: 'workflows.invoke_agent_outcome_routing_failed' })
     logger.error('invoke_agent outcome could not be routed; falling back to fail-stop', {
       agentId: payload.agentId,
       outcome,
@@ -1184,6 +1412,10 @@ async function failInvokeAgentStep(
       workflowInstanceId: payload.workflowInstanceId,
       error: failError?.message ?? String(failError),
     })
+    reportErrorSafely(failError, {
+      module: 'workflows',
+      code: 'workflows.invoke_agent_fail_persist_failed',
+    })
   }
 }
 
@@ -1223,5 +1455,9 @@ async function checkAndResumeWorkflow(
       return
     }
     logger.error('Failed to resume workflow', { instanceId: workflowInstanceId, err: error })
+    reportErrorSafely(error, {
+      module: 'workflows',
+      code: 'workflows.async_activity_resume_failed',
+    })
   }
 }

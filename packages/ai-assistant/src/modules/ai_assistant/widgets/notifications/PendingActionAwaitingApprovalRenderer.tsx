@@ -28,8 +28,11 @@ export function PendingActionAwaitingApprovalRenderer({
     try {
       if (viewAction && notification.status !== 'actioned') {
         await onAction(viewAction.id)
+      } else if (notification.linkHref) {
+        router.push(notification.linkHref)
       }
-      if (notification.linkHref) router.push(notification.linkHref)
+    } catch {
+      setExecuting(false)
     } finally {
       setExecuting(false)
     }

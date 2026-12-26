@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runBusinessRuleWrite } from '../../../write'
+import type { BusinessRulesRouteContext } from '../../../scope'
 import { addMemberRequestSchema, updateMemberRequestSchema } from '../../../../data/validators'
 
 const memberResponseSchema = z.object({
@@ -23,16 +24,16 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-export async function POST(req: Request, ctx: { params?: { id?: string } }) {
-  return runBusinessRuleWrite(req, 'business_rules.rule_set_member.add', ctx.params?.id)
+export async function POST(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  return runBusinessRuleWrite(req, 'business_rules.rule_set_member.add', ctx.params?.id, ctx)
 }
 
-export async function PUT(req: Request, ctx: { params?: { id?: string } }) {
-  return runBusinessRuleWrite(req, 'business_rules.rule_set_member.update', ctx.params?.id)
+export async function PUT(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  return runBusinessRuleWrite(req, 'business_rules.rule_set_member.update', ctx.params?.id, ctx)
 }
 
-export async function DELETE(req: Request, ctx: { params?: { id?: string } }) {
-  return runBusinessRuleWrite(req, 'business_rules.rule_set_member.remove', ctx.params?.id)
+export async function DELETE(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  return runBusinessRuleWrite(req, 'business_rules.rule_set_member.remove', ctx.params?.id, ctx)
 }
 
 export const openApi: OpenApiRouteDoc = {

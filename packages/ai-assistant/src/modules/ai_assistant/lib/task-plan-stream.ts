@@ -32,7 +32,6 @@ import {
 } from './task-plan-labels'
 
 const SSE_ENCODER = new TextEncoder()
-const SSE_DECODER = new TextDecoder()
 
 /**
  * Mirrors the client-side `AiAgentTaskSnapshot` so server and client agree on
@@ -395,6 +394,7 @@ export function injectTaskPlanIntoStream(
       return
     }
     const reader = baseResponse.body.getReader()
+    const decoder = new TextDecoder()
     writer.closed.catch((reason: unknown) => {
       void cancelUpstreamQuietly(reader, reason)
     })
@@ -404,10 +404,10 @@ export function injectTaskPlanIntoStream(
         const { value, done } = await reader.read()
         if (done) break
         if (!value) continue
-        textBuffer += SSE_DECODER.decode(value, { stream: true })
+        textBuffer += decoder.decode(value, { stream: true })
         textBuffer = await flushBuffer(textBuffer, accumulator, writer, citations)
       }
-      const tail = SSE_DECODER.decode()
+      const tail = decoder.decode()
       if (tail) {
         textBuffer += tail
       }

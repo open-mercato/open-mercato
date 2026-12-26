@@ -1,3 +1,4 @@
+import { safeOutboundFetch } from '@open-mercato/shared/lib/url-safety'
 import type { AttachmentData, ErrorResponse } from 'resend'
 import { createInboundResendClient } from './resendClient'
 
@@ -160,7 +161,12 @@ export async function downloadWithSizeCap(
   }
   if (!isAllowedDownloadProtocol(parsed.protocol, options.allowHttp)) return { kind: 'transient', code: 'invalid_url' }
 
-  const fetchImpl = options.fetchImpl ?? fetch
+  const fetchImpl = (url: string, init: RequestInit) => safeOutboundFetch(url, init, {
+    allowPrivate: options.allowHttp === true,
+    ...(options.fetchImpl ? {
+      fetchImpl: (_input, optionsInit) => options.fetchImpl!(url, optionsInit),
+    } : {}),
+  })
   const controller = new AbortController()
   let timedOut = false
   const timer = setTimeout(() => {

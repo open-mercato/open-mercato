@@ -2,6 +2,7 @@ import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferre
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { trimToUndefined } from '@open-mercato/shared/lib/string'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import type { EmitOptions, EventBus, QueuedDispatchResult } from '../../../types'
@@ -14,17 +15,22 @@ export const EVENTS_QUEUE_NAME = 'events'
 const logger = createLogger('events')
 
 const DEFAULT_CONCURRENCY = 1
-const envConcurrency = process.env.WORKERS_EVENTS_CONCURRENCY
+const MAX_CONCURRENCY = 20
+
+export function resolveEventsWorkerConcurrency(raw: string | undefined): number {
+  const parsed = parseNumberWithDefault(raw, DEFAULT_CONCURRENCY, { integer: true, min: 1 })
+  return Math.min(parsed, MAX_CONCURRENCY)
+}
 
 export const metadata: WorkerMeta = {
   queue: EVENTS_QUEUE_NAME,
-  concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,
+  concurrency: resolveEventsWorkerConcurrency(process.env.WORKERS_EVENTS_CONCURRENCY),
 }
 
 type EventJobPayload = {
   event: string
   payload: unknown
-  options?: Pick<EmitOptions, 'tenantId' | 'organizationId' | 'organizationIds' | 'allowAllTenants'>
+  options?: Pick<EmitOptions, 'tenantId' | 'organizationId' | 'organizationIds' | 'allowAllTenants' | 'causation'>
   scopeProvenance?: number
   /**
    * Producer stamp: the emitting process already ran the persistent subscribers
@@ -113,6 +119,7 @@ function reportFailures(event: string, results: QueuedDispatchResult[]): void {
 // workflow triggers, business-rule triggers) would otherwise log one `warn` per
 // queued event forever, and a warning that fires in steady state is one operators
 // learn to skip past.
+const MAX_REPORTED_EVENTS_WITHOUT_SUBSCRIBERS = 1_000
 const eventsReportedWithoutSubscribers = new Set<string>()
 
 /**
@@ -124,7 +131,12 @@ export default async function handle(
   job: QueuedJob<EventJobPayload>,
   ctx: JobContext & HandlerContext
 ): Promise<void> {
-  const { event, payload, options, scopeProvenance, persistentDeliveredInline, targetSubscriberIds } = job.payload
+  const { event, payload, options, scopeProvenance, persistentDeliveredInline } = job.payload
+  const retryState = job.metadata?.retryState as { targetSubscriberIds?: unknown } | undefined
+  const savedIds = ctx.attemptNumber > 1 ? retryState?.targetSubscriberIds : undefined
+  const targetSubscriberIds = Array.isArray(savedIds) && savedIds.length > 0 && savedIds.every(id => typeof id === 'string')
+    ? savedIds as string[]
+    : job.payload.targetSubscriberIds
   if (persistentDeliveredInline) {
     return
   }
@@ -146,6 +158,7 @@ export default async function handle(
     organizationId: options?.organizationId,
     organizationIds: options?.organizationIds,
     allowAllTenants: options?.allowAllTenants,
+    ...(options?.causation ? { causation: options.causation } : {}),
     ...(inferredTenant || unprovenLegacyTenant ? databaseTenantInferred : {}),
   }
   // `ctx.resolve` is the per-job request container `createPerJobWorkerHandler`
@@ -171,8 +184,27 @@ export default async function handle(
   // so make it visible rather than silent. Once per event name: see the note on
   // `eventsReportedWithoutSubscribers`.
   if (results.length === 0) {
+    if (Array.isArray(targetSubscriberIds) && targetSubscriberIds.length > 0) {
+      logger.warn('Targeted retry event matched zero subscribers', {
+        event,
+        jobId: ctx.jobId,
+        targetSubscriberIds,
+      })
+      reportTelemetryError(new Error('[internal] Targeted retry event matched zero subscribers'), {
+        module: 'events',
+        code: 'events.targeted_retry_missing_subscribers',
+        attributes: { event },
+      })
+      return
+    }
     const alreadyReported = eventsReportedWithoutSubscribers.has(event)
-    eventsReportedWithoutSubscribers.add(event)
+    if (!alreadyReported) {
+      if (eventsReportedWithoutSubscribers.size >= MAX_REPORTED_EVENTS_WITHOUT_SUBSCRIBERS) {
+        const oldest = eventsReportedWithoutSubscribers.values().next().value
+        if (oldest !== undefined) eventsReportedWithoutSubscribers.delete(oldest)
+      }
+      eventsReportedWithoutSubscribers.add(event)
+    }
     if (alreadyReported) {
       logger.debug('Queued event dispatched to zero subscribers', { event, jobId: ctx.jobId })
       return
@@ -181,45 +213,61 @@ export default async function handle(
     return
   }
 
+  if (targetSubscriberIds?.length) {
+    const matched = new Set(results.map((result) => result.subscriberId))
+    const missing = targetSubscriberIds.filter((id) => !matched.has(id))
+    if (missing.length) {
+      logger.warn('Targeted retry subscribers no longer registered', { event, jobId: ctx.jobId, targetSubscriberIds: missing })
+      reportTelemetryError(new Error('[internal] Targeted retry subscribers unavailable'), {
+        module: 'events',
+        code: 'events.targeted_retry_missing_subscribers',
+        attributes: { event, count: missing.length },
+      })
+    }
+  }
+
   const failures = results.filter((result) => !result.ok)
   if (
     failures.length > 0 &&
     failures.length < results.length &&
-    !targetSubscriberIds?.length &&
     new Set(results.map((result) => result.subscriberId)).size === results.length &&
     typeof bus.enqueueQueuedRetry === 'function'
   ) {
     for (const failure of failures) {
-      const failureError = new Error('[internal] Isolated event subscriber failed')
-      reportTelemetryError(failureError, { module: 'events', code: 'events.subscriber_failed' })
+      const sanitizedError = new Error('[internal] Isolated event subscriber failed')
+      reportTelemetryError(sanitizedError, {
+        module: 'events',
+        code: 'events.subscriber_failed',
+        attributes: { event, subscriberId: failure.subscriberId },
+      })
       logger.error('Subscriber failed for event', {
         event,
         subscriberId: failure.subscriberId,
-        err: failureError,
+        err: failure.error,
       })
     }
-    const unqueuedFailures: QueuedDispatchResult[] = []
-    for (const failure of failures) {
-      try {
-        await bus.enqueueQueuedRetry(event, payload, dispatchOptions, [failure.subscriberId])
-      } catch {
-        const enqueueError = new Error('[internal] Failed to enqueue isolated event retry')
-        reportTelemetryError(enqueueError, { module: 'events', code: 'events.retry_enqueue_failed' })
+    const failedSubscriberIds = failures.map((failure) => failure.subscriberId)
+    try {
+      await bus.enqueueQueuedRetry(event, payload, dispatchOptions, failedSubscriberIds)
+      return
+    } catch {
+      const enqueueError = new Error('[internal] Failed to enqueue isolated event retry')
+      reportTelemetryError(enqueueError, { module: 'events', code: 'events.retry_enqueue_failed' })
+      for (const failure of failures) {
         logger.error('Failed to enqueue isolated retry for subscriber', {
           event,
           subscriberId: failure.subscriberId,
           err: enqueueError,
         })
-        unqueuedFailures.push(failure)
       }
+      // When the broker cannot accept a new job, the existing job retries
+      // with only the unfinished targets, using its original attempt budget.
+      await ctx.saveRetryState?.({ targetSubscriberIds: failedSubscriberIds })
+      const failedIds = failedSubscriberIds.join(', ')
+      throw new Error(
+        `[internal] ${failures.length}/${results.length} subscriber(s) failed for event "${event}": ${failedIds}`,
+      )
     }
-    if (unqueuedFailures.length === 0) {
-      return
-    }
-    const failedIds = unqueuedFailures.map((failure) => failure.subscriberId).join(', ')
-    throw new Error(
-      `[internal] ${unqueuedFailures.length}/${results.length} subscriber(s) failed for event "${event}": ${failedIds}`,
-    )
   }
 
   reportFailures(event, results)

@@ -1,7 +1,8 @@
+import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   handleOpenCodeMessageStreaming,
@@ -9,7 +10,6 @@ import {
   type OpenCodeStreamEvent,
 } from '../../lib/opencode-handlers'
 import { createOpenCodeClient } from '../../lib/opencode-client'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -158,56 +158,32 @@ export const metadata = {
  * - error: Error occurred
  */
 export async function POST(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
 
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   try {
-    const body = await req.json()
-    const { messages, sessionId, answerQuestion } = body as {
-      messages?: Array<{ role: string; content: string }>
-      sessionId?: string
-      // For answering a question
-      answerQuestion?: {
-        questionId: string
-        answer: number
-        sessionId: string
-      }
+    const parsed = z.object({
+      messages: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(131_072) })).max(100).optional(),
+      sessionId: z.string().min(1).max(256).nullish(),
+      answerQuestion: z.object({
+        questionId: z.string().min(1).max(256),
+        answer: z.number().int().nonnegative(),
+        sessionId: z.string().min(1).max(256),
+      }).optional(),
+    }).safeParse(await req.json().catch(() => null))
+    if (!parsed.success) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('ai_assistant.errors.invalidChatRequest') }, { status: 400 })
     }
-
-    // Create SSE stream for frontend compatibility
-    const encoder = new TextEncoder()
-    const stream = new TransformStream()
-    const writer = stream.writable.getWriter()
-    let writerClosed = false
-
-    const writeSSE = async (event: OpenCodeStreamEvent | { type: string; [key: string]: unknown }) => {
-      if (writerClosed) return // Guard against writes after close
-      try {
-        const jsonStr = JSON.stringify(event)
-        await writer.write(encoder.encode(`data: ${jsonStr}\n\n`))
-      } catch (err) {
-        // Writer may have been closed by client disconnect
-        logger.warn('Failed to write SSE event', { eventType: event.type })
-      }
-    }
-
-    const closeWriter = async () => {
-      if (writerClosed) return
-      writerClosed = true
-      try {
-        await writer.close()
-      } catch {
-        // Already closed
-      }
-    }
+    const { messages, sessionId, answerQuestion } = parsed.data
 
     // Resolve a request-scoped EntityManager once — needed both by the
     // answerQuestion short-circuit (for ownership re-check) and by the
     // streaming branch (for session-token mint + post-`done` binding).
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const em = container.resolve<EntityManager>('em')
 
     const opencodeAuth: OpenCodeAuthContext = {
@@ -255,6 +231,7 @@ export async function POST(req: NextRequest) {
         // security intent that the answerQuestion short-circuit MUST NOT leak
         // whether the failure was authorization vs backend connectivity vs
         // implementation error. The real reason is captured in server logs.
+        reportAiAssistantError(error, 'ai_assistant.chat_post_failed')
         logger.error('AI Chat — Answer error', { err: error })
         return NextResponse.json({ error: 'Session not available' }, { status: 403 })
       }
@@ -340,6 +317,38 @@ export async function POST(req: NextRequest) {
 
     messageToSend += lastUserMessage
 
+    // Create SSE stream for frontend compatibility
+    const encoder = new TextEncoder()
+    const stream = new TransformStream()
+    const writer = stream.writable.getWriter()
+    const disconnect = new AbortController()
+    const signal = req.signal ? AbortSignal.any([req.signal, disconnect.signal]) : disconnect.signal
+    void writer.closed.catch(() => disconnect.abort())
+    let writerClosed = false
+
+    const writeSSE = async (event: OpenCodeStreamEvent | { type: string; [key: string]: unknown }) => {
+      if (writerClosed) return // Guard against writes after close
+      try {
+        const jsonStr = JSON.stringify(event)
+        await writer.write(encoder.encode(`data: ${jsonStr}\n\n`))
+      } catch (err) {
+        // Writer may have been closed by client disconnect
+        disconnect.abort()
+        reportAiAssistantError(err, 'ai_assistant.chat_post_failed')
+        logger.warn('Failed to write SSE event', { eventType: event.type })
+      }
+    }
+
+    const closeWriter = async () => {
+      if (writerClosed) return
+      writerClosed = true
+      try {
+        await writer.close()
+      } catch {
+        // Already closed
+      }
+    }
+
     // Process in background - starts AFTER Response is returned so there's a reader for the stream
     ;(async () => {
       let toolCallCount = 0
@@ -352,7 +361,7 @@ export async function POST(req: NextRequest) {
           logger.info('AI Chat — Emitting session-authorized event')
           await writeSSE({
             type: 'session-authorized',
-            sessionToken: sessionToken.slice(0, 12) + '...',
+            sessionToken: '[redacted]',
           })
         }
 
@@ -363,7 +372,8 @@ export async function POST(req: NextRequest) {
         await handleOpenCodeMessageStreaming(
           {
             message: messageToSend,
-            sessionId,
+            signal,
+            sessionId: sessionId ?? undefined,
             auth: opencodeAuth,
             em,
           },
@@ -384,6 +394,7 @@ export async function POST(req: NextRequest) {
                 } catch (bindErr) {
                   // The response stream is already in-flight — surface the
                   // failure to logs without disturbing the SSE pipeline.
+                  reportAiAssistantError(bindErr, 'ai_assistant.chat_post_failed')
                   logger.error('AI Chat — Failed to bind OpenCode session to api_key', { err: bindErr })
                 }
               }

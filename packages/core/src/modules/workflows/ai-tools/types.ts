@@ -67,6 +67,7 @@ export function failure(...issues: DefinitionValidationIssue[]): WorkflowsToolEn
 }
 
 export interface WorkflowsToolScope {
+  isSuperAdmin?: boolean
   tenantId: string
   organizationId: string | null
 }
@@ -77,8 +78,8 @@ export interface WorkflowsToolScope {
  * tool refuses rather than reading across tenants.
  */
 export function resolveScope(ctx: WorkflowsToolContext): WorkflowsToolScope | null {
-  if (!ctx.tenantId) return null
-  return { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+  if (!ctx.tenantId || (!ctx.organizationId && !ctx.isSuperAdmin)) return null
+  return { tenantId: ctx.tenantId, organizationId: ctx.organizationId, isSuperAdmin: ctx.isSuperAdmin }
 }
 
 export const MISSING_TENANT_ISSUE = issue(
@@ -118,5 +119,6 @@ export function featureRefusal(missing: readonly string[]): WorkflowsToolEnvelop
  * caller's scope spans every organization.
  */
 export function organizationWhere(scope: WorkflowsToolScope): Record<string, unknown> {
-  return scope.organizationId ? { organizationId: scope.organizationId } : {}
+  if (scope.organizationId) return { organizationId: scope.organizationId }
+  return scope.isSuperAdmin ? {} : { organizationId: { $in: [] } }
 }

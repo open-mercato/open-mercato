@@ -324,7 +324,15 @@ describe('GET /api/customers/companies/[id]?include=people', () => {
     mockEm.find.mockResolvedValue([])
   })
 
-  it('returns decrypted linked people in the company detail payload', async () => {
+  it.each(['selected', 'authorized outside home'])('returns decrypted linked people in the company detail payload (%s)', async (mode) => {
+    if (mode === 'authorized outside home') {
+      mockGetAuthFromRequest.mockResolvedValue({
+        sub: 'user-1', tenantId: 'tenant-1', orgId: 'other-home', isApiKey: false,
+      })
+      mockResolveOrganizationScopeForRequest.mockResolvedValue({
+        filterIds: ['org-1'], allowedIds: ['org-1'], selectedId: null, tenantId: 'tenant-1',
+      })
+    }
     const createdAt = new Date('2026-04-10T08:00:00.000Z')
     const linkedAt = new Date('2026-04-13T09:15:00.000Z')
 

@@ -251,4 +251,13 @@ describe('provider-scoped runtime origins', () => {
   ])('ignores malformed scoped entry %s', (rule) => {
     expect(isBaseurlAllowlisted(baseUrl, [rule], 'fixture-primary', knownProviders)).toBe(false)
   })
+
+  it.each([
+    'https://user:pass@model-proxy.example.invalid/v1',
+    'https://user@model-proxy.example.invalid/v1',
+    'https://model-proxy.example.invalid/v1?api_key=leak',
+    'https://model-proxy.example.invalid/v1#frag',
+  ])('rejects candidate baseUrl with credentials, query, or hash (%s) (AI-12)', (candidate) => {
+    expect(isBaseurlAllowlisted(candidate, ['model-proxy.example.invalid'])).toBe(false)
+  })
 })

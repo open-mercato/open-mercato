@@ -1,11 +1,17 @@
 import { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { WorkflowInstance, WorkflowDefinition, WorkflowEvent } from '../data/entities'
-import { executeActivity } from './activity-executor'
+import { executeActivity, type ActivityDefinition } from './activity-executor'
+import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import { logWorkflowEvent } from './event-logger'
+import { resolveDefinitionInterpolationMode } from './interpolation-pipeline'
+import { normalizeWorkflowUserId } from './unattended-initiator'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('workflows')
+
+type SagaActivity = ActivityDefinition & { compensation?: { activityId?: string } }
 
 /**
  * Compensation Handler - Implements Saga pattern for workflow rollback
@@ -58,6 +64,18 @@ export async function compensateWorkflow(
     userId
   } = options
 
+  const fallbackUserId =
+    normalizeWorkflowUserId(userId) ??
+    normalizeWorkflowUserId(instance.metadata?.initiatedBy) ??
+    undefined
+  const actorUserId =
+    (await resolveWorkflowDefinitionExecutionUserId(
+      em as unknown as PostgreSqlEntityManager,
+      definition,
+      fallbackUserId,
+    )) ?? undefined
+  const interpolationMode = resolveDefinitionInterpolationMode(definition.definition)
+
   // Update workflow status to COMPENSATING
   instance.status = 'COMPENSATING'
   await em.flush()
@@ -70,15 +88,15 @@ export async function compensateWorkflow(
       maxCompensations,
       continueOnError
     },
-    userId,
+    userId: actorUserId,
     tenantId: instance.tenantId,
     organizationId: instance.organizationId
   })
 
-  // Get all ACTIVITY_COMPLETED events in reverse chronological order
+  // Get all uncompensated ACTIVITY_COMPLETED events in deterministic LIFO order
   const completedActivities = await getCompletedActivitiesForCompensation(
     em,
-    instance.id
+    instance
   )
 
   // Limit compensation count if specified
@@ -129,10 +147,11 @@ export async function compensateWorkflow(
         eventType: 'COMPENSATION_ACTIVITY_STARTED',
         eventData: {
           originalActivityId: activityId,
+          ...(event.id ? { originalActivityEventId: String(event.id) } : {}),
           compensationActivityId,
           compensationActivityName: compensationDef.activityName
         },
-        userId,
+        userId: actorUserId,
         tenantId: instance.tenantId,
         organizationId: instance.organizationId
       })
@@ -140,7 +159,8 @@ export async function compensateWorkflow(
       const compensationResult = await executeActivity(em, container, compensationDef, {
         workflowInstance: instance,
         workflowContext: instance.context,
-        userId
+        userId: actorUserId,
+        interpolationMode,
       })
 
       if (compensationResult.success) {
@@ -151,11 +171,12 @@ export async function compensateWorkflow(
           eventType: 'COMPENSATION_ACTIVITY_COMPLETED',
           eventData: {
             originalActivityId: activityId,
+            ...(event.id ? { originalActivityEventId: String(event.id) } : {}),
             compensationActivityId,
             output: compensationResult.output,
             executionTimeMs: compensationResult.executionTimeMs
           },
-          userId,
+          userId: actorUserId,
           tenantId: instance.tenantId,
           organizationId: instance.organizationId
         })
@@ -168,10 +189,11 @@ export async function compensateWorkflow(
           eventType: 'COMPENSATION_ACTIVITY_FAILED',
           eventData: {
             originalActivityId: activityId,
+            ...(event.id ? { originalActivityEventId: String(event.id) } : {}),
             compensationActivityId,
             error: compensationResult.error
           },
-          userId,
+          userId: actorUserId,
           tenantId: instance.tenantId,
           organizationId: instance.organizationId
         })
@@ -190,10 +212,11 @@ export async function compensateWorkflow(
         eventType: 'COMPENSATION_ACTIVITY_FAILED',
         eventData: {
           originalActivityId: activityId,
+          ...(event.id ? { originalActivityEventId: String(event.id) } : {}),
           compensationActivityId,
           error: error.message
         },
-        userId,
+        userId: actorUserId,
         tenantId: instance.tenantId,
         organizationId: instance.organizationId
       })
@@ -210,8 +233,13 @@ export async function compensateWorkflow(
     result.status = result.compensatedActivities > 0 ? 'PARTIAL' : 'FAILED'
   }
 
-  // Update workflow instance status
-  instance.status = result.status === 'COMPLETED' ? 'COMPENSATED' : 'FAILED'
+  // Update workflow instance status — keep FAILED if zero compensatable
+  // activities were actually rolled back so a failed run is never falsely
+  // reported as COMPENSATED.
+  instance.status =
+    result.status === 'COMPLETED' && result.compensatedActivities > 0
+      ? 'COMPENSATED'
+      : 'FAILED'
   await em.flush()
 
   await logWorkflowEvent(em, {
@@ -227,7 +255,7 @@ export async function compensateWorkflow(
       failedCompensations: result.failedCompensations,
       errors: result.errors
     },
-    userId,
+    userId: actorUserId,
     tenantId: instance.tenantId,
     organizationId: instance.organizationId
   })
@@ -236,41 +264,82 @@ export async function compensateWorkflow(
 }
 
 /**
- * Get completed activities that need compensation, in reverse order (LIFO)
+ * Get completed activities that still need compensation, in deterministic LIFO
+ * order, scoped by tenant + organization and skipping activities that already
+ * succeeded in an earlier compensation pass (idempotent retry/rerun).
  */
 async function getCompletedActivitiesForCompensation(
   em: EntityManager,
-  workflowInstanceId: string
+  instance: Pick<WorkflowInstance, 'id' | 'tenantId' | 'organizationId'>
 ): Promise<WorkflowEvent[]> {
   const events = await em.find(WorkflowEvent, {
-    workflowInstanceId,
-    eventType: 'ACTIVITY_COMPLETED'
+    workflowInstanceId: instance.id,
+    tenantId: instance.tenantId,
+    organizationId: instance.organizationId,
+    eventType: { $in: ['ACTIVITY_COMPLETED', 'COMPENSATION_ACTIVITY_COMPLETED'] },
   }, {
-    orderBy: { occurredAt: 'DESC' } // Reverse chronological order
+    orderBy: { occurredAt: 'DESC', id: 'DESC' }
   })
 
-  return events
+  const compensatedEventIds = new Set<string>()
+  const legacyCompensatedCounts = new Map<string, number>()
+
+  for (const event of events) {
+    if (event.eventType !== 'COMPENSATION_ACTIVITY_COMPLETED') continue
+    const originalEventId = event.eventData?.originalActivityEventId
+    if (typeof originalEventId === 'string' && originalEventId.length > 0) {
+      compensatedEventIds.add(originalEventId)
+    } else if (typeof event.eventData?.originalActivityId === 'string') {
+      const key = event.eventData.originalActivityId
+      legacyCompensatedCounts.set(key, (legacyCompensatedCounts.get(key) ?? 0) + 1)
+    }
+  }
+
+  const remaining: WorkflowEvent[] = []
+  for (const event of events) {
+    if (event.eventType !== 'ACTIVITY_COMPLETED') continue
+    if (event.id && compensatedEventIds.has(String(event.id))) continue
+    const activityId = event.eventData?.activityId
+    if (typeof activityId === 'string') {
+      const legacyCount = legacyCompensatedCounts.get(activityId) ?? 0
+      if (legacyCount > 0) {
+        legacyCompensatedCounts.set(activityId, legacyCount - 1)
+        continue
+      }
+    }
+    remaining.push(event)
+  }
+
+  return remaining
 }
 
 /**
  * Find activity definition in workflow definition
- * Activities can be in transitions or at definition root (legacy)
+ * Activities can be in transitions, AUTOMATED steps, or at definition root (legacy)
  */
 function findActivityInDefinition(
   definition: WorkflowDefinition,
   activityId: string
-): any | undefined {
+): SagaActivity | undefined {
   // Check activities in transitions (new structure)
-  for (const transition of definition.definition.transitions) {
+  for (const transition of definition.definition.transitions || []) {
     if (transition.activities) {
-      const activity = transition.activities.find((a: any) => a.activityId === activityId)
+      const activity = transition.activities.find((activity: SagaActivity) => activity.activityId === activityId)
+      if (activity) return activity
+    }
+  }
+
+  // Check activities in steps (AUTOMATED steps)
+  for (const step of definition.definition.steps || []) {
+    if (step.activities) {
+      const activity = step.activities.find((activity: SagaActivity) => activity.activityId === activityId)
       if (activity) return activity
     }
   }
 
   // Check root-level activities (legacy structure)
   if (definition.definition.activities) {
-    return definition.definition.activities.find((a: any) => a.activityId === activityId)
+    return definition.definition.activities.find((activity: SagaActivity) => activity.activityId === activityId)
   }
 
   return undefined

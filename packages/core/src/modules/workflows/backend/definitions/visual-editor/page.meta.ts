@@ -10,7 +10,7 @@ const visualEditorIcon = React.createElement(
 
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['workflows.manage'],
+  requireFeatures: ['workflows.definitions.view'],
   pageTitle: 'Workflow Visual Editor',
   pageTitleKey: 'workflows.backend.definitions.visual_editor.title',
   pageGroup: 'Workflows',

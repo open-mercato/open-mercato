@@ -67,6 +67,8 @@ export type IssueOneTimeApiKeyInput = {
    * time without classifying the key as session-bound.
    */
   actingUserId?: string | null
+  /** @deprecated Use actingUserId; this alias never creates a session-bound key. earliest-removal=0.14.0 */
+  sessionUserId?: string | null
 }
 
 /**

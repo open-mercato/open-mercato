@@ -171,6 +171,11 @@ function mockEm(options: { orgs?: OrgRow[] } = {}) {
 
   const em: any = {
     find,
+    findOneOrFail: async (entity: unknown, where: any, options?: any) => {
+      const row = await em.findOne(entity, where, options)
+      if (!row) throw new Error('Entity not found')
+      return row
+    },
     findOne: async (entity: unknown, where: any, options?: any) => {
       const rows = await find(entity, where, options)
       return rows[0] ?? null
@@ -259,6 +264,7 @@ function mockEm(options: { orgs?: OrgRow[] } = {}) {
     },
     nativeUpdate: async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
       nativeUpdates.push({ entity, where, data })
+      for (const row of await find(entity, where)) Object.assign(row, data)
       return 1
     },
     transactional: async (fn: (tx: any) => Promise<unknown>) => fn(em),
@@ -432,6 +438,11 @@ describe('AiChatConversationRepository', () => {
     const at = new Date('2026-05-18T13:30:00.000Z')
     await repo.softDelete('c-runs', ctx, at)
     expect(em.__nativeUpdates).toEqual([
+      {
+        entity: AiChatMessage,
+        where: { tenantId: tenantAlpha, organizationId: 'org-1', conversationId: 'c-runs', deletedAt: null },
+        data: { deletedAt: at, updatedAt: at },
+      },
       {
         entity: AiAgentRun,
         where: {
@@ -860,7 +871,7 @@ describe('AiChatConversationRepository', () => {
     ).rejects.toBeInstanceOf(AiChatConversationAccessError)
   })
 
-  it('revokeParticipant refuses a non-owner caller even when canManageConversations=true (BUG-002)', async () => {
+  it('revokeParticipant requires the owner or a manager in the selected organization', async () => {
     const em = mockEm()
     const repo = new AiChatConversationRepository(em)
     const ownerCtx = { tenantId: tenantAlpha, organizationId: null, userId: 'u-owner' }
@@ -874,8 +885,14 @@ describe('AiChatConversationRepository', () => {
       canManageConversations: true,
     }
     await expect(
-      repo.revokeParticipant('c-bug-002-rev', 'u-viewer', managerCtx),
+      repo.revokeParticipant('c-bug-002-rev', 'u-viewer', { ...managerCtx, canManageConversations: false }),
     ).rejects.toBeInstanceOf(AiChatConversationAccessError)
+    await expect(
+      repo.revokeParticipant('c-bug-002-rev', 'u-viewer', { ...managerCtx, organizationId: 'other-org' }),
+    ).rejects.toBeInstanceOf(AiChatConversationAccessError)
+    await repo.revokeParticipant('c-bug-002-rev', 'u-viewer', managerCtx)
+    const participants = await repo.listParticipants('c-bug-002-rev', ownerCtx)
+    expect(participants.map(participant => participant.userId)).toEqual(['u-owner'])
   })
 
   it('revokeParticipant blocks revoking the conversation owner (BUG-002)', async () => {

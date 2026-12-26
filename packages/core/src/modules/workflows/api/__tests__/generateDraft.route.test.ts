@@ -165,7 +165,7 @@ describe('POST /api/workflows/definitions/generate', () => {
     expect(data.message).toBeUndefined()
   })
 
-  test('reports "failed" with the reason when the model call errors', async () => {
+  test('reports "failed" without provider details when the model call errors', async () => {
     setRunner(jest.fn().mockRejectedValue(new Error('rate limited')))
 
     const { response, data } = await run({ prompt: 'Approve refunds over 500' })
@@ -173,7 +173,8 @@ describe('POST /api/workflows/definitions/generate', () => {
     expect(response.status).toBe(200)
     expect(data.ok).toBe(false)
     expect(data.reason).toBe('failed')
-    expect(data.message).toContain('rate limited')
+    expect(data.message).toBeUndefined()
+    expect(JSON.stringify(data)).not.toContain('rate limited')
     expect(data.definition).toBeUndefined()
   })
 

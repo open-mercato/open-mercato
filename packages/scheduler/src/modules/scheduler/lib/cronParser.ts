@@ -8,6 +8,24 @@ import { CronExpressionParser } from 'cron-parser'
 export const MAX_CRON_EXPRESSION_LENGTH = 256
 export const MAX_CRON_FIELD_LENGTH = 180
 export const MAX_CRON_FIELD_LIST_ITEMS = 60
+export const MAX_TIMEZONE_LENGTH = 100
+
+/**
+ * Validate an IANA timezone identifier (or UTC) with bounded length.
+ */
+export function isValidTimezone(timezone: string): boolean {
+  if (typeof timezone !== 'string') return false
+  const trimmed = timezone.trim()
+  if (trimmed.length === 0 || trimmed.length > MAX_TIMEZONE_LENGTH || trimmed !== timezone) {
+    return false
+  }
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: timezone })
+    return true
+  } catch {
+    return false
+  }
+}
 
 interface CronBoundsCheckResult {
   error?: string
@@ -84,6 +102,12 @@ export function parseCronExpression(
       error: bounds.error ?? 'Cron expression cannot be empty',
     }
   }
+  if (!isValidTimezone(timezone)) {
+    return {
+      isValid: false,
+      error: 'Invalid timezone',
+    }
+  }
 
   try {
     const interval = CronExpressionParser.parse(bounds.trimmed, {
@@ -92,6 +116,12 @@ export function parseCronExpression(
     })
 
     const nextRun = interval.next().toDate()
+    if (Number.isNaN(nextRun.getTime())) {
+      return {
+        isValid: false,
+        error: 'Cron expression produced an invalid next run date',
+      }
+    }
 
     return {
       isValid: true,
@@ -179,16 +209,21 @@ export function validateCronExpression(
 /**
  * Validate a cron expression
  * Only supports standard 5-field cron format (minute hour day month weekday)
+ * and verifies that a real upcoming run date exists in the requested timezone.
  */
-export function validateCron(cronExpression: string): boolean {
+export function validateCron(cronExpression: string, timezone: string = 'UTC'): boolean {
   const bounds = checkCronExpressionBounds(cronExpression, { requireFiveFields: true })
   if (bounds.error || !bounds.trimmed) {
     return false
   }
+  if (!isValidTimezone(timezone)) {
+    return false
+  }
 
   try {
-    CronExpressionParser.parse(bounds.trimmed)
-    return true
+    const interval = CronExpressionParser.parse(bounds.trimmed, { tz: timezone })
+    const nextRun = interval.next().toDate()
+    return !Number.isNaN(nextRun.getTime())
   } catch {
     return false
   }

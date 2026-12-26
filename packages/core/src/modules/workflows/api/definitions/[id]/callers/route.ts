@@ -8,13 +8,14 @@
  * would break.
  */
 
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowDefinition } from '../../../../data/entities'
 import type { WorkflowIoContract } from '../../../../data/validators'
 import { findSubWorkflowCallers } from '../../../../lib/caller-graph'
@@ -31,12 +32,13 @@ interface RouteContext {
   params: Promise<{ id: string }>
 }
 
-export async function GET(request: NextRequest, context: RouteContext) {
+export async function GET(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -44,18 +46,18 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Missing tenant or organization context' }, { status: 400 })
     }
 
-    const definition = await em.findOne(WorkflowDefinition, {
+    const definition = await findOneWithDecryption(em, WorkflowDefinition, {
       id: params.id,
       tenantId,
       organizationId,
       deletedAt: null,
-    })
+    }, undefined, { tenantId, organizationId })
     if (!definition) {
       return NextResponse.json({ error: 'Workflow definition not found' }, { status: 404 })
     }
@@ -74,6 +76,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     logger.error('error resolving workflow definition callers', {
       error: error instanceof Error ? error.message : String(error),
     })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_callers.get' })
     return NextResponse.json({ error: 'Failed to resolve callers' }, { status: 500 })
   }
 }

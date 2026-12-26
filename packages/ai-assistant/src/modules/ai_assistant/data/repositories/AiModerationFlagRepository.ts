@@ -13,6 +13,7 @@ export interface CreateModerationFlagInput {
 }
 
 export interface ListModerationFlagsFilter {
+  organizationIds?: string[] | null
   tenantId: string
   organizationId?: string | null
   agentId?: string
@@ -57,7 +58,8 @@ export class AiModerationFlagRepository {
 
   async list(filter: ListModerationFlagsFilter): Promise<ModerationFlagListResult> {
     const where: Record<string, unknown> = { tenantId: filter.tenantId }
-    if (filter.organizationId !== undefined && filter.organizationId !== null) {
+    if (filter.organizationIds) where.organizationId = { $in: filter.organizationIds }
+    else if (filter.organizationId !== undefined && filter.organizationId !== null) {
       where.organizationId = filter.organizationId
     }
     if (filter.agentId) where.agentId = filter.agentId

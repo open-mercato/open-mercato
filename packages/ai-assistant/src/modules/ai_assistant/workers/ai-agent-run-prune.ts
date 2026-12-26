@@ -1,6 +1,8 @@
+import { runAiMaintenanceTenant } from '../database'
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { AiAgentRun, AiAgentRunStep, AiAgentRunToolCall } from '../data/entities'
 import { reportAiAssistantError } from '../lib/report-ai-assistant-error'
@@ -20,6 +22,7 @@ export const metadata: WorkerMeta = {
 
 export interface AgentRunPruneRunOptions {
   em: EntityManager
+  tenantId?: string
   /** Override for deterministic tests. Defaults to `new Date()`. */
   now?: Date
   /** Override retention days (default from env). */
@@ -45,7 +48,7 @@ export function resolveAgentRunRetentionDays(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_RETENTION_DAYS
 }
 
-function prunableRunsFilter(cutoff: Date): FilterQuery<AiAgentRun> {
+function prunableRunsFilter(cutoff: Date) {
   return {
     $or: [
       { createdAt: { $lt: cutoff } },
@@ -67,7 +70,8 @@ export async function runAgentRunPrune(
 ): Promise<AgentRunPruneSummary> {
   const now = options.now ?? new Date()
   const retentionDays = options.retentionDays ?? resolveAgentRunRetentionDays()
-  const batchSize = options.batchSize ?? DELETE_BATCH_SIZE
+  const batchSize = Math.max(1, Math.min(DELETE_BATCH_SIZE, options.batchSize ?? DELETE_BATCH_SIZE))
+  const tenantFilter = options.tenantId ? { tenantId: options.tenantId } : {}
 
   const cutoff = new Date(now)
   cutoff.setUTCDate(cutoff.getUTCDate() - retentionDays)
@@ -75,24 +79,25 @@ export async function runAgentRunPrune(
   const summary: AgentRunPruneSummary = { runsDeleted: 0, stepsDeleted: 0, toolCallsDeleted: 0 }
 
   try {
-    for (;;) {
+    for (let page = 0; page < 100; page += 1) {
       const batch = await findWithDecryption<AiAgentRun>(
         options.em,
         AiAgentRun,
-        prunableRunsFilter(cutoff),
-        { fields: ['id'], limit: batchSize },
+        { ...prunableRunsFilter(cutoff), ...tenantFilter },
+        { fields: ['id'], limit: batchSize, disableIdentityMap: true },
+        { tenantId: options.tenantId ?? null, organizationId: null },
       )
       const runIds = batch.map((run) => run.id)
       if (runIds.length === 0) break
 
       summary.toolCallsDeleted += await options.em.nativeDelete(AiAgentRunToolCall, {
-        runId: { $in: runIds },
+        ...tenantFilter, runId: { $in: runIds },
       })
       summary.stepsDeleted += await options.em.nativeDelete(AiAgentRunStep, {
-        runId: { $in: runIds },
+        ...tenantFilter, runId: { $in: runIds },
       })
       summary.runsDeleted += await options.em.nativeDelete(AiAgentRun, {
-        id: { $in: runIds },
+        ...tenantFilter, id: { $in: runIds },
       })
 
       if (runIds.length < batchSize) break
@@ -116,5 +121,27 @@ export default async function handle(
   ctx: HandlerContext,
 ): Promise<void> {
   const em = ctx.resolve<EntityManager>('em')
-  await runAgentRunPrune({ em })
+  await runAgentRunPruneForTenants(em)
+}
+
+export async function runAgentRunPruneForTenants(em: EntityManager) {
+  if (!isDatabaseRuntimeEnabled()) {
+    return runAgentRunPrune({ em })
+  }
+  const summary = { runsDeleted: 0, stepsDeleted: 0, toolCallsDeleted: 0 }
+  const tenants: unknown = await em.getConnection().execute('select distinct tenant_id from ai_agent_runs where tenant_id is not null')
+  if (!Array.isArray(tenants)) throw new Error('[internal] Invalid AI run maintenance scope')
+  for (const { tenant_id: tenantId } of tenants as Array<{ tenant_id: string }>) {
+    try {
+      await runAiMaintenanceTenant({ tenantId }, em, async tenantEm => {
+        const result = await runAgentRunPrune({ em: tenantEm, tenantId })
+        summary.runsDeleted += result.runsDeleted
+        summary.stepsDeleted += result.stepsDeleted
+        summary.toolCallsDeleted += result.toolCallsDeleted
+      })
+    } catch (error) {
+      reportAiAssistantError(error, 'ai_assistant.run_tenant_maintenance_failed')
+    }
+  }
+  return summary
 }

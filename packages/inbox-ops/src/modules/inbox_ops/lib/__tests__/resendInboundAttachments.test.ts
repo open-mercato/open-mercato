@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+jest.mock('node:dns/promises', () => ({ lookup: jest.fn(async () => [{ address: '93.184.216.34', family: 4 }]) }))
+
 import {
   acquireInboundPartBytes,
   classifyResendSdkError,

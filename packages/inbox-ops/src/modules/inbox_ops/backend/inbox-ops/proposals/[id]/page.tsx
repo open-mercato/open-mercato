@@ -5,7 +5,9 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
@@ -174,6 +176,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
   const executionMessage = useExecutionMessage()
   const resolveDiscrepancyDescription = useDiscrepancyDescriptions()
   const [editingAction, setEditingAction] = React.useState<ActionDetail | null>(null)
+  const processingRef = React.useRef(false)
   const [sendingReplyId, setSendingReplyId] = React.useState<string | null>(null)
   const [isDeleteEmailOpen, setIsDeleteEmailOpen] = React.useState(false)
   const canDeleteEmail = useCanDeleteInboxEmail()
@@ -205,21 +208,26 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
   const handleTranslate = React.useCallback(async () => {
     if (!proposalId) return
     setIsTranslating(true)
-    const result = await runMutation({
-      operation: () => apiCall<{ translation: ProposalTranslationEntry; cached: boolean }>(
-        `/api/inbox_ops/proposals/${proposalId}/translate`,
-        { method: 'POST', body: JSON.stringify({ targetLocale: locale }) },
-      ),
-      context: {},
-    })
-    if (result?.ok && result.result?.translation) {
-      setTranslation(result.result.translation)
-      setShowTranslation(true)
-    } else {
-      const detail = (result?.result as Record<string, unknown> | null)?.error
-      flash(detail ? `${t('inbox_ops.translate.failed', 'Translation failed')}: ${detail}` : t('inbox_ops.translate.failed', 'Translation failed'), 'error')
+    try {
+      const result = await runMutation({
+        operation: () => apiCall<{ translation: ProposalTranslationEntry; cached: boolean }>(
+          `/api/inbox_ops/proposals/${proposalId}/translate`,
+          { method: 'POST', body: JSON.stringify({ targetLocale: locale }) },
+        ),
+        context: {},
+      })
+      if (result?.ok && result.result?.translation) {
+        setTranslation(result.result.translation)
+        setShowTranslation(true)
+      } else {
+        const detail = (result?.result as Record<string, unknown> | null)?.error
+        flash(detail ? `${t('inbox_ops.translate.failed', 'Translation failed')}: ${detail}` : t('inbox_ops.translate.failed', 'Translation failed'), 'error')
+      }
+    } catch {
+      flash(t('inbox_ops.translate.failed', 'Translation failed'), 'error')
+    } finally {
+      setIsTranslating(false)
     }
-    setIsTranslating(false)
   }, [proposalId, locale, t, runMutation])
 
   const handleCategorize = React.useCallback(async (category: string) => {
@@ -269,45 +277,59 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
   React.useEffect(() => { loadData() }, [loadData])
 
   const handleAcceptAction = React.useCallback(async (actionId: string) => {
+    if (processingRef.current) return
+    processingRef.current = true
     setIsProcessing(true)
     try {
       const result = await runMutation({
-        operation: () => apiCall<{ ok: boolean; error?: string; warning?: string }>(
-          `/api/inbox_ops/proposals/${proposalId}/actions/${actionId}/accept`,
-          { method: 'POST' },
+        operation: () => withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(actions.find((item) => item.id === actionId)?.updatedAt),
+          () => apiCall<{ ok: boolean; error?: string; warning?: string }>(
+            `/api/inbox_ops/proposals/${proposalId}/actions/${actionId}/accept`,
+            { method: 'POST' },
+          ),
         ),
         context: {},
       })
       if (result?.ok && result.result?.ok) {
         if (result.result.warning) flash(executionMessage(result.result.warning), 'warning')
         else flash(t('inbox_ops.flash.action_executed', 'Action executed'), 'success')
-      } else {
+      } else if (!surfaceRecordConflict({ status: result?.status, body: result?.result }, t)) {
         flash(executionMessage(result?.result?.error), 'error')
       }
     } catch {
       flash(t('inbox_ops.flash.action_execute_failed', 'Failed to execute action'), 'error')
     } finally {
       await loadData()
+      processingRef.current = false
       setIsProcessing(false)
     }
-  }, [proposalId, loadData, t, runMutation, executionMessage])
+  }, [proposalId, actions, loadData, t, runMutation, executionMessage])
 
   const handleRejectAction = React.useCallback(async (actionId: string) => {
+    if (processingRef.current) return
+    processingRef.current = true
     setIsProcessing(true)
-    const result = await runMutation({
-      operation: () => apiCall<{ ok: boolean }>(
-        `/api/inbox_ops/proposals/${proposalId}/actions/${actionId}/reject`,
-        { method: 'POST' },
-      ),
-      context: {},
-    })
-    if (result?.ok && result.result?.ok) {
-      flash(t('inbox_ops.flash.action_rejected', 'Action rejected'), 'success')
-      await loadData()
-    } else {
+    try {
+      const result = await runMutation({
+        operation: () => apiCall<{ ok: boolean }>(
+          `/api/inbox_ops/proposals/${proposalId}/actions/${actionId}/reject`,
+          { method: 'POST' },
+        ),
+        context: {},
+      })
+      if (result?.ok && result.result?.ok) {
+        flash(t('inbox_ops.flash.action_rejected', 'Action rejected'), 'success')
+        await loadData()
+      } else {
+        flash(t('inbox_ops.flash.action_reject_failed', 'Failed to reject action'), 'error')
+      }
+    } catch {
       flash(t('inbox_ops.flash.action_reject_failed', 'Failed to reject action'), 'error')
+    } finally {
+      processingRef.current = false
+      setIsProcessing(false)
     }
-    setIsProcessing(false)
   }, [proposalId, loadData, runMutation, t])
 
   const handleAcceptAll = React.useCallback(async () => {
@@ -325,6 +347,8 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
     })
     if (!confirmed) return
 
+    if (processingRef.current) return
+    processingRef.current = true
     setIsProcessing(true)
     try {
       const result = await runMutation({
@@ -349,6 +373,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
       flash(t('inbox_ops.flash.accept_all_failed', 'Failed to accept all actions'), 'error')
     } finally {
       await loadData()
+      processingRef.current = false
       setIsProcessing(false)
     }
   }, [proposalId, actions, discrepancies, confirm, t, loadData, runMutation])
@@ -360,39 +385,61 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
     })
     if (!confirmed) return
 
+    if (processingRef.current) return
+    processingRef.current = true
     setIsProcessing(true)
-    const result = await runMutation({
-      operation: () => apiCall<{ ok: boolean }>(
-        `/api/inbox_ops/proposals/${proposalId}/reject`,
-        { method: 'POST' },
-      ),
-      context: {},
-    })
-    if (result?.ok && result.result?.ok) {
-      flash(t('inbox_ops.action.proposal_rejected', 'Proposal rejected'), 'success')
-      await loadData()
+    try {
+      const result = await runMutation({
+        operation: () => apiCall<{ ok: boolean }>(
+          `/api/inbox_ops/proposals/${proposalId}/reject`,
+          { method: 'POST' },
+        ),
+        context: {},
+      })
+      if (result?.ok && result.result?.ok) {
+        flash(t('inbox_ops.action.proposal_rejected', 'Proposal rejected'), 'success')
+        await loadData()
+      } else {
+        flash(t('inbox_ops.flash.action_reject_failed', 'Failed to reject action'), 'error')
+      }
+    } catch {
+      flash(t('inbox_ops.flash.action_reject_failed', 'Failed to reject action'), 'error')
+    } finally {
+      processingRef.current = false
+      setIsProcessing(false)
     }
-    setIsProcessing(false)
   }, [proposalId, confirm, t, loadData, runMutation])
 
   const handleRetryExtraction = React.useCallback(async () => {
     if (!email) return
+    if (processingRef.current) return
+    processingRef.current = true
     setIsProcessing(true)
-    const result = await runMutation({
-      operation: () => apiCall<{ ok: boolean }>(
-        `/api/inbox_ops/emails/${email.id}/reprocess`,
-        { method: 'POST' },
-      ),
-      context: {},
-    })
-    if (result?.ok && result.result?.ok) {
-      flash(t('inbox_ops.flash.reprocessing_started', 'Reprocessing started'), 'success')
-      await loadData()
+    try {
+      const result = await runMutation({
+        operation: () => apiCall<{ ok: boolean }>(
+          `/api/inbox_ops/emails/${email.id}/reprocess`,
+          { method: 'POST' },
+        ),
+        context: {},
+      })
+      if (result?.ok && result.result?.ok) {
+        flash(t('inbox_ops.flash.reprocessing_started', 'Reprocessing started'), 'success')
+        await loadData()
+      } else {
+        flash(t('inbox_ops.flash.retry_failed', 'Failed to retry extraction'), 'error')
+      }
+    } catch {
+      flash(t('inbox_ops.flash.retry_failed', 'Failed to retry extraction'), 'error')
+    } finally {
+      processingRef.current = false
+      setIsProcessing(false)
     }
-    setIsProcessing(false)
   }, [email, loadData, runMutation, t])
 
   const handleSendReply = React.useCallback(async (actionId: string) => {
+    if (processingRef.current) return
+    processingRef.current = true
     setSendingReplyId(actionId)
     try {
       const result = await runMutation({
@@ -411,6 +458,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
       flash(t('inbox_ops.flash.send_reply_failed', 'Failed to send reply'), 'error')
     } finally {
       await loadData()
+      processingRef.current = false
       setSendingReplyId(null)
     }
   }, [proposalId, t, loadData, runMutation, executionMessage])
@@ -650,6 +698,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
                       {actions.map((action) => (
                         <div key={action.id}>
                           <ActionCard
+                            busy={isProcessing || sendingReplyId !== null}
                             action={action}
                             discrepancies={discrepancies}
                             actionTypeLabels={actionTypeLabels}
@@ -661,7 +710,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
                             resolveDiscrepancyDescription={resolveDiscrepancyDescription}
                           />
                           {action.actionType === 'draft_reply' && (action.status === 'executed' || action.status === 'accepted') && (
-                            <ReplyReview action={action} sending={sendingReplyId === action.id} onSend={handleSendReply} />
+                            <ReplyReview action={action} sending={isProcessing || sendingReplyId !== null} onSend={handleSendReply} />
                           )}
                         </div>
                       ))}

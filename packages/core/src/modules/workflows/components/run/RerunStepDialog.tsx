@@ -52,6 +52,7 @@ export function RerunStepDialog({
   }, [open])
 
   const submit = React.useCallback(() => {
+    if (isSubmitting || !stepId) return
     const trimmed = patchText.trim()
     if (!trimmed) {
       setParseError(null)
@@ -71,7 +72,7 @@ export function RerunStepDialog({
     } catch {
       setParseError(t('workflows.rerunStep.patchInvalid', 'The context patch is not valid JSON.'))
     }
-  }, [patchText, onConfirm, t])
+  }, [isSubmitting, stepId, patchText, onConfirm, t])
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
@@ -79,7 +80,9 @@ export function RerunStepDialog({
         data-testid="workflow-rerun-step-drawer"
         onKeyDown={(event) => {
           if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+            if (event.defaultPrevented || event.repeat) return
             event.preventDefault()
+            event.stopPropagation()
             submit()
           }
         }}

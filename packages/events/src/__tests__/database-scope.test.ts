@@ -149,3 +149,122 @@ test('delivers an accepted coalesced tail in a fresh bounded invocation after it
     else process.env.OM_BROADCAST_COALESCE_INTERVAL_MS = interval
   }
 })
+
+test('EVT-01: keeps caller options unmutated on taps and preserves payload organizationId on cross-process publish under active DB tenant context', async () => {
+  const { createModuleEvents } = await import('@open-mercato/shared/modules/events')
+  const { registerGlobalEventTap } = await import('../bus')
+  const { publishCrossProcessEvent } = await import('../bridge')
+  const publishMock = jest.mocked(publishCrossProcessEvent)
+  publishMock.mockClear()
+
+  createModuleEvents({
+    moduleId: 'evt01_test',
+    events: [{ id: 'evt01_test.org_record.updated', label: 'Org Record Updated', clientBroadcast: true }] as const,
+  })
+
+  const observedTapOptions: Array<unknown> = []
+  const removeTap = registerGlobalEventTap((_event, _payload, options) => {
+    observedTapOptions.push(options)
+  })
+  const observedSubscriberCtx: Array<{ tenantId?: string | null; databaseTenantInferred?: boolean }> = []
+
+  try {
+    const bus = createEventBus({ resolve: (() => undefined) as never, queueStrategy: 'local' })
+    bus.on('evt01_test.org_record.updated', (_payload, ctx) => {
+      observedSubscriberCtx.push({
+        tenantId: ctx.tenantId,
+        databaseTenantInferred: (ctx as { databaseTenantInferred?: boolean }).databaseTenantInferred,
+      })
+    })
+
+    const payload = { tenantId, organizationId: 'org-a', id: 'rec-1' }
+    await runWithDatabaseExecutionContext(
+      { kind: 'tenant', source: 'api', tenantId },
+      () => bus.emit('evt01_test.org_record.updated', payload),
+    )
+
+    // Tap receives callerOptions (undefined) so SSE does not discard payload.organizationId.
+    expect(observedTapOptions).toEqual([undefined])
+    // Cross-process bridge promotes payload.organizationId alongside tenantId.
+    expect(publishMock).toHaveBeenCalledWith(
+      'evt01_test.org_record.updated',
+      payload,
+      { tenantId, organizationId: 'org-a' },
+    )
+    // Subscribers still receive database-inferred tenant scope.
+    expect(observedSubscriberCtx).toEqual([{ tenantId, databaseTenantInferred: true }])
+  } finally {
+    removeTap()
+  }
+})
+
+test('EVT-01: never overwrites explicit fail-closed { tenantId: null, organizationId: null } under active DB tenant context', async () => {
+  const { createModuleEvents } = await import('@open-mercato/shared/modules/events')
+  const { organizationEventScope } = await import('@open-mercato/shared/lib/events/organization-scope')
+  const { registerGlobalEventTap } = await import('../bus')
+  const { publishCrossProcessEvent } = await import('../bridge')
+  const publishMock = jest.mocked(publishCrossProcessEvent)
+  publishMock.mockClear()
+
+  createModuleEvents({
+    moduleId: 'evt01_failclosed_test',
+    events: [{ id: 'evt01_failclosed_test.job.updated', label: 'Job Updated', clientBroadcast: true }] as const,
+  })
+
+  const observedTapOptions: Array<unknown> = []
+  const removeTap = registerGlobalEventTap((_event, _payload, options) => {
+    observedTapOptions.push(options)
+  })
+  const observedSubscriberScopes: Array<unknown> = []
+
+  try {
+    const bus = createEventBus({ resolve: (() => undefined) as never, queueStrategy: 'local' })
+    bus.on('evt01_failclosed_test.job.updated', (_payload, ctx) => {
+      observedSubscriberScopes.push({ tenantId: ctx.tenantId, organizationId: ctx.organizationId })
+    })
+
+    const failClosedScope = organizationEventScope({ tenantId, organizationId: null })
+    await runWithDatabaseExecutionContext(
+      { kind: 'tenant', source: 'api', tenantId },
+      () => bus.emit('evt01_failclosed_test.job.updated', { tenantId, organizationId: null, id: 'job-1' }, failClosedScope),
+    )
+
+    expect(observedTapOptions).toEqual([{ tenantId: null, organizationId: null }])
+    expect(observedSubscriberScopes).toEqual([{ tenantId: null, organizationId: null }])
+    expect(publishMock).not.toHaveBeenCalled()
+  } finally {
+    removeTap()
+  }
+})
+
+test('EVT-01: rejects raw browser emit whose payload.tenantId conflicts with active DB execution tenant', async () => {
+  const { createModuleEvents } = await import('@open-mercato/shared/modules/events')
+  const { registerGlobalEventTap } = await import('../bus')
+  const { publishCrossProcessEvent } = await import('../bridge')
+  const publishMock = jest.mocked(publishCrossProcessEvent)
+  publishMock.mockClear()
+
+  createModuleEvents({
+    moduleId: 'evt01_conflict_test',
+    events: [{ id: 'evt01_conflict_test.record.updated', label: 'Record Updated', clientBroadcast: true }] as const,
+  })
+
+  const tap = jest.fn()
+  const removeTap = registerGlobalEventTap(tap)
+  try {
+    const bus = createEventBus({ resolve: (() => undefined) as never, queueStrategy: 'local' })
+    await expect(
+      runWithDatabaseExecutionContext(
+        { kind: 'tenant', source: 'api', tenantId },
+        () => bus.emit('evt01_conflict_test.record.updated', {
+          tenantId: '11111111-1111-4111-8111-111111111111',
+          organizationId: 'org-a',
+        }),
+      ),
+    ).rejects.toThrow('conflicts')
+    expect(tap).not.toHaveBeenCalled()
+    expect(publishMock).not.toHaveBeenCalled()
+  } finally {
+    removeTap()
+  }
+})

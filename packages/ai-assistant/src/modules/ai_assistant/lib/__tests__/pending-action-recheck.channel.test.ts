@@ -14,11 +14,14 @@ import type { AiPendingAction } from '../../data/entities'
 
 const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
+const activeUserMock = jest.fn()
 const loadAclMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
-  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
+  findOneWithDecryption: (...args: unknown[]) => (args[2] as { isConfirmed?: boolean }).isConfirmed
+    ? activeUserMock(...args)
+    : findOneWithDecryptionMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
@@ -140,6 +143,7 @@ describe('pending-action-recheck channel branching', () => {
   beforeEach(() => {
     findWithDecryptionMock.mockReset()
     findOneWithDecryptionMock.mockReset()
+    activeUserMock.mockReset().mockResolvedValue({ id: 'requester-1' })
     loadAclMock.mockReset()
     findOneWithDecryptionMock.mockResolvedValue(liveApiKey())
     loadAclMock.mockResolvedValue({ features: ['catalog.manage'], isSuperAdmin: false, organizations: null })
@@ -253,6 +257,16 @@ describe('pending-action-recheck channel branching', () => {
     })
     expect(result).toEqual({ ok: true })
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('requires a current confirmed requester even for live API keys', async () => {
+    activeUserMock.mockResolvedValueOnce(null)
+    const result = await runPendingActionRechecks({
+      action: makeAction(), agent: null, tool: makeTool(), ctx: makeCtx(), now: NOW, exposureConfig: exposure(),
+    })
+    expect(result).toMatchObject({ ok: false, status: 403, code: 'requester_revoked' })
+    expect(activeUserMock.mock.calls[0][2]).toMatchObject({ id: 'requester-1', isConfirmed: true, deletedAt: null, tenantId: 'tenant-1' })
+    expect(loadAclMock).not.toHaveBeenCalled()
   })
 
   it('raw rows fail with requester_revoked when the API key is deleted', async () => {

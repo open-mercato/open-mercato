@@ -11,7 +11,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 
 export type ConditionBuilderProps = {
   value: GroupCondition | null | undefined
-  onChangeAction: (value: GroupCondition) => void
+  onChangeAction: ((value: GroupCondition | null) => void) | ((value: GroupCondition) => void)
   entityType?: string
   maxDepth?: number
   error?: string
@@ -30,6 +30,13 @@ export function ConditionBuilder({
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
   const [showDebug, setShowDebug] = React.useState(false)
 
+  const emitChange = React.useCallback(
+    (next: GroupCondition | null) => {
+      ;(onChangeAction as (val: GroupCondition | null) => void)(next)
+    },
+    [onChangeAction],
+  )
+
   const handleInitialize = () => {
     const initialGroup: GroupCondition = {
       operator: 'AND',
@@ -41,11 +48,11 @@ export function ConditionBuilder({
         },
       ],
     }
-    onChangeAction(initialGroup)
+    emitChange(initialGroup)
   }
 
   const handleChange = (updatedGroup: GroupCondition) => {
-    onChangeAction(updatedGroup)
+    emitChange(updatedGroup)
   }
 
   const handleClear = async () => {
@@ -54,17 +61,14 @@ export function ConditionBuilder({
       variant: 'destructive',
     })
     if (confirmed) {
-      onChangeAction({
-        operator: 'AND',
-        rules: [],
-      })
+      emitChange(null)
     }
   }
 
   // Validate current value (memoized to avoid expensive re-computation)
   const validation = React.useMemo(() => {
-    return value ? validateConditionExpression(value, 0, 5, t) : { valid: true, errors: [] }
-  }, [value, t])
+    return value ? validateConditionExpression(value, 0, maxDepth, t) : { valid: true, errors: [] }
+  }, [value, maxDepth, t])
 
   return (
     <div className="space-y-3">

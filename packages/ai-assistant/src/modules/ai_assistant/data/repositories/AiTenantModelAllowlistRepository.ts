@@ -1,10 +1,15 @@
+import { lockOverride, checkOverrideVersion } from './override-lock'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { AiTenantModelAllowlist } from '../entities'
+
+const resourceKind = 'ai_assistant.tenant_model_allowlist'
 
 export interface AiTenantModelAllowlistContext {
   tenantId: string
   organizationId?: string | null
   userId?: string | null
+  expectedUpdatedAt?: string | null
 }
 
 export interface AiTenantModelAllowlistInput {
@@ -24,6 +29,7 @@ export interface AiTenantModelAllowlistInput {
 }
 
 export interface AiTenantModelAllowlistSnapshot {
+  updatedAt: string
   allowedProviders: string[] | null
   allowedModelsByProvider: Record<string, string[]>
 }
@@ -39,7 +45,7 @@ export interface AiTenantModelAllowlistSnapshot {
  * has already validated.
  */
 export class AiTenantModelAllowlistRepository {
-  constructor(private readonly em: EntityManager) {}
+  constructor(private readonly em: EntityManager, private readonly container?: AppContainer, private readonly request?: Request) {}
 
   async getForTenant(ctx: {
     tenantId: string
@@ -62,6 +68,7 @@ export class AiTenantModelAllowlistRepository {
     const row = await this.getForTenant(ctx)
     if (!row) return null
     return {
+      updatedAt: row.updatedAt.toISOString(),
       allowedProviders: row.allowedProviders ?? null,
       allowedModelsByProvider: row.allowedModelsByProvider ?? {},
     }
@@ -82,17 +89,19 @@ export class AiTenantModelAllowlistRepository {
     const models = input.allowedModelsByProvider ?? {}
 
     return this.em.transactional(async (tx) => {
+      await lockOverride(tx, resourceKind, ctx)
       const existing = await tx.findOne(AiTenantModelAllowlist, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
         deletedAt: null,
-      } satisfies FilterQuery<AiTenantModelAllowlist>)
+      } satisfies FilterQuery<AiTenantModelAllowlist>, { refresh: true })
 
+      await checkOverrideVersion(resourceKind, ctx, existing, this.container, this.request)
       if (existing) {
         existing.allowedProviders = providers
         existing.allowedModelsByProvider = models
         existing.updatedByUserId = ctx.userId ?? null
-        existing.updatedAt = new Date()
+        existing.updatedAt = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1))
         await tx.persist(existing).flush()
         return existing
       }
@@ -109,18 +118,17 @@ export class AiTenantModelAllowlistRepository {
     })
   }
 
-  async clear(ctx: {
-    tenantId: string
-    organizationId?: string | null
-  }): Promise<boolean> {
+  async clear(ctx: AiTenantModelAllowlistContext): Promise<boolean> {
     if (!ctx?.tenantId) return false
     const orgFilter = ctx.organizationId ?? null
     return this.em.transactional(async (tx) => {
+      await lockOverride(tx, resourceKind, ctx)
       const existing = await tx.findOne(AiTenantModelAllowlist, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
         deletedAt: null,
-      } satisfies FilterQuery<AiTenantModelAllowlist>)
+      } satisfies FilterQuery<AiTenantModelAllowlist>, { refresh: true })
+      await checkOverrideVersion(resourceKind, ctx, existing, this.container, this.request)
       if (!existing) return false
       existing.deletedAt = new Date()
       await tx.persist(existing).flush()

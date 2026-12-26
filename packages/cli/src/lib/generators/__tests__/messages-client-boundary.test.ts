@@ -41,12 +41,27 @@ describe('messages.client.generated.ts isomorphic message-objects boundary', () 
       }),
       getModuleImportBase: (entry: ModuleEntry) => ({
         appBase: `@/modules/${entry.id}`,
-        pkgBase: `@open-mercato/core/modules/${entry.id}`,
+        pkgBase: `${entry.from}/modules/${entry.id}`,
       }),
       getPackageOutputDir: () => path.join(tmpDir, 'packages', 'core', 'generated'),
       getPackageRoot: () => path.join(tmpDir, 'packages', 'core'),
     } as unknown as PackageResolver
   }
+
+  it('uses the browser preview for a module extracted into its own package', async () => {
+    touchFile(pkgModulePath('inbox_ops', 'index.ts'), "export const metadata = { title: 'Inbox' }")
+    touchFile(pkgModulePath('inbox_ops', 'message-objects.ts'), 'export const messageObjectTypes = []')
+    touchFile(pkgModulePath('inbox_ops', 'message-objects.client.ts'), "'use client'\nexport const messageObjectTypes = []")
+    await generateModuleRegistry({
+      resolver: createMockResolver([{ id: 'inbox_ops', from: '@open-mercato/inbox-ops' }]),
+      quiet: true,
+    })
+    const client = fs.readFileSync(path.join(outputDir, 'messages.client.generated.ts'), 'utf8')
+    const server = fs.readFileSync(path.join(outputDir, 'message-objects.generated.ts'), 'utf8')
+    expect(client).toContain('"@open-mercato/inbox-ops/modules/inbox_ops/message-objects.client"')
+    expect(client).not.toContain('"@open-mercato/inbox-ops/modules/inbox_ops/message-objects"')
+    expect(server).toContain('"@open-mercato/inbox-ops/modules/inbox_ops/message-objects"')
+  })
 
   it('prefers message-objects.client.ts in messages.client.generated.ts while keeping message-objects.ts on the server', async () => {
     touchFile(

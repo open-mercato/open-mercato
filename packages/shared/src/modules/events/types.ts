@@ -67,6 +67,9 @@ export interface EventDefinition {
   module?: string
   /** Entity associated with event (optional) */
   entity?: string
+  /** Scoped service that resolves a stored reference for server subscribers only.
+   * The original payload remains the sole input to taps, queue storage and retries. */
+  subscriberPayloadService?: string
   /** Whether excluded from workflow triggers */
   excludeFromTriggers?: boolean
   /** Allows tenant-authored workflows to emit this event with an authored payload. Defaults to false. */

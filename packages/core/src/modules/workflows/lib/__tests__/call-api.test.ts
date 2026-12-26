@@ -41,6 +41,11 @@ describe('executeCallApi', () => {
   beforeEach(() => {
     createdApiKeys = []
 
+    const roleByUser = new Map([
+      ['author-user-789', 'role-author-uuid'],
+      ['initiator-user-123', 'role-initiator-uuid'],
+    ])
+
     // Mock EntityManager
     const entityManagerDouble = createTransactionalEntityManagerDouble({
       create: jest.fn((Entity: any, data: any) => {
@@ -62,7 +67,7 @@ describe('executeCallApi', () => {
         }
         if (entityName === 'User') {
           return Promise.resolve({
-            id: 'author-user-789',
+            id: query.id,
             tenantId: query.tenantId || 'tenant-456',
             deletedAt: null,
           })
@@ -75,14 +80,13 @@ describe('executeCallApi', () => {
       find: jest.fn((Entity: any, query: any) => {
         const entityName = Entity?.name ?? ''
         if (entityName === 'UserRole') {
-          return Promise.resolve([
-            { id: 'ur-1', user: 'author-user-789', role: { id: 'role-author-uuid' } },
-          ])
+          const roleId = roleByUser.get(query.user)
+          return Promise.resolve(roleId ? [{ id: 'ur-1', user: query.user, role: { id: roleId } }] : [])
         }
         if (entityName === 'Role') {
-          return Promise.resolve([
-            { id: 'role-author-uuid', name: 'author-role', tenantId: query.tenantId || 'tenant-456' },
-          ])
+          return Promise.resolve([...roleByUser.values()]
+            .filter(id => query.id.$in.includes(id))
+            .map(id => ({ id, tenantId: query.tenantId || 'tenant-456' })))
         }
         if (entityName === 'ApiKey' && Array.isArray(query?.id?.$in)) {
           return Promise.resolve(createdApiKeys.filter((record) => query.id.$in.includes(record.id)))
@@ -168,27 +172,6 @@ describe('executeCallApi', () => {
 
   it('passes metadata.initiatedBy as actingUserId on the one-time API key without setting sessionUserId', async () => {
     mockContext.workflowInstance.metadata = { initiatedBy: 'initiator-user-123' }
-    ;(mockEm.findOne as jest.Mock).mockImplementation((Entity: any, query: any) => {
-      const entityName = Entity?.name ?? ''
-      if (entityName === 'WorkflowDefinition') {
-        return Promise.resolve({
-          id: 'def-123',
-          tenantId: query.tenantId || 'tenant-456',
-          createdBy: 'author-user-789',
-        })
-      }
-      if (entityName === 'User') {
-        return Promise.resolve({
-          id: query.id,
-          tenantId: query.tenantId || 'tenant-456',
-          deletedAt: null,
-        })
-      }
-      if (entityName === 'ApiKey') {
-        return Promise.resolve(createdApiKeys.find((record) => record.id === query.id) ?? null)
-      }
-      return Promise.resolve(null)
-    })
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
@@ -200,6 +183,7 @@ describe('executeCallApi', () => {
     await executeCallApi(mockEm, { endpoint: '/api/workflows/definitions', method: 'GET' }, mockContext, mockContainer)
 
     expect(createdApiKeys).toHaveLength(1)
+    expect(createdApiKeys[0].rolesJson).toEqual(['role-initiator-uuid'])
     expect(createdApiKeys[0].actingUserId).toBe('initiator-user-123')
     expect(createdApiKeys[0].sessionUserId).toBeNull()
   })
@@ -506,6 +490,8 @@ describe('executeCallApi', () => {
       headers: {
         'X-Custom-Header': 'custom-value',
         'X-Request-Id': 'req-123',
+        'X-tenant-id': 'ignored',
+        Cookie: 'ignored',
       },
     }
 
@@ -518,6 +504,8 @@ describe('executeCallApi', () => {
 
     expect(headers['X-Custom-Header']).toBe('custom-value')
     expect(headers['X-Request-Id']).toBe('req-123')
+    expect(headers['X-tenant-id']).toBeUndefined()
+    expect(headers.Cookie).toBeUndefined()
     // Standard headers should still be present
     expect(headers['Authorization']).toMatch(/^apikey omk_/)
     expect(headers['X-Tenant-Id']).toBe('tenant-456')
@@ -599,6 +587,7 @@ describe('executeCallApi', () => {
           tenantId: 'tenant-456',
           organizationId: 'org-789',
           roles: ['role-author-uuid'],
+          actingUserId: 'author-user-789',
         }),
         expect.any(Function),
       )
@@ -1127,6 +1116,22 @@ describe('executeCallApi', () => {
       expect(secondOptions.body).toBeUndefined()
       expect(secondOptions.headers['Content-Type']).toBeUndefined()
       expect(secondOptions.headers.Authorization).toMatch(/^apikey omk_/)
+    })
+
+    it('refuses oversized responses and closes the body of a refused redirect', async () => {
+      const cancel = jest.fn(async () => undefined)
+      mockFetch.mockResolvedValueOnce({ ...redirectTo(307, null), body: { cancel } })
+      await expect(executeCallApi(mockEm, { endpoint: '/api/orders' }, mockContext, mockContainer)).rejects.toThrow()
+      expect(cancel).toHaveBeenCalledTimes(1)
+      mockFetch.mockResolvedValueOnce(new Response('large', { headers: { 'content-length': '1048577' } }))
+      await expect(executeCallApi(mockEm, { endpoint: '/api/orders' }, mockContext, mockContainer)).rejects.toThrow(/exceeds/)
+    })
+
+    it('does not retry a deterministic client refusal', async () => {
+      mockFetch.mockResolvedValue(new Response('invalid', { status: 400 }))
+      const result = await executeWithRetries('/api/orders')
+      expect(result.success).toBe(false)
+      expect(mockFetch).toHaveBeenCalledTimes(1)
     })
 
     it('cancels the body of a followed redirect response', async () => {

@@ -190,10 +190,19 @@ async function executeCreateContactAction(
 // link_contact
 // ---------------------------------------------------------------------------
 
-function executeLinkContactAction(
+async function executeLinkContactAction(
   action: { id: string; proposalId: string; payload: unknown },
-): { createdEntityId?: string | null; createdEntityType?: string | null; matchedEntityId?: string | null; matchedEntityType?: string | null } {
+  ctx: InboxActionExecutionContext,
+) {
   const payload = action.payload as LinkContactPayload
+  const helper = asHelperContext(ctx)
+  const CustomerEntity = resolveEntityClass(helper, 'CustomerEntity')
+  if (!CustomerEntity) throw new ExecutionError('Contact service unavailable', 503)
+  const scope = { tenantId: helper.tenantId, organizationId: helper.organizationId }
+  const contact = await findOneWithDecryption(helper.em, CustomerEntity, {
+    ...scope, id: payload.contactId, kind: payload.contactType, deletedAt: null,
+  }, { fields: ['id'] }, scope)
+  if (!contact) throw new ExecutionError('Contact not found', 404)
   return {
     createdEntityId: payload.contactId,
     createdEntityType: payload.contactType === 'company' ? 'customer_company' : 'customer_person',
@@ -326,7 +335,7 @@ export const inboxActions: InboxActionDefinition[] = [
     label: 'Link Contact',
     promptSchema: `link_contact payload:
 { emailAddress: string (email), contactId: uuid, contactType: "person"|"company", contactName: string }`,
-    execute: (action) => Promise.resolve(executeLinkContactAction(action)),
+    execute: executeLinkContactAction,
   },
   {
     type: 'log_activity',

@@ -1,10 +1,15 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAgent } from '../../../../../../lib/agent-registry'
 import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
 import { DELETE, GET, PUT } from '../route'
 
-const getDefault = jest.fn()
+const getExact = jest.fn()
 const upsertDefault = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server')
@@ -16,7 +21,7 @@ jest.mock('../../../../../../lib/agent-registry', () => ({
 jest.mock('../../../../../../lib/report-ai-assistant-error')
 jest.mock('../../../../../../data/repositories/AiAgentRuntimeOverrideRepository', () => ({
   ...jest.requireActual('../../../../../../data/repositories/AiAgentRuntimeOverrideRepository'),
-  AiAgentRuntimeOverrideRepository: jest.fn().mockImplementation(() => ({ getDefault, upsertDefault })),
+  AiAgentRuntimeOverrideRepository: jest.fn().mockImplementation(() => ({ getExact, upsertDefault })),
 }))
 
 beforeEach(() => {
@@ -38,9 +43,9 @@ beforeEach(() => {
 })
 
 it.each([
-  ['GET', GET, getDefault, 'load'],
+  ['GET', GET, getExact, 'load'],
   ['PUT', PUT, upsertDefault, 'save'],
-  ['DELETE', DELETE, getDefault, 'clear'],
+  ['DELETE', DELETE, getExact, 'clear'],
 ] as const)('returns a generic 500 for an unexpected %s failure', async (method, handler, repository, operation) => {
   const failure = new Error('Mock repository failure')
   repository.mockRejectedValueOnce(failure)

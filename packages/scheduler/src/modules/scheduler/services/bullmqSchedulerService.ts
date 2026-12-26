@@ -22,6 +22,9 @@ interface BullJobScheduler {
   key: string
   name: string
   id?: string | null
+  pattern?: string | null
+  every?: number | null
+  tz?: string | null
 }
 
 interface BullRepeatableJob {
@@ -74,6 +77,7 @@ type BullJobSchedulerQueue = BullQueue & Required<Pick<
  */
 export class BullMQSchedulerService {
   private queue: BullQueue | null = null
+  private queuePromise: Promise<BullQueue> | null = null
   
   constructor(
     private em: () => EntityManager,
@@ -83,10 +87,22 @@ export class BullMQSchedulerService {
    * Lazy-load and return the BullMQ queue instance via the host trigger-provider compatibility seam
    */
   private async getQueue(): Promise<BullQueue> {
-    if (!this.queue) {
-      this.queue = await openCompatBullmqQueue('scheduler-execution')
+    if (this.queue) return this.queue
+    if (!this.queuePromise) {
+      const pending = openCompatBullmqQueue('scheduler-execution')
+        .then((opened) => {
+          this.queue = opened
+          return opened
+        })
+        .catch((error) => {
+          if (this.queuePromise === pending) {
+            this.queuePromise = null
+          }
+          throw error
+        })
+      this.queuePromise = pending
     }
-    return this.queue
+    return this.queuePromise
   }
 
   private toTimingProjection(schedule: ScheduledJob): SchedulerTimingProjection {
@@ -120,6 +136,28 @@ export class BullMQSchedulerService {
 
   private isCanonicalJobScheduler(job: BullJobScheduler, scheduleId: string): boolean {
     return job.key === this.getScheduleJobName(scheduleId)
+  }
+
+  private jobSchedulerMatchesSchedule(existing: BullJobScheduler, schedule: ScheduledJob): boolean {
+    const expectedTz = schedule.timezone || 'UTC'
+    const existingTz = existing.tz || 'UTC'
+    if (schedule.scheduleType === 'cron') {
+      return existing.pattern === schedule.scheduleValue
+        && existing.every == null
+        && existingTz === expectedTz
+    }
+    if (schedule.scheduleType === 'interval') {
+      let expectedEvery: number
+      try {
+        expectedEvery = resolveScheduleIntervalMs(schedule.scheduleValue)
+      } catch {
+        return false
+      }
+      return existing.every === expectedEvery
+        && existing.pattern == null
+        && (existing.tz == null || existingTz === expectedTz)
+    }
+    return false
   }
 
   private supportsJobSchedulers(queue: BullQueue): queue is BullJobSchedulerQueue {
@@ -385,7 +423,7 @@ export class BullMQSchedulerService {
 
     const bullmqScheduleIds = new Set<string>()
     const bullmqScheduleCounts = new Map<string, number>()
-    const canonicalJobSchedulerIds = new Set<string>()
+    const canonicalJobSchedulers = new Map<string, BullJobScheduler>()
     if (this.supportsJobSchedulers(queue)) {
       const jobSchedulers = await queue.getJobSchedulers()
       for (const job of jobSchedulers) {
@@ -394,7 +432,7 @@ export class BullMQSchedulerService {
         bullmqScheduleIds.add(scheduleId)
         bullmqScheduleCounts.set(scheduleId, (bullmqScheduleCounts.get(scheduleId) ?? 0) + 1)
         if (this.isCanonicalJobScheduler(job, scheduleId)) {
-          canonicalJobSchedulerIds.add(scheduleId)
+          canonicalJobSchedulers.set(scheduleId, job)
         }
       }
     } else {
@@ -436,16 +474,24 @@ export class BullMQSchedulerService {
     })
     const dbScheduleIds = new Set(dbSchedules.map(s => s.id))
 
-    // Register schedules that exist in DB but not in BullMQ
+    // Register missing, legacy/duplicate, or timing-drifted schedules
     for (const schedule of dbSchedules) {
+      const canonical = canonicalJobSchedulers.get(schedule.id)
       if (!bullmqScheduleIds.has(schedule.id)) {
         logger.debug('Registering missing schedule', { scheduleId: schedule.id, scheduleName: schedule.name })
         await this.register(schedule)
       } else if (
         (bullmqScheduleCounts.get(schedule.id) ?? 0) > 1
-        || !canonicalJobSchedulerIds.has(schedule.id)
+        || (this.supportsJobSchedulers(queue) && !canonical)
       ) {
         logger.info('Migrating legacy or duplicate job scheduler', { scheduleId: schedule.id })
+        await this.register(schedule)
+      } else if (
+        this.supportsJobSchedulers(queue)
+        && canonical
+        && !this.jobSchedulerMatchesSchedule(canonical, schedule)
+      ) {
+        logger.info('Reconciling drifted job scheduler timing', { scheduleId: schedule.id })
         await this.register(schedule)
       }
     }
@@ -512,10 +558,19 @@ export class BullMQSchedulerService {
    * Must be called during graceful shutdown to prevent Redis connection leaks.
    */
   async destroy(): Promise<void> {
-    if (this.queue) {
-      try {
-        await this.queue.close()
+    const pending = this.queuePromise
+    this.queuePromise = null
+    let toClose = this.queue
+    this.queue = null
+    if (!toClose && pending) {
+      toClose = await pending.catch(() => null)
+      if (this.queue === toClose) {
         this.queue = null
+      }
+    }
+    if (toClose) {
+      try {
+        await toClose.close()
         logger.debug('Queue connection closed')
       } catch (error) {
         logger.error('Error closing queue', { err: error })

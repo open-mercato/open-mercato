@@ -8,14 +8,14 @@
  * "code:<workflowId>".
  */
 
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
 import { NextRequest, NextResponse } from 'next/server'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { WorkflowDefinition, type WorkflowDefinitionData } from '../../../../data/entities'
 import { serializeWorkflowDefinition } from '../../serialize'
@@ -28,6 +28,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { authorizeWorkflowDefinitionEdit, normalizeGrantedFeatures } from '../../../../lib/definition-grant'
+import { assertWorkflowEditSafe } from '../../../../lib/definition-write-safety'
 import { changesWorkflowExecution, changesWorkflowExecutionMetadata } from '../../../../lib/definition-edit-safety'
 import { assertNoRecursiveSubWorkflow } from '../../../../lib/definition-mutation-validation'
 
@@ -44,12 +45,12 @@ interface RouteContext {
   }>
 }
 
-export async function POST(request: NextRequest, context: RouteContext) {
+export async function POST(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
     const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -57,7 +58,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
     if (!tenantId || !organizationId) {
       const { translate } = await resolveTranslations()
       return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
@@ -121,6 +122,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         })
         if (failure) throw new CrudHttpError(failure.status, failure.body)
 
+        await assertWorkflowEditSafe(transaction, existingOverride, updatedDefinition)
         existingOverride.deletedAt = null
         existingOverride.workflowName = codeDef.workflowName
         existingOverride.description = codeDef.description
@@ -185,6 +187,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         )
       }
     } catch (eventError) {
+      reportErrorSafely(eventError, { module: 'workflows', code: 'workflows.api.definitions_by_id_customize.event_failed' })
       logger.error('Failed to emit workflows.definition.customized event', { err: eventError })
     }
 
@@ -195,6 +198,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error customizing workflow definition', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_customize.post' })
     return NextResponse.json({ error: 'Failed to customize workflow definition' }, { status: 500 })
   }
 }

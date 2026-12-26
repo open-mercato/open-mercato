@@ -1,5 +1,7 @@
 'use client'
 
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+
 import * as React from 'react'
 import { Code, ShieldCheck } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -14,11 +16,12 @@ interface CommandFooterProps {
 }
 
 function ConnectionIndicator({ status }: { status: ConnectionStatus }) {
+  const t = useT()
   const statusConfig: Record<ConnectionStatus, { color: string; text: string }> = {
-    connected: { color: 'bg-emerald-500', text: 'Connected' },
-    connecting: { color: 'bg-yellow-500 animate-pulse', text: 'Connecting...' },
-    disconnected: { color: 'bg-gray-400', text: 'Disconnected' },
-    error: { color: 'bg-red-500', text: 'Error' },
+    connected: { color: 'bg-status-success-icon', text: t('ai_assistant.palette.connected') },
+    connecting: { color: 'bg-status-warning-icon animate-pulse', text: t('ai_assistant.palette.connecting') },
+    disconnected: { color: 'bg-muted-foreground', text: t('ai_assistant.palette.disconnected') },
+    error: { color: 'bg-status-error-icon', text: t('ai_assistant.palette.error') },
   }
 
   const config = statusConfig[status]
@@ -56,14 +59,15 @@ export function CommandFooter({
   showDebug = false,
   onToggleDebug,
 }: CommandFooterProps) {
+  const t = useT()
   const idleShortcuts = [
-    { label: 'Submit', keys: ['\u21B5'] },
-    { label: 'Close', keys: ['Esc'] },
+    { label: t('ai_assistant.palette.submit'), keys: ['\u21B5'] },
+    { label: t('ai_assistant.palette.close'), keys: ['Esc'] },
   ]
 
   const chatShortcuts = [
-    { label: 'Send', keys: ['\u21B5'] },
-    { label: 'Back', keys: ['Esc'] },
+    { label: t('ai_assistant.palette.send'), keys: ['\u21B5'] },
+    { label: t('ai_assistant.palette.back'), keys: ['Esc'] },
   ]
 
   const shortcuts = phase === 'idle' ? idleShortcuts : chatShortcuts
@@ -75,9 +79,9 @@ export function CommandFooter({
 
         {/* Session authorization indicator */}
         {isSessionAuthorized && (
-          <div className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
+          <div className="flex items-center gap-1 text-xs text-status-success-text">
             <ShieldCheck className="h-3 w-3" />
-            <span>Authorized</span>
+            <span>{t('ai_assistant.palette.authorized')}</span>
           </div>
         )}
 
@@ -89,13 +93,13 @@ export function CommandFooter({
             className={cn(
               'flex items-center gap-1 transition-colors',
               showDebug
-                ? 'text-blue-500 hover:text-blue-400'
+                ? 'text-status-info-text hover:text-status-info-text'
                 : 'text-muted-foreground hover:text-foreground'
             )}
-            title="Toggle debug panel"
+            title={t('ai_assistant.palette.toggleDebug')}
           >
             <Code className="w-3 h-3" />
-            <span>{showDebug ? 'Hide Debug' : 'Debug'}</span>
+            <span>{showDebug ? t('ai_assistant.palette.hideDebug') : t('ai_assistant.palette.debug')}</span>
           </button>
         )}
       </div>

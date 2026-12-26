@@ -1,5 +1,6 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/workflows/extension-points'
@@ -90,6 +91,11 @@ function buildDuplicateWorkflowId(sourceWorkflowId: string, attempt: number): st
 }
 
 export default function WorkflowDefinitionsListPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkflowDefinitionsListPage key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedWorkflowDefinitionsListPage({ scopeVersion }: { scopeVersion: number }) {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(20)
   const [total, setTotal] = React.useState(0)
@@ -111,7 +117,7 @@ export default function WorkflowDefinitionsListPage() {
   }, [router])
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['workflow-definitions', 'list', filterValues, page],
+    queryKey: ['workflow-definitions', 'list', filterValues, page, scopeVersion],
     queryFn: async () => {
       const params = new URLSearchParams()
       const offset = (page - 1) * pageSize
@@ -351,8 +357,13 @@ export default function WorkflowDefinitionsListPage() {
       accessorKey: 'enabled',
       cell: ({ row }) => (
         <button
-          onClick={() => handleToggleEnabled(row.original.id, row.original.enabled, row.original.updatedAt)}
-          className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium cursor-pointer ${
+          type="button"
+            disabled={row.original.source === 'code'}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (row.original.source !== 'code') void handleToggleEnabled(row.original.id, row.original.enabled, row.original.updatedAt)
+            }}
+          className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium cursor-pointer disabled:cursor-default ${
             row.original.enabled
               ? 'bg-status-success-bg text-status-success-text hover:bg-status-success-border'
               : 'bg-status-neutral-bg text-status-neutral-text hover:bg-status-neutral-border'

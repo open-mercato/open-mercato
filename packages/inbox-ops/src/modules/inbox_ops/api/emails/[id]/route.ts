@@ -9,7 +9,9 @@ import {
   enforceCommandOptimisticLockWithGuards,
   enforceRecordGoneIsConflict,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { InboxEmail } from '../../../data/entities'
+import { runWithCacheTenant } from '@open-mercato/cache'
+import { invalidateCountsCache, resolveCache } from '../../../lib/cache'
+import { InboxEmail, InboxProposal } from '../../../data/entities'
 import { inboxEmailIdParamsSchema } from '../../../data/validators'
 import {
   resolveRequestContext,
@@ -139,7 +141,12 @@ export async function DELETE(req: Request) {
         current: email.updatedAt ?? null,
         request: req,
       })
-      return softDeleteInboxEmailForRelease(tx, emailRef)
+      const removed = await softDeleteInboxEmailForRelease(tx, emailRef)
+      if (removed) {
+        await tx.nativeUpdate(InboxProposal, { ...ctx.scope, inboxEmailId: id, isActive: true, deletedAt: null },
+          { isActive: false, deletedAt: new Date(), updatedAt: new Date() })
+      }
+      return removed
     })
 
     if (!deleted) {
@@ -147,6 +154,7 @@ export async function DELETE(req: Request) {
     }
 
     await guardResult.runAfterSuccess()
+    await runWithCacheTenant(ctx.tenantId, () => invalidateCountsCache(resolveCache(ctx.container), ctx.tenantId))
 
     try {
       await releaseInboundEmailAttachments({

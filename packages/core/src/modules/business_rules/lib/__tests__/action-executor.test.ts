@@ -503,7 +503,7 @@ describe('Action Executor', () => {
 
       function createOpenMercatoContext(
         overrides: Partial<ActionContext> = {},
-        users: Record<string, { id: string; tenantId: string | null }> = {
+        users: Record<string, { id: string; tenantId: string | null; isConfirmed?: boolean; anonymizedAt?: Date | null }> = {
           [ruleAuthorId]: { id: ruleAuthorId, tenantId: 'tenant-456' },
         },
         profileOverrides: Partial<ApiKey> = {},
@@ -534,8 +534,10 @@ describe('Action Executor', () => {
               if (query.id === authorApiKeyId) return authorApiKey
               return createdApiKeys.find((record) => record.id === query.id) ?? apiKeyProfile
             }
+            if (Entity?.name === 'Tenant') return { id: query.id }
             if (Entity?.name === 'User') {
-              return users[query.id] ?? null
+              const user = users[query.id]
+              return user ? { isConfirmed: true, anonymizedAt: null, ...user } : null
             }
             return null
           }),
@@ -669,6 +671,15 @@ describe('Action Executor', () => {
           requireBoundRbac: true,
           roles: [expect.objectContaining({ id: 'role-1' })],
         }))
+      })
+
+      it.each([{ isConfirmed: false }, { anonymizedAt: new Date() }])('refuses an ineligible author %p', async (state) => {
+        const { context, createdApiKeys } = createOpenMercatoContext({}, {
+          [ruleAuthorId]: { id: ruleAuthorId, tenantId: 'tenant-456', ...state },
+        })
+        expect(await executeAction(getAction, context)).toMatchObject({ success: false })
+        expect(createdApiKeys).toHaveLength(0)
+        expect(mockFetch).not.toHaveBeenCalled()
       })
 
       it('should fail closed when the rule has no author', async () => {

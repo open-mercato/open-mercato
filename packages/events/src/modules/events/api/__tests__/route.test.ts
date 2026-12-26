@@ -1,3 +1,7 @@
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => 'localized:' + key }),
+}))
+
 jest.mock('@open-mercato/shared/modules/events', () => ({
   getDeclaredEvents: jest.fn(() => [
     {
@@ -41,7 +45,7 @@ jest.mock('@open-mercato/shared/modules/events', () => ({
   ]),
 }))
 
-import { GET, metadata } from '../route'
+import { GET, metadata, openApi } from '../route'
 
 function makeReq(url = 'http://localhost/api/events'): Request {
   return new Request(url)
@@ -116,5 +120,22 @@ describe('GET /api/events (core events module route)', () => {
     const notCoalesced = body.data.find((e) => e.id === 'sales.order.placed')
     expect(notCoalesced).toBeDefined()
     expect(notCoalesced?.broadcastCoalescing).toBeUndefined()
+  })
+
+  it('EVT-14: parses excludeTriggerExcluded booleans with parseBooleanWithDefault and rejects invalid category with 400', async () => {
+    const zeroRes = await GET(makeReq('http://localhost/api/events?excludeTriggerExcluded=0'))
+    expect(zeroRes.status).toBe(200)
+    expect(((await zeroRes.json()) as { total: number }).total).toBe(4)
+
+    const upperFalseRes = await GET(makeReq('http://localhost/api/events?excludeTriggerExcluded=FALSE'))
+    expect(upperFalseRes.status).toBe(200)
+    expect(((await upperFalseRes.json()) as { total: number }).total).toBe(4)
+
+    const invalidCatRes = await GET(makeReq('http://localhost/api/events?category=not-a-category'))
+    expect(invalidCatRes.status).toBe(400)
+    expect(await invalidCatRes.json()).toMatchObject({ error: 'localized:events.errors.invalidQuery' })
+
+    expect(openApi.methods.GET?.query).toBeDefined()
+    expect(openApi.methods.GET?.errors?.map((e) => e.status)).toEqual(expect.arrayContaining([400, 401, 403]))
   })
 })

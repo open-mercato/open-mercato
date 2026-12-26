@@ -16,6 +16,8 @@ import {
   readCatalogProductTitleInDb,
   readProductApprovalSnapshot,
 } from './helpers/aiAssistantFixtures';
+import { openPlaygroundApproval } from './helpers/playgroundApproval';
+import { readJsonSafe as readJsonText } from '@open-mercato/shared/lib/http/readJsonSafe';
 
 export const integrationMeta = { dependsOnModules: ['catalog'] };
 
@@ -27,7 +29,6 @@ export const integrationMeta = { dependsOnModules: ['catalog'] };
  */
 
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
-const PLAYGROUND = '/backend/config/ai-assistant/playground';
 const AGENT_ID = 'catalog.merchandising_assistant';
 const TOOL_NAME = 'catalog.update_product';
 const ACTIONS_PATH = '/api/ai_assistant/ai/actions';
@@ -270,10 +271,7 @@ test.describe('TC-AI-ACTIONS-CANCEL-RACE-015: approval card race outcomes (#8875
       pendingActionId = row.id;
 
       await loginWithToken(page, token, 'pl');
-      await page.goto(`${PLAYGROUND}?uiPart=mutation-preview-card&pendingActionId=${row.id}`, {
-        waitUntil: 'domcontentloaded',
-      });
-      await expect(page.locator('[data-ai-playground]')).toBeVisible({ timeout: 60_000 });
+      await openPlaygroundApproval(page, { id: row.id, agentId: AGENT_ID, toolName: TOOL_NAME });
       const confirmButton = page.locator('[data-ai-mutation-preview-confirm]');
       await expect(confirmButton).toBeVisible({ timeout: 15_000 });
 
@@ -291,11 +289,11 @@ test.describe('TC-AI-ACTIONS-CANCEL-RACE-015: approval card race outcomes (#8875
 
       const confirmResponse = await confirmResponsePromise;
       expect(confirmResponse.status()).toBe(200);
-      const confirmBody = await readJsonSafe<{
+      const confirmBody = await readJsonText<{
         ok?: boolean;
         pendingAction?: { status: string };
         mutationResult?: { error?: { code?: string; message?: string } };
-      }>(confirmResponse);
+      }>(await confirmResponse.text());
       expect(confirmBody?.ok).toBe(false);
       expect(confirmBody?.pendingAction?.status).toBe('expired');
       expect(confirmBody?.mutationResult?.error?.code).toBe('invalid_status');

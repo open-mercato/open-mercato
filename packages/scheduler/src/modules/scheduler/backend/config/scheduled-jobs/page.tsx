@@ -12,6 +12,8 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useScheduleMutation } from '../../../lib/useScheduleMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
@@ -22,6 +24,7 @@ import { TriggerStatusPanel } from '../../../components/TriggerStatusPanel'
 
 type ScheduleRow = {
   id: string
+  updatedAt: string | null
   name: string
   description?: string | null
   scopeType: 'system' | 'organization' | 'tenant'
@@ -52,6 +55,7 @@ function mapApiItem(item: Record<string, unknown>): ScheduleRow | null {
 
   return {
     id,
+    updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : null,
     name: typeof item.name === 'string' ? item.name : '',
     description: typeof item.description === 'string' ? item.description : null,
     scopeType: (item.scopeType === 'system' || item.scopeType === 'organization' || item.scopeType === 'tenant')
@@ -80,6 +84,7 @@ function mapApiItem(item: Record<string, unknown>): ScheduleRow | null {
 
 export default function SchedulerPage() {
   const t = useT()
+  const mutateSchedule = useScheduleMutation()
   const locale = useLocale()
   const { payload } = useBackendChrome()
   const canManage = hasFeature(payload?.grantedFeatures, 'scheduler.jobs.manage')
@@ -141,33 +146,34 @@ export default function SchedulerPage() {
       }
 
       try {
-        await apiCallOrThrow(`/api/scheduler/jobs`, {
-          method: 'DELETE',
-          body: JSON.stringify({ id: row.id }),
+        await mutateSchedule({
+          method: 'DELETE', id: row.id, updatedAt: row.updatedAt,
+          onSuccess: async () => {
+            flash(t('scheduler.success.deleted', 'Schedule deleted successfully'), 'success')
+            await fetchSchedules()
+          },
         })
-        flash(t('scheduler.success.deleted', 'Schedule deleted successfully'), 'success')
-        fetchSchedules()
       } catch (error) {
+        if (surfaceRecordConflict(error, t, { onRefresh: fetchSchedules })) return
         flash(t('scheduler.error.delete_failed', 'Failed to delete schedule'), 'error')
       }
     },
-    [confirm, t, fetchSchedules]
+    [confirm, t, fetchSchedules, mutateSchedule]
   )
 
   const handleTrigger = React.useCallback(
     async (row: ScheduleRow) => {
       try {
-        await apiCallOrThrow(`/api/scheduler/trigger`, {
-          method: 'POST',
-          body: JSON.stringify({ id: row.id }),
+        await mutateSchedule({
+          method: 'POST', id: row.id,
+          onSuccess: () => { flash(t('scheduler.success.triggered', 'Schedule triggered successfully'), 'success') },
         })
-        flash(t('scheduler.success.triggered', 'Schedule triggered successfully'), 'success')
       } catch (error) {
         const message = error instanceof Error ? error.message : t('scheduler.error.trigger_failed', 'Failed to trigger schedule')
         flash(message, 'error')
       }
     },
-    [t]
+    [t, mutateSchedule]
   )
 
   const columns = React.useMemo<ColumnDef<ScheduleRow>[]>(
@@ -253,13 +259,13 @@ export default function SchedulerPage() {
     const actions: RowActionItem[] = [{
       id: 'view',
       label: t('scheduler.action.view', 'View Details'),
-      onSelect: () => router.push(`/backend/config/scheduled-jobs/${row.id}`),
+      onSelect: () => router.push(`/backend/config/scheduled-jobs/${encodeURIComponent(row.id)}`),
     }]
     if (canManage) {
       actions.push({
         id: 'edit',
         label: t('scheduler.action.edit', 'Edit'),
-        onSelect: () => router.push(`/backend/config/scheduled-jobs/${row.id}/edit`),
+        onSelect: () => router.push(`/backend/config/scheduled-jobs/${encodeURIComponent(row.id)}/edit`),
       })
     }
     if (canTrigger) {
@@ -294,7 +300,7 @@ export default function SchedulerPage() {
           ) : undefined}
           columns={columns}
           data={rows}
-          onRowClick={(row) => router.push(`/backend/config/scheduled-jobs/${row.id}`)}
+          onRowClick={(row) => router.push(`/backend/config/scheduled-jobs/${encodeURIComponent(row.id)}`)}
           rowActions={(row) => <RowActions items={rowActions(row)} />}
           emptyState={(
             <ListEmptyState

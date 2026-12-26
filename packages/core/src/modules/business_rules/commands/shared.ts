@@ -26,9 +26,14 @@ type Reverse = (state: WriteContext, saved: Snapshot) => Promise<unknown>
 const history = new WeakMap<Change, History>()
 
 function scopeFor(ctx: CommandRuntimeContext) {
-  const tenantId = ctx.auth?.tenantId
-  const organizationId = ctx.auth?.orgId
+  const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId
+  const organizationId = ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? ctx.auth?.orgId
   if (!tenantId || !organizationId || !ctx.auth?.sub) throw forbidden()
+  if (ctx.auth.tenantId && tenantId !== ctx.auth.tenantId) throw forbidden()
+  if (ctx.organizationScope?.selectionRejected) throw forbidden()
+  for (const ids of [ctx.organizationIds, ctx.organizationScope?.allowedIds, ctx.organizationScope?.filterIds]) {
+    if (ids && !ids.includes(organizationId)) throw forbidden()
+  }
   return { tenantId, organizationId }
 }
 

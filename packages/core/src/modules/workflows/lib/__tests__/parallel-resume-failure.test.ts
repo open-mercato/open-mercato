@@ -14,18 +14,19 @@ jest.mock('../../data/entities', () => ({
   WorkflowBranchInstance: class {}, WorkflowInstance: class {},
   WorkflowDefinition: class {}, WorkflowEvent: class {}, StepInstance: class {}, UserTask: class {},
 }))
+jest.mock('../definition-grant', () => ({ resolveWorkflowDefinitionExecutionUserId: async (_em: unknown, _definition: unknown, userId: string) => userId }))
 jest.mock('../step-handler', () => ({ executeStep: jest.fn() }))
 jest.mock('../find-definition', () => ({ findDefinitionForInstance: jest.fn() }))
 jest.mock('../transition-handler', () => ({ executeTransitionForToken: jest.fn() }))
 jest.mock('../event-logger', () => ({ logWorkflowEvent: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: jest.fn() }))
-jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ warn: jest.fn() }) }))
+jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ warn: jest.fn(), child: () => ({ warn: jest.fn() }) }) }))
 
 describe('parallel branch destination failure after async activities', () => {
   beforeEach(() => jest.resetAllMocks())
 
   function setup(transitions: ErrorRoutingTransitionLike[] = []) {
-    const instance = Object.assign(new WorkflowInstance(), { id: 'instance', context: { shared: true }, metadata: { initiatedBy: 'user' } })
+    const instance = Object.assign(new WorkflowInstance(), { id: 'instance', status: 'FORKED', context: { shared: true }, metadata: { initiatedBy: 'user' } })
     const branch = Object.assign(new WorkflowBranchInstance(), {
       id: 'branch', workflowInstanceId: instance.id, branchKey: 'fork-a',
       status: 'WAITING_FOR_ACTIVITIES', currentStepId: 'before', joinStepId: 'join',
@@ -126,7 +127,7 @@ describe('parallel branch destination failure after async activities', () => {
     })
     await resumeBranchAfterActivities(em, container, instance.id, branch.id)
     expect(branch.status).toBe(status === 'WAITING' ? 'WAITING_FOR_SIGNAL' : 'ACTIVE')
-    expect(findDefinitionForInstance).not.toHaveBeenCalled()
+    expect(findDefinitionForInstance).toHaveBeenCalledWith(em, instance, expect.objectContaining({ tenantId: instance.tenantId, organizationId: instance.organizationId }))
     expect(logWorkflowEvent).not.toHaveBeenCalled()
   })
 

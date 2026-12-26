@@ -1,8 +1,8 @@
+import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { llmProviderRegistry } from '../../../lib/llm-registry'
 import { isAgentTaskPlanEnabled, listAgents, loadAgentRegistry } from '../../../lib/agent-registry'
@@ -44,13 +44,13 @@ export const metadata = {
 }
 
 export async function GET(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized', code: 'unauthenticated' }, { status: 401 })
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -106,6 +106,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ agents, total: agents.length, aiConfigured })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.ai_agents_get_failed')
     logger.error('AI Agents — Failed to list agents', { err: error })
     return NextResponse.json(
       { error: 'Failed to list agents', code: 'internal_error' },

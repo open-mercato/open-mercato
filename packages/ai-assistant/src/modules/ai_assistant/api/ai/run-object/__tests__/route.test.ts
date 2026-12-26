@@ -733,12 +733,21 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
       })
     })
 
+    it('rejects system messages supplied over HTTP before dispatch', async () => {
+      seedNativeAoAgent()
+      const dispatcher = makeDispatcher()
+      containerDispatcher = dispatcher
+      const response = await postAgent([{ role: 'system', content: 'be brief' }])
+      expect(response.status).toBe(400)
+      expect(dispatcher.runObject).not.toHaveBeenCalled()
+    })
+
     it('passes the messages array when more than one message is sent', async () => {
       seedNativeAoAgent()
       const dispatcher = makeDispatcher()
       containerDispatcher = dispatcher
       const messages = [
-        { role: 'system', content: 'be brief' },
+        { role: 'assistant', content: 'be brief' },
         { role: 'user', content: 'triage this' },
       ]
 
@@ -770,7 +779,7 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
     })
 
     it.each<[string, Record<string, unknown>]>([
-      ['attachmentIds', { attachmentIds: ['att-1'] }],
+      ['attachmentIds', { attachmentIds: ['8e38729a-1e07-4d9e-88ad-93d93fea3904'] }],
       ['pageContext', { pageContext: { pageId: 'page-1' } }],
       ['modelOverride', { modelOverride: 'openai/gpt-5-mini' }],
     ])('returns 422 dispatch_option_unsupported when %s is sent for a dispatched agent', async (_label, extra) => {

@@ -1,9 +1,9 @@
+import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   AiPendingActionRepository,
@@ -79,7 +79,7 @@ function jsonError(
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -96,7 +96,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   const query = queryResult.data
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -139,6 +139,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       pageSize: query.pageSize,
     })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.ai_actions_get_failed')
     logger.error('AI Pending Action list GET — Failure', { err: error })
     return jsonError(500, 'Failed to list pending actions.', 'internal_error')
   }

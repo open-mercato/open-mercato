@@ -6,7 +6,7 @@ import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth
 import { readPgSqlState } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WorkflowDefinition, type WorkflowDefinitionData } from '../data/entities'
-import { createWorkflowDefinitionSchema, workflowDefinitionDataSchema } from '../data/validators'
+import { createWorkflowDefinitionSchema, workflowDefinitionDataSchema, workflowMetadataWriteSchema } from '../data/validators'
 
 const exampleScopeSchema = createWorkflowDefinitionSchema.pick({
   tenantId: true,
@@ -16,9 +16,9 @@ const exampleFixtureSchema = createWorkflowDefinitionSchema.pick({
   workflowId: true,
   workflowName: true,
   description: true,
-  metadata: true,
   enabled: true,
 }).extend({
+  metadata: workflowMetadataWriteSchema.optional().nullable(),
   version: z.literal(1).default(1),
   definition: z.custom<WorkflowDefinitionData>((value) => workflowDefinitionDataSchema.safeParse(value).success),
 })

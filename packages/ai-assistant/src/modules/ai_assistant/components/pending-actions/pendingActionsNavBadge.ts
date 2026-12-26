@@ -15,13 +15,14 @@ export const PENDING_ACTIONS_COUNT_PATH = `${PENDING_ACTIONS_API_PATH}?status=pe
  * Publishes the caller's pending AI action count onto the Pending AI actions
  * nav item. A failed probe clears the badge instead of keeping a stale count.
  */
-export async function refreshPendingActionsNavBadge(t: TranslateFn): Promise<void> {
+export async function refreshPendingActionsNavBadge(t: TranslateFn, signal?: AbortSignal): Promise<void> {
   try {
     const call = await apiCall<{ total?: number }>(
       PENDING_ACTIONS_COUNT_PATH,
-      { headers: OPTIONAL_REQUEST_HEADERS },
+      { headers: OPTIONAL_REQUEST_HEADERS, signal },
       { fallback: {} },
     )
+    if (signal?.aborted) return
     if (!call.ok || typeof call.result?.total !== 'number') {
       clearNavBadge(PENDING_ACTIONS_HREF)
       return
@@ -35,6 +36,6 @@ export async function refreshPendingActionsNavBadge(t: TranslateFn): Promise<voi
       }),
     })
   } catch {
-    clearNavBadge(PENDING_ACTIONS_HREF)
+    if (!signal?.aborted) clearNavBadge(PENDING_ACTIONS_HREF)
   }
 }

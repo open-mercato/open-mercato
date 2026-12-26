@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { WebhookDeliveryEntity, WebhookEntity } from '../../data/entities'
 import { processWebhookDeliveryJob, resetWebhookDeliveryForRetry } from '../delivery'
 
 jest.mock('../../events', () => ({
@@ -68,20 +69,25 @@ function buildEm(delivery: Record<string, unknown>, claimedRows: number) {
 describe('processWebhookDeliveryJob — delivery claim', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    findOneWithDecryptionMock.mockResolvedValue({
-      id: 'webhook-1',
-      url: 'https://example.com/hook',
-      secret: 'whsec_dGVzdC1zZWNyZXQ=',
-      previousSecret: null,
-      httpMethod: 'POST',
-      timeoutMs: 5000,
-      customHeaders: null,
-      isActive: true,
-      consecutiveFailures: 0,
-      autoDisableThreshold: 0,
-      organizationId: 'org-1',
-      tenantId: 'tenant-1',
-    } as never)
+    findOneWithDecryptionMock.mockImplementation(async (em, entity) => {
+      if (entity === WebhookDeliveryEntity) {
+        return (em as unknown as { findOne: () => Promise<unknown> }).findOne() as never
+      }
+      return {
+        id: 'webhook-1',
+        url: 'https://example.com/hook',
+        secret: 'whsec_dGVzdC1zZWNyZXQ=',
+        previousSecret: null,
+        httpMethod: 'POST',
+        timeoutMs: 5000,
+        customHeaders: null,
+        isActive: true,
+        consecutiveFailures: 0,
+        autoDisableThreshold: 0,
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+      } as never
+    })
     safeWebhookFetchMock.mockResolvedValue(new Response('ok', { status: 200 }))
   })
 
@@ -92,7 +98,13 @@ describe('processWebhookDeliveryJob — delivery claim', () => {
     const result = await processWebhookDeliveryJob(em as unknown as EntityManager, JOB, { scheduleRetries: false })
 
     expect(result).toBeNull()
-    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalledWith(
+      expect.anything(),
+      WebhookEntity,
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    )
     expect(em.nativeUpdate).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
     expect(safeWebhookFetchMock).not.toHaveBeenCalled()

@@ -19,7 +19,7 @@ export async function getUserRoleIds(
   const links = await findWithDecryption(
     em,
     UserRole,
-    { user: userId, role: { tenantId } },
+    { user: userId, deletedAt: null, role: { tenantId, deletedAt: null } },
     { populate: ['role'] },
     { tenantId, organizationId: null },
   )

@@ -151,7 +151,13 @@ function ContactPayloadEditor({
           <Label>{t('inbox_ops.edit_dialog.type', 'Type')}</Label>
           <Select
             value={type}
-            onValueChange={(value) => updateField('type', value)}
+            onValueChange={(value) => {
+              if (value === 'person' && !isPerson) {
+                setFirstName(nameParts[0] ?? '')
+                setLastName(nameParts.slice(1).join(' '))
+              }
+              updateField('type', value)
+            }}
           >
             <SelectTrigger>
               <SelectValue />

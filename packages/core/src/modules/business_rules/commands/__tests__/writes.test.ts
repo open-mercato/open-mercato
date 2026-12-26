@@ -151,9 +151,9 @@ test('replay checks current access, tenant, organization and version before chan
   userHasAllFeatures.mockResolvedValueOnce(false)
   await expect(change.undo()).rejects.toMatchObject({ status: 403 })
   expect(userHasAllFeatures).toHaveBeenCalledWith('actor', ['business_rules.manage_sets'], scope)
-  ctx.auth!.orgId = id
+  ctx.selectedOrganizationId = id
   await expect(change.undo()).rejects.toMatchObject({ status: 403 })
-  ctx.auth!.orgId = organizationId
+  ctx.selectedOrganizationId = organizationId
   ctx.auth!.tenantId = id
   await expect(change.undo()).rejects.toMatchObject({ status: 403 })
   ctx.auth!.tenantId = tenantId
