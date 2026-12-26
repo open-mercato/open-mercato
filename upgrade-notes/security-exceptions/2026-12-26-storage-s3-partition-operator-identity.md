@@ -2,6 +2,7 @@
 pr: 14414
 surface: "POST/PUT /api/attachments/partitions configJson, storage-host resolveStorageProvider/resolvePreloadedStorageProviderSync, S3/GCS/R2 driver build-time policy (STABLE §3, §7)"
 classification: STABLE
+waiver_by: "@kmrosiek"
 spec: .ai/specs/2026-12-08-pluggable-storage-providers.md
 ---
 
@@ -11,4 +12,4 @@ Previously, an organization administrator with `attachments.manage` could save a
 
 Partition saves and runtime driver resolution now restrict `authMode`, `credentialsEnvPrefix`, internal `credentialSource`, operator-backed `bucket` overrides (S3, GCS, Cloudflare R2), and operator-backed S3 `endpoint` overrides to superadmins or explicit deployment allowlists (`OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES`, `OM_STORAGE_S3_ALLOW_AMBIENT_AUTH`, `OM_STORAGE_S3_ALLOWED_BUCKETS`, `OM_STORAGE_GCS_ALLOWED_BUCKETS`, `OM_STORAGE_R2_ALLOWED_BUCKETS`, or matching operator defaults). Scoped S3 drivers refuse fallback to the AWS SDK default credential chain and reject partial/blank access keys before constructing `S3Client`. Tenant Integration Marketplace explicit access keys remain fully supported.
 
-Core-team Emergency Security Exception sign-off under `BACKWARD_COMPATIBILITY.md` rule 5 is tracked on PR #14414 (`security` label). See the [upgrade note](../unreleased/2026-12-26-storage-s3-partition-operator-identity.md).
+Deprecation steps 1–3 were waived by core-team maintainer `@kmrosiek` on 2026-12-26 under the Emergency Security Exception ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/14414#issuecomment-8101862938)). See the [upgrade note](../unreleased/2026-12-26-storage-s3-partition-operator-identity.md) and [pluggable storage providers spec](../../.ai/specs/2026-12-08-pluggable-storage-providers.md#migration--backward-compatibility).
