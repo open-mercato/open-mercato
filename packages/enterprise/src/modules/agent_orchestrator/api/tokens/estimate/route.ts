@@ -34,10 +34,11 @@ export async function POST(req: Request, ctx: HandlerContext = {}) {
   const auth = 'auth' in ctx ? (ctx.auth ?? null) : await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  const rawHomeTenantId = auth.actorTenantId !== undefined ? auth.actorTenantId : auth.tenantId
   const actorTenantId =
-    typeof auth.actorTenantId === 'string' && auth.actorTenantId.trim().length > 0
-      ? auth.actorTenantId.trim()
-      : (auth.tenantId?.trim() || 'no-tenant')
+    typeof rawHomeTenantId === 'string' && rawHomeTenantId.trim().length > 0
+      ? rawHomeTenantId.trim()
+      : 'no-tenant'
   const actorKey = auth.sub?.trim() || auth.userId?.trim() || 'unknown'
   const rateLimited = await enforceIpRateLimit(
     req,
@@ -85,7 +86,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Count the o200k_base tokens of arbitrary text',
       description:
-        'Returns the o200k_base token count of the supplied text (up to 20,000 characters, rate-limited per user) using the same shared tokenizer that powers the per-file estimates on the Files tab. Gated by agent_orchestrator.agents.view.',
+        'Returns the o200k_base token count of the supplied text (up to 20,000 characters / 256 KiB raw JSON body, rate-limited per user) using the same shared tokenizer that powers the per-file estimates on the Files tab. Gated by agent_orchestrator.agents.view.',
       requestBody: { schema: requestSchema },
       responses: [
         { status: 200, description: 'Token estimate', schema: responseSchema },
@@ -94,7 +95,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid body', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Missing agent_orchestrator.agents.view', schema: errorSchema },
-        { status: 413, description: 'Text too long', schema: errorSchema },
+        { status: 413, description: 'Payload or text too long', schema: errorSchema },
         { status: 429, description: 'Too many token estimate requests', schema: rateLimitErrorSchema },
       ],
     },

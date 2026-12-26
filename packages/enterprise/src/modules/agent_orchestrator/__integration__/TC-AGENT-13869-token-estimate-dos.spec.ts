@@ -21,6 +21,7 @@ import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integrat
  *  - 20,000-character repeated non-whitespace run returns 200 quickly without
  *    stalling the event loop (verified alongside `/api/healthz`).
  *  - Oversized payload (20,001 characters) returns 413.
+ *  - Oversized raw JSON body (>256 KiB padding) returns 413 before JSON.parse.
  *  - Invalid payload shape returns 400.
  *  - When `OM_TEST_RATE_LIMIT_MODE=enabled`, per-user rate limiting returns 429
  *    with `Retry-After` and `X-RateLimit-*` headers once exhausted while a second

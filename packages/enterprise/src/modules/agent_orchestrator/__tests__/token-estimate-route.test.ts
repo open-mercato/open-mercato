@@ -138,6 +138,14 @@ describe('POST /api/agent_orchestrator/tokens/estimate', () => {
     expect((await POST(makeRequest({ text: 'hello' }), { auth: userB })).status).toBe(200)
     // Same subject in a different home tenant keeps a separate bucket.
     expect((await POST(makeRequest({ text: 'hello' }), { auth: userAOtherTenant })).status).toBe(200)
+
+    // A tenant-less superadmin rotating om_selected_tenant (actorTenantId: null) stays pinned to one bucket.
+    const globalSuperadmin = makeAuth({ sub: 'superadmin', tenantId: null })
+    const superadminSwitchedTenant = makeAuth({ sub: 'superadmin', tenantId: 'tenant-999', actorTenantId: null })
+    const superadminSwitchedOther = makeAuth({ sub: 'superadmin', tenantId: 'tenant-888', actorTenantId: null })
+    expect((await POST(makeRequest({ text: 'sa-1' }), { auth: globalSuperadmin })).status).toBe(200)
+    expect((await POST(makeRequest({ text: 'sa-2' }), { auth: superadminSwitchedTenant })).status).toBe(200)
+    expect((await POST(makeRequest({ text: 'sa-3' }), { auth: superadminSwitchedOther })).status).toBe(429)
   })
 
   it('declares 413 and 429 in OpenAPI errors', () => {
