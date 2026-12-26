@@ -10,10 +10,11 @@
 const emitStaffEvent = jest.fn(async () => undefined)
 const findOneWithDecryption = jest.fn()
 const resolvePortalRecipientUserIds = jest.fn()
+const filterPortalRecipientsByFeature = jest.fn()
 
 jest.mock('../../events', () => ({ emitStaffEvent }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption }))
-jest.mock('../../lib/time-tracking/portalRecipients', () => ({ resolvePortalRecipientUserIds }))
+jest.mock('../../lib/time-tracking/portalRecipients', () => ({ resolvePortalRecipientUserIds, filterPortalRecipientsByFeature }))
 
 import handle from '../time-report-portal-broadcast'
 
@@ -47,6 +48,7 @@ beforeEach(() => {
   emitStaffEvent.mockClear()
   findOneWithDecryption.mockReset().mockResolvedValue(closedReport)
   resolvePortalRecipientUserIds.mockReset().mockResolvedValue(['portal-user-1', 'portal-user-2'])
+  filterPortalRecipientsByFeature.mockReset().mockImplementation(async (_em: unknown, userIds: string[]) => userIds)
 })
 
 describe('time-report portal broadcast subscriber', () => {
@@ -72,6 +74,26 @@ describe('time-report portal broadcast subscriber', () => {
 
   it('emits nothing when the customer has no portal users', async () => {
     resolvePortalRecipientUserIds.mockResolvedValue([])
+    await handle(payload, ctx)
+    expect(emitStaffEvent).not.toHaveBeenCalled()
+  })
+
+  it('narrows the audience to customer users holding portal.time_reports.view', async () => {
+    filterPortalRecipientsByFeature.mockResolvedValue(['portal-user-2'])
+    await handle(payload, ctx)
+    expect(filterPortalRecipientsByFeature).toHaveBeenCalledWith(
+      em,
+      ['portal-user-1', 'portal-user-2'],
+      { tenantId: TENANT, organizationId: ORGANIZATION },
+      'portal.time_reports.view',
+    )
+    expect(emitStaffEvent).toHaveBeenCalledTimes(1)
+    const [, body] = emitStaffEvent.mock.calls[0] as unknown as [string, Record<string, unknown>]
+    expect(body.recipientUserIds).toEqual(['portal-user-2'])
+  })
+
+  it('emits nothing when no customer user holds portal.time_reports.view', async () => {
+    filterPortalRecipientsByFeature.mockResolvedValue([])
     await handle(payload, ctx)
     expect(emitStaffEvent).not.toHaveBeenCalled()
   })
