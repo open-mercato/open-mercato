@@ -454,6 +454,46 @@ export function createPrivacyRequestService(deps: {
   const getSubjectService = (): DataExitSubjectService | null =>
     tryResolve<DataExitSubjectService>(deps.container, DATA_EXIT_SUBJECT_SERVICE_DI_KEY) ?? null
 
+  const resolveScopedActionActor = async (
+    actor: DataExitSubjectActor,
+    request: Pick<PrivacyRequest, 'tenantId' | 'organizationId'>,
+    requiredFeatures: readonly string[],
+    options: { forbiddenCode?: 'forbidden' | 'approval_forbidden'; baseFeature?: string } = {},
+  ): Promise<DataExitSubjectActor> => {
+    const forbiddenCode = options.forbiddenCode ?? 'forbidden'
+    const scope: DataExitSubjectScope = {
+      tenantId: request.tenantId,
+      organizationId: request.organizationId ?? null,
+    }
+    const scopedActor = await resolveActorCurrentAccess(deps.container, {
+      userId: actor.userId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      isApiKey: Boolean(actor.isApiKey),
+      requiredFeatures,
+    })
+    if (!scopedActor) {
+      throw new PrivacyRequestError(forbiddenCode)
+    }
+    if (options.baseFeature && !actorHasFeature(scopedActor, options.baseFeature)) {
+      throw new PrivacyRequestError('forbidden', undefined, 403, { missingFeature: options.baseFeature })
+    }
+    for (const feature of requiredFeatures) {
+      if (!actorHasFeature(scopedActor, feature)) {
+        throw new PrivacyRequestError(
+          forbiddenCode,
+          undefined,
+          403,
+          forbiddenCode === 'forbidden' ? { missingFeature: feature } : undefined,
+        )
+      }
+    }
+    if (!canActorAccessScope(scopedActor, scope)) {
+      throw new PrivacyRequestError(forbiddenCode)
+    }
+    return scopedActor
+  }
+
   const resolveTenantDays = async (
     tenantId: string,
     configName: 'ip_retention_days' | 'case_retention_days' | 'review_target_days',
@@ -1079,11 +1119,12 @@ export function createPrivacyRequestService(deps: {
       if (!actorHasFeature(input.actor, 'privacy.requests.execute')) {
         throw new PrivacyRequestError('forbidden')
       }
-      if (!actorHasFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action])) {
-        throw new PrivacyRequestError('forbidden')
-      }
       const em = deps.em.fork()
       const request = await loadScopedRequest(input.actor, input.requestId, em)
+      const scopedActor = await resolveScopedActionActor(input.actor, request, [
+        'privacy.requests.execute',
+        DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action],
+      ])
       assertNotClosed(request)
       await assertNoLiveAction(em, request)
       if (request.appliedDestructiveEffect) {
@@ -1103,7 +1144,7 @@ export function createPrivacyRequestService(deps: {
         throw new PrivacyRequestError('data_exit_unavailable')
       }
 
-      const preview = await subjectService.previewAction(input.actor, {
+      const preview = await subjectService.previewAction(scopedActor, {
         scope: { tenantId: request.tenantId, organizationId: request.organizationId ?? null },
         action: input.action,
         subjects: [request.verifiedSubject],
@@ -1112,7 +1153,7 @@ export function createPrivacyRequestService(deps: {
       appendDecisionEvent(em, {
         request,
         actorKind: 'staff',
-        actorUserId: input.actor.isApiKey ? null : input.actor.userId,
+        actorUserId: scopedActor.isApiKey ? null : scopedActor.userId,
         decisionCode: 'action_previewed',
         action: input.action,
       })
@@ -1124,9 +1165,6 @@ export function createPrivacyRequestService(deps: {
       if (!actorHasFeature(input.actor, 'privacy.requests.execute')) {
         throw new PrivacyRequestError('forbidden')
       }
-      if (input.action && !actorHasFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action])) {
-        throw new PrivacyRequestError('forbidden')
-      }
       const subjectService = getSubjectService()
       if (!subjectService) {
         throw new PrivacyRequestError('data_exit_unavailable')
@@ -1134,6 +1172,10 @@ export function createPrivacyRequestService(deps: {
 
       const em = deps.em.fork()
       const requestSnapshot = await loadScopedRequest(input.actor, input.requestId, em)
+      let scopedActor = await resolveScopedActionActor(input.actor, requestSnapshot, [
+        'privacy.requests.execute',
+        ...(input.action ? [DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action]] : []),
+      ])
       assertNotClosed(requestSnapshot)
       await assertNoLiveAction(em, requestSnapshot)
       if (requestSnapshot.appliedDestructiveEffect) {
@@ -1150,7 +1192,7 @@ export function createPrivacyRequestService(deps: {
       // Validate caller's planReference against Data Exit (signature, expiry, scope, subject, action, and live digest).
       let preview: DataExitSubjectPreviewResult
       if (typeof subjectService.verifyPlanReference === 'function') {
-        preview = await subjectService.verifyPlanReference(input.actor, {
+        preview = await subjectService.verifyPlanReference(scopedActor, {
           scope: { tenantId: requestSnapshot.tenantId, organizationId: requestSnapshot.organizationId ?? null },
           planReference: input.planReference,
           expectedAction: input.action,
@@ -1160,7 +1202,7 @@ export function createPrivacyRequestService(deps: {
         if (!input.action) {
           throw new PrivacyRequestError('validation_failed', 'Action is required when plan verification is unavailable.')
         }
-        preview = await subjectService.previewAction(input.actor, {
+        preview = await subjectService.previewAction(scopedActor, {
           scope: { tenantId: requestSnapshot.tenantId, organizationId: requestSnapshot.organizationId ?? null },
           action: input.action,
           subjects: [requestSnapshot.verifiedSubject],
@@ -1171,8 +1213,11 @@ export function createPrivacyRequestService(deps: {
       }
 
       const resolvedAction = preview.action
-      if (!actorHasFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[resolvedAction])) {
-        throw new PrivacyRequestError('forbidden')
+      if (!input.action) {
+        scopedActor = await resolveScopedActionActor(input.actor, requestSnapshot, [
+          'privacy.requests.execute',
+          DATA_EXIT_ACTION_REQUIRED_FEATURE[resolvedAction],
+        ])
       }
       if (!isActionPermittedForRight(requestSnapshot.requestedRight, resolvedAction)) {
         throw new PrivacyRequestError('action_not_allowed')
@@ -1201,7 +1246,7 @@ export function createPrivacyRequestService(deps: {
 
       const created = await deps.em.fork().transactional(async (tx) => {
         await lockRequest(tx, input.requestId)
-        const request = await loadScopedRequest(input.actor, input.requestId, tx)
+        const request = await loadScopedRequest(scopedActor, input.requestId, tx)
         assertNotClosed(request)
         await assertNoLiveAction(tx, request)
         if (request.appliedDestructiveEffect) {
@@ -1291,7 +1336,12 @@ export function createPrivacyRequestService(deps: {
         if (!actionRow) {
           throw new PrivacyRequestError('review_token_invalid')
         }
-        if (!actorHasFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[actionRow.action])) {
+        if (request.organizationId === null || (input.actor.organizationId ?? null) !== (request.organizationId ?? null)) {
+          await resolveScopedActionActor(input.actor, request, [
+            'privacy.requests.execute',
+            DATA_EXIT_ACTION_REQUIRED_FEATURE[actionRow.action],
+          ])
+        } else if (!actorHasFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[actionRow.action])) {
           throw new PrivacyRequestError('forbidden')
         }
         if (
@@ -1760,14 +1810,20 @@ export function createPrivacyRequestService(deps: {
       if (!request.linkedRunId || request.linkedRunId !== input.runId) {
         throw new PrivacyRequestError('approval_invalid', 'Referenced run does not belong to this privacy request.')
       }
-      if (request.linkedRunAction && !actorHasFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[request.linkedRunAction])) {
-        throw new PrivacyRequestError('approval_forbidden')
-      }
+      const requiredFeatures = [
+        'privacy.requests.view',
+        DATA_EXIT_ERASURE_APPROVE_FEATURE,
+        ...(request.linkedRunAction ? [DATA_EXIT_ACTION_REQUIRED_FEATURE[request.linkedRunAction]] : []),
+      ]
+      const scopedActor = await resolveScopedActionActor(input.actor, request, requiredFeatures, {
+        forbiddenCode: 'approval_forbidden',
+        baseFeature: 'privacy.requests.view',
+      })
       const subjectService = getSubjectService()
       if (!subjectService) {
         throw new PrivacyRequestError('data_exit_unavailable')
       }
-      const approved = await subjectService.approveRun(input.actor, {
+      const approved = await subjectService.approveRun(scopedActor, {
         scope: { tenantId: request.tenantId, organizationId: request.organizationId ?? null },
         runId: input.runId,
         approvalProof: input.approvalProof,
@@ -1775,13 +1831,13 @@ export function createPrivacyRequestService(deps: {
       appendDecisionEvent(em, {
         request,
         actorKind: 'staff',
-        actorUserId: input.actor.isApiKey ? null : input.actor.userId,
+        actorUserId: scopedActor.isApiKey ? null : scopedActor.userId,
         decisionCode: 'action_approved',
         action: approved.action,
         linkedRunId: approved.runId,
       })
       await em.flush()
-      return service.getStaffRequestDetail(input.actor, request.id)
+      return service.getStaffRequestDetail(scopedActor, request.id)
     },
 
     async retryLinkedRun(input) {
@@ -1790,6 +1846,11 @@ export function createPrivacyRequestService(deps: {
       }
       const em = deps.em.fork()
       const request = await loadScopedRequest(input.actor, input.requestId, em)
+      const requiredFeatures = [
+        'privacy.requests.execute',
+        ...(request.linkedRunAction ? [DATA_EXIT_ACTION_REQUIRED_FEATURE[request.linkedRunAction]] : []),
+      ]
+      const scopedActor = await resolveScopedActionActor(input.actor, request, requiredFeatures)
       assertNotClosed(request)
       if (!request.linkedRunId) {
         throw new PrivacyRequestError('retry_unavailable', 'No incomplete run is linked to this request.')
@@ -1800,27 +1861,24 @@ export function createPrivacyRequestService(deps: {
       if (request.linkedRunStatus !== 'incomplete') {
         throw new PrivacyRequestError('retry_unavailable', 'Only incomplete linked runs can be retried.')
       }
-      if (request.linkedRunAction && !actorHasFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[request.linkedRunAction])) {
-        throw new PrivacyRequestError('forbidden')
-      }
       const subjectService = getSubjectService()
       if (!subjectService) {
         throw new PrivacyRequestError('data_exit_unavailable')
       }
-      const retried = await subjectService.retryRun(input.actor, {
+      const retried = await subjectService.retryRun(scopedActor, {
         scope: { tenantId: request.tenantId, organizationId: request.organizationId ?? null },
         runId: request.linkedRunId,
       })
       appendDecisionEvent(em, {
         request,
         actorKind: 'staff',
-        actorUserId: input.actor.isApiKey ? null : input.actor.userId,
+        actorUserId: scopedActor.isApiKey ? null : scopedActor.userId,
         decisionCode: 'action_retried',
         action: retried.action,
         linkedRunId: retried.runId,
       })
       await em.flush()
-      return service.getStaffRequestDetail(input.actor, request.id)
+      return service.getStaffRequestDetail(scopedActor, request.id)
     },
 
     async closeRequest(input) {
