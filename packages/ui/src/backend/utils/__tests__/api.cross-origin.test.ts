@@ -5,6 +5,7 @@ jest.mock('../../FlashMessages', () => ({
   flash: jest.fn(),
 }))
 jest.mock('../../operations/store', () => ({
+  getOperationStorageKey: jest.fn(),
   pushOperation: jest.fn(),
 }))
 
