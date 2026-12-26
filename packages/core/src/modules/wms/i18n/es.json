@@ -1245,6 +1245,7 @@
   "wms.errors.codes.invalidStagingLocation": "Elige una ubicación de preparación o un muelle.",
   "wms.errors.codes.lifecycleFieldForbidden": "El estado y la persona asignada solo se pueden cambiar con las acciones de ubicación específicas.",
   "wms.errors.codes.locationCapacityExceeded": "La ubicación de destino no tiene suficiente capacidad libre para esta cantidad.",
+  "wms.errors.codes.putawayAssigneeNotFound": "La persona asignada seleccionada no es un usuario de este inquilino. Elige otra persona.",
   "wms.errors.codes.putawayCompleteQuantityConflict": "Esta tarea de almacenamiento ya se completó con una cantidad diferente. Actualice la lista y revise la tarea.",
   "wms.errors.codes.putawayDeleteDoneForbidden": "No se puede eliminar una tarea de almacenamiento completada.",
   "wms.errors.codes.putawayDeleteRequiresTerminalStatus": "Cancele esta tarea de almacenamiento antes de eliminarla.",

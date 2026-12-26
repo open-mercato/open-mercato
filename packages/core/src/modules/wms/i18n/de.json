@@ -1245,6 +1245,7 @@
   "wms.errors.codes.invalidStagingLocation": "Wählen Sie einen Bereitstellungsplatz oder eine Rampe.",
   "wms.errors.codes.lifecycleFieldForbidden": "Status und Zuweisung können nur über die dafür vorgesehenen Einlagerungsaktionen geändert werden.",
   "wms.errors.codes.locationCapacityExceeded": "Der Zielplatz hat nicht genügend freie Kapazität für diese Menge.",
+  "wms.errors.codes.putawayAssigneeNotFound": "Die ausgewählte zugewiesene Person ist kein Benutzer in diesem Mandanten. Wählen Sie eine andere Person aus.",
   "wms.errors.codes.putawayCompleteQuantityConflict": "Diese Einlagerungsaufgabe wurde bereits mit einer anderen Menge abgeschlossen. Aktualisieren Sie die Liste und prüfen Sie die Aufgabe.",
   "wms.errors.codes.putawayDeleteDoneForbidden": "Eine abgeschlossene Einlagerungsaufgabe kann nicht gelöscht werden.",
   "wms.errors.codes.putawayDeleteRequiresTerminalStatus": "Stornieren Sie diese Einlagerungsaufgabe, bevor Sie sie löschen.",

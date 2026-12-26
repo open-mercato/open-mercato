@@ -88,6 +88,10 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
     key: 'wms.backend.inventory.receive.errors.lotRequired',
     fallback: 'Lot number is required for this variant.',
   },
+  putaway_assignee_not_found: {
+    key: 'wms.errors.codes.putawayAssigneeNotFound',
+    fallback: 'The selected assignee is not a user in this tenant. Choose another assignee.',
+  },
   putaway_complete_quantity_conflict: {
     key: 'wms.errors.codes.putawayCompleteQuantityConflict',
     fallback: 'This putaway task was already completed with a different quantity. Refresh the list and check the task.',

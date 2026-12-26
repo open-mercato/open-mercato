@@ -1245,6 +1245,7 @@
   "wms.errors.codes.invalidStagingLocation": "Wybierz lokalizację buforową lub dok.",
   "wms.errors.codes.lifecycleFieldForbidden": "Status i osobę przypisaną można zmienić tylko za pomocą dedykowanych akcji rozlokowania.",
   "wms.errors.codes.locationCapacityExceeded": "Lokalizacja docelowa nie ma wystarczającej wolnej pojemności dla tej ilości.",
+  "wms.errors.codes.putawayAssigneeNotFound": "Wybrana osoba nie jest użytkownikiem tego najemcy. Wybierz inną osobę.",
   "wms.errors.codes.putawayCompleteQuantityConflict": "To zadanie rozlokowania zostało już zakończone z inną ilością. Odśwież listę i sprawdź zadanie.",
   "wms.errors.codes.putawayDeleteDoneForbidden": "Nie można usunąć zakończonego zadania rozlokowania.",
   "wms.errors.codes.putawayDeleteRequiresTerminalStatus": "Anuluj to zadanie rozlokowania przed jego usunięciem.",
