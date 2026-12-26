@@ -82,3 +82,150 @@ export async function authorizeProcessWorkflowGrant(
   })
   return failure ? { status: failure.status, body: failure.body } : null
 }
+<<<<<<< HEAD
+=======
+
+/**
+ * Authorises editing a single-agent process's materialized workflow definition.
+ *
+ * Compares the persisted workflow definition against the incoming materialized
+ * definition via core's `changesWorkflowExecution` / `changesWorkflowExecutionMetadata`
+ * and delegates to `authorizeWorkflowDefinitionEdit` (matching
+ * `packages/core/src/modules/workflows/commands/definitions.ts`), so:
+ *  - swapping the agent or changing execution while retaining an existing grant
+ *    re-authorises that grant against the editor's features (`WORKFLOW_GRANT_FEATURE_REQUIRED`
+ *    or `WORKFLOW_GRANT_EXCEEDS_GRANTOR_FEATURES`),
+ *  - non-authors cannot change execution or clear a grant without an authorised
+ *    grant (`WORKFLOW_EXECUTION_AUTHOR_REQUIRED`), and
+ *  - pure metadata edits (e.g. renaming the process) remain allowed.
+ *
+ * When `scope` is provided (the target entity's tenant/organization), RBAC is
+ * evaluated in that target scope rather than the caller's selected/home org.
+ */
+export async function authorizeProcessWorkflowEdit(
+  ctx: CrudCtx,
+  params: {
+    requested: string[]
+    existingWorkflow: ExistingWorkflowDefinitionSnapshot | null
+    nextWorkflow: {
+      definition: Record<string, unknown>
+      metadata?: Record<string, unknown> | null
+      enabled: boolean
+    }
+    /** Process-level execution changes (workflowMode switch, triggers, inputDefaults, inputSchema, ProcessDefinition re-enable). */
+    additionalExecutionChanged?: boolean
+    scope?: ProcessWorkflowGrantScope
+  },
+): Promise<ProcessWorkflowGrantFailure | null> {
+  if (!params.existingWorkflow) {
+    return authorizeProcessWorkflowGrant(ctx, {
+      requested: params.requested,
+      current: [],
+      scope: params.scope,
+    })
+  }
+
+  const userId = ctx.auth?.sub ?? null
+  const tenantId = params.scope?.tenantId ?? ctx.auth?.tenantId ?? null
+  const organizationId = params.scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  if (!userId || !tenantId || !organizationId) {
+    return {
+      status: 403,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowGrantAuthorRequired',
+          'An execution grant requires an authenticated author.',
+        ),
+      },
+    }
+  }
+
+  let authorizeEdit: typeof import('@open-mercato/core/modules/workflows/lib/definition-grant').authorizeWorkflowDefinitionEdit
+  let changesExecution: typeof import('@open-mercato/core/modules/workflows/lib/definition-edit-safety').changesWorkflowExecution
+  let changesExecutionMetadata: typeof import('@open-mercato/core/modules/workflows/lib/definition-edit-safety').changesWorkflowExecutionMetadata
+  try {
+    ;[
+      { authorizeWorkflowDefinitionEdit: authorizeEdit },
+      {
+        changesWorkflowExecution: changesExecution,
+        changesWorkflowExecutionMetadata: changesExecutionMetadata,
+      },
+    ] = await Promise.all([
+      import('@open-mercato/core/modules/workflows/lib/definition-grant') as Promise<
+        typeof import('@open-mercato/core/modules/workflows/lib/definition-grant')
+      >,
+      import('@open-mercato/core/modules/workflows/lib/definition-edit-safety') as Promise<
+        typeof import('@open-mercato/core/modules/workflows/lib/definition-edit-safety')
+      >,
+    ])
+  } catch (error) {
+    logger.warn('workflow edit authorisation unavailable; refusing the edit', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    reportGrantAuthError(error, 'agent_orchestrator.workflow_edit_auth_unavailable')
+    return {
+      status: 503,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowGrantAuthUnavailable',
+          'Execution grants cannot be authorized right now — the workflows module is unavailable.',
+        ),
+      },
+    }
+  }
+
+  const nextExecutionDef = asWorkflowExecutionDefinition(params.nextWorkflow.definition)
+  const executionChanged =
+    Boolean(params.additionalExecutionChanged)
+    || !nextExecutionDef
+    || changesExecution(
+      asWorkflowExecutionDefinition(params.existingWorkflow.definition),
+      nextExecutionDef,
+    )
+    || changesExecutionMetadata(
+      params.existingWorkflow.metadata,
+      params.nextWorkflow.metadata,
+    )
+    || (params.existingWorkflow.enabled === false && params.nextWorkflow.enabled === true)
+    || Boolean(params.existingWorkflow.deletedAt)
+
+  const previousGrant = normalizeGrant(params.existingWorkflow.grantedFeatures)
+  const requestedGrant = normalizeGrant(params.requested)
+  // Pure metadata edit with unchanged grant — no execution change and no
+  // privilege change, so no RBAC lookup is needed.
+  if (!executionChanged && sameGrant(requestedGrant, previousGrant)) {
+    return null
+  }
+
+  let rbacService: RbacServiceLike
+  try {
+    rbacService = ctx.container.resolve('rbacService') as RbacServiceLike
+  } catch (error) {
+    logger.warn('rbacService unavailable; refusing workflow edit authorisation', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    reportGrantAuthError(error, 'agent_orchestrator.workflow_edit_rbac_unavailable')
+    return {
+      status: 503,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowGrantAuthUnavailable',
+          'Execution grants cannot be authorized right now — the workflows module is unavailable.',
+        ),
+      },
+    }
+  }
+
+  const failure = await authorizeEdit(rbacService, {
+    userId,
+    scope: { tenantId, organizationId },
+    current: {
+      createdBy: params.existingWorkflow.createdBy ?? null,
+      grantedFeatures: previousGrant.length ? previousGrant : null,
+    },
+    requested: requestedGrant,
+    executionChanged,
+  })
+  return failure ? { status: failure.status, body: failure.body } : null
+}
+>>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
