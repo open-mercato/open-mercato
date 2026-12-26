@@ -3,12 +3,17 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+<<<<<<< HEAD
 import {
   bridgeLegacyGuard,
   runMutationGuards,
   type MutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import { getAllMutationGuardInstances } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+=======
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+>>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -104,6 +109,12 @@ export async function PATCH(req: Request) {
     }
 
     const container = await createRequestContainer()
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId,
+      features: ['catalog.settings.manage'],
+    })
     const service = tryResolve<ModuleConfigService>(container, 'moduleConfigService')
     if (!service) {
       const { translate } = await resolveTranslations()

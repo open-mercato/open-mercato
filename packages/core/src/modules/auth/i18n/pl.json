@@ -545,6 +545,7 @@
   "auth.email.resetPassword.preview": "Zresetuj swoje hasło",
   "auth.email.resetPassword.subject": "Zresetuj swoje hasło",
   "auth.email.resetPassword.title": "Zresetuj swoje hasło",
+  "auth.errors.tenantWideWriteRequiresAllOrganizations": "Zmiana tego ustawienia obowiązującego w całej dzierżawie wymaga dostępu do wszystkich organizacji.",
   "auth.login.brandName": "Open Mercato",
   "auth.login.errors.crossSiteRequest": "To żądanie logowania nie pochodzi z tej aplikacji. Otwórz stronę logowania i spróbuj ponownie.",
   "auth.login.errors.generic": "Wystąpił błąd. Spróbuj ponownie.",
