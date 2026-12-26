@@ -246,10 +246,12 @@ async function withWebhookEventWorker(
   run: (processNext: () => Promise<void>) => Promise<void>,
 ) {
   const queueDirectory = await mkdtemp(join(tmpdir(), 'outbound-webhook-'))
-  const originalDirectory = process.cwd()
-  const env = jest.replaceProperty(process, 'env', { ...process.env, OM_EVENTS_SINGLE_DELIVERY: 'true' })
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    QUEUE_BASE_DIR: queueDirectory,
+    OM_EVENTS_SINGLE_DELIVERY: 'true',
+  })
   try {
-    process.chdir(queueDirectory)
     const queue = createQueue<Parameters<typeof handleQueuedEvent>[0]['payload']>(EVENTS_QUEUE_NAME, 'local')
     try {
       const workerServices: Record<string, unknown> = { eventBus: bus, em: createDispatchEntityManagers().rootEm }
@@ -265,7 +267,6 @@ async function withWebhookEventWorker(
     }
   } finally {
     env.restore()
-    process.chdir(originalDirectory)
     await rm(queueDirectory, { recursive: true, force: true })
   }
 }
