@@ -49,8 +49,8 @@ Migrate `packages/core/src/modules/catalog/lib/perfSeed/` onto the shared `@open
 
 ### Phase 1: Shared kit wiring & infrastructure migration
 
-- [ ] 1.1 Migrate `types.ts`, `profile.ts`, `options.ts`, `state.ts`, and `encryption.ts` onto `@open-mercato/shared/lib/perfSeed` and remove duplicated `prng.ts` and `insert.ts`
-- [ ] 1.2 Update `setup.ts`, `generator.ts`, `catalog.ts`, `verify.ts`, and `run.ts` to use shared kit PRNG, advisory locks, schema inspection, `inputsChecksum`/collision guards, and manifest/catalog writers
+- [x] 1.1 Migrate `types.ts`, `profile.ts`, `options.ts`, `state.ts`, and `encryption.ts` onto `@open-mercato/shared/lib/perfSeed` and remove duplicated `prng.ts` and `insert.ts` — 34454a4e1f5
+- [x] 1.2 Update `setup.ts`, `generator.ts`, `catalog.ts`, `verify.ts`, and `run.ts` to use shared kit PRNG, advisory locks, schema inspection, `inputsChecksum`/collision guards, and manifest/catalog writers — 34454a4e1f5
 
 ### Phase 2: Tests & documentation
 
