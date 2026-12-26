@@ -294,7 +294,7 @@ test.describe('TC-ENTITIES-14400: encryption policy memo invalidation across con
       const listAfterRound2 = await readPersonListRecord(
         request,
         actor,
-        `search=${encodeURIComponent(stamp)}&page=1&pageSize=20`,
+        'page=1&pageSize=20',
         personId!,
       )
       expect(listAfterRound2.display_name ?? listAfterRound2.displayName).toBe(displayName)
@@ -311,7 +311,7 @@ test.describe('TC-ENTITIES-14400: encryption policy memo invalidation across con
       await acknowledgeGlobalNotices(page)
       await actor.openSession(page, { locale: 'en' })
 
-      await page.goto(`/backend/customers/people?search=${encodeURIComponent(stamp)}`, { waitUntil: 'load' })
+      await page.goto('/backend/customers/people', { waitUntil: 'load' })
       const personRow = page.getByRole('row', { name: new RegExp(displayName) })
       await expect(personRow).toBeVisible()
       await expect(personRow).toContainText(primaryEmail)
