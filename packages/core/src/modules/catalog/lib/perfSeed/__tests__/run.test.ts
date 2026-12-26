@@ -1,9 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
 const insertRowsMock = jest.fn()
-const loadTableColumnsMock = jest.fn()
+const inspectTableSchemasMock = jest.fn()
+const withPerfSeedLockMock = jest.fn()
+const countByColumnValuesMock = jest.fn()
 const captureTableCountsMock = jest.fn()
 const verifySeedMock = jest.fn()
 const ensurePerfOptionSchemasMock = jest.fn()
@@ -11,12 +13,14 @@ const ensurePerfCategoriesMock = jest.fn()
 const ensurePerfTagsMock = jest.fn()
 const ensurePerfPriceKindsMock = jest.fn()
 
-jest.mock('../insert', () => {
-  const actual = jest.requireActual('../insert')
+jest.mock('@open-mercato/shared/lib/perfSeed', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
   return {
     ...actual,
     insertRows: (...args: unknown[]) => insertRowsMock(...args),
-    loadTableColumns: (...args: unknown[]) => loadTableColumnsMock(...args),
+    inspectTableSchemas: (...args: unknown[]) => inspectTableSchemasMock(...args),
+    withPerfSeedLock: (...args: unknown[]) => withPerfSeedLockMock(...args),
+    countByColumnValues: (...args: unknown[]) => countByColumnValuesMock(...args),
   }
 })
 
@@ -40,6 +44,7 @@ jest.mock('../setup', () => {
   }
 })
 
+import type { TableSchemaInfo } from '@open-mercato/shared/lib/perfSeed'
 import catalogCli from '../../../cli'
 import { idNamespace } from '../generator'
 import { parseSeedPerfOptions } from '../options'
@@ -54,6 +59,12 @@ const FIXTURE_REFS = buildPlaceholderRefs(
   idNamespace({ profile: PERF_V1, seed: 42, scope: { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID } }),
   PERF_V1,
 )
+
+const EMPTY_SCHEMA: TableSchemaInfo = {
+  columns: new Map(),
+  jsonbColumns: new Map(),
+  softDeleteTables: new Set(),
+}
 
 function makeFakeContainer(dispose = jest.fn(async () => undefined)) {
   const fakeDb = {
@@ -83,6 +94,9 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     process.env.TENANT_DATA_ENCRYPTION = 'false'
+    withPerfSeedLockMock.mockImplementation(async (_db: unknown, _input: unknown, fn: () => Promise<unknown>) => fn())
+    inspectTableSchemasMock.mockResolvedValue(EMPTY_SCHEMA)
+    countByColumnValuesMock.mockResolvedValue(0)
     captureTableCountsMock.mockResolvedValue(emptyManifestCounts())
     ensurePerfOptionSchemasMock.mockResolvedValue(FIXTURE_REFS.optionSchemas)
     ensurePerfCategoriesMock.mockResolvedValue({
@@ -92,7 +106,6 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
     })
     ensurePerfTagsMock.mockResolvedValue(FIXTURE_REFS.tags)
     ensurePerfPriceKindsMock.mockResolvedValue(FIXTURE_REFS.priceKinds)
-    loadTableColumnsMock.mockResolvedValue(new Map())
     insertRowsMock.mockResolvedValue(undefined)
     verifySeedMock.mockResolvedValue({ ok: true, failures: [], checked: { counts: 13, rows: 30 } })
   })
@@ -108,7 +121,7 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
     expect(command?.databaseAccess).toBe('tenant-or-maintenance')
   })
 
-  it('inserts batches, checkpoints on failure (exit 4), resumes, writes manifest/catalog, and verifies (exit 0)', async () => {
+  it('inserts batches under advisory lock, checkpoints on failure (exit 4), resumes without --anchor, writes manifest/catalog, and verifies (exit 0)', async () => {
     const tempDir = await mkdtemp(path.join(os.tmpdir(), 'catalog-perf-run-'))
     const outDir = path.join(tempDir, 'out')
     try {
@@ -120,7 +133,6 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
         '--owners-file', path.join(tempDir, 'unused-owners.json'),
         '--scale', '0.02', // 10 products, 1 service
         '--batch', '4',
-        '--anchor', '2026-11-26',
         '--out-dir', outDir,
       ]
 
@@ -134,7 +146,7 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
 
       const firstErrors: string[] = []
       const first = makeFakeContainer()
-      const firstCode = await runPerfSeed(baseArgs, {
+      const firstCode = await runPerfSeed([...baseArgs, '--anchor', '2026-11-26'], {
         createContainer: async () => first.container as unknown as never,
         seedUnits: async () => undefined,
         writeLine: () => undefined,
@@ -144,22 +156,34 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
       })
 
       expect(firstCode).toBe(SEED_PERF_EXIT.resumable)
+      expect(withPerfSeedLockMock).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          moduleName: 'catalog',
+          scope: { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
+          outDir,
+        },
+        expect.any(Function),
+      )
       expect(firstErrors.some((line) => line.includes('--resume'))).toBe(true)
       expect(first.dispose).toHaveBeenCalledTimes(1)
       const partialState = await readSeedState(outDir)
-      expect(partialState?.nextProductIndex).toBe(4)
-      expect(partialState?.nextServiceIndex).toBe(0)
+      expect(partialState?.progress.nextProductIndex).toBe(4)
+      expect(partialState?.progress.nextServiceIndex).toBe(0)
+      expect(partialState?.inputsChecksum).toMatch(/^[0-9a-f]{64}$/)
       expect(partialState?.insertFinishedAt).toBeNull()
 
+      // Resume on a later date without passing --anchor: must reuse saved anchor (2026-11-26)
       insertRowsMock.mockClear()
       insertRowsMock.mockResolvedValue(undefined)
       const second = makeFakeContainer()
+      const laterNow = new Date('2026-12-20T12:00:00Z')
       const secondCode = await runPerfSeed([...baseArgs, '--resume'], {
         createContainer: async () => second.container as unknown as never,
         seedUnits: async () => undefined,
         writeLine: () => undefined,
         writeError: () => undefined,
-        now: () => now,
+        now: () => laterNow,
         cwd: tempDir,
       })
 
@@ -172,22 +196,194 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
       expect(second.dispose).toHaveBeenCalledTimes(1)
 
       const finalState = await readSeedState(outDir)
-      expect(finalState?.nextProductIndex).toBe(10)
-      expect(finalState?.nextServiceIndex).toBe(1)
+      expect(finalState?.progress.nextProductIndex).toBe(10)
+      expect(finalState?.progress.nextServiceIndex).toBe(1)
       expect(finalState?.insertFinishedAt).not.toBeNull()
 
       const manifest = JSON.parse(await readFile(path.join(outDir, 'manifest.json'), 'utf8'))
       const catalog = JSON.parse(await readFile(path.join(outDir, 'catalog.json'), 'utf8'))
       expect(manifest.suite).toBe('catalog')
       expect(manifest.tier).toBe('XS')
+      expect(manifest.anchor).toBe('2026-11-26')
       expect(manifest.counts.products).toBe(10)
       expect(manifest.counts.services).toBe(1)
       expect(manifest.counts.categories).toBe(136)
       expect(manifest.counts.tags).toBe(50)
       expect(manifest.counts.optionSchemas).toBe(10)
       expect(catalog.suite).toBe('catalog')
+      expect(catalog.anchor).toBe('2026-11-26')
       expect(catalog.searchTerms.unique.length).toBeGreaterThan(0)
       expect(catalog.searchTerms.noMatch[0]).toBe('zzznomatchperf0001')
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('exits with code 4 on advisory lock contention without seeding', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'catalog-perf-lock-'))
+    const outDir = path.join(tempDir, 'out')
+    try {
+      withPerfSeedLockMock.mockResolvedValueOnce(null)
+      const seedUnits = jest.fn(async () => undefined)
+      const errors: string[] = []
+      const fake = makeFakeContainer()
+
+      const code = await runPerfSeed(
+        ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XS', '--scale', '0.02', '--out-dir', outDir],
+        {
+          createContainer: async () => fake.container as unknown as never,
+          seedUnits,
+          writeLine: () => undefined,
+          writeError: (line) => errors.push(line),
+          now: () => now,
+          cwd: tempDir,
+        },
+      )
+
+      expect(code).toBe(SEED_PERF_EXIT.resumable)
+      expect(errors.some((line) => line.includes('already active'))).toBe(true)
+      expect(seedUnits).not.toHaveBeenCalled()
+      expect(insertRowsMock).not.toHaveBeenCalled()
+      expect(fake.dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects --resume with exit 2 when inputsChecksum changes between runs', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'catalog-perf-checksum-'))
+    const outDir = path.join(tempDir, 'out')
+    try {
+      const baseArgs = [
+        '--tenant', TEST_TENANT_ID,
+        '--org', TEST_ORG_ID,
+        '--tier', 'XS',
+        '--scale', '0.02',
+        '--batch', '4',
+        '--anchor', '2026-11-26',
+        '--out-dir', outDir,
+      ]
+
+      let calls = 0
+      insertRowsMock.mockImplementation(async (_db: unknown, table: string) => {
+        if (table === 'catalog_products') {
+          calls += 1
+          if (calls === 2) throw new Error('stop after first batch')
+        }
+      })
+
+      const first = makeFakeContainer()
+      expect(
+        await runPerfSeed(baseArgs, {
+          createContainer: async () => first.container as unknown as never,
+          seedUnits: async () => undefined,
+          writeLine: () => undefined,
+          writeError: () => undefined,
+          now: () => now,
+          cwd: tempDir,
+        }),
+      ).toBe(SEED_PERF_EXIT.resumable)
+
+      // Simulate changed DB refs on resume
+      ensurePerfTagsMock.mockResolvedValueOnce(
+        FIXTURE_REFS.tags.map((tag, idx) => (idx === 0 ? { ...tag, id: '99999999-9999-4999-8999-999999999999' } : tag)),
+      )
+      insertRowsMock.mockClear()
+      const errors: string[] = []
+      const second = makeFakeContainer()
+      const code = await runPerfSeed([...baseArgs, '--resume'], {
+        createContainer: async () => second.container as unknown as never,
+        seedUnits: async () => undefined,
+        writeLine: () => undefined,
+        writeError: (line) => errors.push(line),
+        now: () => now,
+        cwd: tempDir,
+      })
+
+      expect(code).toBe(SEED_PERF_EXIT.usage)
+      expect(errors.some((line) => line.includes('Checkpoint inputs changed'))).toBe(true)
+      expect(insertRowsMock).not.toHaveBeenCalled()
+      expect(second.dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('enforces non-empty tenant guard and fresh collision guard on fresh runs', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'catalog-perf-guards-'))
+    const outDir = path.join(tempDir, 'out')
+    try {
+      const seedUnits = jest.fn(async () => undefined)
+
+      // Non-empty tenant without --allow-non-empty -> exit 2
+      captureTableCountsMock.mockResolvedValueOnce({ ...emptyManifestCounts(), products: 3 })
+      const nonEmptyErrors: string[] = []
+      const first = makeFakeContainer()
+      const nonEmptyCode = await runPerfSeed(
+        ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XS', '--out-dir', outDir],
+        {
+          createContainer: async () => first.container as unknown as never,
+          seedUnits,
+          writeLine: () => undefined,
+          writeError: (line) => nonEmptyErrors.push(line),
+          now: () => now,
+          cwd: tempDir,
+        },
+      )
+      expect(nonEmptyCode).toBe(SEED_PERF_EXIT.usage)
+      expect(nonEmptyErrors.some((line) => line.includes('--allow-non-empty'))).toBe(true)
+      expect(seedUnits).not.toHaveBeenCalled()
+      expect(first.dispose).toHaveBeenCalledTimes(1)
+
+      // --allow-non-empty with colliding deterministic product ID -> exit 2
+      captureTableCountsMock.mockResolvedValueOnce({ ...emptyManifestCounts(), products: 3 })
+      countByColumnValuesMock.mockResolvedValueOnce(1)
+      const collisionErrors: string[] = []
+      const second = makeFakeContainer()
+      const collisionCode = await runPerfSeed(
+        ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XS', '--allow-non-empty', '--out-dir', outDir],
+        {
+          createContainer: async () => second.container as unknown as never,
+          seedUnits,
+          writeLine: () => undefined,
+          writeError: (line) => collisionErrors.push(line),
+          now: () => now,
+          cwd: tempDir,
+        },
+      )
+      expect(collisionCode).toBe(SEED_PERF_EXIT.usage)
+      expect(collisionErrors.some((line) => line.includes('SKU-000001'))).toBe(true)
+      for (const [column, value] of [['id', expect.any(String)], ['sku', 'SKU-000001']]) {
+        expect(countByColumnValuesMock).toHaveBeenCalledWith(
+          expect.anything(),
+          'catalog_products',
+          column,
+          { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
+          [value],
+          { includeDeleted: true },
+        )
+      }
+
+      // Different --seed against an existing or soft-deleted SKU-000001 (id probe misses) -> exit 2
+      countByColumnValuesMock.mockResolvedValueOnce(0).mockResolvedValueOnce(1)
+      const skuErrors: string[] = []
+      const third = makeFakeContainer()
+      const skuCode = await runPerfSeed(
+        ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XS', '--seed', '43', '--out-dir', outDir],
+        {
+          createContainer: async () => third.container as unknown as never,
+          seedUnits,
+          writeLine: () => undefined,
+          writeError: (line) => skuErrors.push(line),
+          now: () => now,
+          cwd: tempDir,
+        },
+      )
+      expect(skuCode).toBe(SEED_PERF_EXIT.usage)
+      expect(skuErrors.some((line) => line.includes('SKU-000001'))).toBe(true)
+      await expect(access(path.join(outDir, STATE_FILE_NAME))).rejects.toThrow()
+      expect(seedUnits).not.toHaveBeenCalled()
+      expect(second.dispose).toHaveBeenCalledTimes(1)
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }

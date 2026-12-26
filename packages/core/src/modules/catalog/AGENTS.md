@@ -113,7 +113,7 @@ Key events follow the standard pattern in `events.ts`:
 
 ## CLI Commands
 
-- `mercato catalog seed-perf` — deterministic performance-test dataset seeder (`lib/perfSeed/`), intended for dedicated test tenants (refuses non-empty tenants with `catalog_products > 0` unless `--allow-non-empty` or `--resume` is passed). It bulk-inserts rows (honoring `TenantDataEncryptionService` when enabled) and writes `manifest.json` + `catalog.json`, without running reindexing; run `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` afterwards.
+- `mercato catalog seed-perf` — deterministic performance-test dataset seeder (`lib/perfSeed/`), built on the shared `@open-mercato/shared/lib/perfSeed` kit (`sha256` + `mulberry32` PRNG/UUIDv5, PostgreSQL session advisory locks via `withPerfSeedLock`, `inspectTableSchemas`-aware Kysely chunked inserts, and `SeedStateFile` checkpoint/resume with `inputsChecksum` verification and saved anchor reuse). Intended for dedicated test tenants (refuses non-empty tenants with `catalog_products > 0` unless `--allow-non-empty` or `--resume` is passed, and blocks fresh `(profile, seed)` collisions). Bulk-inserts rows honoring fail-closed `TenantDataEncryptionService` (including `jsonb` ciphertext encoding via schema inspection + `CATALOG_FALLBACK_JSONB_COLUMNS`), writes `manifest.json` + `catalog.json`, and verifies counts + decrypted reads + ciphertext at rest, without running reindexing; run `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` afterwards.
 
 ## AI Agents in This Module
 

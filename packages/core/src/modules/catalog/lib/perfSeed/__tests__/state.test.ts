@@ -6,15 +6,16 @@ import { runPerfSeed, SEED_PERF_EXIT } from '../run'
 import {
   advanceProductState,
   advanceServiceState,
+  computeInputsChecksum,
   createInitialState,
   decideResume,
   pendingBatchRanges,
   readSeedState,
+  resolveResumeAnchor,
   writeSeedState,
   type SeedIdentity,
 } from '../state'
 import { emptyManifestCounts } from '../types'
-import * as verifyModule from '../verify'
 import { TEST_ORG_ID, TEST_TENANT_ID } from './fixtures'
 
 const identity: SeedIdentity = {
@@ -30,6 +31,11 @@ const identity: SeedIdentity = {
   serviceCount: 25,
 }
 
+const SAMPLE_CHECKSUM = computeInputsChecksum({
+  refs: { categories: 136, tags: 50 },
+  encryptionEnabled: false,
+})
+
 describe('catalog perf seed checkpoint and resume', () => {
   let outDir: string
 
@@ -44,19 +50,26 @@ describe('catalog perf seed checkpoint and resume', () => {
   it('starts fresh without a checkpoint and refuses to overwrite one without --resume', () => {
     expect(decideResume(null, identity, false)).toEqual({ kind: 'fresh', notice: null })
     expect(decideResume(null, identity, true).kind).toBe('fresh')
-    const state = createInitialState(identity, emptyManifestCounts(), new Date('2026-11-26T10:00:00Z'))
+    const state = createInitialState(identity, emptyManifestCounts(), SAMPLE_CHECKSUM, new Date('2026-11-26T10:00:00Z'))
     expect(decideResume(state, identity, false).kind).toBe('error')
   })
 
-  it('rejects a checkpoint written for another run identity', () => {
-    const state = createInitialState(identity, emptyManifestCounts(), new Date())
+  it('rejects a checkpoint written for another run identity or with out-of-range progress', () => {
+    const state = createInitialState(identity, emptyManifestCounts(), SAMPLE_CHECKSUM, new Date())
     const decision = decideResume(state, { ...identity, seed: 7 }, true)
     expect(decision).toEqual({ kind: 'error', message: expect.stringContaining('seed: checkpoint=42 requested=7') })
+
+    const overflow = decideResume(
+      { ...state, progress: { nextProductIndex: 600, nextServiceIndex: 0 } },
+      identity,
+      true,
+    )
+    expect(overflow).toEqual({ kind: 'error', message: expect.stringContaining('nextProductIndex') })
   })
 
-  it('persists progress and resumes from the next unprocessed product and service', async () => {
-    let state = createInitialState(identity, emptyManifestCounts(), new Date('2026-11-26T10:00:00Z'))
-    const ranges = pendingBatchRanges(state.nextProductIndex, identity.productCount, 200)
+  it('persists progress with inputsChecksum, reuses saved anchor on resume, and resumes from the next unprocessed batch', async () => {
+    let state = createInitialState(identity, emptyManifestCounts(), SAMPLE_CHECKSUM, new Date('2026-11-26T10:00:00Z'))
+    const ranges = pendingBatchRanges(state.progress.nextProductIndex, identity.productCount, 200)
     expect(ranges).toEqual([
       { start: 0, end: 200 },
       { start: 200, end: 400 },
@@ -66,11 +79,15 @@ describe('catalog perf seed checkpoint and resume', () => {
     await writeSeedState(outDir, state)
 
     const restored = await readSeedState(outDir)
+    expect(resolveResumeAnchor(restored, { resume: true, anchor: '2026-12-01', anchorProvided: false })).toBe('2026-11-26')
+    expect(resolveResumeAnchor(restored, { resume: true, anchor: '2026-12-01', anchorProvided: true })).toBe('2026-12-01')
+
     const decision = decideResume(restored, identity, true)
     if (decision.kind !== 'resume') throw new Error('expected resume decision')
-    expect(decision.state.nextProductIndex).toBe(200)
+    expect(decision.state.inputsChecksum).toBe(SAMPLE_CHECKSUM)
+    expect(decision.state.progress.nextProductIndex).toBe(200)
     expect(decision.state.counts.products).toBe(200)
-    expect(pendingBatchRanges(decision.state.nextProductIndex, identity.productCount, 200)).toEqual([
+    expect(pendingBatchRanges(decision.state.progress.nextProductIndex, identity.productCount, 200)).toEqual([
       { start: 200, end: 400 },
       { start: 400, end: 500 },
     ])
@@ -80,7 +97,7 @@ describe('catalog perf seed checkpoint and resume', () => {
     expect(afterServices.counts.products).toBe(500)
     expect(afterServices.counts.variants).toBe(740)
     expect(afterServices.counts.services).toBe(25)
-    expect(pendingBatchRanges(afterServices.nextServiceIndex, identity.serviceCount, 200)).toEqual([])
+    expect(pendingBatchRanges(afterServices.progress.nextServiceIndex, identity.serviceCount, 200)).toEqual([])
   })
 
   it('returns null when no checkpoint exists', async () => {
@@ -91,7 +108,7 @@ describe('catalog perf seed checkpoint and resume', () => {
 describe('catalog perf seed CLI options', () => {
   const now = new Date('2026-11-26T12:00:00Z')
 
-  it('applies contract defaults and accepts --owners-file without requiring it', () => {
+  it('applies catalog contract defaults and accepts --owners-file without requiring it', () => {
     const withOwners = parseSeedPerfOptions(
       ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--owners-file', 'owners.json'],
       now,
@@ -102,6 +119,7 @@ describe('catalog perf seed CLI options', () => {
       profile: 'perf-v1',
       seed: 42,
       anchor: '2026-11-26',
+      anchorProvided: false,
       batch: 1000,
       resume: false,
       dryRun: false,
@@ -124,9 +142,10 @@ describe('catalog perf seed CLI options', () => {
     if (withAllow.ok) expect(withAllow.options.allowNonEmpty).toBe(true)
   })
 
-  it('rejects invalid tiers, profiles, and unrecognized boolean flag values', () => {
+  it('rejects invalid tiers, profiles, calendar dates, and unrecognized boolean flag values', () => {
     expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XL'], now, '/work').ok).toBe(false)
     expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--profile', 'perf-v9'], now, '/work').ok).toBe(false)
+    expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--anchor', '2026-02-30'], now, '/work').ok).toBe(false)
     expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--resume', 'flase'], now, '/work').ok).toBe(false)
     const explicitFalse = parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--resume', 'false'], now, '/work')
     expect(explicitFalse.ok).toBe(true)
@@ -152,46 +171,5 @@ describe('catalog perf seed CLI options', () => {
     expect(lines).toContain('[catalog:seed-perf]   products: 50')
     expect(lines).toContain('[catalog:seed-perf]   categories: 136')
     expect(lines).toContain('[catalog:seed-perf]   tags: 50')
-  })
-
-  it('refuses to seed a non-empty tenant without --allow-non-empty and disposes the container', async () => {
-    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'catalog-perf-guard-'))
-    const captureSpy = jest.spyOn(verifyModule, 'captureTableCounts').mockResolvedValue({
-      ...emptyManifestCounts(),
-      products: 3,
-    })
-    const dispose = jest.fn(async () => undefined)
-    const seedUnits = jest.fn(async () => undefined)
-    const errors: string[] = []
-    try {
-      const fakeEm = {
-        fork: () => fakeEm,
-        getKysely: () => ({}),
-        transactional: async () => undefined,
-      }
-      const fakeContainer = {
-        resolve: (token: string) => (token === 'em' ? fakeEm : null),
-        hasRegistration: () => false,
-        dispose,
-      }
-      const code = await runPerfSeed(
-        ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XS', '--out-dir', path.join(tempDir, 'out')],
-        {
-          createContainer: async () => fakeContainer as unknown as never,
-          seedUnits,
-          writeLine: () => undefined,
-          writeError: (line) => errors.push(line),
-          now: () => now,
-          cwd: tempDir,
-        },
-      )
-      expect(code).toBe(SEED_PERF_EXIT.usage)
-      expect(errors.some((line) => line.includes('--allow-non-empty'))).toBe(true)
-      expect(seedUnits).not.toHaveBeenCalled()
-      expect(dispose).toHaveBeenCalledTimes(1)
-    } finally {
-      captureSpy.mockRestore()
-      await rm(tempDir, { recursive: true, force: true })
-    }
   })
 })
