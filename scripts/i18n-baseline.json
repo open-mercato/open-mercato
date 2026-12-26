@@ -11267,7 +11267,7 @@
         "empty": []
       },
       "workflows": {
-        "count": 1079,
+        "count": 1078,
         "identical": [
           "run.agentActivity.subtitle",
           "run.agentActivity.title",
@@ -11774,7 +11774,6 @@
           "workflows.portal.tasks.form.commentsPlaceholder",
           "workflows.portal.tasks.form.noFields",
           "workflows.portal.tasks.form.rendererMissing",
-          "workflows.portal.tasks.form.required",
           "workflows.portal.tasks.form.select",
           "workflows.portal.tasks.form.submit",
           "workflows.portal.tasks.form.submitting",

@@ -16,15 +16,16 @@
  * visible notice rather than a blank screen.
  */
 
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { metadata as listMeta } from '../[orgSlug]/portal/tasks/page.meta'
 import { metadata as detailMeta } from '../[orgSlug]/portal/tasks/[id]/page.meta'
 import PortalTasksPage from '../[orgSlug]/portal/tasks/page'
 import PortalTaskDetailPage from '../[orgSlug]/portal/tasks/[id]/page'
-import { clearTaskFormRenderers } from '../../lib/task-form-registry'
+import { clearTaskFormRenderers, registerTaskFormRenderer } from '../../lib/task-form-registry'
 
 const mockApiCall = jest.fn()
+const mockPush = jest.fn()
 const mockTranslations: Record<string, string> = {}
 const portalEventHandlers: Array<{ pattern: string; handler: () => void }> = []
 
@@ -38,7 +39,7 @@ jest.mock('next/link', () => ({
 }))
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  useRouter: () => ({ push: mockPush, replace: jest.fn() }),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
@@ -77,6 +78,7 @@ function taskRow(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   mockApiCall.mockReset()
+  mockPush.mockReset()
   for (const key of Object.keys(mockTranslations)) delete mockTranslations[key]
   portalEventHandlers.length = 0
   clearTaskFormRenderers()
@@ -196,6 +198,141 @@ describe('the detail page', () => {
 
     await waitFor(() => expect(screen.getByText('Street')).toBeTruthy())
     expect(screen.getByText('Complete task')).toBeTruthy()
+  })
+
+  test('focuses and describes a missing Studio field, then clears the error after correction', async () => {
+    mockTranslations['workflows.tasks.detail.validation.requiredField'] = 'Uzupełnij pole {field}.'
+    mockApiCall.mockResolvedValueOnce(detailResponse({
+      task: taskRow({ formSchema: { fields: [{ name: 'street', label: 'Street', required: true }] } }),
+    })).mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+
+    render(<PortalTaskDetailPage params={{ orgSlug: 'acme', id: 'task-1' }} />)
+    const street = await screen.findByRole('textbox', { name: /Street/ })
+    const submit = screen.getByRole('button', { name: 'Complete task' })
+    fireEvent.click(submit)
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+    expect(street).toHaveFocus()
+    expect(street).toHaveAttribute('aria-required', 'true')
+    expect(street).toHaveAttribute('aria-invalid', 'true')
+    expect(street).toHaveAccessibleDescription('Uzupełnij pole Street.')
+    fireEvent.change(street, { target: { value: '  ' } })
+    expect(screen.getByRole('alert')).toHaveTextContent('Uzupełnij pole Street.')
+    fireEvent.change(street, { target: { value: 'Garden Road' } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(street).not.toHaveAttribute('aria-invalid')
+    expect(street).not.toHaveAttribute('aria-describedby')
+    fireEvent.click(submit)
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/acme/portal/tasks'))
+    expect(mockApiCall).toHaveBeenLastCalledWith('/api/workflows/portal/tasks/task-1/complete',
+      expect.objectContaining({ body: JSON.stringify({ formData: { street: 'Garden Road' } }) }))
+  })
+
+  test('links field feedback to select and long-text controls', async () => {
+    mockApiCall.mockResolvedValue(detailResponse({
+      task: taskRow({ formSchema: {
+        properties: {
+          delivery: { title: 'Delivery', type: 'string', enum: ['Courier', 'Pickup'] },
+          notes: { title: 'Delivery note', type: 'string', description: 'Instructions for delivery' },
+        },
+        required: ['delivery', 'notes'],
+      } }),
+    }))
+    render(<PortalTaskDetailPage params={{ orgSlug: 'acme', id: 'task-1' }} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete task' }))
+    const delivery = screen.getByRole('combobox')
+    const notes = screen.getByRole('textbox', { name: /Delivery note/ })
+    expect(delivery).toHaveFocus()
+    expect(delivery).toHaveAccessibleDescription('Delivery is required.')
+    expect(notes).toHaveAccessibleDescription('Delivery note is required.')
+    fireEvent.change(notes, { target: { value: 'Ring bell' } })
+    expect(notes).not.toHaveAttribute('aria-invalid')
+    expect(screen.getByRole('alert')).toHaveTextContent('Delivery is required.')
+  })
+
+  test('validates named decisions, preserves zero and false, and prevents duplicate submission', async () => {
+    let finish!: () => void
+    mockApiCall.mockResolvedValueOnce(detailResponse({
+      task: taskRow({ formSchema: {
+        properties: { count: { type: 'number', title: 'Count' }, gift: { type: 'boolean', title: 'Gift' } },
+        required: ['count', 'gift'],
+      } }),
+      decisions: [{ id: 'confirm', label: 'Confirm' }],
+    })).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ok: true, status: 200, result: { ok: true } })
+    }))
+
+    render(<PortalTaskDetailPage params={{ orgSlug: 'acme', id: 'task-1' }} />)
+    const confirm = await screen.findByRole('button', { name: 'Confirm' })
+    const count = screen.getByRole('spinbutton')
+    const gift = screen.getByRole('checkbox')
+    fireEvent.click(confirm)
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+    expect(count).toHaveFocus()
+    expect(gift).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(count, { target: { value: '0' } })
+    expect(count).toHaveFocus()
+    fireEvent.click(gift)
+    fireEvent.click(gift)
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(confirm)
+    expect(confirm).toBeDisabled()
+    fireEvent.click(confirm)
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(mockApiCall.mock.calls[1][1].body)).toEqual({ formData: { count: 0, gift: false }, decisionId: 'confirm' })
+    await act(async () => { finish() })
+    expect(mockPush).toHaveBeenCalledTimes(1)
+  })
+
+  test('only describes rejected fields present in the form and keeps server details private', async () => {
+    mockApiCall.mockResolvedValueOnce(detailResponse()).mockResolvedValueOnce({
+      ok: false, status: 400,
+      result: { ok: false, code: 'FORM_VALIDATION_FAILED', error: 'internal actor', invalidFields: ['staffId', 'street'] },
+    })
+    render(<PortalTaskDetailPage params={{ orgSlug: 'acme', id: 'task-1' }} />)
+    const street = await screen.findByRole('textbox', { name: 'Street' })
+    fireEvent.change(street, { target: { value: 'Garden' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Complete task' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Check the value for Street.')
+    expect(street).toHaveFocus()
+    expect(street).toHaveAccessibleDescription('Check the value for Street.')
+    expect(document.body).not.toHaveTextContent(/internal actor|staffId/)
+    fireEvent.change(street, { target: { value: 'Garden Road' } })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  test('provides a focusable validation summary for a registered renderer', async () => {
+    registerTaskFormRenderer({
+      formKey: 'examples:delivery',
+      Renderer: ({ onChange }) => <button type="button" onClick={() => onChange({ street: 'Garden Road' })}>Use home</button>,
+    })
+    mockApiCall.mockResolvedValueOnce(detailResponse({
+      formKey: 'examples:delivery',
+      task: taskRow({ formSchema: { fields: [{ name: 'street', label: 'Street', required: true }] } }),
+    }))
+    render(<PortalTaskDetailPage params={{ orgSlug: 'acme', id: 'task-1' }} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete task' }))
+    expect(screen.getByRole('alert')).toHaveFocus()
+    expect(screen.getByRole('alert')).toHaveTextContent('Street is required.')
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Use home' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  test.each([
+    [400, { invalidFields: ['staffId'] }, 'Check your answers and try again.'],
+    [400, { code: 'UNKNOWN_DECISION' }, 'This choice is no longer available. Reload the task and choose again.'],
+    [409, { guardId: 'staffId' }, 'This task cannot be completed yet because a precondition is not met.'],
+    [404, {}, 'Task not available'],
+    [500, {}, 'Could not submit this task.'],
+  ] as const)('maps a %s response to safe local text', async (status, details, message) => {
+    mockApiCall.mockResolvedValueOnce(detailResponse()).mockResolvedValueOnce({
+      ok: false, status, result: { ok: false, error: 'internal actor', ...details },
+    })
+    render(<PortalTaskDetailPage params={{ orgSlug: 'acme', id: 'task-1' }} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete task' }))
+    expect(await screen.findByText(message)).toBeTruthy()
+    expect(document.body).not.toHaveTextContent(/internal actor|staffId/)
+    expect(mockPush).not.toHaveBeenCalled()
   })
 
   test('an unknown formKey degrades to the built-in form WITH a visible notice', async () => {

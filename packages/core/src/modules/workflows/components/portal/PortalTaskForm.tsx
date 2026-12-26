@@ -28,13 +28,19 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { normalizeTaskFormSchema, readRequiredFormFields } from '../../lib/task-form-schema'
+import { normalizeTaskFormSchema } from '../../lib/task-form-schema'
 import { resolveTaskForm } from '../../lib/task-form-registry'
 import type { JsonSchemaField } from '../../data/types'
 
 export type PortalTaskFormValue = string | number | boolean
 
 export type PortalTaskDecision = { id: string; label: string }
+
+export type PortalTaskFieldErrors = {
+  kind: 'required' | 'invalid'
+  names: string[]
+  focus: boolean
+}
 
 export type PortalTaskFormProps = {
   taskId: string
@@ -46,6 +52,7 @@ export type PortalTaskFormProps = {
   values: Record<string, PortalTaskFormValue>
   comments: string
   submitting: boolean
+  fieldErrors?: PortalTaskFieldErrors | null
   onFieldChange: (name: string, value: PortalTaskFormValue) => void
   onValuesChange: (values: Record<string, PortalTaskFormValue>) => void
   onCommentsChange: (value: string) => void
@@ -74,6 +81,7 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
     values,
     comments,
     submitting,
+    fieldErrors,
     onFieldChange,
     onValuesChange,
     onCommentsChange,
@@ -81,24 +89,44 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
   } = props
 
   const schema = React.useMemo(() => normalizeTaskFormSchema(formSchema), [formSchema])
-  const required = React.useMemo(() => readRequiredFormFields(formSchema), [formSchema])
+  const required = schema?.required ?? []
   const resolution = React.useMemo(() => resolveTaskForm(formKey), [formKey])
+  const formRef = React.useRef<HTMLFormElement>(null)
+  const errorPrefix = React.useId()
+
+  React.useEffect(() => {
+    if (!fieldErrors?.focus || submitting) return
+    formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-portal-form-error]')?.focus()
+  }, [fieldErrors, submitting])
 
   const handleSubmit = React.useCallback(
     (event: React.FormEvent) => {
       event.preventDefault()
       // A step that offers named outcomes must not also offer an unnamed one, or
       // the recorded decision becomes optional.
-      if (decisions.length === 0) onSubmit()
+      if (!submitting && decisions.length === 0) onSubmit()
     },
-    [decisions.length, onSubmit],
+    [decisions.length, onSubmit, submitting],
   )
 
-  const renderField = (name: string, field: JsonSchemaField) => {
+  const validationMessage = (label: string) => fieldErrors?.kind === 'required'
+    ? t('workflows.tasks.detail.validation.requiredField', '{field} is required.', { field: label })
+    : t('workflows.portal.tasks.form.invalidField', 'Check the value for {field}.', { field: label })
+
+  const renderField = (name: string, field: JsonSchemaField, index: number) => {
     const label = field.title || name
     const isRequired = required.includes(name)
     const raw = values[name]
     const options = Array.isArray(field.enum) ? field.enum : null
+    const errorId = fieldErrors?.names.includes(name) ? `${errorPrefix}-error-${index}` : undefined
+    const accessibility = {
+      'aria-required': isRequired || undefined,
+      'aria-invalid': errorId ? true : undefined,
+      'aria-describedby': errorId,
+    }
+    const error = errorId ? (
+      <p role="alert" id={errorId} className="text-sm text-status-error-text">{validationMessage(label)}</p>
+    ) : null
 
     if (options?.length) {
       return (
@@ -112,7 +140,7 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
             onValueChange={(value) => onFieldChange(name, value)}
             disabled={submitting}
           >
-            <SelectTrigger id={name} className="w-full">
+            <SelectTrigger id={name} className="w-full" {...accessibility}>
               <SelectValue placeholder={t('workflows.portal.tasks.form.select', 'Select…')} />
             </SelectTrigger>
             <SelectContent>
@@ -123,6 +151,7 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
               ))}
             </SelectContent>
           </Select>
+          {error}
           {field.description ? (
             <p className="text-sm text-muted-foreground">{field.description}</p>
           ) : null}
@@ -135,18 +164,22 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
         <div key={name} className="flex items-start gap-3">
           <Checkbox
             id={name}
+            {...accessibility}
             checked={raw === true}
             onCheckedChange={(checked) => onFieldChange(name, checked === true)}
             disabled={submitting}
             className="mt-0.5"
           />
-          <Label htmlFor={name} className="font-normal">
-            {label}
-            <RequiredMark required={isRequired} />
-            {field.description ? (
-              <span className="mt-0.5 block text-sm text-muted-foreground">{field.description}</span>
-            ) : null}
-          </Label>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor={name} className="font-normal">
+              {label}
+              <RequiredMark required={isRequired} />
+              {field.description ? (
+                <span className="mt-0.5 block text-sm text-muted-foreground">{field.description}</span>
+              ) : null}
+            </Label>
+            {error}
+          </div>
         </div>
       )
     }
@@ -162,6 +195,7 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
         {isLongText ? (
           <Textarea
             id={name}
+            {...accessibility}
             value={typeof raw === 'boolean' ? '' : (raw ?? '')}
             onChange={(event) => onFieldChange(name, event.target.value)}
             disabled={submitting}
@@ -170,6 +204,7 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
         ) : (
           <Input
             id={name}
+            {...accessibility}
             type={field.type === 'number' || field.type === 'integer' ? 'number' : 'text'}
             value={typeof raw === 'boolean' ? '' : (raw ?? '')}
             onChange={(event) =>
@@ -183,6 +218,7 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
             disabled={submitting}
           />
         )}
+        {error}
         {field.description && !isLongText ? (
           <p className="text-sm text-muted-foreground">{field.description}</p>
         ) : null}
@@ -194,7 +230,7 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
   const fieldNames = Object.keys(properties)
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-6">
+    <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-6">
       {resolution.kind === 'missing' ? (
         // The author asked for a renderer nobody loaded. Falling back silently
         // would render a form that is not the one they designed, and the person
@@ -208,6 +244,14 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
             'This task asks for the "{formKey}" form, which is not available here. The standard form is shown instead.',
             { formKey: resolution.formKey },
           )}
+        </div>
+      ) : null}
+
+      {resolution.kind === 'registered' && fieldErrors ? (
+        <div role="alert" tabIndex={-1} data-portal-form-error className="text-sm text-status-error-text">
+          {fieldNames.filter(name => fieldErrors.names.includes(name)).map(name => (
+            <p key={name}>{validationMessage(properties[name]?.title || name)}</p>
+          ))}
         </div>
       ) : null}
 
@@ -228,7 +272,7 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
       ) : (
         <div className="flex flex-col gap-5">
           {fieldNames.length > 0 ? (
-            fieldNames.map((name) => renderField(name, properties[name] as JsonSchemaField))
+            fieldNames.map((name, index) => renderField(name, properties[name] as JsonSchemaField, index))
           ) : (
             <p className="text-sm text-muted-foreground">
               {t(
