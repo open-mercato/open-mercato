@@ -420,6 +420,7 @@ Command rules:
 - `wms.locations.delete` (and the undo of `wms.locations.create`): refused with `409 location_has_children` while any non-deleted child location references it as `parent`
 - `wms.locations.delete` (and the undo of `wms.locations.create`): refused with `409 location_has_stock` while any live balance in the location has non-zero on-hand, reserved or allocated quantity; checked after the child-location check, under the same locks
 - `wms.locations.update`: refused with `409 location_has_children` or `409 location_has_stock` when moving a location with live children or live stock to another warehouse, with `422 location_parent_warehouse_mismatch` when `parentId` belongs to another warehouse, and with `422 location_parent_cycle` when `parentId` is the location itself or one of its descendants; undoing a location update or archive restores the location at the root instead of closing a loop
+- `wms.lots.update` (and its undo): refused with `409 lot_variant_in_use` when `catalogVariantId` changes while any non-deleted balance, reservation or movement in the same tenant and organization references the lot
 - `wms.inventory.receive`, `wms.inventory.move` (target), `wms.inventory.adjust` (`delta > 0`) and `wms.inventory.cycleCount` (positive variance): refused with `422 inactive_location` when the location has `isActive: false`; checked after the idempotent-replay lookup
 
 ### Catalog Integration Contracts
@@ -518,6 +519,7 @@ UI patterns:
 - `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_children` or `409 location_moved`, and `PUT /api/wms/locations` can return `409 location_moved` (added 2026-12-12); existing orphaned child pointers are not repaired.
 - `DELETE /api/wms/locations` and the undo of a location create can also return `409 location_has_stock`; `PUT /api/wms/locations` can return `409 location_has_children`, `409 location_has_stock`, `422 location_parent_warehouse_mismatch`, or `422 location_parent_cycle`; undo of a location update or archive re-roots the location instead of closing a loop (added 2026-12-16); pre-existing loops or archived stocked locations are not repaired.
 - `POST /api/wms/inventory/receive`, `/move`, `/adjust` and `/cycle-count` return `422 inactive_location` when the write would add stock to an inactive location (added 2026-12-16); stock already in such a location can still be moved out or adjusted down.
+- `PUT /api/wms/lots` and the undo of a lot update can return `409 lot_variant_in_use` when the variant of a lot that is already referenced by stock, reservations or movements would change (added 2026-12-24); lots moved earlier are not repaired.
 - If current product forms already show placeholder inventory flags, WMS becomes the owner of the data behind those flags via injected UI and command-backed APIs rather than direct catalog schema mutation.
 
 ## Implementation Plan
@@ -616,6 +618,7 @@ Apply requests with a repeated row number receive HTTP 400 before any adjustment
 | TC-WMS-IMPORT-SEP-001 | API/UI | Validate quoted semicolon CSV and apply a UTF-8 upload through the Polish import dialog | six columns map, one row posts, and the balance reflects the imported quantity |
 | TC-WMS-IMPORT-RETRY-001 | UI/API | Download the import template, upload a comma file, and retry after a location moves during the batch | partial apply stays open, revalidation keeps the original batch ID, and each movement and balance change occurs once |
 | TC-WMS-INACTIVE-LOC-001 | API/UI | Receive, move in, positive adjust and a raising cycle count into an inactive location | each returns `422 inactive_location` and on-hand is unchanged; moving out and a negative adjust still work; the Move dialog shows the translated message |
+| TC-WMS-LOT-VARIANT-001 | API | Change the variant of a lot with stock, of the same lot after its stock is adjusted back to zero, and of an unused lot | the first two return `409 lot_variant_in_use` and the lot keeps its variant; the unused lot moves |
 
 ### Unit Coverage
 
@@ -713,6 +716,10 @@ None.
 - **Fully compliant**: Approved — ready for implementation
 
 ## Changelog
+
+### 2026-12-24
+
+- Changing a lot's variant after stock was recorded against it left the balance, reservation and movement rows on the old variant and freed the lot number for a duplicate lot. `wms.lots.update` and its undo now refuse the change with `409 lot_variant_in_use`. Coverage: `configuration.lotVariantInUse.test.ts`, `TC-WMS-LOT-VARIANT-001`.
 
 ### 2026-12-18
 

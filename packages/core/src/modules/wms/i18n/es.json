@@ -1324,6 +1324,7 @@
   "wms.validation.location.parentCycle": "Una ubicación no puede colocarse bajo sí misma ni bajo una de sus propias ubicaciones hijas.",
   "wms.validation.location.parentWarehouseMismatch": "La ubicación padre debe pertenecer al mismo almacén.",
   "wms.validation.lot.deleteHasStock": "Este lote todavía tiene inventario. Libera sus reservas y asignaciones y luego mueve o ajusta su stock a cero antes de eliminarlo.",
+  "wms.validation.lot.variantInUse": "Este lote ya tiene stock, reservas o movimientos registrados para su variante, por lo que su variante ya no se puede cambiar.",
   "wms.validation.warehouse.deleteHasStock": "Este almacén todavía tiene inventario. Libera sus reservas y asignaciones y luego ajusta su stock a cero antes de archivarlo.",
   "wms.validation.warehouse.inactivePrimary": "Los almacenes inactivos no pueden marcarse como principal.",
   "wms.validation.warehouse.primaryConflict": "Otro almacén acaba de establecerse como principal para esta organización. Vuelve a intentarlo.",

@@ -59,6 +59,8 @@ import {
   InventoryBalance,
   InventoryLot,
   type InventoryLotStatus,
+  InventoryMovement,
+  InventoryReservation,
   ProductInventoryProfile,
   type InventoryStrategy,
   Warehouse,
@@ -745,6 +747,25 @@ async function assertLotHasNoStock(em: EntityManager, lot: Pick<InventoryLot, 'i
     ),
     code: 'lot_has_stock',
   })
+}
+
+async function assertLotVariantNotInUse(
+  em: EntityManager,
+  lot: Pick<InventoryLot, 'id' | 'tenantId' | 'organizationId'>,
+): Promise<void> {
+  const scope = { tenantId: lot.tenantId, organizationId: lot.organizationId }
+  const where = { lot: lot.id, tenantId: lot.tenantId, organizationId: lot.organizationId, deletedAt: null }
+  const inUse =
+    (await findOneWithDecryption(em, InventoryBalance, where, { fields: ['id'] }, scope)) ||
+    (await findOneWithDecryption(em, InventoryReservation, where, { fields: ['id'] }, scope)) ||
+    (await findOneWithDecryption(em, InventoryMovement, where, { fields: ['id'] }, scope))
+  if (!inUse) return
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.lot.variantInUse',
+    'This lot already has stock, reservations or movements recorded for its variant, so its variant can no longer be changed.',
+  )
+  throw new CrudHttpError(409, { error: message, code: 'lot_variant_in_use', fieldErrors: { catalogVariantId: message } })
 }
 
 async function assertLocationHasNoStockOutsideWarehouse(
@@ -2495,6 +2516,9 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
         expiresAt: patchedOrStoredDate(parsed.expiresAt, lot.expiresAt),
       })
     }
+    if (parsed.catalogVariantId !== undefined && parsed.catalogVariantId.toLowerCase() !== lot.catalogVariantId.toLowerCase()) {
+      await assertLotVariantNotInUse(em, lot)
+    }
     const nextVariantId = parsed.catalogVariantId ?? lot.catalogVariantId
     const nextLotNumber = parsed.lotNumber ?? lot.lotNumber
     if (
@@ -2578,6 +2602,9 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
     } else {
       ensureTenantScope(ctx, before.tenantId)
       ensureOrganizationScope(ctx, before.organizationId)
+      if (before.catalogVariantId.toLowerCase() !== record.catalogVariantId.toLowerCase()) {
+        await assertLotVariantNotInUse(em, record)
+      }
       restoreInventoryLotFromSnapshot(em, before, record)
     }
     await em.flush()

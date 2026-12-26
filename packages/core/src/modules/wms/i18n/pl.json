@@ -1324,6 +1324,7 @@
   "wms.validation.location.parentCycle": "Lokalizacji nie można umieścić pod nią samą ani pod jedną z jej lokalizacji podrzędnych.",
   "wms.validation.location.parentWarehouseMismatch": "Lokalizacja nadrzędna musi należeć do tego samego magazynu.",
   "wms.validation.lot.deleteHasStock": "Ta partia nadal zawiera zapasy. Zwolnij jej rezerwacje i alokacje, a następnie przenieś lub skoryguj stan do zera przed jej usunięciem.",
+  "wms.validation.lot.variantInUse": "Ta partia ma już zapisane zapasy, rezerwacje lub ruchy dla swojego wariantu, więc nie można już zmienić jej wariantu.",
   "wms.validation.warehouse.deleteHasStock": "Ten magazyn nadal zawiera zapasy. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed archiwizacją.",
   "wms.validation.warehouse.inactivePrimary": "Nieaktywne magazyny nie mogą być oznaczone jako główne.",
   "wms.validation.warehouse.primaryConflict": "Inny magazyn został właśnie oznaczony jako główny dla tej organizacji. Spróbuj ponownie.",

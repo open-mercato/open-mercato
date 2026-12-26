@@ -1324,6 +1324,7 @@
   "wms.validation.location.parentCycle": "A location cannot be placed under itself or one of its own child locations.",
   "wms.validation.location.parentWarehouseMismatch": "Parent location must belong to the same warehouse.",
   "wms.validation.lot.deleteHasStock": "This lot still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before deleting it.",
+  "wms.validation.lot.variantInUse": "This lot already has stock, reservations or movements recorded for its variant, so its variant can no longer be changed.",
   "wms.validation.warehouse.deleteHasStock": "This warehouse still holds inventory. Release its reservations and allocations, then adjust its stock to zero before archiving it.",
   "wms.validation.warehouse.inactivePrimary": "Inactive warehouses cannot be marked as primary.",
   "wms.validation.warehouse.primaryConflict": "Another warehouse was just set as primary for this organization. Please retry.",
