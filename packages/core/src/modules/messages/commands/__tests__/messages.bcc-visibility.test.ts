@@ -364,6 +364,65 @@ describe('messages commands — BCC broadcast and replyAll isolation (#13961)', 
     expect(createdRecipients.map((row) => row.recipientUserId)).not.toContain(bccUserId)
   })
 
+  it('prefers non-BCC recipients when the original author replies without replyAll', async () => {
+    const command = mockRegisteredCommands.get('messages.messages.reply')!
+    const original = {
+      id: messageId,
+      threadId: messageId,
+      senderUserId,
+      type: 'default',
+      visibility: 'internal',
+      sourceEntityType: null,
+      sourceEntityId: null,
+      externalEmail: null,
+      externalName: null,
+      subject: 'Original',
+      body: 'Body',
+      bodyFormat: 'text',
+      priority: 'normal',
+      status: 'sent',
+      isDraft: false,
+      sentAt: new Date('2026-12-20T10:00:00Z'),
+      tenantId,
+      organizationId,
+      deletedAt: null,
+    } as Message
+    const emFork = {
+      findOne: jest.fn(async () => null),
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === MessageRecipient) {
+          return [
+            { messageId, recipientUserId: bccUserId, recipientType: 'bcc', deletedAt: null },
+            { messageId, recipientUserId: toUserId, recipientType: 'to', deletedAt: null },
+          ]
+        }
+        return []
+      }),
+      transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb({
+        create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({
+          id: '88888888-8888-4888-8888-888888888888',
+          ...data,
+        })),
+        persist: jest.fn(() => ({ flush: jest.fn(async () => {}) })),
+        flush: jest.fn(async () => {}),
+      })),
+    }
+    findOneWithDecryptionMock.mockResolvedValue(original)
+    const { container } = buildContainer(emFork)
+
+    const result = await command.execute({
+      messageId,
+      body: 'Follow-up from sender',
+      replyAll: false,
+      sendViaEmail: false,
+      tenantId,
+      organizationId,
+      userId: senderUserId,
+    }, { container, auth: { sub: senderUserId, tenantId } }) as { recipientUserIds: string[] }
+
+    expect(result.recipientUserIds).toEqual([toUserId])
+  })
+
   it('omits BCC recipients from messages.message.deleted global broadcast on sender delete and compose undo', async () => {
     const deleteCommand = mockRegisteredCommands.get('messages.messages.delete_for_actor')!
     const message = {

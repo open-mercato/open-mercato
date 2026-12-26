@@ -477,7 +477,9 @@ const messageChannelEnricher: ResponseEnricher<
       const isAuthor = participantMessageIdSet.get(r.id) === true && link.direction !== 'inbound'
       const payloadEnrichment: ChannelPayloadEnrichment = {
         channelContentType: link.channelContentType ?? null,
-        channelPayload: link.channelPayload ?? null,
+        channelPayload: isAuthor
+          ? link.channelPayload ?? null
+          : redactBcc(link.channelPayload ?? null),
         interactiveState: link.interactiveState ?? null,
         channelMetadata: isAuthor
           ? link.channelMetadata ?? null

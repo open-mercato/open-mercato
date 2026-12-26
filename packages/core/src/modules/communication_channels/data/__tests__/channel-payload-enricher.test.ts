@@ -208,13 +208,19 @@ describe('communication_channels message-channel-payload enricher', () => {
       findWithDecryptionMock.mockResolvedValue([{
         ...legacyLink(),
         direction: 'inbound',
+        channelPayload: { text: 'Hi', bcc: [{ address: 'payload-bcc@example.com' }] },
       }])
 
       const out = await enrichOne({ id: 'msg-bcc' }, 'user-1')
-      const payload = out._channelPayload as { channelMetadata: Record<string, unknown> }
+      const payload = out._channelPayload as {
+        channelMetadata: Record<string, unknown>
+        channelPayload: Record<string, unknown>
+      }
 
       expect(payload.channelMetadata).toEqual({ to: ['a@example.com'], cc: ['c@example.com'], subject: 'Quote' })
+      expect(payload.channelPayload).toEqual({ text: 'Hi' })
       expect(JSON.stringify(out)).not.toContain('hidden@example.com')
+      expect(JSON.stringify(out)).not.toContain('payload-bcc@example.com')
     })
   })
 })

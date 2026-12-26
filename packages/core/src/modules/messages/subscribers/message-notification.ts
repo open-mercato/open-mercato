@@ -191,6 +191,7 @@ async function resolveNotificationRecipientUserIds(
 ): Promise<string[]> {
   const recipientIds = new Set(payload.recipientUserIds)
   try {
+    // Forked so subscriber reads never share the caller's Unit of Work.
     const em = ctx.resolve<EntityManager>('em')?.fork()
     if (em && typeof em.find === 'function') {
       const bccRecipients = await em.find(MessageRecipient, {

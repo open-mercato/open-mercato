@@ -1333,11 +1333,11 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       } else if (!isOriginalAuthor && !originalSenderIsTechnical) {
         if (isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
       } else if (isOriginalAuthor) {
-        for (const recipient of originalRecipients) {
-          if (isReplyRecipient(recipient.recipientUserId)) {
-            recipientIds.add(recipient.recipientUserId)
-            break
-          }
+        const preferredRecipient = originalRecipients.find(
+          (recipient) => recipient.recipientType !== 'bcc' && isReplyRecipient(recipient.recipientUserId),
+        ) ?? originalRecipients.find((recipient) => isReplyRecipient(recipient.recipientUserId))
+        if (preferredRecipient) {
+          recipientIds.add(preferredRecipient.recipientUserId)
         }
       }
 

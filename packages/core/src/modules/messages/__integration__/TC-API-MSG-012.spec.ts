@@ -110,9 +110,11 @@ test.describe('TC-API-MSG-012: CC and BCC Recipients', () => {
       const employeeUserId = decodeJwtSubject(employeeToken);
       const superadminUserId = decodeJwtSubject(superadminToken);
 
-      const superadminEmail = (JSON.parse(
+      const superadminJwt = JSON.parse(
         Buffer.from(superadminToken.split('.')[1], 'base64url').toString('utf8'),
-      ) as { email?: string }).email;
+      ) as { email?: string };
+      const superadminEmail = superadminJwt.email ?? 'superadmin@acme.com';
+      expect(superadminEmail).toBeTruthy();
 
       const timestamp = Date.now();
       const subject = `QA TC-API-MSG-012 BCC ${timestamp}`;
