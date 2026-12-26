@@ -27,6 +27,7 @@ import { transactionNotFound } from './transaction-not-found'
 import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransaction } from '../data/entities'
 import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, type ManualGatewayAction } from './status-machine'
 import { emitPaymentGatewayEvent } from '../events'
+import { mergeSanitizedWebhookMetadata } from './metadata-sanitizer'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
 import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
 import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse, storeReconciliationState } from './reconciliation'
@@ -997,7 +998,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         if (applies || !recoverableFailure) {
           if (update.providerStatus) locked.gatewayStatus = update.providerStatus
           if (update.providerData) {
-            locked.gatewayMetadata = { ...readGatewayMetadata(locked.gatewayMetadata), ...update.providerData }
+            locked.gatewayMetadata = mergeSanitizedWebhookMetadata(locked.gatewayMetadata, update.providerData)
           }
         }
         if (update.webhookEvent) {

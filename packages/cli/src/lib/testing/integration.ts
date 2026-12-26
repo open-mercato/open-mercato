@@ -264,6 +264,7 @@ type EphemeralEnvironmentState = {
   ownerPid?: number
   logPath?: string
   superadminPassword?: string
+  jwtSecret?: string
 }
 
 type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'captureScreenshots' | 'workers' | 'retries'> & {
@@ -336,6 +337,30 @@ export function buildEphemeralInitializationEnvironment(environment: NodeJS.Proc
     ...(isPreview ? {} : { SELF_SERVICE_ONBOARDING_ENABLED: 'false' }),
     OM_MODULE_RESOURCE_USAGE_DIR: environment.OM_MODULE_RESOURCE_USAGE_DIR?.trim()
       || path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-initialize-module-resource-usage'),
+  }
+}
+
+export const RESEND_STUB_TEST_API_KEY = 're_stub_open-mercato-integration'
+export const RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET = 'whsec_b3Blbi1tZXJjYXRvLWludGVncmF0aW9uLXJlc2VuZC13ZWJob29rLXNlY3JldA=='
+
+/**
+ * Test-only Resend settings (spec `2026-10-25-inbox-ops-inbound-attachments.md`): every Resend SDK
+ * client of the app, its workers and the Playwright process talks to the `example` module's stub
+ * at `<baseUrl>/api/example/resend-stub` instead of api.resend.com. The values are fixed, never
+ * inherited, so a developer's real `RESEND_API_KEY` can never reach an ephemeral environment.
+ * `INBOX_OPS_ATTACHMENTS_ALLOW_UNGUARDED_READERS` is the D19 opt-out, honored only next to
+ * `OM_ENABLE_RESEND_STUB`, because enterprise CI enables `agent_orchestrator`.
+ * A preview deployment (`OM_PREVIEW_DEPLOYMENT`) gets none of them, like every other test-only
+ * flag: the stub key and signing secret are published, and the operator's `RESEND_*` must win.
+ */
+export function buildResendStubEnvironment(baseUrl: string, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (isPreviewDeploymentEnvironment(env)) return {}
+  return {
+    OM_ENABLE_RESEND_STUB: 'true',
+    INBOX_OPS_ATTACHMENTS_ALLOW_UNGUARDED_READERS: 'true',
+    RESEND_BASE_URL: `${baseUrl.replace(/\/+$/, '')}/api/example/resend-stub`,
+    RESEND_API_KEY: RESEND_STUB_TEST_API_KEY,
+    RESEND_WEBHOOK_SIGNING_SECRET: RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET,
   }
 }
 
@@ -744,6 +769,7 @@ const BUILD_SHAPING_ENV_KEYS = [
   'OM_ENABLE_ENTERPRISE_MODULES_SECURITY',
   'OM_ENABLE_ENTERPRISE_MODULES_AGENTS',
   'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
+  'OM_ENABLE_ENTERPRISE_MODULES_APM',
   'OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT',
   'OM_ENABLE_MARKETING_AUTOMATION',
   'OM_ENABLE_STORAGE_S3',
@@ -2130,9 +2156,13 @@ export async function writeEphemeralEnvironmentState(input: {
   ownerPid?: number
   logPath?: string
   superadminPassword?: string
+  jwtSecret?: string
 }): Promise<void> {
   const providedTenantKey = input.tenantEncryptionKey?.trim()
   const providedFormsKey = input.formsEncryptionMasterKey?.trim()
+  const providedJwtSecret = !isPreviewDeploymentEnvironment() && input.jwtSecret?.trim()
+    ? input.jwtSecret
+    : undefined
   const generatedKeys =
     !providedTenantKey || !providedFormsKey
       ? generateEphemeralEncryptionKeys()
@@ -2150,6 +2180,7 @@ export async function writeEphemeralEnvironmentState(input: {
     superadminPassword: input.superadminPassword ?? resolveEphemeralSuperadminPassword(),
     tenantEncryptionKey: providedTenantKey || generatedKeys!.tenantEncryptionKey,
     formsEncryptionMasterKey: providedFormsKey || generatedKeys!.formsEncryptionMasterKey,
+    ...(providedJwtSecret !== undefined ? { jwtSecret: providedJwtSecret } : {}),
     ...(typeof input.ownerPid === 'number' && Number.isInteger(input.ownerPid) && input.ownerPid > 0
       ? { ownerPid: input.ownerPid }
       : {}),
@@ -2236,6 +2267,12 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     typeof record.ownerPid === 'number' && Number.isInteger(record.ownerPid) && record.ownerPid > 0
       ? record.ownerPid
       : undefined
+  const jwtSecret =
+    !isPreviewDeploymentEnvironment() &&
+    typeof record.jwtSecret === 'string' &&
+    record.jwtSecret.trim().length > 0
+      ? record.jwtSecret
+      : undefined
   const logPath = typeof record.logPath === 'string' && record.logPath.length > 0 ? record.logPath : undefined
 
   return {
@@ -2251,6 +2288,7 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     superadminPassword: typeof record.superadminPassword === 'string' && record.superadminPassword.length > 0
       ? record.superadminPassword
       : undefined,
+    ...(jwtSecret !== undefined ? { jwtSecret } : {}),
     ...(tenantEncryptionKey !== undefined ? { tenantEncryptionKey } : {}),
     ...(formsEncryptionMasterKey !== undefined ? { formsEncryptionMasterKey } : {}),
     ...(ownerPid !== undefined ? { ownerPid } : {}),
@@ -3067,6 +3105,7 @@ function buildReusableEnvironment(
   captureScreenshots: boolean,
   superadminPassword: string,
   encryptionKeys: EphemeralEncryptionKeys,
+  jwtSecret?: string,
 ): NodeJS.ProcessEnv {
   const isPreview = isPreviewDeploymentEnvironment()
   const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
@@ -3087,7 +3126,7 @@ function buildReusableEnvironment(
       // stale CRUD response until the TTL (TC-CRM-028/079, TC-SX-001).
       CACHE_STRATEGY: 'sqlite',
       CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
-      JWT_SECRET: resolveEphemeralJwtSecret(),
+      JWT_SECRET: !isPreview && jwtSecret ? jwtSecret : resolveEphemeralJwtSecret(),
       OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
         'OM_SECURITY_MFA_SETUP_SECRET',
         'om-ephemeral-integration-mfa-setup-secret',
@@ -3179,6 +3218,7 @@ function buildReusableEnvironment(
         'MOCK_INBOUND_WEBHOOK_SECRET',
         'open-mercato-mock-dev-inbound-webhook-secret',
       ),
+      ...buildResendStubEnvironment(baseUrl),
       NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
       CI: 'true',
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: encryptionKeys.tenantEncryptionKey,
@@ -3285,6 +3325,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       state.captureScreenshots,
       state.superadminPassword,
       storedEncryptionKeys,
+      state.jwtSecret,
     ),
     ownedByCurrentProcess: false,
     stop: async () => {},
@@ -4978,6 +5019,11 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         'OM_HUB_OAUTH_STATE_KEY',
         'om-ephemeral-integration-oauth-state-key',
       ),
+      // Resend stub for the inbox_ops inbound-attachment specs. Side effect: with RESEND_API_KEY
+      // set, the inbox reply send route leaves its "not configured" branch and stops at
+      // OM_TEST_MODE ("delivery disabled"); channel_resend seeds nothing because
+      // SYSTEM_EMAIL_PROVIDER is `__test_seed__`. Keep in sync with the Playwright block above.
+      ...buildResendStubEnvironment(applicationBaseUrl),
       NEXT_PUBLIC_UMES_DEVTOOLS: 'true',
       CI: 'true',
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: encryptionKeys.tenantEncryptionKey,
@@ -5285,6 +5331,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         ownerPid: process.pid,
         logPath: process.env[DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR]?.trim() || undefined,
         superadminPassword: commandEnvironment.OM_INIT_SUPERADMIN_PASSWORD,
+        jwtSecret: isPreview ? undefined : commandEnvironment.JWT_SECRET,
       })
       return {
         baseUrl: applicationBaseUrl,

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 import { Loader2, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -191,7 +192,7 @@ export function AddressTiles<C = unknown>({
   t,
   emptyLabel,
   isSubmitting = false,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   gridClassName = 'grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-2 sm:gap-4',
   hideAddButton = false,
   onAddActionChange,
@@ -207,6 +208,7 @@ export function AddressTiles<C = unknown>({
   formatContext,
   customFields,
 }: AddressTilesProps<C>) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const scopeVersion = useOrganizationScopeVersion()
   const [isFormOpen, setIsFormOpen] = React.useState(false)
   const [editingId, setEditingId] = React.useState<string | null>(null)
@@ -329,7 +331,14 @@ export function AddressTiles<C = unknown>({
     setIsFormOpen(false)
   }, [resetForm])
 
+  React.useEffect(() => {
+    if (!readOnly || !isFormOpen) return
+    resetForm()
+    setIsFormOpen(false)
+  }, [isFormOpen, readOnly, resetForm])
+
   const handleEdit = React.useCallback((value: AddressValue) => {
+    if (readOnly) return
     resetCustomValues(value.customValues ?? {})
     setDraft({
       name: value.name ?? '',
@@ -353,7 +362,7 @@ export function AddressTiles<C = unknown>({
     setIsFormOpen(true)
     setFieldErrors({})
     setGeneralError(null)
-  }, [resetCustomValues])
+  }, [readOnly, resetCustomValues])
 
   const validate = React.useCallback((): boolean => {
     const errors: Partial<Record<DraftFieldKey, string>> = {}
@@ -455,7 +464,7 @@ export function AddressTiles<C = unknown>({
 
   const handleDelete = React.useCallback(
     async (id: string) => {
-      if (!onDelete) return
+      if (readOnly || !onDelete) return
       setDeletingId(id)
       try {
         await onDelete(id)
@@ -473,7 +482,7 @@ export function AddressTiles<C = unknown>({
         setDeletingId(null)
       }
     },
-    [editingId, label, onDelete, resetForm]
+    [editingId, label, onDelete, readOnly, resetForm]
   )
 
   const disableActions = saving || isSubmitting || deletingId !== null

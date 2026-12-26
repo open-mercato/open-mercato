@@ -9,7 +9,7 @@ import {
 
 /**
  * #8382: the deal detail page's InlineActivityComposer header row (title +
- * "Schedule"/"Save activity" buttons) did not wrap at narrow viewports. The
+ * "Schedule"/"Log call now" buttons) did not wrap at narrow viewports. The
  * Button primitive is `whitespace-nowrap shrink-0`, so the row's own
  * min-content width exceeded the 390px viewport and the excess painted
  * outside the card as scrollable overflow — `documentElement.scrollWidth`
@@ -43,7 +43,7 @@ test.describe('TC-8382: deal detail activity composer does not overflow at 390px
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/backend/customers/deals/${dealId}`, { waitUntil: 'domcontentloaded' })
 
-      const saveButton = page.getByRole('button', { name: /Save activity/i }).first()
+      const saveButton = page.getByRole('button', { name: /Log call now/i }).first()
       await expect(saveButton).toBeVisible({ timeout: 30_000 })
 
       const overflow = await page.evaluate(() => ({

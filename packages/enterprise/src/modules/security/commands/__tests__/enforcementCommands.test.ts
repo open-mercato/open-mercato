@@ -1,22 +1,53 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { EnforcementScope } from '../../data/entities'
+import { EnforcementAudience, EnforcementScope } from '../../data/entities'
 import '../createEnforcementPolicy'
 import '../updateEnforcementPolicy'
 import '../deleteEnforcementPolicy'
 
 function buildContext(opts: {
   auth: Record<string, unknown>
+  aclIsSuperAdmin?: boolean
+  featureOrganizations?: string[] | null
+  existingPolicy?: { id: string; audience?: string } | null
   createPolicy?: jest.Mock
   updatePolicy?: jest.Mock
   deletePolicy?: jest.Mock
 }) {
+  const organizations = opts.featureOrganizations === undefined ? null : opts.featureOrganizations
+  const em = {
+    find: jest.fn(async () => (organizations ?? []).map((id) => ({ id, ancestorIds: [] }))),
+  }
+  const resolveFeatureOrganizationAccess = jest.fn(async (_userId: string, required: readonly string[]) => (
+    organizations === null
+      ? {
+          unrestricted: true,
+          filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+            candidates.map((candidate) => candidate.id),
+        }
+      : {
+          unrestricted: false,
+          filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+            candidates
+              .filter((candidate) => organizations.includes(candidate.id))
+              .map((candidate) => candidate.id),
+        }
+  ))
   return {
     auth: opts.auth,
+    resolveFeatureOrganizationAccess,
     container: {
       resolve: (name: string) => {
+        if (name === 'rbacService') {
+          return {
+            loadAcl: async () => ({ isSuperAdmin: opts.aclIsSuperAdmin === true }),
+            resolveFeatureOrganizationAccess,
+          }
+        }
+        if (name === 'em') return em
         if (name === 'mfaEnforcementService') {
           return {
+            getPolicyById: async () => opts.existingPolicy ?? null,
             ...(opts.createPolicy ? { createPolicy: opts.createPolicy } : {}),
             ...(opts.updatePolicy ? { updatePolicy: opts.updatePolicy } : {}),
             ...(opts.deletePolicy ? { deletePolicy: opts.deletePolicy } : {}),
@@ -31,6 +62,28 @@ function buildContext(opts: {
 describe('security enforcement commands', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  test.each(['create', 'update', 'delete'] as const)('%s command does not elevate a raw superadmin hint when scoped RBAC denies it', async (action) => {
+    const handler = commandRegistry.get(`security.enforcement.${action}`)
+    const policyId = '55555555-5555-4555-8555-555555555555'
+    const service = jest.fn().mockResolvedValue({ id: policyId })
+    const context = buildContext({
+      auth: { sub: 'restricted-admin', tenantId: 'tenant-1', orgId: null, isSuperAdmin: true },
+      createPolicy: service,
+      updatePolicy: service,
+      deletePolicy: service,
+    })
+    const input = action === 'create'
+      ? { scope: EnforcementScope.PLATFORM, isEnforced: true }
+      : action === 'update'
+        ? { id: policyId, data: { isEnforced: true } }
+        : { id: policyId }
+
+    await handler!.execute(input, context)
+
+    expect(service).toHaveBeenCalledTimes(1)
+    expect(service.mock.calls[0].at(-1)).toMatchObject({ isSuperAdmin: false })
   })
 
   test('create command forwards a scope built from ctx.auth to the service', async () => {
@@ -62,8 +115,9 @@ describe('security enforcement commands', () => {
       'admin-1',
       {
         tenantId: '11111111-1111-4111-8111-111111111111',
-        organizationId: '22222222-2222-4222-8222-222222222222',
+        organizationId: null,
         isSuperAdmin: false,
+        allowedOrganizationIds: null,
       },
     )
   })
@@ -91,17 +145,18 @@ describe('security enforcement commands', () => {
     expect(createPolicy).toHaveBeenCalledWith(
       expect.any(Object),
       'admin-2',
-      { tenantId: '33333333-3333-4333-8333-333333333333', organizationId: null, isSuperAdmin: false },
+      { tenantId: '33333333-3333-4333-8333-333333333333', organizationId: null, isSuperAdmin: false, allowedOrganizationIds: null },
     )
   })
 
-  test('create command builds superadmin scope when ctx.auth.isSuperAdmin is true', async () => {
+  test('create command builds superadmin scope when scoped RBAC grants it', async () => {
     const handler = commandRegistry.get('security.enforcement.create')
     const createPolicy = jest.fn().mockResolvedValue({ id: 'policy-3' })
 
     await handler!.execute(
       { scope: EnforcementScope.PLATFORM, isEnforced: true },
       buildContext({
+        aclIsSuperAdmin: true,
         auth: {
           sub: 'root-1',
           tenantId: null,
@@ -115,7 +170,7 @@ describe('security enforcement commands', () => {
     expect(createPolicy).toHaveBeenCalledWith(
       expect.any(Object),
       'root-1',
-      { tenantId: null, organizationId: null, isSuperAdmin: true },
+      { tenantId: null, organizationId: null, isSuperAdmin: true, allowedOrganizationIds: null },
     )
   })
 
@@ -194,8 +249,9 @@ describe('security enforcement commands', () => {
       'admin-1',
       {
         tenantId: '11111111-1111-4111-8111-111111111111',
-        organizationId: '22222222-2222-4222-8222-222222222222',
+        organizationId: null,
         isSuperAdmin: false,
+        allowedOrganizationIds: null,
       },
     )
   })
@@ -223,11 +279,11 @@ describe('security enforcement commands', () => {
       policyId,
       expect.any(Object),
       'admin-2',
-      { tenantId: '33333333-3333-4333-8333-333333333333', organizationId: null, isSuperAdmin: false },
+      { tenantId: '33333333-3333-4333-8333-333333333333', organizationId: null, isSuperAdmin: false, allowedOrganizationIds: null },
     )
   })
 
-  test('update command builds superadmin scope when ctx.auth.isSuperAdmin is true', async () => {
+  test('update command builds superadmin scope when scoped RBAC grants it', async () => {
     const handler = commandRegistry.get('security.enforcement.update')
     const updatePolicy = jest.fn().mockResolvedValue({ id: policyId })
 
@@ -237,6 +293,7 @@ describe('security enforcement commands', () => {
         data: { scope: EnforcementScope.PLATFORM, tenantId: null },
       },
       buildContext({
+        aclIsSuperAdmin: true,
         auth: {
           sub: 'root-1',
           tenantId: null,
@@ -251,7 +308,7 @@ describe('security enforcement commands', () => {
       policyId,
       expect.any(Object),
       'root-1',
-      { tenantId: null, organizationId: null, isSuperAdmin: true },
+      { tenantId: null, organizationId: null, isSuperAdmin: true, allowedOrganizationIds: null },
     )
   })
 
@@ -332,8 +389,9 @@ describe('security enforcement commands', () => {
     expect(deletePolicy).toHaveBeenCalledTimes(1)
     expect(deletePolicy).toHaveBeenCalledWith(policyId, {
       tenantId: '11111111-1111-4111-8111-111111111111',
-      organizationId: '22222222-2222-4222-8222-222222222222',
+      organizationId: null,
       isSuperAdmin: false,
+      allowedOrganizationIds: null,
     })
   })
 
@@ -356,16 +414,18 @@ describe('security enforcement commands', () => {
       tenantId: '33333333-3333-4333-8333-333333333333',
       organizationId: null,
       isSuperAdmin: false,
+      allowedOrganizationIds: null,
     })
   })
 
-  test('delete command builds superadmin scope when ctx.auth.isSuperAdmin is true', async () => {
+  test('delete command builds superadmin scope when scoped RBAC grants it', async () => {
     const handler = commandRegistry.get('security.enforcement.delete')
     const deletePolicy = jest.fn().mockResolvedValue(undefined)
 
     await handler!.execute(
       { id: policyId },
       buildContext({
+        aclIsSuperAdmin: true,
         auth: { sub: 'root-1', tenantId: null, orgId: null, isSuperAdmin: true },
         deletePolicy,
       }),
@@ -375,6 +435,7 @@ describe('security enforcement commands', () => {
       tenantId: null,
       organizationId: null,
       isSuperAdmin: true,
+      allowedOrganizationIds: null,
     })
   })
 
@@ -431,5 +492,38 @@ describe('security enforcement commands', () => {
       status: 400,
     })
     expect(deletePolicy).not.toHaveBeenCalled()
+  })
+
+  test.each(['create', 'update', 'delete'] as const)('%s command propagates restricted allowedOrganizationIds and queries portal feature sets for portal policies', async (action) => {
+    const handler = commandRegistry.get(`security.enforcement.${action}`)
+    const service = jest.fn().mockResolvedValue({ id: policyId })
+    const orgB = '66666666-6666-4666-8666-666666666666'
+    const tenantId = '11111111-1111-4111-8111-111111111111'
+    const context = buildContext({
+      auth: { sub: 'portal-admin', tenantId, orgId: orgB, isSuperAdmin: false },
+      featureOrganizations: [orgB],
+      existingPolicy: { id: policyId, audience: EnforcementAudience.PORTAL },
+      createPolicy: service,
+      updatePolicy: service,
+      deletePolicy: service,
+    })
+    const input = action === 'create'
+      ? { audience: EnforcementAudience.PORTAL, scope: EnforcementScope.ORGANISATION, tenantId, organizationId: orgB, isEnforced: false }
+      : action === 'update'
+        ? { id: policyId, data: { isEnforced: true } }
+        : { id: policyId }
+
+    await handler!.execute(input, context)
+
+    expect(service).toHaveBeenCalledTimes(1)
+    expect(service.mock.calls[0].at(-1)).toEqual({
+      tenantId,
+      organizationId: null,
+      isSuperAdmin: false,
+      allowedOrganizationIds: [orgB],
+    })
+    const resolveMock = (context as unknown as { resolveFeatureOrganizationAccess: jest.Mock }).resolveFeatureOrganizationAccess
+    expect(resolveMock).toHaveBeenCalledWith('portal-admin', ['security.admin.manage'], { tenantId })
+    expect(resolveMock).toHaveBeenCalledWith('portal-admin', ['security.portal_mfa.manage'], { tenantId })
   })
 })

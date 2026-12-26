@@ -4,10 +4,11 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CustomerUser, CustomerUserRole, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerUserRole, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { adminUpdateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runAdminMutation } from '@open-mercato/core/modules/customer_accounts/lib/adminMutation'
+import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 
 export const metadata = {}
 
@@ -32,23 +33,24 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
-  const user = await findOneWithDecryption(
+  const lookup = await findAdminScopedCustomerUser({
+    container,
+    auth,
+    request: req,
     em,
-    CustomerUser,
-    { id: params.id, tenantId: auth.tenantId, organizationId: auth.orgId, deletedAt: null } as any,
-    undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
-  )
-  if (!user) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.view'],
+  })
+  if (!lookup.ok) return lookup.response
+  const user = lookup.user
+  const userScope = { tenantId: user.tenantId, organizationId: user.organizationId }
 
   const userRoles = await findWithDecryption(
     em,
     CustomerUserRole,
     { user: user.id as any, deletedAt: null } as any,
     { populate: ['role'] },
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
+    userScope,
   )
   const roles = userRoles.map((ur) => ({
     id: (ur.role as any).id,
@@ -65,7 +67,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       expiresAt: { $gt: new Date() },
     } as any,
     { orderBy: { lastUsedAt: 'DESC' } },
-    { tenantId: auth.tenantId, organizationId: auth.orgId },
+    userScope,
   )
 
   const sessions = activeSessions.map((session) => ({
@@ -91,7 +93,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     customerEntityId: user.customerEntityId || null,
     personEntityId: user.personEntityId || null,
     createdAt: user.createdAt,
-    updatedAt: user.updatedAt || null,
+    updatedAt: user.updatedAt ?? user.createdAt ?? null,
     roles,
     sessions,
   })
@@ -122,8 +124,21 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     return NextResponse.json({ ok: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors }, { status: 400 })
   }
 
+  const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
+
+  const lookup = await findAdminScopedCustomerUser({
+    container,
+    auth,
+    request: req,
+    em,
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.manage'],
+    mutation: true,
+  })
+  if (!lookup.ok) return lookup.response
+
   return runAdminMutation({
-    req, container, auth, organizationId: auth.orgId,
+    req, container, auth, organizationId: lookup.user.organizationId,
     resourceKind: 'customer_accounts.user', operation: 'update', id: params.id,
     data: parsed.data, schema: adminUpdateUserSchema,
   })
@@ -142,8 +157,22 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
   }
 
+  const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
+
+  const lookup = await findAdminScopedCustomerUser({
+    container,
+    auth,
+    request: req,
+    em,
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.manage'],
+    mutation: true,
+    includePendingDeletionCleanup: true,
+  })
+  if (!lookup.ok) return lookup.response
+
   return runAdminMutation({
-    req, container, auth, organizationId: auth.orgId,
+    req, container, auth, organizationId: lookup.user.organizationId,
     resourceKind: 'customer_accounts.user', operation: 'delete', id: params.id,
   })
 }
@@ -151,6 +180,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 const roleSchema = z.object({ id: z.string().uuid(), name: z.string(), slug: z.string() })
 const userDetailSchema = z.object({
   id: z.string().uuid(),
+  organizationId: z.string().uuid().optional(),
   email: z.string(),
   displayName: z.string(),
   emailVerified: z.boolean(),

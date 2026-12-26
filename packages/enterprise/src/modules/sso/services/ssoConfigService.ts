@@ -9,6 +9,11 @@ import { SsoConfig, ScimToken, SsoDomainProof } from '../data/entities'
 import type { SsoConfigAdminCreateInput, SsoConfigAdminUpdateInput, SsoConfigListQuery } from '../data/validators'
 import { emitSsoEvent } from '../events'
 import { validateDomain, normalizeDomain, uniqueDomains, checkDomainLimit, MAX_DOMAINS_PER_CONFIG, type DomainValidationResult } from '../lib/domains'
+import {
+  normalizeClientIdForComparison,
+  normalizeIssuerForComparison,
+  requiresClientSecretReentry,
+} from '../lib/config-identity'
 import type { SsoProviderRegistry } from '../lib/registry'
 import { isBrandedSsoHttpError, type SsoErrorTranslation, type SsoErrorTranslationParams } from '../lib/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -257,11 +262,41 @@ export class SsoConfigService {
         throw new SsoConfigError('Cannot enable JIT provisioning while SCIM directory sync is active. Revoke all SCIM tokens first.', 409, { key: 'sso.errors.jitBlockedByScim' })
       }
 
+      const hasStoredSecret = typeof config.clientSecretEnc === 'string' && config.clientSecretEnc.length > 0
+      const hasNewClientSecret = typeof input.clientSecret === 'string' && input.clientSecret.trim().length > 0
+
+      if (requiresClientSecretReentry({
+        hasStoredSecret,
+        currentIssuer: config.issuer,
+        currentClientId: config.clientId,
+        nextIssuer: input.issuer,
+        nextClientId: input.clientId,
+      }) && !hasNewClientSecret) {
+        throw new SsoConfigError(
+          'Re-enter the client secret when changing the issuer URL or client ID.',
+          422,
+          { key: 'sso.errors.clientSecretRequiredOnIdentityChange' },
+        )
+      }
+
+      if (input.clientSecret !== undefined && !hasNewClientSecret) {
+        throw new SsoConfigError(
+          'Client secret cannot be blank.',
+          422,
+          { key: 'sso.errors.clientSecretEmpty' },
+        )
+      }
+
+      const issuerChanged = input.issuer !== undefined
+        && normalizeIssuerForComparison(input.issuer) !== normalizeIssuerForComparison(config.issuer)
+      const clientIdChanged = input.clientId !== undefined
+        && normalizeClientIdForComparison(input.clientId) !== normalizeClientIdForComparison(config.clientId)
+
       config.authorizationUserId = scope.actorUserId
       if (input.name !== undefined) config.name = input.name
       if (input.protocol !== undefined) config.protocol = input.protocol
-      if (input.issuer !== undefined) config.issuer = input.issuer
-      if (input.clientId !== undefined) config.clientId = input.clientId
+      if (input.issuer !== undefined && issuerChanged) config.issuer = input.issuer.trim()
+      if (input.clientId !== undefined && clientIdChanged) config.clientId = input.clientId
       if (input.jitEnabled !== undefined) config.jitEnabled = input.jitEnabled
       if (input.autoLinkByEmail !== undefined) config.autoLinkByEmail = input.autoLinkByEmail
       if (input.appRoleMappings !== undefined) config.appRoleMappings = input.appRoleMappings

@@ -38,6 +38,9 @@ import {
   registerEphemeralShutdownHandlers,
   createOnceAsync,
   withoutCoverageEnvironment,
+  buildResendStubEnvironment,
+  RESEND_STUB_TEST_API_KEY,
+  RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET,
   buildCoverageReportEnvironment,
   buildEphemeralAppBuildEnvironment,
 } from '../integration'
@@ -227,6 +230,7 @@ describe('integration cache and options', () => {
         path.join(projectRootDirectory, '.ai', 'qa', 'email-capture.jsonl'),
       )
       expect(environment?.commandEnvironment.NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED).toBeUndefined()
+      expect(environment?.commandEnvironment).toMatchObject(buildResendStubEnvironment(baseUrl))
       process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? ' OFF ' : '1'
       const equivalent = await tryReuseExistingEnvironment({
         verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
@@ -780,6 +784,25 @@ describe('integration cache and options', () => {
     expect(resolveEphemeralSuperadminPassword({ OM_INIT_SUPERADMIN_PASSWORD: 'Operator-Chosen-Pass-42!' })).toBe(
       'Operator-Chosen-Pass-42!',
     )
+  })
+
+  it('points every Resend client at the example stub with fixed test-only values', () => {
+    const inherited = { ...process.env }
+    process.env.RESEND_API_KEY = 're_live_should_never_reach_the_harness'
+    try {
+      expect(buildResendStubEnvironment('http://127.0.0.1:5001/')).toEqual({
+        OM_ENABLE_RESEND_STUB: 'true',
+        INBOX_OPS_ATTACHMENTS_ALLOW_UNGUARDED_READERS: 'true',
+        RESEND_BASE_URL: 'http://127.0.0.1:5001/api/example/resend-stub',
+        RESEND_API_KEY: RESEND_STUB_TEST_API_KEY,
+        RESEND_WEBHOOK_SIGNING_SECRET: RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET,
+      })
+    } finally {
+      process.env = inherited
+    }
+    expect(buildResendStubEnvironment('http://127.0.0.1:5001', { OM_PREVIEW_DEPLOYMENT: '1' })).toEqual({})
+    expect(RESEND_STUB_TEST_API_KEY.startsWith('re_stub_')).toBe(true)
+    expect(RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET).toMatch(/^whsec_[A-Za-z0-9+/]+=*$/)
   })
 
   it('refuses published or missing credentials when OM_PREVIEW_DEPLOYMENT=1', () => {
@@ -2217,6 +2240,7 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
     const createdKeys = generateEphemeralEncryptionKeys()
     const fetchSpy = mockHealthyReadinessFetch()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const previousJwtSecret = process.env.JWT_SECRET
 
     try {
       await writeEphemeralEnvironmentState({
@@ -2228,16 +2252,19 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
         captureScreenshots: false,
         tenantEncryptionKey: createdKeys.tenantEncryptionKey,
         formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
+        jwtSecret: 'ephemeral-jwt-secret-persisted',
       })
 
       const stored = await readEphemeralEnvironmentState()
       expect(stored?.tenantEncryptionKey).toBe(createdKeys.tenantEncryptionKey)
       expect(stored?.formsEncryptionMasterKey).toBe(createdKeys.formsEncryptionMasterKey)
+      expect(stored?.jwtSecret).toBe('ephemeral-jwt-secret-persisted')
 
       // Simulate reusing/attaching from a shell with unrelated/published host env vars
       process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = PUBLISHED_INTEGRATION_TENANT_PROBE
       process.env.TENANT_DATA_ENCRYPTION_KEY = 'host-legacy-key-must-not-leak-0123456789abcdef'
       process.env.FORMS_ENCRYPTION_MASTER_KEY = PUBLISHED_INTEGRATION_FORMS_HEX_PROBE
+      process.env.JWT_SECRET = 'unrelated-host-jwt-secret-must-not-override-1234567890'
 
       const reused = await tryReuseExistingEnvironment({
         verbose: false,
@@ -2251,6 +2278,7 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
       expect(reused?.commandEnvironment.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe(createdKeys.tenantEncryptionKey)
       expect(reused?.commandEnvironment.FORMS_ENCRYPTION_MASTER_KEY).toBe(createdKeys.formsEncryptionMasterKey)
       expect(reused?.commandEnvironment.TENANT_DATA_ENCRYPTION_KEY).toBeUndefined()
+      expect(reused?.commandEnvironment.JWT_SECRET).toBe('ephemeral-jwt-secret-persisted')
 
       let attachedEnv: NodeJS.ProcessEnv | null = null
       await runIntegrationTestsInEphemeralEnvironment([], {
@@ -2271,14 +2299,64 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
       expect(attachedEnv?.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe(createdKeys.tenantEncryptionKey)
       expect(attachedEnv?.FORMS_ENCRYPTION_MASTER_KEY).toBe(createdKeys.formsEncryptionMasterKey)
       expect(attachedEnv?.TENANT_DATA_ENCRYPTION_KEY).toBeUndefined()
+      expect(attachedEnv?.JWT_SECRET).toBe('ephemeral-jwt-secret-persisted')
       expect(consoleLogSpy).toHaveBeenCalledWith(
         '[integration] Attached to an already running ephemeral environment from .ai/qa/ephemeral-env.json.',
       )
     } finally {
+      if (previousJwtSecret === undefined) delete process.env.JWT_SECRET
+      else process.env.JWT_SECRET = previousJwtSecret
       consoleLogSpy.mockRestore()
       fetchSpy.mockRestore()
     }
   }, 60000)
+
+  it('omits jwtSecret from ephemeral-env.json in preview deployment mode', async () => {
+    const previousPreview = process.env.OM_PREVIEW_DEPLOYMENT
+    process.env.OM_PREVIEW_DEPLOYMENT = 'true'
+    try {
+      const createdKeys = generateEphemeralEncryptionKeys()
+      await writeEphemeralEnvironmentState({
+        baseUrl: 'http://127.0.0.1:5001',
+        port: 5001,
+        databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+        queueBaseDir: '/tmp/open-mercato-queue',
+        logPrefix: 'preview',
+        captureScreenshots: false,
+        tenantEncryptionKey: createdKeys.tenantEncryptionKey,
+        formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
+        superadminPassword: 'Unique-Preview-Password-2026!',
+        jwtSecret: 'preview-jwt-secret-must-not-be-written',
+      })
+      const stored = await readEphemeralEnvironmentState()
+      expect(stored?.jwtSecret).toBeUndefined()
+
+      // Defense-in-depth: even if a state file on disk carries jwtSecret, preview mode ignores it.
+      await writeFile(
+        ephemeralEnvFilePath,
+        JSON.stringify({
+          status: 'running',
+          baseUrl: 'http://127.0.0.1:5001',
+          port: 5001,
+          databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+          queueBaseDir: '/tmp/open-mercato-queue',
+          source: 'preview',
+          crudApiCache: 'true',
+          captureScreenshots: false,
+          startedAt: new Date().toISOString(),
+          tenantEncryptionKey: createdKeys.tenantEncryptionKey,
+          formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
+          superadminPassword: 'Unique-Preview-Password-2026!',
+          jwtSecret: 'preview-on-disk-jwt-secret-must-be-ignored',
+        }),
+        'utf8',
+      )
+      expect((await readEphemeralEnvironmentState())?.jwtSecret).toBeUndefined()
+    } finally {
+      if (previousPreview === undefined) delete process.env.OM_PREVIEW_DEPLOYMENT
+      else process.env.OM_PREVIEW_DEPLOYMENT = previousPreview
+    }
+  })
 
   it.each([
     ['missing both keys', {}],

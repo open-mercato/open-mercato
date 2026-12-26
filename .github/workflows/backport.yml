@@ -38,7 +38,7 @@ jobs:
           private-key: ${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}
 
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Only trusted default-branch content reaches the privileged workspace.
           ref: ${{ github.event.repository.default_branch }}
@@ -48,7 +48,7 @@ jobs:
       # Pinned by SHA: this action receives a write token.
       - name: Open backport PRs
         id: backport
-        uses: korthout/backport-action@ad272ff24e4a8593bf18a951a154ae6af93b26b8 # v5.0.0
+        uses: korthout/backport-action@9dce6d167545b056008566103faa694b173d3b3f # v5.1.0
         with:
           # A PR opened with GITHUB_TOKEN runs no CI, so the backport opens it as the release app.
           github_token: ${{ steps.app-token.outputs.token }}

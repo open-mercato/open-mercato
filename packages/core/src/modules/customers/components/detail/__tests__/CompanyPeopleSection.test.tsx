@@ -385,6 +385,46 @@ describe('CompanyPeopleSection', () => {
     expect(screen.queryByRole('button', { name: 'All' })).not.toBeInTheDocument()
   })
 
+  it('renders the link settings box through the translator (#8113)', async () => {
+    mockCompanyPeopleApi({
+      searchItems: [
+        {
+          id: 'person-2',
+          display_name: 'Ada Lovelace',
+          primary_email: 'ada@example.com',
+        },
+      ],
+    })
+    const dictionary: Record<string, string> = {
+      'customers.linking.person.settings.roleLabel': 'Rola w firmie',
+      'customers.linking.person.settings.primaryLabel': 'Ustaw jako GŁÓWNY kontakt',
+      'customers.linking.person.settings.primaryHint': 'Pojawi się na górze listy kontaktów firmy',
+    }
+    const translator = (key: string, fallback?: string) => dictionary[key] ?? fallback ?? key
+
+    renderWithProviders(
+      <CompanyPeopleSection
+        companyId="company-123"
+        initialPeople={[]}
+        addActionLabel="Add person"
+        emptyLabel="No linked people yet."
+        emptyState={emptyState}
+        translator={translator}
+      />,
+    )
+
+    await waitForInitialPeopleLoad()
+    fireEvent.click(screen.getByRole('button', { name: 'Link existing person' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Ada Lovelace' }))
+
+    expect(await screen.findByText('Rola w firmie')).toBeInTheDocument()
+    expect(screen.getByText('Ustaw jako GŁÓWNY kontakt')).toBeInTheDocument()
+    expect(screen.getByText('Pojawi się na górze listy kontaktów firmy')).toBeInTheDocument()
+    expect(screen.queryByText('Role at company')).not.toBeInTheDocument()
+    expect(screen.queryByText('Set as PRIMARY contact')).not.toBeInTheDocument()
+    expect(screen.queryByText('Will appear at the top of company contacts')).not.toBeInTheDocument()
+  })
+
   it('links an existing person through the guarded mutation path', async () => {
     const runGuardedMutation = jest.fn(async <T,>(operation: () => Promise<T>) => operation())
     const onPeopleChange = jest.fn()

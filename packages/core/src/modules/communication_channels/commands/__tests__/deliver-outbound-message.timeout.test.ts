@@ -41,7 +41,7 @@ import deliverOutboundMessageCommand, {
   MIN_CHANNEL_SEND_TIMEOUT_MS,
   resolveChannelSendTimeoutMs,
 } from '../deliver-outbound-message'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../../events'
 import {
   ChannelThreadMapping,
@@ -52,6 +52,7 @@ import {
 import { Message } from '../../../messages/data/entities'
 
 const mockFindOne = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
+const mockFind = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
 const mockEmit = emitCommunicationChannelsEvent as jest.MockedFunction<typeof emitCommunicationChannelsEvent>
 
 const MESSAGE_ID = '11111111-1111-4111-8111-111111111111'
@@ -117,6 +118,7 @@ function buildFixture(sendMessageImpl: jest.Mock) {
     messageCount: 0,
   }
 
+  mockFind.mockResolvedValue([])
   mockFindOne.mockImplementation(async (_em, entity) => {
     if (entity === Message) return message as never
     if (entity === ChannelThreadMapping) return mapping as never
@@ -150,6 +152,8 @@ function buildFixture(sendMessageImpl: jest.Mock) {
     create: jest.fn((entity: unknown, data: Record<string, unknown>) => ({ __entity: entity, id: 'ext-msg-1', ...data })),
     find: jest.fn(async () => []),
     findOne: jest.fn(async () => null),
+    nativeUpdate: jest.fn(async () => 0),
+    count: jest.fn(async () => 0),
     transactional: jest.fn(async (fn: (txEm: unknown) => Promise<unknown>) => fn(em)),
   }
   em.fork.mockReturnValue(em)

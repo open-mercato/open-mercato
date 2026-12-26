@@ -47,6 +47,11 @@ type SesMailOptions = Parameters<ReturnType<typeof nodemailer.createTransport>['
   }
 }
 
+function headerOrUndefined(value: unknown): string | undefined {
+  const text = stringOrUndefined(value)
+  return text === undefined ? undefined : sanitizeHeaderValue(text)
+}
+
 function attachmentsFromMeta(value: unknown): SesAttachment[] | undefined {
   if (!Array.isArray(value)) return undefined
   const attachments = value.flatMap((item): SesAttachment[] => {
@@ -78,7 +83,7 @@ class SesChannelAdapter implements ChannelAdapter {
     if (to.length === 0) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires at least one recipient' }
     }
-    const subject = stringOrUndefined(meta.subject)
+    const subject = headerOrUndefined(meta.subject)
     if (!subject) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires a subject' }
     }
@@ -89,6 +94,7 @@ class SesChannelAdapter implements ChannelAdapter {
     }
     const from = operatorFrom.data
 
+    const replyTo = headerOrUndefined(meta.replyTo)
     const sesClient = new SESv2Client({ region: credentials.region })
     if (input.signal && typeof sesClient.send === 'function') {
       const originalSend = sesClient.send.bind(sesClient)
@@ -119,7 +125,7 @@ class SesChannelAdapter implements ChannelAdapter {
       subject,
       ...(input.content.text ? { text: input.content.text } : {}),
       ...(input.content.html ? { html: input.content.html } : {}),
-      ...(stringOrUndefined(meta.replyTo) ? { replyTo: stringOrUndefined(meta.replyTo) } : {}),
+      ...(replyTo ? { replyTo } : {}),
       ...(attachmentsFromMeta(meta.attachments)?.length ? { attachments: attachmentsFromMeta(meta.attachments) } : {}),
       ...(configurationSetName ? { ses: { ConfigurationSetName: configurationSetName } } : {}),
     }
@@ -160,7 +166,7 @@ class SesChannelAdapter implements ChannelAdapter {
   async convertOutbound(input: ConvertOutboundInput): Promise<ChannelNativeContent> {
     const meta = (input.channelMetadata ?? {}) as Record<string, unknown>
     const to = toAddressList(meta.to).map(sanitizeHeaderValue)
-    const subject = stringOrUndefined(meta.subject)
+    const subject = headerOrUndefined(meta.subject)
     const html = input.bodyFormat === 'html' ? input.body : undefined
     const text = input.bodyFormat === 'html' ? htmlToText(input.body) : input.body
     return {
@@ -172,8 +178,8 @@ class SesChannelAdapter implements ChannelAdapter {
       metadata: {
         to,
         subject,
-        from: stringOrUndefined(meta.from),
-        replyTo: stringOrUndefined(meta.replyTo),
+        from: headerOrUndefined(meta.from),
+        replyTo: headerOrUndefined(meta.replyTo),
         attachments: attachmentsFromMeta(meta.attachments),
       },
     }

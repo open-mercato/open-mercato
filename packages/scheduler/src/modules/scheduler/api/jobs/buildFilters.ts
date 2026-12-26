@@ -7,6 +7,11 @@ export type SchedulerJobsFilterContext = {
     isSuperAdmin?: boolean
   } | null
   organizationIds?: string[] | null
+  organizationScope?: {
+    selectedId?: string | null
+    filterIds?: string[] | null
+    allowedIds?: string[] | null
+  } | null
 }
 
 export type SchedulerJobsFilterQuery = {
@@ -36,6 +41,13 @@ export async function buildSchedulerJobsFilters(
     return filters
   }
 
+  const hasAllOrganizationsScope =
+    ctx.organizationIds === null
+    && ctx.organizationScope != null
+    && (ctx.organizationScope.selectedId ?? null) === null
+    && ctx.organizationScope.allowedIds === null
+    && ctx.organizationScope.filterIds === null
+
   const rawOrgIds = Array.isArray(ctx.organizationIds)
     ? ctx.organizationIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
     : []
@@ -43,7 +55,12 @@ export async function buildSchedulerJobsFilters(
     rawOrgIds.length > 0 ? rawOrgIds : ctx.auth?.orgId ? [ctx.auth.orgId] : []
 
   const visibilityBranches: Record<string, unknown>[] = []
-  if (orgIdsForVisibility.length === 1) {
+  if (hasAllOrganizationsScope) {
+    visibilityBranches.push({
+      organization_id: { $ne: null },
+      tenant_id: { $eq: tenantId },
+    })
+  } else if (orgIdsForVisibility.length === 1) {
     visibilityBranches.push({
       organization_id: { $eq: orgIdsForVisibility[0] },
       tenant_id: { $eq: tenantId },

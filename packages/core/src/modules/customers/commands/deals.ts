@@ -24,6 +24,7 @@ import {
   type CustomerEntity,
   CustomerPipeline,
   CustomerPipelineStage,
+  type CustomerDealValueMode,
 } from '../data/entities'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import {
@@ -46,6 +47,9 @@ import {
   ensureDictionaryEntry,
   invalidateDictionaryKindCaches,
   resolveCreatorUserId,
+  emitQueryIndexDeleteEvents,
+  emitQueryIndexUpsertEvents,
+  type QueryIndexEventEntry,
 } from './shared'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
@@ -54,8 +58,6 @@ import {
   type CustomFieldChangeSet,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { CrudHttpError, badRequest, conflict, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
-import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
-import { E } from '#generated/entities.ids.generated'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isMissingDealStageTransitionTable, warnMissingDealStageTransitionTable } from '../lib/dealStageTransitionTable'
 import {
@@ -76,26 +78,35 @@ import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
 import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { decimalToString, parseDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
+import type { MoneySnapshot } from '@open-mercato/shared/lib/money'
+import { DEAL_RESOURCE_KIND } from '../lib/dealLineAccess'
+import { dealLineChanged } from '../lib/dealLineErrors'
+import { reviewedCompanyVersion } from './companyLock'
+import { dealCrudEvents, dealCrudIndexer } from './dealEffects'
+import {
+  hasDealLineRecords,
+  loadDealLineAggregate,
+  loadDealLineIndexEntries,
+  removeDealLineRecords,
+  restoreDealLineRecords,
+  type DealLineAggregate,
+} from './dealLineRecords'
+import {
+  NO_DEAL_LINES,
+  applyDealValue,
+  dealValueState,
+  initialDealValue,
+  loadDealLineTotals,
+  restoredCalculatedValue,
+  type DealLineTotals,
+  type DealValueChange,
+} from './dealValue'
 
 const logger = createLogger('customers')
 
 const dealCommandOutputSchema = z.object({ dealId: z.string().uuid() })
 
 const DEAL_ENTITY_ID = 'customers:customer_deal'
-const dealCrudIndexer: CrudIndexerConfig<CustomerDeal> = {
-  entityType: E.customers.customer_deal,
-}
-
-const dealCrudEvents: CrudEventsConfig = {
-  module: 'customers',
-  entity: 'deal',
-  persistent: true,
-  buildPayload: (ctx) => ({
-    id: ctx.identifiers.id,
-    organizationId: ctx.identifiers.organizationId,
-    tenantId: ctx.identifiers.tenantId,
-  }),
-}
 
 type DealStageTransitionSnapshot = {
   id: string
@@ -317,8 +328,18 @@ async function deleteDealStageTransitions(em: EntityManager, deal: CustomerDeal)
   }
 }
 
-function removeDeal(em: EntityManager, deal: CustomerDeal): Promise<void> {
+function removeDeal(em: EntityManager, deal: CustomerDeal, beforeRemove: () => Promise<void>): Promise<void> {
+  const scope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
   return withAtomicFlush(em, [async () => {
+    const locked = await findOneWithDecryption(em, CustomerDeal, { id: deal.id, ...scope }, {
+      lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
+    }, scope)
+    if (!locked) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
+    }
+    await beforeRemove()
+    await removeDealLineRecords(em, deal)
     await deleteDealStageTransitions(em, deal)
     await em.nativeDelete(CustomerDealPersonLink, { deal })
     await em.nativeDelete(CustomerDealCompanyLink, { deal })
@@ -368,6 +389,8 @@ type DealSnapshot = {
     pipelineStageId: string | null
     valueAmount: string | null
     valueCurrency: string | null
+    valueMode?: CustomerDealValueMode
+    calculatedValue?: MoneySnapshot | null
     probability: number | null
     expectedCloseAt: Date | string | null
     ownerUserId: string | null
@@ -383,7 +406,7 @@ type DealSnapshot = {
   companies: string[]
   transitions: DealStageTransitionSnapshot[]
   custom?: Record<string, unknown>
-}
+} & Partial<DealLineAggregate>
 
 type DealUndoPayload = {
   before?: DealSnapshot | null
@@ -449,6 +472,8 @@ async function loadDealSnapshot(
       pipelineStageId: deal.pipelineStageId ?? null,
       valueAmount: deal.valueAmount ?? null,
       valueCurrency: deal.valueCurrency ?? null,
+      valueMode: deal.valueMode,
+      calculatedValue: dealValueState(deal).calculatedValue,
       probability: deal.probability ?? null,
       expectedCloseAt: deal.expectedCloseAt ?? null,
       ownerUserId: deal.ownerUserId ?? null,
@@ -478,6 +503,16 @@ async function loadDealSnapshot(
     })),
     custom,
   }
+}
+
+function changedDealValue(before: DealSnapshot['deal'], after: DealSnapshot['deal'] | undefined): DealValueChange {
+  const change: DealValueChange = {}
+  if (before.valueCurrency !== after?.valueCurrency) change.valueCurrency = before.valueCurrency
+  if (before.valueMode !== after?.valueMode || (before.valueMode !== 'line_items' && before.valueAmount !== after?.valueAmount)) {
+    change.valueMode = before.valueMode ?? 'manual'
+    if (change.valueMode === 'manual') change.valueAmount = before.valueAmount
+  }
+  return change
 }
 
 function toNumericString(value: number | string | null | undefined): string | null {
@@ -660,6 +695,12 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, parsed.tenantId)
+    const { translate } = await resolveTranslations()
+    const value = initialDealValue({
+      valueMode: parsed.valueMode,
+      valueAmount: parsed.valueAmount === undefined ? undefined : toNumericString(parsed.valueAmountExact ?? parsed.valueAmount),
+      valueCurrency: parsed.valueCurrency,
+    }, translate)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await ensureOrganizationBelongsToTenant(em, parsed)
@@ -712,8 +753,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
           pipelineStage: pipelineStageValue,
           pipelineId: pipelineAssignment.pipelineId,
           pipelineStageId: pipelineAssignment.pipelineStageId,
-          valueAmount: toNumericString(parsed.valueAmountExact ?? parsed.valueAmount),
-          valueCurrency: parsed.valueCurrency ?? null,
+          ...value,
           probability: parsed.probability ?? stageDefaultProbability,
           expectedCloseAt: parsed.expectedCloseAt ?? null,
           ownerUserId: parsed.ownerUserId ?? null,
@@ -800,7 +840,11 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     ensureTenantScope(ctx, deal.tenantId)
     ensureOrganizationScope(ctx, deal.organizationId)
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
-    await removeDeal(em, deal)
+    await removeDeal(em, deal, async () => {
+      if (!await hasDealLineRecords(em, deal)) return
+      const { translate } = await resolveTranslations()
+      throw conflict(translate('customers.deals.lineItems.errors.dealHasLines'))
+    })
     await emitCrudUndoSideEffects({
       dataEngine: de,
       action: 'deleted',
@@ -836,6 +880,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
         ),
         valueAmount: after.deal.valueAmount,
         valueCurrency: after.deal.valueCurrency,
+        valueMode: after.deal.valueMode ?? 'manual',
         probability: after.deal.probability,
         expectedCloseAt: after.deal.expectedCloseAt,
         ownerUserId: after.deal.ownerUserId,
@@ -922,6 +967,7 @@ const updateDealCommand = {
     ensureOrganizationScope(ctx, record.organizationId)
 
     const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, record.tenantId)
+    const { translate } = await resolveTranslations()
     let previousStatus = record.status
     let previousClosureOutcome = record.closureOutcome ?? null
     let previousPipelineStageId = record.pipelineStageId ?? null
@@ -937,6 +983,10 @@ const updateDealCommand = {
     let pipelineStageAssignmentChanged = false
     let stageDefaultProbability: number | null = null
     let requestedClosureOutcome: DealClosureOutcome | null = null
+    const { valueMode, valueCurrency } = parsed
+    const valueAmount = parsed.valueAmount === undefined ? undefined : toNumericString(parsed.valueAmountExact ?? parsed.valueAmount)
+    const changesValue = valueMode !== undefined || valueAmount !== undefined || valueCurrency !== undefined
+    let lineTotals: DealLineTotals = NO_DEAL_LINES
     const createdDictionaryKinds = new Set<string>()
 
     const de = ctx.container.resolve<DataEngine>('dataEngine')
@@ -961,7 +1011,7 @@ const updateDealCommand = {
         async () => {
           let reopenPipelineId: string | null = null
           requestedClosureOutcome = resolveRequestedClosureOutcome(parsed, vocabulary)
-          if (reopen || parsed.status !== undefined || parsed.closureOutcome !== undefined) {
+          if (reopen || changesValue || parsed.status !== undefined || parsed.closureOutcome !== undefined) {
             const { translate } = await resolveTranslations()
             const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
             const current = await findOneWithDecryption(em, CustomerDeal, {
@@ -987,12 +1037,14 @@ const updateDealCommand = {
                 }
               }
               await enforceCommandOptimisticLockWithGuards(ctx.container, {
-                resourceKind: 'customers.deal',
+                resourceKind: DEAL_RESOURCE_KIND,
                 resourceId: record.id,
                 current: record.updatedAt,
                 request: ctx.request ?? null,
+                expected: await reviewedCompanyVersion(ctx, DEAL_RESOURCE_KIND, record, 'PUT'),
               })
             }
+            if (changesValue) lineTotals = await loadDealLineTotals(em, record)
             previousStatus = record.status
             previousClosureOutcome = record.closureOutcome ?? null
             previousPipelineStageId = record.pipelineStageId ?? null
@@ -1100,8 +1152,7 @@ const updateDealCommand = {
             record.pipelineStage = nextPipelineStageValue
           }
 
-          if (parsed.valueAmount !== undefined) record.valueAmount = toNumericString(parsed.valueAmountExact ?? parsed.valueAmount)
-          if (parsed.valueCurrency !== undefined) record.valueCurrency = parsed.valueCurrency ?? null
+          if (changesValue) applyDealValue(record, lineTotals, { valueMode, valueAmount, valueCurrency }, translate)
           if (parsed.probability !== undefined) record.probability = parsed.probability ?? null
           else if (stageDefaultProbability !== null) record.probability = stageDefaultProbability
           if (parsed.expectedCloseAt !== undefined) record.expectedCloseAt = parsed.expectedCloseAt ?? null
@@ -1273,6 +1324,10 @@ const updateDealCommand = {
     const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, scope.tenantId)
     const existingDeal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id, ...scope })
     const isNewDeal = existingDeal === null
+    const { translate } = await resolveTranslations()
+    const valueChange = changedDealValue(before.deal, isNewDeal ? undefined : payload?.after?.deal)
+    const restoresValue = Object.keys(valueChange).length > 0
+    let lineTotals: DealLineTotals = NO_DEAL_LINES
     let deal: CustomerDeal
     if (!existingDeal) {
       deal = em.create(CustomerDeal, {
@@ -1317,14 +1372,15 @@ const updateDealCommand = {
           id: before.deal.id,
           ...scope,
         }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
-        if (!current) {
-          const { translate } = await resolveTranslations()
-          throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
-        }
+        if (!current) throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
         deal = current
+        if (valueChange.valueMode && deal.valueMode !== (payload?.after?.deal.valueMode ?? 'manual')) {
+          throw dealLineChanged(translate)
+        }
         if (isDealClosedForReopen(deal, vocabulary) && !isDealClosedForReopen(before.deal, vocabulary)) {
           await ensureReopenAccess(ctx, em, deal)
         }
+        if (restoresValue) lineTotals = await loadDealLineTotals(em, deal)
       },
       () => {
         deal.title = before.deal.title
@@ -1333,8 +1389,7 @@ const updateDealCommand = {
         deal.pipelineStage = restoredPipelineStageValue
         deal.pipelineId = before.deal.pipelineId
         deal.pipelineStageId = restoredPipelineStageId
-        deal.valueAmount = before.deal.valueAmount
-        deal.valueCurrency = before.deal.valueCurrency
+        if (restoresValue) applyDealValue(deal, lineTotals, valueChange, translate)
         deal.probability = before.deal.probability
         deal.expectedCloseAt = coerceSnapshotDate(before.deal.expectedCloseAt, 'expectedCloseAt')
         deal.ownerUserId = before.deal.ownerUserId
@@ -1420,11 +1475,12 @@ const reopenDealCommand: CommandHandler<DealReopenInput, { dealId: string }> = {
 const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { dealId: string }> =
   {
     id: 'customers.deals.delete',
+    prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Deal id required')
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
+      const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
       const snapshot = await loadDealSnapshot(em, id, commandScopeWhere(ctx))
-      return snapshot ? { before: snapshot } : {}
+      return snapshot ? { before: { ...snapshot, ...await loadDealLineAggregate(em, snapshot.deal) } } : {}
     },
     async execute(input, ctx) {
       const id = requireId(input, 'Deal id required')
@@ -1435,7 +1491,19 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       ensureTenantScope(ctx, record.tenantId)
       ensureOrganizationScope(ctx, record.organizationId)
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
-      await removeDeal(em, record)
+      let lineEntries: QueryIndexEventEntry[] = []
+      await removeDeal(em, record, async () => {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: DEAL_RESOURCE_KIND,
+          resourceId: record.id,
+          current: record.updatedAt,
+          request: ctx.request ?? null,
+          expected: await reviewedCompanyVersion(ctx, DEAL_RESOURCE_KIND, record, 'DELETE'),
+        })
+        await ctx.beforeTransactionalWrite?.(em, input)
+        lineEntries = await loadDealLineIndexEntries(em, record)
+      })
+      await emitQueryIndexDeleteEvents(ctx, lineEntries)
       await emitCrudSideEffects({
         dataEngine: de,
         action: 'deleted',
@@ -1454,13 +1522,14 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       const before = snapshots.before as DealSnapshot | undefined
       if (!before) return null
       const { translate } = await resolveTranslations()
+      const { lines: _lines, lineReceipts: _lineReceipts, ...snapshotBefore } = before
       return {
         actionLabel: translate('customers.audit.deals.delete', 'Delete deal'),
         resourceKind: 'customers.deal',
         resourceId: before.deal.id,
         tenantId: before.deal.tenantId,
         organizationId: before.deal.organizationId,
-        snapshotBefore: before,
+        snapshotBefore,
         payload: {
           undo: {
             before,
@@ -1479,12 +1548,15 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       const resetValues = buildCustomFieldResetMap(before.custom, undefined)
       let deal!: CustomerDeal
+      let restoresLines = false
       await withAtomicFlush(em, [
         async () => {
           const existing = await findOneWithDecryption(em, CustomerDeal, { id, tenantId, organizationId })
           if (existing) {
             await lockDealForLinkUpdate(em, existing)
             deal = existing
+            restoresLines = Boolean(before.lines?.length || before.lineReceipts?.length)
+              && !(await hasDealLineRecords(em, existing))
             return
           }
           deal = em.create(CustomerDeal, {
@@ -1499,6 +1571,8 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
             pipelineStageId: await resolveRestorablePipelineStageId(em, before.deal.pipelineStageId, tenantId, organizationId),
             valueAmount: before.deal.valueAmount,
             valueCurrency: before.deal.valueCurrency,
+            valueMode: before.deal.valueMode ?? 'manual',
+            calculatedValue: restoredCalculatedValue(before.deal.calculatedValue),
             probability: before.deal.probability,
             expectedCloseAt: coerceSnapshotDate(before.deal.expectedCloseAt, 'expectedCloseAt'),
             ownerUserId: before.deal.ownerUserId,
@@ -1510,6 +1584,15 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
             lossNotes: before.deal.lossNotes,
           })
           em.persist(deal)
+          restoresLines = true
+        },
+        () => {
+          if (restoresLines) restoreDealLineRecords(em, deal, before)
+        },
+        async () => {
+          if (!restoresLines || !before.lines?.length) return
+          const { translate } = await resolveTranslations()
+          applyDealValue(deal, await loadDealLineTotals(em, deal), {}, translate)
         },
         () => syncDealPeople(em, deal, before.people, before.primaryPersonEntityId),
         () => syncDealCompanies(em, deal, before.companies),
@@ -1539,6 +1622,7 @@ const deleteDealCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         indexer: dealCrudIndexer,
         events: dealCrudEvents,
       })
+      if (restoresLines) await emitQueryIndexUpsertEvents(ctx, await loadDealLineIndexEntries(em, deal))
     },
   }
 

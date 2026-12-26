@@ -12,6 +12,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { todayInZone } from '@open-mercato/ui/primitives/date-format'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import type { SectionAction, TabEmptyStateConfig } from '@open-mercato/ui/backend/detail'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Kbd } from '@open-mercato/ui/primitives/kbd'
@@ -58,6 +59,8 @@ export type ActivitiesSectionProps = {
   /** Hides the row write actions for a user who cannot manage interactions. */
   readOnly?: boolean
   canViewLegacyActivities?: boolean
+  canViewInteractions?: boolean
+  canMarkDone?: boolean
   /** Interaction type hidden from the timeline by default ('task'). Pass null or an empty string to disable the exclusion. */
   excludeInteractionType?: string | null
   /** Sends the search term and a sort choice to the interactions API, shows the sort control and surfaces failed interaction loads as an error with retry. Callers that omit it keep the local filter over loaded rows. */
@@ -193,15 +196,18 @@ export function ActivitiesSection({
   onDataRefresh,
   refreshKey,
   onEditActivity,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   runGuardedMutation,
   excludeInteractionType = 'task',
   canViewLegacyActivities = true,
+  canViewInteractions = true,
+  canMarkDone = true,
   serverHistoryControls = false,
   includeLinked = false,
 }: ActivitiesSectionProps) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const t = useT()
-  const { payload: chrome, isReady: isChromeReady } = useBackendChrome()
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
   const canListAuthUsers = isChromeReady && hasFeature(chrome?.grantedFeatures, 'auth.users.list')
   const [filterTypes, setFilterTypes] = React.useState<string[]>([])
   const [filterDateFrom, setFilterDateFrom] = React.useState('')
@@ -274,7 +280,6 @@ export function ActivitiesSection({
 
     setLoading(true)
     try {
-      // Always fetch canonical interactions (new activities are always created here)
       const canonicalParams = new URLSearchParams({
         entityId,
         limit: '50',
@@ -296,7 +301,7 @@ export function ActivitiesSection({
 
       const surfaceCanonicalFailure = useCanonicalInteractions || serverHistoryControls
       const scope = JSON.stringify([
-        scopeVersion, entityId, dealId, includeLinked, useCanonicalInteractions, canViewLegacyActivities, canListAuthUsers,
+        scopeVersion, entityId, dealId, includeLinked, useCanonicalInteractions, canViewInteractions, canViewLegacyActivities, canListAuthUsers,
       ])
       const key = JSON.stringify([scope, canonicalParams.toString(), serverSearchTerm, serverHistoryControls])
       const current = pagesRef.current?.key === key ? pagesRef.current : null
@@ -310,6 +315,7 @@ export function ActivitiesSection({
       const previous = append ? current : null
       const depth = previous ? previous.depth + 1 : current?.depth ?? 1
       const fetchCanonicalPages = async (prior?: CanonicalPages | null, search?: string): Promise<CanonicalPages> => {
+        if (!canViewInteractions) return { items: [], cursor: undefined }
         if (prior && !prior.cursor) return prior
         const items = prior ? [...prior.items] : []
         let cursor = prior?.cursor
@@ -397,7 +403,7 @@ export function ActivitiesSection({
     } finally {
       if (!isStale()) setLoading(false)
     }
-  }, [canListAuthUsers, canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, refreshKey, scopeVersion, useCanonicalInteractions, serverHistoryControls, serverSearchTerm, sortMode])
+  }, [canListAuthUsers, canViewInteractions, canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, refreshKey, scopeVersion, useCanonicalInteractions, serverHistoryControls, serverSearchTerm, sortMode])
 
   const refreshAfterActivityChange = React.useCallback(async () => {
     // Hosts that supply a key advance it when refreshing sibling panels.
@@ -531,6 +537,7 @@ export function ActivitiesSection({
 
       <ActivityTimelineFilters
         entityId={entityId}
+        canViewInteractions={canViewInteractions}
         activeTypes={filterTypes}
         dateFrom={filterDateFrom}
         dateTo={filterDateTo}
@@ -583,10 +590,11 @@ export function ActivitiesSection({
         <>
           <ActivityTimeline
             activities={visibleActivities}
-            onEdit={loadedRefreshKey === refreshKey ? onEditActivity : undefined}
-            onMarkDone={readOnly ? undefined : handleMarkDone}
+            onEdit={readOnly ? undefined : (loadedRefreshKey === refreshKey ? onEditActivity : undefined)}
+            onMarkDone={readOnly || !canMarkDone ? undefined : handleMarkDone}
             onDelete={readOnly ? undefined : deleteActivity}
             canDelete={canDeleteActivity}
+            runMutation={runGuardedMutation}
           />
           {totalCount > 0 || hasMore ? (
             <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">

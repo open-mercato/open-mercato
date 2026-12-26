@@ -87,7 +87,7 @@ jest.mock('../../../../components/detail/hooks/useCustomerDictionary', () => ({
   invalidateCustomerDictionary: jest.fn(async () => {}),
 }))
 
-jest.mock('../../../../components/detail/assignableStaff', () => ({
+jest.mock('@open-mercato/core/modules/customers/lib/assignableStaff', () => ({
   fetchAssignableStaffMembers: jest.fn(async () => []),
   mapAssignableStaffToFilterOptions: jest.fn(() => []),
   ensureCurrentUserFilterOption: jest.fn((options: unknown[]) => options),
@@ -154,7 +154,7 @@ it('reveals Last contacted through the column chooser without enabling sorting',
   const expectedDate = new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(LAST_CONTACTED_AT))
   expect(screen.queryByText('Last contacted')).not.toBeInTheDocument()
   expect(screen.queryByText(expectedDate)).not.toBeInTheDocument()
-  fireEvent.click(await screen.findByRole('button', { name: 'Customize columns' }))
+  fireEvent.click(await screen.findByTestId('data-table-open-views-sidebar'))
   fireEvent.click(await screen.findByRole('button', { name: 'Dates' }))
   fireEvent.click(await screen.findByText('Last contacted'))
   expect((await screen.findByText(expectedDate)).closest('td')).toBeTruthy()

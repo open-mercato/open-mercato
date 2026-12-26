@@ -151,4 +151,22 @@ describe('webhooks queue', () => {
     expect(enqueue).toHaveBeenCalledWith(inboundJob)
     expect(processQueue).not.toHaveBeenCalled()
   })
+
+  it('forwards delayMs and jobId without starting a local worker when scheduling rechecks', async () => {
+    process.env.QUEUE_STRATEGY = 'local'
+    const { enqueue, processQueue } = mockInboundQueue()
+    const { enqueueInboundDispatch } = await import('../queue')
+
+    await enqueueInboundDispatch(inboundJob, {
+      startLocalWorker: false,
+      delayMs: 15_000,
+      jobId: 'webhook-inbound-recheck-ingestion-1-1000',
+    })
+
+    expect(enqueue).toHaveBeenCalledWith(inboundJob, {
+      delayMs: 15_000,
+      jobId: 'webhook-inbound-recheck-ingestion-1-1000',
+    })
+    expect(processQueue).not.toHaveBeenCalled()
+  })
 })

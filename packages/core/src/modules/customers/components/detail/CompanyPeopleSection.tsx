@@ -8,6 +8,7 @@ import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/tran
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useLiveRefetch } from '@open-mercato/ui/backend/injection/useLiveRefetch'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import type { RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injection'
@@ -55,6 +56,7 @@ export type CompanyPeopleSectionProps = {
    * when omitted, writes still execute through an internal `useGuardedMutation` bridge.
    */
   runGuardedMutation?: GuardedMutationRunner
+  readOnly?: boolean
 }
 
 function normalizeCompanyPerson(record: Record<string, unknown>): CompanyPersonSummary | null {
@@ -183,16 +185,18 @@ export function CompanyPeopleSection({
   onLoadingChange,
   onDataRefresh,
   runGuardedMutation,
+  readOnly: readOnlyProp = false,
 }: CompanyPeopleSectionProps) {
+  const effectiveReadOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const tHook = useT()
   const fallbackTranslator = React.useMemo<Translator>(
     () => createTranslatorWithFallback(tHook),
     [tHook],
   )
   const translate: Translator = translator ?? fallbackTranslator
-  const { payload: chrome } = useBackendChrome()
-  const canManagePeople = hasFeature(chrome?.grantedFeatures ?? [], 'customers.people.manage')
-  const canViewEmploymentHistory = hasFeature(chrome?.grantedFeatures ?? [], 'customers.people.view')
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const canManagePeople = !effectiveReadOnly && isChromeReady && hasFeature(chrome?.grantedFeatures ?? [], 'customers.people.manage')
+  const canViewEmploymentHistory = isChromeReady && hasFeature(chrome?.grantedFeatures ?? [], 'customers.people.view')
   const [people, setPeople] = React.useState<CompanyPersonSummary[]>(initialPeople)
   const [createDialogOpen, setCreateDialogOpen] = React.useState(false)
   const [linkDialogOpen, setLinkDialogOpen] = React.useState(false)
@@ -411,6 +415,17 @@ export function CompanyPeopleSection({
         ),
         confirmButtonLabel: translate('customers.linking.person.confirmButton', 'Link person'),
         showLinkSettings: true,
+        linkSettingsLabels: {
+          roleLabel: translate('customers.linking.person.settings.roleLabel', 'Role at company'),
+          primaryLabel: translate(
+            'customers.linking.person.settings.primaryLabel',
+            'Set as PRIMARY contact',
+          ),
+          primaryHint: translate(
+            'customers.linking.person.settings.primaryHint',
+            'Will appear at the top of company contacts',
+          ),
+        },
         roleOptions: [
           {
             id: 'decision_maker',

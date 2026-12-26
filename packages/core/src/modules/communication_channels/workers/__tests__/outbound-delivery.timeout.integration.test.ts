@@ -9,7 +9,7 @@ import { createQueue, type Queue, type QueuedJob } from '@open-mercato/queue'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { StartedTestContainer } from 'testcontainers'
 import * as entities from '../../data/entities'
-import { Message } from '../../../messages/data/entities'
+import { Message, MessageExternalParticipant } from '../../../messages/data/entities'
 import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from '../../../messages/lib/messageSourceEntityTypes'
 import deliverOutboundMessageCommand, {
   type DeliverOutboundMessageInput,
@@ -98,6 +98,7 @@ describeWithPostgres('outbound-delivery worker timeout, retry, and late provider
       entities: [
         ...(Object.values(entities).filter((value) => typeof value === 'function') as never[]),
         Message as never,
+        MessageExternalParticipant as never,
       ],
       debug: false,
       pool: { min: 0, max: 8 },
@@ -233,11 +234,16 @@ describeWithPostgres('outbound-delivery worker timeout, retry, and late provider
       }
       throw new Error(`[internal] Unexpected DI resolve: ${name}`)
     }
+    const registered = new Set(['em', 'channelAdapterRegistry', 'commandBus'])
     return {
       jobId: `job-${randomUUID()}`,
       queueName: 'communication-channels-outbound',
       attemptNumber: 1,
       resolve,
+      container: {
+        resolve,
+        hasRegistration: (name: string) => registered.has(name),
+      } as unknown as CommandRuntimeContext['container'],
     }
   }
 
