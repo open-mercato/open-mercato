@@ -445,6 +445,7 @@
   "resources.resources.detail.tabs.activities": "Działania",
   "resources.resources.detail.tabs.notes": "Notatki",
   "resources.resources.detail.untitled": "Nienazwany zasób",
+  "resources.resources.errors.availabilityRuleSetUnavailable": "Wybrany harmonogram dostępności jest niedostępny.",
   "resources.resources.errors.resourceTypeDeleted": "Spowodowałoby to przypisanie zasobu do usuniętego typu zasobu. Najpierw przywróć typ zasobu.",
   "resources.resources.errors.resourceTypeUnavailable": "Wybrany typ zasobu nie jest już dostępny.",
   "resources.resources.flash.created": "Zasób został utworzony.",

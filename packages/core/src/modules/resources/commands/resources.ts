@@ -24,6 +24,8 @@ import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from '
 import { RESOURCES_CAPACITY_UNIT_DICTIONARY_KEY } from '../lib/capacityUnits'
 import { isDictionariesModuleEnabled } from '../lib/optionalModules'
 import { E } from '#generated/entities.ids.generated'
+import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { PlannerAvailabilityRuleSet } from '../../planner/data/entities'
 
 const resourceCrudIndexer: CrudIndexerConfig<ResourcesResource> = {
   entityType: E.resources.resources_resource,
@@ -238,6 +240,31 @@ async function assertResourceTypeAssignable(
   throw await resourceTypeUnavailableError(400)
 }
 
+async function assertAvailabilityRuleSetAssignable(
+  em: EntityManager,
+  container: SoftResolver,
+  availabilityRuleSetId: string | null | undefined,
+  scope: ResourceScope,
+): Promise<void> {
+  if (!availabilityRuleSetId) return
+  if (!tryResolve(container, 'plannerAvailabilityService')) return
+  const inScope = await em.count(PlannerAvailabilityRuleSet, {
+    id: availabilityRuleSetId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    deletedAt: null,
+  })
+  if (inScope > 0) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(400, {
+    error: translate(
+      'resources.resources.errors.availabilityRuleSetUnavailable',
+      'The selected availability schedule is not available.',
+    ),
+    code: 'resources.resources.errors.availabilityRuleSetUnavailable',
+  })
+}
+
 async function resourceTypeUnavailableError(status: 400 | 409): Promise<CrudHttpError> {
   const { translate } = await resolveTranslations()
   return new CrudHttpError(status, {
@@ -311,6 +338,7 @@ const createResourceCommand: CommandHandler<ResourcesResourceCreateInput, { reso
     await withAtomicFlush(em, [
       async () => {
         await assertResourceTypeAssignable(em, parsed.resourceTypeId, parsed)
+        await assertAvailabilityRuleSetAssignable(em, ctx.container, parsed.availabilityRuleSetId, parsed)
         em.persist(record)
         await em.flush()
       },
@@ -519,6 +547,8 @@ const updateResourceCommand: CommandHandler<ResourcesResourceUpdateInput, { reso
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
     const resourceTypeChanged = parsed.resourceTypeId !== undefined && parsed.resourceTypeId !== record.resourceTypeId
+    const availabilityRuleSetChanged = parsed.availabilityRuleSetId !== undefined
+      && parsed.availabilityRuleSetId !== record.availabilityRuleSetId
 
     let capacityUnit: CapacityUnitSnapshot | null | undefined
     if (parsed.capacityUnitValue !== undefined) {
@@ -535,6 +565,9 @@ const updateResourceCommand: CommandHandler<ResourcesResourceUpdateInput, { reso
     await withAtomicFlush(em, [
       async () => {
         if (resourceTypeChanged) await assertResourceTypeAssignable(em, parsed.resourceTypeId, record)
+        if (availabilityRuleSetChanged) {
+          await assertAvailabilityRuleSetAssignable(em, ctx.container, parsed.availabilityRuleSetId, record)
+        }
         if (parsed.capacityUnitValue !== undefined) {
           record.capacityUnitValue = capacityUnit?.value ?? null
           record.capacityUnitName = capacityUnit?.name ?? null
