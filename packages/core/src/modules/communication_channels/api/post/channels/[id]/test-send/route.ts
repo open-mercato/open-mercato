@@ -3,9 +3,19 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  EXTERNAL_EMAIL_BUDGET_SERVICE,
+  type ExternalEmailBudgetService,
+} from '@open-mercato/core/helpers/email/externalEmailBudget'
+import {
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '../../../../../data/entities'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import {
@@ -19,6 +29,12 @@ import {
   validateOutboundRecipient,
 } from '../../../../../lib/outbound-recipient'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
+<<<<<<< HEAD
+=======
+import { resolveChannelCredentials } from '../../../../../lib/channel-credentials'
+import { isChannelEmailDeliveryDisabled } from '../../../../../lib/email-delivery-policy'
+import { isOperatorEmailCredentials } from '../../../../../lib/system-email-provider-config'
+>>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
 
 type RbacServiceLike = {
   loadAcl: (
@@ -55,6 +71,44 @@ const bodySchema = z.object({
   subject: z.string().min(1).max(500).optional(),
   body: z.string().max(50_000).optional(),
 })
+
+const budgetSubjectSchema = z.string().uuid()
+const emailAddressSchema = z.string().email()
+
+async function resolveCallerEmail(
+  em: EntityManager,
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  fallbackOrgId: string | null,
+): Promise<string | null> {
+  if (typeof auth.email === 'string') {
+    const normalized = auth.email.trim()
+    if (emailAddressSchema.safeParse(normalized).success) {
+      return normalized.toLowerCase()
+    }
+  }
+  const rawUserId = auth.isApiKey ? auth.userId : auth.sub
+  if (typeof rawUserId !== 'string' || !budgetSubjectSchema.safeParse(rawUserId).success) {
+    return null
+  }
+  const actorTenantId =
+    typeof auth.actorTenantId === 'string' && auth.actorTenantId.trim().length > 0
+      ? auth.actorTenantId.trim()
+      : (auth.tenantId as string)
+  const actorOrgId =
+    typeof auth.actorOrgId === 'string' && auth.actorOrgId.trim().length > 0
+      ? auth.actorOrgId.trim()
+      : fallbackOrgId
+  const user = await findOneWithDecryption(
+    em,
+    User,
+    { id: rawUserId, tenantId: actorTenantId, deletedAt: null },
+    { fields: ['id', 'email'] },
+    { tenantId: actorTenantId, organizationId: actorOrgId },
+  )
+  if (typeof user?.email !== 'string') return null
+  const normalized = user.email.trim()
+  return emailAddressSchema.safeParse(normalized).success ? normalized.toLowerCase() : null
+}
 
 type RouteContext = {
   params: Promise<{ id: string }> | { id: string }
@@ -234,6 +288,80 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   )
   credentials = refreshed.credentials
 
+  const isEmailChannel =
+    adapter.capabilities?.recipientFormat !== 'provider-native' &&
+    (channel.channelType === 'email' || adapter.channelType === 'email')
+
+  if (isEmailChannel) {
+    const recipientEmail = typeof body.to === 'string' ? body.to : ''
+    if (!recipientEmail) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: t(
+            'communication_channels.errors.sendRecipientRequired',
+            'At least one recipient is required',
+          ),
+        },
+        { status: 422 },
+      )
+    }
+    if (isOperatorEmailCredentials(channel.providerKey, credentials)) {
+      let callerEmail: string | null
+      try {
+        callerEmail = await resolveCallerEmail(em, auth, organizationId)
+      } catch (err) {
+        return toRouteErrorResponse(err, {
+          request: req,
+          module: 'communication_channels',
+          code: 'communication_channels.test_send_caller_email_failed',
+          status: 503,
+        })
+      }
+      if (!callerEmail || recipientEmail.trim().toLowerCase() !== callerEmail) {
+        const { t } = await resolveTranslations()
+        return NextResponse.json(
+          {
+            error: t(
+              'communication_channels.errors.testSendOperatorOwnEmailOnly',
+              'Test sends on channels using operator email credentials may only be addressed to your own email address.',
+            ),
+          },
+          { status: 403 },
+        )
+      }
+    }
+
+    const budget = tryResolve<ExternalEmailBudgetService>(container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+    const rawBudgetSubject = auth.isApiKey ? (auth.userId ?? auth.keyId) : auth.sub
+    const parsedBudgetSubject = budgetSubjectSchema.safeParse(rawBudgetSubject)
+    if (!budget || !parsedBudgetSubject.success) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json(
+        { error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+        { status: 503 },
+      )
+    }
+
+    let budgetResponse: Response | null
+    try {
+      budgetResponse = await budget.reserve(
+        { tenantId: auth.tenantId as string, userId: parsedBudgetSubject.data },
+        recipientEmail,
+      )
+    } catch (err) {
+      return toRouteErrorResponse(err, {
+        request: req,
+        module: 'communication_channels',
+        code: 'communication_channels.test_send_budget_failed',
+        status: 503,
+      })
+    }
+    if (budgetResponse) {
+      return budgetResponse
+    }
+  }
+
   try {
     const converted = await adapter.convertOutbound({
       body: body.body ?? 'Test message from Open Mercato',
@@ -282,11 +410,16 @@ export const openApi = {
         { status: 200, description: 'Test send result' },
         { status: 400, description: 'Invalid channel id' },
         { status: 401, description: 'Unauthorized' },
-        { status: 403, description: 'Not allowed to manage this channel' },
+        { status: 403, description: 'Not allowed to manage this channel or send to this recipient' },
         { status: 404, description: 'Channel or adapter not found' },
         { status: 409, description: 'Channel not connected' },
         { status: 422, description: 'Invalid request body' },
+        { status: 429, description: 'External email budget exhausted' },
         { status: 502, description: 'Provider error' },
+<<<<<<< HEAD
+=======
+        { status: 503, description: 'Email delivery or external email budget unavailable' },
+>>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
       ],
     },
   },

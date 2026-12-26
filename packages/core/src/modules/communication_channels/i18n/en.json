@@ -40,6 +40,11 @@
   "communication_channels.errors.reassignRedoConflict": "This reassignment could not be safely redone. The current assignment was kept.",
   "communication_channels.errors.reassignUndoConflict": "This conversation was reassigned again after this change. Undo was refused so the newer assignment is kept.",
   "communication_channels.errors.setPrimaryDisconnected": "This channel is disconnected. Reconnect it before setting it as primary.",
+<<<<<<< HEAD
+=======
+  "communication_channels.errors.setPrimaryUnsupportedType": "Only email channels can be set as primary.",
+  "communication_channels.errors.testSendOperatorOwnEmailOnly": "Test sends on channels using operator email credentials may only be addressed to your own email address.",
+>>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
   "communication_channels.errors.threadNotFound": "Thread not found",
   "communication_channels.errors.undoBlockedPrimaryConflict": "Another channel is now primary for this user. Set it as non-primary before restoring the disconnected channel as primary.",
   "communication_channels.infoPanel.aria": "Channel info",
