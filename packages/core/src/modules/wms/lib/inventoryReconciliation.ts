@@ -167,6 +167,15 @@ export async function verifyBalances(
   em: EntityManager,
   scope: Scope,
   filters?: ScanFilters,
+): Promise<BalanceDriftRow[]> {
+  const rows = await verifyBalancesDetailed(em, scope, filters)
+  return rows.filter((row): row is BalanceDriftRow => row.balanceId !== null)
+}
+
+export async function verifyBalancesDetailed(
+  em: EntityManager,
+  scope: Scope,
+  filters?: ScanFilters,
 ): Promise<BalanceVerificationRow[]> {
   const scan = (trx: EntityManager) => scanBalances(trx, scope, filters)
   if (em.isInTransaction()) return scan(em)

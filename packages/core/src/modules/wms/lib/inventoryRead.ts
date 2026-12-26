@@ -5,8 +5,8 @@ import { buildSqlInClause } from './sqlInClause'
 
 type Scope = { organizationId: string; tenantId: string }
 export type WarehouseInventoryBalance = Readonly<Pick<InventoryBalance,
-  'catalogVariantId' | 'quantityOnHand' | 'quantityReserved' | 'quantityAllocated' | 'warehouse' | 'location' | 'lot'
->>
+  'catalogVariantId' | 'quantityOnHand' | 'quantityReserved' | 'quantityAllocated' | 'warehouse' | 'location'
+> & Partial<Pick<InventoryBalance, 'lot'>>>
 export type WarehouseInventoryReservation = Readonly<Pick<InventoryReservation,
   'id' | 'catalogVariantId' | 'quantity' | 'warehouse' | 'sourceId' | 'status' | 'metadata'
 >>

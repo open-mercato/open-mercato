@@ -23,7 +23,7 @@ import { inventoryAdjustSchema, inventoryReceiveSchema, inventoryMoveSchema, typ
 import { emitWmsEvent } from '../../events'
 import { applyInventoryImport } from '../inventoryImportService'
 import { applyInventoryReceiveInTransaction, applyInventoryMoveInTransaction } from '../../commands/inventory-actions'
-import { verifyBalances, repairBalanceDrift } from '../inventoryReconciliation'
+import { verifyBalancesDetailed as verifyBalances, repairBalanceDrift } from '../inventoryReconciliation'
 import { resolveLowStockVariantIds } from '../lowStockBalanceFilter'
 import { computeLowStockCounts } from '../loadOperationalDashboard'
 import { WmsReservationService } from '../wmsReservationService'

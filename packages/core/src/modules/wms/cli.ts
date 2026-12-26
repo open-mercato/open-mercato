@@ -4,7 +4,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { invalidateWmsAvailabilityCache } from './lib/availabilityCache'
 import { invalidateWmsInventoryEnricherCache } from './lib/invalidateInventoryEnricherCache'
-import { repairBalanceDrift, verifyBalances } from './lib/inventoryReconciliation'
+import { repairBalanceDrift, verifyBalancesDetailed } from './lib/inventoryReconciliation'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest)
@@ -36,7 +36,7 @@ const verifyBalancesCommand: ModuleCli = {
     try {
       const em = container.resolve<EntityManager>('em')
       const scope = { tenantId, organizationId }
-      const driftRows = await verifyBalances(em, scope, {
+      const driftRows = await verifyBalancesDetailed(em, scope, {
         warehouseId,
         catalogVariantId,
       })
