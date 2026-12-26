@@ -24,7 +24,11 @@ describe('SesChannelAdapter', () => {
   const originalEnv = process.env
 
   beforeEach(() => {
-    process.env = { ...originalEnv, NOTIFICATIONS_EMAIL_FROM: 'from@example.com' }
+    process.env = {
+      ...originalEnv,
+      NOTIFICATIONS_EMAIL_FROM: 'from@example.com',
+      OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY: 'true',
+    }
     sendMailMock.mockClear()
     createTransportMock.mockClear()
     SESv2ClientMock.mockClear()
@@ -181,13 +185,51 @@ describe('SesChannelAdapter', () => {
       error: 'SES_SEND_FAILED: temporary outage',
     }))
   })
+
+  it.each([undefined, 'false', '0'])('fails closed without touching AWS SDK when OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY is %s', async (flagValue) => {
+    if (flagValue === undefined) delete process.env.OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY
+    else process.env.OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY = flagValue
+
+    const result = await getSesChannelAdapter().sendMessage({
+      content: { text: 'Hello' },
+      credentials: { region: 'eu-west-2', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: ['user@example.com'], subject: 'Hello' },
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.transient).toBe(false)
+    expect(result.error).toContain('OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true')
+    expect(SESv2ClientMock).not.toHaveBeenCalled()
+    expect(createTransportMock).not.toHaveBeenCalled()
+    expect(sendMailMock).not.toHaveBeenCalled()
+  })
+
+  it('returns a failed result for malformed credentials instead of throwing', async () => {
+    const result = await getSesChannelAdapter().sendMessage({
+      content: { text: 'Hello' },
+      credentials: {},
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: ['user@example.com'], subject: 'Hello' },
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.transient).toBe(false)
+    expect(result.error).toContain('Amazon SES credentials invalid')
+    expect(SESv2ClientMock).not.toHaveBeenCalled()
+    expect(sendMailMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('SesChannelAdapter header sanitization', () => {
   const originalEnv = process.env
 
   beforeEach(() => {
-    process.env = { ...originalEnv, NOTIFICATIONS_EMAIL_FROM: 'from@example.com' }
+    process.env = {
+      ...originalEnv,
+      NOTIFICATIONS_EMAIL_FROM: 'from@example.com',
+      OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY: 'true',
+    }
     sendMailMock.mockClear()
   })
 

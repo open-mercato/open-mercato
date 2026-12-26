@@ -4,7 +4,8 @@
   "channel_ses.credentials.fromAddress.helpText": "In SES verifizierte Absenderadresse oder Domäne.",
   "channel_ses.credentials.fromAddress.label": "Absenderadresse",
   "channel_ses.credentials.fromAddress.placeholder": "no-reply@example.com",
-  "channel_ses.credentials.region.helpText": "SES-Region für die Verbindung dieses Mandanten.",
+  "channel_ses.credentials.region.helpText": "SES-Region für die Verbindung dieses Mandanten. Erfordert OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true zur Nutzung der Server-AWS-Identität.",
   "channel_ses.credentials.region.label": "AWS-Region",
-  "channel_ses.credentials.region.placeholder": "eu-west-2"
+  "channel_ses.credentials.region.placeholder": "eu-west-2",
+  "channel_ses.errors.serverIdentityDisabled": "Amazon-SES-Kanäle nutzen die Server-AWS-Identität, die standardmäßig deaktiviert ist. Ein Betreiber muss OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true setzen, um SES-Kanäle zuzulassen."
 }

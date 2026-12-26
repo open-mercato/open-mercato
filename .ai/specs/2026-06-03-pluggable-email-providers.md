@@ -44,7 +44,7 @@ Provider packages implement outbound-only `ChannelAdapter`s and register their o
 Env preconfiguration is provider-owned:
 
 - `channel_resend` seeds tenant-wide credentials/channel when `RESEND_API_KEY` and a sender address are present.
-- `channel_ses` seeds tenant-wide credentials/channel when `AWS_SES_REGION` or `AWS_REGION` and a sender address are present.
+- `channel_ses` seeds tenant-wide credentials/channel when `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true`, `AWS_SES_REGION` or `AWS_REGION`, and a sender address are present.
 - `channel_smtp` seeds tenant-wide credentials/channel when `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD` and a sender address are present.
 
 Each preset is gated on `isSelectedSystemEmailProvider(...)`, so only the provider named by
@@ -84,6 +84,7 @@ Environment variables:
 | `AWS_SES_REGION` | SES region used by `channel_ses`; falls back to `AWS_REGION`. |
 | `AWS_REGION` | AWS SDK region fallback. |
 | `AWS_SES_CONFIGURATION_SET` | Optional SES configuration set. |
+| `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY` | Explicit operator opt-in required before `channel_ses` may validate, health-check, preconfigure, or send using the server's ambient AWS credential chain. Default `false`. |
 | `SMTP_HOST` | SMTP relay hostname used by `channel_smtp`. |
 | `SMTP_PORT` | SMTP relay port. Defaults to `587`. |
 | `SMTP_TLS` | `tls`, `starttls` or `none`. Defaults to `tls` on port 465 and `starttls` elsewhere. |
@@ -149,6 +150,58 @@ Revoke retired operator keys/passwords during rotation: old copied secrets canno
 be identified by comparing them with the current environment. Rolling back restores
 the vulnerable behavior. See the [sender compatibility record](../../upgrade-notes/security-exceptions/2026-11-18-operator-backed-email-senders.md) and BACKWARD_COMPATIBILITY.md.
 
+### Amazon SES tenant scope, server AWS identity opt-in, and test-send email budget (#13915)
+
+`SesChannelAdapter` uses the server's ambient AWS credential chain instead of
+per-tenant secrets, so allowing personal SES connections or activating SES
+without explicit operator consent lets any employee send mail with the server's
+AWS identity. This change narrows `STABLE` adapter/preset/route behavior
+immediately under the `BACKWARD_COMPATIBILITY.md` Emergency Security Exception
+(retaining a deprecation bridge or legacy personal-SES acceptance branch would
+leave cross-tenant AWS identity abuse and unbudgeted email sends exploitable for
+the entire deprecation window):
+
+- `SesChannelAdapter` declares `channelScope = 'tenant'` and implements
+  `validateCredentials` (rejecting missing/malformed `region` or `fromAddress`,
+  and rejecting valid configs with `server_identity_disabled` unless
+  `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true`).
+- `SesChannelAdapter.sendMessage`, `channelSesHealthCheck.check`, and
+  `readSesEnvPreset` (including `applySesEnvPreset` and system-email env
+  fallback) all fail closed unless `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true`.
+- Runtime send paths (`test-send`, `send-as-user`, and
+  `deliver-outbound-message`) refuse pre-existing personal channels belonging to
+  tenant-scoped providers (`provider_is_tenant_scoped`), and the `0.12.0`
+  tenant upgrade action `communication_channels.disable-personal-ses-channels`
+  disables persisted personal SES rows (`isActive = false`, `isPrimary = false`,
+  `status = 'disconnected'`).
+- `POST /api/communication_channels/channels/[id]/test-send` reserves against
+  `externalEmailBudget` for email channels (failing closed `503` if the budget
+  service is unavailable and returning `429` when quotas are exhausted), while
+  leaving provider-native non-email channels unaffected.
+
+**Operator & client migration:** Deployments intentionally using
+`SYSTEM_EMAIL_PROVIDER=ses` or tenant-wide SES channels with the server AWS
+identity MUST set `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true` before rollout and
+run the `0.12.0` upgrade action. Clients that previously created personal SES
+channels via `POST /api/communication_channels/channels/connect/credentials`
+must migrate either to a tenant-wide channel via
+`POST /api/communication_channels/channels/connect/tenant-credentials` (when
+`OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true` is enabled for a single-tenant /
+operator-owned deployment) or to per-user credentials (Gmail/IMAP) / tenant
+SMTP/Resend credentials. Tenants performing automated email test sends must stay
+within their configured `externalEmailDailyRecipientLimit` and hourly windows.
+
+**Rollback consequences:** Rolling back restores personal SES channel creation
+and sending on the server AWS identity, re-enables implicit ambient AWS
+credential use without `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY`, and removes
+external email budget accounting from `test-send`. Personal SES rows already
+disabled by `0.12.0-disable-personal-ses-channels` remain disconnected unless
+re-enabled manually. Core-team maintainer sign-off under
+`BACKWARD_COMPATIBILITY.md` Emergency Security Exception rule 5 is required in
+PR review before merge. See the
+[security exception record](../../upgrade-notes/security-exceptions/2026-12-23-channel-ses-server-identity.md)
+and [upgrade note](../../upgrade-notes/unreleased/2026-12-23-channel-ses-server-identity.md).
+
 ## Test Plan
 
 - Shared tests cover transport delegation, disabled delivery, sender fallback, missing transport, configuration checks, attachments, `replyTo`, and scope propagation.
@@ -164,6 +217,7 @@ the vulnerable behavior. See the [sender compatibility record](../../upgrade-not
 - The SMTP operator-sender integration test resolves real environment credentials through the hub and real adapter, asserting an explicit hostile caller From is replaced before the fake transport sends. Provider tests cover forged stored senders, per-message display/list/CRLF overrides, missing operator sender and independently owned credentials.
 - Auth reset tests cover the reset handler through the Communications Hub with an in-memory adapter, including instance credentials for superadmins, scoped credentials for other users, and the generic response when the grant check fails.
 - Browser integration coverage visits `/start` at desktop and mobile widths and verifies the onboarding CTA, disabled superadmin control, connected database state, responsive layout, and absence of browser errors.
+- SES unit and integration coverage (`TC-CHANNEL-SES-001`, `TC-CHANNEL-TEST-SEND-BUDGET-001`) verify tenant-scope refusal on per-user connect with minimal-role actors, empty/malformed credential validation with structured error codes, isolated-instance `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY` disabled/enabled connect behavior, localized disabled-identity health and credential messages, fail-closed `channelAdapterRegistry` resolution, upgrade-action disabling of legacy personal SES rows, and `test-send` external email budget enforcement (with provider-native non-email control).
 - Run focused package tests/typechecks, `yarn check:dep-versions`, generated registry refresh, and the full contrib gate before moving the draft PR toward review.
 
 ## Risks & Impact Review
@@ -195,3 +249,4 @@ the vulnerable behavior. See the [sender compatibility record](../../upgrade-not
 - 2026-11-18: #9111 binds operator-backed senders at the provider boundary, covering saved and per-message overrides. Independent tenant secrets retain sender selection; human security exception and current-head integration/QA remain release gates.
 
 - 2026-11-21: #9111 integrated current main and retained both compatibility notice sets. Reproduced required-context budget overflow and condensed disclosure/policy wording without changing waiver conditions or harness ceilings; five measured case budgets pass. All123 provider tests pass; named human exception, protected personal QA and fresh hosted CI remain pending.
+- 2026-12-23: #13915 marked `@open-mercato/channel-ses` `channelScope = 'tenant'`, added `validateCredentials` and explicit `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true` opt-in across connect/send/health/preset paths, disabled legacy personal SES channels via a `0.12.0` upgrade action and runtime guards, enforced `externalEmailBudget` on email `test-send`, and documented the Emergency Security Exception record and migration/rollback path.

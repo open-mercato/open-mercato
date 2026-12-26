@@ -5,6 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { ensureSystemEmailChannel } from '@open-mercato/core/modules/communication_channels/lib/ensure-system-email-channel'
 import { isSelectedSystemEmailProvider } from '@open-mercato/core/modules/communication_channels/lib/system-email-provider-config'
 import { sesCapabilities } from '../capabilities'
+import { isSesServerIdentityAllowed } from './credentials'
 
 const logger = createLogger('channel_ses')
 
@@ -32,6 +33,7 @@ type IntegrationStateServiceLike = {
 }
 
 export function readSesEnvPreset(): { region: string; fromAddress: string; configurationSetName?: string } | null {
+  if (!isSesServerIdentityAllowed()) return null
   const fromAddress = resolveDefaultEmailFromAddress()
   const region = normalizeEnvString(process.env.AWS_SES_REGION) || normalizeEnvString(process.env.AWS_REGION)
   if (!fromAddress || !region) return null
