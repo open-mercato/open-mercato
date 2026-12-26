@@ -6,8 +6,16 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { IntegrationLogService } from '../../../../integrations/lib/log-service'
+<<<<<<< HEAD
 import { GatewayTransaction, GatewayPaymentOperation } from '../../../data/entities'
 import { readGatewayMetadata, readWebhookLog } from '../../../lib/transaction-fields'
+=======
+import { GatewayPaymentOperation, GatewayTransaction } from '../../../data/entities'
+import { readPaymentOperationReconciliation } from '../../../lib/payment-operation-idempotency'
+import { sanitizeGatewayMetadataForResponse } from '../../../lib/metadata-sanitizer'
+import { readWebhookLog } from '../../../lib/transaction-fields'
+import { readTransactionMoney } from '../../../lib/transaction-money'
+>>>>>>> 4b96a55b92 (fix(payment_gateways): redact buyer PII and secrets from transaction metadata (#13911) (#14181))
 import { paymentGatewaysTag } from '../../openapi'
 
 export const metadata = {
@@ -104,7 +112,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       amount: transaction.amount,
       currencyCode: transaction.currencyCode,
       ...paymentMoney,
-      gatewayMetadata: transaction.gatewayMetadata == null ? null : readGatewayMetadata(transaction.gatewayMetadata),
+      gatewayMetadata: sanitizeGatewayMetadataForResponse(transaction.gatewayMetadata),
       webhookLog: readWebhookLog(transaction.webhookLog),
       lastWebhookAt: toIsoString(transaction.lastWebhookAt),
       lastPolledAt: toIsoString(transaction.lastPolledAt),
