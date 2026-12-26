@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -107,6 +110,25 @@ test('Same coalescing key cannot collapse jobs across tenants or leak its value'
   await queue.process(job => { received.push(job.payload.tenantId) }, { limit: 5 })
   assert.deepEqual(received, [tenantId, other])
 })
+test('Persistent event declaration binds nested scope and chains a webhook job', async () => {
+  const { databaseDeclarations } = await import('@open-mercato/events/modules/events/database')
+  registerDatabaseModuleDeclarations([{ moduleId: 'events', declarations: databaseDeclarations }])
+  const eventsQueue = createQueue('events', 'local')
+  const webhook = createQueue('webhook-inbound-dispatch', 'local')
+  const organizationId = randomUUID()
+  const envelope = { event: 'fixture.received', options: { tenantId, organizationId }, payload: data }
+  try {
+    await assert.rejects(eventsQueue.enqueue({ ...envelope, payload: { tenantId: other } }))
+    await eventsQueue.enqueue(envelope)
+    const rawEvent = await readFile(join(root, 'events', 'queue.json'), 'utf8')
+    assert.ok(!rawEvent.includes(data.secret))
+    assert.equal(JSON.parse(rawEvent)[0].payload.organizationId, organizationId)
+    await eventsQueue.process(job => webhook.enqueue({ ...job.payload.payload, organizationId }), { limit: 1 })
+    const received = []
+    await webhook.process(job => { received.push(job.payload) }, { limit: 1 })
+    assert.deepEqual(received, [{ ...data, organizationId }])
+  } finally { await eventsQueue.close(); await webhook.close() }
+})
 test('Waiting and delayed jobs block by default. Preview and stale approval change nothing', async () => {
   await queue.enqueue(data)
   await queue.enqueue(data, { delayMs: 90000 })
@@ -116,6 +138,7 @@ test('Waiting and delayed jobs block by default. Preview and stale approval chan
   await withQueueRotation({ ...input, dryRun: true }, rotate)
   assert.equal(events.at(-1).count, 2)
   await assert.rejects(withQueueRotation(input, rotate), /NOT_EMPTY/)
+  await assert.rejects(withQueueRotation({ ...input, organizationId: randomUUID() }, rotate), /UNKNOWN/)
   const stale = events.find(e => e.challenge).challenge
   Object.defineProperty(process, 'stdin', { configurable: true, value: new PassThrough() })
   answer = () => 'DISCARD ' + stale
@@ -186,4 +209,94 @@ test('BullMQ standalone producer and worker protect synthetic Redis records', { 
     await producer.close()
     await inspect.close()
   }
+})
+
+for (const suffix of ['rabbitmq', 'sqs', 'azure-storage', 'gcp-pubsub', 'kafka']) {
+  test(suffix + ' external host fixture seals before publish, restores at dispatch and enforces encoded size', async () => {
+    const fixture = fileURLToPath(new URL('./external.fixture.mjs', import.meta.url))
+    await promisify(execFile)(process.execPath, [fixture, suffix], { timeout: 15000 })
+  })
+}
+
+test('Enterprise coordinator refuses before backup, then scoped purge precedes verified synthetic DEK rotation', async () => {
+  const { createEnterpriseRotationProtection } = await import('@open-mercato/enterprise/modules/backups/lib/rotation-verification/coordinator')
+  const { encryptWithAesGcm, decryptWithAesGcmStrict } = await import('@open-mercato/shared/lib/encryption/aes')
+  const directory = await mkdtemp(join(tmpdir(), 'om-rotation-qa-'))
+  const source = current.get(tenantId)
+  const target = key(tenantId)
+  const artifact = key(tenantId)
+  let value = encryptWithAesGcm(data.secret, source.key).raw
+  const phases = []
+  const kms = dek => ({ isHealthy: () => true, getTenantDek: async () => dek, createTenantDek: async () => assert.fail() })
+  const providers = { provider: 'synthetic', kms: kms(target), previousKms: kms(source), async refresh() {} }
+  const service = createEnterpriseRotationProtection({
+    artifactRoot: join(directory, 'artifacts'), trustRoot: join(directory, 'trust'),
+    async assertEntitlement() {}, providers: async () => providers,
+    phase: name => phases.push(name),
+    async dataset(_context, _providers, backupDigest) {
+      return {
+        async assertFence() { await input.queueHold.assertLive() },
+        async binding() { return { database: 'fixture', scope: tenantId, schema: 'fixture', coverage: 'all', provider: providers.provider, backupDigest } },
+        async keys() { return { source: source.key, target: target.key, provider: providers.provider } },
+        async *rows() {
+          yield { entity: 'public.custom_entities_storage', tenantId, organizationId: null, identity: ['fixture'],
+            columns: [{ name: 'value', type: 'text', value: decryptWithAesGcmStrict(value, current.get(tenantId).key) }],
+            metadata: { updated_at: '2026-01-01 00:00:00.000000+00' } }
+        },
+      }
+    },
+    recovery: {
+      async create() { return { artifactPath: join(directory, 'fixture'), digest: 'a'.repeat(64), databaseBinding: 'fixture', consistency: 'quiesced', encrypted: true } },
+      async verify() {},
+    },
+    async cipher() {
+      return {
+        async seal(bytes) { return Buffer.from(encryptWithAesGcm(Buffer.from(bytes).toString('base64'), artifact.key).raw) },
+        async open(bytes) { return Buffer.from(decryptWithAesGcmStrict(Buffer.from(bytes).toString(), artifact.key), 'base64') },
+      }
+    },
+    async report() {},
+  })
+  try {
+    await queue.enqueue(data)
+    answer = undefined
+    Object.defineProperty(process, 'stdin', { configurable: true, value: new PassThrough() })
+    await assert.rejects(service.protect(input, async () => assert.fail()), /NOT_EMPTY/)
+    assert.deepEqual(phases, [])
+    assert.equal(current.get(tenantId), source)
+    answer = event => 'DISCARD ' + event.challenge
+    await service.protect({ ...input, discardQueueStdin: true }, async pinned => {
+      assert.equal(events.at(-1).code, 'QUEUE_VERIFIED_EMPTY')
+      assert.deepEqual(phases, ['recovery', 'recovery-verification', 'baseline', 'rotating'])
+      const decoded = decryptWithAesGcmStrict(value, (await pinned.previousKms.getTenantDek(tenantId)).key)
+      value = encryptWithAesGcm(decoded, (await pinned.kms.getTenantDek(tenantId)).key).raw
+      previous.set(tenantId, source)
+      current.set(tenantId, target)
+    })
+    assert.equal(decryptWithAesGcmStrict(value, target.key), data.secret)
+    assert.equal(events.at(-1).code, 'QUEUE_ROTATION_COMPLETE')
+    await queue.enqueue(data)
+    const received = []
+    await queue.process(job => { received.push(job.payload) }, { limit: 1 })
+    assert.deepEqual(received, [data])
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+test('Fence loss after first removal reports partial purge and never rotates', async () => {
+  const second = createQueue('fixture-two', 'local')
+  try {
+    await queue.enqueue(data)
+    await second.enqueue(data)
+    const old = current.get(tenantId)
+    let checks = 0
+    const queueHold = { ...input.queueHold, async assertLive() {
+      if (++checks === 4) throw new Error('simulated hold loss')
+    } }
+    Object.defineProperty(process, 'stdin', { configurable: true, value: new PassThrough() })
+    answer = event => 'DISCARD ' + event.challenge
+    await assert.rejects(withQueueRotation({ ...input, queueHold, discardQueueStdin: true }, rotate), /PARTIAL_PURGE/)
+    assert.equal(events.at(-1).deleted, 1)
+    assert.equal(current.get(tenantId), old)
+    assert.equal(JSON.parse(await readFile(join(root, 'fixture-two', 'queue.json'), 'utf8')).length, 1)
+  } finally { await second.close() }
 })

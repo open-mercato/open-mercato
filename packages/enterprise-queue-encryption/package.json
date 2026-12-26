@@ -11,12 +11,17 @@
       "types": "./src/index.ts",
       "default": "./dist/index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./rotation": {
+      "types": "./src/rotation.ts",
+      "default": "./dist/rotation.js"
+    }
   },
   "scripts": {
     "build": "node build.mjs",
     "test": "node ../../node_modules/jest/bin/jest.js --config jest.config.cjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:integration": "node --test --test-reporter=spec __integration__/rotation.test.mjs"
   },
   "dependencies": {
     "@open-mercato/queue-provider-kit": "workspace:*",

@@ -60,6 +60,10 @@ async function inventory(root: string, scope: Scope, policy: QueueProtection, lo
     async function affected(job: RecordJob) {
       if (!job || !job.id || typeof job.id !== 'string' || typeof job.sealedPayload !== 'string') unknown()
       await policy.open({ provider: 'local', queue, id: job.id }, job.payload, job.sealedPayload)
+      // A DEK belongs to the whole tenant. Never discard a sibling organization's
+      // work to satisfy a narrower request, or count that sibling as unaffected.
+      if (scope.organizationId && job.payload.tenantId === scope.tenantId
+        && job.payload.organizationId !== scope.organizationId) unknown()
       return job.payload.tenantId !== 'system:queue'
         && (scope.tenantId === null || job.payload.tenantId === scope.tenantId)
         && (scope.organizationId === null || job.payload.organizationId === scope.organizationId)
@@ -107,6 +111,7 @@ export async function withQueueRotation(input: Input, rotate: () => Promise<void
   }))
   try {
     const policy = await queueProtection()
+    if (input.organizationId && !input.tenantId) unknown()
     if (!policy || !root || !isAbsolute(root) || await realpath(root) !== root
       || process.env.QUEUE_STRATEGY !== 'local' || process.env.QUEUE_ROUTES?.trim()) unknown()
     if (!input.dryRun) {
@@ -116,6 +121,7 @@ export async function withQueueRotation(input: Input, rotate: () => Promise<void
       locked = true
     }
     const before = await inventory(root, scope, policy, locked)
+    if (!before.routes.length) unknown()
     if (input.dryRun) {
       audit('QUEUE_PREVIEW', { routes: before.routes, count: before.count, fenced: false })
       return

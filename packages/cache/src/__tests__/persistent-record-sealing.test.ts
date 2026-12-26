@@ -45,6 +45,29 @@ describe('persistent cache record sealing', () => {
     }
   }
 
+  it.each(['jsonfile', 'sqlite'] as const)('isolates two tenant DEKs through the %s service wrapper', async strategy => {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+    const keys = new Map([tenantId, secondTenantId].map(id => [id, { tenantId: id, key: generateDek(), fetchedAt: 0 }]))
+    const lookup = async (id: string | null | undefined) => keys.get(id ?? '') ?? null
+    const recordSealer = createTenantCacheRecordSealer(async () => ({
+      requireWriteDek: lookup, getCurrentReadDek: lookup, getReadDeks: async () => [],
+    }))
+    const path = join(directory, 'fixture.' + strategy)
+    const cache = createCacheService({ strategy, sqlitePath: path, jsonFilePath: path, recordSealer })
+    try {
+      await runWithCacheTenant(tenantId, () => cache.set(logicalKey, response))
+      await runWithCacheTenant(secondTenantId, () => cache.set(logicalKey, 'second-tenant-private'))
+      const stored = await readFile(path)
+      for (const secret of [logicalKey, response.items[0].email, 'second-tenant-private']) {
+        expect(stored.includes(Buffer.from(secret))).toBe(false)
+      }
+      await runWithCacheTenant(tenantId, () => expect(cache.get(logicalKey)).resolves.toEqual(response))
+      keys.delete(tenantId)
+      await runWithCacheTenant(tenantId, () => expect(cache.get(logicalKey)).resolves.toBeNull())
+      await runWithCacheTenant(secondTenantId, () => expect(cache.get(logicalKey)).resolves.toEqual('second-tenant-private'))
+    } finally { await cache.close?.() }
+  })
+
   it('seals a JSON-file value and its logical key, reads across rotation and invalidates by tag', async () => {
     process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
     const { keys, sealer, rotate } = createKeys()

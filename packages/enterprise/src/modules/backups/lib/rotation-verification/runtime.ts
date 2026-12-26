@@ -1,4 +1,4 @@
-import { withQueueRotation } from '@open-mercato/enterprise-queue-encryption'
+import { withQueueRotation } from '@open-mercato/enterprise-queue-encryption/rotation'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'

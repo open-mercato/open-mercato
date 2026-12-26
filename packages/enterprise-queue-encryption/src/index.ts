@@ -21,13 +21,18 @@ function reject(): never { throw new Error('[internal] QUEUE_PROTECTION_UNAVAILA
 async function resolveScope(queue: string, payload: unknown, producer: boolean): Promise<Scope> {
   const declaration = await resolveDeclaredDatabaseJobContext({ queue, payload, workerIds: [] })
   const current = producer ? await resolveCurrentDatabaseExecutionContext() : undefined
-  const fields = payload as { tenantId?: string; organizationId?: string }
-  const organizationId = fields?.organizationId ?? null
-  if (declaration.kind === 'maintenance' && !fields?.tenantId && organizationId === null && !current?.tenantId) {
+  type Identity = { tenantId?: unknown; organizationId?: unknown }
+  const fields = payload as Identity & { scope?: Identity; options?: Identity; payload?: Identity }
+  const claims = [fields, fields?.scope, ...(queue === 'events' ? [fields?.options, fields?.payload] : [])]
+  const organizationId = claims.find(item => item?.organizationId != null)?.organizationId ?? null
+  if (claims.some(item => item?.organizationId != null && item.organizationId !== organizationId)) reject()
+  if (declaration.kind === 'maintenance' && claims.every(item => item?.tenantId == null)
+    && organizationId === null && !current?.tenantId) {
     return { tenantId: 'system:queue', organizationId: null }
   }
   if (declaration.kind !== 'tenant' || !uuid.test(declaration.tenantId)
-    || (fields?.tenantId != null && fields.tenantId !== declaration.tenantId)
+    || claims.some(item => item?.tenantId != null && item.tenantId !== declaration.tenantId)
+    || (current && current.kind === 'identity' && !current.tenantId)
     || (current?.tenantId && current.tenantId !== declaration.tenantId)
     || (organizationId !== null && (typeof organizationId !== 'string' || !uuid.test(organizationId)))) reject()
   return { tenantId: declaration.tenantId, organizationId }

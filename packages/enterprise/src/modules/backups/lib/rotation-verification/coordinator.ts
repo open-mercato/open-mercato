@@ -1,4 +1,4 @@
-import { withQueueRotation } from '@open-mercato/enterprise-queue-encryption'
+import { withQueueRotation } from '@open-mercato/enterprise-queue-encryption/rotation'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, rename, realpath, unlink } from 'node:fs/promises'
@@ -138,7 +138,15 @@ export function createEnterpriseRotationProtection(options: RotationCoordinatorO
       if (context.dryRun) throw new Error('[internal] ROTATION_MUTATING_COORDINATOR_IN_DRY_RUN')
       options.signal?.throwIfAborted()
       await options.assertEntitlement()
-      const runProtected = async () => {
+      return withQueueRotation(context, async () => runProtected(context, operation, startedAt))
+    },
+  }
+
+  async function runProtected(
+    context: RotationProtectionContext,
+    operation: Parameters<RotationProtectionService['protect']>[1],
+    startedAt: number,
+  ) {
       await ownerDirectory(options.artifactRoot); await ownerDirectory(options.trustRoot)
       const artifactRoot = await realpath(options.artifactRoot); const trustRoot = await realpath(options.trustRoot)
       const nested = relative(artifactRoot, trustRoot)
@@ -356,9 +364,5 @@ export function createEnterpriseRotationProtection(options: RotationCoordinatorO
         await lock.close()
         await unlink(lockPath)
       }
-      }
-      if (process.env.OM_ENABLE_ENTERPRISE_MODULES || context.queueHold) return withQueueRotation(context, runProtected)
-      return runProtected()
-    },
   }
 }
