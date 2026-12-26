@@ -8,7 +8,7 @@ import { getNotificationType } from '../lib/notification-type-registry'
 import { getNotificationTypeOverrides } from '../lib/typeOverrides'
 import { resolveNotificationPreferenceService } from '../lib/notificationPreferenceService'
 import { resolveNotificationCopy } from '../lib/notificationCopy'
-import { toSafeNotificationHref } from '../lib/safeHref'
+import { buildNotificationEmailLinks } from '../lib/emailLinks'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { User } from '../../auth/data/entities'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -28,16 +28,6 @@ function debug(message: string, ...details: unknown[]): void {
 
 type ResolverContext = {
   resolve: <T = unknown>(name: string) => T
-}
-
-const buildPanelLink = (panelUrl: string, notificationId: string) => {
-  if (panelUrl.startsWith('http://') || panelUrl.startsWith('https://')) {
-    const url = new URL(panelUrl)
-    url.searchParams.set('notificationId', notificationId)
-    return url.toString()
-  }
-  const separator = panelUrl.includes('?') ? '&' : '?'
-  return `${panelUrl}${separator}notificationId=${encodeURIComponent(notificationId)}`
 }
 
 const resolveRecipient = async (
@@ -129,24 +119,7 @@ export default async function handle(payload: Omit<NotificationCreatedPayload, '
       debug('missing panelUrl; check appUrl/panelPath settings')
     }
 
-    const panelLink = panelUrl ? buildPanelLink(panelUrl, notification.id) : null
-    const baseOrigin = panelUrl ? new URL(panelUrl).origin : null
-    const actionLinks = (notification.actionData?.actions ?? [])
-      .map((action) => {
-        let href = action.href
-        if (href && notification.sourceEntityId) {
-          href = href.replace('{sourceEntityId}', notification.sourceEntityId)
-        }
-        const safeHref = toSafeNotificationHref(href)
-        const fullHref = (safeHref && baseOrigin) ? `${baseOrigin}${safeHref}` : panelLink
-        if (!fullHref) return null
-        return {
-          id: action.id,
-          label: action.labelKey ? t(action.labelKey, action.label) : action.label,
-          href: fullHref,
-        }
-      })
-      .filter((action): action is NonNullable<typeof action> => action !== null)
+    const { panelLink, linkUrl, actionLinks } = buildNotificationEmailLinks(notification, panelUrl, t)
 
     const strategyConfigs = deliveryConfig.strategies.custom ?? {}
     const strategies = getNotificationDeliveryStrategies()
@@ -237,6 +210,7 @@ export default async function handle(payload: Omit<NotificationCreatedPayload, '
         body,
         panelUrl,
         panelLink,
+        linkUrl,
         actionLinks,
         deliveryConfig,
         config: strategyConfig ?? {},

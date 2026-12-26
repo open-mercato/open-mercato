@@ -39,7 +39,9 @@ export type EmailDeliveryExtras = {
   panelUrl: string | null
   /** @deprecated Email-specific. Absolute deep link to the notification in the panel. */
   panelLink: string | null
-  /** @deprecated Email-specific. Pre-resolved absolute action hyperlinks for the email template. */
+  /** Email-specific. Absolute URL of the notification's own `linkHref`, or null when it has none or it is unsafe. */
+  linkUrl?: string | null
+  /** @deprecated Email-specific. Pre-resolved absolute action hyperlinks for the email template. Actions without a safe `href` (e.g. command actions) are omitted. */
   actionLinks: Array<{ id: string; label: string; href: string }>
 }
 

@@ -11,6 +11,7 @@
   "notifications.delivery.email.heading": "새 알림이 있습니다",
   "notifications.delivery.email.openCta": "알림 센터 열기",
   "notifications.delivery.email.preview": "새 알림",
+  "notifications.delivery.email.viewCta": "상세 보기",
   "notifications.delivery.settings.invalid": "잘못된 전달 설정입니다",
   "notifications.empty": "알림 없음",
   "notifications.error.action": "작업을 실행하지 못했습니다",

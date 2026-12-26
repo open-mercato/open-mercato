@@ -1,5 +1,5 @@
 import React from 'react'
-import { Html, Head, Preview, Body, Container, Heading, Text, Section, Button, Hr } from '@react-email/components'
+import { Html, Head, Preview, Body, Container, Heading, Text, Section, Button, Hr, Link } from '@react-email/components'
 
 export type NotificationEmailAction = {
   id: string
@@ -13,6 +13,7 @@ export type NotificationEmailCopy = {
   bodyIntro: string
   actionNotice: string
   openCta: string
+  viewCta?: string
   footer: string
 }
 
@@ -21,10 +22,11 @@ type NotificationEmailProps = {
   body?: string | null
   actions: NotificationEmailAction[]
   panelUrl: string
+  linkUrl?: string | null
   copy: NotificationEmailCopy
 }
 
-export function NotificationEmail({ title, body, actions, panelUrl, copy }: NotificationEmailProps) {
+export function NotificationEmail({ title, body, actions, panelUrl, linkUrl, copy }: NotificationEmailProps) {
   return (
     <Html>
       <Head />
@@ -44,6 +46,24 @@ export function NotificationEmail({ title, body, actions, panelUrl, copy }: Noti
             <Text style={{ margin: '0 0 16px', color: '#6b7280', fontSize: '13px' }}>
               {copy.bodyIntro}
             </Text>
+            {linkUrl && (
+              <Section style={{ marginBottom: 16 }}>
+                <Button
+                  href={linkUrl}
+                  style={{
+                    backgroundColor: '#2563eb',
+                    color: '#ffffff',
+                    padding: '12px 18px',
+                    borderRadius: 8,
+                    textDecoration: 'none',
+                    display: 'inline-block',
+                    fontSize: '14px',
+                  }}
+                >
+                  {copy.viewCta ?? copy.openCta}
+                </Button>
+              </Section>
+            )}
             {actions.length > 0 && (
               <Section style={{ marginBottom: 16 }}>
                 {actions.map((action) => (
@@ -70,20 +90,28 @@ export function NotificationEmail({ title, body, actions, panelUrl, copy }: Noti
             <Text style={{ margin: '0 0 16px', color: '#6b7280', fontSize: '12px' }}>
               {copy.actionNotice}
             </Text>
-            <Button
-              href={panelUrl}
-              style={{
-                backgroundColor: '#2563eb',
-                color: '#ffffff',
-                padding: '12px 18px',
-                borderRadius: 8,
-                textDecoration: 'none',
-                display: 'inline-block',
-                fontSize: '14px',
-              }}
-            >
-              {copy.openCta}
-            </Button>
+            {linkUrl ? (
+              <Text style={{ margin: 0, fontSize: '13px' }}>
+                <Link href={panelUrl} style={{ color: '#2563eb' }}>
+                  {copy.openCta}
+                </Link>
+              </Text>
+            ) : (
+              <Button
+                href={panelUrl}
+                style={{
+                  backgroundColor: '#2563eb',
+                  color: '#ffffff',
+                  padding: '12px 18px',
+                  borderRadius: 8,
+                  textDecoration: 'none',
+                  display: 'inline-block',
+                  fontSize: '14px',
+                }}
+              >
+                {copy.openCta}
+              </Button>
+            )}
             <Hr style={{ margin: '24px 0', borderColor: '#e5e7eb' }} />
             <Text style={{ margin: 0, color: '#9ca3af', fontSize: '12px' }}>
               {copy.footer}
