@@ -166,17 +166,75 @@ describe('executeCallApi', () => {
     expect(result.status).toBe(200)
     expect(result.body).toEqual({ id: 'order-123', status: 'created' })
 
-    // Verify API key was created
+    // Verify API key was created with actingUserId separate from sessionUserId
     expect(createdApiKeys.length).toBe(1)
     expect(createdApiKeys[0].name).toContain('__workflow_wf-instance-123__')
     expect(createdApiKeys[0].tenantId).toBe('tenant-456')
     expect(createdApiKeys[0].organizationId).toBe('org-789')
+    expect(createdApiKeys[0].actingUserId).toBe('author-user-789')
+    expect(createdApiKeys[0].sessionUserId).toBeNull()
 
     // Verify API key was soft-deleted
     expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
     expect(mockEm.flush).toHaveBeenCalled()
   })
 
+<<<<<<< HEAD
+=======
+  it('passes metadata.initiatedBy as actingUserId on the one-time API key without setting sessionUserId', async () => {
+    mockContext.workflowInstance.metadata = { initiatedBy: 'initiator-user-123' }
+    ;(mockEm.findOne as jest.Mock).mockImplementation((Entity: any, query: any) => {
+      const entityName = Entity?.name ?? ''
+      if (entityName === 'WorkflowDefinition') {
+        return Promise.resolve({
+          id: 'def-123',
+          tenantId: query.tenantId || 'tenant-456',
+          createdBy: 'author-user-789',
+        })
+      }
+      if (entityName === 'User') {
+        return Promise.resolve({
+          id: query.id,
+          tenantId: query.tenantId || 'tenant-456',
+          deletedAt: null,
+        })
+      }
+      if (entityName === 'ApiKey') {
+        return Promise.resolve(createdApiKeys.find((record) => record.id === query.id) ?? null)
+      }
+      return Promise.resolve(null)
+    })
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Map([['content-type', 'application/json']]),
+      json: async () => ({ ok: true }),
+    } as any)
+
+    await executeCallApi(mockEm, { endpoint: '/api/workflows/definitions', method: 'GET' }, mockContext, mockContainer)
+
+    expect(createdApiKeys).toHaveLength(1)
+    expect(createdApiKeys[0].actingUserId).toBe('initiator-user-123')
+    expect(createdApiKeys[0].sessionUserId).toBeNull()
+  })
+
+  it('retries only pre-handler capacity rejection with the same temporary key and cleans it up', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, {
+      status: 429, headers: { 'retry-after': '1', 'x-om-api-key-verification-throttled': '1' },
+    })).mockResolvedValueOnce(new Response('{"id":"order-retried"}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const result = await executeCallApi(mockEm, {
+      endpoint: '/api/sales/orders', method: 'POST', body: { value: 1 },
+    }, mockContext, mockContainer)
+    expect(result.status).toBe(200)
+    expect(result.body).toEqual({ id: 'order-retried' })
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+    expect(mockFetch.mock.calls[0]).toEqual(mockFetch.mock.calls[1])
+    expect(createdApiKeys).toHaveLength(1)
+    expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
+  })
+
+>>>>>>> c375c4190d (fix(workflows): enforce personal ACL restrictions on CALL_API one-time keys (#13909) (#14250))
   it('creates the one-time API key on a context-detached EM so it commits outside the workflow transaction (issue #4202)', async () => {
     // CALL_API runs inside workflowExecutor.executeWorkflow()'s em.transactional(...).
     // If the key is written on the transaction-bound EM it stays invisible until

@@ -204,6 +204,37 @@ describe('resolveOrganizationScopeForRequest caching (Phase 4)', () => {
     expect(cache.set).toHaveBeenCalledTimes(1)
   })
 
+  it('revalidates actingUserId-bound API-key organization visibility without cross-request cache (#13909)', async () => {
+    process.env.OM_ORG_SCOPE_CACHE_TTL_MS = '60000'
+    const key = Object.assign(new ApiKey(), {
+      id: 'acting-key',
+      tenantId: 'tenant-1',
+      actingUserId: 'user-acting',
+    })
+    const em = createMockEm([
+      { id: 'org-home', descendantIds: [] },
+      { id: 'org-restricted', descendantIds: [] },
+    ], key)
+    const rbac = createMockRbac(['org-home', 'org-restricted'])
+    const cache = createMemoryCache()
+    const container = createContainer(em, rbac, cache)
+    const actor = { ...auth(), sub: 'api_key:acting-key', orgId: null }
+
+    const first = await resolveOrganizationScopeForRequest({ container, auth: actor })
+    expect(first.filterIds).toEqual(['org-home', 'org-restricted'])
+    ;(rbac.loadAcl as jest.Mock).mockResolvedValue({
+      isSuperAdmin: false,
+      features: [],
+      organizations: ['org-home'],
+    })
+    const second = await resolveOrganizationScopeForRequest({ container, auth: actor })
+
+    expect(second.filterIds).toEqual(['org-home'])
+    expect(cache.get).not.toHaveBeenCalled()
+    expect(cache.set).not.toHaveBeenCalled()
+    expect(rbac.loadAcl).toHaveBeenCalledTimes(2)
+  })
+
   it('does not classify session API keys when cross-request caching is disabled', async () => {
     process.env.OM_ORG_SCOPE_CACHE_TTL_MS = '0'
     const key = Object.assign(new ApiKey(), { id: 'session-key', sessionUserId: 'user-owner' })
