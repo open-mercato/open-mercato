@@ -2,8 +2,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../../../lib/request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { hasRequiredFeatures } from '../../../../../../lib/auth'
 import {
@@ -74,7 +73,7 @@ function jsonError(
 }
 
 export async function DELETE(req: NextRequest, context: RouteContext): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) return jsonError(401, 'Unauthorized', 'unauthenticated')
   const rawParams = await context.params
   const parseResult = participantParamsSchema.safeParse(rawParams)
@@ -85,7 +84,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
   }
   if (!auth.tenantId) return jsonError(404, 'Conversation not found.', 'conversation_not_found')
 
-  const container = await createRequestContainer()
+  const container = await getAiRequestContainer(req)
   const rbacService = container.resolve<RbacService>('rbacService')
   const acl = await rbacService.loadAcl(auth.sub, {
     tenantId: auth.tenantId,

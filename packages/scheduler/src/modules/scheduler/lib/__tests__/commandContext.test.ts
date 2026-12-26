@@ -1,8 +1,18 @@
-import { buildScheduledCommandContext, resolveScheduledCommandActorUserId } from '../commandContext'
+import { buildScheduledCommandContext, buildScheduledCommandContextWithLiveAcl, resolveScheduledCommandActorUserId } from '../commandContext'
 
 const container = {} as Parameters<typeof buildScheduledCommandContext>[1]
 
 describe('buildScheduledCommandContext', () => {
+  it('uses the editor’s live ACL for unattended tenant command execution', async () => {
+    const loadAcl = jest.fn(async () => ({ organizations: ['org-a', 'org-b'] }))
+    const schedule = { id: 's', tenantId: 'tenant-a', scopeType: 'tenant' as const, createdByUserId: 'a', updatedByUserId: 'b' }
+    const ctx = await buildScheduledCommandContextWithLiveAcl(schedule, container, { loadAcl })
+    expect(loadAcl).toHaveBeenCalledWith('b', { tenantId: 'tenant-a', organizationId: null })
+    expect(ctx.auth?.sub).toBe('b')
+    expect(ctx.organizationScope?.allowedIds).toEqual(['org-a', 'org-b'])
+    expect(ctx.organizationIds).toEqual(['org-a', 'org-b'])
+  })
+
   it('binds organization-scoped scheduled commands to the schedule tenant and organization', () => {
     const ctx = buildScheduledCommandContext(
       {
@@ -53,11 +63,11 @@ describe('buildScheduledCommandContext', () => {
     })
     expect(ctx.organizationScope).toEqual({
       selectedId: null,
-      filterIds: null,
-      allowedIds: null,
+      filterIds: [],
+      allowedIds: [],
       tenantId: 'tenant-a',
     })
-    expect(ctx.organizationIds).toBeNull()
+    expect(ctx.organizationIds).toEqual([])
   })
 
   it('acts as the triggering user when a manual run supplies one', () => {

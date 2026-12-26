@@ -53,7 +53,7 @@ function makeSchedule(overrides: Partial<ScheduleRow> = {}): ScheduleRow {
     timezone: 'UTC',
     nextRunAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
     targetType: 'command',
-    targetCommand: 'example.todo.cleanup',
+    targetCommand: 'scheduler.test.echo',
     sourceType: 'user',
     ...overrides,
   }
@@ -76,8 +76,9 @@ function makeEm(schedule: ScheduleRow) {
 
 function makeCtx(em: ReturnType<typeof makeEm>): CommandRuntimeContext {
   return {
-    auth: { isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a' },
-    container: { resolve: jest.fn(() => em) },
+    organizationScope: { tenantId: 'tenant-a', selectedId: null, allowedIds: null, filterIds: null },
+    auth: { sub: 'operator', isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a' },
+    container: { resolve: jest.fn((name: string) => name === 'rbacService' ? { userHasAllFeatures: async () => true } : em) },
   } as unknown as CommandRuntimeContext
 }
 

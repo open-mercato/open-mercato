@@ -80,6 +80,7 @@ export function ReassignTaskDialog({
   }, [open])
 
   const handleSubmit = React.useCallback(() => {
+    if (submitting) return
     const assignee = assignedTo.trim()
     const roleNames = splitRoles(roles)
     // The server refuses a body naming neither (`reassignUserTaskSchema`), so
@@ -94,7 +95,7 @@ export function ReassignTaskDialog({
       assignedToRoles: roleNames.length > 0 ? roleNames : null,
       reason: reason.trim().length > 0 ? reason.trim() : null,
     })
-  }, [assignedTo, onSubmit, reason, roles])
+  }, [submitting, assignedTo, onSubmit, reason, roles])
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
@@ -102,7 +103,9 @@ export function ReassignTaskDialog({
         data-testid="task-reassign-dialog"
         onKeyDown={(event) => {
           if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+            if (event.defaultPrevented || event.repeat) return
             event.preventDefault()
+            event.stopPropagation()
             handleSubmit()
           }
         }}

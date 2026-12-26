@@ -100,10 +100,16 @@ export function assertStaticallySafeOutboundUrl(
   }
 }
 
+export const DEFAULT_OUTBOUND_DNS_TIMEOUT_MS = 10_000
+
 export type AssertSafeOutboundUrlOptions = AssertStaticUrlOptions & {
   lookupHost?: HostLookup
   /** Resolve and return DNS answers even when private addresses are explicitly allowed. */
   pinAllowedPrivate?: boolean
+  /** Optional abort signal propagated into DNS resolution so hung resolvers respect caller deadlines. */
+  signal?: AbortSignal
+  /** Optional DNS lookup timeout in ms (defaults to 10_000ms; pass 0 or Infinity to disable). */
+  dnsTimeoutMs?: number
 }
 
 export async function assertSafeOutboundUrl(
@@ -166,8 +172,14 @@ export async function resolveSafeOutboundUrl(
 
   let addresses: ReadonlyArray<ResolvedHostAddress>
   try {
-    addresses = await resolver(hostname)
+    addresses = await resolveHostWithAbortAndTimeout(hostname, resolver, {
+      signal: options.signal,
+      timeoutMs: options.dnsTimeoutMs === undefined ? DEFAULT_OUTBOUND_DNS_TIMEOUT_MS : options.dnsTimeoutMs,
+    })
   } catch (error) {
+    if (isAbortError(error)) {
+      throw error
+    }
     throw factory(
       'dns_resolution_failed',
       `${subject} host "${hostname}" could not be resolved: ${
@@ -225,7 +237,11 @@ export async function safeOutboundFetch(
   init: RequestInit = {},
   options: SafeOutboundFetchOptions = {},
 ): Promise<Response> {
-  const { url, hostname, addresses } = await resolveSafeOutboundUrl(rawUrl, options)
+  const effectiveSignal = options.signal ?? init.signal ?? undefined
+  const { url, hostname, addresses } = await resolveSafeOutboundUrl(rawUrl, {
+    ...options,
+    signal: effectiveSignal,
+  })
   void url
 
   const mergedInit: RequestInit = {
@@ -300,5 +316,87 @@ function createPinnedLookup(
       return
     }
     cb(null, firstAddress.address, firstAddress.family)
+  }
+}
+
+function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error && reason.name === 'AbortError') {
+    return reason
+  }
+  const message = typeof reason === 'string' && reason.trim().length > 0
+    ? reason
+    : reason instanceof Error && reason.message
+      ? reason.message
+      : 'The operation was aborted'
+  const error = new Error(message)
+  error.name = 'AbortError'
+  return error
+}
+
+function isAbortError(error: unknown): boolean {
+  return Boolean(
+    error
+    && typeof error === 'object'
+    && 'name' in error
+    && (error as { name?: unknown }).name === 'AbortError',
+  )
+}
+
+async function resolveHostWithAbortAndTimeout(
+  hostname: string,
+  resolver: HostLookup,
+  options: { signal?: AbortSignal; timeoutMs: number },
+): Promise<ReadonlyArray<ResolvedHostAddress>> {
+  const { signal, timeoutMs } = options
+  if (signal?.aborted) {
+    throw createAbortError(signal.reason)
+  }
+
+  const hasTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0
+  if (!signal && !hasTimeout) {
+    return resolver(hostname)
+  }
+
+  const lookupPromise = Promise.resolve().then(() => resolver(hostname))
+  // Prevent unhandledRejection if abort/timeout settles first and lookup later rejects.
+  lookupPromise.catch(() => {})
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
+
+  try {
+    return await new Promise<ReadonlyArray<ResolvedHostAddress>>((resolve, reject) => {
+      let settled = false
+      const settleResolve = (value: ReadonlyArray<ResolvedHostAddress>) => {
+        if (settled) return
+        settled = true
+        resolve(value)
+      }
+      const settleReject = (error: unknown) => {
+        if (settled) return
+        settled = true
+        reject(error)
+      }
+
+      if (signal) {
+        onAbort = () => settleReject(createAbortError(signal.reason))
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+
+      if (hasTimeout) {
+        timer = setTimeout(() => {
+          settleReject(new Error(`DNS lookup timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
+      }
+
+      lookupPromise.then(settleResolve, settleReject)
+    })
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
   }
 }

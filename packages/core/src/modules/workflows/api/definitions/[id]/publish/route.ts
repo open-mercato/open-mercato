@@ -1,3 +1,6 @@
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Publish Workflow Definition Version
  *
@@ -14,9 +17,8 @@ import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { WorkflowDefinition } from '../../../../data/entities'
 import type { WorkflowIoContract } from '../../../../data/validators'
@@ -30,7 +32,10 @@ import {
   normalizeGrantedFeatures,
   syncWorkflowDefinitionPrincipal,
 } from '../../../../lib/definition-grant'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { collectAgentInvokeGrantWarnings } from '../../../../lib/agent-invoke-grant-warnings'
 
 const logger = createLogger('workflows').child({ component: 'definition-publish-api' })
@@ -48,12 +53,13 @@ interface RouteContext {
   params: Promise<{ id: string }>
 }
 
-export async function POST(request: NextRequest, context: RouteContext) {
+export async function POST(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -61,13 +67,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Missing tenant or organization context' }, { status: 400 })
     }
 
-    const body = await request.json().catch(() => ({}))
+    const body = request.body === null ? {} : await readJsonSafe(request)
     const parsed = publishInputSchema.safeParse(body)
     if (!parsed.success) {
       return NextResponse.json({ error: 'Validation failed', details: parsed.error.issues }, { status: 400 })
@@ -88,12 +94,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return guardResult.response
     }
 
-    const source = await em.findOne(WorkflowDefinition, {
+    const source = await findOneWithDecryption(em, WorkflowDefinition, {
       id: params.id,
       tenantId,
       organizationId,
       deletedAt: null,
-    })
+    }, undefined, { tenantId, organizationId })
     if (!source) {
       return NextResponse.json({ error: 'Workflow definition not found' }, { status: 404 })
     }
@@ -120,14 +126,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
     }
 
-    // Next version = max existing version for this workflowId/tenant/organization + 1.
-    const latest = await em.findOne(
-      WorkflowDefinition,
-      { workflowId: source.workflowId, tenantId, organizationId },
-      { orderBy: { version: 'DESC' } },
-    )
-    const nextVersion = (latest?.version ?? source.version) + 1
-
     // The grant is per VERSION, so publishing mints a NEW execution principal
     // from the source's grant — a new identity carrying those powers. It is
     // therefore re-authorised against the PUBLISHER (`current: []` forces the
@@ -147,31 +145,47 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json(grantFailure.body, { status: grantFailure.status })
     }
 
-    // Assign the PK up front so it is available before flush (MikroORM does not
-    // generate UUIDs client-side).
-    const published = em.create(WorkflowDefinition, {
-      id: randomUUID(),
-      workflowId: source.workflowId,
-      codeWorkflowId: source.codeWorkflowId ?? null,
-      workflowName: source.workflowName,
-      description: source.description ?? null,
-      version: nextVersion,
-      definition: source.definition,
-      metadata: source.metadata ?? null,
-      enabled: true,
-      kind: source.kind,
-      lifecycle: 'published',
-      grantedFeatures: grantedFeatures.length ? grantedFeatures : null,
-      tenantId,
-      organizationId,
-      createdBy: auth.sub,
-      updatedBy: auth.sub,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+    const sourceRevision = source.updatedAt?.getTime()
+    const published = await em.transactional(async (transaction: EntityManager) => {
+      await transaction.refresh(source, { lockMode: LockMode.PESSIMISTIC_WRITE })
+      if (source.deletedAt || source.updatedAt?.getTime() !== sourceRevision) {
+        throw new CrudHttpError(409, { error: 'Workflow definition changed' })
+      }
+      // Next version = max existing version for this workflowId/tenant/organization + 1.
+      const latest = await transaction.findOne(
+        WorkflowDefinition,
+        { workflowId: source.workflowId, tenantId, organizationId },
+        { orderBy: { version: 'DESC' } },
+      )
+      const nextVersion = (latest?.version ?? source.version) + 1
+
+      // Assign the PK up front so it is available before flush (MikroORM does not
+      // generate UUIDs client-side).
+      const published = transaction.create(WorkflowDefinition, {
+        id: randomUUID(),
+        workflowId: source.workflowId,
+        codeWorkflowId: source.codeWorkflowId ?? null,
+        workflowName: source.workflowName,
+        description: source.description ?? null,
+        version: nextVersion,
+        definition: source.definition,
+        metadata: source.metadata ?? null,
+        enabled: true,
+        kind: source.kind,
+        lifecycle: 'published',
+        grantedFeatures: grantedFeatures.length ? grantedFeatures : null,
+        tenantId,
+        organizationId,
+        createdBy: auth.sub,
+        updatedBy: auth.sub,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      await syncWorkflowDefinitionPrincipal(container, published, { transactionalEm: transaction })
+      transaction.persist(published)
+      await transaction.flush()
+      return published
     })
-    await syncWorkflowDefinitionPrincipal(container, published)
-    em.persist(published)
-    await em.flush()
 
     // The minted version is now the one unpinned starts and event triggers
     // resolve to, so the cached trigger set still pointing at the previous
@@ -199,6 +213,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         )
       }
     } catch (eventError) {
+      reportErrorSafely(eventError, { module: 'workflows', code: 'workflows.api.definitions_by_id_publish.event_failed' })
       logger.error('failed to emit workflows.definition.published event', {
         error: eventError instanceof Error ? eventError.message : String(eventError),
       })
@@ -217,9 +232,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isUniqueViolation(error)) return NextResponse.json({ error: 'Workflow version already published' }, { status: 409 })
     logger.error('error publishing workflow definition', {
       error: error instanceof Error ? error.message : String(error),
     })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_publish.post' })
     return NextResponse.json({ error: 'Failed to publish workflow definition' }, { status: 500 })
   }
 }

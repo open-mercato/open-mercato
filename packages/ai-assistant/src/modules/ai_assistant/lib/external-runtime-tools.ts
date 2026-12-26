@@ -38,7 +38,7 @@ export function buildExternalRuntimeInputJsonSchema(
   tool: McpToolDefinition,
   subjectArg: string | null,
 ): Record<string, unknown> {
-  const jsonSchema = z.toJSONSchema(tool.inputSchema, { unrepresentable: 'any' }) as Record<string, unknown>
+  const jsonSchema = z.toJSONSchema(tool.inputSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
   if (subjectArg === null) return jsonSchema
   const properties = isRecord(jsonSchema.properties) ? { ...jsonSchema.properties } : null
   if (properties) {

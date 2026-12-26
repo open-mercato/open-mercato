@@ -1,4 +1,5 @@
 import {
+  MAX_SCHEDULE_INTERVAL_MS,
   MIN_SCHEDULE_INTERVAL_MS,
   isValidScheduleInterval,
   matchScheduleInterval,
@@ -8,14 +9,18 @@ import {
 /**
  * Parse simple interval strings like '15m', '2h', '1d' into milliseconds
  */
-export { MIN_SCHEDULE_INTERVAL_MS }
+export { MAX_SCHEDULE_INTERVAL_MS, MIN_SCHEDULE_INTERVAL_MS }
 
 export function parseInterval(interval: string): number {
   return parseScheduleInterval(interval)
 }
 
 export function resolveScheduleIntervalMs(interval: string): number {
-  return Math.max(parseInterval(interval), MIN_SCHEDULE_INTERVAL_MS)
+  const parsed = parseInterval(interval)
+  if (!Number.isSafeInteger(parsed) || parsed > MAX_SCHEDULE_INTERVAL_MS) {
+    throw new Error(`Interval exceeds maximum supported duration: ${interval}`)
+  }
+  return Math.max(parsed, MIN_SCHEDULE_INTERVAL_MS)
 }
 
 /**
@@ -25,8 +30,16 @@ export function calculateNextRunFromInterval(
   interval: string,
   fromDate: Date = new Date()
 ): Date {
+  const baseMs = fromDate.getTime()
+  if (!Number.isFinite(baseMs)) {
+    throw new Error('Base date for interval calculation is invalid')
+  }
   const ms = resolveScheduleIntervalMs(interval)
-  return new Date(fromDate.getTime() + ms)
+  const next = new Date(baseMs + ms)
+  if (Number.isNaN(next.getTime())) {
+    throw new Error(`Calculated next run time is invalid for interval: ${interval}`)
+  }
+  return next
 }
 
 /**

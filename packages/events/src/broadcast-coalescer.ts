@@ -1,5 +1,6 @@
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 /**
  * Coalesces the BROWSER half of an event emit.
@@ -119,6 +120,10 @@ async function runDispatch(dispatch: BroadcastDispatch, key: string): Promise<vo
     await dispatch()
   } catch (error) {
     logger.error('Coalesced broadcast dispatch failed', { key, err: error })
+    reportTelemetryError(error, {
+      module: 'events',
+      code: 'events.broadcast_coalesced_dispatch_failed',
+    })
   }
 }
 
@@ -141,8 +146,27 @@ export async function submitBroadcast(
   const entries = getPendingBroadcasts()
   const entry = entries.get(key)
   if (!entry) {
-    entries.set(key, { pending: null, timer: armTimer(key, intervalMs), suppressed: 0 })
-    await dispatch()
+    const leading: PendingBroadcast = { pending: null, timer: null, suppressed: 0 }
+    entries.set(key, leading)
+    let failed = false
+    try {
+      await dispatch()
+    } catch (error) {
+      failed = true
+      throw error
+    } finally {
+      // Arm the trailing timer ONLY after the leading dispatch settles so one
+      // key never has two deliveries in flight concurrently. Re-check map
+      // identity in case `flushPendingBroadcasts` or reset drained it while
+      // the leading dispatch was running.
+      if (entries.get(key) === leading) {
+        if (failed && !leading.pending) {
+          entries.delete(key)
+        } else {
+          leading.timer = armTimer(key, intervalMs)
+        }
+      }
+    }
     return
   }
 

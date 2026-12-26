@@ -10,9 +10,13 @@
  * navigating away (`progress/AGENTS.md` MUST rules 1-4).
  */
 
+import { reportErrorSafely } from '../../../lib/report-error-safely'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../../lib/route-context'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { ProgressService } from '../../../../progress/lib/progressService'
@@ -42,10 +46,10 @@ const JOB_NAMES: Record<'retry' | 'cancel', string> = {
   cancel: 'Cancel workflow instances',
 }
 
-export async function POST(request: Request) {
+export async function POST(request: Request, context?: WorkflowRouteAuth) {
   try {
-    const auth = await getAuthFromRequest(request)
-    if (!auth?.tenantId || !auth.orgId) {
+    const auth = await workflowRouteAuth(request, context)
+    if (!auth?.tenantId) {
       return NextResponse.json(
         responseSchema.parse({ ok: false, progressJobId: null, message: 'Unauthorized' }),
         { status: 401 }
@@ -61,6 +65,8 @@ export async function POST(request: Request) {
     }
 
     const container = await createRequestContainer()
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request })
+    if (!organizationId) return organizationScopeRequiredResponse()
 
     // The declarative `requireFeatures` guard already gates the route; this is
     // the same defence-in-depth check the single-instance retry/cancel routes
@@ -69,7 +75,7 @@ export async function POST(request: Request) {
     const hasPermission = await rbacService.userHasAllFeatures(
       auth.sub,
       ['workflows.instances.bulk_ops'],
-      { tenantId: auth.tenantId, organizationId: auth.orgId }
+      { tenantId: auth.tenantId, organizationId }
     )
     if (!hasPermission) {
       return NextResponse.json(
@@ -90,7 +96,7 @@ export async function POST(request: Request) {
             cancellable: false,
             meta: { source: 'workflows.failure-queue', action: parsed.data.action },
           },
-          { tenantId: auth.tenantId, organizationId: auth.orgId, userId: auth.sub }
+          { tenantId: auth.tenantId, organizationId, userId: auth.sub }
         )
       : null
     const progressJobId = progressJob?.id ?? null
@@ -101,7 +107,7 @@ export async function POST(request: Request) {
       ids,
       // The worker re-reads every instance under this scope, so an id from
       // another tenant resolves to nothing and is skipped rather than acted on.
-      scope: { tenantId: auth.tenantId, organizationId: auth.orgId, userId: auth.sub },
+      scope: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
     })
 
     return NextResponse.json(
@@ -113,7 +119,9 @@ export async function POST(request: Request) {
       { status: 202 }
     )
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error starting workflow bulk replay', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_bulk_replay.post' })
     return NextResponse.json(
       responseSchema.parse({ ok: false, progressJobId: null, message: 'Failed to start bulk replay' }),
       { status: 500 }

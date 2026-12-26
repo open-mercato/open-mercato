@@ -68,6 +68,7 @@ import { validateAgainstPorts } from './port-contract'
 import type { WorkflowIoContract } from '../data/validators'
 import { safeGetNestedValue, safeSetNestedValue } from './safe-mapping-path'
 import { emitInstanceParkTransition } from './instance-lifecycle-events'
+import { reportErrorSafely } from './report-error-safely'
 
 const logger = createLogger('workflows')
 const MAX_SUB_WORKFLOW_DEPTH = 16
@@ -360,9 +361,10 @@ export async function executeStep(
   container?: any,
   branch?: WorkflowBranchInstance | null
 ): Promise<StepExecutionResult> {
+  let stepInstance: StepInstance | null = null
   try {
     // Enter the step (create step instance)
-    const stepInstance = await enterStep(em, instance, stepId, context, branch)
+    stepInstance = await enterStep(em, instance, stepId, context, branch)
 
     // Load workflow definition to get step configuration
     const definition = await findDefinitionForInstance(em, instance)
@@ -422,13 +424,20 @@ export async function executeStep(
     // Handle step execution errors
     const errorMessage = error instanceof Error ? error.message : String(error)
 
-    // Try to mark step as failed if we have a step instance
+    // Try to mark step as failed using the already-created stepInstance
+    // reference directly (falling back to a fully-scoped lookup only when
+    // enterStep itself threw before returning).
     try {
-      const failedStepInstance = await em.findOne(StepInstance, {
-        workflowInstanceId: instance.id,
-        stepId,
-        status: 'ACTIVE',
-      })
+      const failedStepInstance =
+        stepInstance ??
+        (await em.findOne(StepInstance, {
+          workflowInstanceId: instance.id,
+          stepId,
+          status: 'ACTIVE',
+          tenantId: instance.tenantId,
+          organizationId: instance.organizationId,
+          branchInstanceId: branch ? branch.id : null,
+        }))
 
       if (failedStepInstance) {
         await markStepInstanceFailed(em, failedStepInstance, {
@@ -441,6 +450,10 @@ export async function executeStep(
     } catch (updateError) {
       // Swallow update errors to preserve original error
       logger.error('Failed to update step instance with error', { err: updateError })
+      reportErrorSafely(updateError, {
+        module: 'workflows',
+        code: 'workflows.step_failure_persist_failed',
+      })
     }
 
     const details = error instanceof StepExecutionError ? error.details : undefined
@@ -498,7 +511,7 @@ async function executeStepByType(
           { stepType }
         )
       }
-      return await handleSubWorkflowStep(em, container, instance, stepInstance, stepDef, context)
+      return await handleSubWorkflowStep(em, container, instance, stepInstance, stepDef, context, branch)
 
     case 'IF_ELSE':
     case 'SWITCH':
@@ -676,35 +689,7 @@ async function handleAutomatedStep(
       interpolationMode: context.interpolationMode,
     })
 
-    // Check if there are pending async activities
-    const pendingActivities = results.filter(r => r.async && !r.success)
-    if (pendingActivities.length > 0) {
-      // Workflow should pause and wait for async activities
-      const now = new Date()
-      if (branch) {
-        branch.status = 'WAITING_FOR_ACTIVITIES'
-        branch.updatedAt = now
-      } else {
-        instance.status = 'WAITING_FOR_ACTIVITIES'
-        instance.pausedAt = now
-        instance.updatedAt = now
-      }
-      await em.flush()
-
-      return {
-        status: 'WAITING',
-        waitReason: 'SIGNAL', // Reuse SIGNAL wait reason (will be resumed by activity completion)
-        outputData: {
-          pendingActivities: pendingActivities.map(r => ({
-            activityId: r.activityId,
-            activityName: r.activityName,
-            jobId: r.jobId,
-          })),
-        },
-      }
-    }
-
-    // Check for failures in sync activities
+    // Check for failures in sync activities first
     const failures = results.filter(r => !r.success && !r.async)
     if (failures.length > 0) {
       const errorMessages = failures.map(f => `${f.activityName || f.activityId}: ${f.error}`).join('; ')
@@ -719,6 +704,84 @@ async function handleAutomatedStep(
             activityName: f.activityName,
             error: f.error,
             retryCount: f.retryCount,
+          })),
+        },
+      }
+    }
+
+    // Check if there are pending async activities (queued activities return
+    // `async: true, success: true, jobId: ...`)
+    const pendingActivities = results.filter(
+      (r): r is typeof r & { jobId: string } => Boolean(r.async && r.success && r.jobId),
+    )
+    if (pendingActivities.length > 0) {
+      const pendingJobIds = pendingActivities.map((r) => ({
+        activityId: r.activityId,
+        jobId: r.jobId,
+      }))
+      const now = new Date()
+      if (branch) {
+        branch.contextNamespace = {
+          ...(branch.contextNamespace || {}),
+          _pendingAsyncActivities: pendingJobIds,
+        }
+        branch.pendingTransition = null
+        branch.status = 'WAITING_FOR_ACTIVITIES'
+        branch.updatedAt = now
+      } else {
+        instance.context = {
+          ...(instance.context || {}),
+          _pendingAsyncActivities: pendingJobIds,
+        }
+        instance.pendingTransition = null
+        instance.status = 'WAITING_FOR_ACTIVITIES'
+        instance.pausedAt = now
+        instance.updatedAt = now
+      }
+      await em.flush()
+
+      // Mirror transition-handler's post-flush reconciliation when running
+      // outside an enclosing transaction so fast async jobs cannot strand the wait.
+      const hasTransactionProbe =
+        typeof (em as { isInTransaction?: unknown }).isInTransaction === 'function' ||
+        typeof (em as { getContext?: unknown }).getContext === 'function'
+      const inTransaction =
+        typeof (em as { isInTransaction?: () => boolean }).isInTransaction === 'function'
+          ? (em as { isInTransaction: () => boolean }).isInTransaction()
+          : Boolean(
+              (em as { getContext?: (create?: boolean) => { getTransactionContext?: () => unknown } | undefined })
+                .getContext?.(false)?.getTransactionContext?.(),
+            )
+      if (hasTransactionProbe && !inTransaction && container) {
+        const { reconcileWorkflowAfterActivities } = await import('./workflow-executor')
+        const reconcile = await reconcileWorkflowAfterActivities(
+          em,
+          container,
+          instance.id,
+          branch?.id ?? null,
+        )
+        if (reconcile.error !== undefined) {
+          logger.error('Failed to reconcile async activities after parking AUTOMATED step', {
+            instanceId: instance.id,
+            branchInstanceId: branch?.id ?? null,
+            stepId: stepDef.stepId,
+            err: reconcile.error,
+          })
+          reportErrorSafely(reconcile.error, {
+            module: 'workflows',
+            code: 'workflows.step_async_activity_reconcile_failed',
+          })
+        }
+      }
+
+      return {
+        status: 'WAITING',
+        waitReason: 'SIGNAL',
+        outputData: {
+          pendingActivities: pendingActivities.map(r => ({
+            activityId: r.activityId,
+            activityName: r.activityName,
+            jobId: r.jobId,
           })),
         },
       }
@@ -907,44 +970,51 @@ async function emitTaskAssignedEvent(
   context: StepExecutionContext,
   quickAction?: TaskQuickActionInput
 ): Promise<void> {
-  try {
-    await emitWorkflowsEvent(
-      'workflows.task.assigned',
-      {
-        // Everything the notification quick-action rule needs, and nothing more.
-        // ABSENT means "unknown", and the subscriber falls back to the deep
-        // link — a quick action must never be offered on a guess.
-        ...(quickAction ? { quickAction } : {}),
+  if (userTask.assigneeKind !== 'customer') {
+    try {
+      await emitWorkflowsEvent(
+        'workflows.task.assigned',
+        {
+          // Everything the notification quick-action rule needs, and nothing more.
+          // ABSENT means "unknown", and the subscriber falls back to the deep
+          // link — a quick action must never be offered on a guess.
+          ...(quickAction ? { quickAction } : {}),
+          taskId: userTask.id,
+          taskName: userTask.taskName,
+          workflowInstanceId: instance.id,
+          workflowId: instance.workflowId,
+          workflowName: context.workflowName ?? instance.workflowId,
+          assignedUserId: userTask.assignedTo ?? null,
+          assignedToRoles: userTask.assignedToRoles ?? null,
+          dueDate: userTask.dueDate ? userTask.dueDate.toISOString() : null,
+          // Additive: the records the task is about. Modules that own those
+          // records subscribe and surface the task on their own turf — the
+          // customers module writes a `CustomerTodoLink` from this. Workflows
+          // never reaches into another module's tables to do it itself.
+          entityBindings: userTask.entityBindings ?? null,
+          // Additive: a host-owned task (issue #7179) deep-links to its host and
+          // never offers a quick action. Absent for every core-completed task.
+          ...(userTask.completion ? { completion: userTask.completion } : {}),
+          tenantId: instance.tenantId,
+          organizationId: instance.organizationId ?? null,
+        },
+        { persistent: true, ...organizationEventScope(instance) }
+      )
+    } catch (error) {
+      logger.error('Failed to emit workflows.task.assigned', {
+        component: 'step-handler',
         taskId: userTask.id,
-        taskName: userTask.taskName,
-        workflowInstanceId: instance.id,
-        workflowId: instance.workflowId,
-        workflowName: context.workflowName ?? instance.workflowId,
-        assignedUserId: userTask.assignedTo ?? null,
-        assignedToRoles: userTask.assignedToRoles ?? null,
-        dueDate: userTask.dueDate ? userTask.dueDate.toISOString() : null,
-        // Additive: the records the task is about. Modules that own those
-        // records subscribe and surface the task on their own turf — the
-        // customers module writes a `CustomerTodoLink` from this. Workflows
-        // never reaches into another module's tables to do it itself.
-        entityBindings: userTask.entityBindings ?? null,
-        // Additive: a host-owned task (issue #7179) deep-links to its host and
-        // never offers a quick action. Absent for every core-completed task.
-        ...(userTask.completion ? { completion: userTask.completion } : {}),
-        tenantId: instance.tenantId,
-        organizationId: instance.organizationId ?? null,
-      },
-      { persistent: true, ...organizationEventScope(instance) }
-    )
-  } catch (error) {
-    logger.error('Failed to emit workflows.task.assigned', {
-      component: 'step-handler',
-      taskId: userTask.id,
-      err: error,
-    })
+        err: error,
+      })
+      reportErrorSafely(error, {
+        module: 'workflows',
+        code: 'workflows.task_assigned_event_emit_failed',
+      })
+    }
+    return
   }
 
-  if (userTask.assigneeKind !== 'customer' || !userTask.assignedTo) return
+  if (!userTask.assignedTo) return
 
   try {
     // Addressed to ONE portal principal (`recipientUserId` is what narrows the
@@ -966,6 +1036,10 @@ async function emitTaskAssignedEvent(
       component: 'step-handler',
       taskId: userTask.id,
       err: error,
+    })
+    reportErrorSafely(error, {
+      module: 'workflows',
+      code: 'workflows.task_portal_assigned_event_emit_failed',
     })
   }
 }
@@ -1193,7 +1267,8 @@ async function handleSubWorkflowStep(
   instance: WorkflowInstance,
   stepInstance: StepInstance,
   stepDef: any,
-  context: StepExecutionContext
+  context: StepExecutionContext,
+  branch?: WorkflowBranchInstance | null,
 ): Promise<StepExecutionResult> {
   const { subWorkflowId, inputMapping, outputMapping, version } = stepDef.config || {}
 
@@ -1213,8 +1288,10 @@ async function handleSubWorkflowStep(
     }
   }
 
-  // Map input data from parent context to child context
-  let childContext = mapInputData(instance.context, inputMapping || {})
+  // Map input data from token read context (includes branch namespace when
+  // running inside a parallel branch) to child context
+  const sourceContext = context.workflowContext ?? instance.context ?? {}
+  let childContext = mapInputData(sourceContext, inputMapping || {})
 
   // Import workflow executor functions
   const { startWorkflow, executeWorkflow } = await import('./workflow-executor')
@@ -1240,6 +1317,7 @@ async function handleSubWorkflowStep(
         await logStepEvent(em, {
           workflowInstanceId: instance.id,
           stepInstanceId: stepInstance.id,
+          ...(branch ? { branchInstanceId: branch.id } : {}),
           eventType: 'SUB_WORKFLOW_FAILED',
           eventData: { subWorkflowId, reason: 'INPUT_VALIDATION', error: message },
           userId: context.userId,
@@ -1251,22 +1329,34 @@ async function handleSubWorkflowStep(
       childContext = coerced
     }
 
-    // Start child workflow with parent metadata
+    // Copy only intentional parent metadata — never forward parent-owned
+    // `attention`, `errorHandler`, `stepThrough`, or `activeFork` tokens into
+    // child instances. Propagate `isDryRun` so dry runs never leak real side
+    // effects into child sub-workflows.
+    const childLabels: Record<string, string> = {
+      ...(instance.metadata?.labels ? { ...instance.metadata.labels } : {}),
+      parentInstanceId: instance.id,
+      parentStepId: stepDef.stepId,
+      parentStepInstanceId: stepInstance.id,
+      ...(branch ? { parentBranchInstanceId: branch.id } : {}),
+    }
+    delete childLabels.errorHandlerForInstanceId
+    const childMetadata = {
+      ...(instance.metadata?.entityType !== undefined ? { entityType: instance.metadata.entityType } : {}),
+      ...(instance.metadata?.entityId !== undefined ? { entityId: instance.metadata.entityId } : {}),
+      ...(instance.metadata?.initiatedBy !== undefined ? { initiatedBy: instance.metadata.initiatedBy } : {}),
+      subWorkflowAncestors: ancestors,
+      labels: childLabels,
+    }
+
+    // Start child workflow with scoped metadata and dry-run propagation
     const childInstance = await startWorkflow(em, {
       workflowId: subWorkflowId,
       version,
       initialContext: childContext,
       correlationKey: instance.correlationKey || undefined,
-      metadata: {
-        ...instance.metadata,
-        subWorkflowAncestors: ancestors,
-        labels: {
-          ...instance.metadata?.labels,
-          parentInstanceId: instance.id,
-          parentStepId: stepDef.stepId,
-          parentStepInstanceId: stepInstance.id,
-        },
-      },
+      isDryRun: isDryRunInstance(instance),
+      metadata: childMetadata,
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
     }, container)
@@ -1275,6 +1365,7 @@ async function handleSubWorkflowStep(
     await logStepEvent(em, {
       workflowInstanceId: instance.id,
       stepInstanceId: stepInstance.id,
+      ...(branch ? { branchInstanceId: branch.id } : {}),
       eventType: 'SUB_WORKFLOW_STARTED',
       eventData: {
         childInstanceId: childInstance.id,
@@ -1302,6 +1393,7 @@ async function handleSubWorkflowStep(
         await logStepEvent(em, {
           workflowInstanceId: instance.id,
           stepInstanceId: stepInstance.id,
+          ...(branch ? { branchInstanceId: branch.id } : {}),
           eventType: 'SUB_WORKFLOW_FAILED',
           eventData: { childInstanceId: childInstance.id, reason: 'OUTPUT_VALIDATION', error: mapped.error },
           userId: context.userId,
@@ -1315,6 +1407,7 @@ async function handleSubWorkflowStep(
       await logStepEvent(em, {
         workflowInstanceId: instance.id,
         stepInstanceId: stepInstance.id,
+        ...(branch ? { branchInstanceId: branch.id } : {}),
         eventType: 'SUB_WORKFLOW_COMPLETED',
         eventData: {
           childInstanceId: childInstance.id,
@@ -1333,6 +1426,7 @@ async function handleSubWorkflowStep(
       await logStepEvent(em, {
         workflowInstanceId: instance.id,
         stepInstanceId: stepInstance.id,
+        ...(branch ? { branchInstanceId: branch.id } : {}),
         eventType: 'SUB_WORKFLOW_FAILED',
         eventData: {
           childInstanceId: childInstance.id,
@@ -1351,14 +1445,14 @@ async function handleSubWorkflowStep(
     } else {
       // The child parked at its first async/agent step (RUNNING / PAUSED /
       // WAITING_FOR_ACTIVITIES). Make the SUB_WORKFLOW step suspendable: park the
-      // parent on SUB_WORKFLOW_SIGNAL_NAME. The child's terminal completeWorkflow
-      // enqueues a resume job that resumes this parent (mirrors the INVOKE_AGENT
-      // __park branch above).
+      // owning token (branch when inside a parallel fork, else parent instance)
+      // on SUB_WORKFLOW_SIGNAL_NAME so FORKED sibling branches keep executing.
       const { SUB_WORKFLOW_SIGNAL_NAME } = await import('./activity-executor')
       const now = new Date()
       await logStepEvent(em, {
         workflowInstanceId: instance.id,
         stepInstanceId: stepInstance.id,
+        ...(branch ? { branchInstanceId: branch.id } : {}),
         eventType: 'SIGNAL_AWAITING',
         eventData: {
           signalName: SUB_WORKFLOW_SIGNAL_NAME,
@@ -1370,9 +1464,14 @@ async function handleSubWorkflowStep(
         organizationId: instance.organizationId,
       })
       const previousInstanceStatus = instance.status
-      instance.status = 'PAUSED'
-      instance.pausedAt = now
-      instance.updatedAt = now
+      if (branch) {
+        branch.status = 'PAUSED'
+        branch.updatedAt = now
+      } else {
+        instance.status = 'PAUSED'
+        instance.pausedAt = now
+        instance.updatedAt = now
+      }
       await em.flush()
       await emitInstanceParkTransition(em, instance, previousInstanceStatus)
       return {
@@ -1385,6 +1484,7 @@ async function handleSubWorkflowStep(
     await logStepEvent(em, {
       workflowInstanceId: instance.id,
       stepInstanceId: stepInstance.id,
+      ...(branch ? { branchInstanceId: branch.id } : {}),
       eventType: 'SUB_WORKFLOW_FAILED',
       eventData: {
         subWorkflowId,

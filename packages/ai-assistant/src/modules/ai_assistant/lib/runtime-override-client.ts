@@ -1,6 +1,6 @@
 import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import {
-  buildOptimisticLockHeader,
+  buildUpsertOptimisticLockHeader,
   extractOptimisticLockConflict,
   extractRecordLockConflict,
 } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -11,7 +11,7 @@ export function writeRuntimeOverride(
   updatedAt: string | null | undefined,
   errorMessage: string,
 ) {
-  return withScopedApiRequestHeaders(buildOptimisticLockHeader(updatedAt), () =>
+  return withScopedApiRequestHeaders(buildUpsertOptimisticLockHeader(updatedAt), () =>
     apiCallOrThrow('/api/ai_assistant/settings', {
       method,
       headers: { 'content-type': 'application/json' },

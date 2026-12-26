@@ -30,7 +30,7 @@ export const searchConfig: SearchModuleConfig = {
       priority: 6,
       fieldPolicy: {
         searchable: ['summary', 'category'],
-        excluded: ['metadata', 'participants'],
+        excluded: ['metadata', 'participants', 'translations'],
       },
       buildSource: async (ctx: SearchBuildContext): Promise<SearchIndexSource | null> => {
         assertTenantContext(ctx)

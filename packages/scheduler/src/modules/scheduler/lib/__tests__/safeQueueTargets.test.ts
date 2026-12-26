@@ -225,6 +225,7 @@ describe('canDispatchScheduleQueueTarget', () => {
 describe('validateSchedulerTargetPayload (#5213 M3)', () => {
   it('enforces registered schemas for known targets', async () => {
     expect(validateSchedulerTargetPayload('scheduler-test', { message: 'hi' })).toBeNull()
+    expect(validateSchedulerTargetPayload('scheduler-test', { message: 'hi', other: 'ignored' })).not.toBeNull()
     expect(validateSchedulerTargetPayload('scheduler-test', { message: 123 })).toMatch(/message/)
     expect(validateSchedulerTargetPayload('unregistered-queue', { anything: true })).toBeNull()
   })
@@ -241,6 +242,13 @@ describe('buildTrustedScheduleScope', () => {
 
 describe('sanitizeSchedulerTargetPayload', () => {
   const schedule = { tenantId: 't-1', organizationId: 'o-1' }
+
+  it('drops reserved snake case identifiers without losing other data', () => {
+    const payload = sanitizeSchedulerTargetPayload({ tenant_id: 't', organization_id: 'o', message: 'hi' }, schedule)
+    expect(payload).toEqual(expect.objectContaining({ message: 'hi' }))
+    expect(payload).not.toHaveProperty('tenant_id')
+    expect(payload).not.toHaveProperty('organization_id')
+  })
 
   it('strips caller-supplied authority keys at the payload root', () => {
     const result = sanitizeSchedulerTargetPayload({

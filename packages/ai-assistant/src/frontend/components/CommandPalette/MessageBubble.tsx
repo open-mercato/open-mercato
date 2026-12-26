@@ -62,7 +62,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
             // Blockquotes
             '[&_blockquote]:border-l-2 [&_blockquote]:border-muted-foreground/30 [&_blockquote]:pl-3 [&_blockquote]:italic'
           )}>
-            <Markdown remarkPlugins={AI_MARKDOWN_PLUGINS}>
+            <Markdown remarkPlugins={AI_MARKDOWN_PLUGINS} components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> }}>
               {message.content}
             </Markdown>
           </div>

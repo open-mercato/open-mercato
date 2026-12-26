@@ -1,3 +1,5 @@
+import { LockMode } from '@mikro-orm/core'
+import { activeRunCount, assertWorkflowEditSafe } from './definition-write-safety'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
@@ -108,84 +110,92 @@ export function createWorkflowDefinitionAuthoring(container: AwilixContainer): W
     },
 
     async upsertOwnedDefinition(em, input) {
-      const grantedFeatures = normalizeGrantedFeatures(input.grantedFeatures)
-      const existing = await em.findOne(
-        WorkflowDefinition,
-        {
-          workflowId: input.workflowId,
-          tenantId: input.tenantId,
-          organizationId: input.organizationId,
-          deletedAt: null,
-        },
-        { orderBy: { version: 'DESC' } },
-      )
+      const result = await em.transactional(async (em): Promise<OwnedWorkflowDefinitionResult> => {
+        const grantedFeatures = normalizeGrantedFeatures(input.grantedFeatures)
+        const existing = await em.findOne(
+          WorkflowDefinition,
+          {
+            workflowId: input.workflowId,
+            tenantId: input.tenantId,
+            organizationId: input.organizationId,
+            deletedAt: null,
+          },
+          { orderBy: { version: 'DESC' }, lockMode: LockMode.PESSIMISTIC_WRITE },
+        )
 
-      // A row that exists but belongs to someone else — a person's own workflow,
-      // or another owner's — is never overwritten. The caller decides what to do
-      // about it; silently replacing a hand-authored graph would be the worst
-      // possible failure mode of a convenience feature.
-      if (existing && !ownedBy(existing, input.ownerModule, input.ownerId)) {
-        return { ok: false, reason: 'owned_by_other', definition: existing }
-      }
+        // A row that exists but belongs to someone else — a person's own workflow,
+        // or another owner's — is never overwritten. The caller decides what to do
+        // about it; silently replacing a hand-authored graph would be the worst
+        // possible failure mode of a convenience feature.
+        if (existing && !ownedBy(existing, input.ownerModule, input.ownerId)) {
+          return { ok: false, reason: 'owned_by_other', definition: existing }
+        }
 
-      const metadata: WorkflowMetadata = {
-        ...(input.metadata ?? {}),
-        generatedBy: { module: input.ownerModule, ownerId: input.ownerId },
-      }
+        if (existing) await assertWorkflowEditSafe(em, existing, input.definition)
+        const previousFeatures = normalizeGrantedFeatures(existing?.grantedFeatures)
+        const metadata: WorkflowMetadata = {
+          ...(input.metadata ?? {}),
+          generatedBy: { module: input.ownerModule, ownerId: input.ownerId },
+        }
 
-      const definition =
-        existing ??
-        em.create(WorkflowDefinition, {
-          // The PK is minted up front (MikroORM does not generate UUIDs
-          // client-side) so the execution principal — whose identity key is the
-          // definition id — can be provisioned BEFORE the row claiming the grant
-          // is persisted.
-          id: randomUUID(),
-          workflowId: input.workflowId,
-          workflowName: input.workflowName,
-          version: 1,
-          definition: input.definition,
-          tenantId: input.tenantId,
-          organizationId: input.organizationId,
-          createdBy: input.actorUserId ?? null,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
+        const definition =
+          existing ??
+          em.create(WorkflowDefinition, {
+            // The PK is minted up front (MikroORM does not generate UUIDs
+            // client-side) so the execution principal — whose identity key is the
+            // definition id — can be provisioned BEFORE the row claiming the grant
+            // is persisted.
+            id: randomUUID(),
+            workflowId: input.workflowId,
+            workflowName: input.workflowName,
+            version: 1,
+            definition: input.definition,
+            tenantId: input.tenantId,
+            organizationId: input.organizationId,
+            createdBy: input.actorUserId ?? null,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })
 
-      definition.workflowName = input.workflowName
-      definition.description = input.description ?? null
-      definition.definition = input.definition
-      definition.metadata = metadata
-      definition.enabled = input.enabled ?? true
-      definition.grantedFeatures = grantedFeatures.length ? grantedFeatures : null
-      definition.updatedBy = input.actorUserId ?? definition.updatedBy ?? null
-      definition.updatedAt = new Date()
+        definition.workflowName = input.workflowName
+        definition.description = input.description ?? null
+        definition.definition = input.definition
+        definition.metadata = metadata
+        definition.enabled = input.enabled ?? true
+        definition.grantedFeatures = grantedFeatures.length ? grantedFeatures : null
+        definition.updatedBy = input.actorUserId ?? definition.updatedBy ?? null
+        definition.updatedAt = new Date()
 
-      await syncWorkflowDefinitionPrincipal(container, definition)
-      em.persist(definition)
-      await em.flush()
-
-      // Embedded triggers on a freshly written definition must be visible to the
-      // wildcard event subscriber immediately.
-      invalidateTriggerCache(input.tenantId, input.organizationId)
-
-      return { ok: true, definition, created: !existing }
+        await syncWorkflowDefinitionPrincipal(container, definition, { previousFeatures, transactionalEm: em })
+        em.persist(definition)
+        await em.flush()
+        return { ok: true, definition, created: !existing }
+      })
+      if (result.ok) invalidateTriggerCache(input.tenantId, input.organizationId)
+      return result
     },
 
     async deleteOwnedDefinition(em, params) {
-      const existing = await em.findOne(WorkflowDefinition, {
-        workflowId: params.workflowId,
-        tenantId: params.tenantId,
-        organizationId: params.organizationId,
-        deletedAt: null,
+      const deleted = await em.transactional(async em => {
+        const existing = await em.findOne(WorkflowDefinition, {
+          workflowId: params.workflowId,
+          tenantId: params.tenantId,
+          organizationId: params.organizationId,
+          deletedAt: null,
+        }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        if (!existing) return false
+        if (!ownedBy(existing, params.ownerModule, params.ownerId)) return false
+        if (await activeRunCount(em, existing)) return false
+        const previousFeatures = normalizeGrantedFeatures(existing.grantedFeatures)
+        existing.grantedFeatures = null
+        await syncWorkflowDefinitionPrincipal(container, existing, { previousFeatures, transactionalEm: em })
+        existing.deletedAt = new Date()
+        em.persist(existing)
+        await em.flush()
+        return true
       })
-      if (!existing) return false
-      if (!ownedBy(existing, params.ownerModule, params.ownerId)) return false
-      existing.deletedAt = new Date()
-      em.persist(existing)
-      await em.flush()
-      invalidateTriggerCache(params.tenantId, params.organizationId)
-      return true
+      if (deleted) invalidateTriggerCache(params.tenantId, params.organizationId)
+      return deleted
     },
   }
 }

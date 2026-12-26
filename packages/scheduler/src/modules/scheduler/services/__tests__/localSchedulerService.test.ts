@@ -406,6 +406,7 @@ describe('LocalSchedulerService', () => {
           id: 'test-1',
           reason: 'Source module is not enabled: push_notifications',
         }),
+        { tenantId: null, organizationId: null },
       )
       expect(loggerError).not.toHaveBeenCalled()
       expect(freshSchedule.nextRunAt).toBeInstanceOf(Date)

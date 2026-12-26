@@ -1,10 +1,10 @@
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../lib/request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { AiTokenUsageRepository } from '../../../../data/repositories/AiTokenUsageRepository'
 import { hasRequiredFeatures } from '../../../../lib/auth'
@@ -64,7 +64,7 @@ function jsonError(status: number, message: string, code: string, extra?: Record
 }
 
 export async function GET(req: NextRequest, context: RouteContext): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req, true)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -80,7 +80,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
   const { sessionId } = paramResult.data
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -97,7 +97,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
 
     const em = container.resolve<EntityManager>('em')
     const repo = new AiTokenUsageRepository(em)
-    const events = await repo.listEventsForSession(auth.tenantId, sessionId)
+    const events = await repo.listEventsForSession(auth.tenantId, sessionId, 200, auth.filterIds ?? null)
 
     if (events.length === 0) {
       return jsonError(404, `No events found for session "${sessionId}".`, 'session_not_found')
@@ -127,6 +127,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
 
     return NextResponse.json({ events: serialized, total: serialized.length, sessionId })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.usage_sessions_get_failed')
     logger.error('AI Usage Session Detail — GET error', { err: error })
     return jsonError(500, 'Failed to fetch session event data.', 'internal_error')
   }

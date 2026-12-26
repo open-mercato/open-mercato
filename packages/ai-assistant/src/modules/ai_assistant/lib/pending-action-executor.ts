@@ -45,6 +45,7 @@ import {
   runWithInProcessPendingActionExecutionLease,
 } from './pending-action-execution-lease'
 import { recheckPendingActionToolInput, restorePendingActionHandlerInput } from './pending-action-recheck'
+import { AI_PENDING_ACTION_APPROVE_FEATURE } from './pending-action-types'
 import type {
   AiPendingActionExecutionResult,
   AiPendingActionFailedRecord,
@@ -187,112 +188,14 @@ async function normalizeReturnedFailure(
  * either throw from the handler and land in `executionResult.error` or
  * succeed cleanly).
  */
-/**
- * Convert a thrown handler error into the structured shape we persist on
- * `executionResult.error`. The previous implementation only kept
- * `{ code: 'handler_error', message }` — for ZodError that flattened to
- * the literal string "Invalid input", which was not enough context for
- * the operator's "Fix with AI" retry to actually fix anything. This
- * version preserves the original error name, Zod issues / fieldErrors,
- * an `input` echo of the submitted arguments, and any
- * structured `cause` so the model can self-correct.
- *
- * Stack traces are deliberately gated behind `OM_AI_INCLUDE_HANDLER_STACK=1`
- * — they're noise to the model and a leak risk in tenant-visible UI.
- */
-function buildHandlerErrorFromThrown(
-  error: unknown,
-  input: unknown,
-): NonNullable<AiPendingActionExecutionResult['error']> {
-  const message = error instanceof Error ? error.message : String(error)
-  const name = error instanceof Error ? error.name : undefined
-  const out: NonNullable<AiPendingActionExecutionResult['error']> = {
-    code: 'handler_error',
-    message: message || 'Tool handler threw an error.',
+function buildHandlerErrorFromThrown(error: unknown): NonNullable<AiPendingActionExecutionResult['error']> {
+  if (error instanceof Error && 'code' in error && error.code === 'optimistic_lock_conflict') {
+    return { code: 'optimistic_lock_conflict', message: 'The record changed before this update.' }
   }
-  if (name) out.name = name
-
-  if (input !== undefined) {
-    try {
-      out.input = JSON.parse(JSON.stringify(input))
-    } catch {
-      // ignore — non-serializable input is rare and the model can still
-      // work from the message + Zod issues.
-    }
-  }
-
-  const details: Record<string, unknown> = {}
-
-  if (error && typeof error === 'object') {
-    const err = error as Record<string, unknown>
-    // ZodError: forward `issues[]` verbatim and a flat `fieldErrors`
-    // form so the model can locate the failing field by name even when
-    // the message has been collapsed to "Invalid input".
-    const issues = err.issues
-    if (Array.isArray(issues) && issues.length > 0) {
-      details.issues = issues.map((issue) => {
-        if (!issue || typeof issue !== 'object') return issue
-        const obj = issue as Record<string, unknown>
-        return {
-          path: Array.isArray(obj.path) ? obj.path : undefined,
-          message: typeof obj.message === 'string' ? obj.message : undefined,
-          code: typeof obj.code === 'string' ? obj.code : undefined,
-          ...(typeof obj.expected === 'string' ? { expected: obj.expected } : {}),
-          ...(typeof obj.received === 'string' ? { received: obj.received } : {}),
-        }
-      })
-      const fieldErrors: Record<string, string[]> = {}
-      for (const issue of issues as Array<Record<string, unknown>>) {
-        const path = Array.isArray(issue.path) ? issue.path.join('.') : ''
-        const msg = typeof issue.message === 'string' ? issue.message : null
-        if (!path || !msg) continue
-        if (!fieldErrors[path]) fieldErrors[path] = []
-        fieldErrors[path].push(msg)
-      }
-      if (Object.keys(fieldErrors).length > 0) {
-        details.fieldErrors = fieldErrors
-      }
-      if (out.code === 'handler_error') out.code = 'validation_error'
-    }
-    // Forward a known `code` if the handler error carries one.
-    if (typeof err.code === 'string' && err.code.length > 0) {
-      out.code = err.code
-    }
-    // Carry the cause when it is JSON-serializable (string, number, plain object).
-    if (err.cause !== undefined) {
-      try {
-        details.cause = JSON.parse(JSON.stringify(err.cause))
-      } catch {
-        if (err.cause instanceof Error) {
-          details.cause = { message: err.cause.message, name: err.cause.name }
-        }
-      }
-    }
-    // Pull through any other plain-object enumerable own props the handler
-    // attached (e.g. `expected`, `actual`, `target`).
-    for (const key of Object.keys(err)) {
-      if (key === 'issues' || key === 'cause' || key === 'code' || key === 'message' || key === 'name' || key === 'stack') continue
-      const value = err[key]
-      if (value === undefined) continue
-      try {
-        details[key] = JSON.parse(JSON.stringify(value))
-      } catch {
-        // skip non-serializable
-      }
-    }
-  }
-
-  if (Object.keys(details).length > 0) {
-    out.details = details
-  }
-
-  if (process.env.OM_AI_INCLUDE_HANDLER_STACK === '1' && error instanceof Error && error.stack) {
-    // Trim to the top frames so the persisted result stays bounded.
-    const lines = error.stack.split('\n').slice(0, 6)
-    out.stack = lines.join('\n')
-  }
-
-  return out
+  const validation = error instanceof Error && error.name === 'ZodError'
+  return validation
+    ? { code: 'validation_error', message: 'Tool input validation failed.' }
+    : { code: 'handler_error', message: 'Tool execution failed.' }
 }
 
 function extractHandlerFailedRecords(raw: unknown): AiPendingActionFailedRecord[] {
@@ -426,18 +329,21 @@ export async function executeRecheckedPendingActionConfirm(
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     userId: ctx.userId,
+    canApproveAny: hasRequiredFeatures([AI_PENDING_ACTION_APPROVE_FEATURE], ctx.userFeatures, ctx.isSuperAdmin),
   }
   const clock = now ?? new Date()
   const emitter: ConfirmedEmitter = input.emitEvent ?? defaultConfirmedEmitter
 
-  if (action.status === 'confirmed') {
+  if (action.status === 'confirmed' && action.executionResult != null) {
     const prior = (action.executionResult ?? {}) as AiPendingActionExecutionResult
     return { ok: true, action, executionResult: prior }
   }
 
-  if (action.status === 'executing') {
-    const prior = (action.executionResult ?? {}) as AiPendingActionExecutionResult
-    return { ok: true, action, executionResult: prior }
+  if (action.status === 'executing' || action.status === 'confirmed') {
+    return {
+      ok: false, action, cause: new AiPendingActionExecutionActiveError(action.id),
+      executionResult: { error: { code: 'execution_still_active', message: await resolvePendingActionExecutionStillActiveMessage() } },
+    }
   }
 
   if (action.status !== 'pending') {
@@ -515,35 +421,7 @@ export async function executeRecheckedPendingActionConfirm(
   const blockedFailedRecords = mergeFailedRecords(partialFailedRecords, notPreviewedFailedRecords)
   const preExecutionFailedRecords = mergeFailedRecords(blockedFailedRecords, droppedDuplicateFailedRecords)
 
-  let confirmedRow: AiPendingAction
-  try {
-    confirmedRow = await repo.setStatus(action.id, 'confirmed', scope, {
-      expectedStatus: 'pending',
-      resolvedByUserId: ctx.userId,
-      now: clock,
-      ...(preExecutionFailedRecords ? { failedRecords: preExecutionFailedRecords } : {}),
-    })
-  } catch (error) {
-    if (!(error instanceof AiPendingActionStateError)) throw error
-    const current = await repo.getByIdForApprover(
-      action.id,
-      { tenantId: scope.tenantId, organizationId: scope.organizationId },
-      { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
-    )
-    if (!current) throw error
-    if (current.status === 'confirmed' || current.status === 'executing') {
-      return { ok: true, action: current, executionResult: current.executionResult ?? {} }
-    }
-    return {
-      ok: false,
-      action: current,
-      executionResult: current.executionResult ?? {
-        error: { code: 'invalid_status', message: await resolvePendingActionAlreadyResolvedMessage() },
-      },
-      cause: error,
-    }
-  }
-  const leaseScope = { tenantId: scope.tenantId, pendingActionId: confirmedRow.id }
+  const leaseScope = { tenantId: scope.tenantId, pendingActionId: action.id }
   const runUnderExecutionLease = <T>(work: () => Promise<T>): Promise<T> =>
     typeof repo.withExecutionLease === 'function'
       ? repo.withExecutionLease(leaseScope, work)
@@ -565,8 +443,10 @@ export async function executeRecheckedPendingActionConfirm(
 
   try {
     executionOutcome = await runUnderExecutionLease(async () => {
-      const executingRow = await repo.setStatus(confirmedRow.id, 'executing', scope, {
-        expectedStatus: 'confirmed',
+      const executingRow = await repo.setStatus(action.id, 'executing', scope, {
+        expectedStatus: 'pending',
+        resolvedByUserId: ctx.userId,
+        ...(preExecutionFailedRecords ? { failedRecords: preExecutionFailedRecords } : {}),
         now: clock,
       })
 
@@ -580,7 +460,7 @@ export async function executeRecheckedPendingActionConfirm(
         )
       } catch (error) {
         thrownFailure = {
-          error: buildHandlerErrorFromThrown(error, plan.input),
+          error: buildHandlerErrorFromThrown(error),
           cause: error,
         }
       }
@@ -633,7 +513,7 @@ export async function executeRecheckedPendingActionConfirm(
         const current = await repo.getByIdForApprover(
           executingRow.id,
           { tenantId: scope.tenantId, organizationId: scope.organizationId },
-          { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
+          { userId: scope.userId, canApproveAny: scope.canApproveAny },
         )
         const fallbackRow = current ?? executingRow
         return {
@@ -648,15 +528,24 @@ export async function executeRecheckedPendingActionConfirm(
       }
     })
   } catch (error) {
-    if (!(error instanceof AiPendingActionExecutionActiveError)) throw error
+    if (!(error instanceof AiPendingActionExecutionActiveError) && !(error instanceof AiPendingActionStateError)) throw error
     const current = await repo.getByIdForApprover(
-      confirmedRow.id,
+      action.id,
       { tenantId: scope.tenantId, organizationId: scope.organizationId },
-      { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
+      { userId: scope.userId, canApproveAny: scope.canApproveAny },
     )
+    if (current?.status === 'confirmed' && current.executionResult != null) {
+      return { ok: true, action: current, executionResult: current.executionResult }
+    }
+    if (current && ['cancelled', 'expired', 'failed'].includes(current.status)) {
+      return {
+        ok: false, action: current, cause: error,
+        executionResult: { error: { code: 'invalid_status', message: await resolvePendingActionAlreadyResolvedMessage() } },
+      }
+    }
     return {
       ok: false,
-      action: current ?? confirmedRow,
+      action: current ?? action,
       executionResult: {
         error: {
           code: 'execution_still_active',

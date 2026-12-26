@@ -24,7 +24,13 @@ const eventsResponseSchema = z.object({
 
 export async function GET(): Promise<Response> {
   const events = getDeclaredEvents()
-    .filter((event) => !event.id.startsWith('webhooks.') && !event.excludeFromTriggers)
+    .filter(
+      (event) =>
+        !event.id.startsWith('webhooks.')
+        && !event.id.startsWith('application.')
+        && !event.id.startsWith('query_index.')
+        && !event.excludeFromTriggers,
+    )
     .sort((left, right) => left.id.localeCompare(right.id))
 
   return json({

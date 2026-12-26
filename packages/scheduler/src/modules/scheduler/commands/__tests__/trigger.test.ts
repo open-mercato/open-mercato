@@ -94,6 +94,7 @@ function makeCtx(
       resolve: jest.fn((name: string) => (name === 'rbacService' ? rbacService : em)),
     },
     selectedOrganizationId: null,
+    organizationScope: { tenantId: auth?.tenantId, selectedId: null, filterIds: null, allowedIds: null },
     ...overrides,
   } as any
 }
@@ -115,6 +116,15 @@ describe('scheduler.jobs.trigger', () => {
   afterAll(() => {
     if (previousStrategy === undefined) delete process.env.QUEUE_STRATEGY
     else process.env.QUEUE_STRATEGY = previousStrategy
+  })
+
+  it('forbids restricted actors from triggering a tenant-wide schedule', async () => {
+    const trigger = loadTriggerCommand()
+    const ctx = makeCtx(tenantActor, makeEm(makeSchedule()), undefined, {
+      organizationScope: { tenantId: 'tenant-a', selectedId: 'org-a', allowedIds: ['org-a'], filterIds: ['org-a'] },
+    })
+    expect(await trigger.execute({ id: SCHEDULE_ID }, ctx)).toMatchObject({ outcome: 'forbidden' })
+    expect(enqueue).not.toHaveBeenCalled()
   })
 
   it('is not undoable, so a manual trigger mints no undo token', () => {
@@ -160,11 +170,9 @@ describe('scheduler.jobs.trigger', () => {
     expect(result).toMatchObject({ targetType: 'command', target: 'scheduler.test.echo', outcome: 'enqueued' })
   })
 
-  it('leaves triggeredByUserId null for a key-only caller so the run keeps acting as the creator', async () => {
+  it('leaves triggeredByUserId null for a key-only caller on an ungated queue', async () => {
     const trigger = loadTriggerCommand()
     const em = makeEm(makeSchedule())
-    // No bound user: a bare key id is not a user id, so it could never satisfy the
-    // worker's RBAC lookup and must fall back to the schedule's creator.
     const ctx = makeCtx({ sub: 'api-key-1', tenantId: 'tenant-a', orgId: null, isApiKey: true }, em)
 
     await trigger.execute({ id: SCHEDULE_ID }, ctx)
@@ -305,7 +313,9 @@ describe('scheduler.jobs.trigger', () => {
     const trigger = loadTriggerCommand()
     const em = makeEm(makeSchedule({ scopeType: 'organization', tenantId: 'tenant-a', organizationId: 'org-b' }))
 
-    const result = await trigger.execute({ id: SCHEDULE_ID }, makeCtx(tenantActor, em))
+    const ctx = makeCtx(tenantActor, em)
+    ctx.organizationScope = null
+    const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
 
     expect(result.outcome).toBe('not_found')
     expect(enqueue).not.toHaveBeenCalled()
@@ -354,7 +364,7 @@ describe('scheduler.jobs.trigger', () => {
     expect(enqueue).not.toHaveBeenCalled()
   })
 
-  it('authorizes the actor the worker will run as, not the caller when there is no bound user', async () => {
+  it('refuses a key-only command trigger even when the schedule has a creator', async () => {
     const trigger = loadTriggerCommand()
     const em = makeEm(
       makeSchedule({
@@ -364,17 +374,13 @@ describe('scheduler.jobs.trigger', () => {
         createdByUserId: 'creator-1',
       }),
     )
-    // A key-only caller contributes no user id, so the run falls back to the
-    // creator — and the creator is who this pre-check must authorize.
     const ctx = makeCtx({ sub: 'api-key-1', tenantId: 'tenant-a', orgId: null, isApiKey: true }, em)
 
     const result = await trigger.execute({ id: SCHEDULE_ID }, ctx)
 
-    expect(result.outcome).toBe('enqueued')
-    expect(userHasAllFeatures).toHaveBeenCalledWith('creator-1', ['scheduler.jobs.manage'], {
-      tenantId: 'tenant-a',
-      organizationId: null,
-    })
+    expect(result.outcome).toBe('forbidden')
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
   })
 
   it('refuses a command schedule with no actor at all rather than enqueueing an unrunnable job', async () => {

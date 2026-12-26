@@ -1,3 +1,6 @@
+import { reportErrorSafely } from '../../lib/report-error-safely'
+import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Workflow Instances API
  *
@@ -12,9 +15,10 @@ import { WORKFLOW_LIST_MAX_OFFSET } from '../../data/pagination'
 import { raw } from '@mikro-orm/core'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isReservedTaskFieldName } from '../../lib/task-form-schema'
 import { WorkflowInstance } from '../../data/entities'
 import {
   startWorkflowInputSchema,
@@ -28,7 +32,8 @@ import {
   workflowBackgroundStartSchema,
   paginationSchema,
 } from '../openapi'
-import * as workflowExecutor from '../../lib/workflow-executor'
+import type * as WorkflowExecutor from '../../lib/workflow-executor'
+import { WorkflowExecutionError } from '../../lib/workflow-executor'
 import { scheduleBackgroundWorkflow } from '../../lib/background-execution'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWorkflowDefinition } from '../../lib/find-definition'
@@ -44,8 +49,8 @@ const logger = createLogger('workflows')
 const BUSINESS_KEY_ERROR_REASONS = new Set(['empty', 'tooLong', 'dryRun'])
 
 export const metadata = {
-  requireAuth: true,
-  requireFeatures: ['workflows.instances.view'],
+  GET: { requireAuth: true, requireFeatures: ['workflows.instances.view'] },
+  POST: { requireAuth: true, requireFeatures: ['workflows.instances.create'] },
 }
 
 /**
@@ -53,11 +58,11 @@ export const metadata = {
  *
  * List workflow instances with optional filters
  */
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -108,6 +113,7 @@ export async function GET(request: NextRequest) {
 
     // Build where clause with tenant scoping
     const where: any = {
+      deletedAt: null,
       tenantId,
       ...orgFilter.where,
     }
@@ -208,15 +214,11 @@ export async function GET(request: NextRequest) {
       where.$and.push({ [attentionPath]: attention ? { $ne: null } : null })
     }
 
-    const [instances, total] = await em.findAndCount(
-      WorkflowInstance,
-      where,
-      {
+    const [instances, total] = await findAndCountWithDecryption(em, WorkflowInstance, where, {
         orderBy: { createdAt: 'DESC', id: 'DESC' },
         limit,
         offset,
-      }
-    )
+      }, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     return NextResponse.json({
       data: instances,
@@ -229,6 +231,7 @@ export async function GET(request: NextRequest) {
     })
   } catch (error) {
     logger.error('Error listing workflow instances', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances.get' })
     return NextResponse.json(
       { error: 'Failed to list workflow instances' },
       { status: 500 }
@@ -241,11 +244,12 @@ export async function GET(request: NextRequest) {
  *
  * Start a new workflow instance
  */
-export async function POST(request: NextRequest) {
+export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
+    const workflowExecutor = container.resolve<typeof WorkflowExecutor>('workflowExecutor')
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -253,7 +257,7 @@ export async function POST(request: NextRequest) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -280,7 +284,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const body = await request.json()
+    const body = await readJsonSafe(request)
 
     // Validate input
     const validation = startWorkflowInputSchema.safeParse(body)
@@ -295,6 +299,9 @@ export async function POST(request: NextRequest) {
     }
 
     const input: StartWorkflowApiInput = validation.data
+    if (Object.keys(input.initialContext ?? {}).some(isReservedTaskFieldName)) {
+      return NextResponse.json({ error: 'Reserved workflow context key' }, { status: 400 })
+    }
 
     // Dry run (spec section 8.2) is the definition-author's test loop, not a
     // way to start instances, so it carries its own grant on top of
@@ -409,7 +416,7 @@ export async function POST(request: NextRequest) {
     logger.error('Error starting workflow', { err: error })
 
     // Handle specific errors
-    if (error instanceof workflowExecutor.WorkflowExecutionError) {
+    if (error instanceof WorkflowExecutionError) {
       if (error.code === 'DEFINITION_NOT_FOUND') {
         return NextResponse.json(
           { error: error.message },
@@ -451,6 +458,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances.post' })
     return NextResponse.json(
       { error: 'Failed to start workflow' },
       { status: 500 }
@@ -467,6 +475,7 @@ export const openApi = {
       query: z.object({
         workflowId: z.string().optional(),
         status: workflowInstanceStatusSchema.optional(),
+        dryRun: z.boolean().optional(),
         outcome: workflowRunOutcomeSchema.optional().describe('Filter by the run VERDICT, independently of status. Comma-separated for several (e.g. partial_failure,failure). An unknown value is a 400.'),
         correlationKey: z.string().optional(),
         businessKey: z.string().optional().describe('Exact business key (idempotency key) the instance was started with. Keys are unique per workflow, so pass `workflowId` alongside it: without one the lookup can only use the tenant/organization prefix of `workflow_instances_business_key_idx`.'),

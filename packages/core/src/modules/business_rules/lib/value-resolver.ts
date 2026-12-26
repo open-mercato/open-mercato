@@ -5,6 +5,20 @@ import type { EvaluationContext } from './expression-evaluator'
  * Used by both expression-evaluator and action-executor
  */
 
+// Runtime dependency keys that must never be exposed to rule templates even if
+// a legacy caller attaches them to an EvaluationContext / ActionContext object.
+const BLOCKED_CONTEXT_ROOT_KEYS = new Set<string>([
+  'em',
+  'rbacService',
+  'container',
+  'openMercatoEndpointOptions',
+  'ruleAuthorId',
+  'signal',
+  'triggerChain',
+  'cache',
+  'eventBus',
+])
+
 /**
  * Resolve special template values like {{today}}, {{user.id}}, etc.
  */
@@ -20,6 +34,11 @@ export function resolveSpecialValue(template: string, context: EvaluationContext
   if (path === 'now') {
     const now = context.now || new Date()
     return now.toISOString()
+  }
+
+  const rootKey = path.replace(/\[(\d+)\]/g, '.$1').split('.')[0]
+  if (!rootKey || BLOCKED_CONTEXT_ROOT_KEYS.has(rootKey)) {
+    return undefined
   }
 
   // Context values (user.id, tenant.id, etc.)
@@ -50,7 +69,7 @@ export function getNestedValue(obj: any, path: string): any {
   let result = obj
 
   for (const key of keys) {
-    if (result === null || result === undefined) {
+    if (result === null || result === undefined || typeof result === 'function') {
       return undefined
     }
 
@@ -63,6 +82,10 @@ export function getNestedValue(obj: any, path: string): any {
     }
 
     result = result[key]
+  }
+
+  if (typeof result === 'function' || typeof result === 'symbol') {
+    return undefined
   }
 
   return result

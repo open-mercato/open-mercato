@@ -68,7 +68,7 @@ describe('mergeMutationPolicyOverrides', () => {
 })
 
 describe('resolveAgentRunMutationPolicyOverride', () => {
-  it('reproduces the tenant override when no channel is supplied', () => {
+  it('requires a queue for the default confirmation-gated channel', () => {
     expect(
       resolveAgentRunMutationPolicyOverride({
         channel: undefined,
@@ -77,7 +77,7 @@ describe('resolveAgentRunMutationPolicyOverride', () => {
         tenantOverride: null,
         canQueueMutations: false,
       }),
-    ).toBeNull()
+    ).toBe('read-only')
     expect(
       resolveAgentRunMutationPolicyOverride({
         channel: undefined,

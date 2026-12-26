@@ -1,12 +1,17 @@
 import handler from '../inbound-process'
 
 const mockProcessInbound = jest.fn()
+const mockGetWebhookSource = jest.fn()
 
 jest.mock('../../lib/adapter-registry', () => ({
   getWebhookEndpointAdapter: jest.fn((key: string) => {
     if (key === 'test-provider') return { processInbound: mockProcessInbound }
     return null
   }),
+}))
+
+jest.mock('../../lib/inbound-registry', () => ({
+  getWebhookSource: (...args: unknown[]) => mockGetWebhookSource(...args),
 }))
 
 describe('webhooks inbound-process subscriber', () => {
@@ -61,6 +66,33 @@ describe('webhooks inbound-process subscriber', () => {
 
   it('returns early when required payload fields are missing', async () => {
     await expect(handler({ tenantId: 'tenant-1' })).resolves.toBeUndefined()
+    expect(mockProcessInbound).not.toHaveBeenCalled()
+  })
+
+  it('returns early without throwing when handled by a WebhookSourceConfig via sourceKey (WHK-03)', async () => {
+    await expect(
+      handler({
+        providerKey: 'stripe',
+        sourceKey: 'stripe',
+        eventType: 'payment_intent.succeeded',
+        ingestionId: 'ing-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      }),
+    ).resolves.toBeUndefined()
+    expect(mockProcessInbound).not.toHaveBeenCalled()
+  })
+
+  it('returns early without throwing when providerKey matches a registered webhook source without a legacy adapter (WHK-03)', async () => {
+    mockGetWebhookSource.mockReturnValueOnce({ key: 'stripe' })
+
+    await expect(
+      handler({
+        providerKey: 'stripe',
+        eventType: 'payment_intent.succeeded',
+        payload: { id: 'evt_1' },
+      }),
+    ).resolves.toBeUndefined()
     expect(mockProcessInbound).not.toHaveBeenCalled()
   })
 })

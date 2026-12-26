@@ -76,6 +76,18 @@ beforeEach(() => {
 })
 
 describe('GET /api/workflows/task-settings', () => {
+  test('rejects a stale settings version before a tenant write', async () => {
+    Object.assign(moduleConfigService, {
+      mutateScopedRecord: jest.fn(async (_module, _name, _scope, mutate) =>
+        mutate({ updatedAt: '2026-07-29T14:00:00.000Z', value: true })),
+    })
+    const request = jsonRequest({ taskPermissionsBusinessContext: false })
+    request.headers.set('x-om-ext-optimistic-lock-expected-updated-at', '2026-07-29T13:00:00.000Z')
+    const response = await putTaskSettings(request)
+    expect(response.status).toBe(409)
+    expect(moduleConfigService.setValue).not.toHaveBeenCalled()
+  })
+
   test('reads the tenant-scoped value', async () => {
     moduleConfigService.getValue.mockResolvedValue(false)
     const response = await getTaskSettings(

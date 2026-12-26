@@ -26,7 +26,14 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 const mockFlush = jest.fn()
-const mockEm = { fork: jest.fn(), flush: mockFlush }
+const mockEm = {
+  fork: jest.fn(), flush: mockFlush,
+  transactional: async (run: (tx: unknown) => Promise<boolean>) => {
+    const saved = await run(mockEm)
+    await mockFlush()
+    return saved
+  },
+}
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
@@ -61,7 +68,7 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
 
   it('returns cached translation when available', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       summary: 'Order for widgets',
       workingLanguage: 'en',
       translations: {
@@ -75,7 +82,7 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
     }
     mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
 
-    const res = await POST(makeRequest('proposal-1', { targetLocale: 'de' }))
+    const res = await POST(makeRequest('11111111-1111-4111-8111-111111111111', { targetLocale: 'de' }))
     const json = await res.json()
 
     expect(res.status).toBe(200)
@@ -86,7 +93,7 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
 
   it('calls LLM translation when no cache exists', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       summary: 'Order for widgets',
       workingLanguage: 'en',
       translations: null,
@@ -94,6 +101,7 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
     }
     mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
 
+    mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
     const actions = [
       { id: 'a-1', description: 'Create order', sortOrder: 0 },
       { id: 'a-2', description: 'Create contact', sortOrder: 1 },
@@ -105,7 +113,7 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
       actions: { 'a-1': 'Utwórz zamówienie', 'a-2': 'Utwórz kontakt' },
     })
 
-    const res = await POST(makeRequest('proposal-1', { targetLocale: 'pl' }))
+    const res = await POST(makeRequest('11111111-1111-4111-8111-111111111111', { targetLocale: 'pl' }))
     const json = await res.json()
 
     expect(res.status).toBe(200)
@@ -122,7 +130,7 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
 
   it('returns 400 when target locale matches working language', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       summary: 'Order for widgets',
       workingLanguage: 'de',
       translations: null,
@@ -130,7 +138,7 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
     }
     mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
 
-    const res = await POST(makeRequest('proposal-1', { targetLocale: 'de' }))
+    const res = await POST(makeRequest('11111111-1111-4111-8111-111111111111', { targetLocale: 'de' }))
     const json = await res.json()
 
     expect(res.status).toBe(400)
@@ -140,13 +148,13 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
   it('returns 404 when proposal not found', async () => {
     mockFindOneWithDecryption.mockResolvedValueOnce(null)
 
-    const res = await POST(makeRequest('missing-id', { targetLocale: 'de' }))
+    const res = await POST(makeRequest('44444444-4444-4444-8444-444444444444', { targetLocale: 'de' }))
     expect(res.status).toBe(404)
   })
 
   it('returns 400 for invalid target locale', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       summary: 'Order',
       workingLanguage: 'en',
       translations: null,
@@ -154,13 +162,13 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
     }
     mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
 
-    const res = await POST(makeRequest('proposal-1', { targetLocale: 'fr' }))
+    const res = await POST(makeRequest('11111111-1111-4111-8111-111111111111', { targetLocale: 'fr' }))
     expect(res.status).toBe(400)
   })
 
   it('treats null workingLanguage as "en" for same-language check', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       summary: 'Order',
       workingLanguage: null,
       translations: null,
@@ -168,7 +176,7 @@ describe('POST /api/inbox_ops/proposals/[id]/translate', () => {
     }
     mockFindOneWithDecryption.mockResolvedValueOnce(proposal)
 
-    const res = await POST(makeRequest('proposal-1', { targetLocale: 'en' }))
+    const res = await POST(makeRequest('11111111-1111-4111-8111-111111111111', { targetLocale: 'en' }))
     const json = await res.json()
 
     expect(res.status).toBe(400)

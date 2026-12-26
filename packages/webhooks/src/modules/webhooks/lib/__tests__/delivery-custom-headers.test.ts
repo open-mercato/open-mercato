@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { WebhookDeliveryEntity } from '../../data/entities'
 import { processWebhookDeliveryJob } from '../delivery'
 import { isReservedWebhookCustomHeader, sanitizeWebhookCustomHeaders } from '../custom-headers'
 
@@ -131,7 +132,9 @@ describe('processWebhookDeliveryJob — custom headers cannot override signed he
       'content-type': 'text/plain',
       'x-api-key': 'tenant-value',
     })
-    findOneWithDecryptionMock.mockResolvedValueOnce(webhook as never)
+    findOneWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      (entity === WebhookDeliveryEntity ? delivery : webhook) as never,
+    )
 
     const em = buildEm(delivery)
     const result = await processWebhookDeliveryJob(em, {
@@ -153,7 +156,9 @@ describe('processWebhookDeliveryJob — custom headers cannot override signed he
   it('still applies non-reserved custom headers', async () => {
     const delivery = buildDelivery()
     const webhook = buildWebhook({ authorization: 'Bearer receiver-token' })
-    findOneWithDecryptionMock.mockResolvedValueOnce(webhook as never)
+    findOneWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      (entity === WebhookDeliveryEntity ? delivery : webhook) as never,
+    )
 
     const em = buildEm(delivery)
     const result = await processWebhookDeliveryJob(em, {

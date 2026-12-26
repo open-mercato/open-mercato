@@ -1390,6 +1390,10 @@ describe('Workflows Validators', () => {
       expect(updateWorkflowDefinitionInputSchema.safeParse(oversized).success).toBe(false)
     })
 
+    test('bounds arbitrary editor metadata', () => {
+      expect(workflowMetadataSchema.safeParse({ editor: { layout: 'x'.repeat(65_537) } }).success).toBe(false)
+    })
+
     test('accepts samples right at the size boundary', () => {
       const envelopeOverhead = JSON.stringify({
         step_1: { pinnedAt: '2026-07-27T00:00:00.000Z', source: 'manual', data: '' },

@@ -1,9 +1,12 @@
 import { z } from 'zod'
+import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { resolveCrudRecordId } from '@open-mercato/shared/lib/api/scoped'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ScheduledJob } from '../../data/entities.js'
+import { readScheduledJobOptimisticLockUpdatedAt } from '../../lib/optimisticLockReader.js'
 import {
   scheduleCreateSchema,
   scheduleUpdateSchema,
@@ -16,6 +19,10 @@ import {
   createPagedListResponseSchema,
   defaultOkResponseSchema,
 } from '../openapi.js'
+
+registerOptimisticLockReaders({
+  'scheduler.job': readScheduledJobOptimisticLockUpdatedAt,
+})
 
 const rawBodySchema = z.object({}).passthrough()
 
@@ -119,13 +126,26 @@ const crud = makeCrudRoute({
           organizationId = null
           tenantId = null
         } else if (scopeType === 'organization') {
-          // Organization scope: use auth context (orgId and tenantId)
-          organizationId = ctx.auth?.orgId ?? null
-          tenantId = ctx.auth?.tenantId ?? null
+          // Organization scope: use resolved selected organization (never raw home orgId)
+          organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+          tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
+          if (!organizationId) {
+            throw new CrudHttpError(400, {
+              error: 'Organization scope is required to create an organization-scoped schedule',
+            })
+          }
         } else if (scopeType === 'tenant') {
-          // Tenant scope: use auth context tenantId only
+          // Tenant scope requires unrestricted tenant organization scope (SCH-02)
+          if (!isUnrestrictedOrganizationScope({
+            isSuperAdmin: ctx.auth?.isSuperAdmin === true,
+            allowedOrganizationIds: ctx.organizationScope?.allowedIds,
+          })) {
+            throw new CrudHttpError(403, {
+              error: 'Tenant-scoped schedules require unrestricted organization access',
+            })
+          }
           organizationId = null
-          tenantId = ctx.auth?.tenantId ?? null
+          tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
         }
         
         const parsed = scheduleCreateSchema.parse({

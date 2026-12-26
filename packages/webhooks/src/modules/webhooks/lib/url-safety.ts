@@ -59,6 +59,8 @@ export function isAllowPrivateWebhookUrlsEnabled(): boolean {
 export type AssertSafeWebhookDeliveryDeps = {
   lookupHost?: HostLookup
   allowPrivate?: boolean
+  signal?: AbortSignal
+  dnsTimeoutMs?: number
 }
 
 export async function assertSafeWebhookDeliveryUrl(
@@ -71,6 +73,8 @@ export async function assertSafeWebhookDeliveryUrl(
     subject: SUBJECT,
     allowPrivate,
     lookupHost: deps.lookupHost,
+    signal: deps.signal,
+    dnsTimeoutMs: deps.dnsTimeoutMs,
   })
 }
 
@@ -78,6 +82,8 @@ export type SafeWebhookFetchDeps = {
   lookupHost?: HostLookup
   allowPrivate?: boolean
   fetchImpl?: SafeOutboundFetchOptions['fetchImpl']
+  signal?: AbortSignal
+  dnsTimeoutMs?: number
 }
 
 /**
@@ -98,5 +104,7 @@ export async function safeWebhookFetch(
     allowPrivate,
     lookupHost: deps.lookupHost,
     fetchImpl: deps.fetchImpl,
+    signal: deps.signal,
+    dnsTimeoutMs: deps.dnsTimeoutMs,
   })
 }

@@ -1446,11 +1446,12 @@ describe('Workflow Executor (Unit Tests)', () => {
         expect(JSON.stringify(loggedEvents())).not.toContain('enc:v1:cipher')
       })
 
-      test('CANCELLED on a FORKED run closes a branch-scoped task and leaves the branch alone', async () => {
+      test('CANCELLED on a FORKED run closes a branch-scoped task and cancels the active branch', async () => {
         const instance = buildInstance('FORKED')
         const branchTask = buildTask({ branchInstanceId })
+        const branch = { id: branchInstanceId, branchKey: 'branch', forkStepId: 'fork', status: 'PAUSED' }
         mockEm.findOne.mockResolvedValue(instance)
-        mockEm.find.mockResolvedValue([branchTask] as never)
+        mockEm.find.mockResolvedValueOnce([branchTask] as never).mockResolvedValueOnce([branch] as never)
         storeTaskUpdates([branchTask])
 
         await workflowExecutor.completeWorkflow(mockEm, mockContainer, testInstanceId, 'CANCELLED')
@@ -1458,13 +1459,15 @@ describe('Workflow Executor (Unit Tests)', () => {
         expect(branchTask.status).toBe('CANCELLED')
         expect(branchTask.branchInstanceId).toBe(branchInstanceId)
         expect(instance.status).toBe('CANCELLED')
-        expect(mockEm.find).toHaveBeenCalledTimes(1)
+        expect(branch.status).toBe('CANCELLED')
+        expect(mockEm.find).toHaveBeenCalledTimes(2)
         expect(mockEm.find.mock.calls[0][1]).not.toHaveProperty('branchInstanceId')
         expect(loggedEvents().map((event) => event.eventType)).toEqual([
+          'PARALLEL_BRANCH_CANCELLED',
           'USER_TASK_CANCELLED',
           'WORKFLOW_CANCELLED',
         ])
-        expect(loggedEvents()[0]).toMatchObject({
+        expect(loggedEvents()[1]).toMatchObject({
           branchInstanceId,
           eventData: { taskId: branchTask.id, reason: 'workflow-cancelled' },
         })

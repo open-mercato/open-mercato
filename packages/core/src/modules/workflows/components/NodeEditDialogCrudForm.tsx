@@ -257,8 +257,14 @@ export interface NodeEditDialogCrudFormProps {
 export function NodeEditDialogCrudForm({ node, isOpen, onClose, onSave, onDelete, ledgerEntries, definitionId, samples, onPinSample, onUnpinSample, branchingRoutes, onSaveBranchingRoutes, routeOrder, onSaveRouteOrder, onConvertType, variant = 'overlay', wide }: NodeEditDialogCrudFormProps) {
   const t = useT()
   const activityTypeOptions = useActivityTypeOptions()
-  const [initialValues, setInitialValues] = useState<Partial<NodeFormValues>>({})
-  const [showJsonSchemaWarning, setShowJsonSchemaWarning] = useState(false)
+  const initialValues = useMemo<Partial<NodeFormValues>>(() => {
+    if (!node || !isOpen) return {}
+    const values = nodeToFormValues(node)
+    return isBranchingNodeType(node.type)
+      ? { ...values, branchingRoutes: branchingRoutes ?? { field: '', routes: [] } }
+      : { ...values, routeOrder: routeOrder ?? [] }
+  }, [node, isOpen, branchingRoutes, routeOrder])
+  const showJsonSchemaWarning = Boolean(node && isOpen && isJsonSchemaFormat(node))
 
   const activityTestContext = useMemo<ActivityTestContext | undefined>(() => {
     if (!node || !onPinSample || !onUnpinSample) return undefined
@@ -271,19 +277,6 @@ export function NodeEditDialogCrudForm({ node, isOpen, onClose, onSave, onDelete
       onUnpinSample: () => onUnpinSample(stepId),
     }
   }, [node, definitionId, samples, onPinSample, onUnpinSample])
-
-  // Load node data when dialog opens
-  useEffect(() => {
-    if (node && isOpen) {
-      const values = nodeToFormValues(node)
-      setInitialValues(
-        isBranchingNodeType(node.type)
-          ? { ...values, branchingRoutes: branchingRoutes ?? { field: '', routes: [] } }
-          : { ...values, routeOrder: routeOrder ?? [] },
-      )
-      setShowJsonSchemaWarning(isJsonSchemaFormat(node))
-    }
-  }, [node, isOpen, branchingRoutes, routeOrder])
 
   const handleSubmit = useCallback(async (values: Record<string, unknown>) => {
     if (!node) return
@@ -302,14 +295,16 @@ export function NodeEditDialogCrudForm({ node, isOpen, onClose, onSave, onDelete
         onSaveBranchingRoutes(node.id, routesValue ?? { field: '', routes: [] })
       } else if (onSaveRouteOrder) {
         const entries = values.routeOrder as RouteOrderEntry[] | undefined
-        if (Array.isArray(entries) && entries.length > 0) onSaveRouteOrder(node.id, entries)
+        if (Array.isArray(entries) && entries.some((entry, index) => entry.transitionId !== routeOrder?.[index]?.transitionId)) {
+          onSaveRouteOrder(node.id, entries)
+        }
       }
       onClose()
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       throw new Error(t(message))
     }
-  }, [node, onSave, onSaveBranchingRoutes, onSaveRouteOrder, onClose, t])
+  }, [node, onSave, onSaveBranchingRoutes, onSaveRouteOrder, routeOrder, onClose, t])
 
   const handleDelete = useCallback(() => {
     if (!node || !onDelete) return

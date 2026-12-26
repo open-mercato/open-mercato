@@ -17,6 +17,7 @@ async function restore(state: WriteContext, input: Record<string, unknown>) {
   const set = await loadSet(state, id, true)
   checkConfiguration(state, set)
   set.deletedAt = null
+  set.updatedBy = state.actor
   await state.em.persist(set).flush()
   return finishWrite(state, 'rule_set', 'created', set)
 }

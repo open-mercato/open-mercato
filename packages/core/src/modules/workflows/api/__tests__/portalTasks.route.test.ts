@@ -57,6 +57,8 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
+  findOneWithDecryption: (em: MockEm, entity: unknown, where: unknown, options: unknown) => em.findOne(entity, where, options),
+  findAndCountWithDecryption: (em: MockEm, entity: unknown, where: unknown, options: unknown) => em.findAndCount(entity, where, options),
 }))
 
 const { GET: listPortalTasks } = require('../portal/tasks/route')
@@ -70,7 +72,7 @@ const CUSTOMER_ENTITY_ID = 'customer-record-1'
 const PERSON_ENTITY_ID = 'person-record-1'
 const TASK_ID = '11111111-2222-4333-8444-555555555555'
 
-type MockEm = { findOne: jest.Mock; findAndCount: jest.Mock }
+type MockEm = { transactional<T>(run: (tx: unknown) => Promise<T>): Promise<T>; findOne: jest.Mock; findAndCount: jest.Mock }
 
 let mockEm: MockEm
 let taskRow: UserTask | null
@@ -138,6 +140,7 @@ beforeEach(() => {
 
   taskRow = null
   mockEm = {
+    transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     findOne: jest.fn(async (entity: unknown) => (entity === UserTask ? taskRow : null)),
     findAndCount: jest.fn(async () => [taskRow ? [taskRow] : [], taskRow ? 1 : 0]),
   }
@@ -338,7 +341,7 @@ describe('the detail route and its refusals', () => {
 
     expect(mockEm.findOne).toHaveBeenCalledWith(
       UserTask,
-      expect.objectContaining({ id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
+      expect.objectContaining({ id: TASK_ID, tenantId: TENANT_ID, organizationId: ORG_ID }), undefined,
     )
   })
 })

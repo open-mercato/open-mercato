@@ -6,11 +6,12 @@ export const privacy: PrivacyModuleDeclaration = {
       key: 'webhooks:retention-prune',
       name: 'Webhooks operational retention prune',
       description:
-        'Prunes terminal webhook deliveries and inbound webhook ingestions past their retention window on an installation-wide daily schedule.',
-      tables: ['webhook_deliveries', 'webhook_ingestions'],
+        'Prunes terminal webhook deliveries, inbound webhook ingestions, and completed inbound webhook receipts past their retention windows on an installation-wide daily schedule, and clears expired previous signing secrets.',
+      tables: ['webhook_deliveries', 'webhook_ingestions', 'webhook_inbound_receipts'],
       envVars: [
         'OM_WEBHOOKS_WEBHOOK_DELIVERIES_RETENTION_DAYS',
         'OM_WEBHOOKS_WEBHOOK_INGESTIONS_RETENTION_DAYS',
+        'OM_WEBHOOKS_WEBHOOK_INBOUND_RECEIPTS_RETENTION_DAYS',
       ],
     },
   ],

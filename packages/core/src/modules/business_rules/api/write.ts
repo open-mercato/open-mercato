@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
@@ -17,6 +17,7 @@ import {
   updateRuleSetSchema, createRuleSetMemberSchema, updateMemberCommandSchema,
   removeMemberCommandSchema, deleteRecordSchema,
 } from '../data/validators'
+import { resolveBusinessRulesSingleOrgScope, resolveRequestAuth } from './scope'
 
 const logger = createLogger('business_rules').child({ component: 'writes' })
 
@@ -51,13 +52,16 @@ function operationHeaders(entry: unknown): HeadersInit | undefined {
   }
 }
 
-export async function runBusinessRuleWrite(req: Request, commandId: keyof ReturnType<typeof writeSchemas>, ruleSetId?: string) {
-  const auth = await getAuthFromRequest(req)
+export async function runBusinessRuleWrite(
+  req: Request,
+  commandId: keyof ReturnType<typeof writeSchemas>,
+  ruleSetId?: string,
+  routeCtx?: { auth?: AuthContext | null },
+) {
+  const auth = await resolveRequestAuth(req, routeCtx)
   const { t } = await resolveTranslations()
   if (!auth) return Response.json({ error: t('business_rules.errors.unauthenticated') }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId) return Response.json({ error: t('business_rules.errors.missingTenantOrOrg') }, { status: 400 })
 
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
   const resourceKind = commandId.slice(0, commandId.lastIndexOf('.'))
   const isMember = resourceKind === 'business_rules.rule_set_member'
   const operation = commandId.endsWith('.update') ? 'update'
@@ -77,12 +81,21 @@ export async function runBusinessRuleWrite(req: Request, commandId: keyof Return
     return Response.json({ error: message }, { status: 400 })
   }
 
+  const container = await createRequestContainer()
+  const resolvedScope = await resolveBusinessRulesSingleOrgScope({
+    container,
+    auth,
+    request: req,
+  })
+  if (!resolvedScope.ok) return resolvedScope.response
+
+  const scope = { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId }
+
   const trusted = {
     ...(isMember ? { ruleSetId } : {}),
     ...(operation === 'create' ? { ...scope, createdBy: auth.sub ?? auth.email ?? null } : { [idKey]: resourceId }),
   }
   const schema = writeSchemas(t)[commandId]
-  const container = await createRequestContainer()
   try {
     const parsed = schema.parse({ ...body, ...trusted })
     const guard = await runRouteMutationGuards({
@@ -96,7 +109,13 @@ export async function runBusinessRuleWrite(req: Request, commandId: keyof Return
       input,
       ctx: {
         container, auth, request: req, selectedOrganizationId: scope.organizationId,
-        organizationIds: [scope.organizationId], organizationScope: null,
+        organizationIds: [scope.organizationId],
+        organizationScope: {
+          selectedId: scope.organizationId,
+          filterIds: [scope.organizationId],
+          allowedIds: [scope.organizationId],
+          tenantId: scope.tenantId,
+        },
         beforeTransactionalWrite: async (_em, effective) => {
           if (!isRecord(effective) || (isMember && effective.ruleSetId !== ruleSetId)
             || (operation !== 'create' && effective[idKey] !== resourceId)) throw forbidden()
@@ -116,16 +135,24 @@ export async function runBusinessRuleWrite(req: Request, commandId: keyof Return
       const details = error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join(', ')
       return Response.json({ error: t('business_rules.errors.validationFailedWithDetails', { details }) }, { status: 400 })
     }
-    if (commandId === 'business_rules.rule.create' && isUniqueViolation(error)) {
-      const message = t('business_rules.errors.duplicateRuleId', { ruleId: String(body.ruleId) })
+    if ((commandId === 'business_rules.rule.create' || commandId === 'business_rules.rule.update') && isUniqueViolation(error)) {
+      const message = t('business_rules.errors.duplicateRuleId', { ruleId: String(body.ruleId ?? '') })
       return Response.json({ error: message, fieldErrors: { ruleId: message } }, { status: 409 })
+    }
+    if ((commandId === 'business_rules.rule_set.create' || commandId === 'business_rules.rule_set.update') && isUniqueViolation(error)) {
+      const message = t('business_rules.errors.duplicateSetId', { setId: String(body.setId ?? '') })
+      return Response.json({ error: message, fieldErrors: { setId: message } }, { status: 409 })
     }
     if (commandId === 'business_rules.rule_set_member.add' && isUniqueViolation(error)) {
       return Response.json({ error: t('business_rules.errors.memberAlreadyExists') }, { status: 409 })
     }
+    logger.error('Failed to persist business rule write', { err: error, commandId })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'business_rules',
+      code: 'business_rules.write_failed',
+      attributes: { commandId },
+    })
     if (commandId !== 'business_rules.rule.create' && commandId !== 'business_rules.rule.update') throw error
-    logger.error('Failed to persist business rule', { err: error, commandId })
-    getTelemetryRuntime()?.reportError(error, { module: 'business_rules', code: 'business_rules.write_failed' })
     const message = operation === 'create' ? t('business_rules.errors.createFailed') : t('business_rules.errors.updateFailed')
     return Response.json({ error: message }, { status: 500 })
   }

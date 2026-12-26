@@ -99,6 +99,15 @@ function optionalDateToIso(value: Date | string | null | undefined): string | nu
  * normalizes Date instances to ISO-8601 strings so the result round-trips
  * through JSON without losing precision.
  */
+export function serializeExecutionResult(result?: AiPendingActionExecutionResult | null): AiPendingActionExecutionResult | null {
+  if (!result?.error) return result ?? null
+  const { code, message } = result.error
+  return { ...result, error: {
+    code,
+    message: code === 'handler_error' ? 'Tool execution failed.' : message,
+  } }
+}
+
 export function serializePendingActionForClient(
   row: SerializablePendingActionRow,
 ): SerializedPendingAction {
@@ -119,7 +128,7 @@ export function serializePendingActionForClient(
     targetRecordId: row.targetRecordId ?? null,
     recordVersion: row.recordVersion ?? null,
     queueMode: (row.queueMode ?? 'inline') as AiPendingActionQueueMode,
-    executionResult: row.executionResult ?? null,
+    executionResult: serializeExecutionResult(row.executionResult),
     createdAt: dateToIso(row.createdAt),
     expiresAt: dateToIso(row.expiresAt),
     resolvedAt: optionalDateToIso(row.resolvedAt),

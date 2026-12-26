@@ -196,7 +196,12 @@ describe('intervalParser', () => {
       expect(validateInterval('15m')).toBe(true)
       expect(validateInterval('2h')).toBe(true)
       expect(validateInterval('1d')).toBe(true)
+      expect(validateInterval('365d')).toBe(true)
       expect(validateInterval('999d')).toBe(true)
+      expect(validateInterval('3650d')).toBe(true)
+      expect(validateInterval('3651d')).toBe(false)
+      expect(() => parseInterval('3651d')).toThrow('maximum supported duration')
+      expect(validateInterval('999999999d')).toBe(false)
     })
 
     it('should return false for invalid intervals', () => {

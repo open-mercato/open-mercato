@@ -342,7 +342,7 @@ describe('MCP HTTP server — tools/call audit', () => {
     expect(JSON.parse(body.result?.content?.[0]?.text ?? '{}')).toEqual(pendingResult)
     expect(body.result?._meta).toEqual({ correlationId: 'corr-http-pa' })
     expect(mockExecuteTool.mock.calls[0][3]).toMatchObject({
-      requester: { userId: 'user-2', apiKeyId: null },
+      requester: { userId: 'user-2', apiKeyId: 'session-key' },
       correlationId: 'corr-http-pa',
     })
     expect(accessLogEntries).toHaveLength(1)
@@ -409,7 +409,7 @@ describe('MCP HTTP server — tools/call audit', () => {
     expect(mockExecuteTool).toHaveBeenCalledTimes(1)
     expect(observedContexts).toEqual([
       {
-        sessionId: SESSION_TOKEN,
+        sessionId: 'session_session-key',
         toolName: 'catalog.list_products',
         tenantId: 'tenant-1',
         organizationId: 'org-1',
@@ -453,7 +453,7 @@ describe('MCP HTTP server — tools/call audit', () => {
 
     expect(mockExecuteTool).toHaveBeenCalledTimes(1)
     expect(mockExecuteTool.mock.calls[0][3]).toMatchObject({
-      requester: { userId: 'user-2', apiKeyId: null },
+      requester: { userId: 'user-2', apiKeyId: 'session-key' },
     })
     expect(accessLogEntries[0].context).toMatchObject({
       principal: 'session',

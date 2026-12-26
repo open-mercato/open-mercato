@@ -16,6 +16,10 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
         href: '/backend/inbox-ops',
       },
     ],
+    loadAuthorizedPreview: async (entityId, ctx) => {
+      const { loadInboxEmailPreview } = await import('./lib/messageObjectPreviews')
+      return loadInboxEmailPreview(entityId, ctx, ctx.container.resolve('em'))
+    },
     loadPreview: async (entityId, ctx) => {
       try {
         if (typeof window !== 'undefined') {

@@ -37,6 +37,7 @@ function matches(record: Record<string, unknown>, where: Record<string, unknown>
 }
 
 const mockEm = {
+  transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(mockEm)),
   findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     if (entity === WorkflowDefinition) {
       return definitionRecords.find((record) => matches(record, where)) ?? null

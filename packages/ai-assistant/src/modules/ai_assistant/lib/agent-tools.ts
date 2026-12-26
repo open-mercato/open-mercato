@@ -447,6 +447,8 @@ function adaptToolToAiSdk(
       } catch (error) {
         citationStage?.discard()
         throw error
+      } finally {
+        await freshContainer.dispose?.()
       }
       if (!execResult.success) {
         citationStage?.discard()

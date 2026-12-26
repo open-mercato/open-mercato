@@ -91,7 +91,7 @@ const messageBaseSchema = z.object({
   role: messageRoleSchema,
   content: z.string().max(64_000),
   uiParts: z.array(z.unknown()).max(64).optional(),
-  attachmentIds: z.array(z.string().trim().min(1).max(128)).max(32).optional(),
+  attachmentIds: z.array(z.string().uuid()).max(20).optional(),
   files: z
     .array(
       z

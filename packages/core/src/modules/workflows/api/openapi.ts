@@ -83,6 +83,8 @@ export const userTaskRowSchema = userTaskSchema.extend({
     .describe('Set when a host module owns completion (no generic Complete form or quick action); null when core does'),
 })
 
+export const workflowUuidPathSchema = z.object({ id: z.guid() })
+
 export const userTaskListQuerySchema = z.object({
   status: z.string().optional().describe('Filter by status (comma-separated for multiple: PENDING,IN_PROGRESS,COMPLETED,CANCELLED,ESCALATED)'),
   assignedTo: z.string().uuid().optional().describe('Filter by assigned user ID'),
@@ -289,6 +291,8 @@ export const workInboxRowSchema = z
     entityBindings: z.array(workInboxEntityBindingSchema),
     detailHref: z.string().nullable(),
     actions: z.array(workInboxActionSchema),
+    canClaim: z.boolean().optional(),
+    canRelease: z.boolean().optional(),
   })
   .passthrough()
 
@@ -296,6 +300,7 @@ export const workInboxListQuerySchema = z.object({
   kind: z.string().optional().describe('Filter by source kind (comma-separated)'),
   module: z.string().optional().describe('Filter by owning module id (comma-separated)'),
   entityType: z.string().optional().describe('Filter by bound entity type (comma-separated)'),
+  entityId: z.string().optional().describe('Filter by bound record ID in the specified type'),
   role: z.string().optional().describe('Filter by queued role (comma-separated)'),
   priority: z.string().optional().describe('Filter by priority (comma-separated: extreme,high,medium,low)'),
   status: z.string().optional().describe('Filter by status (comma-separated)'),
@@ -391,15 +396,36 @@ export const portalPaginationSchema = z.object({
   totalPages: z.number().int().positive(),
 })
 
+const portalTaskRowSchema = userTaskRowSchema.pick({
+  id: true,
+  workflowInstanceId: true,
+  stepInstanceId: true,
+  taskName: true,
+  description: true,
+  status: true,
+  formSchema: true,
+  formData: true,
+  assignedTo: true,
+  assigneeKind: true,
+  dueDate: true,
+  completedAt: true,
+  tenantId: true,
+  organizationId: true,
+  createdAt: true,
+  updatedAt: true,
+  priority: true,
+  kind: true,
+})
+
 export const portalTaskListResponseSchema = z.object({
   ok: z.literal(true),
-  tasks: z.array(userTaskRowSchema),
+  tasks: z.array(portalTaskRowSchema),
   pagination: portalPaginationSchema,
 })
 
 export const portalTaskDetailResponseSchema = z.object({
   ok: z.literal(true),
-  task: userTaskRowSchema,
+  task: portalTaskRowSchema,
   decisions: z.array(userTaskDecisionSchema),
   formKey: z.string().nullable().describe('External renderer key, when the author declared one'),
   canComplete: z
@@ -415,7 +441,7 @@ export const portalTaskCompleteRequestSchema = completeTaskRequestSchema
 
 export const portalTaskCompleteResponseSchema = z.object({
   ok: z.literal(true),
-  task: userTaskRowSchema.nullable(),
+  task: portalTaskRowSchema.nullable(),
 })
 
 export const advanceWorkflowRequestSchema = z.object({
@@ -818,6 +844,7 @@ export const workflowSafeCommandListResponseSchema = z.object({
 })
 
 export const workflowCommandSettingsResponseSchema = z.object({
+  updatedAt: z.string().optional(),
   configured: z.boolean().describe('False when the tenant has never saved the setting and the answers are the grandfathered defaults'),
   items: z.array(workflowSafeCommandSchema),
 })

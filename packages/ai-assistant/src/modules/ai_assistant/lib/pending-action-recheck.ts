@@ -20,6 +20,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { AiAgentDefinition } from './ai-agent-definition'
@@ -314,16 +315,23 @@ export async function checkRawToolRequester(
   const apiKeyId = action.apiKeyId ?? null
   let principalId = action.createdByUserId
   let aclScope = { tenantId: action.tenantId, organizationId: action.organizationId ?? null }
+  if (action.createdByUserId && !action.createdByUserId.startsWith('api_key:')) {
+    if (!em) return requesterRevoked('The requester is unavailable.')
+    const user = await findOneWithDecryption(em, User, {
+      id: action.createdByUserId, tenantId: action.tenantId, deletedAt: null, isConfirmed: true,
+    }, { refresh: true }, aclScope)
+    if (!user || user.id !== action.createdByUserId) return requesterRevoked('The requester is unavailable.')
+  }
   if (apiKeyId) {
     if (!em) return requesterRevoked('API key validity check requires an EntityManager.')
     const apiKey = await findOneWithDecryption<ApiKey>(
       em,
       ApiKey,
-      { id: apiKeyId, deletedAt: null },
-      {},
+      { id: apiKeyId, tenantId: action.tenantId, organizationId: action.organizationId ?? null, deletedAt: null },
+      { refresh: true },
       { tenantId: action.tenantId, organizationId: action.organizationId ?? null },
     )
-    if (!apiKey || apiKey.deletedAt || (apiKey.tenantId ?? null) !== action.tenantId) {
+    if (!apiKey || apiKey.deletedAt || (apiKey.tenantId ?? null) !== action.tenantId || (apiKey.organizationId ?? null) !== (action.organizationId ?? null)) {
       return requesterRevoked('The API key that requested this action no longer exists.')
     }
     if (apiKey.expiresAt && new Date(apiKey.expiresAt).getTime() <= now.getTime()) {

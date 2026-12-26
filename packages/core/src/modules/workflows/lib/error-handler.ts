@@ -22,13 +22,14 @@
 import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { WorkflowInstance } from '../data/entities'
+import { isDryRunInstance } from './dry-run'
 import { logWorkflowEvent } from './event-logger'
 import { readWorkflowErrorHandler } from './error-routing'
 import { findDefinitionForInstance } from './find-definition'
+import { reportErrorSafely } from './report-error-safely'
 import { resolveErrorHandlerInitiatedBy } from './unattended-initiator'
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
-import type { WorkflowActivityJob, WorkflowActivityJobErrorHandler } from './activity-queue-types'
-import { WORKFLOW_ACTIVITIES_QUEUE_NAME } from './activity-queue-types'
+import type { WorkflowActivityJobErrorHandler } from './activity-queue-types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('workflows').child({ component: 'error-handler' })
@@ -63,6 +64,24 @@ export async function scheduleWorkflowErrorHandler(
   if (!handler || !('workflowId' in handler)) return false
 
   const failedStepId = failure.failedStepId || instance.currentStepId || null
+
+  // Dry-run isolation (spec section 8.2): a failing dry run must never enqueue
+  // a real workflow-level error handler that would execute real effectors.
+  if (isDryRunInstance(instance)) {
+    await logWorkflowEvent(em, {
+      workflowInstanceId: instance.id,
+      eventType: 'ERROR_HANDLER_SKIPPED',
+      eventData: {
+        reason: 'DRY_RUN',
+        handlerWorkflowId: handler.workflowId,
+        failedStepId,
+      },
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+    })
+    return false
+  }
+
   const depth = readErrorHandlerDepth(instance)
 
   if (depth >= WORKFLOW_MAX_ERROR_HANDLER_DEPTH) {
@@ -112,16 +131,18 @@ export async function scheduleWorkflowErrorHandler(
   }
 
   try {
-    const { createModuleQueue } = await import('@open-mercato/queue')
-    const queue = createModuleQueue<WorkflowActivityJob>(WORKFLOW_ACTIVITIES_QUEUE_NAME, {
-      concurrency: parseInt(process.env.WORKFLOW_WORKER_CONCURRENCY || '5'),
-    })
+    const { getActivityQueue } = await import('./activity-executor')
+    const queue = getActivityQueue()
     await queue.enqueue(job)
   } catch (error) {
     logger.error('Failed to enqueue workflow error handler', {
       instanceId: instance.id,
       handlerWorkflowId: handler.workflowId,
       err: error,
+    })
+    reportErrorSafely(error, {
+      module: 'workflows',
+      code: 'workflows.error_handler_enqueue_failed',
     })
     return false
   }
@@ -147,6 +168,14 @@ export async function runWorkflowErrorHandler(
   if (!failedInstance) {
     logger.warn('Error handler job references an unknown instance', {
       instanceId: payload.workflowInstanceId,
+    })
+    return null
+  }
+
+  if (isDryRunInstance(failedInstance)) {
+    logger.warn('Skipping workflow error handler for dry-run instance', {
+      instanceId: payload.workflowInstanceId,
+      handlerWorkflowId: payload.handlerWorkflowId,
     })
     return null
   }

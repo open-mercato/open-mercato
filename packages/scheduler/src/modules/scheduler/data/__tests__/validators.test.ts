@@ -74,6 +74,18 @@ const organizationId = '123e4567-e89b-12d3-a456-426614174001'
 
 describe('scheduleCreateSchema', () => {
   describe('valid schedules', () => {
+    it.each([
+      { scheduleType: 'cron', scheduleValue: '0 0 31 2 *', timezone: 'UTC' },
+      { scheduleType: 'cron', scheduleValue: '0 0 * * *', timezone: 'Invalid/Place' },
+      { scheduleType: 'interval', scheduleValue: '999999999d', timezone: 'UTC' },
+    ])('refuses unschedulable input (%#)', (values) => {
+      const parsed = scheduleCreateSchema.safeParse({
+        name: 'Schedule', scopeType: 'system', targetType: 'queue', targetQueue: 'scheduler-test', ...values,
+      })
+      expect(parsed.success).toBe(false)
+      expect(parsed.error?.issues.some((issue) => ['scheduleValue', 'timezone'].includes(String(issue.path[0])))).toBe(true)
+    })
+
     it('should accept valid system-scoped cron schedule with queue target', () => {
       const result = scheduleCreateSchema.parse({
         name: 'Daily backup',

@@ -1,3 +1,6 @@
+import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { guardInboxMutation } from '../mutation'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
@@ -84,6 +87,8 @@ export async function PATCH(req: Request) {
 
     const { em: settingsEm, settings } = await ensureInboxSettings(ctx.em, ctx.scope)
 
+    const guard = await guardInboxMutation(req, ctx, 'inbox_settings', settings.id, 'update')
+    if (!guard.ok) return guard.response
     // Optimistic lock: refuse a stale overwrite when two tabs edit the same inbox
     // settings record. Strictly additive — a no-op without the expected-version header.
     try {
@@ -113,7 +118,16 @@ export async function PATCH(req: Request) {
     // is a clean fork, not `ctx.em`, whose unit of work would otherwise retry
     // the losing insert.
     await settingsEm.flush()
+    if (parsed.data.webhookSecret !== undefined) {
+      const audit = tryResolve<ActionLogService>(ctx.container, 'actionLogService')
+      await audit?.log({
+        ...ctx.scope, actorUserId: ctx.userId, commandId: 'inbox_ops.settings.webhook_secret_changed',
+        resourceKind: 'inbox_ops:inbox_settings', resourceId: settings.id,
+        commandPayload: { configured: Boolean(settings.webhookSecret) },
+      }, settingsEm)
+    }
 
+    await guard.runAfterSuccess()
     const cache = resolveCache(ctx.container)
     await runWithCacheTenant(ctx.tenantId, () => invalidateSettingsCache(cache, ctx.tenantId))
 

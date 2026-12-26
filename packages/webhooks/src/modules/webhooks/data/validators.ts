@@ -1,6 +1,13 @@
 import { z } from 'zod'
 import { assertStaticallySafeWebhookUrl, UnsafeWebhookUrlError } from '../lib/url-safety'
-import { isReservedWebhookCustomHeader } from '../lib/custom-headers'
+import {
+  isReservedWebhookCustomHeader,
+  isValidWebhookCustomHeaderName,
+  isValidWebhookCustomHeaderValue,
+  MAX_WEBHOOK_CUSTOM_HEADER_NAME_BYTES,
+  MAX_WEBHOOK_CUSTOM_HEADER_VALUE_BYTES,
+  MAX_WEBHOOK_CUSTOM_HEADERS,
+} from '../lib/custom-headers'
 import { WEBHOOK_REDACTED_URL } from '../lib/destination-redaction'
 
 const safeWebhookUrl = z.string().url().superRefine((value, ctx) => {
@@ -15,11 +22,33 @@ const safeWebhookUrl = z.string().url().superRefine((value, ctx) => {
 })
 
 const webhookCustomHeaders = z.record(z.string(), z.string()).superRefine((value, ctx) => {
-  for (const name of Object.keys(value)) {
+  const entries = Object.entries(value)
+  if (entries.length > MAX_WEBHOOK_CUSTOM_HEADERS) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `At most ${MAX_WEBHOOK_CUSTOM_HEADERS} custom headers are allowed`,
+    })
+  }
+  for (const [name, headerValue] of entries) {
     if (isReservedWebhookCustomHeader(name)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: `Header "${name}" is reserved for webhook signing and cannot be overridden`,
+        message: `Header "${name}" is reserved and cannot be overridden`,
+        path: [name],
+      })
+      continue
+    }
+    if (!isValidWebhookCustomHeaderName(name)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Header name "${name}" must be a valid HTTP header token up to ${MAX_WEBHOOK_CUSTOM_HEADER_NAME_BYTES} bytes`,
+        path: [name],
+      })
+    }
+    if (!isValidWebhookCustomHeaderValue(headerValue)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Header "${name}" value must not contain CR/LF/NUL characters and must be at most ${MAX_WEBHOOK_CUSTOM_HEADER_VALUE_BYTES} bytes`,
         path: [name],
       })
     }
@@ -49,7 +78,7 @@ export const webhookCreateSchema = webhookFieldsSchema.extend({
   timeoutMs: webhookFieldsSchema.shape.timeoutMs.default(15000),
   rateLimitPerMinute: webhookFieldsSchema.shape.rateLimitPerMinute.default(0),
   autoDisableThreshold: webhookFieldsSchema.shape.autoDisableThreshold.default(100),
-})
+}).strict()
 
 export type WebhookCreateInput = z.infer<typeof webhookCreateSchema>
 
@@ -60,20 +89,20 @@ export const webhookUpdateSchema = webhookFieldsSchema.partial().extend({
     (value: string | undefined) => value === WEBHOOK_REDACTED_URL ? undefined : value,
     safeWebhookUrl.optional(),
   ).optional(),
-})
+}).strict()
 
 export type WebhookUpdateInput = z.infer<typeof webhookUpdateSchema>
 
 export const webhookListQuerySchema = z.object({
-  page: z.string().optional(),
-  pageSize: z.string().optional(),
+  page: z.string().regex(/^\d+$/).refine((value) => Number(value) >= 1 && Number(value) <= 2_147_483_647).optional(),
+  pageSize: z.string().regex(/^\d+$/).refine((value) => Number(value) >= 1 && Number(value) <= 100).optional(),
   search: z.string().optional(),
   isActive: z.string().optional(),
 })
 
 export const webhookDeliveryQuerySchema = z.object({
-  page: z.coerce.number().min(1).default(1),
-  pageSize: z.coerce.number().min(1).max(100).default(50),
+  page: z.coerce.number().int().min(1).max(2_147_483_647).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
   webhookId: z.string().uuid().optional(),
   eventType: z.string().optional(),
   status: z.enum(['pending', 'sending', 'delivered', 'failed', 'expired'] as const).optional(),

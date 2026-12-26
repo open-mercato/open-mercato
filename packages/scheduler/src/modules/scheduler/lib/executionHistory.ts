@@ -196,7 +196,8 @@ export async function listScheduleExecutionHistory(
     items: result.items.map((row) => {
       const startedAt = new Date(row.started_at)
       const finishedAt = row.finished_at ? new Date(row.finished_at) : null
-      const brokerOutcomeUnknown = needsBrokerState(row) && !activeBrokerIds.has(row.queue_job_id)
+      const brokerOutcomeUnknown =
+        needsBrokerState(row) && activeBrokerIds !== null && !activeBrokerIds.has(row.queue_job_id)
       const outcome = brokerOutcomeUnknown ? 'attention_required' : row.outcome
       const reason = brokerOutcomeUnknown ? 'execution_result_unknown' : row.reason
       const status = outcome === 'attention_required' || outcome === 'failed'

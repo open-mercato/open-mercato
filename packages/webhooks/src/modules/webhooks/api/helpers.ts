@@ -1,9 +1,10 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -27,9 +28,12 @@ export function json(payload: unknown, init: ResponseInit = { status: 200 }): Re
   })
 }
 
-export async function resolveWebhookRequestScope(request: Request): Promise<WebhookRequestScope | Response> {
+export async function resolveWebhookRequestScope(
+  request: Request,
+  resolvedAuth?: AuthContext | null,
+): Promise<WebhookRequestScope | Response> {
   const container = await createRequestContainer()
-  const auth = await getAuthFromRequest(request)
+  const auth = resolvedAuth !== undefined ? resolvedAuth : await getAuthFromRequest(request)
   const { translate } = await resolveTranslations()
 
   if (!auth) {
@@ -38,7 +42,7 @@ export async function resolveWebhookRequestScope(request: Request): Promise<Webh
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-  resolveSingleOrganizationIdOrDeny(scope, auth)
+  resolveSingleOrganizationIdOrDeny(scope, null)
   const organizationId = scope?.selectedId ?? null
   const allowedOrganizationIds = scope?.filterIds ?? scope?.allowedIds ?? null
 
@@ -88,20 +92,32 @@ export async function findScopedWebhook(
   em: EntityManager,
   scope: Pick<WebhookRequestScope, 'tenantId' | 'organizationId' | 'allowedOrganizationIds'>,
   webhookId: string,
+  options?: { lockMode?: LockMode },
 ): Promise<WebhookEntity | null> {
+  if (!isGuidShape(webhookId)) return null
+  if (Array.isArray(scope.allowedOrganizationIds) && scope.allowedOrganizationIds.length === 0) {
+    return null
+  }
+
+  const organizationWhere = Array.isArray(scope.allowedOrganizationIds)
+    ? { organizationId: { $in: scope.allowedOrganizationIds } }
+    : scope.organizationId
+      ? { organizationId: scope.organizationId }
+      : {}
+
   const webhook = await findOneWithDecryption(
     em,
     WebhookEntity,
-    { id: webhookId, tenantId: scope.tenantId, deletedAt: null },
-    {},
-    { tenantId: scope.tenantId, organizationId: scope.organizationId ?? '' },
+    { id: webhookId, tenantId: scope.tenantId, deletedAt: null, ...organizationWhere },
+    options?.lockMode ? { lockMode: options.lockMode } : {},
+    { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
   )
 
   if (!webhook) return null
-  if (scope.allowedOrganizationIds && scope.allowedOrganizationIds.length > 0 && !scope.allowedOrganizationIds.includes(webhook.organizationId)) {
+  if (Array.isArray(scope.allowedOrganizationIds) && !scope.allowedOrganizationIds.includes(webhook.organizationId)) {
     return null
   }
-  if (!scope.allowedOrganizationIds && scope.organizationId && webhook.organizationId !== scope.organizationId) {
+  if (!Array.isArray(scope.allowedOrganizationIds) && scope.organizationId && webhook.organizationId !== scope.organizationId) {
     return null
   }
 
@@ -113,13 +129,30 @@ export async function findScopedDelivery(
   scope: Pick<WebhookRequestScope, 'tenantId' | 'organizationId' | 'allowedOrganizationIds'>,
   deliveryId: string,
 ): Promise<WebhookDeliveryEntity | null> {
-  const delivery = await em.findOne(WebhookDeliveryEntity, { id: deliveryId, tenantId: scope.tenantId })
-  if (!delivery) return null
-
-  if (scope.allowedOrganizationIds && scope.allowedOrganizationIds.length > 0 && !scope.allowedOrganizationIds.includes(delivery.organizationId)) {
+  if (!isGuidShape(deliveryId)) return null
+  if (Array.isArray(scope.allowedOrganizationIds) && scope.allowedOrganizationIds.length === 0) {
     return null
   }
-  if (!scope.allowedOrganizationIds && scope.organizationId && delivery.organizationId !== scope.organizationId) {
+
+  const organizationWhere = Array.isArray(scope.allowedOrganizationIds)
+    ? { organizationId: { $in: scope.allowedOrganizationIds } }
+    : scope.organizationId
+      ? { organizationId: scope.organizationId }
+      : {}
+
+  const delivery = await findOneWithDecryption(
+    em,
+    WebhookDeliveryEntity,
+    { id: deliveryId, tenantId: scope.tenantId, ...organizationWhere },
+    {},
+    { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+  )
+  if (!delivery) return null
+
+  if (Array.isArray(scope.allowedOrganizationIds) && !scope.allowedOrganizationIds.includes(delivery.organizationId)) {
+    return null
+  }
+  if (!Array.isArray(scope.allowedOrganizationIds) && scope.organizationId && delivery.organizationId !== scope.organizationId) {
     return null
   }
 

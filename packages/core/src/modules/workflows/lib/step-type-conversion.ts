@@ -204,6 +204,19 @@ export function convertStepType(step: ConvertibleStep, targetType: string): Step
     ? { ...(quarantine.config as Record<string, unknown>) }
     : {}
   const quarantined: string[] = []
+  delete quarantine.config
+  for (const key of acceptedDataKeys) {
+    if (Object.hasOwn(quarantine, key)) {
+      nextData[key] = quarantine[key]
+      delete quarantine[key]
+    }
+  }
+  for (const key of acceptedConfigKeys) {
+    if (Object.hasOwn(quarantinedConfig, key)) {
+      nextConfig[key] = quarantinedConfig[key]
+      delete quarantinedConfig[key]
+    }
+  }
 
   const deadline = readDeadline(sourceType, sourceData)
 

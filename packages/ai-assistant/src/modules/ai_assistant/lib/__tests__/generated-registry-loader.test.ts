@@ -625,7 +625,7 @@ describe('compileAndImportGenerated', () => {
       const brokenDir = path.join(appRoot, 'src', 'modules', 'broken_neighbor')
       fs.mkdirSync(generatedDir, { recursive: true })
       fs.mkdirSync(brokenDir, { recursive: true })
-      fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(appRoot, 'node_modules'), 'dir')
+      fs.symlinkSync(path.join(repoRoot, 'node_modules'), path.join(appRoot, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
 
       fs.writeFileSync(path.join(brokenDir, 'ai-tools.ts'), 'export const = invalid syntax\n')
       const relToExample = path

@@ -5,6 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AiModerationFlagRepository } from '../data/repositories/AiModerationFlagRepository'
 import { emitAiAssistantEvent } from '../events'
 import type { ModerationCategoryResult } from './moderation'
+import { reportAiAssistantError } from './report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -53,6 +54,9 @@ export async function recordModerationFlag(
     createdId = flag.id
   } catch (error) {
     logger.error('Failed to persist moderation flag (rejection still applies)', { err: error })
+    reportAiAssistantError(error, 'ai_assistant.moderation_flag_persist_failed', {
+      agentId: input.agentId,
+    })
     return
   }
 
@@ -72,5 +76,8 @@ export async function recordModerationFlag(
     }, organizationEventScope(input))
   } catch (error) {
     logger.error('Failed to emit moderation_flag.created (audit row persisted)', { err: error })
+    reportAiAssistantError(error, 'ai_assistant.moderation_flag_emit_failed', {
+      agentId: input.agentId,
+    })
   }
 }

@@ -2,8 +2,7 @@ import { raw, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql
 import type { AwilixContainer } from 'awilix'
 import { NextResponse } from 'next/server'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from './request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   AiAgentRun,
@@ -40,9 +39,9 @@ export type AiAgentRunCallerResolution =
  * Tenant and organization always come from the session, never the request.
  */
 export async function resolveAgentRunCaller(req: Request): Promise<AiAgentRunCallerResolution> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) return { kind: 'unauthorized' }
-  const container = await createRequestContainer()
+  const container = await getAiRequestContainer(req)
   const rbacService = container.resolve<RbacService>('rbacService')
   const acl = await rbacService.loadAcl(auth.sub, {
     tenantId: auth.tenantId,

@@ -7,6 +7,7 @@
  * the key and MUST go through {@link reopenWorkflowInstance}.
  */
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { UniqueConstraintViolationException, type EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -131,6 +132,17 @@ export async function reopenWorkflowInstance(
 
   try {
     await em.transactional(async (trx) => {
+      if (instance.status === 'FAILED') {
+        const claimed = await trx.nativeUpdate(WorkflowInstance, {
+          id: instance.id,
+          tenantId: instance.tenantId,
+          organizationId: instance.organizationId,
+          deletedAt: null,
+          status: 'FAILED',
+          retryCount: instance.retryCount ?? 0,
+        }, { status: 'RUNNING' })
+        if (claimed !== 1) throw new CrudHttpError(409, { error: 'Workflow has already been retried' })
+      }
       options.reopen()
       await trx.flush()
       await options.audit?.(trx)

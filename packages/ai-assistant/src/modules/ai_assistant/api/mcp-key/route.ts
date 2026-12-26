@@ -1,9 +1,9 @@
+import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../lib/request-scope'
 import { createApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getUserRoleIds } from '../../lib/user-role-ids'
@@ -29,16 +29,19 @@ const bodySchema = z.object({
  * user's effective ACL.
  */
 export async function POST(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth?.sub) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   try {
     const raw = await req.json().catch(() => ({}))
-    const body = bodySchema.parse(raw ?? {})
+    const parsed = bodySchema.safeParse(raw ?? {})
+    if (!parsed.success) return NextResponse.json({ error: 'Invalid key request' }, { status: 400 })
+    const body = parsed.data
 
-    const container = await createRequestContainer()
+    if (auth.isApiKey || !auth.tenantId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    const container = await getAiRequestContainer(req)
     const em = container.resolve<EntityManager>('em')
 
     const roleIds = await getUserRoleIds(em, auth.sub, auth.tenantId)
@@ -61,8 +64,9 @@ export async function POST(req: NextRequest) {
       tenantId: record.tenantId ?? null,
       organizationId: record.organizationId ?? null,
       roles: roleIds,
-    })
+    }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.mcp_key_post_failed')
     logger.error('MCP Key — Error', { err: error })
     return NextResponse.json(
       { error: 'Failed to create MCP API key' },
@@ -84,6 +88,7 @@ const responseSchema = z.object({
 const errorSchema = z.object({ error: z.string() })
 
 export const openApi: OpenApiRouteDoc = {
+  tag: 'AI Assistant',
   summary: 'Create MCP API key',
   description:
     'Creates a persistent MCP API key that inherits the calling user\'s roles, for use in an MCP client `.mcp.json`.',

@@ -50,7 +50,7 @@ export const AI_PENDING_ACTION_ALLOWED_TRANSITIONS: Record<
   AiPendingActionStatus,
   ReadonlyArray<AiPendingActionStatus>
 > = {
-  pending: ['confirmed', 'cancelled', 'expired'],
+  pending: ['executing', 'confirmed', 'cancelled', 'expired'],
   confirmed: ['executing'],
   executing: ['confirmed', 'failed'],
   cancelled: [],

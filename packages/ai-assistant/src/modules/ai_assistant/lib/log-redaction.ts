@@ -1,15 +1,19 @@
-import { pbkdf2Sync, randomBytes } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
+
+const SAFE_OMK_PREFIX_PATTERN = /^(omk_[0-9a-f]{8})\.[0-9a-f]{48}$/i
 
 /**
  * Redact a bearer-style secret (session token, API key) for safe logging.
- * Reveals at most a short leading fingerprint and never more than half of the
- * value, so durable logs never carry a replayable credential.
+ * Only reveals the non-secret public prefix of `omk_<8hex>.<48hex>` API keys;
+ * session tokens (`sess_*`) and arbitrary secrets never expose secret entropy
+ * into durable logs (`AI-33`).
  */
 export function redactSecretForLog(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0) return '<redacted>'
-  const prefixLength = Math.min(12, Math.floor(value.length / 2))
-  if (prefixLength <= 0) return '<redacted>'
-  return `${value.slice(0, prefixLength)}...`
+  const omkMatch = SAFE_OMK_PREFIX_PATTERN.exec(value)
+  if (omkMatch) return `${omkMatch[1]}...`
+  if (value.startsWith('sess_')) return 'sess_<redacted>'
+  return '<redacted>'
 }
 
 // Per-process random key so the API key secret is fingerprinted through a keyed
@@ -19,9 +23,6 @@ export function redactSecretForLog(value: unknown): string {
 // within an MCP connection while ensuring the digest is not derivable from the
 // secret alone. Mirrors the secret fingerprinter in apiKeyAuthCache.ts.
 const sessionIdHmacKey = randomBytes(32)
-const SESSION_ID_PBKDF2_ITERATIONS = 210000
-// 8 bytes → 16 hex chars: a short in-process grouping key, not a security token.
-const SESSION_ID_PBKDF2_KEYLEN = 8
 
 /**
  * Session-memory id for tool calls authenticated by an API key: all calls made with one key share
@@ -36,18 +37,12 @@ export function apiKeySessionId(apiKeyId: string): string {
  * Derive a stable, non-reversible session-memory id from an API key secret.
  * The same secret always maps to the same id within a process (so tool calls on
  * one MCP connection share a memory cache), but no secret material is exposed:
- * the id is derived with PBKDF2 (slow KDF) using a per-process random salt.
+ * the id is derived using a per-process HMAC key.
  *
- * @deprecated Blocks the event loop for a PBKDF2 run on every call. Use {@link apiKeySessionId}
+ * @deprecated earliest-removal=0.14.0 Use {@link apiKeySessionId}
  * with the API key's record id instead.
  */
 export function deriveApiKeySessionId(apiKeySecret: string): string {
-  const digest = pbkdf2Sync(
-    apiKeySecret,
-    sessionIdHmacKey,
-    SESSION_ID_PBKDF2_ITERATIONS,
-    SESSION_ID_PBKDF2_KEYLEN,
-    'sha256'
-  ).toString('hex')
+  const digest = createHmac('sha256', sessionIdHmacKey).update(apiKeySecret).digest('hex').slice(0, 16)
   return `apikey_${digest}`
 }

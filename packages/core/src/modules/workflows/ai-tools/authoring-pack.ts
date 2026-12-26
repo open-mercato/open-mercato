@@ -62,7 +62,8 @@ import {
 import { findWorkflowDefinition } from '../lib/find-definition'
 import { listActivityTypes } from '../lib/activity-registry'
 import '../lib/activity-registry-bootstrap'
-import { invalidateTriggerCache } from '../lib/event-trigger-service'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   MISSING_TENANT_ISSUE,
   failure,
@@ -466,48 +467,32 @@ const createDefinitionTool: WorkflowsAiToolDefinition<
       return failure(...normalizeDefinitionValidationIssues(validation.error))
     }
 
-    const em = resolveEm(ctx)
-    const existing = await em.findOne(
-      WorkflowDefinition,
-      { workflowId: input.workflowId, tenantId: scope.tenantId },
-      { orderBy: { version: 'DESC' } },
-    )
-    if (existing) {
-      return failure(
-        issue(
-          ['workflowId'],
-          'already_exists',
-          `Workflow definition with ID "${input.workflowId}" already exists`,
-          { got: input.workflowId },
-        ),
-      )
-    }
-
-    // New definitions default to strict interpolation, matching the create route.
+    if (!ctx.userId) return failure(issue(['userId'], 'missing_actor', 'A workflow author is required'))
     const definitionData = validation.data.definition.interpolation
       ? validation.data.definition
       : { ...validation.data.definition, interpolation: 'strict' as const }
-
-    const created = em.create(WorkflowDefinition, {
-      workflowId: validation.data.workflowId,
-      workflowName: validation.data.workflowName,
-      description: validation.data.description,
-      version: validation.data.version,
-      definition: definitionData,
-      metadata: validation.data.metadata,
-      // NEVER auto-published (spec §9.5). `findWorkflowDefinition` requires
-      // `enabled = true` to resolve a workflow for execution, so a human
-      // enabling it in the Studio is the only way this ever runs.
-      enabled: false,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      createdBy: ctx.userId ?? null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })
-
-    await em.persist(created).flush()
-    invalidateTriggerCache(scope.tenantId, scope.organizationId ?? undefined)
+    let created: WorkflowDefinition
+    try {
+      const commandBus = ctx.container.resolve<CommandBus>('commandBus')
+      const outcome = await commandBus.execute<typeof validation.data, WorkflowDefinition>(
+        'workflows.definitions.create',
+        {
+          input: { ...validation.data, definition: definitionData, enabled: false, lifecycle: 'draft' },
+          ctx: {
+            container: ctx.container,
+            auth: { sub: ctx.userId, tenantId: scope.tenantId, orgId: scope.organizationId },
+            selectedOrganizationId: scope.organizationId,
+            organizationScope: null,
+            organizationIds: [scope.organizationId],
+          },
+        },
+      )
+      created = outcome.result
+    } catch (error) {
+      if (!isCrudHttpError(error)) throw error
+      if (error.status === 409) return failure(issue(['workflowId'], 'already_exists', 'Workflow definition already exists'))
+      return failure(issue(['definition'], 'definition_rejected', 'Workflow definition was rejected'))
+    }
 
     const ledger = await tryComputeLedger(ctx, definitionData as WorkflowDefinitionData)
     const evaluation = evaluateWorkflowDefinition(definitionData as WorkflowDefinitionData, {

@@ -1,5 +1,7 @@
 'use client'
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import type {
@@ -158,6 +160,16 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
   // AbortController for current streaming request - allows canceling when answering questions
   const currentStreamController = useRef<AbortController | null>(null)
+  const approvals = useRef(new Set<string>())
+  const scopeVersion = useOrganizationScopeVersion()
+  const scopeGeneration = useRef(0)
+  const stopStream = useCallback(() => {
+    currentStreamController.current?.abort()
+    currentStreamController.current = null
+    scopeGeneration.current += 1
+    approvals.current.clear()
+    answeredQuestionIds.current.clear()
+  }, [])
 
   // Wrapper to update both state and ref for opencodeSessionId
   // This ensures the ref is always in sync and callbacks get the latest value
@@ -169,7 +181,8 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
   // Helper to add debug events
   const addDebugEvent = useCallback((type: DebugEventType, data: unknown) => {
     // Deep clone the data to capture state at this moment (prevents mutation issues)
-    const clonedData = JSON.parse(JSON.stringify(data))
+    let clonedData: unknown = null
+    try { clonedData = JSON.parse(JSON.stringify(data) ?? 'null') } catch { clonedData = null }
     setDebugEvents((prev) => [
       ...prev.slice(-999), // Keep last 1000 events
       {
@@ -198,12 +211,14 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
   // Fetch initial context and entity schema when palette opens and tools are available
   useEffect(() => {
+    const generation = scopeGeneration.current
     if (state.isOpen && tools.length > 0) {
       // Fetch auth context if not already loaded
       if (!initialContext) {
         logger.debug('Fetching initial context via context_whoami')
         executeToolApi('context_whoami', {})
           .then((result) => {
+            if (generation !== scopeGeneration.current) return
             if (result.success && result.result) {
               logger.debug('Got initial context')
               const ctx = result.result as {
@@ -226,6 +241,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
         logger.debug('Fetching available entities via search_schema')
         executeToolApi('search_schema', {})
           .then((result) => {
+            if (generation !== scopeGeneration.current) return
             if (result.success && result.result) {
               const schemaResult = result.result as { entities?: Array<{ entityId: string; enabled: boolean }> }
               logger.debug('Got entity schema', { entities: schemaResult.entities?.length })
@@ -269,40 +285,6 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
     if (disableKeyboardShortcut) return
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      // Open/close with Cmd+K or Ctrl+K
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        event.key.toLowerCase() === AI_CHAT_SHORTCUT.key
-      ) {
-        event.preventDefault()
-        setState((prev) => {
-          if (prev.isOpen) {
-            // Closing - reset to idle
-            return {
-              ...prev,
-              isOpen: false,
-              phase: 'idle',
-              inputValue: '',
-              page: 'home',
-              selectedIndex: 0,
-              mode: 'commands',
-            }
-          } else {
-            // Opening
-            return {
-              ...prev,
-              isOpen: true,
-            }
-          }
-        })
-        // Reset selected tool when closing
-        if (state.isOpen) {
-          setSelectedTool(null)
-          setMessages([])
-          setPendingToolCalls([])
-        }
-      }
-
       // Open directly to AI chat mode with Cmd+J or Ctrl+J (only if enabled)
       if (
         (event.metaKey || event.ctrlKey) &&
@@ -400,37 +382,62 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
       ...prev,
       isOpen: false,
       phase: 'idle',
+      isStreaming: false,
       inputValue: '',
       page: 'home',
       selectedIndex: 0,
       mode: 'commands',
     }))
     setSelectedTool(null)
+    stopStream()
+    setIsThinking(false)
+    setPendingQuestion(null)
     setMessages([])
     setPendingToolCalls([])
     updateOpencodeSessionId(null)
     setIsSessionAuthorized(false)
     setAgentStatus({ type: 'idle' })
     // Don't reset initialContext - it stays valid for the session
-  }, [updateOpencodeSessionId])
+  }, [stopStream, updateOpencodeSessionId])
 
   // Reset to idle state (without closing)
   const reset = useCallback(() => {
     setState((prev) => ({
       ...prev,
       phase: 'idle',
+      isStreaming: false,
       inputValue: '',
       page: 'home',
       selectedIndex: 0,
       mode: 'commands',
     }))
     setSelectedTool(null)
+    stopStream()
+    setIsThinking(false)
+    setPendingQuestion(null)
     setMessages([])
     setPendingToolCalls([])
     updateOpencodeSessionId(null)
     setIsSessionAuthorized(false)
     setAgentStatus({ type: 'idle' })
-  }, [updateOpencodeSessionId])
+  }, [stopStream, updateOpencodeSessionId])
+
+  useEffect(() => {
+    close()
+    setAvailableEntities(null)
+    setInitialContext(null)
+    setDebugEvents([])
+    return stopStream
+  }, [close, scopeVersion, stopStream])
+
+  useEffect(() => {
+    if (!state.isOpen) {
+      stopStream()
+      updateOpencodeSessionId(null)
+      setPendingQuestion(null)
+      setIsThinking(false)
+    }
+  }, [state.isOpen, stopStream, updateOpencodeSessionId])
 
   const setIsOpen = useCallback(
     (isOpen: boolean) => {
@@ -485,6 +492,10 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
   // Page navigation - go back (legacy, kept for compatibility)
   const goBack = useCallback(() => {
     if (state.phase !== 'idle') {
+      stopStream()
+      updateOpencodeSessionId(null)
+      setIsSessionAuthorized(false)
+      setPendingQuestion(null)
       setState((prev) => ({
         ...prev,
         phase: 'idle',
@@ -497,7 +508,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
       setMessages([])
       setPendingToolCalls([])
     }
-  }, [state.phase])
+  }, [state.phase, stopStream, updateOpencodeSessionId])
 
   // Route query using fast model
   const routeQuery = useCallback(
@@ -542,6 +553,9 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
       setState((prev) => ({ ...prev, isStreaming: true }))
       setAgentStatus({ type: 'thinking' })
 
+      currentStreamController.current?.abort()
+      const controller = new AbortController()
+      currentStreamController.current = controller
       try {
         const userMessage: ChatMessage = {
           id: generateId(),
@@ -550,11 +564,6 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
           createdAt: new Date(),
         }
         setMessages([userMessage])
-
-        // Create abort controller for this stream
-        currentStreamController.current?.abort()
-        const controller = new AbortController()
-        currentStreamController.current = controller
 
         const response = await apiFetch('/api/ai_assistant/chat', {
           method: 'POST',
@@ -588,6 +597,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
         while (true) {
           const { done, value } = await reader.read()
+          if (controller.signal.aborted) return
           if (done) break
 
           chunkCount++
@@ -729,7 +739,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
         setMessages((prev) => prev.map((m) => (m.id === 'streaming' ? { ...m, id: generateId() } : m)))
       } catch (error) {
         // Ignore AbortError - this happens when we intentionally cancel the stream
-        if (error instanceof Error && error.name === 'AbortError') {
+        if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
           return
         }
         logger.error('Agentic chat failed', { err: error })
@@ -744,8 +754,11 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
           },
         ])
       } finally {
-        setState((prev) => ({ ...prev, isStreaming: false }))
-        setAgentStatus({ type: 'idle' })
+        if (currentStreamController.current === controller) {
+          currentStreamController.current = null
+          setState((prev) => ({ ...prev, isStreaming: false }))
+          setAgentStatus({ type: 'idle' })
+        }
       }
     },
     [pageContext, initialContext, availableEntities, executeToolApi, addDebugEvent, updateOpencodeSessionId]
@@ -764,6 +777,9 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
       setState((prev) => ({ ...prev, isStreaming: true }))
 
+      currentStreamController.current?.abort()
+      const controller = new AbortController()
+      currentStreamController.current = controller
       try {
         const userMessage: ChatMessage = {
           id: generateId(),
@@ -775,6 +791,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
         const response = await apiFetch('/api/ai_assistant/chat', {
           method: 'POST',
+          signal: controller.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             messages: [{ role: 'user', content: initialQuery }],
@@ -799,6 +816,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
         while (true) {
           const { done, value } = await reader.read()
+          if (controller.signal.aborted) return
           if (done) break
 
           const chunk = decoder.decode(value, { stream: true })
@@ -826,6 +844,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
         setMessages((prev) => prev.map((m) => (m.id === 'streaming' ? { ...m, id: generateId() } : m)))
       } catch (error) {
+        if (controller.signal.aborted) return
         logger.error('General chat failed', { err: error })
         setMessages((prev) => [
           ...prev,
@@ -837,7 +856,10 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
           },
         ])
       } finally {
-        setState((prev) => ({ ...prev, isStreaming: false }))
+        if (currentStreamController.current === controller) {
+          currentStreamController.current = null
+          setState((prev) => ({ ...prev, isStreaming: false }))
+        }
       }
     },
     [pageContext, initialContext, availableEntities]
@@ -873,7 +895,9 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
   const approveToolCall = useCallback(
     async (toolCallId: string) => {
       const toolCall = pendingToolCalls.find((tc) => tc.id === toolCallId)
-      if (!toolCall) return
+      if (!toolCall || approvals.current.has(toolCallId)) return
+      approvals.current.add(toolCallId)
+      const generation = scopeGeneration.current
 
       // Update status to executing
       setPendingToolCalls((prev) =>
@@ -883,6 +907,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
       try {
         // Execute the tool
         const result = await executeToolApi(toolCall.toolName, toolCall.args)
+        if (scopeGeneration.current !== generation) return
 
         // Update tool call with result
         setPendingToolCalls((prev) =>
@@ -929,6 +954,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
           ])
         }
       } catch (error) {
+        if (scopeGeneration.current !== generation) return
         setPendingToolCalls((prev) =>
           prev.map((tc) =>
             tc.id === toolCallId
@@ -940,6 +966,8 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
               : tc
           )
         )
+      } finally {
+        if (generation === scopeGeneration.current) approvals.current.delete(toolCallId)
       }
     },
     [pendingToolCalls, executeToolApi, tools, addRecentAction]
@@ -979,18 +1007,16 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
       setIsThinking(true)
       setAgentStatus({ type: 'thinking' })
 
+      currentStreamController.current?.abort()
+      const controller = new AbortController()
+      currentStreamController.current = controller
       try {
-        // Create abort controller for this stream
-        currentStreamController.current?.abort()
-        const controller = new AbortController()
-        currentStreamController.current = controller
-
         // Send to chat API with OpenCode session for context persistence
         const response = await apiFetch('/api/ai_assistant/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            messages: [...messages, userMessage].map((m) => ({
+            messages: [...messages, userMessage].filter(m => m.role !== 'system').map((m) => ({
               role: m.role,
               content: m.content,
             })),
@@ -1015,6 +1041,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
         while (true) {
           const { done, value } = await reader.read()
+          if (controller.signal.aborted) return
           if (done) break
 
           buffer += decoder.decode(value, { stream: true })
@@ -1205,7 +1232,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
         setMessages((prev) => prev.map((m) => (m.id === 'streaming' ? { ...m, id: generateId() } : m)))
       } catch (error) {
         // Ignore AbortError - this happens when we intentionally cancel the stream
-        if (error instanceof Error && error.name === 'AbortError') {
+        if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
           return
         }
         logger.error('Tool chat failed', { err: error })
@@ -1220,9 +1247,12 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
           },
         ])
       } finally {
-        setState((prev) => ({ ...prev, isStreaming: false }))
-        setIsThinking(false)
-        setAgentStatus({ type: 'idle' })
+        if (currentStreamController.current === controller) {
+          currentStreamController.current = null
+          setState((prev) => ({ ...prev, isStreaming: false }))
+          setIsThinking(false)
+          setAgentStatus({ type: 'idle' })
+        }
       }
     },
     [messages, addDebugEvent, updateOpencodeSessionId]
@@ -1253,6 +1283,8 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
       // Mark question as answered BEFORE sending - prevents duplicate display
       const questionId = pendingQuestion.id
+      if (answeredQuestionIds.current.has(questionId)) return
+      const generation = scopeGeneration.current
       answeredQuestionIds.current.add(questionId)
 
       // Signal that the next text event should start a NEW message (not update the old one)
@@ -1297,6 +1329,9 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
         // Answer sent successfully - the original stream will handle the response
         // Note: isThinking stays true until the original stream sends 'done' or more 'text'
       } catch (error) {
+        if (generation !== scopeGeneration.current) return
+        answeredQuestionIds.current.delete(questionId)
+        setPendingQuestion(pendingQuestion)
         logger.error('Answer question failed', { err: error })
         setIsThinking(false)
         setAgentStatus({ type: 'idle' })
@@ -1329,13 +1364,17 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
       setMessages((prev) => [...prev, userMessage])
       setState((prev) => ({ ...prev, isStreaming: true }))
 
+      currentStreamController.current?.abort()
+      const controller = new AbortController()
+      currentStreamController.current = controller
       try {
         // Send to chat API
         const response = await apiFetch('/api/ai_assistant/chat', {
           method: 'POST',
+          signal: controller.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            messages: [...messages, userMessage].map((m) => ({
+            messages: [...messages, userMessage].filter(m => m.role !== 'system').map((m) => ({
               role: m.role,
               content: m.content,
             })),
@@ -1358,6 +1397,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
 
         while (true) {
           const { done, value } = await reader.read()
+          if (controller.signal.aborted) return
           if (done) break
 
           const chunk = decoder.decode(value, { stream: true })
@@ -1389,6 +1429,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
         // Finalize the assistant message
         setMessages((prev) => prev.map((m) => (m.id === 'streaming' ? { ...m, id: generateId() } : m)))
       } catch (error) {
+        if (controller.signal.aborted) return
         logger.error('Chat failed', { err: error })
         // Add error message
         setMessages((prev) => [
@@ -1401,22 +1442,29 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
           },
         ])
       } finally {
-        setState((prev) => ({ ...prev, isStreaming: false }))
+        if (currentStreamController.current === controller) {
+          currentStreamController.current = null
+          setState((prev) => ({ ...prev, isStreaming: false }))
+        }
       }
     },
     [messages, pageContext]
   )
 
   const clearMessages = useCallback(() => {
+    stopStream()
+    updateOpencodeSessionId(null)
+    setIsSessionAuthorized(false)
+    setPendingQuestion(null)
+    setIsThinking(false)
+    setState(prev => ({ ...prev, isStreaming: false }))
     setMessages([])
     setPendingToolCalls([])
-  }, [])
+  }, [stopStream, updateOpencodeSessionId])
 
   // Stop/cancel the current streaming execution
   const stopExecution = useCallback(() => {
-    // Abort the current stream
-    currentStreamController.current?.abort()
-    currentStreamController.current = null
+    stopStream()
 
     // Reset streaming state
     setState((prev) => ({ ...prev, isStreaming: false }))
@@ -1433,7 +1481,7 @@ export function useCommandPalette(options: UseCommandPaletteOptions) {
         createdAt: new Date(),
       },
     ])
-  }, [])
+  }, [stopStream])
 
   return {
     // State

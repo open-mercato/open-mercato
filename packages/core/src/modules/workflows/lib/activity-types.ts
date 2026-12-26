@@ -341,10 +341,33 @@ export function registerBuiltinActivityTypes(): void {
       { id: 'duration', component: 'duration' },
       { id: 'until', component: 'datetime' },
     ],
-    execute: (config) => {
+    execute: (config, _ctx, deps) => {
       const durationMs = assertInProcessWaitDelay(calculateWaitDelayMs(config))
-      return new Promise((resolve) => {
-        setTimeout(() => resolve({ waited: true, durationMs }), durationMs)
+      return new Promise((resolve, reject) => {
+        const signal = deps.signal
+        const createAbortError = () => {
+          if (signal?.reason instanceof Error) return signal.reason
+          try {
+            return new DOMException('The operation was aborted', 'AbortError')
+          } catch {
+            const error = new Error('The operation was aborted')
+            error.name = 'AbortError'
+            return error
+          }
+        }
+        if (signal?.aborted) {
+          reject(createAbortError())
+          return
+        }
+        const onAbort = () => {
+          clearTimeout(timerId)
+          reject(createAbortError())
+        }
+        const timerId = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve({ waited: true, durationMs })
+        }, durationMs)
+        signal?.addEventListener('abort', onAbort, { once: true })
       })
     },
     executeAsync: async () => ({ waited: true, async: true }),
@@ -371,7 +394,10 @@ export function registerBuiltinActivityTypes(): void {
       { id: 'body', component: 'json' },
       { id: 'validateTenantMatch', component: 'checkbox' },
     ],
-    execute: async (config, ctx, deps) => (await loadExecutor()).executeCallApi(deps.em, config, ctx, deps.container, deps.signal),
+    execute: async (config, ctx, deps) =>
+      (await loadExecutor()).executeCallApi(deps.em, config, ctx, deps.container, deps.signal, {
+        timeoutMs: deps.timeoutMs,
+      }),
     async: { capable: false, reason: 'mintsPerRequestKey' },
     outputContract: resolveCallApiOutputContract,
     mock: 'refuse',

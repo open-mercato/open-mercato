@@ -70,7 +70,7 @@ describe('Rule Engine (Unit Tests)', () => {
     mockEm = {
       find: jest.fn(),
       findOne: jest.fn(),
-      create: jest.fn(),
+      create: jest.fn((_entity, values) => ({ id: 'log-1', ...values })),
       persist: jest.fn(function persist(this: any) { return this }),
       flush: jest.fn(),
       nativeDelete: jest.fn(),
@@ -119,9 +119,9 @@ describe('Rule Engine (Unit Tests)', () => {
       .resolves.toMatchObject({ error: 'Rule not found' })
     await expect(ruleEngine.executeRuleByRuleId(mockEm, { ...context, tenantId: otherId }))
       .resolves.toMatchObject({ error: 'Rule not found' })
-    expect(mockEm.findOne).toHaveBeenNthCalledWith(1, BusinessRule, storedQuery)
-    expect(mockEm.findOne).toHaveBeenNthCalledWith(2, BusinessRule, { ...storedQuery, organizationId: otherId })
-    expect(mockEm.findOne).toHaveBeenNthCalledWith(3, BusinessRule, { ...storedQuery, tenantId: otherId })
+    expect(mockEm.findOne).toHaveBeenNthCalledWith(1, BusinessRule, storedQuery, undefined)
+    expect(mockEm.findOne).toHaveBeenNthCalledWith(2, BusinessRule, { ...storedQuery, organizationId: otherId }, undefined)
+    expect(mockEm.findOne).toHaveBeenNthCalledWith(3, BusinessRule, { ...storedQuery, tenantId: otherId }, undefined)
     expect(ruleEvaluator.evaluateSingleRule).toHaveBeenCalledTimes(1)
   })
 
@@ -363,7 +363,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
 
       // Mock evaluateSingleRule to return passing result
@@ -393,7 +393,8 @@ describe('Rule Engine (Unit Tests)', () => {
       )
       expect(actionExecutor.executeActions).toHaveBeenCalledWith(
         mockRule.successActions,
-        expect.any(Object)
+        expect.any(Object),
+        expect.objectContaining({ em: mockEm })
       )
     })
 
@@ -404,7 +405,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
       jest.mocked(actionExecutor.executeActions).mockResolvedValue(allowOutcome)
 
@@ -426,6 +427,7 @@ describe('Rule Engine (Unit Tests)', () => {
 
         expect(actionExecutor.executeActions).toHaveBeenCalledWith(
           mockRule.successActions,
+          expect.not.objectContaining({ ruleAuthorId: expect.anything() }),
           expect.objectContaining({ ruleAuthorId: expectedAuthor }),
         )
       }
@@ -449,19 +451,22 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }, { rbacService })
       await ruleEngine.executeRuleById(mockEm, {
         ruleId: testEntityId,
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }, { rbacService })
 
       expect(actionExecutor.executeActions).toHaveBeenCalledTimes(2)
-      for (const [, actionContext] of jest.mocked(actionExecutor.executeActions).mock.calls) {
-        expect(actionContext.rbacService).toBe(rbacService)
+      for (const [, actionContext, deps] of jest.mocked(actionExecutor.executeActions).mock.calls) {
+        expect(actionContext).not.toHaveProperty('em')
+        expect(actionContext).not.toHaveProperty('rbacService')
+        expect(actionContext).not.toHaveProperty('ruleAuthorId')
+        expect(deps?.rbacService).toBe(rbacService)
       }
     })
 
@@ -474,10 +479,20 @@ describe('Rule Engine (Unit Tests)', () => {
       })).toBeUndefined()
     })
 
-    // `dryRun` only suppresses the execution LOG — the test above proves it,
-    // because it passes `dryRun: true` and still expects actions to have run.
-    // A caller that must produce no side effects (the workflows dry-run path,
-    // spec section 8.2) therefore needs a separate flag.
+    test.each([true, false])('dryRun evaluates conditions without running either action arm (%s)', async (conditionsPassed) => {
+      jest.mocked(ruleEvaluator.evaluateSingleRule).mockResolvedValue({
+        rule: mockRule as BusinessRule, conditionsPassed, evaluationCompleted: true, evaluationTime: 1,
+      })
+      const result = await ruleEngine.executeSingleRule(mockEm, mockRule as BusinessRule, {
+        entityType: 'WorkOrder', entityId: testEntityId, data: {},
+        tenantId: testTenantId, organizationId: testOrgId, dryRun: true,
+      })
+      expect(result.conditionResult).toBe(conditionsPassed)
+      expect(result.actionsExecuted).toBeNull()
+      expect(actionExecutor.executeActions).not.toHaveBeenCalled()
+      expect(mockEm.persist).not.toHaveBeenCalled()
+    })
+
     test('skipActions evaluates the condition but does NOT run the actions', async () => {
       const context: RuleEngineContext = {
         entityType: 'WorkOrder',
@@ -485,7 +500,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
         skipActions: true,
       }
 
@@ -514,7 +529,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'DRAFT' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
         skipActions: true,
       }
 
@@ -533,14 +548,14 @@ describe('Rule Engine (Unit Tests)', () => {
       expect(result.conditionResult).toBe(false)
     })
 
-    test('omitting skipActions leaves the existing behaviour byte-identical', async () => {
+    test('live execution runs the matching actions by default', async () => {
       const context: RuleEngineContext = {
         entityType: 'WorkOrder',
         entityId: testEntityId,
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
 
       jest.mocked(ruleEvaluator.evaluateSingleRule).mockResolvedValue({
@@ -564,7 +579,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'DRAFT' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
 
       // Mock evaluateSingleRule to return failing result
@@ -585,7 +600,8 @@ describe('Rule Engine (Unit Tests)', () => {
       expect(result.actionsExecuted?.success).toBe(false)
       expect(actionExecutor.executeActions).toHaveBeenCalledWith(
         mockRule.failureActions,
-        expect.any(Object)
+        expect.any(Object),
+        expect.objectContaining({ em: mockEm })
       )
     })
 
@@ -621,7 +637,7 @@ describe('Rule Engine (Unit Tests)', () => {
         data: { status: 'RELEASED' },
         tenantId: testTenantId,
         organizationId: testOrgId,
-        dryRun: true,
+        dryRun: false,
       }
 
       jest.mocked(ruleEvaluator.evaluateSingleRule).mockResolvedValue({

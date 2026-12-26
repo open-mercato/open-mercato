@@ -22,6 +22,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'normalized_input' },
       { field: 'field_diff' },
       { field: 'records' },
+      { field: 'execution_result' },
     ],
   },
   {

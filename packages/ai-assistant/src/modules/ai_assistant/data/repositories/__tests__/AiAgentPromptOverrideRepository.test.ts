@@ -72,6 +72,7 @@ function mockEm() {
         em.__pendingPersist = null
       }
     },
+    execute: jest.fn().mockResolvedValue([]),
     transactional: async (fn: (tx: any) => Promise<unknown>) => {
       return fn(em)
     },
@@ -194,4 +195,16 @@ describe('AiAgentPromptOverrideRepository', () => {
     // real repo path calls tx.create(AiAgentPromptOverride, data)).
     void AiAgentPromptOverride
   })
+})
+
+it('serializes competing writes and rejects stale versions', async () => {
+  const em = mockEm()
+  const repository = new AiAgentPromptOverrideRepository(em)
+  const scope = { tenantId: 't1', organizationId: 'o1' }
+  const input = { agentId: 'catalog.assistant', sections: { role: 'help' } } as const
+  await repository.save({ ...input }, scope)
+  await expect(repository.save({ ...input }, { ...scope, expectedUpdatedAt: '2001-01-01T00:00:00.000Z' }))
+    .rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+  expect(em.execute).toHaveBeenCalledTimes(2)
+  expect(em.execute.mock.calls[0]).toEqual(em.execute.mock.calls[1])
 })

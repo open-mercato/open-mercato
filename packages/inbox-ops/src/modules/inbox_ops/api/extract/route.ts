@@ -1,3 +1,4 @@
+import { guardInboxMutation, limitInboxGeneration } from '../mutation'
 import { dispatchExtraction } from '../../lib/extractionDispatch'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -12,7 +13,11 @@ export const metadata = {
 const extractRequestSchema = z.object({
   text: z.string().min(1, 'Text is required').max(100_000, 'Text exceeds maximum length'),
   title: z.string().max(500).optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  metadata: z.record(z.string().max(128), z.unknown()).refine((value) =>
+    Object.keys(value).length <= 64 && JSON.stringify(value).length <= 16384
+    && !Object.keys(value).some((key) => ['extractionOwner', 'extractionRetries', 'attachmentIngest',
+      'submittedByUserId', 'source', '__proto__', 'prototype', 'constructor'].includes(key)),
+  ).optional(),
 })
 
 export async function POST(req: Request) {
@@ -34,6 +39,10 @@ export async function POST(req: Request) {
 
     const { text, title, metadata: inputMetadata } = parsed.data
 
+    const guard = await guardInboxMutation(req, ctx, 'inbox_email', null, 'create')
+    if (!guard.ok) return guard.response
+    const limited = await limitInboxGeneration(ctx)
+    if (limited) return limited
     const maxTextSize = parseInt(process.env.INBOX_OPS_MAX_TEXT_SIZE || '204800', 10)
     const truncatedText = text.slice(0, maxTextSize)
 
@@ -62,6 +71,7 @@ export async function POST(req: Request) {
 
     await dispatchExtraction(email)
 
+    await guard.runAfterSuccess(email.id)
     return NextResponse.json({ ok: true, emailId: email.id })
   } catch (err) {
     return handleRouteError(err, 'extract text')

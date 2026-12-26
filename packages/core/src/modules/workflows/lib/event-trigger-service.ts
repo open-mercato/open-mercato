@@ -21,6 +21,9 @@ import {
   type WorkflowEventTriggerConfig,
   type WorkflowDefinitionTrigger,
 } from '../data/entities'
+import { eventTriggerDepth, MAX_WORKFLOW_TRIGGER_DEPTH } from './trigger-depth'
+import { isReservedTaskFieldName } from './task-form-schema'
+import { ACTIVE_WORKFLOW_INSTANCE_STATUSES } from './definition-edit-safety'
 import { startWorkflow, executeWorkflow } from './workflow-executor'
 import { scheduleBackgroundWorkflow } from './background-execution'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
@@ -91,7 +94,7 @@ function getNestedValue(obj: unknown, path: string): unknown {
 
   for (const part of parts) {
     if (current === null || current === undefined) return undefined
-    if (typeof current !== 'object') return undefined
+    if (typeof current !== 'object' || !Object.hasOwn(current, part)) return undefined
     current = (current as Record<string, unknown>)[part]
   }
 
@@ -305,6 +308,7 @@ export function mapEventToContext(
   if (!mapping || mapping.length === 0) return context
 
   for (const item of mapping) {
+    if (item.targetKey.split('.').some(isReservedTaskFieldName)) throw new Error('Reserved workflow context mapping target')
     const value = getNestedValue(payload, item.sourceExpression)
     context[item.targetKey] = value !== undefined ? value : item.defaultValue
   }
@@ -346,6 +350,7 @@ async function loadLegacyTriggers(
   const definitionIds = [...new Set(legacyTriggers.map(t => t.workflowDefinitionId))]
   const definitions = definitionIds.length > 0 ? await findWithDecryption(postgresEm, WorkflowDefinition, {
     id: { $in: definitionIds },
+    lifecycle: 'published',
     tenantId,
     organizationId,
     enabled: true,
@@ -512,41 +517,60 @@ export function loadCodeTriggers(
   return triggers
 }
 
-/**
- * Load current enabled triggers for a tenant/organization.
- * Read each event from storage so independent app and worker processes observe
- * committed definition changes without relying on process-local invalidation.
- * Merges legacy (entity), embedded (definition), and code-registry triggers;
- * a DB-backed source for a given workflowId takes precedence over its code
- * trigger so `customize` semantics are preserved.
- */
+type TriggerSnapshot = { triggers: UnifiedTrigger[]; workflowIds: string[] }
+
+// Read only scoped row revisions on a cache hit. PostgreSQL gives each new
+// row version a new xmin, including soft deletes and updates in another process.
+// The registry is deliberately resolved after the lookup in each process.
+async function triggerSnapshotKey(em: PostgreSqlEntityManager, tenantId: string, organizationId: string) {
+  const [stamp] = await em.execute<{ revision: string }[]>(`
+    select hashtextextended(string_agg(revision, ',' order by revision), 0)::text as revision
+    from (
+      select 'd:' || id::text || ':' || xmin::text as revision from workflow_definitions
+      where tenant_id = ? and organization_id = ? and deleted_at is null
+      union all
+      select 't:' || id::text || ':' || xmin::text from workflow_event_triggers
+      where tenant_id = ? and organization_id = ? and deleted_at is null
+    ) versions
+  `, [tenantId, organizationId, tenantId, organizationId])
+  return ['workflows', 'triggers', 'v2', tenantId, organizationId, stamp?.revision ?? 'empty'].join(':')
+}
+
 export async function loadTriggersForTenant(
   em: EntityManager,
   tenantId: string,
   organizationId: string,
-  _cacheService?: CacheService
+  cacheService?: CacheService,
 ): Promise<UnifiedTrigger[]> {
-  // Load from both DB sources
-  const [legacyTriggers, embedded] = await Promise.all([
-    loadLegacyTriggers(em, tenantId, organizationId),
-    loadEmbeddedTriggers(em, tenantId, organizationId),
-  ])
-  const embeddedTriggers = embedded.triggers
-
-  // Project code-registry triggers, letting any DB-backed definition for the
-  // same workflowId win (preserves `customize` override semantics — including
-  // a customization that removed its triggers).
-  const dbBackedWorkflowIds = new Set<string>([
-    ...embedded.workflowIds,
-    ...legacyTriggers.map((t) => t.workflowId),
-  ])
-  const codeTriggers = loadCodeTriggers(tenantId, organizationId, dbBackedWorkflowIds)
-
-  // Merge and sort by priority (higher first)
-  const allTriggers = [...legacyTriggers, ...embeddedTriggers, ...codeTriggers]
-    .sort((a, b) => b.priority - a.priority)
-
-  return allTriggers
+  let key: string | undefined
+  let snapshot: TriggerSnapshot | null = null
+  if (cacheService && !em.isInTransaction()) {
+    try {
+      key = await triggerSnapshotKey(em as PostgreSqlEntityManager, tenantId, organizationId)
+      snapshot = await cacheService.get(key) as TriggerSnapshot | null
+    } catch (error) {
+      reportTelemetryError(error, { module: 'workflows', code: 'workflows.trigger_cache_read_failed' })
+    }
+  }
+  if (!snapshot) {
+    const [legacy, embedded] = await Promise.all([
+      loadLegacyTriggers(em, tenantId, organizationId),
+      loadEmbeddedTriggers(em, tenantId, organizationId),
+    ])
+    snapshot = {
+      triggers: [...legacy, ...embedded.triggers],
+      workflowIds: [...embedded.workflowIds, ...legacy.map(trigger => trigger.workflowId)],
+    }
+    if (cacheService && key) {
+      try {
+        await cacheService.set(key, snapshot, { ttl: 60_000 })
+      } catch (error) {
+        reportTelemetryError(error, { module: 'workflows', code: 'workflows.trigger_cache_write_failed' })
+      }
+    }
+  }
+  const codeTriggers = loadCodeTriggers(tenantId, organizationId, new Set(snapshot.workflowIds))
+  return [...snapshot.triggers, ...codeTriggers].sort((a, b) => b.priority - a.priority)
 }
 
 /**
@@ -564,12 +588,14 @@ export function invalidateTriggerCache(_tenantId: string, _organizationId?: stri
  */
 export async function findMatchingTriggers(
   em: EntityManager,
-  context: EventTriggerContext
+  context: EventTriggerContext,
+  cacheService?: CacheService,
 ): Promise<UnifiedTrigger[]> {
   const triggers = await loadTriggersForTenant(
     em,
     context.tenantId,
-    context.organizationId
+    context.organizationId,
+    cacheService,
   )
 
   return triggers.filter(trigger => {
@@ -730,10 +756,14 @@ async function checkConcurrencyLimit(
 
   if (!maxInstances) return true // No limit
 
-  // Count running instances for this trigger's workflow definition
+  // Serialize count + start even for code-only definitions without a row.
+  await (em as PostgreSqlEntityManager).execute(
+    'select pg_advisory_xact_lock(hashtextextended(?, 0))',
+    [['workflows.trigger', trigger.tenantId, trigger.organizationId, trigger.workflowDefinitionId].join(':')],
+  )
   const runningCount = await em.count(WorkflowInstance, {
     definitionId: trigger.workflowDefinitionId,
-    status: { $in: ['RUNNING', 'WAITING_FOR_ACTIVITIES'] },
+    status: { $in: [...ACTIVE_WORKFLOW_INSTANCE_STATUSES] },
     tenantId: trigger.tenantId,
     organizationId: trigger.organizationId,
     deletedAt: null,
@@ -758,7 +788,10 @@ export async function processEventTriggers(
   }
 
   // Find matching triggers
-  const triggers = await findMatchingTriggers(em, context)
+  const depth = eventTriggerDepth(context.payload)
+  if (depth >= MAX_WORKFLOW_TRIGGER_DEPTH) return { ...result, skipped: 1 }
+  const cache = container.hasRegistration?.('cache') ? container.resolve<CacheService>('cache') : undefined
+  const triggers = await findMatchingTriggers(em, context, cache)
 
   if (triggers.length === 0) {
     return result
@@ -775,15 +808,9 @@ export async function processEventTriggers(
         continue
       }
 
-      // Check concurrency limit
-      const canStart = await checkConcurrencyLimit(em, trigger)
-      if (!canStart) {
-        logger.debug('Skipping trigger: max concurrent instances reached', { triggerId: trigger.id, triggerName: trigger.name })
-        releaseTriggerDebounceWindow(trigger, context.payload)
-        result.skipped++
-        continue
+      if (Object.keys(context.payload).some(isReservedTaskFieldName)) {
+        throw new Error('Reserved workflow context key in event payload')
       }
-
       // Map event payload to workflow context
       const mappedContext = mapEventToContext(trigger.config?.contextMapping, context.payload)
 
@@ -798,6 +825,7 @@ export async function processEventTriggers(
         // Override with explicit mappings if provided
         ...mappedContext,
         __trigger: {
+          depth: depth + 1,
           triggerId: trigger.id,
           triggerName: trigger.name,
           eventName: context.eventName,
@@ -808,7 +836,7 @@ export async function processEventTriggers(
       }
 
       // Start workflow
-      const instance = await startWorkflow(em, {
+      const start = (tx: EntityManager) => startWorkflow(tx, {
         workflowId: trigger.workflowId,
         version: trigger.workflowVersion,
         initialContext,
@@ -828,6 +856,14 @@ export async function processEventTriggers(
         organizationId: context.organizationId,
       }, container)
 
+      const instance = trigger.config?.maxConcurrentInstances
+        ? await em.transactional(async tx => await checkConcurrencyLimit(tx, trigger) ? start(tx) : null)
+        : await start(em)
+      if (!instance) {
+        releaseTriggerDebounceWindow(trigger, context.payload)
+        result.skipped++
+        continue
+      }
       startedWorkflow = true
       if (isDatabaseRuntimeEnabled()) {
         await scheduleBackgroundWorkflow(instance.id, context.tenantId)
@@ -845,6 +881,7 @@ export async function processEventTriggers(
 
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error)
+      reportTelemetryError(error, { module: 'workflows', code: 'workflows.trigger_processing_failed' })
       logger.error('Error processing trigger', { triggerId: trigger.id, triggerName: trigger.name, err: error })
       if (!startedWorkflow) releaseTriggerDebounceWindow(trigger, context.payload)
       result.errors.push({

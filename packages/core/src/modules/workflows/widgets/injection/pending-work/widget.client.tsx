@@ -31,6 +31,7 @@ import {
   workItemsToEntityContextItems,
 } from '../../../components/work-inbox/EntityContextPanel'
 import type { PendingWorkItem } from '../../../components/work-inbox/EntityContextPanel'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { entityTypeQueryValues } from '../../../lib/work-inbox/entity-links'
 
 /** Open statuses only — a record page is about outstanding work, not history. */
@@ -64,8 +65,9 @@ export function resolvePendingWorkTarget(
   return { entityType, entityId }
 }
 
-export function buildPendingWorkQuery(entityType: string): string {
+export function buildPendingWorkQuery(entityType: string, entityId?: string): string {
   const params = new URLSearchParams()
+  if (entityId) params.set('entityId', entityId)
   params.set('entityType', entityTypeQueryValues(entityType).join(','))
   params.set('status', OPEN_STATUSES)
   params.set('limit', String(MAX_ITEMS))
@@ -78,15 +80,16 @@ export default function PendingWorkWidget({
 }: InjectionWidgetComponentProps<RecordContext, RecordData>) {
   const t = useT()
   const locale = useLocale()
+  const scope = useOrganizationScopeVersion()
   const target = resolvePendingWorkTarget(context, data)
 
   const { data: rows, isLoading } = useQuery({
-    queryKey: ['workflows-pending-work', target?.entityType, target?.entityId],
+    queryKey: ['workflows-pending-work', target?.entityType, target?.entityId, scope],
     enabled: Boolean(target),
     queryFn: async () => {
       if (!target) return []
       const result = await apiCall<WorkInboxResponse>(
-        `/api/workflows/work-inbox?${buildPendingWorkQuery(target.entityType)}`,
+        `/api/workflows/work-inbox?${buildPendingWorkQuery(target.entityType, target.entityId)}`,
       )
       if (!result.ok) return []
       const items = result.result?.data ?? []

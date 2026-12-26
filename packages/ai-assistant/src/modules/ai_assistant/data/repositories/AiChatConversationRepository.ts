@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/postgresql'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import {
@@ -230,7 +231,7 @@ export class AiChatConversationRepository {
         tenantId: ctx.tenantId,
         userId: ctx.userId,
         deletedAt: null,
-        ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}),
+        organizationId: ctx.organizationId ?? null,
       }
       const participantRows = await findWithDecryption<AiChatConversationParticipant>(
         this.em,
@@ -350,27 +351,12 @@ export class AiChatConversationRepository {
       existing.updatedAt = now
       await tx.persist(existing).flush()
 
-      const messages = await findWithDecryption<AiChatMessage>(
-        tx as unknown as EntityManager,
-        AiChatMessage,
-        {
-          tenantId: ctx.tenantId,
-          organizationId: ctx.organizationId ?? null,
-          conversationId,
-          deletedAt: null,
-        } as any,
-        {},
-        {
-          tenantId: ctx.tenantId ?? null,
-          organizationId: ctx.organizationId ?? null,
-        },
-      )
-      for (const msg of messages) {
-        msg.deletedAt = now
-        msg.updatedAt = now
-        tx.persist(msg)
-      }
-      if (messages.length > 0) await tx.flush()
+      await tx.nativeUpdate(AiChatMessage, {
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId ?? null,
+        conversationId,
+        deletedAt: null,
+      }, { deletedAt: now, updatedAt: now })
 
       await tx.nativeUpdate(
         AiAgentRun,
@@ -547,47 +533,39 @@ export class AiChatConversationRepository {
         ctx,
       )
     }
-    let imported = 0
-    let skipped = 0
-    for (const message of input.messages) {
-      if (!message.clientMessageId) {
-        // Without an idempotency key the import has no safe way to dedupe.
-        skipped += 1
-        continue
+    if (conversation.ownerUserId !== ctx.userId) throw new AiChatConversationAccessError()
+    return this.em.transactional(async tx => {
+      const where = {
+        tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null,
+        conversationId: conversation.conversationId, deletedAt: null,
       }
-      const before = await findOneWithDecryption<AiChatMessage>(
-        this.em,
-        AiChatMessage,
-        {
-          tenantId: ctx.tenantId,
-          organizationId: ctx.organizationId ?? null,
-          conversationId: conversation.conversationId,
-          clientMessageId: message.clientMessageId,
-          deletedAt: null,
-        } as any,
-        {},
-        {
-          tenantId: ctx.tenantId ?? null,
-          organizationId: ctx.organizationId ?? null,
-        },
-      )
-      if (before) {
-        skipped += 1
-        continue
+      const current = await tx.findOneOrFail(AiChatConversation, where, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      if (current.ownerUserId !== ctx.userId) throw new AiChatConversationAccessError()
+      const ids = input.messages.flatMap(message => message.clientMessageId ? [message.clientMessageId] : [])
+      const existing = ids.length ? await tx.find(AiChatMessage, {
+        ...where, clientMessageId: { $in: ids },
+      }, { fields: ['clientMessageId'] }) : []
+      const seen = new Set(existing.map(message => message.clientMessageId))
+      let imported = 0
+      for (const message of input.messages) {
+        if (!message.clientMessageId || seen.has(message.clientMessageId)) continue
+        seen.add(message.clientMessageId)
+        const row = tx.create(AiChatMessage, {
+          ...where, clientMessageId: message.clientMessageId, role: message.role, content: message.content,
+          uiParts: normalizeArray(message.uiParts), attachmentIds: normalizeArray(message.attachmentIds),
+          filesMetadata: normalizeArray(message.files), model: message.model ?? null, metadata: message.metadata ?? null,
+          createdByUserId: message.role === 'user' ? ctx.userId : null, createdAt: now, updatedAt: now,
+        })
+        tx.persist(row)
+        imported += 1
       }
-      await this.appendMessage(
-        conversation.conversationId,
-        message,
-        ctx,
-        { createdAt: now },
-      )
-      imported += 1
-    }
-    return {
-      conversation,
-      importedMessageCount: imported,
-      skippedMessageCount: skipped,
-    }
+      if (imported > 0) {
+        current.lastMessageAt = now
+        current.updatedAt = now
+        await tx.flush()
+      }
+      return { conversation: current, importedMessageCount: imported, skippedMessageCount: input.messages.length - imported }
+    })
   }
 
   async listParticipants(
@@ -610,7 +588,7 @@ export class AiChatConversationRepository {
       tenantId: ctx.tenantId,
       conversationId,
       deletedAt: null,
-      ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}),
+      organizationId: ctx.organizationId ?? null,
     }
     return findWithDecryption<AiChatConversationParticipant>(
       this.em,
@@ -648,12 +626,14 @@ export class AiChatConversationRepository {
         tenantId: ctx.tenantId,
         conversationId,
         userId,
-        ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}),
+        organizationId: ctx.organizationId ?? null,
       }
       const existing = await findOneWithDecryption<AiChatConversationParticipant>(
         tx as unknown as EntityManager,
         AiChatConversationParticipant,
         existingFilter,
+        {},
+        { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
       )
       if (existing) {
         if (existing.deletedAt === null) {
@@ -700,9 +680,9 @@ export class AiChatConversationRepository {
           `Conversation "${conversationId}" was not found for the caller.`,
         )
       }
-      if (conv.ownerUserId !== ctx.userId) {
+      if (conv.ownerUserId !== ctx.userId && !canManageConversations(ctx)) {
         throw new AiChatConversationAccessError(
-          'Only the conversation owner can revoke participants.',
+          'Only the conversation owner or manager can revoke participants.',
         )
       }
       if (targetUserId === conv.ownerUserId) {
@@ -713,18 +693,21 @@ export class AiChatConversationRepository {
         conversationId,
         userId: targetUserId,
         deletedAt: null,
-        ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}),
+        organizationId: ctx.organizationId ?? null,
       }
       const participant = await findOneWithDecryption<AiChatConversationParticipant>(
         tx as unknown as EntityManager,
         AiChatConversationParticipant,
         participantFilter,
+        {},
+        { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
       )
       if (!participant) throw new AiChatParticipantNotFoundError()
       participant.deletedAt = new Date()
       const remainingCount = await tx.count(AiChatConversationParticipant, {
         tenantId: ctx.tenantId,
         conversationId,
+        organizationId: ctx.organizationId ?? null,
         deletedAt: null,
         role: { $ne: 'owner' },
       } as FilterQuery<AiChatConversationParticipant>)
@@ -746,7 +729,7 @@ export class AiChatConversationRepository {
       conversationId,
       deletedAt: null,
       role: { $ne: 'owner' },
-      ...(organizationId ? { organizationId } : {}),
+      organizationId: organizationId ?? null,
     } as FilterQuery<AiChatConversationParticipant>)
   }
 
@@ -765,8 +748,10 @@ export class AiChatConversationRepository {
         conversationId,
         userId,
         deletedAt: null,
-        ...(organizationId ? { organizationId } : {}),
+        organizationId: organizationId ?? null,
       } as FilterQuery<AiChatConversationParticipant>,
+      {},
+      { tenantId, organizationId: organizationId ?? null },
     )
     return row !== null
   }

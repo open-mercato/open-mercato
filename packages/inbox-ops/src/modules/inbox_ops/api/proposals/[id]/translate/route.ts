@@ -1,7 +1,9 @@
+import { guardInboxMutation, limitInboxGeneration } from '../../../mutation'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { InboxProposalAction } from '../../../../data/entities'
+import { LockMode } from '@mikro-orm/core'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { InboxProposal, InboxProposalAction } from '../../../../data/entities'
 import type { ProposalTranslationEntry } from '../../../../data/entities'
 import { translateProposalSchema } from '../../../../data/validators'
 import { translateProposalContent } from '../../../../lib/translationProvider'
@@ -46,6 +48,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ translation: cached, cached: true })
     }
 
+    const guard = await guardInboxMutation(req, ctx, 'inbox_proposal', proposal.id)
+    if (!guard.ok) return guard.response
+    const limited = await limitInboxGeneration(ctx)
+    if (limited) return limited
     // Load actions for translation
     const actions = await findWithDecryption(
       ctx.em,
@@ -73,12 +79,17 @@ export async function POST(req: Request) {
       translatedAt: new Date().toISOString(),
     }
 
-    // Cache the translation on the proposal entity
-    const translations = proposal.translations || {}
-    translations[targetLocale] = entry
-    proposal.translations = translations
-    await ctx.em.flush()
+    const saved = await ctx.em.fork().transactional(async (tx) => {
+      const current = await findOneWithDecryption(tx, InboxProposal, {
+        id: proposal.id, ...ctx.scope, isActive: true, deletedAt: null,
+      }, { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE }, ctx.scope)
+      if (!current) return false
+      current.translations = { ...current.translations, [targetLocale]: entry }
+      return true
+    })
+    if (!saved) return NextResponse.json({ error: 'Proposal has changed' }, { status: 409 })
 
+    await guard.runAfterSuccess()
     return NextResponse.json({ translation: entry, cached: false })
   } catch (err) {
     return handleRouteError(err, 'translate proposal')

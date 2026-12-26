@@ -5,7 +5,7 @@ export const metadata = {
   pageTitleKey: 'webhooks.detail.title',
   pageGroup: 'External systems',
   pageGroupKey: 'backend.nav.externalSystems',
-  navHidden: false,
+  navHidden: true,
   breadcrumb: [
     { label: 'Webhooks', labelKey: 'webhooks.nav.title', href: '/backend/webhooks' },
     { label: 'Detail', labelKey: 'webhooks.detail.title' },

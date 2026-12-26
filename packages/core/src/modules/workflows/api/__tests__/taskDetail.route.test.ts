@@ -136,7 +136,7 @@ describe('GET /api/workflows/tasks/[id]', () => {
       id: TASK_ID,
       tenantId: TENANT_ID,
       organizationId: { $in: [ORG_ID] },
-    })
+    }, undefined)
   })
 
   test('serves the assignee their own task', async () => {
@@ -211,7 +211,7 @@ describe('GET /api/workflows/tasks/[id] — disclosure', () => {
     const response = await runDetail(TASK_ID.toUpperCase())
 
     expect(response.status).toBe(200)
-    expect(mockEm.findOne).toHaveBeenCalledWith(UserTask, expect.objectContaining({ id: TASK_ID.toUpperCase() }))
+    expect(mockEm.findOne).toHaveBeenCalledWith(UserTask, expect.objectContaining({ id: TASK_ID.toUpperCase() }), undefined)
   })
 
   test('an entity refusal is a bare 404 for a caller who is merely assigned', async () => {

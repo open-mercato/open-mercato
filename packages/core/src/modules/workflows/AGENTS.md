@@ -1091,15 +1091,7 @@ Precedence: **a DB-backed definition wins over its code counterpart.** Any non-d
 
 Versions: **embedded triggers come only from the highest enabled, published version of each `workflowId`** — the row an unpinned `findWorkflowDefinition` returns among DB rows. Publishing copies `triggers[]` into the new version and leaves the source row enabled for pinned instances and callers, so projecting every enabled row would start one instance per version for a single event. Older, disabled, `draft` and `archived` rows still count for the shadow rule above but contribute no triggers.
 
-MUST invalidate the trigger cache after any write that changes which source owns a workflow's triggers — `loadTriggersForTenant()` caches per tenant/organization for `TRIGGER_CACHE_TTL` (5 min), so without invalidation the wildcard subscriber keeps matching a stale snapshot:
-
-```typescript
-import { invalidateTriggerCache } from '../lib/event-trigger-service'
-
-if (tenantId) invalidateTriggerCache(tenantId, organizationId ?? undefined)
-```
-
-This covers definition create/update/delete **and** `POST .../[id]/customize` (code projection → embedded row), `POST .../[id]/reset-to-code` (embedded row → code projection) and `POST .../[id]/publish` (the minted version becomes the one triggers resolve to). Invalidate for the **written row's own** tenant/organization rather than the caller's — `customize` looks an override up by `(workflowId, tenantId)`, so it can revive a row owned by a sibling organization. Omitting `organizationId` clears every organization under the tenant.
+Trigger snapshots are keyed by tenant, organization and a revision of both scoped database sources. The wildcard subscriber checks this revision on every event. It reads trigger rows directly inside transactions and when no shared cache is registered. Code workflows are merged from the current process registry on every lookup. Keep the compatibility hook `invalidateTriggerCache` on definition writes, including customize, reset and publish, with the written row's tenant and organization.
 
 ## Widget Injection
 

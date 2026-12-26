@@ -338,7 +338,7 @@ describe('executePendingActionReconcile', () => {
     expect(setStatus).toHaveBeenCalledWith(
       row.id,
       'failed',
-      { tenantId: TENANT_ID, organizationId: ORG_ID, userId: APPROVER_ID },
+      { tenantId: TENANT_ID, organizationId: ORG_ID, userId: APPROVER_ID, canApproveAny: true },
       expect.objectContaining({
         expectedStatus: 'executing',
         requireExecutionIdle: true,

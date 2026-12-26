@@ -1,9 +1,10 @@
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../../lib/request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAgent, loadAgentRegistry } from '../../../../../lib/agent-registry'
@@ -149,7 +150,7 @@ interface ResolvedAuth {
   userId: string
   isSuperAdmin: boolean
   features: string[]
-  container: Awaited<ReturnType<typeof createRequestContainer>>
+  container: Awaited<ReturnType<typeof getAiRequestContainer>>
   rbacService: RbacService
 }
 
@@ -157,11 +158,11 @@ async function resolveAuthOrRespond(
   req: NextRequest,
   requiredFeature: string,
 ): Promise<ResolvedAuth | NextResponse> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
-  const container = await createRequestContainer()
+  const container = await getAiRequestContainer(req)
   const rbacService = container.resolve<RbacService>('rbacService')
   const acl = await rbacService.loadAcl(auth.sub, {
     tenantId: auth.tenantId,
@@ -314,7 +315,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     }
 
     const em = authResult.container.resolve<EntityManager>('em')
-    const repo = new AiAgentMutationPolicyOverrideRepository(em)
+    const repo = new AiAgentMutationPolicyOverrideRepository(em, authResult.container, req)
     const saved = await repo.set(
       {
         agentId: agent.id,
@@ -325,6 +326,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
         tenantId: authResult.tenantId,
         organizationId: authResult.organizationId,
         userId: authResult.userId,
+        ...(readOptimisticLockExpected(req) ? { expectedUpdatedAt: readOptimisticLockExpected(req) } : {}),
       },
     )
 
@@ -335,6 +337,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
       override: serializeOverride(saved),
     })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('AI Mutation Policy POST — Failure', { err: error })
     reportAiAssistantError(error, 'ai_assistant.mutation_policy_save_failed')
     return jsonError(500, 'Failed to save mutationPolicy override.', 'internal_error')
@@ -372,8 +375,9 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
     }
 
     const em = authResult.container.resolve<EntityManager>('em')
-    const repo = new AiAgentMutationPolicyOverrideRepository(em)
+    const repo = new AiAgentMutationPolicyOverrideRepository(em, authResult.container, req)
     const cleared = await repo.clear(agent.id, {
+      ...(readOptimisticLockExpected(req) ? { expectedUpdatedAt: readOptimisticLockExpected(req) } : {}),
       tenantId: authResult.tenantId,
       organizationId: authResult.organizationId,
     })
@@ -386,6 +390,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
       cleared,
     })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('AI Mutation Policy DELETE — Failure', { err: error })
     reportAiAssistantError(error, 'ai_assistant.mutation_policy_clear_failed')
     return jsonError(500, 'Failed to clear mutationPolicy override.', 'internal_error')

@@ -38,7 +38,7 @@ function makeContender(storedTask: Row, instance: Row) {
   const findOne = jest.fn(async (entity: { name?: string }) => {
     if (entity?.name === 'UserTask') return snapshot
     if (entity?.name === 'WorkflowInstance') return instance
-    if (entity?.name === 'StepInstance') return { id: 'step-1', stepId: 'review', status: 'ACTIVE' }
+    if (entity?.name === 'StepInstance') return { id: 'step-1', stepId: 'review', stepType: 'USER_TASK', status: 'ACTIVE' }
     return null
   })
   const nativeUpdate = jest.fn(async (entity: { name?: string }, where: Row, data: Row) => {
@@ -62,7 +62,7 @@ function makeContender(storedTask: Row, instance: Row) {
   const flush = jest.fn(async () => undefined)
   const create = jest.fn((_entity: unknown, data: Row) => ({ ...data }))
   const persist = jest.fn(() => ({ flush }))
-  return { em: { findOne, nativeUpdate, flush, create, persist } as unknown as EntityManager, create, nativeUpdate }
+  return { em: { transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) }, findOne, nativeUpdate, flush, create, persist } as unknown as EntityManager, create, nativeUpdate }
 }
 
 function submit(em: EntityManager, approved: boolean) {

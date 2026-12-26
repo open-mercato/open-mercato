@@ -1116,6 +1116,13 @@ console.log('[AI Chat] DIAGNOSTIC - Request received:', {
 | `done` event never emitted | Promise.race bug | See Step 4 above |
 | Multiple `session-authorized` events | Creating new session each time | sessionId not passed to backend |
 
+## Request and policy boundaries
+
+- Use `lib/request-scope.ts` in AI API handlers to resolve the authorized selection. Audit queries also apply the authorized organization filters.
+- Use `lib/chat-attachment-access.ts` for chat uploads. Require both the trusted upload provenance and current owner policy before passing files to a model.
+- Use a fresh MCP request scope for each HTTP request or tool invocation. Dispose it on completion, including aborts.
+- Lock each override slot before a write, including the first insert. UI editors retain the original updated timestamp while dirty. Clearing a model override preserves independent loop, moderation and allowlist settings.
+
 ## Troubleshooting
 
 | Symptom | Likely Cause | Fix |
@@ -1420,8 +1427,8 @@ Agents that need multi-step tool loops configure the `loop` block on `AiAgentDef
 ### 2026-07-07 - Containerized MCP server + file-based key delivery
 
 **What changed**:
-- New CLI command `mercato ai_assistant mcp:ensure-api-key --file <path> [--name] [--email] [--rotate]` (`cli.ts` + `lib/mcp-ensure-api-key.ts`): idempotently ensures a valid `__mcp_server__` API key exists (anchored on the plaintext secret file — the DB stores only bcrypt hashes) and rotates it when the file secret no longer resolves. The key is created with `createdBy` = the superadmin user (resolved via the encrypted-email-aware `$or` emailHash lookup) so header-only MCP calls get an ACL context; stale-key cleanup is scoped to the owner's tenant. The secret is never printed or logged.
-- The fullapp compose stacks gain a dedicated `mcp` service (port 3001) that reuses the app image, waits for the app over HTTP, provisions the key into the shared `mcp_shared` volume (world-readable inside the volume — the OpenCode container reads it as a non-root user; the volume boundary is the security boundary), then runs `mcp:serve-http`.
+- New CLI command `mercato ai_assistant mcp:ensure-api-key --file <path> [--name] [--email] [--rotate]` (`cli.ts` + `lib/mcp-ensure-api-key.ts`): idempotently ensures a valid `__mcp_server__` API key exists (anchored on the plaintext secret file — the DB stores only bcrypt hashes) and rotates it when the file secret no longer resolves. The standard transport key is bound to the provisioner's tenant, organization and user, with an empty role list. The session principal supplies tool authority. Hybrid development resolves the bound user's live roles. Stale-key cleanup is scoped to the owner's tenant. The secret is never printed or logged.
+- The fullapp compose stacks gain a dedicated `mcp` service (port 3001) that reuses the app image, waits for the app over HTTP, provisions the key into the shared `mcp_shared` volume (default mode `0600`, changed to `0640` for the non-root OpenCode service through supplemental group `54817` in the fullapp stacks), then runs `mcp:serve-http`.
 - `docker/opencode/entrypoint.sh` gains a file fallback: when `MCP_SERVER_API_KEY` is empty and `MCP_SERVER_API_KEY_FILE` is set, it waits for MCP `/health` before reading the file; on timeout or read failure it starts headerless (old degraded behavior) with loud warnings instead of crash-looping.
 - `GET /api/ai_assistant/settings` `mcpKeyConfigured` now also validates a file-delivered key against the `api_keys` table (existence alone would go stale across DB resets).
 

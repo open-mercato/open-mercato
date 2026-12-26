@@ -774,6 +774,22 @@ describe('Queue - local strategy', () => {
     await queue.close()
   })
 
+  test('retains the worker checkpoint without rewriting the payload or resetting attempts', async () => {
+    const queue = createQueue<{ value: number }>('test-queue', 'local')
+    const queuePath = path.join('.mercato', 'queue', 'test-queue', 'queue.json')
+    await queue.enqueue({ value: 42 })
+    await queue.process(async (_job, ctx) => {
+      await ctx.saveRetryState?.({ targetSubscriberIds: ['late'] })
+      throw new Error('retry')
+    }, { limit: 1 })
+    expect(readJson(queuePath)[0]).toMatchObject({
+      attemptCount: 1,
+      payload: { value: 42 },
+      metadata: { retryState: { targetSubscriberIds: ['late'] } },
+    })
+    await queue.close()
+  })
+
   test('failed jobs are removed after max attempts', async () => {
     const queue = createQueue<{ value: number }>('test-queue', 'local')
     const queuePath = path.join('.mercato', 'queue', 'test-queue', 'queue.json')

@@ -1,3 +1,4 @@
+import { acceptsMcpRequest, bindMcpRequestScope } from './mcp-request-scope'
 import { authenticateHttpApiKey } from './http-api-key-auth'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -110,6 +111,7 @@ export type McpHttpServerOptions = {
 }
 
 export type McpHttpRequestHandlerOptions = {
+  host?: string
   config: McpServerConfig
   container: AwilixContainer
   exposureConfig: McpExposureConfig
@@ -545,7 +547,7 @@ async function createMcpServerForRequest(
     if (tool.inputSchema) {
       try {
         // Convert to JSON Schema first
-        const jsonSchema = z.toJSONSchema(tool.inputSchema, { unrepresentable: 'any' }) as Record<string, unknown>
+        const jsonSchema = z.toJSONSchema(tool.inputSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
 
         // Inject _sessionToken into the JSON schema properties
         const properties = (jsonSchema.properties ?? {}) as Record<string, unknown>
@@ -649,7 +651,7 @@ async function createMcpServerForRequest(
             if (resolution.status === 'ok') {
               const resolvedSession = resolution.session
               // Session context includes the decrypted API key secret + session ID for memory layer
-              effectiveContext = { ...resolvedSession.context, sessionId: sessionToken }
+              effectiveContext = { ...resolvedSession.context, sessionId: `session_${resolvedSession.sessionKeyId}` }
               principal = 'session'
               sessionKeyId = resolvedSession.sessionKeyId
             } else if (resolution.status === 'unavailable') {
@@ -735,6 +737,7 @@ async function createMcpServerForRequest(
                 executeTool(tool.name, toolArgs, executionContext, {
                   channel: 'mcp',
                   mutationMode: exposureConfig.mutationMode,
+                  explicitDirectMode: exposureConfig.explicitDirectMode,
                   validationLocale: resolveForcedLocale(process.env) ?? resolveLocaleFromAcceptLanguage(acceptLanguage) ?? undefined,
                   requester: {
                     userId: resolveAuditActorUserId({
@@ -742,7 +745,7 @@ async function createMcpServerForRequest(
                       apiKeySessionUserId: apiKeyRecord.sessionUserId ?? null,
                       apiKeyCreatedBy: apiKeyRecord.createdBy ?? null,
                     }),
-                    apiKeyId: principal === 'session' ? null : apiKeyRecord.id,
+                    apiKeyId: principal === 'session' ? sessionKeyId : apiKeyRecord.id,
                   },
                   correlationId,
                 }),
@@ -816,13 +819,14 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
     req.on('data', (chunk: Buffer) => {
       totalSize += chunk.length
       if (totalSize > MAX_BODY_SIZE) {
-        req.destroy()
+        chunks.length = 0
         reject(new Error('Request payload too large'))
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (totalSize > MAX_BODY_SIZE) return
       try {
         const body = Buffer.concat(chunks).toString('utf-8')
         resolve(body ? JSON.parse(body) : undefined)
@@ -838,10 +842,15 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
  * Build the HTTP request handler for the MCP server without binding a port.
  */
 export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOptions): McpHttpRequestHandler {
-  const { config, container, exposureConfig } = options
+  const { config, container: rootContainer, exposureConfig } = options
   const port = options.port ?? 0
 
   return async (req: IncomingMessage, res: ServerResponse) => {
+    if (!acceptsMcpRequest(req, options.host)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Forbidden' }))
+      return
+    }
     const url = new URL(req.url || '/', `http://localhost:${port}`)
 
     // Health check endpoint
@@ -889,6 +898,7 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
     }
 
     // Validate API key against database (prefix lookup + bcrypt verify + expiry + active-tenant check)
+    const container = bindMcpRequestScope(rootContainer, res)
     const apiKeyRecord = await authenticateHttpApiKey(
       () => container.resolve<EntityManager>('em'),
       providedApiKey,
@@ -986,13 +996,18 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
           return
         }
 
+        if (error instanceof SyntaxError) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Invalid JSON' }))
+          return
+        }
         res.writeHead(500, { 'Content-Type': 'application/json' })
         res.end(
           JSON.stringify({
             jsonrpc: '2.0',
             error: {
               code: -32603,
-              message: `Internal server error: ${error instanceof Error ? error.message : String(error)}`,
+              message: 'Internal server error',
             },
             id: null,
           })
@@ -1115,7 +1130,7 @@ export async function runMcpHttpServer(options: McpHttpServerOptions): Promise<v
 
   logExposureConfig(exposureConfig)
 
-  const httpServer = createServer(createMcpHttpRequestHandler({ config, container, exposureConfig, port }))
+  const httpServer = createServer(createMcpHttpRequestHandler({ config, container, exposureConfig, port, host }))
 
   const toolCount = getToolRegistry().listToolNames().length
 

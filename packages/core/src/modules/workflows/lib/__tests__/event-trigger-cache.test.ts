@@ -80,6 +80,27 @@ describe('trigger freshness across independent app and worker runtimes', () => {
     }) as unknown as typeof findWithDecryption)
   })
 
+  it('uses the shared cache only for the current scoped database revision', async () => {
+    const values = new Map<string, unknown>()
+    const cache = {
+      get: jest.fn(async (key: string) => values.get(key) ?? null),
+      set: jest.fn(async (key: string, value: unknown) => { values.set(key, value) }),
+    }
+    const tx = {
+      isInTransaction: () => false,
+      execute: jest.fn().mockResolvedValue([{ revision: '1' }]),
+    } as unknown as EntityManager
+    const worker = independentRuntime()
+    await worker.loadTriggersForTenant(tx, 'tenant-a', 'org-a', cache as never)
+    await worker.loadTriggersForTenant(tx, 'tenant-a', 'org-a', cache as never)
+    expect(mockFind).toHaveBeenCalledTimes(2)
+    expect(cache.set).toHaveBeenCalledTimes(1)
+    rows[0].enabled = false
+    ;(tx as unknown as { execute: jest.Mock }).execute.mockResolvedValue([{ revision: '2' }])
+    expect(await worker.loadTriggersForTenant(tx, 'tenant-a', 'org-a', cache as never)).toEqual([])
+    expect(mockFind).toHaveBeenCalledTimes(4)
+  })
+
   it('observes a trigger saved after the independent worker warmed its trigger list', async () => {
     const app = independentRuntime()
     const worker = independentRuntime()

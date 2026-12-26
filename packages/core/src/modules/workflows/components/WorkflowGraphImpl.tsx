@@ -589,6 +589,7 @@ export default function WorkflowGraphImpl({
       } as React.CSSProperties}
     >
       <ReactFlow
+        deleteKeyCode={null}
         nodes={canvasNodes}
         edges={displayEdges}
         nodeTypes={nodeTypes}

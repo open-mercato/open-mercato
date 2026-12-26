@@ -537,12 +537,12 @@ describe('BullMQSchedulerService', () => {
 
     it('should remove orphaned BullMQ jobs', async () => {
       const dbSchedules = [
-        { id: 'schedule-1', name: 'Schedule 1', isEnabled: true },
+        { id: 'schedule-1', name: 'Schedule 1', isEnabled: true, scheduleType: 'cron', scheduleValue: '0 0 * * *', timezone: 'UTC', scopeType: 'system' },
       ] as ScheduledJob[]
 
       mockForkedEm.find.mockResolvedValue(dbSchedules)
       mockQueue.getJobSchedulers.mockResolvedValue([
-        { id: 'schedule-schedule-1', name: 'schedule-schedule-1', key: 'schedule-schedule-1' },
+        { id: 'schedule-schedule-1', name: 'schedule-schedule-1', key: 'schedule-schedule-1', pattern: '0 0 * * *', tz: 'UTC' },
         { id: 'schedule-schedule-2', name: 'schedule-schedule-2', key: 'schedule-schedule-2' },
       ])
 
@@ -555,6 +555,23 @@ describe('BullMQSchedulerService', () => {
       )
     })
 
+    it.each([
+      { pattern: '15 * * * *', tz: 'UTC' },
+      { pattern: '0 0 * * *', tz: 'Europe/Paris' },
+      { every: '3600000' },
+    ])('repairs drifted scheduler timing (%#)', async (timing) => {
+      mockForkedEm.find.mockResolvedValue([{
+        id: 'schedule-1', name: 'Schedule 1', isEnabled: true, scheduleType: 'cron',
+        scheduleValue: '0 0 * * *', timezone: 'UTC', scopeType: 'system',
+      }])
+      const key = 'schedule-schedule-1'
+      mockQueue.getJobSchedulers.mockResolvedValue([{ id: key, key, name: key, ...timing }])
+      await service.syncAll()
+      expect(mockQueue.upsertJobScheduler).toHaveBeenCalledWith(
+        key, expect.objectContaining({ pattern: '0 0 * * *', tz: 'UTC' }), expect.anything(),
+      )
+    })
+
     it('should leave existing job schedulers unchanged', async () => {
       const dbSchedules = [
         { id: 'schedule-1', name: 'Schedule 1', isEnabled: true, scheduleType: 'cron', scheduleValue: '0 0 * * *', timezone: 'UTC', scopeType: 'system' },
@@ -562,7 +579,7 @@ describe('BullMQSchedulerService', () => {
 
       mockForkedEm.find.mockResolvedValue(dbSchedules)
       mockQueue.getJobSchedulers.mockResolvedValue([
-        { id: 'schedule-schedule-1', name: 'schedule-schedule-1', key: 'schedule-schedule-1' },
+        { id: 'schedule-schedule-1', name: 'schedule-schedule-1', key: 'schedule-schedule-1', pattern: '0 0 * * *', tz: 'UTC' },
       ])
 
       await service.syncAll()

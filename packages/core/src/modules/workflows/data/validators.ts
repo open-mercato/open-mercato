@@ -1178,6 +1178,7 @@ export type WorkflowEditorGroupInput = z.infer<typeof editorGroupSchema>
 
 // Workflow metadata
 export const workflowMetadataSchema = z.object({
+  generatedBy: z.object({ module: z.string().min(1).max(128), ownerId: z.string().min(1).max(255) }).optional(),
   tags: z.array(z.string().max(50)).optional(),
   category: z.string().max(100).optional(),
   icon: z.string().max(100).optional(),
@@ -1192,6 +1193,13 @@ export const workflowMetadataSchema = z.object({
     fixtures: z.record(z.string(), startFixtureSchema).optional(),
   }).passthrough().optional(),
 }).superRefine((metadata, ctx) => {
+  // Named fields have independent limits. Cap the passthrough payload too.
+  if (metadata.editor) {
+    const { samples: _samples, annotations: _annotations, fixtures: _fixtures, ...additional } = metadata.editor
+    if (JSON.stringify(additional).length > 65_536) {
+      ctx.addIssue({ code: 'custom', path: ['editor'], message: 'Workflow editor extensions exceed 64 KiB' })
+    }
+  }
   const samples = metadata.editor?.samples
   if (samples && JSON.stringify(samples).length > WORKFLOW_EDITOR_SAMPLES_MAX_CHARS) {
     ctx.addIssue({
@@ -1305,7 +1313,7 @@ export const createWorkflowDefinitionInputSchema = z.object({
   kind: workflowKindSchema.optional(),
   lifecycle: workflowLifecycleSchema.optional(),
   grantedFeatures: workflowGrantedFeaturesSchema,
-})
+}).strict()
 
 export type CreateWorkflowDefinitionApiInput = z.infer<typeof createWorkflowDefinitionInputSchema>
 
@@ -1374,7 +1382,7 @@ export type WorkflowDefinitionFilter = z.infer<typeof workflowDefinitionFilterSc
 export const workflowDefinitionDraftDataSchema = z.object({
   steps: z.array(z.record(z.string(), z.unknown())),
   transitions: z.array(z.record(z.string(), z.unknown())),
-}).passthrough()
+}).passthrough().refine(value => JSON.stringify(value).length <= 1_048_576, { message: 'Draft exceeds 1 MiB' })
 
 export type WorkflowDefinitionDraftData = z.infer<typeof workflowDefinitionDraftDataSchema>
 
@@ -1677,7 +1685,7 @@ export const startWorkflowInputSchema = z.object({
    */
   businessKey: z.string().trim().min(1).max(WORKFLOW_BUSINESS_KEY_MAX_LENGTH).optional(),
   reusePolicy: z.enum(WORKFLOW_BUSINESS_KEY_REUSE_POLICIES).optional(),
-})
+}).strict()
 
 export type StartWorkflowApiInput = z.infer<typeof startWorkflowInputSchema>
 
@@ -1756,7 +1764,7 @@ export const createEventTriggerInputSchema = z.object({
   config: eventTriggerConfigSchema.optional().nullable(),
   enabled: z.boolean().default(true).optional(),
   priority: z.number().int().min(0).max(9999).default(0).optional(),
-})
+}).strict()
 export type CreateEventTriggerApiInput = z.infer<typeof createEventTriggerInputSchema>
 
 export const updateEventTriggerSchema = createEventTriggerSchema.partial().extend({

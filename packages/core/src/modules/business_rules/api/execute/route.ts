@@ -2,12 +2,15 @@ import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { EventBus } from '@open-mercato/events'
 import { ruleEngineContextSchema } from '../../data/validators'
 import * as ruleEngine from '../../lib/rule-engine'
+import {
+  resolveBusinessRulesSingleOrgScope,
+  resolveRequestAuth,
+  type BusinessRulesRouteContext,
+} from '../scope'
 
 const executeRequestSchema = z.object({
   entityType: z.string().min(1, 'entityType is required'),
@@ -15,6 +18,7 @@ const executeRequestSchema = z.object({
   eventType: z.string().optional(),
   data: z.any(),
   dryRun: z.boolean().optional().default(false),
+  skipActions: z.boolean().optional(),
 })
 
 const executeResponseSchema = z.object({
@@ -40,21 +44,10 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-export async function POST(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function POST(req: Request, ctx?: BusinessRulesRouteContext) {
+  const auth = await resolveRequestAuth(req, ctx)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  const cache = ruleEngine.resolveBusinessRuleDiscoveryCache(container.resolve)
-  const rbacService = ruleEngine.resolveBusinessRuleRbacService(container.resolve)
-  let eventBus: EventBus | null = null
-  try {
-    eventBus = container.resolve('eventBus') as EventBus
-  } catch {
-    eventBus = null
   }
 
   let body: any
@@ -70,7 +63,20 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: `Validation failed: ${errors.join(', ')}` }, { status: 400 })
   }
 
-  const { entityType, entityId, eventType, data, dryRun } = parsed.data
+  const container = await createRequestContainer()
+  const resolvedScope = await resolveBusinessRulesSingleOrgScope({
+    container,
+    auth,
+    request: req,
+  })
+  if (!resolvedScope.ok) return resolvedScope.response
+
+  const em = container.resolve('em') as EntityManager
+  const cache = ruleEngine.resolveBusinessRuleDiscoveryCache(container.resolve)
+  const rbacService = ruleEngine.resolveBusinessRuleRbacService(container.resolve)
+  const eventBus = ruleEngine.resolveBusinessRuleEventBus(container.resolve)
+
+  const { entityType, entityId, eventType, data, dryRun, skipActions } = parsed.data
 
   const context: ruleEngine.RuleEngineContext = {
     entityType,
@@ -82,10 +88,11 @@ export async function POST(req: Request) {
       email: auth.email,
       role: (auth.role as string) ?? undefined,
     },
-    tenantId: auth.tenantId ?? '',
-    organizationId: auth.orgId ?? '',
-    executedBy: auth.sub ?? auth.email ?? null,
+    tenantId: resolvedScope.tenantId,
+    organizationId: resolvedScope.organizationId,
+    executedBy: auth.sub ?? auth.email ?? undefined,
     dryRun,
+    skipActions: dryRun ? true : (skipActions ?? false),
   }
 
   const validation = ruleEngineContextSchema.safeParse(context)

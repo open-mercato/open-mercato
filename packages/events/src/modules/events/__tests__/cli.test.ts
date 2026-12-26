@@ -129,4 +129,58 @@ describe('events CLI transport-status', () => {
       writeSpy.mockRestore()
     }
   })
+
+  it('EVT-13: sets exitCode=1 when explicit browser transport is ready but PostgreSQL private lane is unavailable', async () => {
+    process.env.OM_BROWSER_EVENT_TRANSPORT = 'test/nats-ready'
+    pgPoolQueryMock.mockRejectedValueOnce(new Error('pg down'))
+    setEventTransportRegistrations([
+      defineEventTransportRegistration({
+        packageMetadata: {
+          name: '@test/nats-ready',
+          version: '1.0.0',
+          openMercato: {
+            eventTransport: {
+              contractVersion: EVENT_TRANSPORT_CONTRACT_VERSION,
+              id: 'test/nats-ready',
+              edition: 'oss',
+            },
+          },
+        },
+        load: async () => ({
+          id: 'test/nats-ready',
+          packageName: '@test/nats-ready',
+          contractVersion: EVENT_TRANSPORT_CONTRACT_VERSION,
+          packageVersion: '1.0.0',
+          edition: 'oss',
+          createTransport: () => ({
+            id: 'test/nats-ready',
+            namespace: 'prod',
+            publish: async () => undefined,
+            subscribe: async () => ({ state: 'ready', unsubscribe: async () => undefined }),
+            healthcheck: async () => ({ state: 'ready' }),
+            close: async () => undefined,
+          }),
+        }),
+      }),
+    ])
+
+    const writeSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const previousExitCode = process.exitCode
+    try {
+      process.exitCode = 0
+      const cmd = cliCommands.find((entry) => entry.command === 'transport-status')
+      await cmd!.run(['--json'])
+      const jsonChunk = writeSpy.mock.calls
+        .map((call) => String(call[0]))
+        .find((chunk) => chunk.trimStart().startsWith('{'))
+      expect(jsonChunk).toBeDefined()
+      const parsed = JSON.parse(jsonChunk!)
+      expect(parsed.state).toBe('ready')
+      expect(parsed.privateLane.state).toBe('unavailable')
+      expect(process.exitCode).toBe(1)
+    } finally {
+      process.exitCode = previousExitCode
+      writeSpy.mockRestore()
+    }
+  })
 })

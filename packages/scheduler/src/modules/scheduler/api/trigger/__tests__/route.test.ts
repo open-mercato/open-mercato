@@ -74,6 +74,13 @@ describe('POST /api/scheduler/trigger', () => {
     })
   })
 
+  it('uses the dispatcher auth result without attempting a second resolution', async () => {
+    const response = await POST(request(), { auth: null })
+    expect(response.status).toBe(401)
+    expect(getAuthFromRequestMock).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
   it('answers 401 without dispatching the command when there is no actor', async () => {
     getAuthFromRequestMock.mockResolvedValue(null)
 
@@ -110,7 +117,7 @@ describe('POST /api/scheduler/trigger', () => {
     ['not_found' as const, 404],
     ['forbidden' as const, 403],
     ['strategy_unsupported' as const, 400],
-    ['failed' as const, 400],
+    ['failed' as const, 500],
   ])('maps the %s outcome to HTTP %i', async (value, status) => {
     commandBusExecuteMock.mockResolvedValue({
       result: outcome({ outcome: value, queueJobId: value === 'enqueued' ? 'job-1' : null }),
@@ -135,15 +142,15 @@ describe('POST /api/scheduler/trigger', () => {
     expect(await response.json()).toEqual(expect.objectContaining({ ok: true, jobId: 'job-1' }))
   })
 
-  it('surfaces the failure reason a failed outcome carries', async () => {
+  it('redacts the internal failure reason and reports an infrastructure failure', async () => {
     commandBusExecuteMock.mockResolvedValue({
       result: outcome({ outcome: 'failed', error: 'Redis unavailable' }),
     })
 
     const response = await POST(request())
 
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'Redis unavailable' })
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Failed to trigger schedule' })
   })
 
   // A `before` interceptor can block the dispatch with a deliberate status and body;
@@ -169,16 +176,17 @@ describe('POST /api/scheduler/trigger', () => {
     const response = await POST(request())
 
     expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'Blocked' })
+    expect(await response.json()).toEqual({ error: 'Failed to trigger schedule' })
   })
 
-  it('answers 400 when the bus throws after the enqueue, e.g. a failing audit store', async () => {
+  it('answers 500 when the bus throws after the enqueue, e.g. a failing audit store', async () => {
     commandBusExecuteMock.mockRejectedValue(new Error('action log write failed'))
 
     const response = await POST(request())
 
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'action log write failed' })
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Failed to trigger schedule' })
+    expect(reportErrorMock).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'scheduler.trigger_failed' }))
   })
 
   it('resolves organization scope for the request and passes it into the command context', async () => {

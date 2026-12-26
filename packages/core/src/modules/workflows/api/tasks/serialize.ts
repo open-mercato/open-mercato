@@ -119,3 +119,27 @@ export function serializeUserTask(task: UserTask): SerializedUserTask {
     completion: readTaskCompletion(task.completion),
   }
 }
+
+export function serializePortalUserTask(task: UserTask) {
+  const row = serializeUserTask(task)
+  return {
+    id: row.id,
+    workflowInstanceId: row.workflowInstanceId,
+    stepInstanceId: row.stepInstanceId,
+    taskName: row.taskName,
+    description: row.description,
+    status: row.status,
+    formSchema: row.formSchema,
+    formData: row.formData,
+    assignedTo: row.assignedTo,
+    assigneeKind: row.assigneeKind,
+    dueDate: row.dueDate,
+    completedAt: row.completedAt,
+    tenantId: row.tenantId,
+    organizationId: row.organizationId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    priority: row.priority,
+    kind: row.kind,
+  }
+}

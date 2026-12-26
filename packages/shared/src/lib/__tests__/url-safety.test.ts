@@ -375,4 +375,41 @@ describe('url-safety — safeOutboundFetch', () => {
       agent.mockRestore()
     }
   })
+
+  it('aborts a hung DNS lookup when init.signal aborts (WHK-14)', async () => {
+    const controller = new AbortController()
+    const lookupHost = jest.fn(() => new Promise<never>(() => undefined))
+    const fetchImpl = jest.fn() as unknown as typeof fetch
+
+    const promise = safeOutboundFetch(
+      'https://hung-dns.example/hook',
+      { signal: controller.signal },
+      { lookupHost, fetchImpl, allowPrivate: false, dnsTimeoutMs: 60_000 },
+    )
+    setTimeout(() => controller.abort(new Error('deadline exceeded')), 20)
+
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('rejects a hung DNS lookup when dnsTimeoutMs elapses without unhandled rejection (WHK-14)', async () => {
+    let rejectLookup!: (error: Error) => void
+    const lookupHost = jest.fn(() => new Promise<never>((_resolve, reject) => {
+      rejectLookup = reject
+    }))
+    const fetchImpl = jest.fn() as unknown as typeof fetch
+
+    await expect(
+      resolveSafeOutboundUrl('https://slow-dns.example/hook', {
+        lookupHost,
+        allowPrivate: false,
+        dnsTimeoutMs: 25,
+      }),
+    ).rejects.toMatchObject({ reason: 'dns_resolution_failed', message: expect.stringMatching(/timed out/i) })
+
+    // Late rejection after timeout must not trigger an unhandledRejection.
+    rejectLookup(new Error('late EAI_AGAIN'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
 })

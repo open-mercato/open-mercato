@@ -43,6 +43,7 @@ function makeEm() {
   const em = {
     flush: jest.fn(async () => undefined),
     refresh: jest.fn(async () => undefined),
+    nativeUpdate: jest.fn(async () => 1),
     transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(em)),
   }
   return em

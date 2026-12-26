@@ -2,14 +2,16 @@ import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import * as ruleEngine from '../../../lib/rule-engine'
+import { resolveBusinessRulesSingleOrgScope, resolveRequestAuth } from '../../scope'
 
 const executeByIdRequestSchema = z.object({
   data: z.any(),
   dryRun: z.boolean().optional().default(false),
+  skipActions: z.boolean().optional(),
   entityType: z.string().optional(),
   entityId: z.string().optional(),
   eventType: z.string().optional(),
@@ -44,24 +46,22 @@ const routeMetadata = {
 export const metadata = routeMetadata
 
 interface RouteContext {
-  params: Promise<{ ruleId: string }>
+  params: Promise<{ ruleId: string }> | { ruleId?: string }
+  auth?: AuthContext | null
 }
 
 export async function POST(req: Request, context: RouteContext) {
-  const auth = await getAuthFromRequest(req)
+  const auth = await resolveRequestAuth(req, context)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   const params = await context.params
-  const ruleId = params.ruleId
+  const ruleId = params?.ruleId
 
   if (!ruleId || !z.uuid().safeParse(ruleId).success) {
     return NextResponse.json({ error: 'Invalid rule ID' }, { status: 400 })
   }
-
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
 
   let body: any
   try {
@@ -76,7 +76,18 @@ export async function POST(req: Request, context: RouteContext) {
     return NextResponse.json({ error: `Validation failed: ${errors.join(', ')}` }, { status: 400 })
   }
 
-  const { data, dryRun, entityType, entityId, eventType } = parsed.data
+  const container = await createRequestContainer()
+  const resolvedScope = await resolveBusinessRulesSingleOrgScope({
+    container,
+    auth,
+    request: req,
+  })
+  if (!resolvedScope.ok) return resolvedScope.response
+
+  const em = container.resolve('em') as EntityManager
+  const eventBus = ruleEngine.resolveBusinessRuleEventBus(container.resolve)
+
+  const { data, dryRun, skipActions, entityType, entityId, eventType } = parsed.data
 
   const execContext: ruleEngine.DirectRuleExecutionContext = {
     ruleId,
@@ -86,10 +97,11 @@ export async function POST(req: Request, context: RouteContext) {
       email: auth.email,
       role: (auth.role as string) ?? undefined,
     },
-    tenantId: auth.tenantId ?? '',
-    organizationId: auth.orgId ?? '',
+    tenantId: resolvedScope.tenantId,
+    organizationId: resolvedScope.organizationId,
     executedBy: auth.sub ?? auth.email ?? undefined,
     dryRun,
+    skipActions: dryRun ? true : (skipActions ?? false),
     entityType,
     entityId,
     eventType,
@@ -98,6 +110,7 @@ export async function POST(req: Request, context: RouteContext) {
   try {
     const result = await ruleEngine.executeRuleById(em, execContext, {
       rbacService: ruleEngine.resolveBusinessRuleRbacService(container.resolve),
+      eventBus,
     })
 
     const response = {

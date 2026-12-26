@@ -9,6 +9,8 @@
  * exists, and a portal admin least of all.
  */
 
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -20,7 +22,7 @@ import {
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { UserTask } from '../../../../data/entities'
-import { serializeUserTask } from '../../../tasks/serialize'
+import { serializePortalUserTask } from '../../../tasks/serialize'
 import { loadTaskDecisionContext } from '../../../../lib/task-decision-context'
 import { evaluateTaskCompletionGuards } from '../../../../lib/task-completion-guards'
 import {
@@ -31,13 +33,14 @@ import {
 } from '../../../../lib/portal-task-access'
 import {
   workflowsTag,
+  workflowUuidPathSchema,
   portalTaskDetailResponseSchema,
   portalTaskErrorSchema,
 } from '../../../openapi'
 
 const logger = createLogger('workflows')
 
-export const metadata: { requireAuth?: boolean } = { requireAuth: false }
+export const metadata = { requireAuth: 'customer' } as const
 
 export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
   const auth = await getCustomerAuthFromRequest(request)
@@ -70,11 +73,11 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
 
     // Scoped at the lookup, so a foreign-tenant id resolves to nothing before the
     // predicate ever runs.
-    const task = await em.findOne(UserTask, {
+    const task = await findOneWithDecryption(em, UserTask, {
       id: params.id,
       tenantId: auth.tenantId,
       organizationId: auth.orgId,
-    })
+    }, undefined, { tenantId: auth.tenantId, organizationId: auth.orgId })
     if (!task) {
       return NextResponse.json(PORTAL_TASK_REFUSAL.body, { status: PORTAL_TASK_REFUSAL.status })
     }
@@ -100,7 +103,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
 
     const body: z.infer<typeof portalTaskDetailResponseSchema> = {
       ok: true,
-      task: serializeUserTask(task),
+      task: serializePortalUserTask(task),
       decisions,
       formKey,
       // What the UI needs to decide whether to render the completion form at
@@ -119,6 +122,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     return NextResponse.json(body)
   } catch (error) {
     logger.error('Error loading portal task', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.portal_tasks_[id].get' })
     return NextResponse.json({ ok: false, error: 'Failed to load task' }, { status: 500 })
   }
 }
@@ -128,6 +132,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Portal user task detail',
   methods: {
     GET: {
+      pathParams: workflowUuidPathSchema,
       summary: 'Read one portal task',
       description:
         'Returns a single customer-assigned task the portal principal owns. Every refusal — foreign tenant, another customer, an unbound task, a nonexistent id — is the same 404.',

@@ -1,3 +1,8 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -46,6 +51,7 @@ jest.mock('../../../data/repositories/AiAgentRuntimeOverrideRepository', () => {
       clearDefault: clearDefaultMock,
       getDefault: getDefaultMock,
       getExact: getExactMock,
+      listForAgents: async (_ctx: unknown, ids: string[]) => new Map(await Promise.all(ids.map(async id => [id, await getExactMock()]))),
     })),
     AiAgentRuntimeOverrideValidationError: class AiAgentRuntimeOverrideValidationError extends Error {
       constructor(message: string) {

@@ -106,7 +106,13 @@ export function validateSchedulerTargetPayload(
  * tenant/organization authority context and the reserved `_`-prefixed envelope
  * namespace (idempotency keys, dispatch-origin markers, …).
  */
-const RESERVED_PAYLOAD_KEYS = new Set(['tenantId', 'organizationId', 'scope'])
+const RESERVED_PAYLOAD_KEYS = new Set([
+  'tenantId',
+  'organizationId',
+  'tenant_id',
+  'organization_id',
+  'scope',
+])
 
 function isReservedPayloadKey(key: string): boolean {
   return RESERVED_PAYLOAD_KEYS.has(key) || key.startsWith('_')
@@ -156,6 +162,26 @@ export function sanitizeSchedulerTargetPayload(
   return {
     ...stripped,
     scope: buildTrustedScheduleScope(schedule),
+  }
+}
+
+/**
+ * Sanitize an author-supplied schedule payload before invoking a scheduled command:
+ * deep-copies it, strips reserved authority keys (`tenantId`, `organizationId`,
+ * `tenant_id`, `organization_id`, `scope`) and `_`-prefixed envelope keys, then
+ * injects the trusted `tenantId` and `organizationId` derived from the schedule row.
+ */
+export function sanitizeSchedulerCommandPayload(
+  targetPayload: Record<string, unknown> | null | undefined,
+  schedule: Parameters<typeof buildTrustedScheduleScope>[0],
+): Record<string, unknown> {
+  const source = targetPayload ?? {}
+  const cloned = structuredClone(source)
+  const stripped = stripReservedKeys(cloned)
+  return {
+    ...stripped,
+    tenantId: schedule.tenantId ?? null,
+    organizationId: schedule.organizationId ?? null,
   }
 }
 
@@ -330,5 +356,5 @@ export function canDispatchScheduleQueueTarget(schedule: {
 // gives deployments a working reference for registering their own schemas.
 registerSchedulerQueuePayloadSchema(
   'scheduler-test',
-  z.object({ message: z.string().max(200).optional() }).passthrough(),
+  z.object({ message: z.string().max(200).optional() }).strict(),
 )

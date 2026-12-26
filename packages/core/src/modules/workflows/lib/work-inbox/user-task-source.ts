@@ -25,6 +25,8 @@ import {
 import {
   buildTaskVisibilityRequestConditions,
   partitionTaskPage,
+  decideTaskAccess,
+  resolveTaskAffordancesForRequest,
 } from '../task-visibility-request'
 import type {
   WorkInboxAction,
@@ -118,6 +120,9 @@ export function buildUserTaskWorkInboxWhere(
     conditions.push({ status: { $nin: [...WORK_INBOX_TERMINAL_STATUSES] } })
   }
 
+  if (query.unassignedOnly) {
+    conditions.push({ assignedTo: null, claimedBy: null, assigneeKind: 'user' })
+  }
   if (query.assignedTo) {
     conditions.push({ assignedTo: query.assignedTo })
   }
@@ -137,7 +142,7 @@ export function buildUserTaskWorkInboxWhere(
   if (query.entityTypes && query.entityTypes.length > 0) {
     conditions.push({
       $or: query.entityTypes.map((entityType) => ({
-        entityBindings: { $contains: [{ entityType }] },
+        entityBindings: { $contains: [{ entityType, ...(query.entityId ? { entityId: query.entityId } : {}) }] },
       })),
     })
   }
@@ -174,7 +179,15 @@ export function buildUserTaskWorkInboxWhere(
   return where as WorkInboxWhere
 }
 
-export function toUserTaskWorkInboxRow(task: UserTask, now: Date): WorkInboxRow {
+export function toUserTaskWorkInboxRow(
+  task: UserTask,
+  now: Date,
+  visibility?: WorkInboxScope['visibility'],
+  options: UserTaskWorkInboxOptions = {},
+): WorkInboxRow {
+  const affordances = visibility
+    ? resolveTaskAffordancesForRequest(visibility, task, decideTaskAccess(visibility, task, options), options)
+    : null
   const details = serializeUserTask(task)
   const bindings = asBindings(details.entityBindings)
   return {
@@ -197,7 +210,7 @@ export function toUserTaskWorkInboxRow(task: UserTask, now: Date): WorkInboxRow 
     // A host-owned task (issue #7179) deep-links to where the work happens.
     detailHref: resolveTaskCompletionHref(details.completion) ?? `/backend/tasks/${details.id}`,
     actions: USER_TASK_WORK_INBOX_ACTIONS,
-    details,
+    details: affordances ? { ...details, canClaim: affordances.canClaim, canRelease: affordances.canRelease } : details,
   }
 }
 
@@ -234,7 +247,7 @@ async function prepareUserTaskWorkItems(
       )
       const { visible, entityHidden } = partitionTaskPage(hydrationContext.scope.visibility, tasks, options)
       return {
-        rows: visible.map((task) => toUserTaskWorkInboxRow(task, query.now)),
+        rows: visible.map((task) => toUserTaskWorkInboxRow(task, query.now, hydrationContext.scope.visibility, options)),
         total: tasks.length,
         ...(entityHidden.length > 0 ? { entityHidden } : {}),
       }
@@ -281,7 +294,7 @@ async function listUserTaskWorkItems(
   const { visible, entityHidden } = partitionTaskPage(context.scope.visibility, tasks, options)
 
   return {
-    rows: visible.map((task) => toUserTaskWorkInboxRow(task, query.now)),
+    rows: visible.map((task) => toUserTaskWorkInboxRow(task, query.now, context.scope.visibility, options)),
     total,
     ...(entityHidden.length > 0 ? { entityHidden } : {}),
   }

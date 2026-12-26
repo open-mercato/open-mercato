@@ -28,7 +28,7 @@ it('returns and releases the socket when Redis stalls before BullMQ is ready', a
     const deadline = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('[internal] History read or socket cleanup exceeded its deadline')), 2_500)
     })
-    await expect(Promise.race([check, deadline])).resolves.toEqual(new Set())
+    await expect(Promise.race([check, deadline])).resolves.toBeNull()
     expect(connection).toBeDefined()
   } finally {
     clearTimeout(timer)

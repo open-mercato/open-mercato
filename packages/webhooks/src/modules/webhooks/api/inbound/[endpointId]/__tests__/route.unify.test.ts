@@ -66,9 +66,19 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
+const mockIsWebhookIntegrationEnabled = jest.fn(async () => true)
+const mockIsIntegrationIdEnabled = jest.fn(async () => true)
+
+jest.mock('../../../../lib/integration-state', () => ({
+  isWebhookIntegrationEnabled: (...args: unknown[]) => mockIsWebhookIntegrationEnabled(...args),
+  isIntegrationIdEnabled: (...args: unknown[]) => mockIsIntegrationIdEnabled(...args),
+  WEBHOOK_INTEGRATION_DISABLED_MESSAGE: 'Custom Webhooks integration is disabled',
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
-  findOneWithDecryption: (manager: MockEntityManager, entity: unknown, where: MockRecord) => manager.findOne(entity, where),
+  findOneWithDecryption: (manager: MockEntityManager, entity: unknown, where: MockRecord, _opts?: unknown, _scope?: unknown) =>
+    manager.findOne(entity, where),
 }))
 const reportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -143,6 +153,10 @@ beforeEach(() => {
   findWithDecryption.mockResolvedValue([{ organizationId: 'o1', tenantId: 't1', sourceKey: 'stripe', isActive: true }])
   credentialsResolve.mockReset()
   credentialsResolve.mockResolvedValue({ webhookSigningSecret: 'whsec' })
+  mockIsWebhookIntegrationEnabled.mockReset()
+  mockIsWebhookIntegrationEnabled.mockResolvedValue(true)
+  mockIsIntegrationIdEnabled.mockReset()
+  mockIsIntegrationIdEnabled.mockResolvedValue(true)
 })
 
 it('returns 404 when neither a source nor an adapter matches the segment', async () => {
@@ -161,9 +175,16 @@ it('accepts a valid source webhook: records ingestion, enqueues dispatch, emits 
   )
   expect(emitWebhooksEvent).toHaveBeenCalledWith(
     'webhooks.inbound.received',
-    expect.objectContaining({ endpointId: 'stripe', eventType: 'payment_intent.succeeded' }),
+    expect.objectContaining({
+      endpointId: 'stripe',
+      sourceKey: 'stripe',
+      ingestionId: expect.any(String),
+      eventType: 'payment_intent.succeeded',
+    }),
     { persistent: true, enqueue: { jobId: expect.stringMatching(/^webhook-receipt-.+-received_event$/), timeoutMs: expect.any(Number) } },
   )
+  // WHK-10: source deliveries must not publish raw decrypted payload onto the persistent event queue
+  expect((emitWebhooksEvent.mock.calls[0]?.[1] as Record<string, unknown>)).not.toHaveProperty('payload')
 })
 
 it('rejects a stale source webhook before signature verification or persistence', async () => {
@@ -561,4 +582,119 @@ it('documents the key-outage meaning of the 503 next to the disabled integration
   expect(unavailable?.description).toContain('Webhook integration disabled')
   expect(unavailable?.description).toContain('temporarily unavailable')
   expect(unavailable?.description).toContain('Retry-After')
+})
+
+it('blocks source inbound webhooks with 503 when Custom Webhooks integration is disabled (WHK-02)', async () => {
+  mockIsWebhookIntegrationEnabled.mockResolvedValueOnce(false)
+  registerWebhookSource(makeSource({ verifier: async () => true }))
+
+  const response = await postTo('stripe')
+
+  expect(response.status).toBe(503)
+  await expect(response.json()).resolves.toEqual({ error: 'Custom Webhooks integration is disabled' })
+  expect(mockIsWebhookIntegrationEnabled).toHaveBeenCalledWith(em, { tenantId: 't1', organizationId: 'o1' })
+  expect(persist).not.toHaveBeenCalled()
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+  expect(emitWebhooksEvent).not.toHaveBeenCalled()
+})
+
+it('blocks source inbound webhooks with 503 when the config integrationId is disabled (WHK-02)', async () => {
+  findWithDecryption.mockResolvedValueOnce([
+    { organizationId: 'o1', tenantId: 't1', sourceKey: 'stripe', integrationId: 'gateway_stripe', isActive: true },
+  ])
+  mockIsIntegrationIdEnabled.mockResolvedValueOnce(false)
+  registerWebhookSource(makeSource({ verifier: async () => true }))
+
+  const response = await postTo('stripe')
+
+  expect(response.status).toBe(503)
+  expect(mockIsIntegrationIdEnabled).toHaveBeenCalledWith(em, 'gateway_stripe', { tenantId: 't1', organizationId: 'o1' })
+  expect(persist).not.toHaveBeenCalled()
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+})
+
+it.each([null, {}, { webhookSigningSecret: '' }, { webhookSigningSecret: '   ' }])(
+  'skips configs with missing or empty credentials %j without calling verifier (WHK-04)',
+  async (emptyCredentials) => {
+    credentialsResolve.mockResolvedValueOnce(emptyCredentials as unknown as { webhookSigningSecret: string })
+    const verifier = jest.fn(async () => true)
+    registerWebhookSource(makeSource({ verifier }))
+
+    const response = await postTo('stripe')
+
+    expect(response.status).toBe(401)
+    expect(verifier).not.toHaveBeenCalled()
+    expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+  },
+)
+
+it('narrows candidate configs using source.scopeExtractor when valid UUIDs are extracted (WHK-04)', async () => {
+  const tenantId = '11111111-1111-4111-8111-111111111111'
+  const organizationId = '22222222-2222-4222-8222-222222222222'
+  findWithDecryption.mockResolvedValueOnce([{ organizationId, tenantId, sourceKey: 'stripe', isActive: true }])
+  registerWebhookSource(makeSource({
+    scopeExtractor: (_body, headers) => ({
+      tenantId: headers['x-tenant-id'],
+      organizationId: headers['x-org-id'],
+    }),
+  }))
+
+  const response = await postTo('stripe', undefined, {
+    'x-tenant-id': tenantId,
+    'x-org-id': organizationId,
+  })
+
+  expect(response.status).toBe(200)
+  expect(findWithDecryption).toHaveBeenCalledWith(
+    em,
+    expect.anything(),
+    { sourceKey: 'stripe', isActive: true, tenantId, organizationId },
+    { orderBy: { createdAt: 'ASC', id: 'ASC' }, limit: 50, disableIdentityMap: true },
+  )
+})
+
+it('pages active configurations in stable order until the matching source credentials verify', async () => {
+  const createdAt = new Date('2026-01-02T03:04:05.000Z')
+  const page = Array.from({ length: 50 }, (_, index) => ({
+    id: String(index), tenantId: 't1', organizationId: 'o-' + index, createdAt, sourceKey: 'stripe', isActive: true,
+  }))
+  findWithDecryption.mockResolvedValueOnce(page).mockResolvedValueOnce([{ ...page[0], organizationId: 'selected' }])
+  credentialsResolve.mockImplementation(async (_id, scope) => ({ webhookSigningSecret: scope.organizationId }))
+  registerWebhookSource(makeSource({ verifier: async (_request, credentials) => credentials.webhookSigningSecret === 'selected' }))
+  const response = await postTo('stripe')
+  expect(response.status).toBe(200)
+  expect(findWithDecryption).toHaveBeenCalledTimes(2)
+  expect(findWithDecryption.mock.calls[1][2]).toMatchObject({
+    sourceKey: 'stripe', isActive: true,
+    $or: [{ createdAt: { $gt: createdAt } }, { createdAt, id: { $gt: '49' } }],
+  })
+  expect(persist).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'selected' }))
+})
+
+it('rejects malformed non-UUID extracted scope with 401 before querying configs (WHK-04)', async () => {
+  registerWebhookSource(makeSource({
+    scopeExtractor: () => ({ tenantId: 'not-a-uuid' }),
+  }))
+
+  const response = await postTo('stripe')
+
+  expect(response.status).toBe(401)
+  expect(findWithDecryption).not.toHaveBeenCalled()
+})
+
+it('treats JSON array bodies as empty parsedBody and returns 400 when eventTypeExtractor throws (WHK-21)', async () => {
+  const verifier = jest.fn(async (req: Parameters<WebhookSourceConfig['verifier']>[0]) => {
+    expect(req.parsedBody).toEqual({})
+    return true
+  })
+  registerWebhookSource(makeSource({
+    verifier,
+    eventTypeExtractor: () => { throw new Error('missing event type') },
+  }))
+
+  const response = await postTo('stripe', '[1, 2, 3]')
+
+  expect(response.status).toBe(400)
+  expect(verifier).toHaveBeenCalledTimes(1)
+  expect(persist).not.toHaveBeenCalled()
 })

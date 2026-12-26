@@ -8,6 +8,12 @@
  */
 export const MIN_SCHEDULE_INTERVAL_MS = 60 * 1000
 
+/**
+ * Safe upper bound for recurring intervals (3,650 days). Prevents overflow to
+ * `Infinity` or `Invalid Date` when computing `new Date(fromDate.getTime() + ms)`.
+ */
+export const MAX_SCHEDULE_INTERVAL_MS = 3650 * 24 * 60 * 60 * 1000
+
 export const SCHEDULE_INTERVAL_PATTERN = /^(\d+)(s|m|h|d)$/
 
 const UNIT_MULTIPLIERS: Record<string, number> = {
@@ -27,7 +33,9 @@ export type ScheduleIntervalParts = {
 export function matchScheduleInterval(interval: string): ScheduleIntervalParts | null {
   const match = SCHEDULE_INTERVAL_PATTERN.exec(interval)
   if (!match) return null
-  return { amount: Number.parseInt(match[1], 10), unit: match[2] as ScheduleIntervalUnit }
+  const amount = Number(match[1])
+  if (!Number.isSafeInteger(amount) || amount < 0) return null
+  return { amount, unit: match[2] as ScheduleIntervalUnit }
 }
 
 export function parseScheduleInterval(interval: string): number {
@@ -35,11 +43,16 @@ export function parseScheduleInterval(interval: string): number {
   if (!parts) {
     throw new Error(`Invalid interval format: ${interval}. Expected format: <number><unit> (e.g., 15m, 2h, 1d)`)
   }
-  return parts.amount * UNIT_MULTIPLIERS[parts.unit]
+  const ms = parts.amount * UNIT_MULTIPLIERS[parts.unit]
+  if (!Number.isSafeInteger(ms) || ms > MAX_SCHEDULE_INTERVAL_MS) {
+    throw new Error(`Interval exceeds maximum supported duration: ${interval}`)
+  }
+  return ms
 }
 
 export function isValidScheduleInterval(interval: string): boolean {
   const parts = matchScheduleInterval(interval)
   if (!parts) return false
-  return parts.amount * UNIT_MULTIPLIERS[parts.unit] >= MIN_SCHEDULE_INTERVAL_MS
+  const ms = parts.amount * UNIT_MULTIPLIERS[parts.unit]
+  return Number.isSafeInteger(ms) && ms >= MIN_SCHEDULE_INTERVAL_MS && ms <= MAX_SCHEDULE_INTERVAL_MS
 }

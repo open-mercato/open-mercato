@@ -255,4 +255,92 @@ describe('@open-mercato/event-transport-provider-postgres', () => {
     await unsetHandle.unsubscribe()
     await withoutTimeZone.close()
   })
+
+  it('EVT-09: enforces publish timeoutMs and mid-flight AbortSignal', async () => {
+    const transport = createPostgresEventTransport()
+    // Prime pool once, then make query hang.
+    await transport.publish('{}')
+    createdPools[0].pool.query.mockImplementation(() => new Promise(() => {}))
+
+    await expect(transport.publish('{}', { timeoutMs: 25 })).rejects.toMatchObject({
+      name: 'EventTransportError',
+      code: 'timeout',
+    })
+
+    const controller = new AbortController()
+    const abortPromise = transport.publish('{}', { signal: controller.signal })
+    controller.abort()
+    await expect(abortPromise).rejects.toMatchObject({
+      name: 'EventTransportError',
+      code: 'timeout',
+    })
+
+    await transport.close()
+  })
+
+  it('EVT-09: healthcheck reports subscription_unavailable when active LISTEN subscription is disconnected', async () => {
+    const transport = createPostgresEventTransport({ reconnectDelayMs: 60_000 })
+    const handle = await transport.subscribe({
+      onMessage: () => undefined,
+      onStateChange: () => undefined,
+    })
+    await expect(transport.healthcheck()).resolves.toEqual({ state: 'ready' })
+
+    // Drop the LISTEN client; even though publisherPool SELECT 1 would succeed,
+    // healthcheck must report unavailable while the active subscription is down.
+    createdClients[0].client.emit('error', new Error('socket closed'))
+    await Promise.resolve()
+
+    await expect(transport.healthcheck()).resolves.toEqual({
+      state: 'unavailable',
+      reasonCode: 'subscription_unavailable',
+    })
+
+    await handle.unsubscribe()
+    await transport.close()
+  })
+
+  it('EVT-09: unsubscribe awaits an in-flight reconnect before resolving and closes the client', async () => {
+    jest.useFakeTimers()
+    try {
+      const transport = createPostgresEventTransport({ reconnectDelayMs: 50 })
+      const handle = await transport.subscribe({
+        onMessage: () => undefined,
+        onStateChange: () => undefined,
+      })
+
+      let resolveConnect!: () => void
+      const connectGate = new Promise<void>((resolve) => { resolveConnect = resolve })
+      const pgMod = jest.requireMock('pg') as { Client: jest.Mock }
+      pgMod.Client.mockImplementationOnce((options: Record<string, unknown>) => {
+        const client = Object.assign(new EventEmitter(), {
+          connect: jest.fn(() => connectGate),
+          query: jest.fn(async () => ({ rows: [] })),
+          end: jest.fn(async () => undefined),
+        })
+        createdClients.push({ options, client })
+        return client
+      })
+
+      // Trigger disconnect -> reconnect starts with blocked connect()
+      createdClients[0].client.emit('error', new Error('dropped'))
+      await jest.advanceTimersByTimeAsync(0)
+      await jest.advanceTimersByTimeAsync(50)
+      expect(createdClients).toHaveLength(2)
+
+      let unsubscribedDone = false
+      const unsubPromise = handle.unsubscribe().then(() => { unsubscribedDone = true })
+      await Promise.resolve()
+      // Must NOT resolve while the second client's connect() is still in flight.
+      expect(unsubscribedDone).toBe(false)
+
+      resolveConnect()
+      await unsubPromise
+      expect(unsubscribedDone).toBe(true)
+      expect(createdClients[1].client.end).toHaveBeenCalledTimes(1)
+      await transport.close()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })

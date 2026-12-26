@@ -1,3 +1,4 @@
+import { readOwnedChatUploads } from './chat-attachment-access'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -40,12 +41,12 @@ function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
   }
   return {
     tenantId: scope.tenantId,
-    $or: [{ organizationId: scope.organizationId }, { organizationId: null }],
+    organizationId: scope.organizationId,
   }
 }
 
 export type AttachmentDeleter = {
-  deleteByIds?: (scope: PrivacyScope, ids: readonly string[]) => Promise<unknown>
+  deleteByIds?: (scope: PrivacyScope, ids: readonly string[], options: { touchedRefs: PrivacyRecordRef[]; requirePrimaryOwnerInTouchedRefs: true }) => Promise<unknown>
 }
 
 type ResolvedAiRecords = {
@@ -58,6 +59,39 @@ type ResolvedAiRecords = {
   runs: AiAgentRun[]
   runSteps: AiAgentRunStep[]
   runToolCalls: AiAgentRunToolCall[]
+}
+
+async function ownedUploads(em: EntityManager, scope: PrivacyScope, records: Array<AiChatMessage | AiPendingAction>) {
+  const groups = new Map<string, { userId: string; organizationId: string; ids: Set<string> }>()
+  for (const record of records) {
+    if (!record.organizationId || !record.createdByUserId || !record.attachmentIds?.length) continue
+    const key = record.organizationId + ':' + record.createdByUserId
+    const group = groups.get(key) ?? { userId: record.createdByUserId, organizationId: record.organizationId, ids: new Set<string>() }
+    for (const id of record.attachmentIds) if (UUID_RE.test(id)) group.ids.add(id)
+    groups.set(key, group)
+  }
+  const uploads = []
+  for (const group of groups.values()) {
+    const ids = [...group.ids]
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      uploads.push(...await readOwnedChatUploads(em, ids.slice(offset, offset + 100), { ...group, tenantId: scope.tenantId }))
+    }
+  }
+  return uploads
+}
+
+async function* batchActions(em: EntityManager, scope: PrivacyScope) {
+  let cursor: string | undefined
+  for (;;) {
+    const page: AiPendingAction[] = await findWithDecryption(
+      em, AiPendingAction,
+      { ...scopeWhere(scope), records: { $ne: null }, ...(cursor ? { id: { $gt: cursor } } : {}) },
+      { limit: 100, orderBy: { id: 'asc' }, disableIdentityMap: true }, scope,
+    )
+    yield* page
+    if (page.length < 100) return
+    cursor = page[page.length - 1].id
+  }
 }
 
 export function createAiAssistantPrivacyHandler(
@@ -88,7 +122,7 @@ export function createAiAssistantPrivacyHandler(
 
     if (request.subject.kind === 'customers:person') {
       const personId = request.subject.id
-      const directPending = await findWithDecryption(
+      const directPending = await findWithDecryption<AiPendingAction>(
         targetEm,
         AiPendingAction,
         { ...base, targetRecordId: personId },
@@ -98,14 +132,7 @@ export function createAiAssistantPrivacyHandler(
       const pendingMap = new Map<string, AiPendingAction>(directPending.map((row) => [row.id, row]))
 
       // Also check batch pending actions where records[] includes the person id
-      const batchCandidates = await findWithDecryption(
-        targetEm,
-        AiPendingAction,
-        { ...base, records: { $ne: null } },
-        undefined,
-        decryptScope,
-      )
-      for (const action of batchCandidates) {
+      for await (const action of batchActions(targetEm, request.scope)) {
         if (
           Array.isArray(action.records)
           && action.records.some((entry) => entry && typeof entry === 'object' && entry.recordId === personId)
@@ -132,7 +159,10 @@ export function createAiAssistantPrivacyHandler(
       undefined,
       decryptScope,
     )
-    const ownedConvIds = conversations.map((c) => c.conversationId)
+    // Conversation IDs are client supplied and can repeat in other organizations.
+    const ownedConversations = conversations.map(row => ({
+      conversationId: row.conversationId, organizationId: row.organizationId ?? null,
+    }))
 
     const [
       messages,
@@ -142,14 +172,14 @@ export function createAiAssistantPrivacyHandler(
       moderationFlags,
       runs,
     ] = await Promise.all([
-      findWithDecryption(
+      findWithDecryption<AiChatMessage>(
         targetEm,
         AiChatMessage,
         {
           ...base,
           $or: [
             { createdByUserId: userId },
-            ...(ownedConvIds.length > 0 ? [{ conversationId: { $in: ownedConvIds } }] : []),
+            ...ownedConversations,
           ],
         },
         undefined,
@@ -159,17 +189,17 @@ export function createAiAssistantPrivacyHandler(
         ...base,
         $or: [
           { userId },
-          ...(ownedConvIds.length > 0 ? [{ conversationId: { $in: ownedConvIds } }] : []),
+          ...ownedConversations,
         ],
       }),
-      findWithDecryption(
+      findWithDecryption<AiPendingAction>(
         targetEm,
         AiPendingAction,
         {
           ...base,
           $or: [
             { createdByUserId: userId },
-            ...(ownedConvIds.length > 0 ? [{ conversationId: { $in: ownedConvIds } }] : []),
+            ...ownedConversations,
           ],
         },
         undefined,
@@ -177,20 +207,20 @@ export function createAiAssistantPrivacyHandler(
       ),
       targetEm.find(AiTokenUsageEvent, { ...base, userId }),
       targetEm.find(AiModerationFlag, { ...base, userId }),
-      targetEm.find(AiAgentRun, {
+      findWithDecryption<AiAgentRun>(targetEm, AiAgentRun, {
         ...base,
         $or: [
           { userId },
-          ...(ownedConvIds.length > 0 ? [{ conversationId: { $in: ownedConvIds } }] : []),
+          ...ownedConversations,
         ],
-      }),
+      }, undefined, decryptScope),
     ])
 
     const runIds = runs.map((run) => run.id)
     const [runSteps, runToolCalls] = runIds.length > 0
       ? await Promise.all([
-          targetEm.find(AiAgentRunStep, { ...base, runId: { $in: runIds } }),
-          targetEm.find(AiAgentRunToolCall, { ...base, runId: { $in: runIds } }),
+          findWithDecryption(targetEm, AiAgentRunStep, { ...base, runId: { $in: runIds } }, undefined, decryptScope),
+          findWithDecryption(targetEm, AiAgentRunToolCall, { ...base, runId: { $in: runIds } }, undefined, decryptScope),
         ])
       : [[], []]
 
@@ -241,6 +271,13 @@ export function createAiAssistantPrivacyHandler(
           { ...base, targetRecordId: { $in: personIds } },
           { fields: ['targetRecordId'] },
         )
+        const persons = new Set(personIds)
+        for await (const action of batchActions(em, scope)) {
+          if (!Array.isArray(action.records)) continue
+          for (const entry of action.records) {
+            if (entry?.recordId && persons.has(entry.recordId)) add('customers:person', entry.recordId)
+          }
+        }
         for (const a of actions) {
           if (a.targetRecordId) add('customers:person', a.targetRecordId)
         }
@@ -251,13 +288,8 @@ export function createAiAssistantPrivacyHandler(
 
     async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
       const records = await resolveRecords(em, request)
-      const fileIds = new Set<string>()
-      for (const msg of records.messages) {
-        for (const attId of msg.attachmentIds ?? []) if (attId) fileIds.add(attId)
-      }
-      for (const action of records.pendingActions) {
-        for (const attId of action.attachmentIds ?? []) if (attId) fileIds.add(attId)
-      }
+      const uploads = await ownedUploads(em, request.scope, [...records.messages, ...records.pendingActions])
+      const fileIds = new Set(uploads.map(upload => upload.id))
 
       const sections = [
         ...(records.conversations.length > 0 ? [{ key: 'ai_chat_conversations', records: records.conversations.length }] : []),
@@ -277,9 +309,10 @@ export function createAiAssistantPrivacyHandler(
       const records = await resolveRecords(em, request)
       const sections: PrivacyExportResult['sections'] = []
       const files: PrivacyExportFileRef[] = []
+      const allowedFiles = new Set((await ownedUploads(em, request.scope, [...records.messages, ...records.pendingActions])).map(row => row.id))
       const seenFiles = new Set<string>()
       const addFile = (id: string) => {
-        if (id && !seenFiles.has(id)) {
+        if (allowedFiles.has(id) && !seenFiles.has(id)) {
           seenFiles.add(id)
           files.push({ attachmentId: id, fileName: `ai-attachment-${id}` })
         }
@@ -427,14 +460,7 @@ export function createAiAssistantPrivacyHandler(
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
       const runErase = async (ownerEm: EntityManager): Promise<PrivacyEraseResult> => {
         const records = await resolveRecords(ownerEm, request)
-        const fileIdSet = new Set<string>()
-        for (const msg of records.messages) {
-          for (const attId of msg.attachmentIds ?? []) if (attId) fileIdSet.add(attId)
-        }
-        for (const action of records.pendingActions) {
-          for (const attId of action.attachmentIds ?? []) if (attId) fileIdSet.add(attId)
-        }
-        const filesToDelete = Array.from(fileIdSet)
+        const filesToDelete = (await ownedUploads(ownerEm, request.scope, [...records.messages, ...records.pendingActions])).map(row => row.id)
 
         const touched: PrivacyRecordRef[] = []
         const deletedRefs: PrivacyRecordRef[] = []
@@ -483,31 +509,31 @@ export function createAiAssistantPrivacyHandler(
         }
 
         if (records.runToolCalls.length > 0) {
-          await ownerEm.nativeDelete(AiAgentRunToolCall, { id: { $in: records.runToolCalls.map((r) => r.id) } })
+          await ownerEm.nativeDelete(AiAgentRunToolCall, { ...scopeWhere(request.scope), id: { $in: records.runToolCalls.map((r) => r.id) } })
         }
         if (records.runSteps.length > 0) {
-          await ownerEm.nativeDelete(AiAgentRunStep, { id: { $in: records.runSteps.map((r) => r.id) } })
+          await ownerEm.nativeDelete(AiAgentRunStep, { ...scopeWhere(request.scope), id: { $in: records.runSteps.map((r) => r.id) } })
         }
         if (records.runs.length > 0) {
-          await ownerEm.nativeDelete(AiAgentRun, { id: { $in: records.runs.map((r) => r.id) } })
+          await ownerEm.nativeDelete(AiAgentRun, { ...scopeWhere(request.scope), id: { $in: records.runs.map((r) => r.id) } })
         }
         if (records.moderationFlags.length > 0) {
-          await ownerEm.nativeDelete(AiModerationFlag, { id: { $in: records.moderationFlags.map((r) => r.id) } })
+          await ownerEm.nativeDelete(AiModerationFlag, { ...scopeWhere(request.scope), id: { $in: records.moderationFlags.map((r) => r.id) } })
         }
         if (records.usageEvents.length > 0) {
-          await ownerEm.nativeDelete(AiTokenUsageEvent, { id: { $in: records.usageEvents.map((r) => r.id) } })
+          await ownerEm.nativeDelete(AiTokenUsageEvent, { ...scopeWhere(request.scope), id: { $in: records.usageEvents.map((r) => r.id) } })
         }
         if (records.pendingActions.length > 0) {
-          await ownerEm.nativeDelete(AiPendingAction, { id: { $in: records.pendingActions.map((r) => r.id) } })
+          await ownerEm.nativeDelete(AiPendingAction, { ...scopeWhere(request.scope), id: { $in: records.pendingActions.map((r) => r.id) } })
         }
         if (records.messages.length > 0) {
-          await ownerEm.nativeDelete(AiChatMessage, { id: { $in: records.messages.map((r) => r.id) } })
+          await ownerEm.nativeDelete(AiChatMessage, { ...scopeWhere(request.scope), id: { $in: records.messages.map((r) => r.id) } })
         }
         if (records.participants.length > 0) {
-          await ownerEm.nativeDelete(AiChatConversationParticipant, { id: { $in: records.participants.map((r) => r.id) } })
+          await ownerEm.nativeDelete(AiChatConversationParticipant, { ...scopeWhere(request.scope), id: { $in: records.participants.map((r) => r.id) } })
         }
         if (records.conversations.length > 0) {
-          await ownerEm.nativeDelete(AiChatConversation, { id: { $in: records.conversations.map((r) => r.id) } })
+          await ownerEm.nativeDelete(AiChatConversation, { ...scopeWhere(request.scope), id: { $in: records.conversations.map((r) => r.id) } })
         }
 
         return {
@@ -526,7 +552,7 @@ export function createAiAssistantPrivacyHandler(
       if (!opts.dryRun && opts.execution?.withReceipt) {
         return opts.execution.withReceipt('erase', (tx) => runErase(tx))
       }
-      return runErase(em)
+      return opts.dryRun ? runErase(em) : em.transactional(runErase)
     },
 
     async pruneExpired(
@@ -539,75 +565,59 @@ export function createAiAssistantPrivacyHandler(
       }
 
       const base = scopeWhere(scope)
-      const candidates = await em.find(
-        AiChatConversation,
-        {
-          ...base,
-          $or: [
-            { lastMessageAt: { $lt: olderThan } },
-            { lastMessageAt: null, createdAt: { $lt: olderThan } },
-          ],
-        },
-        { orderBy: { createdAt: 'asc' }, limit: opts.limit + 1 },
-      )
-
-      const hasMore = candidates.length > opts.limit
-      const page = hasMore ? candidates.slice(0, opts.limit) : candidates
-      if (page.length === 0) {
-        return { deleted: 0, anonymized: 0, done: true }
+      const prune = async (tx: EntityManager) => {
+        const eligible: AiChatConversation[] = []
+        let cursor: string | undefined
+        while (eligible.length <= opts.limit) {
+          const page: AiChatConversation[] = await tx.find(AiChatConversation, {
+            ...base,
+            ...(cursor ? { id: { $gt: cursor } } : {}),
+            $or: [
+              { lastMessageAt: { $lt: olderThan } },
+              { lastMessageAt: null, createdAt: { $lt: olderThan } },
+            ],
+          }, { orderBy: { id: 'asc' }, limit: opts.limit + 1, disableIdentityMap: true })
+          if (!page.length) break
+          const blocked = await tx.find(AiPendingAction, {
+            ...base, conversationId: { $in: page.map(row => row.conversationId) },
+            status: { $in: ['pending', 'executing'] },
+          }, { fields: ['conversationId'] })
+          const active = new Set(blocked.map(action => action.conversationId))
+          eligible.push(...page.filter(row => !active.has(row.conversationId)))
+          if (page.length <= opts.limit) break
+          cursor = page[page.length - 1].id
+        }
+        const done = eligible.length <= opts.limit
+        const batch = eligible.slice(0, opts.limit)
+        if (!batch.length) return { deleted: 0, anonymized: 0, done: true, uploads: [] }
+        const where = { ...base, $or: batch.map(row => ({ conversationId: row.conversationId, organizationId: row.organizationId ?? null })) }
+        const messages = await tx.find(AiChatMessage, where)
+        const participants = await tx.find(AiChatConversationParticipant, where)
+        const runs = await tx.find(AiAgentRun, where, { fields: ['id'] })
+        const runScope = { ...base, runId: { $in: runs.map(run => run.id) } }
+        const steps = runs.length ? await tx.count(AiAgentRunStep, runScope) : 0
+        const tools = runs.length ? await tx.count(AiAgentRunToolCall, runScope) : 0
+        const deleted = batch.length + messages.length + participants.length + runs.length + steps + tools
+        if (opts.dryRun) return { deleted, anonymized: 0, done, uploads: [] }
+        const uploads = await ownedUploads(tx, scope, messages)
+        if (runs.length) {
+          await tx.nativeDelete(AiAgentRunToolCall, runScope)
+          await tx.nativeDelete(AiAgentRunStep, runScope)
+          await tx.nativeDelete(AiAgentRun, { ...base, id: runScope.runId })
+        }
+        if (messages.length) await tx.nativeDelete(AiChatMessage, { ...base, id: { $in: messages.map(row => row.id) } })
+        if (participants.length) await tx.nativeDelete(AiChatConversationParticipant, { ...base, id: { $in: participants.map(row => row.id) } })
+        await tx.nativeDelete(AiChatConversation, { ...base, id: { $in: batch.map(row => row.id) } })
+        return { deleted, anonymized: 0, done, uploads }
       }
-
-      const candidateConvIds = page.map((c) => c.conversationId)
-      const activePending = await em.find(
-        AiPendingAction,
-        {
-          ...base,
-          conversationId: { $in: candidateConvIds },
-          status: 'pending',
-        },
-        { fields: ['conversationId'] },
-      )
-      const blockedConvIds = new Set(
-        activePending
-          .map((a) => a.conversationId)
-          .filter((id): id is string => typeof id === 'string' && id.length > 0),
-      )
-
-      const eligible = page.filter((c) => !blockedConvIds.has(c.conversationId))
-      if (eligible.length === 0) {
-        return { deleted: 0, anonymized: 0, done: !hasMore }
+      const { uploads, ...result } = await em.transactional(prune)
+      if (uploads.length) {
+        await attachmentService?.deleteByIds?.(scope, uploads.map(row => row.id), {
+          touchedRefs: uploads.map(row => ({ entityType: row.entityId, recordId: row.recordId, organizationId: row.organizationId })),
+          requirePrimaryOwnerInTouchedRefs: true,
+        })
       }
-
-      const eligibleConvIds = eligible.map((c) => c.conversationId)
-      const [messages, participants] = await Promise.all([
-        em.find(AiChatMessage, { ...base, conversationId: { $in: eligibleConvIds } }),
-        em.find(AiChatConversationParticipant, { ...base, conversationId: { $in: eligibleConvIds } }),
-      ])
-
-      const attachmentIds = Array.from(
-        new Set(
-          messages.flatMap((m) => m.attachmentIds ?? []).filter((id): id is string => typeof id === 'string' && id.length > 0),
-        ),
-      )
-      const totalDeleted = eligible.length + messages.length + participants.length
-
-      if (opts.dryRun) {
-        return { deleted: totalDeleted, anonymized: 0, done: !hasMore }
-      }
-
-      if (messages.length > 0) {
-        await em.nativeDelete(AiChatMessage, { id: { $in: messages.map((m) => m.id) } })
-      }
-      if (participants.length > 0) {
-        await em.nativeDelete(AiChatConversationParticipant, { id: { $in: participants.map((p) => p.id) } })
-      }
-      await em.nativeDelete(AiChatConversation, { id: { $in: eligible.map((c) => c.id) } })
-
-      if (attachmentIds.length > 0 && attachmentService?.deleteByIds) {
-        await attachmentService.deleteByIds(scope, attachmentIds)
-      }
-
-      return { deleted: totalDeleted, anonymized: 0, done: !hasMore }
+      return result
     },
   }
 }

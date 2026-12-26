@@ -355,7 +355,7 @@ describe('Pending-action contract integration (Step 5.17)', () => {
       commandName: 'catalog.product.update',
     })
     const transitions = setStatus.mock.calls.map((call) => call[1])
-    expect(transitions).toEqual(['confirmed', 'executing', 'confirmed'])
+    expect(transitions).toEqual(['executing', 'confirmed'])
     expect(store.get('pa_1')!.status).toBe('confirmed')
     expect(store.get('pa_1')!.resolvedAt).toBeTruthy()
     expect(store.get('pa_1')!.resolvedByUserId).toBe('user-a')
@@ -878,14 +878,14 @@ describe('Pending-action contract integration (Step 5.17)', () => {
   })
 
   // Scenario 14 -------------------------------------------------------------
-  it('scenario-14 illegal state transitions: direct pending→executing throws AiPendingActionStateError; executing→cancelled throws', async () => {
+  it('scenario-14 illegal state transitions: direct pending→failed throws AiPendingActionStateError; executing→cancelled throws', async () => {
     const seed = makeSeed()
     const { repo } = makeRepoStub({ seeds: [seed] })
 
     await expect(
       repo.setStatus(
         'pa_1',
-        'executing',
+        'failed',
         { tenantId: 'tenant-a', organizationId: 'org-a' },
         { now: REFERENCE_CLOCK },
       ),

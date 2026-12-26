@@ -1,4 +1,5 @@
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import type {
   OrganizationScope,
   OrganizationScopeRequest,
@@ -153,10 +154,20 @@ export async function resolveScheduleRequestScope(input: {
  * - When `scope` is omitted (non-HTTP / unit callers), org-bound rows require a non-null
  *   `actor.orgId` equal to `schedule.organizationId`, failing closed when `actor.orgId` is null.
  */
+export type ScheduleAccessOptions = {
+  /**
+   * `'read'` allows org-bound actors in the same tenant to inspect tenant-scoped
+   * schedules (matching the list view). `'write'` and `'trigger'` require
+   * unrestricted tenant organization scope for `scopeType: 'tenant'` schedules.
+   */
+  action?: 'read' | 'write' | 'trigger'
+}
+
 export function resolveScheduleAccess(
   schedule: ScheduleScopeSubject,
   actor: ScheduleScopeActor | null | undefined,
   scope?: ScheduleOrganizationScope | null,
+  options?: ScheduleAccessOptions,
 ): ScheduleAccessDecision {
   const isSuperAdmin = actor?.isSuperAdmin === true
   const scheduleTenantId = schedule.tenantId ?? null
@@ -186,7 +197,16 @@ export function resolveScheduleAccess(
 
   const scheduleOrganizationId = schedule.organizationId ?? null
   if (scheduleOrganizationId === null) {
-    return schedule.scopeType === 'tenant' ? 'allowed' : 'not_found'
+    if (schedule.scopeType !== 'tenant') return 'not_found'
+    if (options?.action === 'write' || options?.action === 'trigger') {
+      return isUnrestrictedOrganizationScope({
+        isSuperAdmin,
+        allowedOrganizationIds: scope?.allowedIds,
+      })
+        ? 'allowed'
+        : 'forbidden'
+    }
+    return 'allowed'
   }
 
   if (scope) {

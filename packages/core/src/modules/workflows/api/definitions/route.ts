@@ -1,3 +1,6 @@
+import { reportErrorSafely } from '../../lib/report-error-safely'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Workflow Definitions API
  *
@@ -14,9 +17,9 @@ import { z } from 'zod'
 import { WORKFLOW_LIST_MAX_OFFSET } from '../../data/pagination'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowDefinition } from '../../data/entities'
 import {
   createWorkflowDefinitionInputSchema,
@@ -44,8 +47,8 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 const logger = createLogger('workflows')
 
 export const metadata = {
-  requireAuth: true,
-  requireFeatures: ['workflows.definitions.view'],
+  GET: { requireAuth: true, requireFeatures: ['workflows.definitions.view'] },
+  POST: { requireAuth: true, requireFeatures: ['workflows.definitions.create'] },
 }
 
 // Post-versioning and org isolation, the unique constraint is
@@ -97,11 +100,11 @@ function isWorkflowIdUniqueConstraintError(error: unknown): boolean {
  *
  * List workflow definitions with optional filters
  */
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -185,7 +188,7 @@ export async function GET(request: NextRequest) {
     const shadowedRows = codeWorkflowIds.length
       ? await em.createQueryBuilder(WorkflowDefinition)
           .select('workflowId', true)
-          .where({ ...where, workflowId: { $in: codeWorkflowIds } })
+          .where({ tenantId, ...orgFilter.where, deletedAt: null, workflowId: { $in: codeWorkflowIds } })
           .execute('all')
       : []
     const shadowed = new Set(shadowedRows.map(({ workflowId }) => workflowId))
@@ -199,14 +202,14 @@ export async function GET(request: NextRequest) {
 
     const dbOffset = Math.max(0, offset - codeOnly.length)
     const dbWindow = offset < total
-      ? await em.find(WorkflowDefinition, where, {
+      ? await findWithDecryption(em, WorkflowDefinition, where, {
           orderBy: [
             { [raw((alias) => `${alias}.workflow_name COLLATE "C"`)]: 'ASC' },
             { id: 'ASC' },
           ],
           limit: limit + codeOnly.length,
           offset: dbOffset,
-        })
+        }, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
       : []
 
     const serializedDb = dbWindow.map(serializeWorkflowDefinition)
@@ -227,6 +230,7 @@ export async function GET(request: NextRequest) {
     })
   } catch (error) {
     logger.error('Error listing workflow definitions', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions.get' })
     return NextResponse.json(
       { error: 'Failed to list workflow definitions' },
       { status: 500 }
@@ -239,10 +243,10 @@ export async function GET(request: NextRequest) {
  *
  * Create a new workflow definition
  */
-export async function POST(request: NextRequest) {
+export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -250,7 +254,7 @@ export async function POST(request: NextRequest) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     // Check create permission
     const rbacService = container.resolve('rbacService')
@@ -270,7 +274,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const input = await parseDefinitionMutation(createWorkflowDefinitionInputCheckedSchema, await request.json())
+    const input = await parseDefinitionMutation(createWorkflowDefinitionInputCheckedSchema, await readJsonSafe(request))
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
@@ -336,7 +340,8 @@ export const openApi = {
       summary: 'List workflow definitions',
       description: 'Get a list of workflow definitions with optional filters. Supports pagination and search.',
       tags: ['Workflows'],
-      query: createWorkflowDefinitionInputSchema.pick({ workflowId: true }).extend({
+      query: createWorkflowDefinitionInputSchema.pick({ workflowId: true, kind: true, lifecycle: true }).partial().extend({
+        version: z.coerce.number().int().positive().optional(),
         enabled: z.boolean().optional(),
         search: z.string().optional(),
         limit: workflowListPaginationSchema.shape.limit.default(50).describe("Integer page size from 1 to 100."),

@@ -12,7 +12,9 @@ import { InboxProposal, InboxProposalAction } from '../data/entities'
 import type { CrossModuleEntities } from '../lib/executionEngine'
 import { resolveOptionalEventBus } from '../lib/eventBus'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { z } from 'zod'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('inbox_ops')
@@ -41,13 +43,14 @@ export interface ExecutionContextInput {
 
 export async function resolveRequestContext(req: Request): Promise<RequestContext> {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.sub || !auth?.tenantId || !auth?.orgId) {
+  if (!auth?.sub || !auth?.tenantId) {
     throw new UnauthorizedError()
   }
   const container = await createRequestContainer()
   const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
-    throw new UnauthorizedError()
+    const response = organizationScopeRequiredResponse()
+    throw new CrudHttpError(response.status, await response.json())
   }
   const em = (container.resolve('em') as EntityManager).fork()
   return {
@@ -65,7 +68,9 @@ export async function resolveRequestContext(req: Request): Promise<RequestContex
 export function extractPathSegment(url: URL, afterSegment: string): string | null {
   const segments = url.pathname.split('/')
   const index = segments.indexOf(afterSegment)
-  return index >= 0 ? segments[index + 1] || null : null
+  const id = index >= 0 ? segments[index + 1] : undefined
+  if (afterSegment === 'emails') return id || null
+  return id && z.guid().safeParse(id).success ? id : null
 }
 
 export async function resolveActionAndProposal(
@@ -163,6 +168,7 @@ export function toExecutionContext(ctx: RequestContext, entities?: CrossModuleEn
 }
 
 export async function handleRouteError(err: unknown, label: string): Promise<NextResponse> {
+  if (err instanceof z.ZodError) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
   if (err instanceof UnauthorizedError) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }

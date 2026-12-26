@@ -121,13 +121,22 @@ describe('PUT /api/webhooks/:id — partial updates change only the sent fields'
     expect(currentWebhook).toEqual({ ...buildWebhook(), httpMethod: 'PATCH', timeoutMs: 20000 })
   })
 
-  it('rejects an invalid body with 400 and mutates nothing', async () => {
+  it('rejects an invalid body with 400, returns Zod field diagnostics, and mutates nothing (WHK-12)', async () => {
     const response = await PUT(putRequest({ maxRetries: 31, isActive: false }), context())
     expect(response.status).toBe(400)
+    const body = (await response.json()) as { error: string; details?: { fieldErrors?: Record<string, string[]> } }
+    expect(body.error).not.toBe('Invalid request payload')
+    expect(body.details?.fieldErrors?.maxRetries?.length).toBeGreaterThan(0)
     expect(currentWebhook).toEqual(buildWebhook())
     expect(mockEm.flush).not.toHaveBeenCalled()
     expect(mockInvalidateCache).not.toHaveBeenCalled()
     expect(mockEmitWebhooksEvent).not.toHaveBeenCalled()
+  })
+
+  it('rejects unknown fields via .strict() on PUT /api/webhooks/:id (WHK-12)', async () => {
+    const response = await PUT(putRequest({ name: 'Ok', extraUnknown: 'bad' }), context())
+    expect(response.status).toBe(400)
+    expect(mockEm.flush).not.toHaveBeenCalled()
   })
 
   it('returns 409 and mutates nothing when the optimistic-lock guard rejects the request', async () => {

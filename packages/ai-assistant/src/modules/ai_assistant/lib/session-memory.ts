@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto'
 
 const SESSION_TTL_MS = 5 * 60 * 1000 // 5 minutes
 const CLEANUP_INTERVAL_MS = 2 * 60 * 1000 // 2 minutes
+const MAX_SESSIONS = 500
 const MAX_SEARCH_ENTRIES = 50
 const MAX_MEMORY_CONTEXT_LENGTH = 500
 
@@ -39,19 +40,43 @@ interface SessionMemory {
 
 const sessions = new Map<string, SessionMemory>()
 
+function evictOldestSessionIfFull(now: number): void {
+  if (sessions.size < MAX_SESSIONS) return
+  // First sweep expired sessions before evicting the least-recently-used active session.
+  for (const [key, session] of sessions) {
+    if (now - session.lastAccessedAt > SESSION_TTL_MS) {
+      sessions.delete(key)
+    }
+  }
+  while (sessions.size >= MAX_SESSIONS) {
+    let oldestKey: string | null = null
+    let oldestAccess = Infinity
+    for (const [key, session] of sessions) {
+      if (session.lastAccessedAt < oldestAccess) {
+        oldestAccess = session.lastAccessedAt
+        oldestKey = key
+      }
+    }
+    if (!oldestKey) break
+    sessions.delete(oldestKey)
+  }
+}
+
 function getOrCreateSession(token: string): SessionMemory {
+  const now = Date.now()
   let session = sessions.get(token)
   if (!session) {
+    evictOldestSessionIfFull(now)
     session = {
       searchCache: new Map(),
-      createdAt: Date.now(),
-      lastAccessedAt: Date.now(),
+      createdAt: now,
+      lastAccessedAt: now,
       toolCallCount: 0,
-      toolCallWindowStart: Date.now(),
+      toolCallWindowStart: now,
     }
     sessions.set(token, session)
   }
-  session.lastAccessedAt = Date.now()
+  session.lastAccessedAt = now
   return session
 }
 
@@ -60,19 +85,18 @@ function hashCode(code: string): string {
 }
 
 function evictOldest(map: Map<string, CacheEntry>, maxSize: number): void {
-  if (map.size <= maxSize) return
+  while (map.size >= maxSize) {
+    let oldestKey: string | null = null
+    let oldestTime = Infinity
 
-  let oldestKey: string | null = null
-  let oldestTime = Infinity
-
-  for (const [key, entry] of map) {
-    if (entry.timestamp < oldestTime) {
-      oldestTime = entry.timestamp
-      oldestKey = key
+    for (const [key, entry] of map) {
+      if (entry.timestamp < oldestTime) {
+        oldestTime = entry.timestamp
+        oldestKey = key
+      }
     }
-  }
 
-  if (oldestKey) {
+    if (!oldestKey) break
     map.delete(oldestKey)
   }
 }

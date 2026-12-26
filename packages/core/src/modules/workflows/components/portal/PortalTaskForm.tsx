@@ -175,7 +175,7 @@ export function PortalTaskForm(props: PortalTaskFormProps) {
             onChange={(event) =>
               onFieldChange(
                 name,
-                field.type === 'number' || field.type === 'integer'
+                (field.type === 'number' || field.type === 'integer') && event.target.value !== ''
                   ? Number(event.target.value)
                   : event.target.value,
               )

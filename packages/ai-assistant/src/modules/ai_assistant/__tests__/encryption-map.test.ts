@@ -62,6 +62,7 @@ describe('ai_assistant encryption maps', () => {
       'normalized_input',
       'field_diff',
       'records',
+      'execution_result',
     ])
   })
 

@@ -5,14 +5,16 @@
  * - POST /api/workflows/instances/[id]/cancel - Cancel a running workflow instance
  */
 
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowInstance } from '../../../../data/entities'
-import * as workflowExecutor from '../../../../lib/workflow-executor'
+import type * as WorkflowExecutor from '../../../../lib/workflow-executor'
+import { WorkflowExecutionError } from '../../../../lib/workflow-executor'
 import { workflowInstanceResponseSchema } from '../../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -32,7 +34,7 @@ interface RouteContext {
 
 function invalidCancellationStatus(status: string) {
   return NextResponse.json(
-    { error: `Cannot cancel workflow in ${status} status. Only RUNNING or PAUSED workflows can be cancelled.` },
+    { error: `Cannot cancel workflow in ${status} status. Only RUNNING, PAUSED, WAITING_FOR_ACTIVITIES or FORKED workflows can be cancelled.` },
     { status: 400 }
   )
 }
@@ -44,13 +46,15 @@ function invalidCancellationStatus(status: string) {
  */
 export async function POST(
   request: NextRequest,
-  context: RouteContext
+  context: RouteContext & WorkflowRouteAuth
 ) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
+    const workflowExecutor = container.resolve<typeof WorkflowExecutor>('workflowExecutor')
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -58,7 +62,7 @@ export async function POST(
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -85,11 +89,12 @@ export async function POST(
       )
     }
 
-    const instance = await em.findOne(WorkflowInstance, {
+    const instance = await findOneWithDecryption(em, WorkflowInstance, {
+      deletedAt: null,
       id: params.id,
       tenantId,
       organizationId,
-    })
+    }, undefined, { tenantId, organizationId })
 
     if (!instance) {
       return NextResponse.json(
@@ -99,7 +104,7 @@ export async function POST(
     }
 
     // Check if instance can be cancelled
-    if (instance.status !== 'RUNNING' && instance.status !== 'PAUSED') {
+    if (!['RUNNING', 'PAUSED', 'WAITING_FOR_ACTIVITIES', 'FORKED'].includes(instance.status)) {
       return invalidCancellationStatus(instance.status)
     }
 
@@ -115,12 +120,13 @@ export async function POST(
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
-    if (error instanceof workflowExecutor.WorkflowExecutionError && error.code === 'INVALID_INSTANCE_STATUS') {
+    if (error instanceof WorkflowExecutionError && error.code === 'INVALID_INSTANCE_STATUS') {
       const status: unknown = error.details?.status
       if (typeof status === 'string') return invalidCancellationStatus(status)
       return NextResponse.json({ error: 'Workflow instance not found' }, { status: 404 })
     }
     logger.error('Error cancelling workflow instance', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_by_id_cancel.post' })
     return NextResponse.json(
       { error: 'Failed to cancel workflow instance' },
       { status: 500 }
@@ -132,9 +138,9 @@ export const openApi = {
   methods: {
     POST: {
       summary: 'Cancel workflow instance',
-      description: 'Cancel a running or paused workflow instance. The workflow will be marked as CANCELLED and will not execute further.',
+      description: 'Cancel a running, waiting, paused or forked workflow instance. The workflow will be marked as CANCELLED and will not execute further.',
       tags: ['Workflows'],
-      params: z.object({
+      pathParams: z.object({
         id: z.string().uuid(),
       }),
       responses: [

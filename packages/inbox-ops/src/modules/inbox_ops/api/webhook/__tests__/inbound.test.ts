@@ -495,7 +495,8 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
       expect(mockEm.create).not.toHaveBeenCalled()
     })
 
-    it('accepts a signature made with the inbox-specific secret', async () => {
+    it.each([true, false])('accepts an inbox-specific signature with global configuration %s', async (globalConfigured) => {
+      if (!globalConfigured) delete process.env.INBOX_OPS_WEBHOOK_SECRET
       mockFindOneWithDecryption
         .mockResolvedValueOnce(settingsWithSecret) // settings found
         .mockResolvedValueOnce(null) // no dup by messageId
@@ -641,13 +642,13 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
       expect(response.status).toBe(429)
       expect(response.headers.get('Retry-After')).toBeTruthy()
       expect(mockEm.create).not.toHaveBeenCalled()
-      expect(checkRateLimit).toHaveBeenLastCalledWith(cache, dedicatedBucket, mockSettings.tenantId)
+      expect(checkRateLimit).toHaveBeenLastCalledWith(cache, dedicatedBucket, mockSettings.tenantId, undefined, expect.objectContaining({ trustProxyDepth: 1 }))
 
       const secondPayload = { ...validPayload, to: anotherSettings.inboxAddress }
       const otherInbox = await POST(makeSignedRequestWith(WEBHOOK_SECRET, secondPayload, '192.0.2.10'))
       expect(otherInbox.status).toBe(200)
-      expect(checkRateLimit).toHaveBeenCalledWith(cache, globalBucket, anotherSettings.tenantId)
-      expect(checkRateLimit).toHaveBeenLastCalledWith(cache, `webhook:tenant:${anotherSettings.tenantId}`, anotherSettings.tenantId)
+      expect(checkRateLimit).toHaveBeenCalledWith(cache, globalBucket, anotherSettings.tenantId, undefined, expect.objectContaining({ trustProxyDepth: 1 }))
+      expect(checkRateLimit).toHaveBeenLastCalledWith(cache, `webhook:tenant:${anotherSettings.tenantId}`, anotherSettings.tenantId, undefined, expect.objectContaining({ trustProxyDepth: 1 }))
       expect(mockEm.create).toHaveBeenCalledTimes(1)
     })
 
@@ -670,7 +671,7 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
         if (token === 'rateLimiterService') return { trustProxyDepth: depth }
         return null
       })
-      cacheEntries.set('inbox_ops:rate_limit:webhook:admission:custom:unverified', Array<number>(10).fill(Date.now()))
+      cacheEntries.set('inbox_ops:rate_limit:webhook:admission:custom:unverified', Array<number>(300).fill(Date.now()))
 
       const response = await POST(makeSignedRequestWith(tenantSecret, validPayload, forwarded))
       expect(response.status).toBe(429)

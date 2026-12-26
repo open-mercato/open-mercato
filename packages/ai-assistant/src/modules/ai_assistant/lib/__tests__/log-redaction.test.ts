@@ -9,21 +9,12 @@ describe('redactSecretForLog', () => {
     const redacted = redactSecretForLog(token)
     expect(redacted).not.toBe(token)
     expect(redacted).not.toContain(token)
-    expect(token.startsWith(redacted.replace(/\.\.\.$/, ''))).toBe(true)
+    expect(redacted).toBe('sess_<redacted>')
   })
 
-  it('reveals at most a short leading fingerprint and never more than half', () => {
-    const token = `sess_${'b'.repeat(32)}`
-    const redacted = redactSecretForLog(token)
-    const visible = redacted.replace(/\.\.\.$/, '')
-    expect(redacted.endsWith('...')).toBe(true)
-    expect(visible.length).toBeLessThanOrEqual(12)
-    expect(visible.length).toBeLessThanOrEqual(Math.floor(token.length / 2))
-    expect(token.startsWith(visible)).toBe(true)
-  })
-
-  it('does not leak short values', () => {
-    expect(redactSecretForLog('abcd')).toBe('ab...')
+  it('reveals only the public key prefix and no arbitrary secret bytes', () => {
+    expect(redactSecretForLog('omk_a1b2c3d4.' + 'e'.repeat(48))).toBe('omk_a1b2c3d4...')
+    expect(redactSecretForLog('abcd')).toBe('<redacted>')
   })
 
   it('returns a placeholder for empty or non-string input', () => {

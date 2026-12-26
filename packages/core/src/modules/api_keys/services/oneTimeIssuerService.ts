@@ -32,6 +32,8 @@ export class DefaultApiKeyOneTimeIssuer implements ApiKeyOneTimeIssuer {
     const organizationId =
       typeof input.organizationId === 'string' ? (input.organizationId.trim() || null) : null
     const name = typeof input.name === 'string' ? input.name.trim() : ''
+    const sessionUserId =
+      typeof input.sessionUserId === 'string' ? (input.sessionUserId.trim() || null) : null
 
     // Fork a context-detached EntityManager so key creation and soft-delete cleanup
     // commit on their own pooled connection outside any surrounding caller transaction.
@@ -49,6 +51,7 @@ export class DefaultApiKeyOneTimeIssuer implements ApiKeyOneTimeIssuer {
         tenantId,
         organizationId,
         roles: roleIds,
+        sessionUserId,
         expiresAt: input.expiresAt ?? null,
       },
       callback,

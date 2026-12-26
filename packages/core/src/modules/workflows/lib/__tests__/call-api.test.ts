@@ -157,6 +157,7 @@ describe('executeCallApi', () => {
     expect(createdApiKeys.length).toBe(1)
     expect(createdApiKeys[0].name).toContain('__workflow_wf-instance-123__')
     expect(createdApiKeys[0].tenantId).toBe('tenant-456')
+    expect(createdApiKeys[0].sessionUserId).toBe('author-user-789')
     expect(createdApiKeys[0].organizationId).toBe('org-789')
 
     // Verify API key was soft-deleted
@@ -466,6 +467,8 @@ describe('executeCallApi', () => {
       headers: {
         'X-Custom-Header': 'custom-value',
         'X-Request-Id': 'req-123',
+        'X-tenant-id': 'ignored',
+        Cookie: 'ignored',
       },
     }
 
@@ -478,6 +481,8 @@ describe('executeCallApi', () => {
 
     expect(headers['X-Custom-Header']).toBe('custom-value')
     expect(headers['X-Request-Id']).toBe('req-123')
+    expect(headers['X-tenant-id']).toBeUndefined()
+    expect(headers.Cookie).toBeUndefined()
     // Standard headers should still be present
     expect(headers['Authorization']).toMatch(/^apikey omk_/)
     expect(headers['X-Tenant-Id']).toBe('tenant-456')
@@ -559,6 +564,7 @@ describe('executeCallApi', () => {
           tenantId: 'tenant-456',
           organizationId: 'org-789',
           roles: ['role-author-uuid'],
+          sessionUserId: 'author-user-789',
         }),
         expect.any(Function),
       )
@@ -1087,6 +1093,22 @@ describe('executeCallApi', () => {
       expect(secondOptions.body).toBeUndefined()
       expect(secondOptions.headers['Content-Type']).toBeUndefined()
       expect(secondOptions.headers.Authorization).toMatch(/^apikey omk_/)
+    })
+
+    it('refuses oversized responses and closes the body of a refused redirect', async () => {
+      const cancel = jest.fn(async () => undefined)
+      mockFetch.mockResolvedValueOnce({ ...redirectTo(307, null), body: { cancel } })
+      await expect(executeCallApi(mockEm, { endpoint: '/api/orders' }, mockContext, mockContainer)).rejects.toThrow()
+      expect(cancel).toHaveBeenCalledTimes(1)
+      mockFetch.mockResolvedValueOnce(new Response('large', { headers: { 'content-length': '1048577' } }))
+      await expect(executeCallApi(mockEm, { endpoint: '/api/orders' }, mockContext, mockContainer)).rejects.toThrow(/exceeds/)
+    })
+
+    it('does not retry a deterministic client refusal', async () => {
+      mockFetch.mockResolvedValue(new Response('invalid', { status: 400 }))
+      const result = await executeWithRetries('/api/orders')
+      expect(result.success).toBe(false)
+      expect(mockFetch).toHaveBeenCalledTimes(1)
     })
 
     it('cancels the body of a followed redirect response', async () => {

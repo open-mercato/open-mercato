@@ -44,7 +44,7 @@ jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionEngine', () =>
   acceptAllActions: jest.fn((...args: unknown[]) => mockAcceptAllActions(...args)),
 }))
 
-function makeRequest(proposalId = 'proposal-1') {
+function makeRequest(proposalId = '11111111-1111-4111-8111-111111111111') {
   return new Request(`http://localhost/api/inbox_ops/proposals/${proposalId}/accept-all`, {
     method: 'POST',
   })
@@ -58,7 +58,7 @@ describe('POST /api/inbox_ops/proposals/[id]/accept-all', () => {
 
   it('accepts all actions and returns results', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -84,7 +84,7 @@ describe('POST /api/inbox_ops/proposals/[id]/accept-all', () => {
 
   it('stops on failure and reports partial results', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -120,7 +120,7 @@ describe('POST /api/inbox_ops/proposals/[id]/accept-all', () => {
 
   it('passes execution context with entities to acceptAllActions', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -133,7 +133,7 @@ describe('POST /api/inbox_ops/proposals/[id]/accept-all', () => {
     await POST(makeRequest())
 
     expect(mockAcceptAllActions).toHaveBeenCalledWith(
-      'proposal-1',
+      '11111111-1111-4111-8111-111111111111',
       expect.objectContaining({
         userId: 'user-1',
         tenantId: 'tenant-1',

@@ -6,6 +6,7 @@ import {
   runBulkReplay,
   type BulkReplayJobPayload,
 } from '../lib/bulk-replay'
+import { reportErrorSafely } from '../lib/report-error-safely'
 import { tryResolve } from '../lib/tryResolve'
 
 type HandlerContext = JobContext & {
@@ -35,6 +36,10 @@ export default async function handle(
       scope: job.payload.scope,
     })
   } catch (error) {
+    reportErrorSafely(error, {
+      module: 'workflows',
+      code: 'workflows.bulk_replay.worker_failed',
+    })
     const progressService = job.payload.progressJobId
       ? tryResolve<ProgressService>(container, 'progressService')
       : undefined
@@ -52,5 +57,9 @@ export default async function handle(
       )
     }
     throw error
+  } finally {
+    if (typeof (container as { dispose?: () => Promise<void> }).dispose === 'function') {
+      await (container as { dispose: () => Promise<void> }).dispose()
+    }
   }
 }

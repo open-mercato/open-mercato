@@ -104,19 +104,19 @@ describe('POST /api/ai_assistant/mcp-key', () => {
     expect(findWithDecryptionMock).toHaveBeenCalledTimes(1)
     const [, , where, , scope] = findWithDecryptionMock.mock.calls[0]
     expect(where.user).toBe('user-1')
-    expect(where.role).toEqual({ tenantId: 'tenant-1' })
+    expect(where.role).toEqual({ tenantId: 'tenant-1', deletedAt: null })
+    expect(where.deletedAt).toBeNull()
     expect(scope).toEqual({ tenantId: 'tenant-1', organizationId: null })
   })
 
-  it('assigns no roles and skips the lookup when the caller has no tenant', async () => {
+  it('refuses to create a key when the caller has no tenant', async () => {
     authMock.mockResolvedValueOnce({ sub: 'user-1', tenantId: null, orgId: null })
 
     const response = await POST(buildRequest({}) as any)
 
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(403)
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
-    const [, input] = createApiKeyMock.mock.calls[0]
-    expect(input.roles).toEqual([])
+    expect(createApiKeyMock).not.toHaveBeenCalled()
   })
 
   it('ignores malformed role links when resolving ids', async () => {

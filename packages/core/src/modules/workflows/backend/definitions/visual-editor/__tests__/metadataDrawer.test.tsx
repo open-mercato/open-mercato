@@ -16,6 +16,8 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 
 const DEFINITION_ID = '11111111-1111-4111-8111-111111111111'
 
+jest.mock('../../../../components/useDefinitionWriteAccess', () => ({ useDefinitionWriteAccess: () => true }))
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn(), push: jest.fn(), refresh: jest.fn() }),
   useSearchParams: () => ({ get: (key: string) => (key === 'id' ? DEFINITION_ID : null), toString: () => '' }),

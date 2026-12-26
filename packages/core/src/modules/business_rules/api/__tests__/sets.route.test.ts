@@ -117,7 +117,10 @@ describe('Business Rules API - /api/business_rules/sets', () => {
 
       expect(mockEm.findAndCount).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ setName: { $ilike: '%manufacturing%' } }),
+        expect.objectContaining({ $or: [
+          { setName: { $ilike: '%manufacturing%' } },
+          { setId: { $ilike: '%manufacturing%' } },
+        ] }),
         expect.anything()
       )
     })

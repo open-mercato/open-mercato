@@ -61,6 +61,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('../../lib/delivery', () => ({
   createWebhookDelivery: jest.fn(),
+  emitWebhookDeliveryEnqueued: jest.fn(async () => undefined),
 }))
 jest.mock('../../lib/queue', () => ({
   enqueueWebhookDelivery: jest.fn(),
@@ -459,7 +460,7 @@ describe('outbound dispatch through a real producer', () => {
       await service.create(input, { tenantId: scope.tenantId, organizationId: null })
       expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
         tenantId: scope.tenantId, organizationId: null, recipientUserId,
-      }), tenantRuntime ? { tenantId: scope.tenantId } : undefined)
+      }), undefined)
       expect(transaction.flush).toHaveBeenCalled()
       expect(createWebhookDelivery).not.toHaveBeenCalled()
 

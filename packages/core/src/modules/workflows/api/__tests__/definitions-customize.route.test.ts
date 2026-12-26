@@ -221,7 +221,7 @@ describe('Workflow Definition customize/reset event emissions', () => {
 
     test('emits workflows.definition.customized when reviving an existing override', async () => {
       const existing = new WorkflowDefinition()
-      existing.id = 'def-existing'
+      existing.id = '12222222-2222-4222-8222-222222222220'
       existing.workflowId = codeWorkflowId
       existing.tenantId = tenantId
       existing.organizationId = organizationId
@@ -241,7 +241,7 @@ describe('Workflow Definition customize/reset event emissions', () => {
       expect(mockEventBus.emitEvent).toHaveBeenCalledTimes(1)
       expect(mockEventBus.emitEvent).toHaveBeenCalledWith(
         'workflows.definition.customized',
-        expect.objectContaining({ id: 'def-existing', workflowId: codeWorkflowId }),
+        expect.objectContaining({ id: '12222222-2222-4222-8222-222222222220', workflowId: codeWorkflowId }),
         expect.objectContaining({ tenantId, organizationId, persistent: true }),
       )
     })
@@ -302,7 +302,7 @@ describe('Workflow Definition customize/reset event emissions', () => {
       const { resolveOrganizationScopeForRequest } = require('@open-mercato/core/modules/directory/utils/organizationScope')
       resolveOrganizationScopeForRequest.mockResolvedValueOnce({ selectedId: organizationId, selectionRejected: true })
 
-      expect((await putOverride()).status).toBe(403)
+      expect((await putOverride()).status).toBe(422)
 
       expect(mockEm.transactional).not.toHaveBeenCalled()
       expect(mockActionLogService.log).not.toHaveBeenCalled()
@@ -318,16 +318,16 @@ describe('Workflow Definition customize/reset event emissions', () => {
         `http://localhost/api/workflows/definitions/${uuid}`,
         { method: 'PUT', body: JSON.stringify({ enabled: false }) },
       ), uuidContext)
-      expect(putRes.status).toBe(403)
-      expect(await putRes.json()).toEqual({ error: 'Zabronione' })
+      expect(putRes.status).toBe(422)
+      expect(await putRes.json()).toEqual({ error: 'api.errors.organizationSelectionInvalid', code: 'organization_selection_invalid' })
 
       resolveOrganizationScopeForRequest.mockResolvedValueOnce({ selectedId: organizationId, selectionRejected: true })
       const delRes = await deleteDefinition(new NextRequest(
         `http://localhost/api/workflows/definitions/${uuid}`,
         { method: 'DELETE' },
       ), uuidContext)
-      expect(delRes.status).toBe(403)
-      expect(await delRes.json()).toEqual({ error: 'Zabronione' })
+      expect(delRes.status).toBe(422)
+      expect(await delRes.json()).toEqual({ error: 'api.errors.organizationSelectionInvalid', code: 'organization_selection_invalid' })
 
       expect(mockEm.transactional).not.toHaveBeenCalled()
       expect(mockActionLogService.log).not.toHaveBeenCalled()
@@ -458,27 +458,29 @@ describe('Workflow Definition customize/reset event emissions', () => {
   describe('POST /api/workflows/definitions/[id]/reset-to-code', () => {
     test('emits workflows.definition.reset_to_code after deleting override', async () => {
       const existing = new WorkflowDefinition()
-      existing.id = 'def-existing'
+      existing.id = '12222222-2222-4222-8222-222222222220'
       existing.workflowId = codeWorkflowId
       existing.tenantId = tenantId
       existing.organizationId = organizationId
       existing.codeWorkflowId = codeWorkflowId
-      mockEm.findOne.mockResolvedValueOnce(existing)
+      mockEm.findOne.mockResolvedValue(existing)
 
       const request = new NextRequest(
         'http://localhost/api/workflows/definitions/def-existing/reset-to-code',
         { method: 'POST' },
       )
       const response = await resetDefinitionToCode(request, {
-        params: Promise.resolve({ id: 'def-existing' }),
+        params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }),
       })
 
       expect(response.status).toBe(200)
+      expect(existing.deletedAt).toBeInstanceOf(Date)
+      expect(mockEm.remove).not.toHaveBeenCalled()
       expect(mockEventBus.emitEvent).toHaveBeenCalledTimes(1)
       const [eventName, payload, options] = mockEventBus.emitEvent.mock.calls[0]
       expect(eventName).toBe('workflows.definition.reset_to_code')
       expect(payload).toMatchObject({
-        id: 'def-existing',
+        id: '12222222-2222-4222-8222-222222222220',
         workflowId: codeWorkflowId,
         codeWorkflowId,
         tenantId,
@@ -490,12 +492,12 @@ describe('Workflow Definition customize/reset event emissions', () => {
 
     test('does not emit reset_to_code when there are active instances', async () => {
       const existing = new WorkflowDefinition()
-      existing.id = 'def-existing'
+      existing.id = '12222222-2222-4222-8222-222222222220'
       existing.workflowId = codeWorkflowId
       existing.tenantId = tenantId
       existing.organizationId = organizationId
       existing.codeWorkflowId = codeWorkflowId
-      mockEm.findOne.mockResolvedValueOnce(existing)
+      mockEm.findOne.mockResolvedValue(existing)
       mockEm.count.mockResolvedValueOnce(2)
 
       const request = new NextRequest(
@@ -503,7 +505,7 @@ describe('Workflow Definition customize/reset event emissions', () => {
         { method: 'POST' },
       )
       const response = await resetDefinitionToCode(request, {
-        params: Promise.resolve({ id: 'def-existing' }),
+        params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }),
       })
 
       expect(response.status).toBe(409)
@@ -522,19 +524,19 @@ describe('Workflow Definition customize/reset event emissions', () => {
       })
 
       const existing = new WorkflowDefinition()
-      existing.id = 'def-existing'
+      existing.id = '12222222-2222-4222-8222-222222222220'
       existing.workflowId = codeWorkflowId
       existing.tenantId = tenantId
       existing.organizationId = organizationId
       existing.codeWorkflowId = codeWorkflowId
-      mockEm.findOne.mockResolvedValueOnce(existing)
+      mockEm.findOne.mockResolvedValue(existing)
 
       const request = new NextRequest(
         'http://localhost/api/workflows/definitions/def-existing/reset-to-code',
         { method: 'POST' },
       )
       const response = await resetDefinitionToCode(request, {
-        params: Promise.resolve({ id: 'def-existing' }),
+        params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }),
       })
 
       expect(response.status).toBe(200)

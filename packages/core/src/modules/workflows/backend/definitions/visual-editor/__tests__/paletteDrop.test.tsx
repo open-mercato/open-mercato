@@ -16,6 +16,8 @@ import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { WORKFLOW_PALETTE_DRAG_MIME, type PaletteDragItem } from '../../../../lib/palette-drag'
 
+jest.mock('../../../../components/useDefinitionWriteAccess', () => ({ useDefinitionWriteAccess: () => true }))
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn(), push: jest.fn(), refresh: jest.fn() }),
   useSearchParams: () => ({ get: () => null, toString: () => '' }),

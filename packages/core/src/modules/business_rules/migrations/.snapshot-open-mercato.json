@@ -401,15 +401,13 @@
           "unique": true
         },
         {
-          "columnNames": [
-            "rule_id",
-            "tenant_id"
-          ],
-          "composite": true,
-          "constraint": true,
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
           "keyName": "business_rules_rule_id_tenant_id_unique",
           "primary": false,
-          "unique": true
+          "unique": false,
+          "expression": "create unique index \"business_rules_rule_id_tenant_id_unique\" on \"business_rules\" (\"tenant_id\", \"organization_id\", \"rule_id\") where \"deleted_at\" is null"
         },
         {
           "columnNames": [
@@ -1167,15 +1165,13 @@
           "unique": true
         },
         {
-          "columnNames": [
-            "set_id",
-            "tenant_id"
-          ],
-          "composite": true,
-          "constraint": true,
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
           "keyName": "rule_sets_set_id_tenant_id_unique",
           "primary": false,
-          "unique": true
+          "unique": false,
+          "expression": "create unique index \"rule_sets_set_id_tenant_id_unique\" on \"rule_sets\" (\"tenant_id\", \"organization_id\", \"set_id\") where \"deleted_at\" is null"
         },
         {
           "columnNames": [

@@ -1,3 +1,5 @@
+import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CacheStrategy } from '@open-mercato/cache'
 
 interface RateLimitConfig {
@@ -83,7 +85,42 @@ function checkFallback(key: string, now: number, config: RateLimitConfig): RateL
   return result
 }
 
+const pending = new Map<string, Promise<RateLimitResult>>()
+
 export async function checkRateLimit(
+  cache: CacheStrategy | null,
+  key: string,
+  tenantId?: string,
+  config: RateLimitConfig = DEFAULT_CONFIG,
+  limiter?: RateLimiterService | null,
+): Promise<RateLimitResult> {
+  if (limiter?.consume) {
+    try {
+      for (const [duration, points] of [[60, config.maxPerMinute], [3600, config.maxPerHour], [86400, config.maxPerDay]]) {
+        const decision = await limiter.consume(key, { keyPrefix: `inbox_ops_${duration}`, points, duration })
+        if (decision.degraded) return checkFallback(key, Date.now(), config)
+        if (!decision.allowed) return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil(decision.msBeforeNext / 1000)) }
+        if (!decision.consumedPoints) return checkFallback(key, Date.now(), config)
+      }
+      return { allowed: true }
+    } catch (error) {
+      reportTelemetryError(error, { module: 'inbox_ops', code: 'inbox_ops.rate_limit_failed' })
+      return checkFallback(key, Date.now(), config)
+    }
+  }
+
+  if (!cache) return checkFallback(key, Date.now(), config)
+  const previous = pending.get(key) ?? Promise.resolve({ allowed: true })
+  const check = previous.then(() => checkCachedRateLimit(cache, key, tenantId, config))
+  pending.set(key, check)
+  try {
+    return await check
+  } finally {
+    if (pending.get(key) === check) pending.delete(key)
+  }
+}
+
+async function checkCachedRateLimit(
   cache: CacheStrategy | null,
   key: string,
   tenantId?: string,

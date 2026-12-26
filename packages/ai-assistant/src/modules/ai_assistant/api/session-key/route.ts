@@ -1,9 +1,10 @@
+import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
+import { checkAiChatRateLimit } from '../../lib/rate-limit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../lib/request-scope'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
@@ -28,13 +29,16 @@ const SESSION_TTL_MINUTES = 120 // 2 hours
  * The key inherits the user's permissions and expires after 2 hours.
  */
 export async function POST(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth?.sub) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   try {
-    const container = await createRequestContainer()
+    if (auth.isApiKey || !auth.tenantId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    const container = await getAiRequestContainer(req)
+    const limited = await checkAiChatRateLimit({ req, container, userId: auth.sub, tenantId: auth.tenantId })
+    if (limited) return limited
     const em = container.resolve<EntityManager>('em')
 
     // Get user's role IDs from database
@@ -58,8 +62,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       sessionToken,
       expiresAt: expiresAt.toISOString(),
-    })
+    }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.session_key_post_failed')
     logger.error('Session Key — Error', { err: error })
     return NextResponse.json(
       { error: 'Failed to create session key' },

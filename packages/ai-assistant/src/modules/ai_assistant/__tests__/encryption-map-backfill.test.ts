@@ -1,3 +1,4 @@
+import { Migration20261226050000_ai_assistant_execution_result_encryption } from '../migrations/Migration20261226050000_ai_assistant_execution_result_encryption'
 import { buildEncryptionMapBackfillSql } from '@open-mercato/shared/lib/encryption/migration-backfill'
 import { Client } from 'pg'
 import { defaultEncryptionMaps } from '../encryption'
@@ -20,13 +21,24 @@ function collectSql(direction: 'up' | 'down'): string[] {
     value: (sql: string) => statements.push(sql),
   })
   migration[direction]()
+  const resultMigration = Object.create(Migration20261226050000_ai_assistant_execution_result_encryption.prototype) as Migration20261226050000_ai_assistant_execution_result_encryption
+  Object.defineProperty(resultMigration, 'addSql', { value: (sql: string) => statements.push(sql) })
+  resultMigration[direction]()
   return statements
 }
 
 describe('AI assistant encryption upgrade', () => {
   it('backfills every shipped legacy map for pre-existing encryption scopes', () => {
-    expect(collectSql('up')).toEqual(backfilledMaps.map(buildEncryptionMapBackfillSql))
-    expect(collectSql('up')).toHaveLength(3)
+    const legacy = backfilledMaps.map(map => ({
+      ...map, fields: map.fields.filter(rule => rule.field !== 'execution_result'),
+    }))
+    expect(collectSql('up')).toEqual([
+      ...legacy.map(buildEncryptionMapBackfillSql),
+      buildEncryptionMapBackfillSql({ entityId: 'ai_assistant:ai_pending_action', fields: [{ field: 'execution_result' }] }),
+    ])
+    expect(backfilledMaps.find(map => map.entityId === 'ai_assistant:ai_pending_action')?.fields)
+      .toContainEqual({ field: 'execution_result' })
+    expect(collectSql('up')).toHaveLength(4)
   })
 
   it('uses guarded SQL that preserves scoped custom rules and supports repeated upgrades', () => {

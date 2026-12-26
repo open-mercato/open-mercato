@@ -4,6 +4,7 @@
  * Receives external signals and resumes workflows waiting for them.
  */
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { EntityManager, raw } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
@@ -15,9 +16,12 @@ import type * as eventLoggerModule from './event-logger'
 import type * as stepHandlerModule from './step-handler'
 import type * as transitionHandlerModule from './transition-handler'
 import type * as workflowExecutorModule from './workflow-executor'
+import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import { resolveCodeDefinitionForInstance } from './find-definition'
 import { emitInstanceParkTransition } from './instance-lifecycle-events'
 import { resolveInstanceNotPausedBody } from './instance-resume-claim'
+import { excludeNonNormalTransitions } from './route-kinds'
+import { normalizeWorkflowUserId } from './unattended-initiator'
 import {
   WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,
   buildAgentOutcomeContextEntry,
@@ -149,6 +153,7 @@ export async function sendSignal(
     WorkflowInstance,
     {
       id: instanceId,
+      deletedAt: null,
       tenantId,
       organizationId,
     },
@@ -165,12 +170,13 @@ export async function sendSignal(
   }
 
   // Branch-scoped signal: a FORKED instance routes the signal to the branch
-  // paused at a matching WAIT_FOR_SIGNAL step.
+  // paused at a matching WAIT_FOR_SIGNAL step (or, for trusted engine signals,
+  // an INVOKE_AGENT or SUB_WORKFLOW step waiting on its internal signal).
   if (instance.status === 'FORKED') {
     const branchDefinition = (await findOneWithDecryption(
       em as PostgreSqlEntityManager,
       WorkflowDefinition,
-      { id: instance.definitionId, tenantId: instance.tenantId, organizationId: instance.organizationId, deletedAt: null },
+      { id: instance.definitionId, tenantId: instance.tenantId, organizationId: instance.organizationId },
       undefined,
       { tenantId: instance.tenantId, organizationId: instance.organizationId },
     )) ?? resolveCodeDefinitionForInstance(instance)
@@ -178,20 +184,62 @@ export async function sendSignal(
       throw new SignalError('Workflow definition not found', 'DEFINITION_NOT_FOUND', { definitionId: instance.definitionId })
     }
 
-    const pausedBranches = await em.find(WorkflowBranchInstance, {
+    const { resumeBranch, readActiveForkMetadata } = await import('./parallel-handler')
+    const activeFork = typeof readActiveForkMetadata === 'function' ? readActiveForkMetadata(instance) : null
+    const generationBranchIds =
+      activeFork && activeFork.branchIds.length > 0 ? activeFork.branchIds : null
+
+    const rawPausedBranches = await em.find(WorkflowBranchInstance, {
       workflowInstanceId: instanceId,
       status: 'PAUSED',
       tenantId,
       organizationId,
+      ...(generationBranchIds ? { id: { $in: generationBranchIds } } : {}),
     })
+    const pausedBranches = generationBranchIds
+      ? rawPausedBranches.filter((b) => generationBranchIds.includes(b.id))
+      : rawPausedBranches
 
     let targetBranch: WorkflowBranchInstance | null = null
+    let targetIsInvokeAgent = false
     for (const candidate of pausedBranches) {
       const step = branchDefinition.definition.steps.find((s: any) => s.stepId === candidate.currentStepId)
-      if (step?.stepType === 'WAIT_FOR_SIGNAL') {
-        const candidateSignal = step.signalConfig?.signalName || step.stepId
+      const isBranchInvokeAgent = hasInvokeAgentActivity(step)
+      const isBranchSubWorkflow = !!step && step.stepType === 'SUB_WORKFLOW'
+      // Human proposal dispositions carry the step in the trusted engine
+      // payload. Several sibling agents can wait on the same signal name.
+      if (!isExternal && (isBranchInvokeAgent || isBranchSubWorkflow)) {
+        const addressedStep = expectedStepId ??
+          (isBranchInvokeAgent && !agentOutcome && typeof payload?.stepId === 'string' ? payload.stepId : undefined)
+        if (addressedStep && addressedStep !== candidate.currentStepId) continue
+      }
+      if (isExternal && (isBranchInvokeAgent || isBranchSubWorkflow)) {
+        const expectedReservedSignal =
+          step.signalConfig?.signalName ||
+          (isBranchInvokeAgent ? INVOKE_AGENT_SIGNAL_NAME : SUB_WORKFLOW_SIGNAL_NAME)
+        if (expectedReservedSignal === signalName) {
+          throw new SignalError(
+            'Signal targets a wait owned by the workflow engine',
+            RESERVED_SIGNAL_TARGET_CODE,
+            { instanceId, branchInstanceId: candidate.id, currentStepId: candidate.currentStepId },
+          )
+        }
+        continue
+      }
+      if (
+        step?.stepType === 'WAIT_FOR_SIGNAL' ||
+        (!isExternal && (isBranchInvokeAgent || isBranchSubWorkflow))
+      ) {
+        const candidateSignal =
+          step.signalConfig?.signalName ||
+          (isBranchInvokeAgent
+            ? INVOKE_AGENT_SIGNAL_NAME
+            : isBranchSubWorkflow
+              ? SUB_WORKFLOW_SIGNAL_NAME
+              : step.stepId)
         if (candidateSignal === signalName) {
           targetBranch = candidate
+          targetIsInvokeAgent = isBranchInvokeAgent
           break
         }
       }
@@ -210,7 +258,33 @@ export async function sendSignal(
       organizationId,
     })
 
-    const { resumeBranch } = await import('./parallel-handler')
+    let branchContextMerge = payload
+    if (targetIsInvokeAgent && targetBranch.currentStepId) {
+      const resolvedOutcome = agentOutcome ?? mapDispositionToAgentOutcome(
+        (payload as Record<string, unknown> | undefined)?.disposition,
+      )
+      if (resolvedOutcome) {
+        const proposalId = agentProposalId
+          ?? (payload as Record<string, unknown> | undefined)?.agentProposalId
+          ?? (payload as Record<string, unknown> | undefined)?.proposalId
+        branchContextMerge = {
+          ...(payload ?? {}),
+          [WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY]: buildAgentOutcomeContextEntry(
+            targetBranch.currentStepId,
+            resolvedOutcome,
+            typeof proposalId === 'string' ? proposalId : undefined,
+          ),
+        }
+      }
+    }
+
+    const branchActorUserId =
+      (await resolveWorkflowDefinitionExecutionUserId(
+        em as unknown as PostgreSqlEntityManager,
+        branchDefinition,
+        normalizeWorkflowUserId(userId) ?? normalizeWorkflowUserId(instance.metadata?.initiatedBy) ?? undefined,
+      )) ?? undefined
+
     const branchInstanceId = targetBranch.id
     const resumed = await em.transactional(async (transactionEm) => {
       const didResume = await resumeBranch(transactionEm, {
@@ -218,7 +292,7 @@ export async function sendSignal(
         branchInstanceId,
         tenantId,
         organizationId,
-        contextMerge: payload,
+        contextMerge: branchContextMerge,
         exitStepInstanceId: branchStepInstance?.id ?? null,
         exitOutput: { signalName, payload },
       })
@@ -244,7 +318,7 @@ export async function sendSignal(
         { instanceId, branchInstanceId },
       )
     }
-    await workflowExecutor.executeWorkflow(em, container, instanceId, { userId })
+    await workflowExecutor.executeWorkflow(em, container, instanceId, { userId: branchActorUserId })
     return
   }
 
@@ -274,7 +348,8 @@ export async function sendSignal(
     )
   }
 
-  // Load workflow definition with tenant/org scope to check current step
+  // Load workflow definition with tenant/org scope (preserving soft-deleted
+  // definitions for in-flight pinned instances, matching findDefinitionForInstance)
   const definition = (await findOneWithDecryption(
     em as PostgreSqlEntityManager,
     WorkflowDefinition,
@@ -282,7 +357,6 @@ export async function sendSignal(
       id: instance.definitionId,
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
-      deletedAt: null,
     },
     undefined,
     { tenantId: instance.tenantId, organizationId: instance.organizationId },
@@ -371,6 +445,7 @@ export async function sendSignal(
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
       status: 'PAUSED',
+      deletedAt: null,
       currentStepId: instance.currentStepId,
       waitVersion: observedWaitVersion,
     },
@@ -491,6 +566,17 @@ export async function sendSignal(
   instance.status = 'RUNNING'
   await em.flush()
 
+  const fallbackActorUserId =
+    normalizeWorkflowUserId(userId) ??
+    normalizeWorkflowUserId(instance.metadata?.initiatedBy) ??
+    undefined
+  const actorUserId =
+    (await resolveWorkflowDefinitionExecutionUserId(
+      em as unknown as PostgreSqlEntityManager,
+      definition,
+      fallbackActorUserId,
+    )) ?? undefined
+
   // Imported lazily rather than read off the DI-resolved executor: the resolved
   // service is the module, and reaching for a named export on it couples this
   // path to every test double that stubs only the two methods it needed.
@@ -500,7 +586,7 @@ export async function sendSignal(
     container,
     instance,
     definition.definition,
-    { workflowContext: instance.context, userId },
+    { workflowContext: instance.context, userId: actorUserId },
   )
   if (outcomeDispatch && outcomeDispatch.kind !== 'default') {
     if (outcomeDispatch.kind === 'failed') {
@@ -514,19 +600,58 @@ export async function sendSignal(
     // step-through release, a wait step on the far side of the route).
     if (outcomeDispatch.paused) return
     await em.flush()
-    await workflowExecutor.executeWorkflow(em, container, instance.id, { userId })
+    await workflowExecutor.executeWorkflow(em, container, instance.id, { userId: actorUserId })
     return
   }
 
-  // Find automatic transitions from current step
-  const autoTransitions = (definition.definition.transitions || []).filter(
-    (t: any) => t.fromStepId === instance.currentStepId && t.trigger === 'auto'
+  // Find automatic transitions from current step (excluding non-normal routes)
+  const outgoingNormal = excludeNonNormalTransitions(definition.definition.transitions || []).filter(
+    (t: any) => t.fromStepId === instance.currentStepId
   )
+  const autoTransitions = outgoingNormal.filter((t: any) => t.trigger === 'auto')
+  const hasManualTransition = outgoingNormal.some((t: any) => t.trigger === 'manual')
+
+  const parkNoValidTransition = async (reasonDetail: string): Promise<void> => {
+    if (hasManualTransition) {
+      instance.status = 'RUNNING'
+      await em.flush()
+      return
+    }
+    const parkAt = new Date()
+    const previousStatus = instance.status
+    instance.status = 'PAUSED'
+    instance.pausedAt = parkAt
+    instance.errorMessage = reasonDetail
+    instance.metadata = {
+      ...(instance.metadata || {}),
+      attention: {
+        reason: 'NO_VALID_TRANSITION',
+        stepId: instance.currentStepId,
+        error: reasonDetail,
+        at: parkAt.toISOString(),
+      },
+    }
+    instance.updatedAt = parkAt
+    await em.flush()
+    await eventLogger.logWorkflowEvent(em, {
+      workflowInstanceId: instance.id,
+      stepInstanceId: stepInstance?.id,
+      eventType: 'ERROR_PARKED',
+      eventData: {
+        stepId: instance.currentStepId,
+        reason: 'NO_VALID_TRANSITION',
+        error: reasonDetail,
+        source: 'signal',
+      },
+      userId: actorUserId,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+    })
+    await emitInstanceParkTransition(em, instance, previousStatus)
+  }
 
   if (autoTransitions.length === 0) {
-    // No automatic transitions, mark as RUNNING but stay at current step
-    instance.status = 'RUNNING'
-    await em.flush()
+    await parkNoValidTransition(`No outgoing automatic transition from signal step "${instance.currentStepId}"`)
     return
   }
 
@@ -534,7 +659,7 @@ export async function sendSignal(
   const transitionContext = {
     container,
     workflowContext: instance.context,
-    userId,
+    userId: actorUserId,
   }
 
   const validTransitions = await transitionHandler.findValidTransitions(
@@ -547,9 +672,7 @@ export async function sendSignal(
   const firstValidTransition = validTransitions.find((t) => t.isValid)
 
   if (!firstValidTransition || !firstValidTransition.transition) {
-    // No valid transitions, mark as RUNNING anyway
-    instance.status = 'RUNNING'
-    await em.flush()
+    await parkNoValidTransition(`No valid outgoing automatic transition from signal step "${instance.currentStepId}"`)
     return
   }
 
@@ -558,7 +681,7 @@ export async function sendSignal(
   // PAUSED check stops the run after the first traversed step, so an intermediate
   // AUTOMATED step (e.g. an emit-event "flag") between the waiting step and END
   // leaves the instance permanently parked — and any parent sub-workflow waiting on
-  // its completion never resumes. The no-transition branches above already do this.
+  // its completion never resumes.
   instance.status = 'RUNNING'
   await em.flush()
 
@@ -591,7 +714,7 @@ export async function sendSignal(
   }
 
   // Resume workflow execution
-  await workflowExecutor.executeWorkflow(em, container, instance.id, { userId })
+  await workflowExecutor.executeWorkflow(em, container, instance.id, { userId: actorUserId })
 }
 
 /**
@@ -700,19 +823,25 @@ export async function sendSignalByCorrelationKeyWithResults(
   const { correlationKey, signalName, payload, userId, tenantId, organizationId, origin } = options
   if (origin === 'external') assertExternalSignalInput(signalName, payload)
 
-  // Find all paused instances with this correlation key
+  // Find all waiting instances (both single-token PAUSED and parallel FORKED)
   const instances = await findWithDecryption(
     em as PostgreSqlEntityManager,
     WorkflowInstance,
     {
       correlationKey,
-      status: 'PAUSED',
+      deletedAt: null,
+      status: { $in: ['PAUSED', 'FORKED'] },
       tenantId,
       organizationId,
     },
-    undefined,
+    origin === 'external' ? { limit: 101 } : undefined,
     { tenantId, organizationId },
   )
+  if (origin === 'external' && instances.length > 100) {
+    throw new CrudHttpError(422, {
+      code: 'WORKFLOW_SIGNAL_FANOUT_LIMIT', error: 'At most 100 workflows can be signaled at once',
+    })
+  }
 
   // Snapshot the wait each instance was listed on before delivering anything:
   // re-reads below refresh the identity-mapped entities, and a delivery must

@@ -1,3 +1,8 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
 import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
 
 jest.mock('../../../../../../lib/report-ai-assistant-error')
@@ -27,7 +32,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => attachmentFindMock(...args),
-  findOneWithDecryption: jest.fn(),
+  findOneWithDecryption: jest.fn(async (_em, _model, filter) => filter.isConfirmed ? { id: 'user-1' } : null),
 }))
 
 const filterAttachmentRowsByOwnerAccessMock = jest.fn(async (_principal: unknown, rows: unknown[]) => ({ allowed: rows, denied: [] }))
@@ -734,7 +739,7 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
     expect(row.executionResult).toEqual(expected)
     expect(repoGetByIdMock).toHaveBeenCalledWith(PENDING_ACTION_ID, { tenantId: 'tenant-1', organizationId: 'org-1' })
     expect(handler).toHaveBeenCalledTimes(1)
-    expect(repoSetStatusMock.mock.calls.map((call) => call[1])).toEqual(['confirmed', 'executing', 'failed'])
+    expect(repoSetStatusMock.mock.calls.map((call) => call[1])).toEqual(['executing', 'failed'])
   })
 
   describe('owner / approver visibility', () => {

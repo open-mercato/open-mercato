@@ -71,18 +71,24 @@ export default function PortalTaskDetailPage({ params }: Props) {
   // Depends on the id alone. The failure copy is translated at render rather
   // than stored, so a `t` that changes identity cannot re-run this effect.
   const load = React.useCallback(async () => {
-    const { ok, status, result } = await apiCall<PortalTaskDetailResponse>(
-      `/api/workflows/portal/tasks/${encodeURIComponent(params.id)}`,
-    )
-    if (status === 404) {
-      setNotFound(true)
-      return
-    }
-    if (!ok || !result?.ok) {
+    try {
+      const { ok, status, result } = await apiCall<PortalTaskDetailResponse>(
+        `/api/workflows/portal/tasks/${encodeURIComponent(params.id)}`,
+      )
+      if (status === 404) {
+        setNotFound(true)
+        return
+      }
+      if (!ok || !result?.ok) {
+        setFailure('load')
+        return
+      }
+      setNotFound(false)
+      setFailure((current) => current === 'load' ? null : current)
+      setDetail(result)
+    } catch {
       setFailure('load')
-      return
     }
-    setDetail(result)
   }, [params.id])
 
   React.useEffect(() => {
@@ -108,24 +114,30 @@ export default function PortalTaskDetailPage({ params }: Props) {
       if (!task) return
       setSubmitting(true)
       setFailure(null)
-      const { ok, result } = await apiCall<{ ok: boolean; error?: string }>(
-        `/api/workflows/portal/tasks/${encodeURIComponent(task.id)}/complete`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            formData: values,
-            ...(comments ? { comments } : {}),
-            ...(decisionId ? { decisionId } : {}),
-          }),
-        },
-      )
-      setSubmitting(false)
-      if (!ok || !result?.ok) {
+      try {
+        const { ok, result } = await apiCall<{ ok: boolean; error?: string }>(
+          `/api/workflows/portal/tasks/${encodeURIComponent(task.id)}/complete`,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              formData: values,
+              ...(comments ? { comments } : {}),
+              ...(decisionId ? { decisionId } : {}),
+            }),
+          },
+        )
+
+        if (!ok || !result?.ok) {
+          setFailure('submit')
+          return
+        }
+        router.push(`/${params.orgSlug}/portal/tasks`)
+      } catch {
         setFailure('submit')
-        return
+      } finally {
+        setSubmitting(false)
       }
-      router.push(`/${params.orgSlug}/portal/tasks`)
     },
     [task, values, comments, router, params.orgSlug],
   )
@@ -148,6 +160,15 @@ export default function PortalTaskDetailPage({ params }: Props) {
             {t('workflows.portal.tasks.detail.back', 'Back to tasks')}
           </Link>
         </PortalCard>
+      </div>
+    )
+  }
+
+  if (failure === 'load') {
+    return (
+      <div role="alert" className="py-6 text-status-error-text">
+        {t('workflows.portal.tasks.loadError', 'Could not load your tasks.')}
+        <Link href={listHref} className="block underline">{t('workflows.portal.tasks.detail.back', 'Back to tasks')}</Link>
       </div>
     )
   }
@@ -244,9 +265,7 @@ export default function PortalTaskDetailPage({ params }: Props) {
 
         {failure ? (
           <p role="alert" className="mt-4 text-sm text-status-error-text">
-            {failure === 'submit'
-              ? t('workflows.portal.tasks.submitError', 'Could not submit this task.')
-              : t('workflows.portal.tasks.loadError', 'Could not load your tasks.')}
+            {t('workflows.portal.tasks.submitError', 'Could not submit this task.')}
           </p>
         ) : null}
       </PortalCard>

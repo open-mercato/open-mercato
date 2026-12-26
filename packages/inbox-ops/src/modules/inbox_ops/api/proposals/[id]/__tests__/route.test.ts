@@ -34,7 +34,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
 }))
 
-function makeRequest(proposalId = 'proposal-1') {
+function makeRequest(proposalId = '11111111-1111-4111-8111-111111111111') {
   return new Request(`http://localhost/api/inbox_ops/proposals/${proposalId}`, { method: 'GET' })
 }
 
@@ -47,13 +47,13 @@ describe('GET /api/inbox_ops/proposals/[id]', () => {
 
   it('returns proposal detail with actions, discrepancies, and email', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       inboxEmailId: 'email-1',
       summary: 'Order for widgets',
       status: 'pending',
       isActive: true,
     }
-    const actions = [{ id: 'action-1', actionType: 'create_order' }]
+    const actions = [{ id: '22222222-2222-4222-8222-222222222222', actionType: 'create_order' }]
     const discrepancies = [{ id: 'disc-1', type: 'price_mismatch' }]
     const email = { id: 'email-1', subject: 'Order request' }
 
@@ -67,7 +67,7 @@ describe('GET /api/inbox_ops/proposals/[id]', () => {
     const payload = await response.json()
 
     expect(response.status).toBe(200)
-    expect(payload.proposal.id).toBe('proposal-1')
+    expect(payload.proposal.id).toBe('11111111-1111-4111-8111-111111111111')
     expect(payload.proposal.actions).toHaveLength(1)
     expect(payload.actions).toHaveLength(1)
     expect(payload.discrepancies).toHaveLength(1)
@@ -75,7 +75,7 @@ describe('GET /api/inbox_ops/proposals/[id]', () => {
   })
 
   it('strips the internal attachment-ingest columns from the email and keeps attachmentsStatus', async () => {
-    const proposal = { id: 'proposal-1', inboxEmailId: 'email-1', summary: 'Offer', status: 'pending', isActive: true }
+    const proposal = { id: '11111111-1111-4111-8111-111111111111', inboxEmailId: 'email-1', summary: 'Offer', status: 'pending', isActive: true }
     const email = {
       id: 'email-1',
       subject: 'Offer',
@@ -110,10 +110,10 @@ describe('GET /api/inbox_ops/proposals/[id]', () => {
       { kind: 'attachment', attachmentId: '11111111-1111-4111-8111-111111111111', fileName: 'order.pdf', snippet: '20 x Widget' },
       { kind: 'email_body', snippet: 'see attached' },
     ]
-    mockFindOneWithDecryption.mockResolvedValueOnce({ id: 'proposal-1', inboxEmailId: 'email-1', isActive: true })
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', inboxEmailId: 'email-1', isActive: true })
     mockFindWithDecryption
       .mockResolvedValueOnce([
-        { id: 'action-1', actionType: 'create_order', sourceRefs },
+        { id: '22222222-2222-4222-8222-222222222222', actionType: 'create_order', sourceRefs },
         { id: 'action-2', actionType: 'create_contact', sourceRefs: null },
       ])
       .mockResolvedValueOnce([])
@@ -128,7 +128,7 @@ describe('GET /api/inbox_ops/proposals/[id]', () => {
   })
 
   it('returns a null email when the source email is gone', async () => {
-    mockFindOneWithDecryption.mockResolvedValueOnce({ id: 'proposal-1', inboxEmailId: 'email-1', isActive: true })
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', inboxEmailId: 'email-1', isActive: true })
     mockFindOneWithDecryption.mockResolvedValueOnce(null)
 
     const response = await GET(makeRequest())

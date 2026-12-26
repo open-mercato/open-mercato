@@ -125,18 +125,52 @@ describe('broadcast coalescer', () => {
       finished.push(label)
     }
 
-    // Leading edge takes far longer than one window, so a naive re-arm would fire
-    // the next flush while it is still in flight.
-    await submitBroadcast('key', slowDispatch('first', INTERVAL_MS * 3), { intervalMs: INTERVAL_MS })
+    // Launch the second submission WHILE the slow leading edge is still in flight
+    // (exceeding one interval window) to prove the trailing timer does not arm
+    // until after the leading dispatch settles.
+    const leadingPromise = submitBroadcast('key', slowDispatch('first', INTERVAL_MS * 3), { intervalMs: INTERVAL_MS })
+    await wait(Math.floor(INTERVAL_MS / 2))
     await submitBroadcast('key', slowDispatch('second', 0), { intervalMs: INTERVAL_MS })
+    await leadingPromise
 
-    await wait(INTERVAL_MS * 6)
+    // Still must not have started 'second' while 'first' was running.
+    expect(started).toEqual(['first'])
+    expect(finished).toEqual(['first'])
+
+    await wait(INTERVAL_MS * 3)
 
     expect(started).toEqual(['first', 'second'])
     expect(finished).toEqual(['first', 'second'])
-    // 'second' must not have started before 'first' completed.
-    expect(started.indexOf('second')).toBeGreaterThanOrEqual(0)
-    expect(finished.indexOf('first')).toBeLessThan(finished.indexOf('second'))
+    expect(finished.indexOf('first')).toBeLessThan(started.indexOf('second'))
+  })
+
+  it('cleans up entry when leading dispatch rejects with nothing queued, allowing immediate retry', async () => {
+    const delivered: string[] = []
+    await expect(
+      submitBroadcast('fail-key', async () => { throw new Error('leading failed') }, { intervalMs: 10_000 }),
+    ).rejects.toThrow('leading failed')
+
+    // Next submission must run immediately as a fresh leading edge, not sit waiting 10s.
+    await submitBroadcast('fail-key', async () => { delivered.push('retried-now') }, { intervalMs: 10_000 })
+    expect(delivered).toEqual(['retried-now'])
+  })
+
+  it('reports telemetry error when a deferred coalesced dispatch fails', async () => {
+    const { registerTelemetryErrorReporter } = await import('@open-mercato/shared/lib/telemetry/runtime')
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    try {
+      await submitBroadcast('telemetry-key', async () => undefined, { intervalMs: INTERVAL_MS })
+      const err = new Error('deferred failure')
+      await submitBroadcast('telemetry-key', async () => { throw err }, { intervalMs: INTERVAL_MS })
+      await wait(INTERVAL_MS * 2)
+      expect(report).toHaveBeenCalledWith(err, {
+        module: 'events',
+        code: 'events.broadcast_coalesced_dispatch_failed',
+      })
+    } finally {
+      unregister()
+    }
   })
 
   it('forgets a key once its burst ends, so pending state stays bounded', async () => {

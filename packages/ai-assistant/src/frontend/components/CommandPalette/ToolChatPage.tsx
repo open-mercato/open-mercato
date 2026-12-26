@@ -1,5 +1,7 @@
 'use client'
 
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+
 import * as React from 'react'
 import { useRef, useEffect } from 'react'
 import { Loader2 } from 'lucide-react'
@@ -36,6 +38,7 @@ export function ToolChatPage({
   pendingQuestion,
   onAnswerQuestion,
 }: ToolChatPageProps) {
+  const t = useT()
   const bottomRef = useRef<HTMLDivElement>(null)
 
   // Auto-scroll to bottom on new messages (debounced)
@@ -76,12 +79,12 @@ export function ToolChatPage({
 
         {/* OpenCode confirmation question */}
         {pendingQuestion && pendingQuestion.questions[0] && (
-          <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-lg space-y-3">
-            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 text-sm font-medium">
+          <div className="p-4 bg-status-warning-bg border border-status-warning-border rounded-lg space-y-3">
+            <div className="flex items-center gap-2 text-status-warning-text text-sm font-medium">
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
               </svg>
-              <span>{pendingQuestion.questions[0].header || 'Confirmation Required'}</span>
+              <span>{pendingQuestion.questions[0].header || t('ai_assistant.palette.confirmation')}</span>
             </div>
             <div className="text-sm prose prose-sm dark:prose-invert max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_p]:my-1 [&_strong]:font-semibold">
               <Markdown remarkPlugins={AI_MARKDOWN_PLUGINS}>

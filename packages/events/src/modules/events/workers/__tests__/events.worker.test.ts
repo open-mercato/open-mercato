@@ -4,7 +4,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createEventBus } from '../../../../bus'
 import type { EventBus, SubscriberDescriptor } from '../../../../types'
-import handle, { metadata, EVENTS_QUEUE_NAME } from '../events.worker'
+import handle, { metadata, EVENTS_QUEUE_NAME, resolveEventsWorkerConcurrency } from '../events.worker'
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
@@ -100,6 +100,17 @@ describe('Events Worker', () => {
 
     it('should have default concurrency of 1', () => {
       expect(metadata.concurrency).toBe(1)
+    })
+
+    it('EVT-16: clamps WORKERS_EVENTS_CONCURRENCY to [1, 20] and falls back to 1 on invalid input', () => {
+      expect(resolveEventsWorkerConcurrency(undefined)).toBe(1)
+      expect(resolveEventsWorkerConcurrency('')).toBe(1)
+      expect(resolveEventsWorkerConcurrency('abc')).toBe(1)
+      expect(resolveEventsWorkerConcurrency('0')).toBe(1)
+      expect(resolveEventsWorkerConcurrency('-5')).toBe(1)
+      expect(resolveEventsWorkerConcurrency('7')).toBe(7)
+      expect(resolveEventsWorkerConcurrency('20')).toBe(20)
+      expect(resolveEventsWorkerConcurrency('1000')).toBe(20)
     })
   })
 
@@ -469,7 +480,7 @@ describe('Events Worker', () => {
       expect(workerLoggerError).toHaveBeenCalledWith('Subscriber failed for event', {
         event: 'test.event',
         subscriberId: 'a:failing-subscriber',
-        err: expect.any(Error),
+        err: expect.objectContaining({ message: 'Subscriber A failed' }),
       })
 
       // Replaying the targeted retry job invokes ONLY the failed subscriber, never the succeeded sibling.
@@ -481,6 +492,25 @@ describe('Events Worker', () => {
       ).rejects.toThrow('[internal] 1/1 subscriber(s) failed for event "test.event": a:failing-subscriber')
       expect(subscriber1Calls.length).toBe(2)
       expect(subscriber2Calls).toEqual([{ data: 'test' }])
+    })
+
+    it('retains the failed targets on the original job if the isolated retry cannot be queued', async () => {
+      const completed = jest.fn()
+      const transient = jest.fn().mockRejectedValueOnce(new Error('retry')).mockResolvedValue(undefined)
+      const bus = createBusWith([
+        { id: 'events:a', event: 'test.event', persistent: true, handler: completed },
+        { id: 'events:b', event: 'test.event', persistent: true, handler: transient },
+      ])
+      const job = createMockJob('test.event', { data: 'test' })
+      const ctx = {
+        ...createMockContext({ ...bus, enqueueQueuedRetry: async () => { throw new Error('unavailable') } }),
+        saveRetryState: jest.fn(async (retryState) => { job.metadata = { retryState } }),
+      }
+      await expect(handle(job, ctx)).rejects.toThrow('events:b')
+      expect(ctx.saveRetryState).toHaveBeenCalledWith({ targetSubscriberIds: ['events:b'] })
+      await handle(job, { ...ctx, attemptNumber: 2 })
+      expect(completed).toHaveBeenCalledTimes(1)
+      expect(transient).toHaveBeenCalledTimes(2)
     })
 
     it('falls back to throwing when isolated retry enqueue fails', async () => {
@@ -700,6 +730,66 @@ describe('Events Worker', () => {
         event: 'nobody.listens.here',
         jobId: 'test-job-id',
       })
+    })
+
+    it('EVT-10: enqueues a single atomic retry job for multiple failed subscribers and logs real errors', async () => {
+      const bus = createBusWith([
+        { id: 'a:fail', event: 'order.created', persistent: true, handler: async () => { throw new Error('real err A') } },
+        { id: 'b:fail', event: 'order.created', persistent: true, handler: async () => { throw new Error('real err B') } },
+        { id: 'c:ok', event: 'order.created', persistent: true, handler: async () => undefined },
+      ])
+      const enqueueQueuedRetry = jest.fn(async () => undefined)
+      const busWithSpy: EventBus = { ...bus, enqueueQueuedRetry }
+
+      await expect(
+        handle(
+          createMockJob('order.created', { id: 'o-1' }, { tenantId: 't1', organizationId: 'o1' }),
+          createMockContext(busWithSpy),
+        ),
+      ).resolves.toBeUndefined()
+
+      expect(enqueueQueuedRetry).toHaveBeenCalledTimes(1)
+      expect(enqueueQueuedRetry).toHaveBeenCalledWith(
+        'order.created',
+        { id: 'o-1' },
+        { tenantId: 't1', organizationId: 'o1', organizationIds: undefined, allowAllTenants: undefined },
+        ['a:fail', 'b:fail'],
+      )
+      expect(workerLoggerError).toHaveBeenCalledWith('Subscriber failed for event', {
+        event: 'order.created',
+        subscriberId: 'a:fail',
+        err: expect.objectContaining({ message: 'real err A' }),
+      })
+      expect(workerLoggerError).toHaveBeenCalledWith('Subscriber failed for event', {
+        event: 'order.created',
+        subscriberId: 'b:fail',
+        err: expect.objectContaining({ message: 'real err B' }),
+      })
+    })
+
+    it('EVT-10: warns and reports telemetry when a targeted retry matches zero subscribers', async () => {
+      const bus = createBusWith([
+        { id: 'renamed:subscriber', event: 'order.created', persistent: true, handler: async () => undefined },
+      ])
+
+      await handle(
+        createMockJob('order.created', { id: 'o-1' }, undefined, { targetSubscriberIds: ['removed:subscriber'] }),
+        createMockContext(bus),
+      )
+
+      expect(workerLoggerWarn).toHaveBeenCalledWith('Targeted retry event matched zero subscribers', {
+        event: 'order.created',
+        jobId: 'test-job-id',
+        targetSubscriberIds: ['removed:subscriber'],
+      })
+      expect(reportTelemetryError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '[internal] Targeted retry event matched zero subscribers' }),
+        {
+          module: 'events',
+          code: 'events.targeted_retry_missing_subscribers',
+          attributes: { event: 'order.created' },
+        },
+      )
     })
   })
 })

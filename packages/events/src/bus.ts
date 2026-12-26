@@ -1,3 +1,4 @@
+import { getEventCausation } from '@open-mercato/shared/lib/events/causation'
 import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createQueue } from '@open-mercato/queue'
 import { createRoutedQueueProducer, getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
@@ -6,7 +7,7 @@ import { closeQueueProviders, isExternalQueueSelected } from '@open-mercato/queu
 import { getBullMQPrefix } from '@open-mercato/queue/bullmqOptions'
 import type { Queue } from '@open-mercato/queue'
 import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
-import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
+import { buildScopedContainerFromResolve, type ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -112,20 +113,23 @@ function resolveCrossProcessEmitOptions(
   payload: EventPayload,
   options?: EmitOptions,
 ): EmitOptions | undefined {
-  if (hasTrustedTenantScope(options)) return options
+  if (options?.tenantId === null) return options
+  if (hasTrustedTenantScope(options) && !hasDatabaseInferredTenant(options)) return options
   // Preserve the public raw EventBus contract for legacy clientBroadcast and
   // portalBroadcast emitters. These callers are trusted server code and
   // historically supplied their scope in the typed payload. Tenant-managed
   // workflow execution passes scope in options, while private cross-process
   // events never take this path.
   if (!isBrowserBroadcastEvent(event) || isPrivateCrossProcessBroadcastEvent(event)) return options
-  const tenantId = normalizePayloadScope((payload as Record<string, unknown>)?.tenantId)
+  const tenantId = hasTrustedTenantScope(options)
+    ? normalizePayloadScope(options?.tenantId)
+    : normalizePayloadScope((payload as Record<string, unknown>)?.tenantId)
   if (!tenantId) return options
-  const organizationId = normalizePayloadScope((payload as Record<string, unknown>)?.organizationId)
-  const organizationIdsValue = (payload as Record<string, unknown>)?.organizationIds
-  const organizationIds = Array.isArray(organizationIdsValue)
-    ? organizationIdsValue.filter((value): value is string => typeof value === 'string')
-    : []
+  const organizationId = normalizePayloadScope(options?.organizationId)
+    ?? normalizePayloadScope((payload as Record<string, unknown>)?.organizationId)
+  const optionOrganizationIds = collectStringScopes(options?.organizationIds)
+  const payloadOrganizationIds = collectStringScopes((payload as Record<string, unknown>)?.organizationIds)
+  const organizationIds = optionOrganizationIds.length > 0 ? optionOrganizationIds : payloadOrganizationIds
   return {
     ...options,
     tenantId,
@@ -274,6 +278,7 @@ type EventJobData = {
 // patterns. The local (file-based) strategy holds no pooled connection and its
 // base dir is cwd-relative, so it stays per-bus.
 const EVENTS_PRODUCER_QUEUE_KEY = '__openMercatoEventsProducerQueues__'
+const EVENTS_UNSHARED_PRODUCER_QUEUES_KEY = '__openMercatoEventsUnsharedProducerQueues__'
 const EVENTS_PRODUCER_SHUTDOWN_KEY = '__openMercatoEventsProducerShutdown__'
 const EVENTS_PRODUCER_SHUTDOWN_HOOK_ID = 'events:producer'
 const EVENTS_ROUTED_PRODUCER_ACTIVE_KEY = '__openMercatoEventsRoutedProducerActive__'
@@ -281,6 +286,7 @@ const EVENTS_ROUTED_PRODUCER_FLUSH_PROMISE_KEY = '__openMercatoEventsRoutedProdu
 const EVENTS_ROUTED_PRODUCER_SHUTDOWN_HOOK_ID = 'events:routed-producer'
 const EVENTS_ROUTED_FLUSH_DEADLINE_MS = 10_000
 const BROADCAST_COALESCER_SHUTDOWN_KEY = '__openMercatoBroadcastCoalescerShutdown__'
+const BROADCAST_COALESCER_SHUTDOWN_HOOK_ID = 'events:broadcast-coalescer'
 
 function isSharedProducerEnabled(): boolean {
   return parseBooleanWithDefault(process.env.OM_EVENTS_SHARED_PRODUCER, true)
@@ -296,18 +302,49 @@ function getProducerQueueRegistry(): Map<string, Queue<EventJobData>> {
   return created
 }
 
+function getUnsharedProducerQueues(): Set<Queue<EventJobData>> {
+  const existing = (globalThis as Record<string, unknown>)[EVENTS_UNSHARED_PRODUCER_QUEUES_KEY]
+  if (existing instanceof Set) {
+    return existing as Set<Queue<EventJobData>>
+  }
+  const created = new Set<Queue<EventJobData>>()
+  ;(globalThis as Record<string, unknown>)[EVENTS_UNSHARED_PRODUCER_QUEUES_KEY] = created
+  return created
+}
+
 function registerProducerShutdownHook(): void {
   if ((globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY]) return
   const shutdown = async () => {
-    const registry = getProducerQueueRegistry()
-    const queues = [...registry.values()]
-    registry.clear()
-    delete (globalThis as Record<string, unknown>)[EVENTS_PRODUCER_SHUTDOWN_KEY]
+    const scope = globalThis as Record<string, unknown>
+    const registry = scope[EVENTS_PRODUCER_QUEUE_KEY] instanceof Map
+      ? (scope[EVENTS_PRODUCER_QUEUE_KEY] as Map<string, Queue<EventJobData>>)
+      : null
+    const unshared = scope[EVENTS_UNSHARED_PRODUCER_QUEUES_KEY] instanceof Set
+      ? (scope[EVENTS_UNSHARED_PRODUCER_QUEUES_KEY] as Set<Queue<EventJobData>>)
+      : null
+    const queues = [
+      ...(registry ? [...registry.values()] : []),
+      ...(unshared ? [...unshared.values()] : []),
+    ]
+    registry?.clear()
+    unshared?.clear()
+    delete scope[EVENTS_PRODUCER_SHUTDOWN_KEY]
     await Promise.allSettled(
       queues.map((sharedQueue) => {
         try {
-          return Promise.resolve(sharedQueue.close()).catch(() => {})
-        } catch {
+          return Promise.resolve(sharedQueue.close()).catch((error) => {
+            logger.warn('Failed to close event producer queue', { err: error })
+            reportTelemetryError(error, {
+              module: 'events',
+              code: 'events.producer_queue_close_failed',
+            })
+          })
+        } catch (error) {
+          logger.warn('Failed to close event producer queue', { err: error })
+          reportTelemetryError(error, {
+            module: 'events',
+            code: 'events.producer_queue_close_failed',
+          })
           return Promise.resolve()
         }
       }),
@@ -380,10 +417,19 @@ function registerRoutedProducerShutdownHook(): void {
 
 function registerBroadcastCoalescerShutdownHook(): void {
   if ((globalThis as Record<string, unknown>)[BROADCAST_COALESCER_SHUTDOWN_KEY]) return
-  const flushAllImmediate = () => Promise.allSettled([
-    flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
-    ...(isDeferredShutdownEnabled() ? [] : [flushRoutedEventsProducer()]),
-  ])
+  registerDeferredShutdownHook(
+    BROADCAST_COALESCER_SHUTDOWN_HOOK_ID,
+    () => flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
+    { deadlineMs: BROADCAST_FLUSH_DEADLINE_MS },
+  )
+  const flushAllImmediate = () => Promise.allSettled(
+    isDeferredShutdownEnabled()
+      ? []
+      : [
+          flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
+          flushRoutedEventsProducer(),
+        ],
+  )
   const handleSignal = (signal: NodeJS.Signals) => {
     void flushAllImmediate()
       .catch(() => {})
@@ -396,7 +442,10 @@ function registerBroadcastCoalescerShutdownHook(): void {
   process.once('SIGTERM', () => handleSignal('SIGTERM'))
   process.once('SIGINT', () => handleSignal('SIGINT'))
   process.once('beforeExit', () => {
-    void flushAllImmediate().catch(() => {})
+    void Promise.allSettled([
+      flushPendingBroadcasts({ deadlineMs: BROADCAST_FLUSH_DEADLINE_MS }),
+      ...(isDeferredShutdownEnabled() ? [] : [flushRoutedEventsProducer()]),
+    ]).catch(() => {})
   })
   ;(globalThis as Record<string, unknown>)[BROADCAST_COALESCER_SHUTDOWN_KEY] = true
 }
@@ -498,9 +547,14 @@ function createEventBusWithState(
   function getQueue(): Queue<EventJobData> {
     if (queueStrategy !== 'async' || !isSharedProducerEnabled()) {
       if (!queueState.queue) {
-        queueState.queue = queueStrategy === 'async'
-          ? createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async')
-          : createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'local')
+        if (queueStrategy === 'async') {
+          const queue = createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'async')
+          queueState.queue = queue
+          getUnsharedProducerQueues().add(queue)
+          registerProducerShutdownHook()
+        } else {
+          queueState.queue = createQueue<EventJobData>(EVENTS_QUEUE_NAME, 'local')
+        }
       }
       return queueState.queue
     }
@@ -567,6 +621,7 @@ function createEventBusWithState(
               tenantId: options?.tenantId ?? null,
               organizationId: options?.organizationId ?? null,
               eventScope: readSubscriberEventScope(options),
+              ...(options?.causation ? { causation: options.causation } : {}),
               ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
             }),
           )
@@ -578,6 +633,11 @@ function createEventBusWithState(
           if (options?.rethrowHandlerErrors) {
             throw error
           }
+          reportTelemetryError(error, {
+            module: 'events',
+            code: 'events.inline_handler_failed',
+            attributes: { event, pattern },
+          })
         }
       }
     }
@@ -657,26 +717,115 @@ function createEventBusWithState(
     const resolver = resolve ?? (container ? container.resolve.bind(container) : opts.resolve)
     const containerOverride = container ?? (resolve && resolve !== opts.resolve ? undefined : opts.container)
 
+    type ScopableContainer = ScopedResolveContainer & {
+      createScope?: () => ScopableContainer
+      dispose?: () => Promise<void> | void
+    }
+
+    const tryForkEntityManager = (
+      sourceResolve: <T = unknown>(name: string) => T,
+      hasRegistration?: (name: string) => boolean,
+    ): unknown | null => {
+      if (typeof hasRegistration === 'function') {
+        try {
+          if (!hasRegistration('em')) return null
+        } catch {
+          return null
+        }
+      }
+      try {
+        const em = sourceResolve<{ fork?: (forkOpts?: { clear?: boolean; useContext?: boolean }) => unknown }>('em')
+        if (em && typeof em.fork === 'function') {
+          return em.fork({ clear: true, useContext: false })
+        }
+      } catch {
+        // Container does not register `em` (e.g. lightweight test containers).
+      }
+      return null
+    }
+
+    const isolatePerSubscriber = subscribers.length > 1
     const settled = await Promise.allSettled(
-      subscribers.map((subscriber) =>
-        withModuleResourceUsage(
-          {
-            moduleId: subscriber.moduleId ?? inferModuleIdFromResourceId(subscriber.id),
-            surface: 'subscriber',
-            operation: `${event} -> ${subscriber.id ?? subscriber.event}`,
-            resourceId: subscriber.id ?? subscriber.event,
-          },
-          () => subscriber.handler(payload, {
-            resolve: resolver,
-            container: containerOverride,
-            eventName: event,
-            tenantId: options?.tenantId ?? null,
-            organizationId: options?.organizationId ?? null,
-            eventScope: readSubscriberEventScope(options),
-            ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
-          }),
-        ),
-      ),
+      subscribers.map(async (subscriber) => {
+        let subscriberResolve: <T = unknown>(name: string) => T = resolver
+        let subscriberContainer: ScopedResolveContainer | undefined = containerOverride
+        let scopeToDispose: ScopableContainer | null = null
+
+        if (isolatePerSubscriber) {
+          const parentContainer = containerOverride as ScopableContainer | undefined
+          if (parentContainer && typeof parentContainer.createScope === 'function') {
+            const childScope = parentContainer.createScope()
+            const forkedEm = tryForkEntityManager(
+              parentContainer.resolve.bind(parentContainer),
+              parentContainer.hasRegistration?.bind(parentContainer),
+            )
+            if (forkedEm !== null) {
+              childScope.register({ em: { resolve: () => forkedEm, isLeakSafe: true } })
+            }
+            subscriberResolve = childScope.resolve.bind(childScope)
+            subscriberContainer = childScope
+            scopeToDispose = childScope
+          } else if (parentContainer) {
+            const isolatedContainer = buildScopedContainerFromResolve(
+              resolver,
+              parentContainer.hasRegistration?.bind(parentContainer),
+            )
+            const forkedEm = tryForkEntityManager(
+              resolver,
+              parentContainer.hasRegistration?.bind(parentContainer),
+            )
+            if (forkedEm !== null) {
+              isolatedContainer.register({ em: { resolve: () => forkedEm } })
+            }
+            subscriberResolve = isolatedContainer.resolve
+            subscriberContainer = isolatedContainer
+          } else {
+            const forkedEm = tryForkEntityManager(resolver)
+            if (forkedEm !== null) {
+              subscriberResolve = <T = unknown>(name: string): T =>
+                (name === 'em' ? forkedEm : resolver(name)) as T
+            }
+          }
+        }
+
+        try {
+          await withModuleResourceUsage(
+            {
+              moduleId: subscriber.moduleId ?? inferModuleIdFromResourceId(subscriber.id),
+              surface: 'subscriber',
+              operation: `${event} -> ${subscriber.id ?? subscriber.event}`,
+              resourceId: subscriber.id ?? subscriber.event,
+            },
+            () => subscriber.handler(payload, {
+              resolve: subscriberResolve,
+              container: subscriberContainer,
+              eventName: event,
+              tenantId: options?.tenantId ?? null,
+              organizationId: options?.organizationId ?? null,
+              eventScope: readSubscriberEventScope(options),
+              ...(options?.causation ? { causation: options.causation } : {}),
+              ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
+            }),
+          )
+        } finally {
+          if (scopeToDispose && typeof scopeToDispose.dispose === 'function') {
+            try {
+              await scopeToDispose.dispose()
+            } catch (disposeError) {
+              logger.warn('Failed to dispose queued subscriber child scope', {
+                event,
+                subscriberId: subscriber.id ?? subscriber.event,
+                err: disposeError,
+              })
+              reportTelemetryError(disposeError, {
+                module: 'events',
+                code: 'events.subscriber_scope_dispose_failed',
+                attributes: { event },
+              })
+            }
+          }
+        }
+      }),
     )
 
     return settled.map((result, index) => {
@@ -698,8 +847,20 @@ function createEventBusWithState(
     handler: SubscriberHandler,
     options?: { persistent?: boolean; moduleId?: string; id?: string },
   ): void {
-    if (!listeners.has(event)) {
-      listeners.set(event, new Set())
+    let bucket = listeners.get(event)
+    if (!bucket) {
+      bucket = new Set()
+      listeners.set(event, bucket)
+    }
+    for (const existing of bucket) {
+      if (
+        existing.handler === handler
+        && existing.id === options?.id
+        && Boolean(existing.persistent) === Boolean(options?.persistent)
+        && existing.moduleId === options?.moduleId
+      ) {
+        return
+      }
     }
     const subscriber: RegisteredSubscriber = {
       id: options?.id,
@@ -708,7 +869,7 @@ function createEventBusWithState(
       handler,
       persistent: options?.persistent,
     }
-    listeners.get(event)!.add(subscriber)
+    bucket.add(subscriber)
     if (options?.persistent) {
       persistentSubscribers.add(subscriber)
     }
@@ -733,15 +894,31 @@ function createEventBusWithState(
     payload: EventPayload,
     options?: EmitOptions
   ): Promise<void> {
+    const callerOptions = options
     const execution = await resolveCurrentDatabaseExecutionContext()
-    const inferTenant = execution?.kind === 'tenant' && options?.tenantId == null
+    const inferTenant = execution?.kind === 'tenant' && callerOptions?.tenantId === undefined
     if (execution?.kind === 'tenant') {
-      if (options?.tenantId != null && options.tenantId.toLowerCase() !== execution.tenantId) {
+      if (callerOptions?.tenantId != null && callerOptions.tenantId.toLowerCase() !== execution.tenantId) {
         throw new Error('[internal] Event tenant conflicts with its database invocation')
       }
-      options = { ...options, tenantId: execution.tenantId }
+      if (
+        inferTenant
+        && isBrowserBroadcastEvent(event)
+        && !isPrivateCrossProcessBroadcastEvent(event)
+      ) {
+        const payloadTenantId = normalizePayloadScope((payload as Record<string, unknown>)?.tenantId)
+        if (payloadTenantId && payloadTenantId.toLowerCase() !== execution.tenantId) {
+          throw new Error('[internal] Event tenant conflicts with its database invocation')
+        }
+      }
     }
-    const subscriberOptions = inferTenant ? { ...options, ...databaseTenantInferred } : options
+    const scopedOptions: EmitOptions | undefined = inferTenant
+      ? { ...callerOptions, tenantId: execution.tenantId, ...databaseTenantInferred }
+      : callerOptions
+    // Persist server-side provenance only for subscribers. Browser taps and
+    // cross-process broadcasts retain the original caller's audience.
+    const causation = getEventCausation()
+    const subscriberOptions = causation ? { ...scopedOptions, causation } : scopedOptions
     const validateInvocation = async (): Promise<void> => {
       if (!execution) return
       const current = await resolveCurrentDatabaseExecutionContext()
@@ -754,9 +931,14 @@ function createEventBusWithState(
       for (const tap of taps) {
         await validateInvocation()
         try {
-          await Promise.resolve(tap(event, payload, options))
+          await Promise.resolve(tap(event, payload, callerOptions))
         } catch (error) {
           logger.error('Global tap error', { event, err: error })
+          reportTelemetryError(error, {
+            module: 'events',
+            code: 'events.global_tap_failed',
+            attributes: { event },
+          })
         }
       }
     }
@@ -770,7 +952,7 @@ function createEventBusWithState(
     // event that did not opt in cannot observe this change at all.
     const publishToOtherProcesses = async (): Promise<void> => {
       await validateInvocation()
-      const crossProcessOptions = resolveCrossProcessEmitOptions(event, payload, options)
+      const crossProcessOptions = resolveCrossProcessEmitOptions(event, payload, callerOptions)
       if (
         !shouldPublishCrossProcess(event)
         || !hasTrustedTenantScope(crossProcessOptions)
@@ -780,6 +962,11 @@ function createEventBusWithState(
         await publishCrossProcessEvent(event, payload, crossProcessOptions)
       } catch (error) {
         logger.error('Cross-process publish error', { event, err: error })
+        reportTelemetryError(error, {
+          module: 'events',
+          code: 'events.cross_process_publish_failed',
+          attributes: { event },
+        })
       }
     }
 
@@ -796,7 +983,7 @@ function createEventBusWithState(
       && resolveBroadcastCoalesceIntervalMs() > 0
     if (coalesceBrowserDelivery) {
       await submitBroadcast(
-        buildBroadcastCoalesceKey(event, payload, options),
+        buildBroadcastCoalesceKey(event, payload, callerOptions),
         async () => {
           const broadcast = async () => {
             await runGlobalTaps()
@@ -819,11 +1006,11 @@ function createEventBusWithState(
     // worker, off the caller's request path (the queued enqueue below still
     // happens). Without this, a persistent emit dual-dispatches by default and
     // runs the subscriber inline in the caller's request too.
-    const enqueueOnly = Boolean(options?.persistent) && options?.deliverInline === false
+    const enqueueOnly = Boolean(callerOptions?.persistent) && callerOptions?.deliverInline === false
     // Read the mode once so the inline skip and the stamp below cannot disagree.
     const singleDelivery = isSingleDeliveryEnabled()
-    const skipPersistentInline = options?.skipPersistentSubscribersInline === true
-      || (Boolean(options?.persistent) && singleDelivery)
+    const skipPersistentInline = callerOptions?.skipPersistentSubscribersInline === true
+      || (Boolean(callerOptions?.persistent) && singleDelivery)
     let inlinePersistentFailed = false
     if (!enqueueOnly) {
       const delivered = await deliver(event, payload, subscriberOptions, skipPersistentInline, validateInvocation)
@@ -837,7 +1024,7 @@ function createEventBusWithState(
     }
 
     // If persistent, also enqueue for async processing
-    if (options?.persistent) {
+    if (callerOptions?.persistent) {
       await validateInvocation()
       const jobData: EventJobData = {
         event,
@@ -856,10 +1043,10 @@ function createEventBusWithState(
       if (isExternallyRoutedEvents()) {
         registerRoutedProducerShutdownHook()
         const producer = createRoutedQueueProducer<EventJobData>(EVENTS_QUEUE_NAME)
-        await producer.enqueue(jobData, ...(options.enqueue ? [options.enqueue] : []))
+        await producer.enqueue(jobData, ...(callerOptions.enqueue ? [callerOptions.enqueue] : []))
       } else {
         const q = getQueue()
-        await q.enqueue(jobData, ...(options.enqueue ? [options.enqueue] : []))
+        await q.enqueue(jobData, ...(callerOptions.enqueue ? [callerOptions.enqueue] : []))
       }
     }
   }

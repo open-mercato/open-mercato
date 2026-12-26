@@ -1,5 +1,6 @@
 'use client'
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useQuery } from '@tanstack/react-query'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
@@ -20,8 +21,9 @@ const EMPTY_LABELS: ReadonlyMap<string, string> = new Map()
  * all"; a run without one must not pay for the request.
  */
 export function useAgentLabels(enabled: boolean): ReadonlyMap<string, string> {
+  const scopeVersion = useOrganizationScopeVersion()
   const { data } = useQuery({
-    queryKey: ['workflow-agent-labels'],
+    queryKey: ['workflow-agent-labels', scopeVersion],
     enabled,
     staleTime: 5 * 60 * 1000,
     queryFn: async () => {

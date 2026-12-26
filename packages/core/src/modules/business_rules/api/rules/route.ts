@@ -1,17 +1,33 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runBusinessRuleWrite } from '../write'
+import {
+  resolveBusinessRulesListScope,
+  resolveRequestAuth,
+  type BusinessRulesRouteContext,
+} from '../scope'
 import { BusinessRule } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import {
-  createBusinessRuleSchema,
+  createBusinessRuleRequestSchema,
   updateBusinessRuleSchema,
   ruleTypeSchema,
 } from '../../data/validators'
+
+const optionalBooleanQuerySchema = z.preprocess((value) => {
+  if (value === undefined || value === null || value === '') return undefined
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    const parsed = parseBooleanToken(value)
+    return parsed === null ? value : parsed
+  }
+  return value
+}, z.boolean().optional())
 
 const querySchema = z.looseObject({
   id: z.uuid().optional(),
@@ -22,7 +38,7 @@ const querySchema = z.looseObject({
   ruleType: ruleTypeSchema.optional(),
   entityType: z.string().optional(),
   eventType: z.string().optional(),
-  enabled: z.coerce.boolean().optional(),
+  enabled: optionalBooleanQuerySchema,
   ruleCategory: z.string().optional(),
   sortField: z.string().optional(),
   sortDir: z.enum(['asc', 'desc']).optional().default('desc'),
@@ -75,8 +91,8 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, ctx?: BusinessRulesRouteContext) {
+  const auth = await resolveRequestAuth(req, ctx)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -102,19 +118,27 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveBusinessRulesListScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
+
   const em = container.resolve('em') as EntityManager
 
   const { id, page, pageSize, search, ruleId, ruleType, entityType, eventType, enabled, ruleCategory, sortField, sortDir } = parsed.data
 
   const filters: Record<string, any> = {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    tenantId: resolvedScope.tenantId,
     deletedAt: null,
+  }
+  if (resolvedScope.organizationFilter !== undefined) {
+    filters.organizationId = resolvedScope.organizationFilter
   }
 
   if (id) filters.id = id
   if (ruleId) filters.ruleId = { $ilike: `%${escapeLikePattern(ruleId)}%` }
-  if (search) filters.ruleName = { $ilike: `%${escapeLikePattern(search)}%` }
+  if (search) {
+    const pattern = `%${escapeLikePattern(search)}%`
+    filters.$or = [{ ruleName: { $ilike: pattern } }, { ruleId: { $ilike: pattern } }]
+  }
   if (ruleType) filters.ruleType = ruleType
   if (entityType) filters.entityType = entityType
   if (eventType) filters.eventType = eventType
@@ -134,14 +158,16 @@ export async function GET(req: Request) {
   const orderByField = sortField && sortFieldMap[sortField] ? sortFieldMap[sortField] : 'priority'
   const orderBy = { [orderByField]: sortDir, ruleId: 'asc' as const }
 
-  const [rows, count] = await em.findAndCount(
+  const [rows, count] = await findAndCountWithDecryption(
+    em,
     BusinessRule,
     filters,
     {
       limit: pageSize,
       offset: (page - 1) * pageSize,
       orderBy,
-    }
+    },
+    { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.decryptOrganizationId },
   )
 
   const items = rows.map((rule) => ({
@@ -169,16 +195,16 @@ export async function GET(req: Request) {
   return NextResponse.json({ items, total: count, totalPages })
 }
 
-export async function POST(req: Request) {
-  return runBusinessRuleWrite(req, 'business_rules.rule.create')
+export async function POST(req: Request, ctx?: BusinessRulesRouteContext) {
+  return runBusinessRuleWrite(req, 'business_rules.rule.create', undefined, ctx)
 }
 
-export async function PUT(req: Request) {
-  return runBusinessRuleWrite(req, 'business_rules.rule.update')
+export async function PUT(req: Request, ctx?: BusinessRulesRouteContext) {
+  return runBusinessRuleWrite(req, 'business_rules.rule.update', undefined, ctx)
 }
 
-export async function DELETE(req: Request) {
-  return runBusinessRuleWrite(req, 'business_rules.rule.delete')
+export async function DELETE(req: Request, ctx?: BusinessRulesRouteContext) {
+  return runBusinessRuleWrite(req, 'business_rules.rule.delete', undefined, ctx)
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -202,7 +228,7 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Creates a new business rule for the current tenant and organization.',
       requestBody: {
         contentType: 'application/json',
-        schema: createBusinessRuleSchema,
+        schema: createBusinessRuleRequestSchema,
       },
       responses: [
         {

@@ -1,4 +1,3 @@
-import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { AwilixContainer } from 'awilix'
 import { asValue } from 'awilix'
 import { getDefaultEncryptionMaps, type ModuleSubscriber } from '@open-mercato/shared/modules/registry'
@@ -466,6 +465,18 @@ async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
   })
 }
 
+function resolveBootstrapEventBusQueueStrategy(): 'local' | 'async' | undefined {
+  if (process.env.QUEUE_STRATEGY?.trim()) {
+    // Omit explicit queueStrategy when QUEUE_STRATEGY is configured so createEventBus
+    // honors isExternalQueueSelected('events') (QUEUE_STRATEGY=npm:* + QUEUE_ROUTES)
+    // and otherwise derives the stock baseline from resolveQueueStrategySetting().
+    return undefined
+  }
+  const legacyStrategy = process.env.EVENTS_STRATEGY?.trim()
+  if (legacyStrategy === 'async' || legacyStrategy === 'redis') return 'async'
+  return 'local'
+}
+
 export async function bootstrap(container: AwilixContainer) {
   await prepareCacheProviderSelection()
   await prepareSelectedRateLimitAdmissionProvider()
@@ -479,8 +490,8 @@ export async function bootstrap(container: AwilixContainer) {
   }
   container.register({ cache: asValue(cache) })
 
-  const registerEventBus = (queueStrategy: 'local' | 'async'): EventBus => {
-    const createScopedBus = createScopedEventBusFactory({ queueStrategy })
+  const registerEventBus = (queueStrategy?: 'local' | 'async'): EventBus => {
+    const createScopedBus = createScopedEventBusFactory(queueStrategy ? { queueStrategy } : {})
     container.register({
       eventBus: asScopedService((caller) => createScopedBus(
         <Value = unknown>(name: string, options?: { allowUnregistered?: boolean }) => caller.resolve<Value>(name, options),
@@ -491,8 +502,7 @@ export async function bootstrap(container: AwilixContainer) {
   }
   let definitions: EventBus
   try {
-    const strategyEnv = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
-    definitions = registerEventBus(strategyEnv === 'async' || strategyEnv === 'redis' ? 'async' : 'local')
+    definitions = registerEventBus(resolveBootstrapEventBusQueueStrategy())
   } catch (error) {
     logger.warn('Event bus initialization failed; falling back to local strategy', { err: error })
     try {
@@ -740,10 +750,10 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   const modules = getModules()
   const defaultEncryptionMaps = isTenantDataEncryptionEnabled() ? getDefaultEncryptionMaps(modules) : []
   warnUnresolvedEncryptionMapEntityIds(defaultEncryptionMaps)
-  const strategy = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
-  const createScopedBus = createScopedEventBusFactory({
-    queueStrategy: strategy === 'async' || strategy === 'redis' ? 'async' : 'local',
-  })
+  const eventBusQueueStrategy = resolveBootstrapEventBusQueueStrategy()
+  const createScopedBus = createScopedEventBusFactory(
+    eventBusQueueStrategy ? { queueStrategy: eventBusQueueStrategy } : {},
+  )
   const definitions = createScopedBus.definitions
   const subscribers = modules.flatMap((module) => (module.subscribers ?? []).map((subscriber) => ({
     ...subscriber,

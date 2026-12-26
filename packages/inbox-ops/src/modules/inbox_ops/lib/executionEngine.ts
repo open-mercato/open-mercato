@@ -134,8 +134,9 @@ export async function executeAction(
       result = await executeByType(freshAction, ctx)
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
     const statusCode = err instanceof ExecutionError ? err.statusCode : 500
+    const message = err instanceof ExecutionError && statusCode < 500 ? err.message : 'Action execution failed'
+    if (statusCode >= 500) getTelemetryRuntime()?.reportError(err, { module: 'inbox_ops', code: 'inbox_ops.execution_failed' })
 
     freshAction.status = 'failed'
     freshAction.executionError = message
@@ -278,7 +279,7 @@ export async function tryRejectAction(
   const freshAction = await findOneWithDecryption(
     em,
     InboxProposalAction,
-    { id: action.id, deletedAt: null },
+    { id: action.id, tenantId: ctx.tenantId, organizationId: ctx.organizationId, deletedAt: null },
     undefined,
     { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
   )
@@ -380,7 +381,7 @@ export async function acceptAllActions(
     }
   }
 
-  return { results, stoppedOnFailure, skipped, untouched: actions.length - results.length }
+  return { results, stoppedOnFailure, skipped, untouched: actions.length - results.length - skipped.length }
 }
 
 /**
@@ -512,6 +513,11 @@ async function resolveUnknownContactDiscrepanciesInProposal(
 
 export async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<string[]> {
   const requiredFeatures = getRequiredFeaturesForAction(action)
+  if (requiredFeatures.length === 0) {
+    const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
+    const registered = getInboxAction(action.actionType)
+    if (registered?.requiredFeature) requiredFeatures.push(registered.requiredFeature)
+  }
   if (requiredFeatures.length === 0 || requiredFeatures.some((feature) => !feature || feature.trim().length === 0)) {
     throw new ExecutionError(
       `No required feature is mapped for action type "${action.actionType}"; refusing to execute`,
@@ -585,7 +591,7 @@ async function claimActionForExecution(
       deletedAt: null, status: 'executed', executionError: action.executionError, createdEntityId: action.createdEntityId,
       ...(action.executionError === RECONCILING && { updatedAt: { $lt: staleBefore } }),
     }, { status: 'processing', updatedAt: new Date() })
-  } else if (action.status === 'processing' && isDocument) {
+  } else if (action.status === 'processing') {
     // A linked form owns the reservation until it supplies a receipt or releases
     // after a definite refusal. Its draft timestamp is not an execution lease.
     const current = await findOneWithDecryption(
@@ -594,6 +600,13 @@ async function claimActionForExecution(
       { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE }, scope,
     )
     if (!current || current.metadata?.externalReservation) return null
+    if (!isDocument) {
+      await transaction.nativeUpdate(InboxProposalAction, {
+        id: action.id, proposalId: action.proposalId, ...scope,
+        deletedAt: null, status: 'processing', updatedAt: { $lt: staleBefore },
+      }, { status: 'failed', updatedAt: new Date(), executionError: 'Review interrupted execution before retrying' })
+      return null
+    }
     claimed = await transaction.nativeUpdate(InboxProposalAction, {
       id: action.id, proposalId: action.proposalId, ...scope,
       deletedAt: null, status: 'processing', updatedAt: { $lt: staleBefore },
@@ -606,6 +619,7 @@ async function claimActionForExecution(
         proposalId: action.proposalId,
         ...scope,
         status: { $in: ACTION_EXECUTABLE_STATUSES },
+        ...(action.updatedAt && { updatedAt: action.updatedAt }),
         deletedAt: null,
       },
       {
@@ -729,9 +743,10 @@ const COMPANY_CONTACT_FEATURE = 'customers.companies.manage'
 function getRequiredFeaturesForAction(action: InboxProposalAction): string[] {
   const baseFeature = REQUIRED_FEATURES_MAP[action.actionType]
   const baseFeatures = baseFeature ? [baseFeature] : []
-  if (action.actionType !== 'create_contact') return baseFeatures
+  if (action.actionType !== 'create_contact' && action.actionType !== 'link_contact') return baseFeatures
 
   const rawPayload = (action.payload as Record<string, unknown> | null) ?? {}
-  const { type } = normalizeCommonPayloadFields(rawPayload, action.actionType)
+  const normalized = normalizeCommonPayloadFields(rawPayload, action.actionType)
+  const type = action.actionType === 'link_contact' ? normalized.contactType : normalized.type
   return type === 'company' ? [COMPANY_CONTACT_FEATURE] : baseFeatures
 }

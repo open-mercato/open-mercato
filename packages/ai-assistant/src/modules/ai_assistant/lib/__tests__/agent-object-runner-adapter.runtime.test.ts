@@ -142,7 +142,7 @@ describe('agent object runner adapter on the real runtime', () => {
     const root = createContainer({ injectionMode: InjectionMode.CLASSIC })
     register(root)
     const em = {
-      findOne: jest.fn(async (entity: unknown) => (entity === AiTenantModelAllowlist ? allowlistRow : null)),
+      findOne: jest.fn(async (entity: unknown) => (entity === AiTenantModelAllowlist && allowlistRow ? { ...allowlistRow, updatedAt: new Date() } : null)),
       find: jest.fn(async () => []),
     }
     const scope = root.createScope().register({ em: asValue(em) })

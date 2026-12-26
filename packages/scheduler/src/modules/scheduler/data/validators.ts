@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAX_CRON_EXPRESSION_LENGTH, validateCron } from '../lib/cronParser'
+import { isValidTimezone, MAX_CRON_EXPRESSION_LENGTH, MAX_TIMEZONE_LENGTH, validateCron } from '../lib/cronParser'
 import { validateInterval } from '../lib/intervalParser'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -36,6 +36,13 @@ function validateSchedulerSafeQueue(queue: string | null | undefined): boolean {
   return isSchedulerSafeQueue(queue)
 }
 
+const timezoneSchema = z
+  .string()
+  .max(MAX_TIMEZONE_LENGTH, `Timezone must be at most ${MAX_TIMEZONE_LENGTH} characters`)
+  .refine((tz) => isValidTimezone(tz), {
+    message: 'Invalid timezone. Provide a valid IANA timezone identifier (e.g., "UTC", "America/New_York").',
+  })
+
 /**
  * Base schedule fields
  */
@@ -55,7 +62,7 @@ const scheduleBaseSchema = z.object({
       MAX_CRON_EXPRESSION_LENGTH,
       `Schedule value must be at most ${MAX_CRON_EXPRESSION_LENGTH} characters`
     ),
-  timezone: z.string().default('UTC'),
+  timezone: timezoneSchema.default('UTC'),
   
   targetType: z.enum(['queue', 'command']),
   targetQueue: z.string().optional().nullable(),
@@ -107,7 +114,7 @@ export const scheduleCreateSchema = scheduleBaseSchema
   .refine(
     (data) => {
       if (data.scheduleType === 'cron') {
-        return validateCron(data.scheduleValue)
+        return validateCron(data.scheduleValue, data.timezone)
       }
       if (data.scheduleType === 'interval') {
         return validateInterval(data.scheduleValue)
@@ -186,7 +193,7 @@ export const scheduleUpdateSchema = z.object({
       `Schedule value must be at most ${MAX_CRON_EXPRESSION_LENGTH} characters`
     )
     .optional(),
-  timezone: z.string().optional(),
+  timezone: timezoneSchema.optional(),
   
   targetType: z.enum(['queue', 'command']).optional(),
   targetQueue: z.string().optional().nullable(),
@@ -215,7 +222,7 @@ export const scheduleUpdateSchema = z.object({
       // If scheduleValue is provided, validate it based on scheduleType
       if (data.scheduleValue && data.scheduleType) {
         if (data.scheduleType === 'cron') {
-          return validateCron(data.scheduleValue)
+          return validateCron(data.scheduleValue, data.timezone ?? 'UTC')
         }
         if (data.scheduleType === 'interval') {
           return validateInterval(data.scheduleValue)

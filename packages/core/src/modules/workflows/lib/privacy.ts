@@ -1,9 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { stripDeferredEnvelope } from './invoke-agent-deferred-envelope'
+import { LockMode, type EntityClass, type FilterQuery } from '@mikro-orm/core'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   getLookupValuesByKind,
+  resolveEffectiveEraseMode,
   type PrivacyCountResult,
   type PrivacyEraseBlocker,
   type PrivacyEraseOptions,
@@ -89,70 +90,74 @@ export function createWorkflowPrivacyService(em: EntityManager): WorkflowPrivacy
         }
       }
 
-      const base = scopeWhere(scope)
-      const instance = await em.findOne(WorkflowInstance, { id: instanceId, ...base })
-      if (!instance) {
-        return {
-          deleted: false,
-          counts: { instances: 0, steps: 0, branches: 0, tasks: 0, events: 0 },
-          touched: [],
+      return em.transactional(async tx => {
+        const instance = await findOneWithDecryption(tx, WorkflowInstance, {
+          id: instanceId, ...scopeWhere(scope),
+        }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
+        if (!instance) {
+          return {
+            deleted: false,
+            counts: { instances: 0, steps: 0, branches: 0, tasks: 0, events: 0 },
+            touched: [],
+          }
         }
-      }
 
-      if (!WORKFLOW_PRIVACY_TERMINAL_STATUSES.has(instance.status)) {
-        throw new Error(
-          `[workflows] Cannot delete non-terminal workflow instance "${instance.id}" (status: ${instance.status})`,
-        )
-      }
+        if (!WORKFLOW_PRIVACY_TERMINAL_STATUSES.has(instance.status)) {
+          throw new Error(
+            `[workflows] Cannot delete non-terminal workflow instance "${instance.id}" (status: ${instance.status})`,
+          )
+        }
 
-      const [events, tasks, steps, branches] = await Promise.all([
-        em.find(WorkflowEvent, { workflowInstanceId: instance.id, ...base }, { fields: ['id'] }),
-        em.find(UserTask, { workflowInstanceId: instance.id, ...base }, { fields: ['id'] }),
-        em.find(StepInstance, { workflowInstanceId: instance.id, ...base }, { fields: ['id'] }),
-        em.find(WorkflowBranchInstance, { workflowInstanceId: instance.id, ...base }, { fields: ['id'] }),
-      ])
+        const base = { tenantId: scope.tenantId, organizationId: instance.organizationId }
+        const [events, tasks, steps, branches] = await Promise.all([
+          tx.find(WorkflowEvent, { workflowInstanceId: instance.id, ...base }, { fields: ['id'] }),
+          tx.find(UserTask, { workflowInstanceId: instance.id, ...base }, { fields: ['id'] }),
+          tx.find(StepInstance, { workflowInstanceId: instance.id, ...base }, { fields: ['id'] }),
+          tx.find(WorkflowBranchInstance, { workflowInstanceId: instance.id, ...base }, { fields: ['id'] }),
+        ])
 
-      const touched: PrivacyRecordRef[] = []
-      const orgId = instance.organizationId
-      for (const evt of events) {
-        touched.push({ entityType: 'workflows:workflow_event', recordId: String(evt.id), organizationId: orgId })
-      }
-      for (const task of tasks) {
-        touched.push({ entityType: 'workflows:user_task', recordId: task.id, organizationId: orgId })
-      }
-      for (const step of steps) {
-        touched.push({ entityType: 'workflows:step_instance', recordId: step.id, organizationId: orgId })
-      }
-      for (const branch of branches) {
-        touched.push({ entityType: 'workflows:workflow_branch_instance', recordId: branch.id, organizationId: orgId })
-      }
-      touched.push({ entityType: 'workflows:workflow_instance', recordId: instance.id, organizationId: orgId })
+        const touched: PrivacyRecordRef[] = []
+        const orgId = instance.organizationId
+        for (const evt of events) {
+          touched.push({ entityType: 'workflows:workflow_event', recordId: String(evt.id), organizationId: orgId })
+        }
+        for (const task of tasks) {
+          touched.push({ entityType: 'workflows:user_task', recordId: task.id, organizationId: orgId })
+        }
+        for (const step of steps) {
+          touched.push({ entityType: 'workflows:step_instance', recordId: step.id, organizationId: orgId })
+        }
+        for (const branch of branches) {
+          touched.push({ entityType: 'workflows:workflow_branch_instance', recordId: branch.id, organizationId: orgId })
+        }
+        touched.push({ entityType: 'workflows:workflow_instance', recordId: instance.id, organizationId: orgId })
 
-      if (events.length > 0) {
-        await em.nativeDelete(WorkflowEvent, { workflowInstanceId: instance.id, ...base })
-      }
-      if (tasks.length > 0) {
-        await em.nativeDelete(UserTask, { workflowInstanceId: instance.id, ...base })
-      }
-      if (steps.length > 0) {
-        await em.nativeDelete(StepInstance, { workflowInstanceId: instance.id, ...base })
-      }
-      if (branches.length > 0) {
-        await em.nativeDelete(WorkflowBranchInstance, { workflowInstanceId: instance.id, ...base })
-      }
-      await em.nativeDelete(WorkflowInstance, { id: instance.id, ...base })
+        if (events.length > 0) {
+          await tx.nativeDelete(WorkflowEvent, { workflowInstanceId: instance.id, ...base })
+        }
+        if (tasks.length > 0) {
+          await tx.nativeDelete(UserTask, { workflowInstanceId: instance.id, ...base })
+        }
+        if (steps.length > 0) {
+          await tx.nativeDelete(StepInstance, { workflowInstanceId: instance.id, ...base })
+        }
+        if (branches.length > 0) {
+          await tx.nativeDelete(WorkflowBranchInstance, { workflowInstanceId: instance.id, ...base })
+        }
+        await tx.nativeDelete(WorkflowInstance, { id: instance.id, ...base })
 
-      return {
-        deleted: true,
-        counts: {
-          instances: 1,
-          steps: steps.length,
-          branches: branches.length,
-          tasks: tasks.length,
-          events: events.length,
-        },
-        touched,
-      }
+        return {
+          deleted: true,
+          counts: {
+            instances: 1,
+            steps: steps.length,
+            branches: branches.length,
+            tasks: tasks.length,
+            events: events.length,
+          },
+          touched,
+        }
+      })
     },
   }
 }
@@ -233,13 +238,92 @@ async function scanMatchingWorkflows(
   }, scope), (row) => match(row.workflowInstanceId, [], [row.contextNamespace]))
   await scanWorkflowRows(deadline, (cursor) => findWithDecryption(em, UserTask, { ...base, ...cursor }, {
     ...workflowPageOptions,
-    fields: ['id', 'organizationId', 'workflowInstanceId', 'assignedTo', 'claimedBy', 'completedBy', 'formData', 'entityBindings'],
-  }, scope), (row) => match(row.workflowInstanceId, [row.assignedTo, row.claimedBy, row.completedBy], [row.formData, row.entityBindings]))
+    fields: ['id', 'organizationId', 'workflowInstanceId', 'assignedTo', 'claimedBy', 'completedBy', 'reassignedBy', 'escalatedTo', 'formData', 'entityBindings', 'comments', 'reassignReason'],
+  }, scope), (row) => match(row.workflowInstanceId, [row.assignedTo, row.claimedBy, row.completedBy, row.reassignedBy, row.escalatedTo], [row.formData, row.entityBindings, row.comments, row.reassignReason]))
   await scanWorkflowRows(deadline, (cursor) => findWithDecryption(em, WorkflowEvent, { ...base, ...cursor }, {
     ...workflowPageOptions, fields: ['id', 'organizationId', 'workflowInstanceId', 'userId', 'eventData'],
   }, scope), (row) => match(row.workflowInstanceId, [row.userId], [row.eventData]))
 
   return matches
+}
+
+function workflowPrivacyTargetIds(request: PrivacyRequest): Set<string> {
+  const targetIds = new Set<string>()
+  if (request.subject && UUID_RE.test(request.subject.id)) targetIds.add(request.subject.id)
+  for (const kind of ['person_id', 'portal_user_id', 'user_id']) {
+    for (const id of getLookupValuesByKind(request.lookup, kind)) {
+      if (UUID_RE.test(id)) targetIds.add(id)
+    }
+  }
+  return targetIds
+}
+
+function redactReferences(value: unknown, ids: Set<string>): unknown {
+  if (typeof value === 'string') {
+    if (ids.has(value)) return null
+    let redacted = value
+    for (const id of ids) redacted = redacted.replaceAll(id, '[redacted]')
+    return redacted
+  }
+  if (Array.isArray(value)) return value.map(item => redactReferences(item, ids))
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactReferences(item, ids)]))
+  }
+  return value
+}
+
+// Scrub only attribution and personal references. Preserve the audit sequence,
+// unrelated participants, engine state and non-personal business data.
+async function anonymizeTerminalWorkflows(
+  em: EntityManager,
+  graph: ResolvedWorkflowGraph,
+  request: PrivacyRequest,
+  apply: boolean,
+): Promise<{ refs: PrivacyRecordRef[]; breakdown: PrivacyEraseTableBreakdown[] }> {
+  const ids = workflowPrivacyTargetIds(request)
+  const refs: PrivacyRecordRef[] = []
+  const breakdown: PrivacyEraseTableBreakdown[] = []
+  const scrub = async <T extends { id: string | bigint; organizationId: string }>(
+    entity: EntityClass<T>,
+    table: string,
+    entityType: string,
+    rows: T[],
+    fields: (keyof T)[],
+  ) => {
+    let count = 0
+    for (const snapshot of rows) {
+      const scope = { tenantId: request.scope.tenantId, organizationId: snapshot.organizationId }
+      const row = apply ? await findOneWithDecryption(em, entity, {
+        id: snapshot.id, ...scope,
+      } as FilterQuery<T>, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope) : snapshot
+      if (!row) continue
+      if (table === 'workflow_instances' && !WORKFLOW_PRIVACY_TERMINAL_STATUSES.has((row as unknown as WorkflowInstance).status)) {
+        throw new Error('[workflows] Workflow reopened during privacy operation')
+      }
+      const patch: Record<string, unknown> = {}
+      for (const field of fields) {
+        if ([...ids].some(id => jsonContainsId(row[field], id))) patch[String(field)] = redactReferences(row[field], ids)
+      }
+      if (table === 'user_tasks') {
+        if ('completedBy' in patch) patch.comments = null
+        if ('reassignedBy' in patch) patch.reassignReason = null
+      }
+      if (Object.keys(patch).length === 0) continue
+      if (apply) Object.assign(row, patch)
+      refs.push({ entityType, recordId: String(row.id), organizationId: row.organizationId })
+      count++
+    }
+    if (count) breakdown.push({ table, action: 'anonymize', count })
+  }
+  await scrub(WorkflowInstance, 'workflow_instances', 'workflows:workflow_instance', graph.instances, ['metadata', 'context'])
+  await scrub(StepInstance, 'step_instances', 'workflows:step_instance', graph.steps, ['inputData', 'outputData', 'errorData'])
+  await scrub(WorkflowBranchInstance, 'workflow_branch_instances', 'workflows:workflow_branch_instance', graph.branches, ['contextNamespace'])
+  await scrub(UserTask, 'user_tasks', 'workflows:user_task', graph.tasks, [
+    'assignedTo', 'claimedBy', 'completedBy', 'reassignedBy', 'escalatedTo', 'comments', 'reassignReason', 'formData', 'entityBindings',
+  ])
+  await scrub(WorkflowEvent, 'workflow_events', 'workflows:workflow_event', graph.events, ['userId', 'eventData'])
+  if (apply) await em.flush()
+  return { refs, breakdown }
 }
 
 export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler {
@@ -250,13 +334,7 @@ export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler
     const graph: ResolvedWorkflowGraph = { instances: [], steps: [], branches: [], tasks: [], events: [] }
     if (!request.scope.tenantId) return graph
 
-    const targetIds = new Set<string>()
-    if (request.subject && UUID_RE.test(request.subject.id)) targetIds.add(request.subject.id)
-    for (const kind of ['person_id', 'portal_user_id', 'user_id']) {
-      for (const id of getLookupValuesByKind(request.lookup, kind)) {
-        if (UUID_RE.test(id)) targetIds.add(id)
-      }
-    }
+    const targetIds = workflowPrivacyTargetIds(request)
     if (targetIds.size === 0) return graph
 
     const deadline = Date.now() + WORKFLOW_SCAN_BUDGET_MS
@@ -353,8 +431,6 @@ export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler
             status: inst.status,
             outcome: inst.outcome ?? null,
             currentStepId: inst.currentStepId,
-            context: inst.context,
-            metadata: inst.metadata ?? null,
             startedAt: toIso(inst.startedAt),
             completedAt: toIso(inst.completedAt),
             createdAt: toIso(inst.createdAt),
@@ -372,8 +448,6 @@ export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler
             stepName: step.stepName,
             stepType: step.stepType,
             status: step.status,
-            inputData: step.inputData ?? null,
-            outputData: stripDeferredEnvelope(step.outputData ?? null),
             enteredAt: toIso(step.enteredAt),
             exitedAt: toIso(step.exitedAt),
           })),
@@ -388,7 +462,6 @@ export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler
             workflowInstanceId: branch.workflowInstanceId,
             branchKey: branch.branchKey,
             status: branch.status,
-            contextNamespace: branch.contextNamespace,
           })),
         })
       }
@@ -401,10 +474,7 @@ export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler
             workflowInstanceId: task.workflowInstanceId,
             taskName: task.taskName,
             status: task.status,
-            assignedTo: task.assignedTo ?? null,
             assigneeKind: task.assigneeKind,
-            formData: task.formData ?? null,
-            comments: task.comments ?? null,
             createdAt: toIso(task.createdAt),
             completedAt: toIso(task.completedAt),
           })),
@@ -418,7 +488,6 @@ export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler
             id: String(evt.id),
             workflowInstanceId: evt.workflowInstanceId,
             eventType: evt.eventType,
-            eventData: evt.eventData,
             occurredAt: toIso(evt.occurredAt),
           })),
         })
@@ -462,6 +531,23 @@ export function createWorkflowsPrivacyHandler(em: EntityManager): PrivacyHandler
               },
             ]
           : []
+
+        if (resolveEffectiveEraseMode(opts, 'delete') === 'anonymize') {
+          const terminalGraph = {
+            instances: terminalInstances, steps: terminalSteps, branches: terminalBranches, tasks: terminalTasks, events: terminalEvents,
+          }
+          const { refs, breakdown } = opts.dryRun || blockers.length > 0
+            ? await anonymizeTerminalWorkflows(ownerEm, terminalGraph, request, false)
+            : await ownerEm.transactional(tx => anonymizeTerminalWorkflows(tx, terminalGraph, request, true))
+          if (activeInstances.length) {
+            breakdown.push({ table: 'workflow_instances', action: 'blocked', count: activeInstances.length, reason: 'open_case' })
+          }
+          const changed = blockers.length > 0 ? [] : refs
+          return {
+            deleted: 0, anonymized: changed.length, retained, touched: changed, filesToDelete: [],
+            deletedRefs: [], anonymizedRefs: changed, blockers, tableBreakdown: breakdown,
+          }
+        }
 
         const deletedRefs: PrivacyRecordRef[] = []
         const touched: PrivacyRecordRef[] = []

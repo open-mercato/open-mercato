@@ -10,7 +10,11 @@
  * Functional API (no classes) following Open Mercato conventions.
  */
 
-import { EntityManager } from '@mikro-orm/core'
+import { EntityManager, LockMode } from '@mikro-orm/core'
+import type { EntityManager as SqlEntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { excludeNonNormalTransitions } from './route-kinds'
+import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import type { AwilixContainer } from 'awilix'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -160,15 +164,26 @@ export async function completeUserTask(
   container: AwilixContainer,
   options: CompleteUserTaskOptions
 ): Promise<void> {
+  const continuation = await em.transactional(trx => completeTaskAndClaimWait(trx, container, options))
+  if (continuation) {
+    await executeWorkflow(em, container, continuation.instanceId, { userId: continuation.userId })
+  }
+}
+
+async function completeTaskAndClaimWait(
+  em: EntityManager,
+  container: AwilixContainer,
+  options: CompleteUserTaskOptions,
+): Promise<{ instanceId: string; userId: string | undefined } | void> {
   const { taskId, formData, userId, comments, decisionId, scope } = options
 
   // Fetch task
-  const task = await em.findOne(UserTask, {
+  const task = await findOneWithDecryption(em as SqlEntityManager, UserTask, {
     id: taskId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     status: { $in: ['PENDING', 'IN_PROGRESS'] },
-  })
+  }, { disableIdentityMap: true }, scope)
 
   if (!task) {
     throw new UserTaskError(
@@ -237,11 +252,11 @@ export async function completeUserTask(
 
   // Same scope the guard target is read in: an instance outside it must refuse
   // here, or its guards would see no selectors and be skipped.
-  const instance = await em.findOne(WorkflowInstance, {
+  const instance = await findOneWithDecryption(em as SqlEntityManager, WorkflowInstance, {
     id: task.workflowInstanceId,
-    tenantId: task.tenantId,
-    organizationId: task.organizationId,
-  })
+    deletedAt: null,
+    ...scope,
+  }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
   if (!instance) {
     throw new UserTaskError(
       'Workflow instance not found',
@@ -271,6 +286,22 @@ export async function completeUserTask(
     throw new TaskCompletionBlockedError(completionBlock)
   }
 
+  const stepInstance = await findOneWithDecryption(em as SqlEntityManager, StepInstance, {
+    id: task.stepInstanceId,
+    workflowInstanceId: instance.id,
+    branchInstanceId: task.branchInstanceId ?? null,
+    status: 'ACTIVE',
+    ...scope,
+  }, undefined, scope)
+  if (!stepInstance || stepInstance.stepType !== 'USER_TASK'
+      || (task.branchInstanceId ? instance.status !== 'FORKED' : instance.currentStepId !== stepInstance.stepId)) {
+    throw new CrudHttpError(409, { error: 'Task cannot be completed on this step', code: 'TASK_STEP_MISMATCH' })
+  }
+  const definition = await findDefinitionForInstance(em, instance)
+  if (!definition) {
+    throw new UserTaskError('Workflow definition not found', 'DEFINITION_NOT_FOUND', { definitionId: instance.definitionId })
+  }
+  const actorUserId = await resolveWorkflowDefinitionExecutionUserId(em as SqlEntityManager, definition, userId) ?? undefined
   const observedWait = observeInstanceWait(instance)
 
   // The chosen decision rides along inside the completion payload the task
@@ -279,6 +310,14 @@ export async function completeUserTask(
   const completionData = withRecordedDecision(formData, chosenDecision?.id)
 
   const now = new Date()
+  const completed = {
+    status: 'COMPLETED' as const,
+    formData: completionData,
+    completedBy: userId,
+    completedAt: now,
+    comments: comments || null,
+    updatedAt: now,
+  }
   const closed = await em.nativeUpdate(
     UserTask,
     {
@@ -290,14 +329,7 @@ export async function completeUserTask(
       assignedToRoles: task.assignedToRoles == null ? null : { $eq: task.assignedToRoles },
       claimedBy: task.claimedBy ?? null,
     },
-    {
-      status: 'COMPLETED',
-      formData: completionData,
-      completedBy: userId,
-      completedAt: now,
-      comments: comments || null,
-      updatedAt: now,
-    },
+    completed,
   )
 
   if (closed === 0) {
@@ -308,14 +340,7 @@ export async function completeUserTask(
     )
   }
 
-  task.status = 'COMPLETED'
-  task.formData = completionData
-  task.completedBy = userId
-  task.completedAt = now
-  task.comments = comments || null
-  task.updatedAt = now
-
-  await em.flush()
+  Object.assign(task, completed)
 
   // Branch-scoped completion: when the task belongs to a parallel branch,
   // merge form data into the branch namespace and resume just that branch.
@@ -353,10 +378,8 @@ export async function completeUserTask(
       exitOutput: { userTaskId: task.id, formData: completionData },
     })
 
-    if (resumed) {
-      await executeWorkflow(em, container, instance.id, { userId })
-    }
-    return
+    if (!resumed) throw new CrudHttpError(409, { error: 'Task branch already advanced', code: 'TASK_STEP_MISMATCH' })
+    return { instanceId: instance.id, userId: actorUserId }
   }
 
   // Merge form data into workflow context
@@ -383,34 +406,13 @@ export async function completeUserTask(
     organizationId: instance.organizationId,
   })
 
-  // Mark the step instance as completed
-  const stepInstance = await em.findOne(StepInstance, {
-    id: task.stepInstanceId,
-    status: 'ACTIVE',
-  })
+  await stepHandler.exitStep(em, stepInstance, { userTaskId: task.id, formData: completionData })
 
-  if (stepInstance) {
-    await stepHandler.exitStep(em, stepInstance, { userTaskId: task.id, formData: completionData })
-  }
-
-  // Find the next automatic transition from the current step
   const currentStepId = instance.currentStepId
-
-  // Load workflow definition to find transitions
-  const definition = await findDefinitionForInstance(em, instance)
-
-  if (!definition) {
-    throw new UserTaskError(
-      'Workflow definition not found',
-      'DEFINITION_NOT_FOUND',
-      { definitionId: instance.definitionId }
-    )
-  }
-
   const transitionContext = {
     container,
     workflowContext: instance.context,
-    userId,
+    userId: actorUserId,
   }
 
   // A decision names the route to take. It is bound to the transition's durable
@@ -421,7 +423,7 @@ export async function completeUserTask(
   // the run at a step it already completed.
   const decisionTransition = chosenDecision
     ? findTaskDecisionTransition(
-        definition.definition.transitions || [],
+        excludeNonNormalTransitions(definition.definition.transitions || []),
         chosenDecision.transitionId,
         currentStepId
       )
@@ -442,8 +444,8 @@ export async function completeUserTask(
 
   if (!targetStepId) {
     // Find automatic transitions from current step
-    const autoTransitions = (definition.definition.transitions || []).filter(
-      (t: any) => t.fromStepId === currentStepId && t.trigger === 'auto'
+    const autoTransitions = excludeNonNormalTransitions(definition.definition.transitions || []).filter(
+      t => t.fromStepId === currentStepId && t.trigger === 'auto'
     )
 
     if (autoTransitions.length === 0) {
@@ -459,18 +461,11 @@ export async function completeUserTask(
       transitionContext
     )
 
-    const firstValidTransition = validTransitions.find(t => t.isValid)
-
-    if (!firstValidTransition || !firstValidTransition.transition) {
-      // Resume workflow execution anyway, maybe conditions will be met later
-      if (instance.status === 'PAUSED') {
-        await resumeObservedInstanceWait(em, instance, observedWait)
-        return
-      }
-      instance.status = 'RUNNING'
-      await em.flush()
-      return
-    }
+    const firstValidTransition = validTransitions.find(t =>
+      t.isValid && t.transition && autoTransitions.some(route => route.transitionId === t.transition?.transitionId
+        && route.toStepId === t.transition?.toStepId)
+    )
+    if (!firstValidTransition?.transition) return
 
     targetStepId = firstValidTransition.transition.toStepId
     selectedTransition = firstValidTransition.transition
@@ -484,7 +479,9 @@ export async function completeUserTask(
   // a claim on the observed wait, so when another caller resumed the run first
   // this completion neither drives it nor publishes `resumed` a second time.
   if (instance.status === 'PAUSED') {
-    if (!(await resumeObservedInstanceWait(em, instance, observedWait))) return
+    if (!(await resumeObservedInstanceWait(em, instance, observedWait))) {
+      throw new CrudHttpError(409, { error: 'Task wait already advanced', code: 'TASK_STEP_MISMATCH' })
+    }
   }
 
   // Execute the transition to move to next step
@@ -509,7 +506,7 @@ export async function completeUserTask(
   }
 
   // Now continue workflow execution from the new step
-  await executeWorkflow(em, container, instance.id, { userId })
+  return { instanceId: instance.id, userId: actorUserId }
 }
 
 /**
@@ -573,12 +570,12 @@ export async function claimUserTask(
   scope: UserTaskScope,
   callerRoleNames: readonly string[]
 ): Promise<void> {
-  const task = await em.findOne(UserTask, {
+  const task = await findOneWithDecryption(em as SqlEntityManager, UserTask, {
     id: taskId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     status: 'PENDING',
-  })
+  }, undefined, scope)
 
   if (!task) {
     throw new UserTaskError(
@@ -651,7 +648,13 @@ export async function claimUserTask(
   )
 
   // Log event
-  const instance = await em.findOne(WorkflowInstance, { id: task.workflowInstanceId, ...scope })
+  const instance = await findOneWithDecryption(
+    em as SqlEntityManager,
+    WorkflowInstance,
+    { id: task.workflowInstanceId, ...scope, deletedAt: null },
+    undefined,
+    scope,
+  )
   if (instance) {
     await logWorkflowEvent(em, {
       workflowInstanceId: instance.id,
@@ -688,12 +691,12 @@ export async function releaseUserTask(
   userId: string,
   scope: UserTaskScope
 ): Promise<void> {
-  const task = await em.findOne(UserTask, {
+  const task = await findOneWithDecryption(em as SqlEntityManager, UserTask, {
     id: taskId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     status: 'IN_PROGRESS',
-  })
+  }, undefined, scope)
 
   if (!task) {
     throw new UserTaskError(
@@ -745,7 +748,13 @@ export async function releaseUserTask(
     scope,
   )
 
-  const instance = await em.findOne(WorkflowInstance, { id: task.workflowInstanceId, ...scope })
+  const instance = await findOneWithDecryption(
+    em as SqlEntityManager,
+    WorkflowInstance,
+    { id: task.workflowInstanceId, ...scope, deletedAt: null },
+    undefined,
+    scope,
+  )
   if (instance) {
     await logWorkflowEvent(em, {
       workflowInstanceId: instance.id,
@@ -828,11 +837,11 @@ export async function reassignUserTask(
 ): Promise<UserTask> {
   const { taskId, userId, target, reason, scope } = options
 
-  const task = await em.findOne(UserTask, {
+  const task = await findOneWithDecryption(em as SqlEntityManager, UserTask, {
     id: taskId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  }, { disableIdentityMap: true })
+  }, { disableIdentityMap: true }, scope)
 
   if (!task) {
     throw new UserTaskError('Task not found', 'TASK_NOT_FOUND', { taskId })
@@ -896,7 +905,13 @@ export async function reassignUserTask(
 
   Object.assign(task, changes)
 
-  const instance = await em.findOne(WorkflowInstance, { id: task.workflowInstanceId, ...scope })
+  const instance = await findOneWithDecryption(
+    em as SqlEntityManager,
+    WorkflowInstance,
+    { id: task.workflowInstanceId, ...scope, deletedAt: null },
+    undefined,
+    scope,
+  )
   if (instance) {
     await logWorkflowEvent(em, {
       workflowInstanceId: instance.id,

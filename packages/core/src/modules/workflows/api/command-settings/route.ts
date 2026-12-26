@@ -19,22 +19,25 @@
  * cross-tenant write primitive.
  */
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { workflowSettingsVersion, writeWorkflowSettings } from '../../lib/settings-write'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../lib/route-context'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { listWorkflowSafeCommands } from '../../lib/workflow-safe-commands'
 import {
   findUncataloguedCommandIds,
   mergeEnabledCommandIds,
+  parseStoredEnabledCommandIds,
   resolveWorkflowCommandCatalogue,
   UNSET_WORKFLOW_COMMAND_POLICY,
 } from '../../lib/workflow-command-enablement'
 import {
   readEnabledWorkflowCommandIds,
   resolveWorkflowCommandConfigService,
-  writeEnabledWorkflowCommandIds,
+  UPDATE_ENTITY_ENABLED_COMMANDS_KEY,
   type WorkflowCommandConfigService,
 } from '../../lib/workflow-command-settings'
 import {
@@ -69,8 +72,8 @@ async function resolveModuleConfigService(): Promise<WorkflowCommandConfigServic
   }
 }
 
-export async function GET(request: Request) {
-  const auth = await getAuthFromRequest(request)
+export async function GET(request: Request, context?: WorkflowRouteAuth) {
+  const auth = await workflowRouteAuth(request, context)
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -80,6 +83,7 @@ export async function GET(request: Request) {
   const catalogue = listWorkflowSafeCommands()
 
   return NextResponse.json({
+    ...await workflowSettingsVersion(moduleConfigService, auth.tenantId, UPDATE_ENTITY_ENABLED_COMMANDS_KEY),
     configured: stored !== null,
     items: resolveWorkflowCommandCatalogue(
       catalogue,
@@ -88,8 +92,8 @@ export async function GET(request: Request) {
   })
 }
 
-export async function PUT(request: Request) {
-  const auth = await getAuthFromRequest(request)
+export async function PUT(request: Request, context?: WorkflowRouteAuth) {
+  const auth = await workflowRouteAuth(request, context)
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -122,24 +126,23 @@ export async function PUT(request: Request) {
     )
   }
 
-  const moduleConfigService = await resolveModuleConfigService()
-  if (!moduleConfigService) {
-    return NextResponse.json({ error: 'Settings storage unavailable' }, { status: 503 })
-  }
-
-  const stored = await readEnabledWorkflowCommandIds(moduleConfigService, auth.tenantId)
-  const enabledCommandIds = mergeEnabledCommandIds(
-    parsed.data.enabledCommandIds,
-    stored,
-    catalogue,
+  return writeWorkflowSettings(
+    request,
+    { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId },
+    UPDATE_ENTITY_ENABLED_COMMANDS_KEY,
+    parsed.data,
+    (input, current) => {
+      const checked = putBodySchema.safeParse(input)
+      if (!checked.success || findUncataloguedCommandIds(checked.data.enabledCommandIds, catalogue).length) {
+        throw new CrudHttpError(400, { error: 'Invalid workflow-safe command list' })
+      }
+      return mergeEnabledCommandIds(checked.data.enabledCommandIds, parseStoredEnabledCommandIds(current), catalogue)
+    },
+    (value, version) => ({
+      ...version, ok: true, configured: true,
+      items: resolveWorkflowCommandCatalogue(catalogue, { enabledCommandIds: parseStoredEnabledCommandIds(value) ?? [] }),
+    }),
   )
-  await writeEnabledWorkflowCommandIds(moduleConfigService, auth.tenantId, enabledCommandIds)
-
-  return NextResponse.json({
-    ok: true,
-    configured: true,
-    items: resolveWorkflowCommandCatalogue(catalogue, { enabledCommandIds }),
-  })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -163,6 +166,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Updated enablement', schema: workflowCommandSettingsPutResponseSchema },
         { status: 400, description: 'Invalid payload or unknown command id', schema: workflowErrorSchema },
+        { status: 409, description: 'The settings were changed since they were loaded', schema: workflowErrorSchema },
         { status: 401, description: 'Missing authentication', schema: workflowErrorSchema },
         { status: 503, description: 'Settings storage unavailable', schema: workflowErrorSchema },
       ],

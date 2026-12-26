@@ -51,8 +51,9 @@ function makeEm(row: ScheduleRow | null, activeCount: number) {
 function makeCtx(em: ReturnType<typeof makeEm>): CommandRuntimeContext {
   const dataEngine = { emitOrmEntityEvent: jest.fn(), markOrmEntityChange: jest.fn() }
   return {
-    auth: { isSuperAdmin: false, tenantId: 'tenant-a', orgId: null },
-    container: { resolve: jest.fn((name: string) => (name === 'dataEngine' ? dataEngine : em)) },
+    organizationScope: { tenantId: 'tenant-a', selectedId: null, allowedIds: null, filterIds: null },
+    auth: { sub: 'operator', isSuperAdmin: false, tenantId: 'tenant-a', orgId: null },
+    container: { resolve: jest.fn((name: string) => (name === 'dataEngine' ? dataEngine : name === 'rbacService' ? { userHasAllFeatures: async () => true } : em)) },
   } as unknown as CommandRuntimeContext
 }
 

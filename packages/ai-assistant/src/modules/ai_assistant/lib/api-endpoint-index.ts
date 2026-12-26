@@ -144,13 +144,23 @@ export async function loadRichOpenApiSpec(): Promise<OpenApiDocument | null> {
   return rawSpecCache
 }
 
+async function pathExists(filePath: string): Promise<boolean> {
+  const fs = await import('node:fs/promises')
+  try {
+    await fs.access(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Load raw OpenAPI spec using the 3-tier strategy.
  */
 async function loadRawOpenApiSpec(): Promise<OpenApiDocument | null> {
   // Tier 1: Generated JSON file
   try {
-    const fs = await import('node:fs')
+    const fs = await import('node:fs/promises')
     const path = await import('node:path')
     const { findAppRoot, findAllApps } = await import('@open-mercato/shared/lib/bootstrap/appResolver')
 
@@ -159,7 +169,7 @@ async function loadRawOpenApiSpec(): Promise<OpenApiDocument | null> {
       let current = process.cwd()
       while (current !== path.dirname(current)) {
         const appsDir = path.join(current, 'apps')
-        if (fs.existsSync(appsDir)) {
+        if (await pathExists(appsDir)) {
           const apps = findAllApps(current)
           if (apps.length > 0) {
             appRoot = apps[0]
@@ -172,8 +182,8 @@ async function loadRawOpenApiSpec(): Promise<OpenApiDocument | null> {
 
     if (appRoot) {
       const jsonPath = path.join(appRoot.generatedDir, 'openapi.generated.json')
-      if (fs.existsSync(jsonPath)) {
-        const doc = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as OpenApiDocument
+      if (await pathExists(jsonPath)) {
+        const doc = JSON.parse(await fs.readFile(jsonPath, 'utf-8')) as OpenApiDocument
         logger.debug('Raw OpenAPI spec loaded from generated JSON', { jsonPath })
         return doc
       }
@@ -230,7 +240,7 @@ async function loadRawOpenApiSpec(): Promise<OpenApiDocument | null> {
  */
 async function parseApiEndpointsFromGeneratedJson(): Promise<ApiEndpoint[]> {
   try {
-    const fs = await import('node:fs')
+    const fs = await import('node:fs/promises')
     const path = await import('node:path')
     const { findAppRoot, findAllApps } = await import('@open-mercato/shared/lib/bootstrap/appResolver')
 
@@ -242,7 +252,7 @@ async function parseApiEndpointsFromGeneratedJson(): Promise<ApiEndpoint[]> {
       // Walk up until we find a directory containing 'apps' folder
       while (current !== path.dirname(current)) {
         const appsDir = path.join(current, 'apps')
-        if (fs.existsSync(appsDir)) {
+        if (await pathExists(appsDir)) {
           const apps = findAllApps(current)
           if (apps.length > 0) {
             appRoot = apps[0]
@@ -259,12 +269,12 @@ async function parseApiEndpointsFromGeneratedJson(): Promise<ApiEndpoint[]> {
     }
 
     const jsonPath = path.join(appRoot.generatedDir, 'openapi.generated.json')
-    if (!fs.existsSync(jsonPath)) {
+    if (!(await pathExists(jsonPath))) {
       logger.warn('openapi.generated.json not found - run yarn generate')
       return []
     }
 
-    const doc = JSON.parse(fs.readFileSync(jsonPath, 'utf-8')) as OpenApiDocument
+    const doc = JSON.parse(await fs.readFile(jsonPath, 'utf-8')) as OpenApiDocument
     logger.debug('Loaded OpenAPI from generated JSON', { jsonPath })
     return extractEndpoints(doc)
   } catch (error) {

@@ -1,3 +1,5 @@
+import type { EntityClass } from '@mikro-orm/core'
+import { guardInboxMutation } from '../../../../../mutation'
 import { NextResponse } from 'next/server'
 import { LockMode } from '@mikro-orm/core'
 import { z } from 'zod'
@@ -33,6 +35,11 @@ const linkedTypes: Record<string, string> = {
   create_quote: 'sales_quote',
   create_product: 'catalog_product',
 }
+const linkedEntities: Record<string, string> = {
+  sales_order: 'SalesOrder', sales_quote: 'SalesQuote', catalog_product: 'CatalogProduct',
+}
+type LinkedEntity = { id: string; organizationId: string; tenantId: string; deletedAt: Date | null }
+
 const reservationSchema = z.object({
   id: z.string().uuid(),
   userId: z.string(),
@@ -71,6 +78,8 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: `Invalid body: ${formatZodErrors(parsed.error)}` }, { status: 400 })
     }
 
+    const guard = await guardInboxMutation(req, ctx, 'inbox_proposal_action', action.id)
+    if (!guard.ok) return guard.response
     const em = ctx.em.fork()
     const input = parsed.data
     const eventId = 'inbox_ops.action.executed'
@@ -122,11 +131,23 @@ export async function PATCH(req: Request) {
       }
 
       const { createdEntityId, createdEntityType } = input
+      await ensureUserCanExecuteAction(current, ctx)
+      if (linkedTypes[current.actionType] !== createdEntityType) return conflict()
+      const linkedEntity = tryResolve<EntityClass<LinkedEntity>>(ctx.container, linkedEntities[createdEntityType])
+      if (!linkedEntity) return NextResponse.json({ error: 'Linked entity unavailable' }, { status: 503 })
+      const linked = await findOneWithDecryption(transaction, linkedEntity, {
+        ...ctx.scope, id: createdEntityId, deletedAt: null,
+      }, { fields: ['id'] }, ctx.scope)
+      if (!linked) return NextResponse.json({ error: 'Linked entity not found' }, { status: 404 })
+      const blockers = await findWithDecryption(transaction, InboxDiscrepancy, {
+        ...ctx.scope, proposalId: proposal.id, actionId: action.id, severity: 'error', resolved: false, deletedAt: null,
+      }, undefined, ctx.scope)
+      const block = getActionBlockReason(current, blockers)
+      if (block) return NextResponse.json({ error: block }, { status: 422 })
       if (current.status === 'executed' && current.createdEntityId === createdEntityId && current.createdEntityType === createdEntityType) {
         return { completed: current, reconcile: current.executionError === RETRY_RECONCILIATION }
       }
       if (!versionMatches || (input.reservationId ? !reserved : !editable)) return conflict()
-      if (reserved && linkedTypes[current.actionType] !== createdEntityType) return conflict()
       const executedAt = new Date()
       const result = {
         status: 'executed' as const, executedAt, executedByUserId: ctx.userId, createdEntityId, createdEntityType,
@@ -146,7 +167,10 @@ export async function PATCH(req: Request) {
       }, transaction)
       return { completed: { ...current, ...result }, reconcile: true }
     })
-    if (claimed instanceof Response) return claimed
+    if (claimed instanceof Response) {
+      if (claimed.ok) await guard.runAfterSuccess()
+      return claimed
+    }
     const { completed, reconcile } = claimed
     const { createdEntityId, createdEntityType, executedAt } = completed
     if (reconcile) {
@@ -171,10 +195,11 @@ export async function PATCH(req: Request) {
       }
     }
 
+    await guard.runAfterSuccess()
     const freshProposal = await findOneWithDecryption(
       em,
       InboxProposal,
-      { id: proposal.id, deletedAt: null },
+      { id: proposal.id, ...ctx.scope, deletedAt: null },
       undefined,
       ctx.scope,
     )

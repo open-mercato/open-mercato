@@ -54,6 +54,13 @@ const UPDATE_RUNTIME_TIMESTAMPS_SQL = `update scheduled_jobs
    and organization_id is not distinct from ?
    and deleted_at is null`
 
+const CLEAR_NEXT_RUN_AT_SQL = `update scheduled_jobs
+   set next_run_at = null
+ where id = ?
+   and tenant_id is not distinct from ?
+   and organization_id is not distinct from ?
+   and deleted_at is null`
+
 export type ScheduleScopeTarget = {
   id: string
   tenantId?: string | null
@@ -92,6 +99,22 @@ export async function recordScheduleRuntimeTimestamps(
   await em.getConnection().execute(
     UPDATE_RUNTIME_TIMESTAMPS_SQL,
     [lastRunAt, nextRunAt, schedule.id, schedule.tenantId ?? null, schedule.organizationId ?? null],
+    'run',
+  )
+}
+
+/**
+ * Clears `next_run_at` to `null` via a scoped parameterized SQL column update
+ * without mutating `scheduled_jobs.updated_at`. Used to quarantine uncalculatable
+ * persisted rows so they cannot starve healthy due schedules.
+ */
+export async function clearScheduleNextRunAt(
+  em: EntityManager,
+  schedule: ScheduleScopeTarget,
+): Promise<void> {
+  await em.getConnection().execute(
+    CLEAR_NEXT_RUN_AT_SQL,
+    [schedule.id, schedule.tenantId ?? null, schedule.organizationId ?? null],
     'run',
   )
 }

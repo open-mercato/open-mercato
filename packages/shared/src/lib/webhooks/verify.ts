@@ -38,7 +38,12 @@ export function verifyWebhookSignature(
   const providedSignatures = signatureHeader.split(' ')
 
   for (let keyIndex = 0; keyIndex < secrets.length; keyIndex++) {
-    const key = parseWebhookSecret(secrets[keyIndex])
+    const secret = secrets[keyIndex]
+    if (typeof secret !== 'string' || secret.trim().length === 0) continue
+
+    const key = parseWebhookSecret(secret)
+    if (key.length === 0) continue
+
     const expectedSig = createHmac('sha256', key)
       .update(signedContent)
       .digest('base64')

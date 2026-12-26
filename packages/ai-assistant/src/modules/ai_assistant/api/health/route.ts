@@ -32,14 +32,20 @@ export async function GET(req: NextRequest) {
 
   try {
     const health = await handleOpenCodeHealth()
-    return NextResponse.json(health)
+    return NextResponse.json({
+      status: health.status,
+      opencode: health.opencode ? { healthy: health.opencode.healthy } : undefined,
+      mcp: Object.fromEntries(Object.entries(health.mcp ?? {}).map(([name, value]) => [name, { status: value.status }])),
+      mcpHealth: health.mcpHealth ? { healthy: health.mcpHealth.healthy, tools: health.mcpHealth.tools } : undefined,
+      search: health.search ? { available: health.search.available, driver: health.search.driver } : undefined,
+    })
   } catch (error) {
     logger.error('AI Health — Error', { err: error })
     return toRouteErrorResponse(error, {
       request: req,
       module: 'ai_assistant',
       code: 'ai_assistant.health_failed',
-      body: (message) => ({ error: 'Failed to check health', message }),
+      body: () => ({ error: 'Failed to check health', message: 'Internal server error' }),
     })
   }
 }

@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('scheduler').child({ component: 'local' })
 
@@ -65,6 +66,11 @@ export class LocalLockStrategy {
         })
       } catch (error) {
         logger.error('Failed to acquire lock', { lockKey: key, err: error })
+        reportTelemetryError(error, {
+          module: 'scheduler',
+          code: 'scheduler.local_lock_failed',
+          attributes: { lockKey: key },
+        })
         return { acquired: false }
       }
 

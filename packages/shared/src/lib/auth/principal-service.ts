@@ -61,6 +61,12 @@ export type IssueOneTimeApiKeyInput = {
   organizationId: string | null
   roles: readonly string[]
   expiresAt?: Date | null
+  /**
+   * Optional acting user ID to bind the delegated key to. When provided,
+   * `RbacService.limitDelegatedKeyAcl` intersects the key's role ACL with the
+   * user's live `UserAcl` (including feature narrowing and organization scope).
+   */
+  sessionUserId?: string | null
 }
 
 /**
