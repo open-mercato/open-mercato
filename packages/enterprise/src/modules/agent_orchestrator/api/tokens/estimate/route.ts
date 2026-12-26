@@ -5,6 +5,7 @@ import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/a
 import { countTokens, TOKEN_ENCODING } from '@open-mercato/shared/lib/ai/token-count'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { enforceIpRateLimit, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['agent_orchestrator.agents.view'] },
@@ -13,6 +14,9 @@ export const metadata = {
 // Guard against pathological payloads. Keeps synchronous estimation fast even
 // under repeated worst-case inputs while covering realistic prompts and agent files.
 const MAX_TEXT_LENGTH = 20_000
+// Cap raw JSON bytes before JSON.parse() so multi-megabyte bodies cannot exhaust memory/CPU.
+// 256 KiB comfortably fits any 20,000-char string (even 100% \uXXXX-escaped = 120 KiB + wrapper).
+const MAX_REQUEST_BODY_BYTES = 256 * 1024
 
 const TOKEN_ESTIMATE_RATE_LIMIT_DEFAULTS = {
   points: 30,
@@ -30,21 +34,35 @@ export async function POST(req: Request, ctx: HandlerContext = {}) {
   const auth = 'auth' in ctx ? (ctx.auth ?? null) : await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const actorKey = auth.sub || auth.userId || 'unknown'
+  const actorTenantId =
+    typeof auth.actorTenantId === 'string' && auth.actorTenantId.trim().length > 0
+      ? auth.actorTenantId.trim()
+      : (auth.tenantId?.trim() || 'no-tenant')
+  const actorKey = auth.sub?.trim() || auth.userId?.trim() || 'unknown'
   const rateLimited = await enforceIpRateLimit(
     req,
     readEndpointRateLimitConfig('AGENT_ORCH_TOKEN_ESTIMATE', TOKEN_ESTIMATE_RATE_LIMIT_DEFAULTS),
     {
-      key: `${auth.tenantId ?? 'no-tenant'}:${actorKey}`,
+      key: `${actorTenantId}:${actorKey}`,
       telemetryModule: 'agent_orchestrator',
       telemetryCode: 'agent_orchestrator.token_estimate_rate_limit_unavailable',
     },
   )
   if (rateLimited) return rateLimited
 
+  let rawBody: string
+  try {
+    rawBody = await readBoundedRequestBody(req, { maxBytes: MAX_REQUEST_BODY_BYTES })
+  } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) {
+      return NextResponse.json({ error: 'Text is too long to estimate' }, { status: 413 })
+    }
+    throw error
+  }
+
   let body: unknown
   try {
-    body = await req.json()
+    body = JSON.parse(rawBody)
   } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }

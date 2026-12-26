@@ -99,9 +99,15 @@ describe('POST /api/agent_orchestrator/tokens/estimate', () => {
     const overLimit = await POST(makeRequest({ text: 'a'.repeat(20_001) }), { auth: makeAuth() })
     expect(overLimit.status).toBe(413)
     expect(await overLimit.json()).toEqual({ error: 'Text is too long to estimate' })
+
+    // Raw JSON body > 256 KiB is rejected before JSON.parse even if `text` itself is short.
+    const paddedRawBody = `{"text":"ok"${' '.repeat(260 * 1024)}}`
+    const overRawLimit = await POST(makeRequest(null, paddedRawBody), { auth: makeAuth() })
+    expect(overRawLimit.status).toBe(413)
+    expect(await overRawLimit.json()).toEqual({ error: 'Text is too long to estimate' })
   })
 
-  it('enforces per-user rate limiting with isolated buckets per user and tenant', async () => {
+  it('enforces per-user rate limiting with isolated buckets per user and pins actorTenantId', async () => {
     process.env.RATE_LIMIT_AGENT_ORCH_TOKEN_ESTIMATE_POINTS = '2'
     process.env.RATE_LIMIT_AGENT_ORCH_TOKEN_ESTIMATE_DURATION = '60'
     const limiter = new RateLimiterService({
@@ -112,12 +118,14 @@ describe('POST /api/agent_orchestrator/tokens/estimate', () => {
     })
     setRateLimiterResolver(() => limiter)
 
-    const userA = makeAuth({ sub: 'user-a', tenantId: 'tenant-1' })
-    const userB = makeAuth({ sub: 'user-b', tenantId: 'tenant-1' })
-    const userAOtherTenant = makeAuth({ sub: 'user-a', tenantId: 'tenant-2' })
+    const userA = makeAuth({ sub: 'user-a', tenantId: 'tenant-1', actorTenantId: 'tenant-1' })
+    const userARotatedSelectedTenant = makeAuth({ sub: 'user-a', tenantId: 'tenant-999', actorTenantId: 'tenant-1' })
+    const userB = makeAuth({ sub: 'user-b', tenantId: 'tenant-1', actorTenantId: 'tenant-1' })
+    const userAOtherTenant = makeAuth({ sub: 'user-a', tenantId: 'tenant-2', actorTenantId: 'tenant-2' })
 
     expect((await POST(makeRequest({ text: 'one' }), { auth: userA })).status).toBe(200)
-    expect((await POST(makeRequest({ text: 'two' }), { auth: userA })).status).toBe(200)
+    // Rotating selected tenantId while actorTenantId is unchanged still consumes the same bucket.
+    expect((await POST(makeRequest({ text: 'two' }), { auth: userARotatedSelectedTenant })).status).toBe(200)
 
     // Rate limit runs before body validation, so even an oversized payload gets 429 once exhausted.
     const limited = await POST(makeRequest({ text: 'a'.repeat(25_000) }), { auth: userA })
@@ -128,7 +136,7 @@ describe('POST /api/agent_orchestrator/tokens/estimate', () => {
 
     // Another user in the same tenant keeps their own quota.
     expect((await POST(makeRequest({ text: 'hello' }), { auth: userB })).status).toBe(200)
-    // Same subject in a different tenant keeps a separate bucket.
+    // Same subject in a different home tenant keeps a separate bucket.
     expect((await POST(makeRequest({ text: 'hello' }), { auth: userAOtherTenant })).status).toBe(200)
   })
 
