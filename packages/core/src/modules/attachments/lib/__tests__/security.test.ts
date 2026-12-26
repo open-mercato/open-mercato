@@ -33,6 +33,8 @@ describe('hasDangerousExecutableExtension', () => {
   it('flags files that hide an executable segment before a seemingly safe extension', () => {
     expect(hasDangerousExecutableExtension('report.exe.pdf')).toBe(true)
     expect(hasDangerousExecutableExtension('archive.bat.zip')).toBe(true)
+    expect(hasDangerousExecutableExtension('archive.mjs.pdf')).toBe(true)
+    expect(hasDangerousExecutableExtension('bundle.cjs.txt')).toBe(true)
   })
 
   it('does not flag legitimate filenames', () => {

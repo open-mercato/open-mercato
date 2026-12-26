@@ -1046,7 +1046,7 @@ describe('storage-providers HTTP API routes', () => {
       expect(pubRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
       expect(pubRes.headers.get('x-content-type-options')).toBe('nosniff')
 
-      // Tampering with the unsigned URL slug cannot spoof an inline image Content-Type
+      // Tampering with the unsigned URL slug cannot spoof an inline image Content-Type or filename
       const spoofedSlugRes = await getPublicObject(
         new Request(`http://localhost/api/storage-providers/public/${token}/spoofed.png`),
         { params: { token, slug: 'spoofed.png' } },
@@ -1054,6 +1054,8 @@ describe('storage-providers HTTP API routes', () => {
       expect(spoofedSlugRes.status).toBe(200)
       expect(spoofedSlugRes.headers.get('content-type')).toBe('application/octet-stream')
       expect(spoofedSlugRes.headers.get('content-disposition')).toMatch(/^attachment;/)
+      expect(spoofedSlugRes.headers.get('content-disposition')).toContain('payload.dat')
+      expect(spoofedSlugRes.headers.get('content-disposition')).not.toContain('spoofed.png')
       expect(spoofedSlugRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
     })
 
@@ -1127,6 +1129,147 @@ describe('storage-providers HTTP API routes', () => {
       expect(streamedRes.headers.get('content-type')).toBe('application/octet-stream')
       expect(streamedRes.headers.get('content-disposition')).toMatch(/^attachment;/)
       expect(streamedRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    })
+
+    it('blocks >180-char filenames whose truncated prefix ends in an executable or active extension', async () => {
+      const payloads = [
+        `${'a'.repeat(176)}.mjs_ok`,
+        `${'a'.repeat(176)}.cjs_ok`,
+        `${'a'.repeat(176)}.exe_ok`,
+        `${'a'.repeat(175)}.html_ok`,
+        `${'a'.repeat(176)}.svg_ok`,
+      ]
+      for (const fileName of payloads) {
+        const form = new FormData()
+        form.append('namespace', 'exports')
+        form.append('visibility', 'public')
+        form.append('file', new File([Buffer.from('payload')], fileName, { type: 'text/plain' }))
+        const uploadRes = await postObject(
+          new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: form }),
+          { params: { provider: 'local' } },
+        )
+        expect(uploadRes.status).toBe(400)
+
+        const signedRes = await postSignedUrl(
+          new Request('http://localhost/api/storage-providers/s3/objects/signed-url', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ operation: 'upload', namespace: 'exports', fileName, size: 7 }),
+          }),
+          { params: { provider: 's3' } },
+        )
+        expect(signedRes.status).toBe(400)
+      }
+    })
+
+    it('rejects .mjs/.cjs reservations on PUT signed-upload and releases quota', async () => {
+      for (const fileName of ['lib.mjs', 'mod.cjs']) {
+        mockQuotaService.release.mockClear()
+        mockQuotaService.claimPendingByUploadTokenHash.mockResolvedValueOnce({
+          id: 'res-js',
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          reservedBytes: 32,
+          actualBytes: null,
+          status: 'storing',
+          source: 'storage_service',
+          storageDriver: 's3',
+          partitionCode: 'exports',
+          storagePath: `exports/org_${ORG_ID}/tenant_${TENANT_ID}/${fileName}`,
+          leaseToken: 'lease-js',
+          uploadTokenHash: 'hash',
+          expiresAt: new Date(Date.now() + 60_000),
+        })
+        const putRes = await putSignedUpload(
+          new Request('http://localhost/api/storage-providers/s3/objects/signed-upload/tok-js', {
+            method: 'PUT',
+            headers: { 'content-type': 'text/javascript' },
+            body: Buffer.from('export const x = 1'),
+          }),
+          { params: { provider: 's3', token: 'tok-js' } },
+        )
+        expect(putRes.status).toBe(400)
+        expect(mockQuotaService.release).toHaveBeenCalledWith('res-js', 'lease-js')
+      }
+    })
+
+    it('validates public-url fileName overrides and classifies MIME from the stored object key', async () => {
+      const form = new FormData()
+      form.append('namespace', 'exports')
+      form.append('visibility', 'public')
+      form.append('file', new File([Buffer.from('not-an-image')], 'payload.dat', { type: 'text/javascript' }))
+      const uploadRes = await postObject(
+        new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: form }),
+        { params: { provider: 'local' } },
+      )
+      expect(uploadRes.status).toBe(201)
+      const uploaded = await uploadRes.json()
+      expect(uploaded.contentType).toBe('application/octet-stream')
+      expect(localDriver.storeMap.get(uploaded.key)?.contentType).toBe('application/octet-stream')
+
+      for (const badName of ['lib.mjs', 'mod.cjs', 'setup.exe', 'phish.html', `${'a'.repeat(176)}.mjs_ok`]) {
+        const badRes = await postPublicUrl(
+          new Request('http://localhost/api/storage-providers/local/objects/public-url', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: uploaded.key, fileName: badName }),
+          }),
+          { params: { provider: 'local' } },
+        )
+        expect(badRes.status).toBe(400)
+      }
+
+      // Even if a benign .png display name is requested on a .dat object, stored key determines MIME
+      const pngOverrideRes = await postPublicUrl(
+        new Request('http://localhost/api/storage-providers/local/objects/public-url', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key: uploaded.key, fileName: 'spoof.png' }),
+        }),
+        { params: { provider: 'local' } },
+      )
+      expect(pngOverrideRes.status).toBe(200)
+      const { url: overrideUrl } = await pngOverrideRes.json()
+      const [, , , , overrideToken, overrideSlug] = overrideUrl.split('/')
+      const served = await getPublicObject(
+        new Request(`http://localhost${overrideUrl}`),
+        { params: { token: overrideToken, slug: overrideSlug } },
+      )
+      expect(served.status).toBe(200)
+      expect(served.headers.get('content-type')).toBe('application/octet-stream')
+      expect(served.headers.get('content-disposition')).toMatch(/^attachment;/)
+      expect(served.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    })
+
+    it('clamps non-inline contentType on signed download URLs to application/octet-stream', async () => {
+      const getSignedUrlSpy = jest.spyOn(remoteDriver, 'getSignedUrl')
+      const key = `exports/org_${ORG_ID}/tenant_${TENANT_ID}/payload.dat`
+
+      const jsRes = await postSignedUrl(
+        new Request('http://localhost/api/storage-providers/s3/objects/signed-url', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ operation: 'download', key, contentType: 'text/javascript' }),
+        }),
+        { params: { provider: 's3' } },
+      )
+      expect(jsRes.status).toBe(200)
+      expect(getSignedUrlSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ contentType: 'application/octet-stream' }),
+      )
+
+      const imgRes = await postSignedUrl(
+        new Request('http://localhost/api/storage-providers/s3/objects/signed-url', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ operation: 'download', key, contentType: 'image/png' }),
+        }),
+        { params: { provider: 's3' } },
+      )
+      expect(imgRes.status).toBe(200)
+      expect(getSignedUrlSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ contentType: 'image/png' }),
+      )
     })
   })
 })

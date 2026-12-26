@@ -90,8 +90,9 @@ export async function GET(_req: Request, ctx: RouteContext) {
     const namespace = orgIdx >= 1 ? segments[orgIdx - 1] : 'public'
 
     const { buffer, contentType } = await driver.read(namespace, payload.k)
-    const fileName = payload.n || path.posix.basename(payload.k) || slug
-    const safeMimeType = detectAttachmentMimeType(buffer, fileName, contentType ?? payload.c ?? null)
+    const storedKeyFileName = path.posix.basename(payload.k)
+    const fileName = payload.n || storedKeyFileName || slug
+    const safeMimeType = detectAttachmentMimeType(buffer, storedKeyFileName, contentType ?? payload.c ?? null)
     const renderInline = canRenderInlineAttachment(safeMimeType)
     const disposition: 'inline' | 'attachment' = renderInline ? 'inline' : 'attachment'
     const responseContentType = renderInline ? safeMimeType : 'application/octet-stream'
