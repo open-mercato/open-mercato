@@ -973,4 +973,303 @@ describe('storage-providers HTTP API routes', () => {
       expect(remoteDriver.storeMap.has(normalKey)).toBe(false)
     })
   })
+
+  describe('Safe Content-Type & sandbox CSP on storage-provider reads (#13959)', () => {
+    const VALID_PNG_BYTES = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ])
+
+    it('rejects .mjs and .cjs uploads on direct upload and signed-url endpoints', async () => {
+      for (const fileName of ['lib.mjs', 'mod.cjs']) {
+        const form = new FormData()
+        form.append('namespace', 'exports')
+        form.append('visibility', 'public')
+        form.append('file', new File([Buffer.from('export const x = 1')], fileName, { type: 'text/javascript' }))
+        const uploadRes = await postObject(
+          new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: form }),
+          { params: { provider: 'local' } },
+        )
+        expect(uploadRes.status).toBe(400)
+
+        const signedRes = await postSignedUrl(
+          new Request('http://localhost/api/storage-providers/s3/objects/signed-url', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ operation: 'upload', namespace: 'exports', fileName, size: 18 }),
+          }),
+          { params: { provider: 's3' } },
+        )
+        expect(signedRes.status).toBe(400)
+      }
+    })
+
+    it('serves non-inline public objects (including pre-existing JS/text) as application/octet-stream with sandbox CSP', async () => {
+      const legacyJsKey = `public/exports/org_${ORG_ID}/tenant_${TENANT_ID}/lib.mjs`
+      localDriver.storeMap.set(legacyJsKey, {
+        buffer: Buffer.from('console.log("hi")'),
+        contentType: 'text/javascript',
+      })
+      const legacyToken = signStoragePublicToken(
+        { p: 'local', k: legacyJsKey, t: TENANT_ID, o: ORG_ID, c: 'text/javascript', n: 'lib.mjs' },
+        process.env,
+      )
+      const legacyRes = await getPublicObject(
+        new Request(`http://localhost/api/storage-providers/public/${legacyToken}/lib.mjs`),
+        { params: { token: legacyToken, slug: 'lib.mjs' } },
+      )
+      expect(legacyRes.status).toBe(200)
+      expect(legacyRes.headers.get('content-type')).toBe('application/octet-stream')
+      expect(legacyRes.headers.get('content-disposition')).toMatch(/^attachment;/)
+      expect(legacyRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+      expect(legacyRes.headers.get('x-content-type-options')).toBe('nosniff')
+
+      const form = new FormData()
+      form.append('namespace', 'exports')
+      form.append('visibility', 'public')
+      form.append('file', new File([Buffer.from('export default 1')], 'payload.dat', { type: 'text/javascript' }))
+      const uploadRes = await postObject(
+        new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: form }),
+        { params: { provider: 'local' } },
+      )
+      expect(uploadRes.status).toBe(201)
+      const uploaded = await uploadRes.json()
+      const [, , , , token, slug] = uploaded.publicUrl.split('/')
+
+      const pubRes = await getPublicObject(
+        new Request(`http://localhost${uploaded.publicUrl}`),
+        { params: { token, slug } },
+      )
+      expect(pubRes.status).toBe(200)
+      expect(pubRes.headers.get('content-type')).toBe('application/octet-stream')
+      expect(pubRes.headers.get('content-disposition')).toMatch(/^attachment;/)
+      expect(pubRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+      expect(pubRes.headers.get('x-content-type-options')).toBe('nosniff')
+
+      // Tampering with the unsigned URL slug cannot spoof an inline image Content-Type or filename
+      const spoofedSlugRes = await getPublicObject(
+        new Request(`http://localhost/api/storage-providers/public/${token}/spoofed.png`),
+        { params: { token, slug: 'spoofed.png' } },
+      )
+      expect(spoofedSlugRes.status).toBe(200)
+      expect(spoofedSlugRes.headers.get('content-type')).toBe('application/octet-stream')
+      expect(spoofedSlugRes.headers.get('content-disposition')).toMatch(/^attachment;/)
+      expect(spoofedSlugRes.headers.get('content-disposition')).toContain('payload.dat')
+      expect(spoofedSlugRes.headers.get('content-disposition')).not.toContain('spoofed.png')
+      expect(spoofedSlugRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    })
+
+    it('still renders safe inline images publicly with sandbox CSP', async () => {
+      const form = new FormData()
+      form.append('namespace', 'avatars')
+      form.append('visibility', 'public')
+      form.append('file', new File([VALID_PNG_BYTES], 'banner.png', { type: 'image/png' }))
+      const uploadRes = await postObject(
+        new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: form }),
+        { params: { provider: 'local' } },
+      )
+      expect(uploadRes.status).toBe(201)
+      const uploaded = await uploadRes.json()
+      const [, , , , token, slug] = uploaded.publicUrl.split('/')
+
+      const pubRes = await getPublicObject(
+        new Request(`http://localhost${uploaded.publicUrl}`),
+        { params: { token, slug } },
+      )
+      expect(pubRes.status).toBe(200)
+      expect(pubRes.headers.get('content-type')).toBe('image/png')
+      expect(pubRes.headers.get('content-disposition')).toMatch(/^inline;/)
+      expect(pubRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+      expect(pubRes.headers.get('x-content-type-options')).toBe('nosniff')
+    })
+
+    it('clamps non-inline types to application/octet-stream and sets sandbox CSP on authenticated downloads', async () => {
+      const scriptKey = `exports/org_${ORG_ID}/tenant_${TENANT_ID}/payload.dat`
+      localDriver.storeMap.set(scriptKey, {
+        buffer: Buffer.from('console.log(1)'),
+        contentType: 'text/javascript',
+      })
+      const inlineAttempt = await downloadObject(
+        new Request(`http://localhost/api/storage-providers/local/objects/download?key=${encodeURIComponent(scriptKey)}&download=0`),
+        { params: { provider: 'local' } },
+      )
+      expect(inlineAttempt.status).toBe(200)
+      expect(inlineAttempt.headers.get('content-type')).toBe('application/octet-stream')
+      expect(inlineAttempt.headers.get('content-disposition')).toMatch(/^attachment;/)
+      expect(inlineAttempt.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+      expect(inlineAttempt.headers.get('x-content-type-options')).toBe('nosniff')
+
+      const pngKey = `exports/org_${ORG_ID}/tenant_${TENANT_ID}/photo.png`
+      localDriver.storeMap.set(pngKey, { buffer: VALID_PNG_BYTES, contentType: 'image/png' })
+      const inlinePng = await downloadObject(
+        new Request(`http://localhost/api/storage-providers/local/objects/download?key=${encodeURIComponent(pngKey)}&download=0`),
+        { params: { provider: 'local' } },
+      )
+      expect(inlinePng.status).toBe(200)
+      expect(inlinePng.headers.get('content-type')).toBe('image/png')
+      expect(inlinePng.headers.get('content-disposition')).toMatch(/^inline;/)
+      expect(inlinePng.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+
+      const forcedDownloadPng = await downloadObject(
+        new Request(`http://localhost/api/storage-providers/local/objects/download?key=${encodeURIComponent(pngKey)}&download=1`),
+        { params: { provider: 'local' } },
+      )
+      expect(forcedDownloadPng.status).toBe(200)
+      expect(forcedDownloadPng.headers.get('content-type')).toBe('application/octet-stream')
+      expect(forcedDownloadPng.headers.get('content-disposition')).toMatch(/^attachment;/)
+      expect(forcedDownloadPng.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+
+      const streamedKey = `exports/org_${ORG_ID}/tenant_${TENANT_ID}/stream.dat`
+      remoteDriver.storeMap.set(streamedKey, { buffer: Buffer.from('streamed'), contentType: 'text/javascript' })
+      const streamedRes = await downloadObject(
+        new Request(`http://localhost/api/storage-providers/s3/objects/download?key=${encodeURIComponent(streamedKey)}`),
+        { params: { provider: 's3' } },
+      )
+      expect(streamedRes.status).toBe(200)
+      expect(streamedRes.headers.get('content-type')).toBe('application/octet-stream')
+      expect(streamedRes.headers.get('content-disposition')).toMatch(/^attachment;/)
+      expect(streamedRes.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    })
+
+    it('blocks >180-char filenames whose truncated prefix ends in an executable or active extension', async () => {
+      const payloads = [
+        `${'a'.repeat(176)}.mjs_ok`,
+        `${'a'.repeat(176)}.cjs_ok`,
+        `${'a'.repeat(176)}.exe_ok`,
+        `${'a'.repeat(175)}.html_ok`,
+        `${'a'.repeat(176)}.svg_ok`,
+      ]
+      for (const fileName of payloads) {
+        const form = new FormData()
+        form.append('namespace', 'exports')
+        form.append('visibility', 'public')
+        form.append('file', new File([Buffer.from('payload')], fileName, { type: 'text/plain' }))
+        const uploadRes = await postObject(
+          new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: form }),
+          { params: { provider: 'local' } },
+        )
+        expect(uploadRes.status).toBe(400)
+
+        const signedRes = await postSignedUrl(
+          new Request('http://localhost/api/storage-providers/s3/objects/signed-url', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ operation: 'upload', namespace: 'exports', fileName, size: 7 }),
+          }),
+          { params: { provider: 's3' } },
+        )
+        expect(signedRes.status).toBe(400)
+      }
+    })
+
+    it('rejects .mjs/.cjs reservations on PUT signed-upload and releases quota', async () => {
+      for (const fileName of ['lib.mjs', 'mod.cjs']) {
+        mockQuotaService.release.mockClear()
+        mockQuotaService.claimPendingByUploadTokenHash.mockResolvedValueOnce({
+          id: 'res-js',
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          reservedBytes: 32,
+          actualBytes: null,
+          status: 'storing',
+          source: 'storage_service',
+          storageDriver: 's3',
+          partitionCode: 'exports',
+          storagePath: `exports/org_${ORG_ID}/tenant_${TENANT_ID}/${fileName}`,
+          leaseToken: 'lease-js',
+          uploadTokenHash: 'hash',
+          expiresAt: new Date(Date.now() + 60_000),
+        })
+        const putRes = await putSignedUpload(
+          new Request('http://localhost/api/storage-providers/s3/objects/signed-upload/tok-js', {
+            method: 'PUT',
+            headers: { 'content-type': 'text/javascript' },
+            body: Buffer.from('export const x = 1'),
+          }),
+          { params: { provider: 's3', token: 'tok-js' } },
+        )
+        expect(putRes.status).toBe(400)
+        expect(mockQuotaService.release).toHaveBeenCalledWith('res-js', 'lease-js')
+      }
+    })
+
+    it('validates public-url fileName overrides and classifies MIME from the stored object key', async () => {
+      const form = new FormData()
+      form.append('namespace', 'exports')
+      form.append('visibility', 'public')
+      form.append('file', new File([Buffer.from('not-an-image')], 'payload.dat', { type: 'text/javascript' }))
+      const uploadRes = await postObject(
+        new Request('http://localhost/api/storage-providers/local/objects', { method: 'POST', body: form }),
+        { params: { provider: 'local' } },
+      )
+      expect(uploadRes.status).toBe(201)
+      const uploaded = await uploadRes.json()
+      expect(uploaded.contentType).toBe('application/octet-stream')
+      expect(localDriver.storeMap.get(uploaded.key)?.contentType).toBe('application/octet-stream')
+
+      for (const badName of ['lib.mjs', 'mod.cjs', 'setup.exe', 'phish.html', `${'a'.repeat(176)}.mjs_ok`]) {
+        const badRes = await postPublicUrl(
+          new Request('http://localhost/api/storage-providers/local/objects/public-url', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: uploaded.key, fileName: badName }),
+          }),
+          { params: { provider: 'local' } },
+        )
+        expect(badRes.status).toBe(400)
+      }
+
+      // Even if a benign .png display name is requested on a .dat object, stored key determines MIME
+      const pngOverrideRes = await postPublicUrl(
+        new Request('http://localhost/api/storage-providers/local/objects/public-url', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key: uploaded.key, fileName: 'spoof.png' }),
+        }),
+        { params: { provider: 'local' } },
+      )
+      expect(pngOverrideRes.status).toBe(200)
+      const { url: overrideUrl } = await pngOverrideRes.json()
+      const [, , , , overrideToken, overrideSlug] = overrideUrl.split('/')
+      const served = await getPublicObject(
+        new Request(`http://localhost${overrideUrl}`),
+        { params: { token: overrideToken, slug: overrideSlug } },
+      )
+      expect(served.status).toBe(200)
+      expect(served.headers.get('content-type')).toBe('application/octet-stream')
+      expect(served.headers.get('content-disposition')).toMatch(/^attachment;/)
+      expect(served.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    })
+
+    it('clamps non-inline contentType on signed download URLs to application/octet-stream', async () => {
+      const getSignedUrlSpy = jest.spyOn(remoteDriver, 'getSignedUrl')
+      const key = `exports/org_${ORG_ID}/tenant_${TENANT_ID}/payload.dat`
+
+      const jsRes = await postSignedUrl(
+        new Request('http://localhost/api/storage-providers/s3/objects/signed-url', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ operation: 'download', key, contentType: 'text/javascript' }),
+        }),
+        { params: { provider: 's3' } },
+      )
+      expect(jsRes.status).toBe(200)
+      expect(getSignedUrlSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ contentType: 'application/octet-stream' }),
+      )
+
+      const imgRes = await postSignedUrl(
+        new Request('http://localhost/api/storage-providers/s3/objects/signed-url', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ operation: 'download', key, contentType: 'image/png' }),
+        }),
+        { params: { provider: 's3' } },
+      )
+      expect(imgRes.status).toBe(200)
+      expect(getSignedUrlSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ contentType: 'image/png' }),
+      )
+    })
+  })
 })

@@ -14,6 +14,7 @@ import {
 } from '@open-mercato/shared/lib/storage/storage-service'
 import type { AttachmentQuotaService } from '../../../../../../lib/quota-service'
 import {
+  canRenderInlineAttachment,
   detectAttachmentMimeType,
   hasDangerousExecutableExtension,
   isActiveContentAttachment,
@@ -122,14 +123,17 @@ export async function PUT(req: Request, ctx: RouteContext) {
     )
   }
 
-  const contentType = detectAttachmentMimeType(buffer, fileName, req.headers.get('content-type'))
-  if (isActiveContentAttachment(buffer, fileName, contentType)) {
+  const detectedMimeType = detectAttachmentMimeType(buffer, fileName, req.headers.get('content-type'))
+  if (isActiveContentAttachment(buffer, fileName, detectedMimeType)) {
     await quotaService.release(reservation.id, reservation.leaseToken).catch(() => undefined)
     return NextResponse.json(
       { error: t('attachments.errors.activeContentBlocked', 'Active content uploads are not allowed.') },
       { status: 400 },
     )
   }
+  const contentType = canRenderInlineAttachment(detectedMimeType)
+    ? detectedMimeType
+    : 'application/octet-stream'
 
   let objectStored = false
   try {
