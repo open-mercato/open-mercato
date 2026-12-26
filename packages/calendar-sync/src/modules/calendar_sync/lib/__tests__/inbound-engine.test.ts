@@ -587,6 +587,43 @@ describe('applyNormalizedEvent — placement & shared meetings', () => {
     expect(executedCommands.filter(({ commandId }) => commandId === 'customers.interactions.update')).toHaveLength(1)
   })
 
+  it('defers an organizer takeover during promotion to the organizer connection', async () => {
+    const { addConnection, store, deps, matchedEmails, queuedReplace } = createInMemoryHarness()
+    const attendee = addConnection(USER_A)
+    const organizer = addConnection(USER_B)
+    matchedEmails.set('client@customer.com', PERSON_1)
+    const [host, client] = makeEvent().attendees
+    const colleague = { ...client, email: 'colleague@example.org' }
+    const updated = makeEvent({
+      externalId: 'host-copy',
+      attendees: [host, colleague, client, { ...client, email: 'new@example.org' }],
+    })
+    const applyOrganizer = () => applyNormalizedEvent(deps, { connection: organizer, rawEvent: updated, runMode: 'full' })
+    deps.interactions.resolvePersonLabels = async () => {
+      const attached = await applyOrganizer()
+      const pending = store.links.find((link) => link.id === attached.linkId)!
+      expect(pending.externalVersion).toBeNull()
+      expect(pending.isPrimary).toBe(false)
+      expect(queuedReplace).toEqual([{ linkId: pending.id, tenantId: TENANT_ID, organizationId: ORG_ID, connectionId: organizer.id }])
+      await expect(applyOrganizer()).rejects.toMatchObject({ code: 'calendar_sync_hub_conflict' })
+      return { [PERSON_1]: 'Client' }
+    }
+    const first = await applyNormalizedEvent(deps, {
+      connection: attendee,
+      rawEvent: makeEvent({
+        externalId: 'attendee-copy', isOrganizer: false,
+        attendees: [{ ...host, self: false }, { ...colleague, self: true }, client, { ...client, email: 'old@example.org' }],
+      }),
+      runMode: 'incremental',
+    })
+    expect((await applyOrganizer()).action).toBe('updated_interaction')
+    const current = store.interactions.get(first.interactionId!)!
+    expect(current.participants).toHaveLength(4)
+    expect(current.participants).toContainEqual(expect.objectContaining({ userId: USER_B, email: host.email, role: 'organizer' }))
+    expect(current.participants).toContainEqual(expect.objectContaining({ email: 'new@example.org' }))
+    expect(current.participants).not.toContainEqual(expect.objectContaining({ email: 'old@example.org' }))
+  })
+
   it('rejects UID collision when start time differs by more than 24h', async () => {
     const h = createInMemoryHarness()
     const connA = h.addConnection(USER_A)

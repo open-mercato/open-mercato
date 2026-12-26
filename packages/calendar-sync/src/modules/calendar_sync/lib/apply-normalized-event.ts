@@ -2,6 +2,7 @@ import { resolvePersonLinks } from './person-links'
 import { findOneExternalEventForLink, findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -317,10 +318,11 @@ function mergeUserParticipant(
     return { participants: list, changed: true }
   }
   const current = list[idx]
-  if (current.userId === userId && current.rsvpStatus === rsvpStatus && current.role === role) {
+  const missingEmail = selfEmail && !current.email
+  if (!missingEmail && current.userId === userId && current.rsvpStatus === rsvpStatus && current.role === role) {
     return { participants: list, changed: false }
   }
-  list[idx] = { ...current, userId, role, rsvpStatus }
+  list[idx] = { ...current, userId, role, rsvpStatus, ...(missingEmail ? { email: selfEmail } : {}) }
   return { participants: list, changed: true }
 }
 
@@ -1491,8 +1493,7 @@ async function attachToSharedInteraction(
     for (const ext of extRows) ext.deletedAt = now
     await trx.flush()
 
-    if (
-      !winnerStillPromoting &&
+    const shouldTakeOver =
       !isSeriesAttach &&
       isEligiblePrimaryLink(link) &&
       (!currentPrimary ||
@@ -1501,7 +1502,7 @@ async function attachToSharedInteraction(
           instanceKey: currentPrimary.instanceKey,
         }) &&
           comparePrimaryRank(link, currentPrimary) < 0))
-    ) {
+    if (shouldTakeOver) {
       if (newPlacement) {
         link.externalVersion = null
         link.externalUpdatedAt = null
@@ -1509,7 +1510,15 @@ async function attachToSharedInteraction(
         link.lastSyncedAt = null
       }
       if (currentPrimary) link.attendeeEmailHashes = [...currentPrimary.attendeeEmailHashes]
-      await swapPrimaryTwoPhase(trx, currentPrimary, link)
+      if (winnerStillPromoting) {
+        link.replaceRequestedAt = now
+        link.replaceNextAt = now
+        link.replaceAttempts = 0
+        link.replaceFailedAt = null
+        await trx.flush()
+      } else {
+        await swapPrimaryTwoPhase(trx, currentPrimary, link)
+      }
     } else {
       link.externalVersion = event.version ?? null
       link.externalUpdatedAt = updatedAtDate
@@ -1519,15 +1528,18 @@ async function attachToSharedInteraction(
       await trx.flush()
     }
 
-    return { linkId: link.id, winnerStillPromoting, link }
+    return { linkId: link.id, winnerStillPromoting, shouldTakeOver, link }
   })
 
-  if (attached.link.isPrimary) {
-    await applyUpdateToExistingInteractionLink(deps, { ...input, link: attached.link })
+  if (attached.winnerStillPromoting) {
+    if (attached.shouldTakeOver) {
+      await deps.queues.enqueueReplace({ connectionId: connection.id, tenantId: connection.tenantId, organizationId, linkId: attached.linkId })
+    }
     return { action: 'attached', linkId: attached.linkId, interactionId: targetInteractionId }
   }
 
-  if (attached.winnerStillPromoting) {
+  if (attached.link.isPrimary) {
+    await applyUpdateToExistingInteractionLink(deps, { ...input, link: attached.link })
     return { action: 'attached', linkId: attached.linkId, interactionId: targetInteractionId }
   }
 
@@ -1769,6 +1781,14 @@ async function applyUpdateToExistingInteractionLink(
   const { connection, link, event, startDate, endDate, updatedAtDate, contentHash, attendeeHashes, fence, now } = input
   const organizationId = connection.organizationId!
   const interactionId = link.interactionId!
+
+  if (!link.isPrimary && link.replaceRequestedAt) {
+    const scope = { tenantId: connection.tenantId, organizationId }
+    const primary = await findOneWithDecryption(deps.em, CalendarEventLink, {
+      ...scope, interactionId, isPrimary: true, deletedAt: null,
+    }, { disableIdentityMap: true }, scope)
+    if (primary?.state === 'promoting' || primary?.id === link.id) throw new CalendarHubConflictError()
+  }
 
   const row = await deps.interactions.findById({
     interactionId,
