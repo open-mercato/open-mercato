@@ -47,6 +47,8 @@ Migrate `packages/core/src/modules/customers/lib/perfSeed/` onto the shared `@op
 
 ## Progress
 
+PR: #14393
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Core infrastructure migration
