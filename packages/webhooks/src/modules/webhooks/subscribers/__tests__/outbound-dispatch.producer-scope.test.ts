@@ -67,6 +67,7 @@ jest.mock('../../lib/queue', () => ({
 }))
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationRecipients', () => ({
   getScopedNotificationRecipientUserIds: jest.fn(),
+  resolveNotificationRecipientScope: jest.fn(),
 }))
 jest.mock('../../lib/integration-state', () => ({
   isWebhookIntegrationEnabled: jest.fn(),
@@ -76,7 +77,10 @@ import handler, { metadata as dispatchMetadata } from '../outbound-dispatch'
 import { createEventBus, registerGlobalEventTap } from '@open-mercato/events/bus'
 import handleQueuedEvent, { EVENTS_QUEUE_NAME } from '@open-mercato/events/modules/events/workers/events.worker'
 import { createNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
-import { getScopedNotificationRecipientUserIds } from '@open-mercato/core/modules/notifications/lib/notificationRecipients'
+import {
+  getScopedNotificationRecipientUserIds,
+  resolveNotificationRecipientScope,
+} from '@open-mercato/core/modules/notifications/lib/notificationRecipients'
 import { NOTIFICATION_SSE_EVENTS } from '@open-mercato/core/modules/notifications/lib/events'
 import type { Notification } from '@open-mercato/core/modules/notifications/data/entities'
 import { DELETE as deleteAdminUser } from '@open-mercato/core/modules/customer_accounts/api/admin/users/[id]'
@@ -475,6 +479,10 @@ describe('outbound dispatch through a real producer', () => {
     }
     const service = createNotificationService({ em: em as unknown as EntityManager, eventBus: bus })
     jest.mocked(getScopedNotificationRecipientUserIds).mockResolvedValue([recipientUserId])
+    jest.mocked(resolveNotificationRecipientScope).mockResolvedValue({
+      scopedUserIds: [recipientUserId],
+      activeUserIds: [recipientUserId],
+    })
     const input = { type: 'test.notification', title: 'Notice', recipientUserId }
     try {
       if (tenantRuntime) {
@@ -499,13 +507,10 @@ describe('outbound dispatch through a real producer', () => {
         expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
           ...scope, recipientUserId,
         }), scope)
-        expect(createWebhookDelivery).toHaveBeenCalledTimes(1)
+        expect(createWebhookDelivery).not.toHaveBeenCalled()
         await processNext()
       })
-      const deliveries = jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
-        delivery.eventId, delivery.webhook.id,
-      ])
-      expect(deliveries).toEqual([[NOTIFICATION_SSE_EVENTS.CREATED, 'matching'], ['notifications.created', 'matching']])
+      expect(createWebhookDelivery).not.toHaveBeenCalled()
 
       await bus.emit('test.tenant.announced', {}, { tenantId: scope.tenantId })
       const tenantWide = jest.mocked(createWebhookDelivery).mock.calls

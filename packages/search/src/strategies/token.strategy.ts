@@ -19,6 +19,7 @@ import {
   type CustomFieldDefinitionRow,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
 import { buildSearchAccessPredicate } from '../lib/access-restrictions'
@@ -48,6 +49,53 @@ type CustomFieldDefsDatabase = {
   }
 }
 
+type SearchTokensTablesDatabase = {
+  search_tokens: {
+    entity_type: string
+    entity_id: string
+    tenant_id: string | null
+    organization_id: string | null
+    field: string
+    token_hash: string
+    token: string | null
+  }
+  search_tokens_v2: {
+    entity_type_id: number
+    entity_id: string
+    tenant_id: string | null
+    organization_id: string | null
+    field_id: number
+    token_hash: string
+  }
+  search_token_entity_types: {
+    id: number
+    name: string
+  }
+  search_token_fields: {
+    id: number
+    name: string
+  }
+  custom_entities_storage: {
+    entity_type: string
+    entity_id: string
+    tenant_id: string | null
+    organization_id: string | null
+  }
+}
+
+export type TokenStrategyReadDatabase = SearchTokensTablesDatabase & {
+  entity_indexes: {
+    entity_type: string
+    entity_id: string
+    doc: Record<string, unknown>
+    tenant_id: string | null
+    organization_id: string | null
+    deleted_at: Date | null
+  }
+}
+
+export type TokenStrategyWriteDatabase = SearchTokensTablesDatabase & CustomFieldDefsDatabase
+
 /**
  * Configuration for TokenSearchStrategy.
  */
@@ -65,6 +113,8 @@ export type TokenStrategyConfig = {
   encryptionService?: SearchTokenEncryptionLookupService | null
   /** Optional KMS service for instance/system search-token HKDF key resolution */
   kmsService?: KmsService | null
+  /** Optional read-replica-aware Kysely resolver used for search reads only */
+  readDb?: () => Kysely<TokenStrategyReadDatabase>
 }
 
 const SQL_IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/i
@@ -123,11 +173,15 @@ export class TokenSearchStrategy implements SearchStrategy {
   private readonly defaultLimit: number
   private readonly keyDeps?: SearchTokenKeyDeps
   private readonly encryptionService?: SearchTokenEncryptionLookupService | null
+  private readonly dbSource: Kysely<TokenStrategyWriteDatabase> | (() => Kysely<TokenStrategyWriteDatabase>)
+  private readonly readDbResolver?: () => Kysely<TokenStrategyReadDatabase>
 
   constructor(
-    private readonly db: Kysely<any>,
+    db: Kysely<TokenStrategyWriteDatabase> | (() => Kysely<TokenStrategyWriteDatabase>),
     config?: TokenStrategyConfig,
   ) {
+    this.dbSource = db
+    this.readDbResolver = config?.readDb
     this.minMatchRatio = config?.minMatchRatio ?? 1
     this.defaultLimit = config?.defaultLimit ?? 50
     this.encryptionService = config?.encryptionService ?? null
@@ -137,6 +191,14 @@ export class TokenSearchStrategy implements SearchStrategy {
         kmsService: config.kmsService ?? null,
       }
     }
+  }
+
+  private getWriteDb(): Kysely<TokenStrategyWriteDatabase> {
+    return typeof this.dbSource === 'function' ? this.dbSource() : this.dbSource
+  }
+
+  private getReadDb(): Kysely<TokenStrategyReadDatabase> | Kysely<TokenStrategyWriteDatabase> {
+    return this.readDbResolver ? this.readDbResolver() : this.getWriteDb()
   }
 
   async isAvailable(): Promise<boolean> {
@@ -239,7 +301,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       }
     }
 
-    const candidates = await getActiveSearchTokenProvider().searchRankedCandidates(this.db, {
+    const candidates = await runReadWithFallback(() => getActiveSearchTokenProvider().searchRankedCandidates(this.getReadDb(), {
       tenantId: options.tenantId,
       organizationIds,
       tokens,
@@ -283,7 +345,7 @@ export class TokenSearchStrategy implements SearchStrategy {
               }) ?? sql<boolean>`true`,
           }
         : {}),
-    })
+    }))
 
     return candidates.map((candidate) => ({
       entityId: candidate.entityType as EntityId,
@@ -295,8 +357,8 @@ export class TokenSearchStrategy implements SearchStrategy {
     }))
   }
 
-  private isInTransaction(): boolean {
-    return (this.db as { isTransaction?: boolean }).isTransaction === true
+  private isInTransaction(db: Kysely<TokenStrategyWriteDatabase>): boolean {
+    return (db as { isTransaction?: boolean }).isTransaction === true
   }
 
   private async resolvePolicyMetadataForDocs(
@@ -341,8 +403,9 @@ export class TokenSearchStrategy implements SearchStrategy {
     }
 
     const defIndexByEntity = new Map<string, ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null>()
-    const typedDb = this.db as unknown as Kysely<CustomFieldDefsDatabase>
-    const inTransaction = this.isInTransaction()
+    const writeDb = this.getWriteDb()
+    const typedDb: Kysely<CustomFieldDefsDatabase> = writeDb
+    const inTransaction = this.isInTransaction(writeDb)
     const canUseSavepoint = inTransaction && typeof (typedDb as { getExecutor?: unknown })?.getExecutor === 'function'
     for (const [entityType, bucket] of cfKeysByEntity.entries()) {
       if (typeof typedDb?.selectFrom !== 'function') {
@@ -523,9 +586,10 @@ export class TokenSearchStrategy implements SearchStrategy {
       '@open-mercato/core/modules/query_index/lib/search-tokens'
     )
 
+    const writeDb = this.getWriteDb()
     const { resolveQueryIndexSearchScope, filterQueryIndexSearchRecords } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
     const scope = await resolveQueryIndexSearchScope()
-    if (!(await filterQueryIndexSearchRecords(this.db, scope, [record])).length) return
+    if (!(await filterQueryIndexSearchRecords(writeDb, scope, [record])).length) return
     const global = scope.tenantGlobalEntityTypes.includes(record.entityId)
     const normalizedDoc = normalizeCustomFieldKeys(record.fields)
     const tenantId = global ? null : record.tenantId
@@ -536,7 +600,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       organizationId,
       doc: normalizedDoc,
     }])
-    await replaceSearchTokensForRecord(this.db, {
+    await replaceSearchTokensForRecord(writeDb, {
       entityType: record.entityId,
       recordId: record.recordId,
       tenantId,
@@ -546,7 +610,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       multilineCustomFields: policyMeta?.multilineCustomFields,
       keyDeps: this.keyDeps,
     }, {
-      ...(this.isInTransaction() ? { trx: this.db } : {}),
+      ...(this.isInTransaction(writeDb) ? { trx: writeDb } : {}),
       scopeDeleteToDocFields: true,
     })
   }
@@ -556,14 +620,15 @@ export class TokenSearchStrategy implements SearchStrategy {
       '@open-mercato/core/modules/query_index/lib/search-tokens'
     )
 
+    const writeDb = this.getWriteDb()
     const { resolveQueryIndexSearchScope } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
     const scope = await resolveQueryIndexSearchScope()
-    await deleteSearchTokensForRecord(this.db, {
+    await deleteSearchTokensForRecord(writeDb, {
       entityType: entityId,
       recordId,
       tenantId: scope.tenantGlobalEntityTypes.includes(entityId) ? null : tenantId,
       anyOrganization: true,
-    }, this.isInTransaction() ? { trx: this.db } : undefined)
+    }, this.isInTransaction(writeDb) ? { trx: writeDb } : undefined)
   }
 
   async bulkIndex(records: IndexableRecord[]): Promise<void> {
@@ -573,9 +638,10 @@ export class TokenSearchStrategy implements SearchStrategy {
       '@open-mercato/core/modules/query_index/lib/search-tokens'
     )
 
+    const writeDb = this.getWriteDb()
     const { resolveQueryIndexSearchScope, filterQueryIndexSearchRecords } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
     const scope = await resolveQueryIndexSearchScope()
-    const allowedRecords = await filterQueryIndexSearchRecords(this.db, scope, records)
+    const allowedRecords = await filterQueryIndexSearchRecords(writeDb, scope, records)
     const normalizedEntries = allowedRecords.map((record) => {
       const global = scope.tenantGlobalEntityTypes.includes(record.entityId)
       return {
@@ -595,21 +661,22 @@ export class TokenSearchStrategy implements SearchStrategy {
     }))
 
     if (payloads.length) {
-      await replaceSearchTokensForBatch(this.db, payloads, {
-        ...(this.isInTransaction() ? { trx: this.db } : {}),
+      await replaceSearchTokensForBatch(writeDb, payloads, {
+        ...(this.isInTransaction(writeDb) ? { trx: writeDb } : {}),
         scopeDeleteToDocFields: true,
       })
     }
   }
 
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
+    const writeDb = this.getWriteDb()
     const normalizedOrganizationId =
       typeof organizationId === 'string' && organizationId.trim().length > 0 ? organizationId.trim() : null
-    await getActiveSearchTokenProvider().purgeEntity(this.db, {
+    await getActiveSearchTokenProvider().purgeEntity(writeDb, {
       entityType: entityId,
       tenantId,
       organizationId: normalizedOrganizationId,
-      ...(this.isInTransaction() ? { trx: this.db } : {}),
+      ...(this.isInTransaction(writeDb) ? { trx: writeDb } : {}),
     })
   }
 }
