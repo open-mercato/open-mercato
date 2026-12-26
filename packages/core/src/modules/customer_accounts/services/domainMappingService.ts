@@ -29,6 +29,12 @@ import {
   domainVerificationDeadline,
   liveDomainMappings,
 } from '../lib/domainMappingLifecycle'
+import {
+  createDomainCheckNonce,
+  resolveOriginHeaderName,
+  resolveOriginProofHeaderName,
+  verifyDomainOriginProof,
+} from '../lib/domainOriginProof'
 import { findOrganizationInTenant } from '@open-mercato/core/modules/customer_accounts/lib/organizationLookup'
 import { platformDomains } from '@open-mercato/core/modules/customer_accounts/lib/platformDomains'
 import { detectProxy, isInKnownProxyRange } from '@open-mercato/core/modules/customer_accounts/lib/proxyRanges'
@@ -161,6 +167,18 @@ const defaultHealthCheck: HealthCheckContract = (hostname, timeoutMs) =>
     let req: ClientRequest | undefined
     let settled = false
     const failure = { ok: false, originHeaderPresent: false, reason: 'TLS health check failed' }
+    const normalizedHostname = tryNormalizeHostname(hostname)
+    const secret = process.env.DOMAIN_CHECK_SECRET ?? ''
+    if (!normalizedHostname || !secret) {
+      if (!secret) {
+        getTelemetryRuntime()?.reportError(new Error('[internal] DOMAIN_CHECK_SECRET is not configured'), {
+          module: 'customer_accounts',
+          code: 'customer_accounts.domain_health_check_secret_missing',
+        })
+      }
+      resolve(failure)
+      return
+    }
     const finish = (result: Awaited<ReturnType<HealthCheckContract>>) => {
       if (settled) return
       settled = true
@@ -172,31 +190,44 @@ const defaultHealthCheck: HealthCheckContract = (hostname, timeoutMs) =>
       req?.destroy()
     }, timeoutMs)
 
-    void resolveSafeHostAddress(hostname).then(({ host }) => {
+    void resolveSafeHostAddress(normalizedHostname).then(({ host }) => {
       if (settled) return
-      const headerName = (process.env.CUSTOMER_DOMAIN_ORIGIN_HEADER ?? 'X-Open-Mercato-Origin').toLowerCase()
+      const originHeaderName = resolveOriginHeaderName()
+      const headerName = originHeaderName.toLowerCase()
+      const proofHeaderName = resolveOriginProofHeaderName(originHeaderName).toLowerCase()
+      const nonce = createDomainCheckNonce()
       req = httpsRequest(
         {
           host,
-          servername: hostname,
+          servername: normalizedHostname,
           rejectUnauthorized: true,
           agent: false,
           port: 443,
           path: '/api/customer_accounts/domain-check',
           method: 'GET',
-          headers: { Host: hostname, 'X-Domain-Check-Secret': process.env.DOMAIN_CHECK_SECRET ?? '' },
+          headers: { Host: normalizedHostname, 'X-Domain-Check-Nonce': nonce },
           timeout: timeoutMs,
         },
         (res) => {
           const headerValue = res.headers[headerName]
           const originHeader = Array.isArray(headerValue) ? headerValue[0] : headerValue
-          const originHeaderPresent = typeof originHeader === 'string' && originHeader === '1'
+          const proofHeaderValue = res.headers[proofHeaderName]
+          const proofHeader = typeof proofHeaderValue === 'string' ? proofHeaderValue : null
+          const originHeaderPresent =
+            typeof originHeader === 'string'
+            && originHeader === '1'
+            && verifyDomainOriginProof(secret, normalizedHostname, nonce, proofHeader)
           const status = res.statusCode ?? 0
+          const ok = status >= 200 && status < 400
           res.resume()
           finish({
-            ok: status >= 200 && status < 400,
+            ok,
             originHeaderPresent,
-            reason: status >= 200 && status < 400 ? undefined : `HTTP ${status}`,
+            reason: !ok
+              ? `HTTP ${status}`
+              : originHeaderPresent
+                ? undefined
+                : 'Missing valid origin-proof header',
           })
         },
       )
@@ -610,10 +641,14 @@ export class DomainMappingService {
     let lastReason: string | null = null
     for (let attempt = 0; attempt < TLS_HEALTH_CHECK_RETRY_DELAYS_MS.length; attempt++) {
       const result = await this.healthCheckImpl(mapping.hostname, TLS_HEALTH_CHECK_TIMEOUT_MS)
-      if (result.ok) {
+      if (result.ok && result.originHeaderPresent) {
         return this.activate(mapping.id)
       }
-      lastReason = result.reason ?? 'TLS health check failed'
+      lastReason = result.reason ?? (
+        result.ok
+          ? 'Missing origin-proof header'
+          : 'TLS health check failed'
+      )
       if (attempt + 1 < TLS_HEALTH_CHECK_RETRY_DELAYS_MS.length) {
         await delay(TLS_HEALTH_CHECK_RETRY_DELAYS_MS[attempt])
       }

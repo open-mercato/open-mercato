@@ -30,15 +30,17 @@ async function fetchMediaIds(
   table: string,
   ids: Set<string>,
   organizationId: string,
+  tenantId: string,
 ): Promise<Map<string, string | null>> {
   const map = new Map<string, string | null>()
-  if (ids.size === 0) return map
+  if (ids.size === 0 || !organizationId || !tenantId) return map
 
   const rows = await (db as any)
     .selectFrom(table)
     .select(['id', 'default_media_id'])
     .where('id', 'in', [...ids])
     .where('organization_id', '=', organizationId)
+    .where('tenant_id', '=', tenantId)
     .where('deleted_at', 'is', null)
     .execute() as Array<{ id: string; default_media_id: string | null }>
 
@@ -89,6 +91,9 @@ function createCatalogImageEnricher(targetEntity: string): ResponseEnricher<Line
     timeout: 1000,
     critical: false,
     fallback: {},
+    presenceGuard: {
+      tables: ['catalog_products', 'catalog_product_variants'],
+    },
 
     async enrichOne(record, context: EnricherContext) {
       return (await this.enrichMany!([record], context))[0]
@@ -96,6 +101,7 @@ function createCatalogImageEnricher(targetEntity: string): ResponseEnricher<Line
 
     async enrichMany(records, context: EnricherContext) {
       if (records.length === 0) return records
+      if (!context.organizationId || !context.tenantId) return records
 
       const db = getDb(context.em)
       if (!db) return records
@@ -109,8 +115,8 @@ function createCatalogImageEnricher(targetEntity: string): ResponseEnricher<Line
       if (productIds.size === 0 && variantIds.size === 0) return records
 
       const [productMedia, variantMedia] = await Promise.all([
-        fetchMediaIds(db, 'catalog_products', productIds, context.organizationId),
-        fetchMediaIds(db, 'catalog_product_variants', variantIds, context.organizationId),
+        fetchMediaIds(db, 'catalog_products', productIds, context.organizationId, context.tenantId),
+        fetchMediaIds(db, 'catalog_product_variants', variantIds, context.organizationId, context.tenantId),
       ])
 
       return enrichRecords(records, productMedia, variantMedia)

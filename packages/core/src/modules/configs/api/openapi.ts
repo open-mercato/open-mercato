@@ -1,11 +1,5 @@
 import { z } from 'zod'
 import { queueStatusSnapshotSchema, jobInspectorResponseSchema } from '../lib/queue-status.types'
-import {
-  upgradeActionSchema as upgradeActionSchemaDefinition,
-  upgradeActionsListResponseSchema as upgradeActionsListResponseSchemaDefinition,
-  executeUpgradeActionRequestSchema as executeUpgradeActionRequestSchemaDefinition,
-  executeUpgradeActionResponseSchema as executeUpgradeActionResponseSchemaDefinition,
-} from '../lib/upgrade-actions-contract'
 
 export const configsTag = 'Configs'
 
@@ -111,7 +105,9 @@ const cacheSegmentInfoSchema = z.object({
   method: z.string().nullable().describe('HTTP method the segment maps to, when resolvable'),
   path: z.string().nullable().describe('Request path the segment maps to, when resolvable'),
   keyCount: z.number().int().describe('Number of cache keys in the segment'),
-  keys: z.array(z.string()).describe('Cache keys contained in the segment'),
+  keys: z
+    .array(z.string())
+    .describe('Always empty. Raw cache keys are withheld because they embed request queries and caller identifiers; kept for response-shape compatibility. Use keyCount.'),
 })
 
 export const cacheStatsResponseSchema = z.object({
@@ -136,18 +132,6 @@ export const cachePurgeSegmentResponseSchema = z.object({
   deleted: z.number().int().describe('Number of entries deleted'),
   stats: cacheStatsResponseSchema,
 })
-
-/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
-export const upgradeActionSchema = upgradeActionSchemaDefinition
-
-/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
-export const upgradeActionsListResponseSchema = upgradeActionsListResponseSchemaDefinition
-
-/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
-export const executeUpgradeActionRequestSchema = executeUpgradeActionRequestSchemaDefinition
-
-/** @deprecated Use the contract exported by @open-mercato/upgrade-actions. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
-export const executeUpgradeActionResponseSchema = executeUpgradeActionResponseSchemaDefinition
 
 const moduleResourceSurfaceSchema = z.enum(['api', 'subscriber', 'worker', 'custom'])
 

@@ -209,7 +209,16 @@ export function isTransientLockDbError(err: unknown): boolean {
 
 export type ReplicaReadFailure = 'connection' | 'recovery-conflict' | 'read-only'
 
-const REPLICA_CONNECTION_ERRNO_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENOTFOUND', 'EPIPE'])
+const REPLICA_CONNECTION_ERRNO_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EPIPE',
+])
 const REPLICA_CONNECTION_SQLSTATES = new Set(['53300', '53400', '57P01', '57P02', '57P03'])
 const REPLICA_CONNECTION_MESSAGE_PATTERNS = [
   /too many clients already/i,
