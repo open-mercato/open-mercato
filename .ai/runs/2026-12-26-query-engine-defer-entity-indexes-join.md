@@ -58,8 +58,8 @@ Eliminate unconditional pre-`LIMIT` `LEFT JOIN entity_indexes AS ei` in `HybridQ
 
 ### Phase 2: PostgreSQL Parity & EXPLAIN (ANALYZE, BUFFERS) Integration Suite
 
-- [ ] 2.1 Create deferred-entity-indexes-join.pg.test.ts parity matrix and live EXPLAIN (ANALYZE, BUFFERS) assertions
-- [ ] 2.2 Run OM_PG_INTEGRATION=1 PostgreSQL parity & EXPLAIN test suite
+- [x] 2.1 Create deferred-entity-indexes-join.pg.test.ts parity matrix and live EXPLAIN (ANALYZE, BUFFERS) assertions — b8e586405f2
+- [x] 2.2 Run OM_PG_INTEGRATION=1 PostgreSQL parity & EXPLAIN test suite — b8e586405f2
 
 ### Phase 3: Validation, Review & Finalize
 
