@@ -295,7 +295,13 @@ function sanitizeSalesAuditObject(
     const out: Record<string, unknown> = {}
     for (const [key, entry] of Object.entries(value)) {
       if (hasSecretPathSegment(key)) continue
-      if (isMethod && (key === 'providerSettings' || key === 'provider_settings')) {
+      if (
+        isMethod &&
+        (key === 'providerSettings' ||
+          key === 'provider_settings' ||
+          key.endsWith('.providerSettings') ||
+          key.endsWith('.provider_settings'))
+      ) {
         out[key] = sanitizeSalesAuditChangeBranch(entry, sanitizeAuditProviderSettings)
         continue
       }
@@ -338,7 +344,15 @@ function sanitizeSalesAuditObject(
         out[key] = sanitizeAuditMethodMetadata(child)
         continue
       }
-      if ((key === 'undo' || key === '__redoInput') && isPlainRecord(child)) {
+      if (key === 'undo' && isPlainRecord(child)) {
+        const nextUndo: Record<string, unknown> = {}
+        for (const [undoKey, undoVal] of Object.entries(child)) {
+          nextUndo[undoKey] = sanitizeSalesAuditObject(resourceKind, undoVal, false)
+        }
+        out[key] = nextUndo
+        continue
+      }
+      if ((key === 'before' || key === 'after' || key === '__redoInput') && isPlainRecord(child)) {
         out[key] = sanitizeSalesAuditObject(resourceKind, child, false)
         continue
       }

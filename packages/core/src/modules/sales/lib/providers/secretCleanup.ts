@@ -291,7 +291,7 @@ async function cleanAdjustmentsTable(
 function sanitizeAuditJsonColumn(
   resourceKind: string,
   value: unknown,
-  options: { isChanges?: boolean; nullIfEncrypted: boolean },
+  options: { isChanges?: boolean; nullIfEncrypted: boolean; providerKeys?: readonly string[] },
 ): { value: unknown; changed: boolean; encryptedCleared: boolean } {
   if (value === null || value === undefined) {
     return { value: null, changed: false, encryptedCleared: false }
@@ -305,12 +305,31 @@ function sanitizeAuditJsonColumn(
   if (!isRecord(value)) {
     return { value, changed: false, encryptedCleared: false }
   }
-  const sanitized = sanitizeSalesAuditPayload(resourceKind, value, { isChanges: options.isChanges })
+  const sanitized = sanitizeSalesAuditPayload(resourceKind, value, {
+    isChanges: options.isChanges,
+    providerKeys: options.providerKeys,
+  })
   return {
     value: sanitized,
     changed: !isDeepStrictEqual(value, sanitized),
     encryptedCleared: false,
   }
+}
+
+function collectRowProviderKeys(row: Record<string, unknown>): string[] {
+  const keys = new Set<string>()
+  for (const candidate of [row.snapshot_after, row.snapshot_before, row.changes_json]) {
+    if (!isRecord(candidate)) continue
+    for (const field of [candidate.providerKey, candidate.provider_key]) {
+      if (typeof field === 'string' && field.trim().length > 0) {
+        keys.add(field.trim())
+      } else if (isRecord(field)) {
+        if (typeof field.from === 'string' && field.from.trim().length > 0) keys.add(field.from.trim())
+        if (typeof field.to === 'string' && field.to.trim().length > 0) keys.add(field.to.trim())
+      }
+    }
+  }
+  return [...keys]
 }
 
 async function cleanActionLogs(
@@ -355,13 +374,15 @@ async function cleanActionLogs(
     for (const row of rows) {
       const id = String(row.id)
       const resourceKind = String(row.resource_kind)
-      const before = sanitizeAuditJsonColumn(resourceKind, row.snapshot_before, { nullIfEncrypted: true })
-      const after = sanitizeAuditJsonColumn(resourceKind, row.snapshot_after, { nullIfEncrypted: true })
+      const providerKeys = collectRowProviderKeys(row)
+      const before = sanitizeAuditJsonColumn(resourceKind, row.snapshot_before, { nullIfEncrypted: true, providerKeys })
+      const after = sanitizeAuditJsonColumn(resourceKind, row.snapshot_after, { nullIfEncrypted: true, providerKeys })
       const changes = sanitizeAuditJsonColumn(resourceKind, row.changes_json, {
         isChanges: true,
         nullIfEncrypted: true,
+        providerKeys,
       })
-      const payload = sanitizeAuditJsonColumn(resourceKind, row.command_payload, { nullIfEncrypted: true })
+      const payload = sanitizeAuditJsonColumn(resourceKind, row.command_payload, { nullIfEncrypted: true, providerKeys })
       const anyEncryptedCleared =
         before.encryptedCleared || after.encryptedCleared || changes.encryptedCleared || payload.encryptedCleared
       const anyChanged = before.changed || after.changed || changes.changed || payload.changed

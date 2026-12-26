@@ -460,8 +460,24 @@ describe('sales provider secret sanitization (#13924)', () => {
         },
       },
       changesJson: {
+        providerKey: {
+          from: 'test-custom-vault-pay',
+          to: 'stripe',
+        },
         providerSettings: {
-          from: { secretKey: FAKE_SECRET_KEY, applicationFeePercent: 2.5 },
+          from: {
+            secretKey: FAKE_SECRET_KEY,
+            merchantVaultPin: FAKE_CUSTOM_VAULT_PIN,
+            applicationFeePercent: 2.5,
+          },
+          to: { secretKey: 'sk_test_fake_new', applicationFeePercent: 2.9 },
+        },
+        'metadata.providerSettings': {
+          from: {
+            secretKey: FAKE_SECRET_KEY,
+            merchantVaultPin: FAKE_CUSTOM_VAULT_PIN,
+            applicationFeePercent: 2.5,
+          },
           to: { secretKey: 'sk_test_fake_new', applicationFeePercent: 2.9 },
         },
         'metadata.providerSettings.webhookSecret': {
@@ -470,10 +486,28 @@ describe('sales provider secret sanitization (#13924)', () => {
         },
       },
       commandPayload: {
+        undo: {
+          before: {
+            providerKey: 'test-custom-vault-pay',
+            providerSettings: {
+              secretKey: FAKE_SECRET_KEY,
+              merchantVaultPin: FAKE_CUSTOM_VAULT_PIN,
+              feeFlat: 4.5,
+            },
+          },
+          after: {
+            providerKey: 'stripe',
+            providerSettings: {
+              secretKey: FAKE_SECRET_KEY,
+              applicationFeePercent: 2.9,
+            },
+          },
+        },
         __redoInput: {
           providerKey: 'stripe',
           providerSettings: {
             secretKey: FAKE_SECRET_KEY,
+            merchantVaultPin: FAKE_CUSTOM_VAULT_PIN,
             applicationFeePercent: 2.9,
           },
         },
@@ -568,10 +602,27 @@ describe('sales provider secret sanitization (#13924)', () => {
     expect((diRedacted[0].snapshotBefore as Record<string, unknown>).providerSettings).toEqual({
       feeFlat: 4.5,
     })
+    expect((diRedacted[0].changesJson as Record<string, unknown>).providerKey).toEqual({
+      from: 'test-custom-vault-pay',
+      to: 'stripe',
+    })
+    expect((diRedacted[0].changesJson as Record<string, unknown>)['metadata.providerSettings']).toEqual({
+      from: { applicationFeePercent: 2.5 },
+      to: { applicationFeePercent: 2.9 },
+    })
 
-    // Direct helper does not mutate original entry
+    // Direct helper does not mutate original entry and redacts commandPayload.undo.before/after
     const direct = omitSalesProviderSecrets('sales.payment-method', methodLog)
     expect(JSON.stringify(direct)).not.toContain(FAKE_SECRET_KEY)
+    expect(JSON.stringify(direct)).not.toContain(FAKE_WEBHOOK_SECRET)
+    expect((direct.changesJson as Record<string, unknown>).providerKey).toEqual({
+      from: 'test-custom-vault-pay',
+      to: 'stripe',
+    })
+    expect((direct.changesJson as Record<string, unknown>)['metadata.providerSettings']).toEqual({
+      from: { merchantVaultPin: FAKE_CUSTOM_VAULT_PIN, applicationFeePercent: 2.5 },
+      to: { applicationFeePercent: 2.9 },
+    })
     expect(JSON.stringify(methodLog)).toContain(FAKE_SECRET_KEY)
 
     // Snake-case legacy audit payloads are redacted too

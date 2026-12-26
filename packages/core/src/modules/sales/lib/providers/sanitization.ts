@@ -138,6 +138,30 @@ function stripSecretsRecursive(
   }
 }
 
+function collectDeclaredSecretSettingKeys(
+  kind: SalesProviderKind,
+  providerKeys: ReadonlyArray<string | null | undefined>,
+): Set<string> {
+  const keys = new Set<string>()
+  for (const providerKey of providerKeys) {
+    if (!providerKey) continue
+    for (const secretKey of getDeclaredSecretSettingKeys(kind, providerKey)) {
+      keys.add(secretKey)
+    }
+  }
+  return keys
+}
+
+function sanitizeProviderSettingsWithDeclared(
+  declaredSecrets: ReadonlySet<string>,
+  settings: unknown,
+): Record<string, unknown> | null {
+  if (!isRecord(settings)) return null
+  const { value } = stripSecretsRecursive(settings, declaredSecrets)
+  if (!isRecord(value) || Object.keys(value).length === 0) return null
+  return value
+}
+
 export function sanitizeProviderSettings(
   kind: SalesProviderKind,
   providerKey: string | null | undefined,
@@ -145,22 +169,18 @@ export function sanitizeProviderSettings(
 ): Record<string, unknown> | null {
   if (!isRecord(settings)) return null
   const declaredSecrets = getDeclaredSecretSettingKeys(kind, providerKey)
-  const { value } = stripSecretsRecursive(settings, declaredSecrets)
-  if (!isRecord(value) || Object.keys(value).length === 0) return null
-  return value
+  return sanitizeProviderSettingsWithDeclared(declaredSecrets, settings)
 }
 
-export function sanitizeMethodMetadata(
-  kind: SalesProviderKind,
-  providerKey: string | null | undefined,
+function sanitizeMethodMetadataWithDeclared(
+  declaredSecrets: ReadonlySet<string>,
   metadata: unknown,
 ): Record<string, unknown> | null {
   if (!isRecord(metadata)) return null
-  const declaredSecrets = getDeclaredSecretSettingKeys(kind, providerKey)
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(metadata)) {
     if (key === 'providerSettings' || key === 'provider_settings') {
-      const sanitizedSettings = sanitizeProviderSettings(kind, providerKey, value)
+      const sanitizedSettings = sanitizeProviderSettingsWithDeclared(declaredSecrets, value)
       if (sanitizedSettings) {
         out[key] = sanitizedSettings
       }
@@ -182,6 +202,16 @@ export function sanitizeMethodMetadata(
     }
   }
   return Object.keys(out).length > 0 ? out : null
+}
+
+export function sanitizeMethodMetadata(
+  kind: SalesProviderKind,
+  providerKey: string | null | undefined,
+  metadata: unknown,
+): Record<string, unknown> | null {
+  if (!isRecord(metadata)) return null
+  const declaredSecrets = getDeclaredSecretSettingKeys(kind, providerKey)
+  return sanitizeMethodMetadataWithDeclared(declaredSecrets, metadata)
 }
 
 export function mergeSanitizedProviderSettings(
@@ -302,7 +332,12 @@ export function sanitizeMethodSnapshot(
   snapshot: unknown,
 ): Record<string, unknown> | null {
   if (!isRecord(snapshot)) return null
-  const providerKey = typeof snapshot.providerKey === 'string' ? snapshot.providerKey : null
+  const providerKey =
+    typeof snapshot.providerKey === 'string'
+      ? snapshot.providerKey
+      : typeof snapshot.provider_key === 'string'
+        ? snapshot.provider_key
+        : null
   const declaredSecrets = getDeclaredSecretSettingKeys(kind, providerKey)
   const rawFromRoot = isRecord(snapshot.providerSettings)
     ? snapshot.providerSettings
@@ -484,10 +519,24 @@ function isDottedSecretChangeKey(
   return false
 }
 
+function extractProviderKeysFromRecord(record: unknown): string[] {
+  if (!isRecord(record)) return []
+  const keys: string[] = []
+  for (const field of [record.providerKey, record.provider_key]) {
+    if (typeof field === 'string' && field.trim().length > 0) {
+      keys.push(field.trim())
+    } else if (isRecord(field)) {
+      if (typeof field.from === 'string' && field.from.trim().length > 0) keys.push(field.from.trim())
+      if (typeof field.to === 'string' && field.to.trim().length > 0) keys.push(field.to.trim())
+    }
+  }
+  return keys
+}
+
 export function sanitizeSalesAuditPayload(
   resourceKind: string | null | undefined,
   payload: unknown,
-  options?: { isChanges?: boolean },
+  options?: { isChanges?: boolean; providerKeys?: ReadonlyArray<string | null | undefined> },
 ): unknown {
   if (!resourceKind || !SALES_AUDIT_RESOURCE_KINDS.has(resourceKind)) return payload
   if (!isRecord(payload)) return payload
@@ -501,9 +550,13 @@ export function sanitizeSalesAuditPayload(
         ? 'shipping'
         : null
 
-  const providerKey = typeof payload.providerKey === 'string' ? payload.providerKey : null
+  const candidateProviderKeys: string[] = [
+    ...extractProviderKeysFromRecord(payload),
+    ...(options?.providerKeys ?? []).filter((key): key is string => typeof key === 'string' && key.trim().length > 0),
+  ]
+  const primaryProviderKey = candidateProviderKeys[0] ?? null
   const declaredSecrets = methodKind
-    ? getDeclaredSecretSettingKeys(methodKind, providerKey)
+    ? collectDeclaredSecretSettingKeys(methodKind, candidateProviderKeys)
     : new Set<string>()
 
   if (options?.isChanges) {
@@ -511,15 +564,20 @@ export function sanitizeSalesAuditPayload(
     for (const [key, entry] of Object.entries(payload)) {
       if (isDottedSecretChangeKey(key, declaredSecrets)) continue
       if (isMethodKind && methodKind) {
-        if (key === 'providerSettings' || key === 'provider_settings') {
+        if (
+          key === 'providerSettings' ||
+          key === 'provider_settings' ||
+          key.endsWith('.providerSettings') ||
+          key.endsWith('.provider_settings')
+        ) {
           next[key] = sanitizeAuditChangeEntry(entry, (branch) =>
-            sanitizeProviderSettings(methodKind, providerKey, branch),
+            sanitizeProviderSettingsWithDeclared(declaredSecrets, branch),
           )
           continue
         }
         if (key === 'metadata') {
           next[key] = sanitizeAuditChangeEntry(entry, (branch) =>
-            sanitizeMethodMetadata(methodKind, providerKey, branch),
+            sanitizeMethodMetadataWithDeclared(declaredSecrets, branch),
           )
           continue
         }
@@ -575,23 +633,36 @@ export function sanitizeSalesAuditPayload(
   for (const [key, value] of Object.entries(payload)) {
     if (isMethodKind && methodKind) {
       if (key === 'providerSettings' || key === 'provider_settings') {
-        next[key] = sanitizeProviderSettings(methodKind, providerKey, value)
+        next[key] = sanitizeProviderSettingsWithDeclared(declaredSecrets, value)
         continue
       }
       if (key === 'metadata') {
-        next[key] = sanitizeMethodMetadata(methodKind, providerKey, value)
+        next[key] = sanitizeMethodMetadataWithDeclared(declaredSecrets, value)
         continue
       }
       if (key === 'undo' && isRecord(value)) {
         const nextUndo: Record<string, unknown> = {}
         for (const [uKey, uVal] of Object.entries(value)) {
-          nextUndo[uKey] = sanitizeSalesAuditPayload(resourceKind, uVal)
+          nextUndo[uKey] = sanitizeSalesAuditPayload(resourceKind, uVal, { providerKeys: candidateProviderKeys })
         }
         next[key] = nextUndo
         continue
       }
+      if ((key === 'before' || key === 'after') && isRecord(value)) {
+        next[key] = sanitizeSalesAuditPayload(resourceKind, value, { providerKeys: candidateProviderKeys })
+        continue
+      }
       if (key === '__redoInput') {
-        next[key] = sanitizeMethodCommandInput(methodKind, value, providerKey)
+        const sanitizedRedo = sanitizeMethodCommandInput(methodKind, value, primaryProviderKey)
+        if (isRecord(sanitizedRedo) && declaredSecrets.size > 0) {
+          if ('providerSettings' in sanitizedRedo && sanitizedRedo.providerSettings !== undefined && sanitizedRedo.providerSettings !== null) {
+            sanitizedRedo.providerSettings = sanitizeProviderSettingsWithDeclared(declaredSecrets, sanitizedRedo.providerSettings)
+          }
+          if ('metadata' in sanitizedRedo && sanitizedRedo.metadata !== undefined && sanitizedRedo.metadata !== null) {
+            sanitizedRedo.metadata = sanitizeMethodMetadataWithDeclared(declaredSecrets, sanitizedRedo.metadata)
+          }
+        }
+        next[key] = sanitizedRedo
         continue
       }
       if (isSecretSettingKey(key, declaredSecrets)) continue
@@ -646,13 +717,14 @@ export function sanitizeSalesAuditPayload(
   return next
 }
 
-function resolveAuditEntryProviderKey(entry: ActionLog): string | null {
-  for (const candidate of [entry.snapshotAfter, entry.snapshotBefore]) {
-    if (isRecord(candidate) && typeof candidate.providerKey === 'string' && candidate.providerKey.trim()) {
-      return candidate.providerKey.trim()
+function resolveAuditEntryProviderKeys(entry: ActionLog): string[] {
+  const keys = new Set<string>()
+  for (const candidate of [entry.snapshotAfter, entry.snapshotBefore, entry.changesJson]) {
+    for (const key of extractProviderKeysFromRecord(candidate)) {
+      keys.add(key)
     }
   }
-  return null
+  return [...keys]
 }
 
 /**
@@ -666,37 +738,22 @@ export const salesProviderSecretActionLogRedactor: ActionLogRedactor = {
       if (!entry.resourceKind || !SALES_AUDIT_RESOURCE_KINDS.has(entry.resourceKind)) {
         return entry
       }
-      const fallbackProviderKey = resolveAuditEntryProviderKey(entry)
+      const providerKeys = resolveAuditEntryProviderKeys(entry)
       const sanitizeBranch = (branch: unknown, isChanges = false) => {
         if (!isRecord(branch)) return branch
-        if (
-          !isChanges &&
-          fallbackProviderKey &&
-          (entry.resourceKind === 'sales.payment-method' || entry.resourceKind === 'sales.shipping-method') &&
-          typeof branch.providerKey !== 'string'
-        ) {
-          const withKey = { ...branch, providerKey: fallbackProviderKey }
-          const sanitized = sanitizeSalesAuditPayload(entry.resourceKind, withKey, { isChanges }) as Record<string, unknown>
-          delete sanitized.providerKey
-          return sanitized
-        }
-        if (
-          isChanges &&
-          fallbackProviderKey &&
-          (entry.resourceKind === 'sales.payment-method' || entry.resourceKind === 'sales.shipping-method')
-        ) {
-          const withKey = { providerKey: fallbackProviderKey, ...branch }
-          const sanitized = sanitizeSalesAuditPayload(entry.resourceKind, withKey, { isChanges: true }) as Record<string, unknown>
-          delete sanitized.providerKey
-          return sanitized
-        }
-        return sanitizeSalesAuditPayload(entry.resourceKind, branch, { isChanges })
+        return sanitizeSalesAuditPayload(entry.resourceKind, branch, {
+          isChanges,
+          providerKeys,
+        })
       }
       return {
         ...entry,
         snapshotBefore: sanitizeBranch(entry.snapshotBefore) as ActionLog['snapshotBefore'],
         snapshotAfter: sanitizeBranch(entry.snapshotAfter) as ActionLog['snapshotAfter'],
         changesJson: sanitizeBranch(entry.changesJson, true) as ActionLog['changesJson'],
+        ...('commandPayload' in entry
+          ? { commandPayload: sanitizeBranch(entry.commandPayload) as ActionLog['commandPayload'] }
+          : {}),
       }
     })
   },
