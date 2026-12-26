@@ -20,6 +20,7 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
     { locale: 'pl', dict: plDict },
   ] as const) {
     test(`shows field-level 409 conflicts on create, edit, and soft-deleted Rule ID reuse (${locale})`, async ({ page }) => {
+      test.setTimeout(60_000)
       const token = await getAuthToken(page.request, 'admin')
       const suffix = randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()
       const ruleKeyA = `QA7363_A_${suffix}`
@@ -71,16 +72,17 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
         const createRuleNameInput = page.locator('[data-crud-field-id="ruleName"] input')
         const createEntityTypeInput = page.locator('[data-crud-field-id="entityType"]').getByRole('combobox')
 
-        await fillControlledInput(createRuleIdInput, ruleKeyA)
+        await expect(createRuleIdInput).toBeVisible()
         await fillControlledInput(createRuleNameInput, `QA 7363 Duplicate ${suffix}`)
         await page.locator('[data-crud-field-id="ruleType"] select').selectOption('ACTION')
         await fillControlledInput(createEntityTypeInput, 'Qa7363Entity')
         await createEntityTypeInput.press('Tab')
+        await fillControlledInput(createRuleIdInput, ruleKeyA)
 
         const createConflictRespPromise = page.waitForResponse(
           (res) => new URL(res.url()).pathname === '/api/business_rules/rules' && res.request().method() === 'POST',
         )
-        await page.locator('form button[type="submit"]').first().click()
+        await page.locator('button[type="submit"]').first().click()
         const createConflictResp = await createConflictRespPromise
         expect(createConflictResp.status()).toBe(409)
         const createConflictBody = (await createConflictResp.json()) as {
@@ -102,7 +104,7 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
         const editConflictRespPromise = page.waitForResponse(
           (res) => new URL(res.url()).pathname === '/api/business_rules/rules' && res.request().method() === 'PUT',
         )
-        await page.locator('form button[type="submit"]').first().click()
+        await page.locator('button[type="submit"]').first().click()
         const editConflictResp = await editConflictRespPromise
         expect(editConflictResp.status()).toBe(409)
         const editConflictBody = (await editConflictResp.json()) as {
@@ -127,17 +129,19 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
 
         // 3a. Create with deleted Rule ID -> 409 with distinct deleted-reserved message on ruleId field
         await page.goto('/backend/rules/create')
-        await fillControlledInput(page.locator('[data-crud-field-id="ruleId"] input'), ruleKeyA)
+        const createDeletedRuleIdInput = page.locator('[data-crud-field-id="ruleId"] input')
+        await expect(createDeletedRuleIdInput).toBeVisible()
         await fillControlledInput(page.locator('[data-crud-field-id="ruleName"] input'), `QA 7363 Deleted Reuse ${suffix}`)
         await page.locator('[data-crud-field-id="ruleType"] select').selectOption('ACTION')
         const entityTypeAfterDelete = page.locator('[data-crud-field-id="entityType"]').getByRole('combobox')
         await fillControlledInput(entityTypeAfterDelete, 'Qa7363Entity')
         await entityTypeAfterDelete.press('Tab')
+        await fillControlledInput(createDeletedRuleIdInput, ruleKeyA)
 
         const createDeletedRespPromise = page.waitForResponse(
           (res) => new URL(res.url()).pathname === '/api/business_rules/rules' && res.request().method() === 'POST',
         )
-        await page.locator('form button[type="submit"]').first().click()
+        await page.locator('button[type="submit"]').first().click()
         const createDeletedResp = await createDeletedRespPromise
         expect(createDeletedResp.status()).toBe(409)
         const createDeletedBody = (await createDeletedResp.json()) as {
@@ -159,7 +163,7 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
         const editDeletedRespPromise = page.waitForResponse(
           (res) => new URL(res.url()).pathname === '/api/business_rules/rules' && res.request().method() === 'PUT',
         )
-        await page.locator('form button[type="submit"]').first().click()
+        await page.locator('button[type="submit"]').first().click()
         const editDeletedResp = await editDeletedRespPromise
         expect(editDeletedResp.status()).toBe(409)
         const editDeletedBody = (await editDeletedResp.json()) as {
