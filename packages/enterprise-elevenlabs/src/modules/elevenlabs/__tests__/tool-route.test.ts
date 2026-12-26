@@ -189,4 +189,9 @@ describe('server-tool route', () => {
     execute.mockRejectedValueOnce(new Error('boom'))
     expect(await call(container)).toEqual({ status: 200, body: { ok: false, error: 'unavailable' } })
   })
+
+  it('maps per-tool MUTATION_REQUIRES_APPROVAL refusal from the gateway to not_allowed', async () => {
+    const revoked = setup({ gatewayResult: { ok: false, error: 'MUTATION_REQUIRES_APPROVAL' } })
+    expect(await call(revoked.container)).toEqual({ status: 200, body: { ok: false, error: 'not_allowed' } })
+  })
 })

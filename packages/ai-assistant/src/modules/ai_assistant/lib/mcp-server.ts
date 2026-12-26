@@ -21,11 +21,16 @@ import { authenticateMcpRequest } from './auth'
 import {
   assertValidMcpExposureConfig,
   buildDirectMutationModeWarning,
+  buildMcpPerToolOverrideStartupNotice,
   describeMcpExposureConfig,
   filterToolsForCaller,
   isToolExposed,
   resolveMcpExposureConfig,
 } from './mcp-exposure'
+import {
+  loadEffectiveMcpPolicyContext,
+  resolveLiveToolMutationMode,
+} from './mcp-tool-policies'
 import {
   EMPTY_MCP_AUDIT_IDENTITY,
   attachCorrelationMeta,
@@ -158,8 +163,20 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
     const registry = getToolRegistry()
     const tools = Array.from(registry.getTools().values())
 
+    const listPolicy = await loadEffectiveMcpPolicyContext(container, {
+      tenantId,
+      organizationId,
+      envConfig: exposureConfig,
+      bypassCache: false,
+    })
+
     const accessibleTools = await filterRunnableAgentTools(
-      filterToolsForCaller(tools, exposureConfig, { features: userFeatures, isSuperAdmin }),
+      filterToolsForCaller(
+        tools,
+        listPolicy.policy.envConfig,
+        { features: userFeatures, isSuperAdmin },
+        listPolicy.policy,
+      ),
       container
     )
 
@@ -221,7 +238,14 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
       })
 
     const registeredTool = getToolRegistry().getTool(name)
-    if (!registeredTool || !isToolExposed(registeredTool, exposureConfig)) {
+    const livePolicy = registeredTool
+      ? await resolveLiveToolMutationMode(container, registeredTool, {
+          tenantId,
+          organizationId,
+          envConfig: exposureConfig,
+        })
+      : null
+    if (!registeredTool || !livePolicy || !isToolExposed(registeredTool, livePolicy.policy.envConfig, livePolicy.policy)) {
       await audit('denied', 'NOT_FOUND')
       return attachCorrelationMeta(
         {
@@ -241,7 +265,8 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
     try {
       result = await executeTool(name, toolArgs, toolContext, {
         channel: 'mcp',
-        mutationMode: exposureConfig.mutationMode,
+        mutationMode: livePolicy.effectiveModeForExecutor,
+        ...(livePolicy.explicitDirectMode ? { explicitDirectMode: true } : {}),
         requester: {
           userId: resolveAuditActorUserId(auditIdentity),
           apiKeyId: auditIdentity.apiKeyId,
@@ -360,6 +385,10 @@ export async function runMcpServer(options: McpServerOptions): Promise<void> {
   )
   if (directMutationWarning) {
     writeStderrLine(`[MCP Server] WARN ${directMutationWarning}`)
+  }
+  const perToolNotice = buildMcpPerToolOverrideStartupNotice(exposureConfig)
+  if (perToolNotice) {
+    writeStderrLine(`[MCP Server] ${perToolNotice}`)
   }
 
   await server.connect(transport)

@@ -82,7 +82,7 @@ const AI_AGENT_RUN_MODEL_PARAMS_ALLOWED_PATHS = [
  * exclusions, no `denyFields`, and no `includeTenantSharedRowsInOrgScope` opt-in).
  *
  * Scoping & isolation:
- * - All 14 `ai_assistant` tables carry non-null `tenant_id` and nullable
+ * - All 15 `ai_assistant` tables carry non-null `tenant_id` and nullable
  *   `organization_id`. Leaving `includeTenantSharedRowsInOrgScope` unset keeps
  *   organization-scoped runs strictly isolated to `organization_id = ?` so
  *   tenant-shared overrides, allowlists, conversations, and runs (`organization_id IS NULL`)
@@ -90,7 +90,7 @@ const AI_AGENT_RUN_MODEL_PARAMS_ALLOWED_PATHS = [
  *   all tenant rows.
  *
  * Explicit GDPR return omissions:
- * - `tenant_id`: omitted across all 14 entities as the scope root.
+ * - `tenant_id`: omitted across all 15 entities as the scope root.
  * - `ai_agent_prompt_overrides.sections.*` outside `AI_PROMPT_OVERRIDE_ALLOWED_SECTIONS`
  *   (omits reserved/arbitrary section keys fail-closed).
  * - `ai_agent_runtime_overrides.base_url`: raw custom provider/relay URL that
@@ -188,6 +188,18 @@ export const dataExit: DataExitModuleDeclaration = {
           'loop_max_tokens',
           'loop_active_tools_json',
           'input_moderation',
+        ],
+      },
+      'ai_assistant:ai_mcp_tool_policy': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'tool_name',
+          'mutation_mode',
+          'updated_by_user_id',
+          'created_at',
+          'updated_at',
+          'deleted_at',
         ],
       },
       'ai_assistant:ai_tenant_model_allowlist': {

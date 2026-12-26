@@ -1,16 +1,22 @@
 import {
   assertValidMcpExposureConfig,
   buildDirectMutationModeWarning,
+  buildMcpPerToolOverrideStartupNotice,
   collectMcpExposureWarnings,
+  describeMcpExposureConfig,
   findMcpExposureConfigError,
   inspectMcpListCallerBreadth,
+  isMutationModeWithinCeiling,
   listExposedMutationToolNames,
   filterToolsForCaller,
   isMcpMutationMode,
   isToolExposed,
   matchesToolPattern,
+  mutationModeRank,
+  resolveClampedDeploymentMutationMode,
   resolveMcpExposureConfig,
   resolveToolHiddenReason,
+  resolveToolMutationMode,
   type McpExposableTool,
   type McpExposureConfig,
 } from '../mcp-exposure'
@@ -20,6 +26,9 @@ const baseConfig: McpExposureConfig = {
   deny: [],
   mutationMode: 'approval',
   includeAgentTools: true,
+  maxMutationMode: null,
+  mutationModeSource: 'default',
+  maxMutationModeSource: null,
 }
 
 const directConfig: McpExposureConfig = {
@@ -55,6 +64,9 @@ describe('resolveMcpExposureConfig', () => {
       deny: ['customers.delete_person'],
       mutationMode: 'approval',
       includeAgentTools: false,
+      maxMutationMode: null,
+      mutationModeSource: 'env',
+      maxMutationModeSource: null,
     })
   })
 
@@ -78,6 +90,9 @@ describe('resolveMcpExposureConfig', () => {
       deny: ['catalog.delete_product'],
       mutationMode: 'deny',
       includeAgentTools: false,
+      maxMutationMode: 'deny',
+      mutationModeSource: 'cli',
+      maxMutationModeSource: 'cli',
     })
   })
 
@@ -137,11 +152,13 @@ describe('resolveMcpExposureConfig', () => {
       ...baseConfig,
       mutationMode: 'direct',
       explicitDirectMode: true,
+      mutationModeSource: 'env',
     })
     expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, { 'mutation-mode': 'direct' })).toEqual({
       ...baseConfig,
       mutationMode: 'direct',
       explicitDirectMode: true,
+      mutationModeSource: 'cli',
     })
     expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, { 'mutation-mode': 'deny' }).mutationMode).toBe('deny')
   })
@@ -439,5 +456,300 @@ describe('inspectMcpListCallerBreadth', () => {
       isSuperAdmin: false,
       hasWildcard: false,
     })
+  })
+})
+
+describe('characterization: scalar mutationMode baseline', () => {
+  it('governs all mutation tools uniformly from scalar config and exposes description fields', () => {
+    const tools: McpExposableTool[] = [
+      tool('customers.list_people'),
+      tool('staff.start_timer', { isMutation: true }),
+      tool('catalog.update_product', { isMutation: true }),
+      tool('execute', { isMutation: true, mcp: { approvalMode: 'refuse', explicitDirectOnly: true } }),
+    ]
+
+    const approvalCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'approval' })
+    expect(isToolExposed(tools[1], approvalCfg)).toBe(true)
+    expect(isToolExposed(tools[2], approvalCfg)).toBe(true)
+    expect(isToolExposed(tools[3], approvalCfg)).toBe(false)
+    expect(describeMcpExposureConfig(approvalCfg, tools)).toMatchObject({
+      allowlist: null,
+      denylist: '',
+      mutationMode: 'approval',
+      includeAgentTools: true,
+      exposedToolCount: 3,
+    })
+
+    const denyCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'deny' })
+    expect(isToolExposed(tools[0], denyCfg)).toBe(true)
+    expect(isToolExposed(tools[1], denyCfg)).toBe(false)
+    expect(isToolExposed(tools[2], denyCfg)).toBe(false)
+    expect(isToolExposed(tools[3], denyCfg)).toBe(false)
+
+    const directCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'direct' })
+    expect(isToolExposed(tools[3], directCfg)).toBe(true)
+    expect(describeMcpExposureConfig(directCfg, tools).exposedToolCount).toBe(4)
+  })
+})
+
+describe('server ceiling and per-tool mutation mode resolution', () => {
+  const writeTool = tool('staff.start_timer', { isMutation: true })
+  const readTool = tool('customers.list_people', { isMutation: false })
+  const executeTool = tool('execute', {
+    isMutation: true,
+    mcp: { approvalMode: 'refuse', explicitDirectOnly: true },
+  })
+  const nonMutationExplicitDirect = tool('meta.direct_diagnostic', {
+    isMutation: false,
+    mcp: { explicitDirectOnly: true },
+  })
+
+  it('computes mode rank and ceiling bounds consistently', () => {
+    expect(mutationModeRank('deny')).toBe(0)
+    expect(mutationModeRank('approval')).toBe(1)
+    expect(mutationModeRank('direct')).toBe(2)
+    expect(isMutationModeWithinCeiling('direct', null)).toBe(true)
+    expect(isMutationModeWithinCeiling('direct', 'direct')).toBe(true)
+    expect(isMutationModeWithinCeiling('direct', 'approval')).toBe(false)
+    expect(isMutationModeWithinCeiling('approval', 'approval')).toBe(true)
+    expect(isMutationModeWithinCeiling('deny', 'deny')).toBe(true)
+    expect(isMutationModeWithinCeiling('approval', 'deny')).toBe(false)
+  })
+
+  it('derives an implicit deny ceiling when OM_MCP_MUTATION_MODE=deny without an explicit ceiling', () => {
+    const cfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'deny' }, {})
+    expect(cfg.mutationMode).toBe('deny')
+    expect(cfg.maxMutationMode).toBe('deny')
+    expect(cfg.maxMutationModeSource).toBe('env_deny_implicit')
+    expect(cfg.maxMutationModeInvalid).toBeUndefined()
+
+    const resolved = resolveToolMutationMode(writeTool, {
+      envConfig: cfg,
+      orgOverrides: { 'staff.start_timer': 'direct' },
+    })
+    expect(resolved).toEqual({
+      effective: 'deny',
+      candidate: 'direct',
+      storedOverride: 'direct',
+      source: 'tool_override',
+      cappedByCeiling: true,
+      explicitDirect: false,
+    })
+    expect(isToolExposed(writeTool, cfg, { envConfig: cfg, orgOverrides: { 'staff.start_timer': 'direct' } })).toBe(false)
+  })
+
+  it('allows explicit opt-in to deny-by-default with per-tool overrides via OM_MCP_MAX_MUTATION_MODE', () => {
+    const cfg = resolveMcpExposureConfig({
+      OM_MCP_MUTATION_MODE: 'deny',
+      OM_MCP_MAX_MUTATION_MODE: 'direct',
+    }, {})
+    expect(cfg.mutationMode).toBe('deny')
+    expect(cfg.maxMutationMode).toBe('direct')
+    expect(cfg.maxMutationModeSource).toBe('env')
+
+    // Unconfigured tool defaults to deny
+    expect(resolveToolMutationMode(writeTool, { envConfig: cfg })).toEqual({
+      effective: 'deny',
+      candidate: 'deny',
+      storedOverride: null,
+      source: 'env',
+      cappedByCeiling: false,
+      explicitDirect: false,
+    })
+    // Configured override up to explicit ceiling runs directly
+    expect(resolveToolMutationMode(writeTool, {
+      envConfig: cfg,
+      orgOverrides: { 'staff.start_timer': 'direct' },
+    })).toEqual({
+      effective: 'direct',
+      candidate: 'direct',
+      storedOverride: 'direct',
+      source: 'tool_override',
+      cappedByCeiling: false,
+      explicitDirect: true,
+    })
+  })
+
+  it('enforces CLI --mutation-mode deny unconditionally even when --max-mutation-mode direct is passed', () => {
+    const cfg = resolveMcpExposureConfig(
+      { OM_MCP_MUTATION_MODE: 'direct', OM_MCP_MAX_MUTATION_MODE: 'direct' },
+      { 'mutation-mode': 'deny', 'max-mutation-mode': 'direct' },
+    )
+    expect(cfg.maxMutationMode).toBe('deny')
+    expect(cfg.maxMutationModeSource).toBe('cli')
+    expect(resolveToolMutationMode(writeTool, {
+      envConfig: cfg,
+      orgOverrides: { 'staff.start_timer': 'direct' },
+    })?.effective).toBe('deny')
+  })
+
+  it('picks the strictest (min rank) between CLI --max-mutation-mode and OM_MCP_MAX_MUTATION_MODE', () => {
+    const envTighter = resolveMcpExposureConfig(
+      { OM_MCP_MAX_MUTATION_MODE: 'approval' },
+      { 'max-mutation-mode': 'direct' },
+    )
+    expect(envTighter.maxMutationMode).toBe('approval')
+    expect(envTighter.maxMutationModeSource).toBe('env')
+
+    const cliTighter = resolveMcpExposureConfig(
+      { OM_MCP_MAX_MUTATION_MODE: 'direct' },
+      { 'max-mutation-mode': 'approval' },
+    )
+    expect(cliTighter.maxMutationMode).toBe('approval')
+    expect(cliTighter.maxMutationModeSource).toBe('cli')
+
+    const equalCeilings = resolveMcpExposureConfig(
+      { OM_MCP_MAX_MUTATION_MODE: 'approval' },
+      { 'max-mutation-mode': 'approval' },
+    )
+    expect(equalCeilings.maxMutationMode).toBe('approval')
+    expect(equalCeilings.maxMutationModeSource).toBe('cli')
+  })
+
+  it('treats blank/whitespace OM_MCP_MAX_MUTATION_MODE as unset', () => {
+    const cfg = resolveMcpExposureConfig({ OM_MCP_MAX_MUTATION_MODE: '   ' }, {})
+    expect(cfg.maxMutationMode).toBeNull()
+    expect(cfg.maxMutationModeSource).toBeNull()
+    expect(cfg.maxMutationModeInvalid).toBeUndefined()
+    expect(findMcpExposureConfigError({ OM_MCP_MAX_MUTATION_MODE: '' }, {})).toBeNull()
+    expect(findMcpExposureConfigError({ OM_MCP_MAX_MUTATION_MODE: '   ' }, {})).toBeNull()
+  })
+
+  it('fails closed on either invalid ceiling value while preserving valid CLI mode precedence over invalid env mode', () => {
+    // Valid CLI --mutation-mode overrides invalid env OM_MCP_MUTATION_MODE
+    expect(findMcpExposureConfigError({ OM_MCP_MUTATION_MODE: 'yolo' }, { 'mutation-mode': 'approval' })).toBeNull()
+
+    // Either invalid ceiling value fails closed even if the other ceiling is valid
+    expect(findMcpExposureConfigError({ OM_MCP_MAX_MUTATION_MODE: 'bogus' }, { 'max-mutation-mode': 'direct' })).toContain(
+      'Invalid OM_MCP_MAX_MUTATION_MODE "bogus"',
+    )
+    expect(findMcpExposureConfigError({ OM_MCP_MAX_MUTATION_MODE: 'direct' }, { 'max-mutation-mode': 'bogus' })).toContain(
+      'Invalid --max-mutation-mode "bogus"',
+    )
+    expect(findMcpExposureConfigError({}, { 'max-mutation-mode': true })).toContain(
+      'Invalid --max-mutation-mode (missing value)',
+    )
+    expect(() => assertValidMcpExposureConfig({ OM_MCP_MAX_MUTATION_MODE: 'bogus' })).toThrow(
+      'Invalid OM_MCP_MAX_MUTATION_MODE "bogus"',
+    )
+
+    const invalidEnvCeiling = resolveMcpExposureConfig({
+      OM_MCP_MUTATION_MODE: 'direct',
+      OM_MCP_MAX_MUTATION_MODE: 'bogus',
+    })
+    expect(invalidEnvCeiling.maxMutationMode).toBe('deny')
+    expect(invalidEnvCeiling.maxMutationModeInvalid).toBe(true)
+    expect(invalidEnvCeiling.explicitDirectMode).toBeUndefined()
+    expect(resolveClampedDeploymentMutationMode(invalidEnvCeiling)).toEqual({
+      mode: 'deny',
+      explicitDirect: false,
+      cappedByCeiling: true,
+    })
+    expect(resolveToolMutationMode(writeTool, {
+      envConfig: invalidEnvCeiling,
+      orgOverrides: { 'staff.start_timer': 'direct' },
+    })?.effective).toBe('deny')
+  })
+
+  it('layers orgOverrides over tenantOverrides over env default', () => {
+    const cfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'approval' })
+    expect(resolveToolMutationMode(writeTool, {
+      envConfig: cfg,
+      tenantOverrides: { 'staff.start_timer': 'direct' },
+    })).toEqual({
+      effective: 'direct',
+      candidate: 'direct',
+      storedOverride: 'direct',
+      source: 'tenant_override',
+      cappedByCeiling: false,
+      explicitDirect: true,
+    })
+
+    expect(resolveToolMutationMode(writeTool, {
+      envConfig: cfg,
+      tenantOverrides: { 'staff.start_timer': 'direct' },
+      orgOverrides: { 'staff.start_timer': 'deny' },
+    })).toEqual({
+      effective: 'deny',
+      candidate: 'deny',
+      storedOverride: 'deny',
+      source: 'tool_override',
+      cappedByCeiling: false,
+      explicitDirect: false,
+    })
+  })
+
+  it('preserves approvalMode=refuse and explicitDirectOnly invariants for execute and non-mutation tools', () => {
+    const cfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'approval' })
+    // execute under approval default downgrades to deny
+    expect(resolveToolMutationMode(executeTool, { envConfig: cfg })?.effective).toBe('deny')
+    expect(resolveToolHiddenReason(executeTool, cfg)).toBe('mutation_mode')
+
+    // execute explicitly overridden to direct becomes exposed when ceiling permits
+    const policyDirect = { envConfig: cfg, orgOverrides: { execute: 'direct' as const } }
+    expect(resolveToolMutationMode(executeTool, policyDirect)).toMatchObject({
+      effective: 'direct',
+      explicitDirect: true,
+      source: 'tool_override',
+    })
+    expect(isToolExposed(executeTool, cfg, policyDirect)).toBe(true)
+
+    // Ceiling approval caps execute override and approvalMode=refuse downgrades it to deny
+    const cappedCfg = resolveMcpExposureConfig({
+      OM_MCP_MUTATION_MODE: 'approval',
+      OM_MCP_MAX_MUTATION_MODE: 'approval',
+    })
+    const cappedResolved = resolveToolMutationMode(executeTool, {
+      envConfig: cappedCfg,
+      orgOverrides: { execute: 'direct' },
+    })
+    expect(cappedResolved).toMatchObject({
+      effective: 'deny',
+      candidate: 'direct',
+      storedOverride: 'direct',
+      cappedByCeiling: true,
+      explicitDirect: false,
+    })
+    expect(isToolExposed(executeTool, cappedCfg, { envConfig: cappedCfg, orgOverrides: { execute: 'direct' } })).toBe(false)
+
+    // Non-mutation tool returns null from resolveToolMutationMode, but explicitDirectOnly is still enforced
+    expect(resolveToolMutationMode(readTool, { envConfig: cfg })).toBeNull()
+    expect(resolveToolMutationMode(nonMutationExplicitDirect, { envConfig: cfg })).toBeNull()
+    expect(resolveToolHiddenReason(nonMutationExplicitDirect, cfg)).toBe('mutation_mode')
+    const directCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'direct' })
+    expect(resolveToolHiddenReason(nonMutationExplicitDirect, directCfg)).toBeNull()
+    const directCappedCfg = resolveMcpExposureConfig({
+      OM_MCP_MUTATION_MODE: 'direct',
+      OM_MCP_MAX_MUTATION_MODE: 'approval',
+    })
+    expect(resolveToolHiddenReason(nonMutationExplicitDirect, directCappedCfg)).toBe('mutation_mode')
+  })
+
+  it('includes ceiling metadata in describeMcpExposureConfig and startup warnings/notices', () => {
+    const cfg = resolveMcpExposureConfig({
+      OM_MCP_MUTATION_MODE: 'approval',
+      OM_MCP_MAX_MUTATION_MODE: 'direct',
+    })
+    expect(describeMcpExposureConfig(cfg, [writeTool, readTool])).toEqual({
+      allowlist: null,
+      denylist: '',
+      mutationMode: 'approval',
+      includeAgentTools: true,
+      exposedToolCount: 2,
+      maxMutationMode: 'direct',
+      maxMutationModeSource: 'env',
+    })
+    expect(buildMcpPerToolOverrideStartupNotice(cfg)).toContain('ai_mcp_tool_policies')
+    expect(
+      buildMcpPerToolOverrideStartupNotice(
+        resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'approval', OM_MCP_MAX_MUTATION_MODE: 'approval' }),
+      ),
+    ).toBeNull()
+    expect(
+      buildDirectMutationModeWarning(
+        resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'direct', OM_MCP_MAX_MUTATION_MODE: 'approval' }),
+        [writeTool],
+      ),
+    ).toBeNull()
   })
 })

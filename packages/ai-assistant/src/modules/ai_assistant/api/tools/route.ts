@@ -2,6 +2,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getToolRegistry } from '../../lib/tool-registry'
@@ -12,8 +13,15 @@ import {
   MCP_MUTATION_MODES,
   resolveMcpExposureConfig,
   resolveToolHiddenReason,
+  resolveToolMutationMode,
+  type McpEffectivePolicyContext,
   type McpToolHiddenReason,
 } from '../../lib/mcp-exposure'
+import {
+  isToolStaticallyDestructive,
+  loadEffectiveMcpPolicyContext,
+} from '../../lib/mcp-tool-policies'
+import { resolveMcpPolicyRequestScope } from '../../lib/mcp-policy-scope'
 import { filterRunnableAgentTools } from '../../lib/mcp-agent-tool-results'
 import type { AiToolDefinition } from '../../lib/types'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -35,10 +43,15 @@ const mcpExposureToolSchema = z.object({
     .nullable(),
   isMutation: z.boolean(),
   agentRef: z.object({ agentId: z.string(), engine: z.string() }).nullable(),
+  effectiveMutationMode: z.enum(['direct', 'deny', 'approval']).nullable(),
+  mutationModeSource: z.enum(['tool_override', 'tenant_override', 'env', 'default']).nullable(),
+  isDestructive: z.boolean(),
+  externalWriteEligible: z.boolean(),
 })
 
 const mcpExposureResponseSchema = z.object({
   mutationMode: z.enum(['direct', 'deny', 'approval']),
+  envCeiling: z.enum(['direct', 'deny', 'approval']).nullable(),
   allowlist: z.array(z.string()).nullable(),
   denylist: z.array(z.string()),
   agentToolsEnabled: z.boolean(),
@@ -86,10 +99,18 @@ function moduleOf(toolName: string): string {
 async function buildMcpExposureView(
   tools: AiToolDefinition[],
   container: ResolverContainer,
+  scope: { tenantId: string; organizationId: string | null },
 ): Promise<McpExposureViewResponse> {
   const config = resolveMcpExposureConfig(process.env, {})
+  const loadedPolicy = await loadEffectiveMcpPolicyContext(container as never, {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    envConfig: config,
+    bypassCache: false,
+  })
+  const policy: McpEffectivePolicyContext = loadedPolicy.policy
   const reasons = new Map<string, McpExposureHiddenReason | null>(
-    tools.map((tool) => [tool.name, resolveToolHiddenReason(tool, config)]),
+    tools.map((tool) => [tool.name, resolveToolHiddenReason(tool, policy.envConfig, policy)]),
   )
   const exposedAgentTools = tools.filter((tool) => tool.agentRef && reasons.get(tool.name) === null)
   const runnableAgentToolNames = new Set(
@@ -100,12 +121,22 @@ async function buildMcpExposureView(
   }
   return {
     mutationMode: config.mutationMode,
+    envCeiling: policy.envConfig.maxMutationMode ?? null,
     allowlist: config.allow,
     denylist: config.deny,
     agentToolsEnabled: config.includeAgentTools,
     tools: tools
       .map((tool) => {
         const hiddenReason = reasons.get(tool.name) ?? null
+        const resolved = resolveToolMutationMode(tool, policy)
+        const isDestructive = isToolStaticallyDestructive(tool)
+        const externalWriteEligible =
+          tool.isMutation === true &&
+          tool.external?.expose === true &&
+          tool.external?.allowMutation === true &&
+          !isDestructive
+        const mutationModeSource =
+          resolved?.source === 'cli' ? 'env' : (resolved?.source ?? null)
         return {
           name: tool.name,
           module: moduleOf(tool.name),
@@ -113,6 +144,10 @@ async function buildMcpExposureView(
           hiddenReason,
           isMutation: tool.isMutation === true,
           agentRef: tool.agentRef ? { agentId: tool.agentRef.agentId, engine: tool.agentRef.engine } : null,
+          effectiveMutationMode: resolved?.effective ?? null,
+          mutationModeSource,
+          isDestructive,
+          externalWriteEligible,
         }
       })
       .sort((left, right) => left.name.localeCompare(right.name)),
@@ -136,9 +171,19 @@ export async function GET(req: NextRequest) {
     const container = await createRequestContainer()
     const rbacService = container.resolve<RbacService>('rbacService')
 
+    const resolvedScope =
+      parsedQuery.data.view === 'mcp'
+        ? await resolveMcpPolicyRequestScope({
+            container,
+            auth,
+            request: req,
+            requireManage: false,
+          })
+        : null
+
     const acl = await rbacService.loadAcl(auth.sub, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      tenantId: resolvedScope ? resolvedScope.tenantId : auth.tenantId,
+      organizationId: resolvedScope ? resolvedScope.organizationId : auth.orgId,
     })
 
     await loadAllModuleTools()
@@ -150,8 +195,13 @@ export async function GET(req: NextRequest) {
       hasRequiredFeatures(tool.requiredFeatures, acl.features, acl.isSuperAdmin, rbacService)
     )
 
-    if (parsedQuery.data.view === 'mcp') {
-      return NextResponse.json(await buildMcpExposureView(accessibleTools, container))
+    if (resolvedScope) {
+      return NextResponse.json(
+        await buildMcpExposureView(accessibleTools, container, {
+          tenantId: resolvedScope.tenantId,
+          organizationId: resolvedScope.organizationId,
+        }),
+      )
     }
 
     const tools = accessibleTools.map((tool) => ({
@@ -163,6 +213,9 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ tools })
   } catch (error) {
+    if (error instanceof CrudHttpError) {
+      return NextResponse.json(error.body, { status: error.status, headers: error.headers })
+    }
     logger.error('AI Tools — Error listing tools', { err: error })
     return NextResponse.json({ error: 'Failed to list tools' }, { status: 500 })
   }

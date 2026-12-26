@@ -15,6 +15,7 @@ export type ProvisioningToolCandidate = {
   description: string
   isMutation: boolean
   mutationAllowed: boolean
+  writeActive?: boolean
   timeoutMs: number
   inputJsonSchema: Record<string, unknown>
 }
@@ -230,7 +231,8 @@ export function planProvisioning(params: {
       errors.push({ code: 'tool_not_available', toolName })
       continue
     }
-    if (candidate.isMutation && (!candidate.mutationAllowed || !params.writesEnabled)) warnings.add('write_tools_inactive')
+    const toolWriteActive = candidate.writeActive ?? (candidate.mutationAllowed && params.writesEnabled)
+    if (candidate.isMutation && !toolWriteActive) warnings.add('write_tools_inactive')
     if (!params.publicBaseUrl || !params.toolSecret) continue
     const built = buildWebhookToolConfig({
       tool: candidate,

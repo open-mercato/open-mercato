@@ -152,6 +152,28 @@ describe('planProvisioning', () => {
     const plan = planProvisioning({ ...base, publicBaseUrl: 'http://localhost:3000', webhook: 'manual', allowedTools: [], provisionedTools: {} })
     expect(plan.warnings).toEqual(['post_call_webhook_manual', 'public_url_not_https'])
   })
+
+  it('uses per-tool writeActive to suppress write_tools_inactive when overridden to direct, and raises it when blocked', () => {
+    const activeWrite: ProvisioningToolCandidate = { ...writeTool, writeActive: true }
+    const planWhenActive = planProvisioning({
+      ...base,
+      candidates: [searchTool, activeWrite],
+      writesEnabled: false,
+      allowedTools: ['customers.note_create'],
+      provisionedTools: {},
+    })
+    expect(planWhenActive.warnings).not.toContain('write_tools_inactive')
+
+    const blockedWrite: ProvisioningToolCandidate = { ...writeTool, writeActive: false }
+    const planWhenBlocked = planProvisioning({
+      ...base,
+      candidates: [searchTool, blockedWrite],
+      writesEnabled: true,
+      allowedTools: ['customers.note_create'],
+      provisionedTools: {},
+    })
+    expect(planWhenBlocked.warnings).toContain('write_tools_inactive')
+  })
 })
 
 describe('agent patches', () => {

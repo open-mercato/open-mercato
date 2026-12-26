@@ -50,6 +50,7 @@
   "auth.acl.features.ai_assistant.conversations.manage": "Zarządzaj rozmowami Asystenta AI",
   "auth.acl.features.ai_assistant.conversations.share": "Udostępniaj rozmowy Asystenta AI",
   "auth.acl.features.ai_assistant.mcp.serve": "Uruchamiaj serwer MCP",
+  "auth.acl.features.ai_assistant.mcp_policies.manage": "Zarządzaj politykami zapisu narzędzi MCP",
   "auth.acl.features.ai_assistant.mcp_servers.manage": "Zarządzaj konfiguracjami serwerów MCP",
   "auth.acl.features.ai_assistant.mcp_servers.view": "Wyświetl konfiguracje serwerów MCP",
   "auth.acl.features.ai_assistant.pending_actions.approve": "Zatwierdzaj oczekujące akcje AI",

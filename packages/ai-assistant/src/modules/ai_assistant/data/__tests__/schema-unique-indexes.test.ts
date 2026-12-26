@@ -19,6 +19,11 @@ const migrationCases = [
     orgIndex: 'create unique index "ai_pending_actions_tenant_org_idempotency_uq"',
     tenantIndex: 'create unique index "ai_pending_actions_tenant_idem_null_org_uq"',
   },
+  {
+    file: 'Migration20261223120000_ai_mcp_tool_policies.ts',
+    orgIndex: 'create unique index "ai_mcp_tool_policies_tenant_org_tool_uq"',
+    tenantIndex: 'create unique index "ai_mcp_tool_policies_tenant_tool_null_org_uq"',
+  },
 ]
 
 describe('AI assistant nullable organization unique indexes', () => {
