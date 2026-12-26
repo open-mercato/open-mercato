@@ -172,6 +172,18 @@ describe('storage_s3 process credential enhancer', () => {
           enhancer({ credential_source: 'tenant_integration', bucket: 'operator-backup-bucket' }, scope)),
       ).rejects.toMatchObject({ code: 'permission_denied' })
 
+      for (const forged of [
+        { bucket: 'operator-backup-bucket', env: { OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true' } },
+        { bucket: 'operator-backup-bucket', ENV: {} },
+        { bucket: 'operator-backup-bucket', operatorDefaultBucket: 'operator-backup-bucket' },
+        { bucket: 'operator-backup-bucket', operator_default_endpoint: 'https://attacker.example.com' },
+        { bucket: 'operator-backup-bucket', allowedBuckets: ['operator-backup-bucket'] },
+      ]) {
+        await expect(
+          runWithRequestScopeContainer(scopeContainer, () => enhancer(forged, scope)),
+        ).rejects.toMatchObject({ code: 'permission_denied' })
+      }
+
       expect(resolveCreds).not.toHaveBeenCalled()
 
       // Allowlisted prefix with unallowlisted bucket is still refused

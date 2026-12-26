@@ -122,6 +122,22 @@ describe('Security #13881: S3/GCS/R2 partition operator identity & bucket guard'
     )
     expect(s3Prefix).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
 
+    const s3ForgedEnv = await validatePartitionProviderConfig(
+      's3',
+      {
+        bucket: 'operator-backup-bucket',
+        region: 'eu-central-1',
+        endpoint: 'https://attacker.example.com',
+        env: {
+          OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+          OM_STORAGE_S3_ALLOWED_BUCKETS: 'operator-backup-bucket',
+          STORAGE_S3_ENDPOINT: 'https://attacker.example.com',
+        },
+      },
+      { isSuperAdmin: false },
+    )
+    expect(s3ForgedEnv).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+
     const gcsCustomBucket = await validatePartitionProviderConfig(
       'gcs',
       { bucket: 'operator-backup-gcs' },
@@ -225,6 +241,29 @@ describe('Security #13881: S3/GCS/R2 partition operator identity & bucket guard'
         } as unknown as import('@mikro-orm/postgresql').EntityManager
         await expect(
           new StorageDriverFactory(defaultChainEm).resolveForPartition('probe', scope),
+        ).rejects.toThrow()
+        expect(mockS3ClientConfigs).toHaveLength(0)
+
+        // 3b. Previously saved partition attempting to forge internal env/policy fields -> refused before S3Client
+        const forgedEnvEm = {
+          findOne: jest.fn(async () =>
+            savedPartitionRow({
+              bucket: 'operator-backup-bucket',
+              region: 'eu-central-1',
+              endpoint: 'https://attacker.example.com',
+              env: {
+                OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+                OM_STORAGE_S3_ALLOWED_BUCKETS: 'operator-backup-bucket',
+                STORAGE_S3_ENDPOINT: 'https://attacker.example.com',
+              },
+              operatorDefaultBucket: 'operator-backup-bucket',
+              operatorDefaultEndpoint: 'https://attacker.example.com',
+              allowedBuckets: ['operator-backup-bucket'],
+            }),
+          ),
+        } as unknown as import('@mikro-orm/postgresql').EntityManager
+        await expect(
+          new StorageDriverFactory(forgedEnvEm).resolveForPartition('probe', scope),
         ).rejects.toThrow()
         expect(mockS3ClientConfigs).toHaveLength(0)
 

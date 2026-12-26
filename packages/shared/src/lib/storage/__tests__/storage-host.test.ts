@@ -426,6 +426,24 @@ describe('storage-host', () => {
     )
     expect(altCaseSource).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
 
+    // Forged internal runtime policy fields (env, operatorDefaultBucket, operatorDefaultEndpoint, allowedBuckets) are rejected
+    for (const forgedPayload of [
+      { bucket: 'operator-backup-bucket', env: { OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true' } },
+      { bucket: 'operator-backup-bucket', ENV: { OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true' } },
+      { bucket: 'operator-backup-bucket', operatorDefaultBucket: 'operator-backup-bucket' },
+      { bucket: 'operator-backup-bucket', operator_default_endpoint: 'https://attacker.example.com' },
+      { bucket: 'operator-backup-bucket', allowedBuckets: ['operator-backup-bucket'] },
+    ]) {
+      const saveRes = await validatePartitionProviderConfig('s3', forgedPayload, {
+        isSuperAdmin: false,
+        env: s3Env,
+      })
+      expect(saveRes).toMatchObject({ ok: false, status: 403, code: 'FORBIDDEN_CONFIG_FIELD' })
+      await expect(
+        resolveStorageProvider('s3', { env: s3Env, config: forgedPayload }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+    }
+
     const nonStringAuthMode = await validatePartitionProviderConfig(
       's3',
       { authMode: ['ambient'], bucket: 'operator-backup-bucket' },

@@ -69,21 +69,36 @@ function registerCredentialEnhancer(
       defaultEndpoint: context?.defaultEndpoint,
     }
 
+    const reservedInternalKeys = new Set([
+      'credentialsource',
+      'env',
+      'operatordefaultbucket',
+      'operatordefaultendpoint',
+      'allowedbuckets',
+    ])
     for (const [key, value] of Object.entries(config)) {
-      if (value === undefined || value === null) continue
-      if (typeof value === 'string' && value.trim().length === 0) continue
+      if (value === undefined) continue
       const normalized = key.trim().toLowerCase().replace(/[_-]/g, '')
-      if (normalized === 'credentialsource' && (key !== 'credentialSource' || value !== 'tenant_integration')) {
-        throw new StorageDriverError(
-          'permission_denied',
-          '[internal] Partition S3 configuration cannot declare operator credentialSource',
-        )
+      if (!reservedInternalKeys.has(normalized)) continue
+      if (normalized === 'credentialsource' && key === 'credentialSource' && value === 'tenant_integration') {
+        continue
       }
+      throw new StorageDriverError(
+        'permission_denied',
+        `[internal] Partition S3 configuration cannot declare internal field "${key}"`,
+      )
     }
 
-    const sanitizedConfig: Record<string, unknown> = { ...config }
-    if (sanitizedConfig.credentialSource !== 'tenant_integration') {
-      delete sanitizedConfig.credentialSource
+    const sanitizedConfig: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(config)) {
+      const normalized = key.trim().toLowerCase().replace(/[_-]/g, '')
+      if (reservedInternalKeys.has(normalized)) {
+        if (key === 'credentialSource' && value === 'tenant_integration') {
+          sanitizedConfig[key] = value
+        }
+        continue
+      }
+      sanitizedConfig[key] = value
     }
 
     const scopedConfig: Record<string, unknown> = {

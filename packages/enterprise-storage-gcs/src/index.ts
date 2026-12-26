@@ -1,6 +1,7 @@
 import { PassThrough, Transform, type Readable, type Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { z } from 'zod'
+import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import {
   STORAGE_DRIVER_CONTRACT_VERSION,
   StorageDriverError,
@@ -208,12 +209,9 @@ const credentialsEnvPrefixSchema = z
   )
 
 function parseAllowedGcsBuckets(raw: string | undefined): string[] {
-  if (!raw) return []
   const buckets: string[] = []
   const seen = new Set<string>()
-  for (const part of raw.split(',')) {
-    const trimmed = part.trim()
-    if (!trimmed) continue
+  for (const trimmed of parseCommaSeparatedList(raw)) {
     const parsed = bucketSchema.safeParse(trimmed)
     if (!parsed.success) {
       throw new StorageDriverError(

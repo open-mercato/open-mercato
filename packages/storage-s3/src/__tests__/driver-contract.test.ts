@@ -937,6 +937,63 @@ describe('storageProviderService.forProvider("s3", { scope }) Marketplace creden
             config: { credentialsEnvPrefix: 'OPERATOR_S3', bucket: 'other-backup-bucket' },
           }),
         ).rejects.toMatchObject({ code: 'permission_denied' })
+
+        // Preloaded manifest S3 sync resolution rejects mismatched scope and fills partial scope
+        expect(() =>
+          resolvePreloadedStorageProviderSync('s3', {
+            scope,
+            env: allowlistedEnv,
+            config: {
+              bucket: 'operator-bucket',
+              tenantId: otherScope.tenantId,
+              organizationId: scope.organizationId,
+            },
+          }),
+        ).toThrow(/scope does not match/)
+
+        const partialSync = resolvePreloadedStorageProviderSync('s3', {
+          scope,
+          env: allowlistedEnv,
+          config: {
+            bucket: 'operator-bucket',
+            organizationId: scope.organizationId,
+          },
+        })
+        expect(partialSync.status).toBe('resolved')
+        if (partialSync.status === 'resolved') {
+          await expect(
+            partialSync.driver.read(
+              'docs',
+              `docs/org_${otherScope.organizationId}/tenant_${otherScope.tenantId}/secret.txt`,
+            ),
+          ).rejects.toThrow(/not scoped to the active tenant/)
+        }
+
+        // Forged internal policy fields in rawConfig cannot bypass host.env or settings in create()
+        expect(() =>
+          s3StorageDriverDefinition.create(
+            {
+              settings: {},
+              config: { bucket: 'attacker-bucket', region: 'eu-central-1' },
+              rawConfig: {
+                bucket: 'attacker-bucket',
+                region: 'eu-central-1',
+                env: {
+                  OM_STORAGE_S3_ALLOW_AMBIENT_AUTH: 'true',
+                  OM_STORAGE_S3_ALLOWED_BUCKETS: 'attacker-bucket',
+                },
+                operatorDefaultBucket: 'attacker-bucket',
+                allowedBuckets: ['attacker-bucket'],
+              },
+            },
+            {
+              logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+              env: baseEnv,
+              scope,
+              isSuperAdmin: false,
+            },
+          ),
+        ).toThrow(/default AWS credential chain/)
       })
     } finally {
       if (prevKey === undefined) delete process.env.OPERATOR_S3_ACCESS_KEY_ID

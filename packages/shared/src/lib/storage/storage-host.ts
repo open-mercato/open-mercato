@@ -835,13 +835,43 @@ function isNonEmptyConfigValue(value: unknown): boolean {
   return true
 }
 
-function hasCredentialSourceField(config: Readonly<Record<string, unknown>>): string | null {
+const RESERVED_INTERNAL_STORAGE_CONFIG_KEYS = new Set([
+  'credentialsource',
+  'env',
+  'operatordefaultbucket',
+  'operatordefaultendpoint',
+  'allowedbuckets',
+])
+
+function normalizeReservedConfigKey(key: string): string {
+  return key.trim().toLowerCase().replace(/[_-]/g, '')
+}
+
+function findReservedInternalConfigKey(config: Readonly<Record<string, unknown>>): string | null {
   for (const [key, value] of Object.entries(config)) {
-    if (!isNonEmptyConfigValue(value)) continue
-    const normalized = key.trim().toLowerCase().replace(/[_-]/g, '')
-    if (normalized === 'credentialsource') return key
+    if (value === undefined) continue
+    if (RESERVED_INTERNAL_STORAGE_CONFIG_KEYS.has(normalizeReservedConfigKey(key))) {
+      return key
+    }
   }
   return null
+}
+
+function stripReservedInternalConfigFields(
+  config: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(config)) {
+    const normalized = normalizeReservedConfigKey(key)
+    if (RESERVED_INTERNAL_STORAGE_CONFIG_KEYS.has(normalized)) {
+      if (key === 'credentialSource' && value === 'tenant_integration') {
+        cleaned[key] = value
+      }
+      continue
+    }
+    cleaned[key] = value
+  }
+  return cleaned
 }
 
 function extractSettingsOperatorPolicy(rawSettings: unknown): {
@@ -887,11 +917,11 @@ function findRestrictedConfigViolation(
   env: Record<string, string | undefined>,
 ): { readonly fieldKey: string; readonly message: string } | null {
   if (!options.skipSecretKeyCheck) {
-    const credentialSourceKey = hasCredentialSourceField(config)
-    if (credentialSourceKey) {
+    const reservedKey = findReservedInternalConfigKey(config)
+    if (reservedKey) {
       return {
-        fieldKey: credentialSourceKey,
-        message: `Field "${credentialSourceKey}" is reserved for internal runtime provenance and cannot be supplied in configuration.`,
+        fieldKey: reservedKey,
+        message: `Field "${reservedKey}" is reserved for internal runtime policy and cannot be supplied in configuration.`,
       }
     }
   }
@@ -1006,8 +1036,11 @@ function assertConfigSecurityPolicies(
 function prepareLegacyDriverConfig(
   config: Readonly<Record<string, unknown>>,
   options: ResolveStorageProviderOptions,
+  stripReserved = true,
 ): Record<string, unknown> {
-  const prepared: Record<string, unknown> = { ...config }
+  const prepared: Record<string, unknown> = stripReserved
+    ? stripReservedInternalConfigFields(config)
+    : { ...config }
   if (options.scope) {
     const existingTenantId = typeof prepared.tenantId === 'string' ? prepared.tenantId.trim() : undefined
     const existingOrgId = typeof prepared.organizationId === 'string' ? prepared.organizationId.trim() : undefined
@@ -1023,7 +1056,7 @@ function prepareLegacyDriverConfig(
     prepared.tenantId = options.scope.tenantId
     prepared.organizationId = options.scope.organizationId
   }
-  if (options.env !== undefined && prepared.env === undefined) {
+  if (options.env !== undefined) {
     prepared.env = options.env
   }
   if (options.isSuperAdmin === true && prepared.credentialSource !== 'tenant_integration') {
@@ -1187,15 +1220,16 @@ export async function resolveStorageProvider(
       options,
       env,
     )
-    let enhancedConfig = { ...rawInputConfig }
+    let enhancedConfig = stripReservedInternalConfigFields(rawInputConfig)
     const enhancer = options.credentialEnhancer ?? state.credentialEnhancers.get(canonicalKey)
+    const ranEnhancer = Boolean(options.scope && enhancer)
     if (options.scope && enhancer) {
       enhancedConfig = await enhancer(enhancedConfig, options.scope, {
         isSuperAdmin: options.isSuperAdmin === true,
         env,
       })
     }
-    const legacyConfig = prepareLegacyDriverConfig(enhancedConfig, options)
+    const legacyConfig = prepareLegacyDriverConfig(enhancedConfig, options, !ranEnhancer)
     return wrapLegacyDriverInstance(canonicalKey, legacyFactory(legacyConfig))
   }
 

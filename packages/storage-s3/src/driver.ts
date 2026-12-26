@@ -114,13 +114,29 @@ function stripUndefinedEntries(record: Readonly<Record<string, unknown>>): Recor
   return result
 }
 
+const RESERVED_INTERNAL_S3_CONFIG_KEYS = new Set([
+  'credentialsource',
+  'env',
+  'operatordefaultbucket',
+  'operatordefaultendpoint',
+  'allowedbuckets',
+])
+
 function mergeS3SettingsAndConfig(
   settings: S3StorageSettings,
   config: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-  const definedConfig = stripUndefinedEntries(config)
-  if (definedConfig.credentialSource !== 'tenant_integration') {
-    delete definedConfig.credentialSource
+  const rawDefined = stripUndefinedEntries(config)
+  const definedConfig: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(rawDefined)) {
+    const normalized = key.trim().toLowerCase().replace(/[_-]/g, '')
+    if (RESERVED_INTERNAL_S3_CONFIG_KEYS.has(normalized)) {
+      if (key === 'credentialSource' && value === 'tenant_integration') {
+        definedConfig[key] = value
+      }
+      continue
+    }
+    definedConfig[key] = value
   }
   const hasConfigCredentials = Boolean(
     definedConfig.credentialSource === 'tenant_integration' ||
@@ -373,11 +389,22 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
     },
     create({ settings, rawConfig }, host) {
       const merged = mergeS3SettingsAndConfig(settings, rawConfig)
-      const isScoped = Boolean(host.scope || merged.organizationId || merged.tenantId)
-      if (host.scope && !merged.organizationId && !merged.tenantId) {
+      if (host.scope) {
+        const existingTenantId = typeof merged.tenantId === 'string' ? merged.tenantId.trim() : undefined
+        const existingOrgId = typeof merged.organizationId === 'string' ? merged.organizationId.trim() : undefined
+        if (
+          (existingTenantId && existingTenantId !== host.scope.tenantId) ||
+          (existingOrgId && existingOrgId !== host.scope.organizationId)
+        ) {
+          throw new StorageDriverError(
+            'scope_violation',
+            'S3 storage configuration scope does not match the active tenant or organization scope.',
+          )
+        }
         merged.organizationId = host.scope.organizationId
         merged.tenantId = host.scope.tenantId
       }
+      const isScoped = Boolean(host.scope || merged.organizationId || merged.tenantId)
       const usedSettingsStaticKeys =
         !hasConfigExplicitCredentials(rawConfig) &&
         !(typeof rawConfig.credentialsEnvPrefix === 'string' && rawConfig.credentialsEnvPrefix.trim().length > 0) &&
@@ -404,8 +431,9 @@ export const s3StorageDriverDefinition: StorageDriverDefinition<S3StorageSetting
       }
       return new S3StorageDriver({
         ...merged,
-        ...(settings.bucket ? { operatorDefaultBucket: settings.bucket } : {}),
-        ...(settings.endpoint ? { operatorDefaultEndpoint: settings.endpoint } : {}),
+        operatorDefaultBucket: settings.bucket,
+        operatorDefaultEndpoint: settings.endpoint,
+        allowedBuckets: undefined,
         env: host.env,
       })
     },
