@@ -84,8 +84,6 @@ test('TC-ENTITIES-9106: metadata access cannot read system secrets; permitted re
 
 test('TC-ENTITIES-9106: product and portal user relation labels display and search by name', async ({ request }) => {
   const presenceTtlMs = parseNumberWithDefault(process.env.OM_SEARCH_TOKEN_PRESENCE_CACHE_MS, 30_000, { integer: true, min: 0 })
-  test.setTimeout(test.info().timeout + presenceTtlMs)
-
   const token = await getAuthToken(request, 'admin')
   const [products, portalUsers] = await Promise.all([
     apiRequest(request, 'GET', '/api/catalog/products?pageSize=1', { token }),
