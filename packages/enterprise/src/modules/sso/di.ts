@@ -16,8 +16,12 @@ import { SsoAuthorizationService } from './services/ssoAuthorizationService'
 import { createDefaultDnsTxtResolver } from './lib/domain-ownership'
 import { createSsoPrivacyHandler } from './lib/privacy'
 import { createActorPrivacyHandler } from './lib/actorPrivacy'
+import { registerSsoSessionOwnerEligibilityChecker } from './lib/sessionOwnerEligibility'
+
+registerSsoSessionOwnerEligibilityChecker()
 
 export function register(container: AppContainer) {
+  registerSsoSessionOwnerEligibilityChecker()
 
   container.register({
     ssoAuthorizationService: asClass(SsoAuthorizationService).scoped(),

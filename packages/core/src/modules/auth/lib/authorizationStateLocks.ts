@@ -117,6 +117,16 @@ export async function lockAuthorizationApiKeyRows(
   return lockRowsInIdOrder(em, ApiKey, apiKeyIds)
 }
 
+function buildReferencingApiKeyWhere(roleIds: readonly string[]): FilterQuery<ApiKey> {
+  return {
+    deletedAt: null,
+    $and: [
+      { $or: roleIds.map((roleId) => ({ rolesJson: { $contains: [roleId] } })) },
+      { $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] },
+    ],
+  } as FilterQuery<ApiKey>
+}
+
 export async function findApiKeyIdsReferencingRoles(
   em: EntityManager,
   roleIds: readonly string[],
@@ -126,15 +136,32 @@ export async function findApiKeyIdsReferencingRoles(
   if (!isApiKeysModuleEnabled()) return []
   const apiKeys = await em.find(
     ApiKey,
-    {
-      deletedAt: null,
-      $and: [
-        { $or: ids.map((roleId) => ({ rolesJson: { $contains: [roleId] } })) },
-        { $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] },
-      ],
-    } as FilterQuery<ApiKey>,
+    buildReferencingApiKeyWhere(ids),
     { orderBy: { id: 'ASC' } },
   )
+  return uniqueSortedIds(apiKeys.map((apiKey) => String(apiKey.id)))
+}
+
+async function findPreLockApiKeyIds(
+  em: EntityManager,
+  roleIds: readonly string[],
+  userIds: readonly string[],
+): Promise<string[]> {
+  const uniqueRoleIds = uniqueSortedIds(roleIds)
+  const uniqueUserIds = uniqueSortedIds(userIds)
+  if (!uniqueRoleIds.length && !uniqueUserIds.length) return []
+  if (!isApiKeysModuleEnabled()) return []
+  const where: FilterQuery<ApiKey> = uniqueRoleIds.length && uniqueUserIds.length
+    ? {
+        $or: [
+          buildReferencingApiKeyWhere(uniqueRoleIds),
+          { sessionUserId: { $in: uniqueUserIds } },
+        ],
+      } as FilterQuery<ApiKey>
+    : uniqueRoleIds.length
+      ? buildReferencingApiKeyWhere(uniqueRoleIds)
+      : { sessionUserId: { $in: uniqueUserIds } } as FilterQuery<ApiKey>
+  const apiKeys = await em.find(ApiKey, where, { orderBy: { id: 'ASC' } })
   return uniqueSortedIds(apiKeys.map((apiKey) => String(apiKey.id)))
 }
 
@@ -160,7 +187,7 @@ export async function lockAuthorizationUserRows(
   await lockRowsInIdOrder(em, User, userIds)
 }
 
-async function lockLateReferencingApiKeyRows(
+export async function lockLateAuthorizationApiKeyRows(
   em: EntityManager,
   apiKeyIds: readonly string[],
 ): Promise<void> {
@@ -237,10 +264,10 @@ export async function lockAuthorizationState(
       return id ? [id] : []
     }),
   ])
-  const referencingApiKeyIds = await findApiKeyIdsReferencingRoles(em, roleIdsBeforeLocks)
+  const preLockApiKeyIds = await findPreLockApiKeyIds(em, roleIdsBeforeLocks, userIds)
   const lockedApiKeys = await lockAuthorizationApiKeyRows(em, [
     ...apiKeyIds,
-    ...referencingApiKeyIds,
+    ...preLockApiKeyIds,
   ])
 
   for (const apiKey of lockedApiKeys) {
@@ -289,11 +316,14 @@ export async function lockAuthorizationState(
   await lockAuthorizationRoleRows(em, roleIds)
 
   const stableReferencingApiKeyIds = await findApiKeyIdsReferencingRoles(em, roleIds)
-  const lateReferencingApiKeyIds = unexpectedIds([...apiKeyIds, ...referencingApiKeyIds], stableReferencingApiKeyIds)
+  const lateReferencingApiKeyIds = unexpectedIds(
+    [...apiKeyIds, ...preLockApiKeyIds],
+    stableReferencingApiKeyIds,
+  )
   if (options.sealReplayFootprint && lateReferencingApiKeyIds.length) {
     throw authorizationStateDrift()
   }
-  await lockLateReferencingApiKeyRows(em, lateReferencingApiKeyIds)
+  await lockLateAuthorizationApiKeyRows(em, lateReferencingApiKeyIds)
 
   for (const tenantId of tenantIds) {
     await lockOrganizationHierarchyForTenant(em, tenantId)
