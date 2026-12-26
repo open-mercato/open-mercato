@@ -107,6 +107,7 @@ describe('executeCallApi', () => {
       organizationId: 'org-789',
       currentStepId: 'step-1',
       version: 1,
+      metadata: { initiatedBy: 'author-user-789' },
     }
 
     mockContext = {
@@ -492,7 +493,7 @@ describe('executeCallApi', () => {
   })
 
   describe('privilege escalation regression (no auto-admin)', () => {
-    it('uses the workflow author roles, not an admin-by-name lookup', async () => {
+    it('uses the initiator roles, not an admin-by-name lookup', async () => {
       mockFetch.mockResolvedValue({
         ok: true,
         status: 200,
@@ -520,18 +521,8 @@ describe('executeCallApi', () => {
       expect(roleLookups).toHaveLength(0)
     })
 
-    it('refuses to run when the workflow definition has no createdBy', async () => {
-      ;(mockEm.findOne as unknown as jest.Mock).mockImplementation((Entity: any, query: any) => {
-        const entityName = Entity?.name ?? ''
-        if (entityName === 'WorkflowDefinition') {
-          return Promise.resolve({
-            id: 'def-123',
-            tenantId: query.tenantId || 'tenant-456',
-            createdBy: null,
-          })
-        }
-        return Promise.resolve(null)
-      })
+    it('refuses to run when the workflow instance has no initiator', async () => {
+      mockContext.workflowInstance.metadata = {}
 
       await expect(
         executeCallApi(
@@ -546,7 +537,7 @@ describe('executeCallApi', () => {
       expect(mockFetch).not.toHaveBeenCalled()
     })
 
-    it('refuses to run when the author user has no active roles', async () => {
+    it('refuses to run when the initiator user has no active roles', async () => {
       ;(mockEm.find as unknown as jest.Mock).mockImplementation((Entity: any) => {
         const entityName = Entity?.name ?? ''
         if (entityName === 'UserRole') return Promise.resolve([])

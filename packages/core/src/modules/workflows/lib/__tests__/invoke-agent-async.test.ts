@@ -50,7 +50,7 @@ function makeContext(): ActivityContext {
       organizationId,
       currentStepId: stepId,
       // executeInvokeAgent resolves the traceable principal from the instance
-      // (initiatedBy → definition author); without one it refuses to run.
+      // (initiatedBy); without one it refuses to run.
       metadata: { initiatedBy: 'user-1' },
     } as any,
     workflowContext: {},
