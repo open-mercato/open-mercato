@@ -31,6 +31,7 @@ import {
   AttachmentPrivacyCleanup,
 } from '@open-mercato/core/modules/attachments/data/entities'
 import attachmentsPrivacy from '@open-mercato/core/modules/attachments/privacy'
+import { withUploadProvenance } from '@open-mercato/core/modules/attachments/lib/uploadProvenance'
 import { DefaultAttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
 import { createAttachmentsPrivacyHandler } from '@open-mercato/core/modules/attachments/lib/privacy'
 import { createQueryIndexPrivacyHandler } from '@open-mercato/core/modules/query_index/lib/privacy'
@@ -1716,6 +1717,8 @@ describeWithPostgres('custom entity GDPR privacy classification and ownership (r
     const targetPerson = randomUUID()
 
     // Part A: Real ai_assistant eraseSubject -> attachments.files postErase -> DefaultAttachmentService.deleteByIds on PG16
+    const aiUploader = { sub: targetUser, tenantId: tenantA, orgId: orgA }
+    const unverifiedAiAttId = randomUUID()
     const targetAiAttId = randomUUID()
     const targetAiBatchId = randomUUID()
     const sharedAiAttId = randomUUID()
@@ -1747,7 +1750,7 @@ describeWithPostgres('custom entity GDPR privacy classification and ownership (r
         conversationId: convTargetId,
         role: 'user',
         content: 'Target AI chat message with attachments',
-        attachmentIds: [targetAiAttId, sharedAiAttId],
+        attachmentIds: [targetAiAttId, sharedAiAttId, unverifiedAiAttId],
         createdByUserId: targetUser,
       }),
       em.create(AiChatConversation, {
@@ -1778,6 +1781,23 @@ describeWithPostgres('custom entity GDPR privacy classification and ownership (r
         fileSize: 120,
         storagePath: `tenant_${tenantA}/ai/target-ai.png`,
         url: `/api/attachments/file/${targetAiAttId}`,
+        storageMetadata: withUploadProvenance({
+          assignments: [{ type: 'ai-chat-draft', id: targetAiBatchId }],
+        }, aiUploader),
+      }),
+      // A reference in a message alone does not establish who uploaded the file.
+      em.create(Attachment, {
+        id: unverifiedAiAttId,
+        entityId: 'ai-chat-draft',
+        recordId: targetAiBatchId,
+        tenantId: tenantA,
+        organizationId: orgA,
+        partitionCode: 'privateAttachments',
+        fileName: 'unverified-ai.png',
+        mimeType: 'image/png',
+        fileSize: 120,
+        storagePath: `tenant_${tenantA}/ai/unverified-ai.png`,
+        url: `/api/attachments/file/${unverifiedAiAttId}`,
         storageMetadata: { assignments: [{ type: 'ai-chat-draft', id: targetAiBatchId }] },
       }),
       em.create(Attachment, {
@@ -1792,12 +1812,12 @@ describeWithPostgres('custom entity GDPR privacy classification and ownership (r
         fileSize: 240,
         storagePath: `tenant_${tenantA}/ai/shared-ai.pdf`,
         url: `/api/attachments/file/${sharedAiAttId}`,
-        storageMetadata: {
+        storageMetadata: withUploadProvenance({
           assignments: [
             { type: 'ai-chat-draft', id: 'batch-shared' },
             { type: 'sales:sales_order', id: randomUUID() },
           ],
-        },
+        }, aiUploader),
       }),
       em.create(Attachment, {
         id: otherUserAiAttId,
@@ -1811,7 +1831,7 @@ describeWithPostgres('custom entity GDPR privacy classification and ownership (r
         fileSize: 90,
         storagePath: `tenant_${tenantA}/ai/other-user-ai.png`,
         url: `/api/attachments/file/${otherUserAiAttId}`,
-        storageMetadata: {},
+        storageMetadata: withUploadProvenance({}, { ...aiUploader, sub: otherUser }),
       }),
     ])
     await em.flush()
@@ -1865,6 +1885,7 @@ describeWithPostgres('custom entity GDPR privacy classification and ownership (r
 
     const verifyAiEm = orm.em.fork()
     expect(await verifyAiEm.findOne(Attachment, { id: targetAiAttId })).toBeNull()
+    expect(await verifyAiEm.findOne(Attachment, { id: unverifiedAiAttId })).not.toBeNull()
     expect(await verifyAiEm.findOne(Attachment, { id: sharedAiAttId })).not.toBeNull()
     expect(await verifyAiEm.findOne(Attachment, { id: otherUserAiAttId })).not.toBeNull()
     expect(aiRuntime.deletedStoragePaths.map((p) => p.storagePath)).toEqual([
