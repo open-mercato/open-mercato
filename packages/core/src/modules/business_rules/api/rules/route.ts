@@ -214,7 +214,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 409, description: 'A rule with this Rule ID already exists for the tenant', schema: errorResponseSchema },
+        { status: 409, description: 'A rule with this Rule ID already exists or is reserved by a deleted rule for the tenant', schema: errorResponseSchema },
       ],
     },
     PUT: {
@@ -235,6 +235,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 404, description: 'Business rule not found', schema: errorResponseSchema },
+        { status: 409, description: 'A rule with this Rule ID already exists or is reserved by a deleted rule for the tenant', schema: errorResponseSchema },
       ],
     },
     DELETE: {
@@ -248,6 +249,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid identifier', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 404, description: 'Business rule not found', schema: errorResponseSchema },
+        { status: 409, description: 'A rule with this Rule ID already exists or is reserved by a deleted rule for the tenant', schema: errorResponseSchema },
       ],
     },
   },

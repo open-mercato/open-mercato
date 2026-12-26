@@ -1,5 +1,6 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands/registry'
-import { assertFound } from '@open-mercato/shared/lib/crud/errors'
+import { assertFound, conflict } from '@open-mercato/shared/lib/crud/errors'
+import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { BusinessRule } from '../data/entities'
 import { createBusinessRuleSchema, updateBusinessRuleSchema, deleteRecordSchema } from '../data/validators'
@@ -40,7 +41,14 @@ async function update(state: WriteContext, input: Record<string, unknown>) {
   const before = previousFields(rule, data)
   state.em.assign(rule, data)
   rule.updatedBy = state.actor
-  await state.em.persist(rule).flush()
+  try {
+    await state.em.persist(rule).flush()
+  } catch (error) {
+    if ((state.saved || state.expectedConfiguration) && isUniqueViolation(error)) {
+      throw conflict(state.t('business_rules.errors.undoConflict'))
+    }
+    throw error
+  }
   return finishWrite(state, 'rule', 'updated', rule, before)
 }
 

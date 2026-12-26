@@ -11,9 +11,11 @@ import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiFetch } from '@open-mercato/ui/backend/utils/api'
+import { mapCrudServerErrorToFormErrors } from '@open-mercato/ui/backend/utils/serverErrors'
 import { InlineRuleEditor } from '../InlineRuleEditor'
 
 const mockScopedHeaders: Array<Record<string, string>> = []
+let lastInlineError: unknown = null
 
 jest.mock('@open-mercato/ui/backend/utils/api', () => ({
   apiFetch: jest.fn(),
@@ -36,15 +38,20 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
       <button
         type="button"
         onClick={() => {
-          void onSubmit({
-            ...initialValues,
-            ruleId: 'ORDER_LIMIT',
-            ruleName: 'Order limit',
-            ruleType: 'GUARD',
-            entityType: 'SalesOrder',
-            enabled: true,
-            priority: 100,
-            version: 1,
+          lastInlineError = null
+          void Promise.resolve(
+            onSubmit({
+              ...initialValues,
+              ruleId: 'ORDER_LIMIT',
+              ruleName: 'Order limit',
+              ruleType: 'GUARD',
+              entityType: 'SalesOrder',
+              enabled: true,
+              priority: 100,
+              version: 1,
+            }),
+          ).catch((err: unknown) => {
+            lastInlineError = err
           })
         }}
       >
@@ -69,6 +76,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 beforeEach(() => {
   apiFetchMock.mockReset()
   mockScopedHeaders.length = 0
+  lastInlineError = null
 })
 
 describe('InlineRuleEditor', () => {
@@ -146,5 +154,22 @@ describe('InlineRuleEditor', () => {
     )
 
     expect(screen.getByTestId('usage-slot')).toBeInTheDocument()
+  })
+
+  it('preserves fieldErrors.ruleId on 409 conflict responses', async () => {
+    const conflictMessage = 'A rule with Rule ID "ORDER_LIMIT" already exists for this tenant. Choose a different Rule ID.'
+    apiFetchMock.mockResolvedValueOnce(
+      jsonResponse({ error: conflictMessage, fieldErrors: { ruleId: conflictMessage } }, 409),
+    )
+
+    renderWithProviders(<InlineRuleEditor open onOpenChange={jest.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'business_rules.rules.form.create' }))
+
+    await waitFor(() => expect(lastInlineError).not.toBeNull())
+    expect((lastInlineError as { status?: number }).status).toBe(409)
+    expect(mapCrudServerErrorToFormErrors(lastInlineError)).toEqual({
+      message: conflictMessage,
+      fieldErrors: { ruleId: conflictMessage },
+    })
   })
 })
