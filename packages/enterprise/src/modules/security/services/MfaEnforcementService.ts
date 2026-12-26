@@ -22,6 +22,7 @@ import {
 } from '../lib/mfa-principal'
 import {
   resolveEffectiveEnforcement,
+  type EffectiveEnforcement,
   type EnforcementPolicyLayer,
 } from '../lib/enforcement-precedence'
 import {
@@ -168,19 +169,58 @@ function findPolicyByScope(
   )
 }
 
+async function resolveEffectiveAudienceEnforcement(
+  em: EntityManager,
+  tenantId: string,
+  orgId: string | null | undefined,
+  audience: EnforcementAudience,
+) {
+  const [organizationPolicy, tenantPolicy, platformPolicy] = await Promise.all([
+    orgId ? findPolicyByScope(em, EnforcementScope.ORGANISATION, tenantId, orgId, audience) : Promise.resolve(null),
+    findPolicyByScope(em, EnforcementScope.TENANT, tenantId, undefined, audience),
+    findPolicyByScope(em, EnforcementScope.PLATFORM, undefined, undefined, audience),
+  ])
+  return resolveEffectiveEnforcement([platformPolicy, tenantPolicy, organizationPolicy])
+}
+
+function materializeEffectivePolicy(
+  effective: EffectiveEnforcement<MfaEnforcementPolicy>,
+  audience: EnforcementAudience,
+): MfaEnforcementPolicy | null {
+  const policy = effective.policy
+  if (!policy || !effective.enforced) return policy
+
+  const sameMethods = JSON.stringify(normalizeMethodList(policy.allowedMethods))
+    === JSON.stringify(effective.allowedMethods)
+  const sameDeadline = (policy.enforcementDeadline?.getTime() ?? null)
+    === (effective.enforcementDeadline?.getTime() ?? null)
+  if (sameMethods && sameDeadline) return policy
+
+  const view = new MfaEnforcementPolicy()
+  Object.assign(view, {
+    id: policy.id,
+    scope: policy.scope,
+    audience,
+    tenantId: policy.tenantId ?? null,
+    organizationId: policy.organizationId ?? null,
+    isEnforced: true,
+    allowedMethods: effective.allowedMethods,
+    enforcementDeadline: effective.enforcementDeadline,
+    enforcedBy: policy.enforcedBy,
+    createdAt: policy.createdAt,
+    updatedAt: policy.updatedAt,
+    deletedAt: policy.deletedAt ?? null,
+  })
+  return view
+}
+
 export async function resolveEffectivePortalPolicy(
   em: EntityManager,
   tenantId: string,
   orgId?: string | null,
 ): Promise<MfaEnforcementPolicy | null> {
-  const audience = EnforcementAudience.PORTAL
-  if (orgId) {
-    const organizationPolicy = await findPolicyByScope(em, EnforcementScope.ORGANISATION, tenantId, orgId, audience)
-    if (organizationPolicy) return organizationPolicy
-  }
-
-  const tenantPolicy = await findPolicyByScope(em, EnforcementScope.TENANT, tenantId, undefined, audience)
-  return tenantPolicy ?? findPolicyByScope(em, EnforcementScope.PLATFORM, undefined, undefined, audience)
+  const effective = await resolveEffectiveAudienceEnforcement(em, tenantId, orgId, EnforcementAudience.PORTAL)
+  return materializeEffectivePolicy(effective, EnforcementAudience.PORTAL)
 }
 
 export async function resolveEffectiveBackofficeEnforcement(
@@ -188,13 +228,7 @@ export async function resolveEffectiveBackofficeEnforcement(
   tenantId: string,
   orgId?: string | null,
 ) {
-  const audience = EnforcementAudience.BACKOFFICE
-  const [organizationPolicy, tenantPolicy, platformPolicy] = await Promise.all([
-    orgId ? findPolicyByScope(em, EnforcementScope.ORGANISATION, tenantId, orgId, audience) : Promise.resolve(null),
-    findPolicyByScope(em, EnforcementScope.TENANT, tenantId, undefined, audience),
-    findPolicyByScope(em, EnforcementScope.PLATFORM, undefined, undefined, audience),
-  ])
-  return resolveEffectiveEnforcement([platformPolicy, tenantPolicy, organizationPolicy])
+  return resolveEffectiveAudienceEnforcement(em, tenantId, orgId, EnforcementAudience.BACKOFFICE)
 }
 
 export class MfaEnforcementService {
@@ -614,31 +648,7 @@ export class MfaEnforcementService {
     }
 
     const effective = await resolveEffectiveBackofficeEnforcement(em, tenantId, orgId)
-    const policy = effective.policy
-    if (!policy || !effective.enforced) return policy
-
-    const sameMethods = JSON.stringify(normalizeMethodList(policy.allowedMethods))
-      === JSON.stringify(effective.allowedMethods)
-    const sameDeadline = (policy.enforcementDeadline?.getTime() ?? null)
-      === (effective.enforcementDeadline?.getTime() ?? null)
-    if (sameMethods && sameDeadline) return policy
-
-    const view = new MfaEnforcementPolicy()
-    Object.assign(view, {
-      id: policy.id,
-      scope: policy.scope,
-      audience,
-      tenantId: policy.tenantId ?? null,
-      organizationId: policy.organizationId ?? null,
-      isEnforced: true,
-      allowedMethods: effective.allowedMethods,
-      enforcementDeadline: effective.enforcementDeadline,
-      enforcedBy: policy.enforcedBy,
-      createdAt: policy.createdAt,
-      updatedAt: policy.updatedAt,
-      deletedAt: policy.deletedAt ?? null,
-    })
-    return view
+    return materializeEffectivePolicy(effective, audience)
   }
 
   async checkPrincipalCompliance(
