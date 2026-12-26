@@ -110,7 +110,7 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
   let restrictedRoleId: string | null = null
   let unrestrictedRoleId: string | null = null
   const createdKeyIds: string[] = []
-  const createdAttachmentIds: string[] = []
+  const createdAttachments: Array<{ id: string; orgId: string }> = []
 
   try {
     orgBId = await createOrganizationFixture(request, superadminToken, {
@@ -145,9 +145,10 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
           organizationId: null,
         },
       })
-      const body = await readJsonSafe<{ id?: string; secret?: string; error?: string }>(res)
+      const body = await readJsonSafe<{ id?: string; secret?: string; organizationId?: string | null; error?: string }>(res)
       expect(res.status(), `create org-less API key failed: ${JSON.stringify(body)}`).toBe(201)
       const id = expectId(body?.id, 'API key response should include id')
+      expect(body?.organizationId ?? null, 'API key should have organizationId === null').toBeNull()
       expect(typeof body?.secret === 'string' && body.secret.length > 0).toBeTruthy()
       createdKeyIds.push(id)
       return { id, secret: body!.secret! }
@@ -167,7 +168,7 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
       buffer: Buffer.from(orgASecretMarker, 'utf8'),
       selectedOrgId: orgAId,
     })
-    createdAttachmentIds.push(attOrgA.id)
+    createdAttachments.push({ id: attOrgA.id, orgId: orgAId })
 
     const attOrgB = await uploadAttachmentFixture(request, superadminToken, {
       entityId: 'attachments:library',
@@ -177,7 +178,7 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
       buffer: Buffer.from(orgBAllowedMarker, 'utf8'),
       selectedOrgId: orgBId,
     })
-    createdAttachmentIds.push(attOrgB.id)
+    createdAttachments.push({ id: attOrgB.id, orgId: orgBId })
 
     const rowA = await readAttachmentRowInDb(attOrgA.id)
     const rowB = await readAttachmentRowInDb(attOrgB.id)
@@ -280,8 +281,11 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
         token: superadminToken,
       }).catch(() => undefined)
     }
-    for (const attachmentId of createdAttachmentIds) {
-      await deleteAttachmentIfExists(request, superadminToken, attachmentId)
+    for (const attachment of createdAttachments) {
+      await apiRequest(request, 'DELETE', `/api/attachments?id=${encodeURIComponent(attachment.id)}`, {
+        token: superadminToken,
+        headers: { Cookie: `om_selected_org=${attachment.orgId}` },
+      }).catch(() => deleteAttachmentIfExists(request, superadminToken, attachment.id))
     }
     if (restrictedRoleId) await deleteRoleIfExists(request, superadminToken, restrictedRoleId)
     if (unrestrictedRoleId) await deleteRoleIfExists(request, superadminToken, unrestrictedRoleId)

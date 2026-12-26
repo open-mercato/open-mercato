@@ -75,6 +75,12 @@ export interface ResolveAttachmentAllowedOrganizationIdsInput {
   requiredFeatures?: readonly string[]
 }
 
+function normalizeOrganizationId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 /**
  * Resolves the caller's allowed organization IDs for attachment loading when
  * `organizationId` is null (such as an org-less API key or tenant-wide call).
@@ -90,7 +96,7 @@ export async function resolveAttachmentAllowedOrganizationIds(
   input: ResolveAttachmentAllowedOrganizationIdsInput,
 ): Promise<string[] | null | undefined> {
   if (input.isSuperAdmin) return undefined
-  if (input.organizationId != null) return undefined
+  if (normalizeOrganizationId(input.organizationId) !== null) return undefined
   if (!input.tenantId?.trim() || !input.container) return []
   try {
     const { resolveAiToolScope } = await import('@open-mercato/core/modules/directory/utils/aiToolScope')
@@ -139,17 +145,18 @@ async function resolveAttachmentScope(
 ): Promise<ResolvedAttachmentScope> {
   if (authContext.isSuperAdmin) return { kind: 'superadmin' }
   if (authContext.tenantId == null || !authContext.tenantId.trim()) return { kind: 'deny' }
-  if (authContext.organizationId != null) {
+  const normalizedOrganizationId = normalizeOrganizationId(authContext.organizationId)
+  if (normalizedOrganizationId !== null) {
     if (
       Array.isArray(authContext.allowedOrganizationIds) &&
-      !authContext.allowedOrganizationIds.includes(authContext.organizationId)
+      !authContext.allowedOrganizationIds.includes(normalizedOrganizationId)
     ) {
       return { kind: 'deny' }
     }
     return {
       kind: 'scoped',
       tenantId: authContext.tenantId,
-      organizationId: authContext.organizationId,
+      organizationId: normalizedOrganizationId,
       allowedOrganizationIds: null,
       allowedOrganizationSet: null,
     }
