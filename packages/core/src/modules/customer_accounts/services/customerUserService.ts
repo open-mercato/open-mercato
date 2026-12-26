@@ -201,18 +201,32 @@ export class CustomerUserService {
   }
 
   async incrementFailedAttempts(user: CustomerUser): Promise<void> {
-    const lockedUntil = new Date(Date.now() + LOCKOUT_DURATION_MS)
+    const now = new Date()
+    const lockedUntil = new Date(now.getTime() + LOCKOUT_DURATION_MS)
     await this.em.getKysely<CustomerUserLockoutDatabase>()
       .updateTable('customer_users')
-      .set((eb) => ({
-        failed_login_attempts: eb('failed_login_attempts', '+', 1),
-        locked_until: eb
-          .case()
-          .when('failed_login_attempts', '>=', MAX_FAILED_ATTEMPTS - 1)
-          .then(eb.fn<Date>('greatest', [eb.ref('locked_until'), eb.val(lockedUntil)]))
-          .else(eb.ref('locked_until'))
-          .end(),
-      }))
+      .set((eb) => {
+        const lockExpired = eb.and([
+          eb('locked_until', 'is not', null),
+          eb('locked_until', '<=', now),
+        ])
+        return {
+          failed_login_attempts: eb
+            .case()
+            .when(lockExpired)
+            .then(1)
+            .else(eb('failed_login_attempts', '+', 1))
+            .end(),
+          locked_until: eb
+            .case()
+            .when(lockExpired)
+            .then(eb.val<Date | null>(null))
+            .when('failed_login_attempts', '>=', MAX_FAILED_ATTEMPTS - 1)
+            .then(eb.fn<Date>('greatest', [eb.ref('locked_until'), eb.val(lockedUntil)]))
+            .else(eb.ref('locked_until'))
+            .end(),
+        }
+      })
       .where('id', '=', user.id)
       .execute()
   }
