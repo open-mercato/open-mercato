@@ -325,6 +325,12 @@ function assertLocationAcceptsStock(location: WarehouseLocation) {
   }
 }
 
+function assertWarehouseAcceptsStock(warehouse: Warehouse) {
+  if (warehouse.isActive === false) {
+    throw new CrudHttpError(422, { error: 'inactive_warehouse' })
+  }
+}
+
 async function resolveReceiveLotId(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -863,7 +869,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
     const adjust = async (trx: EntityManager) => {
       await ctx.beforeTransactionalWrite?.(trx, input)
       const scope = resolveScope(ctx, input)
-      await requireWarehouse(trx, ctx, input.warehouseId, scope)
+      const warehouse = await requireWarehouse(trx, ctx, input.warehouseId, scope)
       const location = await requireLocation(trx, ctx, input.locationId, scope)
       const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
       if (locationWarehouseId !== input.warehouseId) {
@@ -930,6 +936,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       }
       if (delta > 0) {
         if (!catalogVariantPresent) await throwMissingStockVariant()
+        assertWarehouseAcceptsStock(warehouse)
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
@@ -1053,7 +1060,7 @@ export async function applyInventoryReceiveInTransaction(
   input: InventoryReceiveInput,
 ): Promise<InventoryReceiveMutationResult> {
   const scope = resolveScope(ctx, input)
-  await requireWarehouse(trx, ctx, input.warehouseId, scope)
+  const warehouse = await requireWarehouse(trx, ctx, input.warehouseId, scope)
   const location = await requireLocation(trx, ctx, input.locationId, scope)
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== input.warehouseId) {
@@ -1120,6 +1127,7 @@ export async function applyInventoryReceiveInTransaction(
     }
   }
   if (!catalogVariantPresent) await throwMissingStockVariant()
+  assertWarehouseAcceptsStock(warehouse)
   assertLocationAcceptsStock(location)
   enforceInventoryTrackingRequirements(profile, {
     lotId: resolvedLotId ?? null,
@@ -1469,7 +1477,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
     const em = resolveEm(ctx)
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
-      await requireWarehouse(trx, ctx, input.warehouseId, scope)
+      const warehouse = await requireWarehouse(trx, ctx, input.warehouseId, scope)
       const location = await requireLocation(trx, ctx, input.locationId, scope)
       const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
       if (locationWarehouseId !== input.warehouseId) {
@@ -1574,6 +1582,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       }
       if (delta > 0) {
         if (!catalogVariantPresent) await throwMissingStockVariant()
+        assertWarehouseAcceptsStock(warehouse)
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)

@@ -92,6 +92,7 @@ describe('flashMutationError', () => {
     ['lifecycle_field_forbidden', 'wms.errors.codes.lifecycleFieldForbidden'],
     ['invalid_location', 'wms.errors.codes.invalidLocation'],
     ['inactive_location', 'wms.errors.codes.inactiveLocation'],
+    ['inactive_warehouse', 'wms.errors.codes.inactiveWarehouse'],
     ['insufficient_stock', 'wms.errors.codes.insufficientStock'],
   ])('translates the %s error code instead of flashing it raw', (code, key) => {
     const error = Object.assign(new Error(code), { status: 422, error: code })

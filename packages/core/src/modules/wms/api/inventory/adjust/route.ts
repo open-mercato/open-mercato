@@ -45,7 +45,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 409, description: 'Insufficient stock', schema: errorSchema },
-        { status: 422, description: 'Invalid or inactive location, invalid catalog variant or lot, or lot/serial required for a tracked variant (invalid_location, catalog_variant_not_found, invalid_lot, lot_required, serial_required)', schema: errorSchema },
+        { status: 422, description: 'Invalid or inactive location, deactivated warehouse, invalid catalog variant or lot, or lot/serial required for a tracked variant (invalid_location, inactive_warehouse, catalog_variant_not_found, invalid_lot, lot_required, serial_required)', schema: errorSchema },
       ],
     },
   },

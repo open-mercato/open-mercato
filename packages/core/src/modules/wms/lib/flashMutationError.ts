@@ -48,6 +48,10 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
     key: 'wms.errors.codes.inactiveLocation',
     fallback: 'The location is inactive. Activate it or choose another location.',
   },
+  inactive_warehouse: {
+    key: 'wms.errors.codes.inactiveWarehouse',
+    fallback: 'The warehouse is inactive. Activate it or choose another warehouse.',
+  },
   insufficient_stock: {
     key: 'wms.errors.codes.insufficientStock',
     fallback: 'There is not enough available stock for this quantity.',
