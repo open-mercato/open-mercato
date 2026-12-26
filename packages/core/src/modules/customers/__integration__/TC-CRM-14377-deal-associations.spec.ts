@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
   createCompanyFixture, createDealFixture, createPersonFixture, deleteEntityIfExists, readJsonSafe,
@@ -19,7 +20,7 @@ async function readDealLinks(request: APIRequestContext, token: string, id: stri
   const response = await apiRequest(request, 'GET', `${deals}/${id}`, { token })
   expect(response.status()).toBe(200)
   const body = await readJsonSafe<{
-    deal: { updatedAt: string }
+    deal: { updatedAt: string; valueAmount: string | null; valueCurrency: string | null }
     linkedPersonIds: string[]
     linkedCompanyIds: string[]
   }>(response)
@@ -125,5 +126,43 @@ test('TC-CRM-14377: denied customer and cross-organization link changes preserve
     })
   } finally {
     for (const [path, id] of records.reverse()) await deleteEntityIfExists(request, token, path, id)
+  }
+})
+
+test('TC-CRM-14377: clearing a manual amount preserves its currency and deal links after reload', async ({ request, page }) => {
+  test.slow()
+  const token = await getAuthToken(request, 'admin')
+  const companyId = await createCompanyFixture(request, token, `Clear amount ${randomUUID()}`)
+  let dealId: string | undefined
+  try {
+    dealId = await createDealFixture(request, token, {
+      title: `Clear amount ${randomUUID()}`, valueAmount: '1450.65', valueCurrency: 'PLN', companyIds: [companyId],
+    })
+    await setAuthSessionCookies(page, token, { locale: 'pl' })
+    const openAmount = async () => {
+      const field = page.getByRole('textbox', { name: 'Wartość szansy', exact: true })
+      const expand = page.getByRole('button', { name: 'Rozwiń panel formularza' })
+      await expect(field.or(expand).first()).toBeVisible({ timeout: 30_000 })
+      if (await expand.isVisible()) await expand.click()
+      return field
+    }
+    await page.goto(`/backend/customers/deals/${dealId}`)
+    const amount = await openAmount()
+    await expect(amount).toHaveValue('1450,65')
+    await amount.clear()
+    await amount.blur()
+    const saved = page.waitForResponse((response) =>
+      response.request().method() === 'PUT' && new URL(response.url()).pathname === deals,
+    )
+    await page.getByRole('button', { name: 'Zapisz', exact: true }).click()
+    expect((await saved).status()).toBe(200)
+    const result = await readDealLinks(request, token, dealId)
+    expect(result.deal).toMatchObject({ valueAmount: null, valueCurrency: 'PLN' })
+    expect(result.linkedCompanyIds).toEqual([companyId])
+    await page.reload()
+    await expect(await openAmount()).toHaveValue('')
+  } finally {
+    if (dealId) await deleteEntityIfExists(request, token, deals, dealId)
+    await deleteEntityIfExists(request, token, companies, companyId)
   }
 })

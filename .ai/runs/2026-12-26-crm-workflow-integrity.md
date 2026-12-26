@@ -26,6 +26,10 @@ The local Node 24 validation sequence passed on `ad9bd9a4b1`. All 137 typecheck 
 
 The review of `46c1fc0615` identified replay, conflict and saved-recipient gaps. Commits `6e92914ef2` and `9322efda49` address them. The follow-up managed run passed 43 tests, including populated migration up/down/reapplication, a conflicting rename by a second editor, an out-of-organization link, order and quote replay after restoring a buyer, and persisted recipient details. Four unrelated deal-type upgrade scenarios were skipped by their environment checks. The corrected PostgreSQL timing fixture passed all four cases against a disposable database.
 
+## Browser QA follow-up
+
+Clearing a manual deal amount in Polish on `ef91c02fc8` left the field empty until reload, when the old amount returned. The form now submits a clear only for a previously populated field present in an edit. Regression tests distinguish omitted, cleared and zero values and check that currency and links survive the edit. The calculated amount stays read-only.
+
 ## Progress
 PR: #14379
 
