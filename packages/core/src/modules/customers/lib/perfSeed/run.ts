@@ -1,16 +1,31 @@
-import { createHash } from 'node:crypto'
-import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import {
+  SEED_PERF_EXIT,
+  parseAnchorDate,
+  resolvePerfEncryptionService,
+} from '@open-mercato/shared/lib/perfSeed'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E as CoreEntities } from '#generated/entities.ids.generated'
-import { buildCatalog, buildManifest, canonicalJson } from './catalog'
+import { buildCatalog, buildManifest } from './catalog'
 import { createRowEncryptor, loadCustomFieldDefIndex, type RowEncryptor } from './encryption'
-import { ENCRYPTION_ENTITY_BY_TABLE, buildBatch, parseAnchorDate, resolveEntityCount, seedRecordId, type GeneratedBatch } from './generator'
-import { insertRows, loadTableColumns, selectRowsByIds, withPerfSeedLock, type PerfSeedDatabase, type PerfSeedDb } from './insert'
+import {
+  ENCRYPTION_ENTITY_BY_TABLE,
+  buildBatch,
+  resolveEntityCount,
+  seedRecordId,
+  type GeneratedBatch,
+} from './generator'
+import {
+  insertRows,
+  inspectTableSchemas,
+  selectRowsByIds,
+  withPerfSeedLock,
+  type PerfSeedDatabase,
+  type PerfSeedDb,
+} from './insert'
 import { parseSeedPerfOptions, readOwnersFile, SEED_PERF_USAGE, type SeedPerfOptions } from './options'
 import { PERF_PROFILES, type PerfProfile } from './profile'
 import {
@@ -24,12 +39,20 @@ import {
   validatePerfSeedScope,
 } from './setup'
 import {
+  CUSTOMERS_SUITE,
   advanceState,
+  checkFreshCollisionGuard,
+  checkInputsChecksumGuard,
+  checkNonEmptyGuard,
+  computeInputsChecksum,
   createInitialState,
   decideResume,
+  markInsertFinished,
   pendingBatchRanges,
   readSeedState,
-  writeJsonAtomic,
+  resolveResumeAnchor,
+  writeCatalog,
+  writeManifest,
   writeSeedState,
   type SeedIdentity,
   type SeedState,
@@ -37,12 +60,7 @@ import {
 import { SEED_TABLES, emptyManifestCounts, type GeneratorContext, type ManifestCounts, type SeedScope } from './types'
 import { captureTableCounts, verifySeed } from './verify'
 
-export const SEED_PERF_EXIT = {
-  ok: 0,
-  usage: 2,
-  verifyFailed: 3,
-  resumable: 4,
-} as const
+export { SEED_PERF_EXIT }
 
 export type PerfSeedDeps = {
   createContainer: () => Promise<AppContainer>
@@ -62,6 +80,8 @@ const CUSTOM_FIELD_ENTITY_IDS = [
 ]
 
 const DRY_RUN_OWNER_COUNT = 200
+
+class InputsChecksumMismatchError extends Error {}
 
 export function batchCounts(batch: GeneratedBatch, customFieldRows: number): Partial<ManifestCounts> {
   const { rows } = batch
@@ -112,6 +132,7 @@ export function formatProgressLine(input: {
 
 function identityFor(options: SeedPerfOptions, entityCount: number): SeedIdentity {
   return {
+    suite: CUSTOMERS_SUITE,
     profile: options.profile,
     tier: options.tier,
     seed: options.seed,
@@ -137,6 +158,7 @@ async function runDryRun(options: SeedPerfOptions, profile: PerfProfile, deps: P
     tier: options.tier,
     seed: options.seed,
     anchor: parseAnchorDate(options.anchor),
+    scale: options.scale,
     scope,
     entityCount,
     refs: {
@@ -148,8 +170,8 @@ async function runDryRun(options: SeedPerfOptions, profile: PerfProfile, deps: P
   }
   let counts = emptyManifestCounts()
   counts.customer_tags = profile.tagCount
-  for (let start = 0; start < entityCount; start += options.batch) {
-    const batch = buildBatch(ctx, start, start + options.batch)
+  for (const { start, end } of pendingBatchRanges(0, entityCount, options.batch)) {
+    const batch = buildBatch(ctx, start, end)
     const delta = batchCounts(batch, batch.customFields.length)
     const next = { ...counts }
     for (const [key, value] of Object.entries(delta) as Array<[keyof ManifestCounts, number]>) next[key] += value
@@ -158,17 +180,6 @@ async function runDryRun(options: SeedPerfOptions, profile: PerfProfile, deps: P
   deps.writeLine(`[seed-perf] dry run: profile=${options.profile} tier=${options.tier} scale=${options.scale} seed=${options.seed} anchor=${options.anchor}`)
   for (const [key, value] of Object.entries(counts)) deps.writeLine(`[seed-perf]   ${key}: ${value}`)
   return SEED_PERF_EXIT.ok
-}
-
-function resolveEncryptionService(container: AppContainer, em: EntityManager): TenantDataEncryptionService | null {
-  try {
-    if (container.hasRegistration('tenantEncryptionService')) {
-      return container.resolve('tenantEncryptionService') as TenantDataEncryptionService
-    }
-  } catch {
-    return resolveTenantEncryptionService(em)
-  }
-  return resolveTenantEncryptionService(em)
 }
 
 async function insertBatch(db: PerfSeedDb, encryptor: RowEncryptor, batch: GeneratedBatch): Promise<number> {
@@ -237,7 +248,14 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
     }
 
     const exit = await withPerfSeedLock(db, scope, options.outDir, () => runDatabaseSeed({
-      options, profile, owners, em, db, encryptionService: resolveEncryptionService(container, em), deps, now,
+      options,
+      profile,
+      owners,
+      em,
+      db,
+      encryptionService: resolvePerfEncryptionService(container, em),
+      deps,
+      now,
     }))
     if (exit !== null) return exit
     deps.writeError('[seed-perf] Another seed run is using this scope or output directory. Retry after it completes.')
@@ -267,8 +285,9 @@ async function runDatabaseSeed(input: {
     deps.writeError(`[seed-perf] cannot read seed state: ${errorMessage(error)}`)
     return SEED_PERF_EXIT.usage
   }
-  if (existing && options.resume && !options.anchorProvided) {
-    options = { ...options, anchor: existing.identity.anchor }
+  const resolvedAnchor = resolveResumeAnchor(existing, options)
+  if (resolvedAnchor !== options.anchor) {
+    options = { ...options, anchor: resolvedAnchor }
   }
   const identity = identityFor(options, entityCount)
   const decision = decideResume(existing, identity, options.resume)
@@ -288,27 +307,31 @@ async function runDatabaseSeed(input: {
   let ctx: GeneratorContext
   let customFieldDefs: Awaited<ReturnType<typeof loadCustomFieldDefIndex>>
   let encryptor: RowEncryptor
-  const changedInputs = new Error('Checkpoint owners, pipeline, tags, dictionaries, custom fields or encryption settings changed. Restore the original inputs to resume.')
   try {
     if (encryptionEnabled && !encryptionService) {
       throw new Error('tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
     }
     const baseline = decision.kind === 'resume' ? decision.state.baseline : await captureTableCounts(db, { scope })
-    if (decision.kind !== 'resume' && baseline.customer_entities > 0 && !options.allowNonEmpty) {
-      deps.writeError(
-        `[seed-perf] target tenant/org already contains ${baseline.customer_entities} customer_entities; seed-perf is intended for dedicated test tenants. Pass --allow-non-empty to seed into a non-empty tenant or --resume to continue an interrupted run.`,
-      )
-      return SEED_PERF_EXIT.usage
-    }
-    if (decision.kind === 'resume' && !decision.state.inputsChecksum) {
-      deps.writeError('[seed-perf] This checkpoint predates input verification and cannot be safely resumed.')
+    const nonEmptyGuard = checkNonEmptyGuard({
+      decisionKind: decision.kind,
+      existingCount: baseline.customer_entities,
+      allowNonEmpty: options.allowNonEmpty,
+      tableLabel: 'customer_entities',
+    })
+    if (!nonEmptyGuard.ok) {
+      deps.writeError(`[seed-perf] ${nonEmptyGuard.message}`)
       return SEED_PERF_EXIT.usage
     }
     if (decision.kind === 'fresh' && baseline.customer_entities > 0) {
       const firstEntityId = seedRecordId({ profile, seed: options.seed, scope }, 'entity', 0)
       const existingRows = await selectRowsByIds(db, 'customer_entities', scope, [firstEntityId])
-      if (existingRows.length) {
-        deps.writeError('[seed-perf] This profile and seed already have rows in the selected scope. Resume their original checkpoint or choose another seed.')
+      const collisionGuard = checkFreshCollisionGuard({
+        decisionKind: decision.kind,
+        existingRowCount: existingRows.length,
+        detail: 'This profile and seed already have rows in the selected scope',
+      })
+      if (!collisionGuard.ok) {
+        deps.writeError(`[seed-perf] ${collisionGuard.message}`)
         return SEED_PERF_EXIT.usage
       }
     }
@@ -321,19 +344,30 @@ async function runDatabaseSeed(input: {
       const fieldDefs = await loadCustomFieldDefIndex(setupEm, scope, CUSTOM_FIELD_ENTITY_IDS)
       const definitions = Object.fromEntries([...fieldDefs].map(([entityId, fields]) => [entityId, Object.fromEntries(fields)]))
       const refs = { owners, pipelines, tagIds, dictionaries }
-      const inputsChecksum = createHash('sha256')
-        .update(canonicalJson({ refs, definitions, encryptionEnabled }))
-        .digest('hex')
-      if (decision.kind === 'resume' && decision.state.inputsChecksum !== inputsChecksum) throw changedInputs
+      const inputsChecksum = computeInputsChecksum({
+        refs,
+        encryptionEnabled,
+        extra: { definitions },
+      })
+      const checksumGuard = checkInputsChecksumGuard({
+        decisionKind: decision.kind,
+        savedChecksum: decision.kind === 'resume' ? decision.state.inputsChecksum : undefined,
+        currentChecksum: inputsChecksum,
+        detail: 'owners, pipeline, tags, dictionaries, custom fields or encryption settings',
+      })
+      if (!checksumGuard.ok) {
+        throw new InputsChecksumMismatchError(checksumGuard.message)
+      }
       return { refs, fieldDefs, inputsChecksum }
     })
     customFieldDefs = setup.fieldDefs
-    const tableColumns = await loadTableColumns(db, [...SEED_TABLES, 'custom_field_values'])
+    const schema = await inspectTableSchemas(db, [...SEED_TABLES, 'custom_field_values'])
     ctx = {
       profile,
       tier: options.tier,
       seed: options.seed,
       anchor: parseAnchorDate(options.anchor),
+      scale: options.scale,
       scope,
       entityCount,
       refs: setup.refs,
@@ -342,22 +376,22 @@ async function runDatabaseSeed(input: {
       service: encryptionService,
       em,
       scope,
-      tableColumns,
+      schema,
       customFieldDefs,
       customFieldRowId: (draft) => seedRecordId(ctx, 'cf', draft.entityId, draft.recordId, draft.fieldKey),
       createdAt: ctx.anchor,
     })
     if (decision.kind === 'resume') {
       state = decision.state
-      deps.writeLine(`[seed-perf] resuming at entity ${state.nextEntityIndex}/${entityCount}`)
+      deps.writeLine(`[seed-perf] resuming at entity ${state.progress.nextEntityIndex}/${entityCount}`)
     } else {
-      state = { ...createInitialState(identity, baseline, now()), inputsChecksum: setup.inputsChecksum }
+      state = createInitialState(identity, baseline, setup.inputsChecksum, now())
       state.counts.customer_tags = profile.tagCount
       await writeSeedState(options.outDir, state)
     }
   } catch (error) {
-    if (error === changedInputs) {
-      deps.writeError(`[seed-perf] ${changedInputs.message}`)
+    if (error instanceof InputsChecksumMismatchError) {
+      deps.writeError(`[seed-perf] ${error.message}`)
       return SEED_PERF_EXIT.usage
     }
     reportTelemetryError(error, { module: 'customers', code: 'customers.perf_seed_setup_failed' })
@@ -368,7 +402,7 @@ async function runDatabaseSeed(input: {
   const startedAtMs = now().getTime()
   let processedThisRun = 0
   try {
-    for (const { start, end } of pendingBatchRanges(state.nextEntityIndex, entityCount, options.batch)) {
+    for (const { start, end } of pendingBatchRanges(state.progress.nextEntityIndex, entityCount, options.batch)) {
       const batch = buildBatch(ctx, start, end)
       const customFieldRows = await insertBatch(db, encryptor, batch)
       state = advanceState(state, end, batchCounts(batch, customFieldRows), now())
@@ -378,13 +412,14 @@ async function runDatabaseSeed(input: {
         formatProgressLine({ done: end, total: entityCount, counts: state.counts, elapsedMs: now().getTime() - startedAtMs, processedThisRun }),
       )
     }
-    if (!state.insertFinishedAt) {
-      state = { ...state, insertFinishedAt: now().toISOString() }
+    const marked = markInsertFinished(state, now())
+    if (marked !== state) {
+      state = marked
       await writeSeedState(options.outDir, state)
     }
   } catch (error) {
     reportTelemetryError(error, { module: 'customers', code: 'customers.perf_seed_insert_failed' })
-    deps.writeError(`[seed-perf] insert failed at entity ${state.nextEntityIndex}: ${errorMessage(error)}`)
+    deps.writeError(`[seed-perf] insert failed at entity ${state.progress.nextEntityIndex}: ${errorMessage(error)}`)
     deps.writeError('[seed-perf] re-run the same command with --resume to continue from the checkpoint')
     return SEED_PERF_EXIT.resumable
   }
@@ -395,8 +430,8 @@ async function runDatabaseSeed(input: {
 
   try {
     const manifest = buildManifest(ctx, state.counts, { startedAt: state.startedAt, finishedAt: now() })
-    await writeJsonAtomic(path.join(options.outDir, 'manifest.json'), manifest)
-    await writeJsonAtomic(path.join(options.outDir, 'catalog.json'), buildCatalog(ctx))
+    await writeManifest(options.outDir, manifest)
+    await writeCatalog(options.outDir, buildCatalog(ctx))
     deps.writeLine(`[seed-perf] wrote manifest.json and catalog.json to ${options.outDir}`)
   } catch (error) {
     reportTelemetryError(error, { module: 'customers', code: 'customers.perf_seed_output_failed' })
