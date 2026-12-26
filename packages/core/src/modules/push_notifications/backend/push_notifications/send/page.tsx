@@ -11,7 +11,9 @@ import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@
 import { Input } from '@open-mercato/ui/primitives/input'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CustomSendResponse } from '../../../data/validators'
 
 type KeyValue = { key: string; value: string }
@@ -48,57 +50,67 @@ type RegisteredDevice = {
   pushTokenUpdatedAt?: string | null
 }
 // Reported up to the page so the (custom) submit button can disable when there is nothing to send to.
-type DeviceState = { userId: string; count: number; loading: boolean }
+type DeviceState = { userId: string; count: number; loading: boolean; error: boolean }
 
 // Dependent picker: loads the *selected recipient's* push-capable devices (admin devices API,
 // filtered by userId) so an admin can target one device or all of them. Reads the live form values,
 // so it re-loads whenever the recipient changes and clears a stale selection. It also derives
 // `showChannelId` (Android channel id is Android-only + visible-only) so the channelId field can hide
-// itself for a selected iOS device or in silent mode. Degrades to "All devices" when the admin lacks
-// devices.admin or the recipient has no push-capable device.
+// itself for a selected iOS device or in silent mode.
 function DeviceField({ value, setValue, setFormValue, values, onState }: CrudCustomFieldRenderProps & { onState?: (s: DeviceState) => void }) {
   const t = useT()
   const userId = typeof values?.userId === 'string' ? values.userId : ''
   const mode = typeof values?.mode === 'string' ? values.mode : 'visible'
   const selected = typeof value === 'string' && value ? value : ''
-  const [devices, setDevices] = React.useState<DeviceOption[]>([])
-  const [loading, setLoading] = React.useState(false)
+  const [lookup, setLookup] = React.useState<{ userId: string; devices: DeviceOption[]; loading: boolean; error: boolean }>({
+    userId: '', devices: [], loading: false, error: false,
+  })
+  const [reloadKey, setReloadKey] = React.useState(0)
+  const devices = lookup.userId === userId ? lookup.devices : []
+  const loading = Boolean(userId) && (lookup.userId !== userId || lookup.loading)
+  const error = lookup.userId === userId && lookup.error
 
   // Report the recipient + push-capable device count up so the page can disable "Send" when there is
   // nowhere to deliver (no recipient, or the recipient has zero push-capable devices).
   React.useEffect(() => {
-    onState?.({ userId, count: devices.length, loading })
-  }, [userId, devices.length, loading, onState])
+    onState?.({ userId, count: devices.length, loading, error })
+  }, [userId, devices.length, loading, error, onState])
 
   React.useEffect(() => {
     if (!userId) {
-      setDevices([])
+      setLookup({ userId, devices: [], loading: false, error: false })
       if (selected) setValue('')
       return
     }
     let cancelled = false
-    setLoading(true)
+    setLookup({ userId, devices: [], loading: true, error: false })
     const params = new URLSearchParams({ userId, pageSize: '50' })
     apiCall<{ items?: RegisteredDevice[] }>(
       `/api/devices/admin/devices?${params.toString()}`,
       { headers: { 'x-om-forbidden-redirect': '0' } },
       { fallback: null },
     )
-      .catch(() => null)
       .then((call) => {
         if (cancelled) return
-        const items = (call && call.ok ? call.result?.items : []) ?? []
+        if (!call.ok) {
+          setLookup({ userId, devices: [], loading: false, error: true })
+          return
+        }
+        const items = call.result?.items ?? []
         const opts = items
           .filter((device) => typeof device?.id === 'string' && device.pushProvider && device.pushTokenUpdatedAt !== null)
           .map((device) => ({ id: device.id, label: `${device.deviceId} · ${device.platform} · ${device.pushProvider}`, platform: device.platform }))
-        setDevices(opts)
+        setLookup({ userId, devices: opts, loading: false, error: false })
         if (selected && !opts.some((o) => o.id === selected)) setValue('')
       })
-      .finally(() => { if (!cancelled) setLoading(false) })
+      .catch((failure: unknown) => {
+        if (cancelled) return
+        reportTelemetryError(failure, { module: 'push_notifications', code: 'push_notifications.device_lookup_failed' })
+        setLookup({ userId, devices: [], loading: false, error: true })
+      })
     return () => { cancelled = true }
-    // Reload only when the recipient changes; `selected`/`setValue` are handled inside.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId])
+  }, [userId, reloadKey])
 
   // channelId is Android-only and irrelevant to silent pushes → hide it for a selected iOS device or
   // in silent mode. Only write when the derived value actually changes (avoids a render loop).
@@ -110,26 +122,39 @@ function DeviceField({ value, setValue, setFormValue, values, onState }: CrudCus
 
   return (
     <div className="space-y-1">
-      <Select value={selected || ALL_DEVICES} onValueChange={(v) => setValue(v === ALL_DEVICES ? '' : v)} disabled={!userId}>
-        <SelectTrigger>
-          <SelectValue placeholder={`${t('push_notifications.send.deviceAll')} (${devices.length})`} />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={ALL_DEVICES}>{`${t('push_notifications.send.deviceAll')} (${devices.length})`}</SelectItem>
-          {devices.map((d) => (
-            <SelectItem key={d.id} value={d.id}>{d.label}</SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <p className={`text-xs ${userId && !loading && devices.length === 0 ? 'text-status-warning-text' : 'text-muted-foreground'}`}>
-        {!userId
-          ? t('push_notifications.send.deviceSelectUserFirst')
-          : loading
-            ? t('common.loading', 'Loading…')
-            : devices.length === 0
-              ? t('push_notifications.send.deviceNone')
-              : t('push_notifications.send.deviceHint')}
-      </p>
+      {error ? (
+        <ErrorMessage
+          label={t('push_notifications.send.deviceLoadFailed')}
+          action={(
+            <Button type="button" variant="outline" size="sm" onClick={() => setReloadKey((current) => current + 1)}>
+              {t('push_notifications.send.deviceRetry')}
+            </Button>
+          )}
+        />
+      ) : (
+        <>
+          <Select value={selected || ALL_DEVICES} onValueChange={(v) => setValue(v === ALL_DEVICES ? '' : v)} disabled={!userId}>
+            <SelectTrigger>
+              <SelectValue placeholder={`${t('push_notifications.send.deviceAll')} (${devices.length})`} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_DEVICES}>{`${t('push_notifications.send.deviceAll')} (${devices.length})`}</SelectItem>
+              {devices.map((d) => (
+                <SelectItem key={d.id} value={d.id}>{d.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className={`text-xs ${userId && !loading && devices.length === 0 ? 'text-status-warning-text' : 'text-muted-foreground'}`}>
+            {!userId
+              ? t('push_notifications.send.deviceSelectUserFirst')
+              : loading
+                ? t('common.loading', 'Loading…')
+                : devices.length === 0
+                  ? t('push_notifications.send.deviceNone')
+                  : t('push_notifications.send.deviceHint')}
+          </p>
+        </>
+      )}
     </div>
   )
 }
@@ -178,13 +203,13 @@ function DataField({ value, setValue }: CrudCustomFieldRenderProps) {
 export default function PushCustomSendPage() {
   const router = useRouter()
   const t = useT()
-  const [deviceState, setDeviceState] = React.useState<DeviceState>({ userId: '', count: 0, loading: false })
+  const [deviceState, setDeviceState] = React.useState<DeviceState>({ userId: '', count: 0, loading: false, error: false })
   const [submitting, setSubmitting] = React.useState(false)
 
   // Stable reporter for the device picker → bails when unchanged so it can't loop the render.
   const reportDeviceState = React.useCallback((next: DeviceState) => {
     setDeviceState((prev) =>
-      prev.userId === next.userId && prev.count === next.count && prev.loading === next.loading ? prev : next)
+      prev.userId === next.userId && prev.count === next.count && prev.loading === next.loading && prev.error === next.error ? prev : next)
   }, [])
 
   // Recipient search by name/email via /api/auth/users (mirrors the devices list + admin
@@ -319,7 +344,7 @@ export default function PushCustomSendPage() {
           <div className="text-xs">
             {!deviceState.userId ? (
               <span className="text-muted-foreground">{t('push_notifications.send.deviceSelectUserFirst')}</span>
-            ) : deviceState.count === 0 && !deviceState.loading ? (
+            ) : deviceState.count === 0 && !deviceState.loading && !deviceState.error ? (
               <span className="text-status-warning-text">{t('push_notifications.send.deviceNone')}</span>
             ) : null}
           </div>
