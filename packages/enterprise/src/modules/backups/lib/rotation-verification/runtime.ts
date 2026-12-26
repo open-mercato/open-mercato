@@ -1,3 +1,4 @@
+import { withQueueRotation } from '@open-mercato/enterprise-queue-encryption/rotation'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -27,6 +28,10 @@ export function hasCommercialRotationRights(environment: NodeJS.ProcessEnv = pro
 
 export function createConfiguredRotationProtection(environment: NodeJS.ProcessEnv = process.env): RotationProtectionService {
   return {
+    queueGateVersion: 1,
+    async previewQueues(context) {
+      await withQueueRotation({ ...context, dryRun: true }, async () => {})
+    },
     async protect(context, operation) {
       const { translate } = await resolveTranslations()
       const presentation = createRotationPresentation(context, translate, environment)
@@ -151,6 +156,7 @@ export function createConfiguredRotationProtection(environment: NodeJS.ProcessEn
           const hint = translate('backups.rotation.loopbackTlsUnavailable', 'The local PostgreSQL service does not support TLS. Set sslmode=disable in its backup service entry if this loopback connection is intended.')
           throw new Error(`BACKUP_CONNECTION_FAILED: ${hint}`)
         }
+        if (error instanceof Error && /^(QUEUE_NOT_EMPTY|QUEUE_PARTIAL_PURGE|QUEUE_COVERAGE_UNKNOWN)$/.test(error.message)) throw error
         if (error instanceof RecoveryConfigurationError) throw new Error(`[internal] ${error.code}:${error.field.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()}`)
         const code = error instanceof Error && /^\[internal\] [A-Z][A-Z0-9_]*(?::[A-Z][A-Z0-9_]*)?$/.test(error.message) ? error.message : '[internal] ROTATION_VERIFICATION_FAILED'
         throw new Error(code)

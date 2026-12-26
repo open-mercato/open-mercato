@@ -119,3 +119,5 @@ On an Enterprise install with this module, these commands run only inside an exc
 ## Status endpoint
 
 `GET /api/maintenance/status` is public and read-only. It returns only `{ active, until, retryAfter, message }`. Backend pages poll it every 30 seconds. If a window starts while a page is open, a blocking overlay explains why saves fail and offers a reload.
+
+For tenant-key maintenance, follow the [queue preflight and scoped discard procedure](../user-guide/key-rotation-protection.mdx#tenant-queue-preflight). Keep all producers and consumers drained until rotation verification and readiness have succeeded.

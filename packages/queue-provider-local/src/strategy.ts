@@ -44,7 +44,8 @@ import { resolveLocalQueueBaseDir } from './base-dir'
 import {
   QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS,
   QueuePayloadOpenError,
-  createQueuePayloadCodec,
+  createHostCodec,
+  protectedCoalesceKey,
   type StoredQueueJob,
 } from '@open-mercato/queue-provider-kit/payload-encryption'
 
@@ -230,7 +231,7 @@ export function createLocalQueue<T = unknown>(
   options?: LocalQueueOptions<T>
 ): Queue<T> {
   const nodeProcess = (globalThis as typeof globalThis & { process?: NodeJS.Process }).process
-  const payloadCodec = createQueuePayloadCodec<T>()
+  const payloadCodec = createHostCodec<T>(name, 'local')
   // Captured here because `enqueue`'s own `options` parameter shadows this one.
   const coalesceBy = options?.coalesceBy
   const baseDir = resolveLocalQueueBaseDir(options?.baseDir)
@@ -697,7 +698,7 @@ export function createLocalQueue<T = unknown>(
 
   async function enqueue(data: T, options?: EnqueueOptions): Promise<string> {
     validateEnqueueOptions(options)
-    return publishWithTimeout(() => publish(data, options), options?.timeoutMs)
+    return publishWithTimeout(() => payloadCodec.admit(baseDir, () => publish(data, options)), options?.timeoutMs)
   }
 
   async function publish(data: T, options?: EnqueueOptions): Promise<string> {
@@ -707,10 +708,12 @@ export function createLocalQueue<T = unknown>(
     // Payload-free job type for the status dashboard (same contract as the async strategy).
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
     const metadata = jobType ? { ...(attributedMetadata ?? {}), jobType } : attributedMetadata
-    const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
-    const storedPayload = payloadCodec.store(data)
+    const requestedKey = resolveCoalesceKey(data, options, coalesceBy)
+    const id = options?.jobId ?? generateId()
+    const storedPayload = await payloadCodec.store(data, id)
+    const coalesceKey = protectedCoalesceKey(requestedKey, storedPayload)
     const job: StoredJob<T> = {
-      id: options?.jobId ?? generateId(),
+      id,
       ...storedPayload,
       createdAt: new Date().toISOString(),
       ...(availableAt ? { availableAt } : {}),
@@ -825,9 +828,9 @@ export function createLocalQueue<T = unknown>(
         const startedPerfMs = performance.now()
         try {
           await runWithJobTenant(job.metadata, () =>
-            runJobInTrace(name, job.metadata, () =>
+            runJobInTrace(name, job.metadata, async () =>
               Promise.resolve(
-                handler(payloadCodec.open(job), {
+                handler(await payloadCodec.open(job), {
                   jobId: job.id,
                   attemptNumber,
                   queueName: name,
@@ -954,7 +957,7 @@ export function createLocalQueue<T = unknown>(
         pollRequested = false
         const handler = activeHandler
         if (!handler) break
-        await processBatch(handler)
+        await payloadCodec.admit(baseDir, () => processBatch(handler))
       } while (pollRequested)
     } catch (error) {
       if (rethrow) throw error
@@ -1180,7 +1183,7 @@ export function createLocalQueue<T = unknown>(
     // If limit is specified, do a single batch (backward compatibility)
     if (options?.limit) {
       await withFileLock(releaseActiveLease)
-      return processBatch(handler, options)
+      return payloadCodec.admit(baseDir, () => processBatch(handler, options))
     }
 
     if (activeHandler) {
@@ -1498,9 +1501,9 @@ export function createLocalQueue<T = unknown>(
     strategy: 'local',
     enqueue,
     process,
-    clear,
-    removeQueuedJobsByScope,
-    pruneFailed,
+    clear: () => payloadCodec.admit(baseDir, clear),
+    removeQueuedJobsByScope: scope => payloadCodec.admit(baseDir, () => removeQueuedJobsByScope(scope)),
+    pruneFailed: options => payloadCodec.admit(baseDir, () => pruneFailed(options)),
     close,
     getJobCounts,
     getProcessingStats,

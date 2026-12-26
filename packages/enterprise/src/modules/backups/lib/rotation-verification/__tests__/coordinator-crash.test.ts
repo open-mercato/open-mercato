@@ -64,8 +64,9 @@ async function fixture() {
 
 function childSource(): string {
   return `
-import {readFile,writeFile,open,rename} from 'node:fs/promises'
+import {mkdir,readFile,writeFile,open,rename} from 'node:fs/promises'
 import {join} from 'node:path'
+import {registerQueueProtection} from '@open-mercato/queue-provider-kit/payload-encryption'
 import {createEnterpriseRotationProtection} from ${JSON.stringify(resolve(__dirname, '../coordinator.ts'))}
 import {RotationArtifactStore} from ${JSON.stringify(resolve(__dirname, '../store.ts'))}
 import {RotationCheckpointJournal} from ${JSON.stringify(resolve(__dirname, '../journal.ts'))}
@@ -75,6 +76,13 @@ import {encryptWithAesGcm,decryptWithAesGcm} from ${JSON.stringify(resolve(__dir
 import {canonicalRotationTimestamp} from ${JSON.stringify(resolve(__dirname, '../postgres-dataset.ts'))}
 async function main(){
 const c=JSON.parse(await readFile(process.argv[2],'utf8')),mode=process.argv[3],boundary=process.argv[4]
+// The crash target is the backup coordinator. Each child owns an empty disposable Local spool.
+const root=join(c.directory,'queue-'+process.pid)
+await mkdir(join(root,'fixture'),{recursive:true})
+await writeFile(join(root,'fixture','queue.json'),'[]')
+Object.assign(process.env,{QUEUE_BASE_DIR:root,QUEUE_STRATEGY:'local',QUEUE_ROUTES:''})
+registerQueueProtection({version:1,mode:'write'})
+const queueHold={id:'fixture',windowId:'fixture',drainReport:{drained:true},async assertLive(){}}
 const notify=message=>new Promise((done,reject)=>process.send(message,error=>error?reject(error):done()))
 const halt=()=>new Promise(()=>setInterval(()=>{},1000))
 const at=async stage=>{if((mode==='crash'||mode==='resume-crash')&&stage===boundary){await notify({stage});await halt()}}
@@ -104,7 +112,7 @@ const options={artifactRoot:join(c.directory,'artifacts'),trustRoot:c.trust,resu
  async reportFailure(code,recovery,runId,status,details){await event('failure-report');await publishRotationFailureReport(join(c.trust,runId+'.failure.json'),code,recovery,runId,status,details)}
 }
 try{
- await createEnterpriseRotationProtection(options).protect({tenantId:'fixture-tenant',organizationId:null,previousKey:'fixture-source',dryRun:false,entityManager:{}},async p=>{
+ await createEnterpriseRotationProtection(options).protect({queueHold,tenantId:'fixture-tenant',organizationId:null,previousKey:'fixture-source',dryRun:false,entityManager:{}},async p=>{
   await at('rotation-before');const cursor=await p.resumeCursor('fixture-operation');await event('cursor-'+(cursor?.[0]??'none'))
   if(!cursor){const r=await row();let written=0
    if(decryptWithAesGcm(r.ciphertext,c.target)===null){const timestamp=await p.timestampForWrite({table:'custom_entities_storage',identity:'fixture-row',tenantId:'fixture-tenant',organizationId:null,previousTimestamp:r.timestamp});await at('batch-write-before');await durable(join(c.directory,'row.json'),{ciphertext:encryptWithAesGcm(decryptWithAesGcm(r.ciphertext,c.source),c.target).value,timestamp:timestamp.toISOString()});await event('row-write');written=1;await at('batch-write-after')}

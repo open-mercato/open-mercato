@@ -1,0 +1,46 @@
+{
+  "name": "@open-mercato/enterprise-queue-encryption",
+  "version": "0.12.0",
+  "private": true,
+  "files": ["dist/*.js", "src/index.ts", "src/rotation.ts", "LICENSE.md", "README.md"],
+  "license": "SEE LICENSE IN LICENSE.md",
+  "description": "Tenant queue protection and scoped rotation admission",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json",
+    "./rotation": {
+      "types": "./src/rotation.ts",
+      "default": "./dist/rotation.js"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node ../../node_modules/jest/bin/jest.js --config jest.config.cjs",
+    "typecheck": "tsc --noEmit",
+    "test:integration": "node --test --test-reporter=spec __integration__/rotation.test.mjs"
+  },
+  "dependencies": {
+    "@open-mercato/queue-provider-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "typescript": "7.0.2"
+  },
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/open-mercato/open-mercato",
+    "directory": "packages/enterprise-queue-encryption"
+  },
+  "openMercato": {
+    "edition": "enterprise"
+  }
+}

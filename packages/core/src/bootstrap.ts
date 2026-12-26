@@ -271,6 +271,10 @@ function warnOnSealingWithoutEncryption(sealingMode: 'read-only' | 'write'): voi
 
 function createObservedCacheService(): CacheStrategy {
   const observer = createCacheTelemetryObserver()
+  if (process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE === undefined
+    && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false) && isTenantDataEncryptionEnabled()) {
+    process.env.CACHE_PERSISTENCE_ENCRYPTION_MODE = 'write'
+  }
   const sealingMode = readCacheSealingMode()
   try {
     if (sealingMode === 'off') return createCacheService({ observer })

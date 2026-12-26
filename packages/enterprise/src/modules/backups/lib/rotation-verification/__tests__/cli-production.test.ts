@@ -1,4 +1,9 @@
 /** @jest-environment node */
+import { PassThrough } from 'node:stream'
+import { createQueue } from '@open-mercato/queue/factory'
+import { registerQueueProtection } from '@open-mercato/queue-provider-kit/payload-encryption'
+import { createProtection } from '@open-mercato/enterprise-queue-encryption'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createContainer, asValue, type AwilixContainer } from 'awilix'
 import { EntitySchema } from '@mikro-orm/core'
 import { MikroORM } from '@mikro-orm/postgresql'
@@ -59,6 +64,32 @@ native('real Core CLI handler with Enterprise DI and native PostgreSQL', () => {
   let previousEnvironment: NodeJS.ProcessEnv
   let stderrDescriptors: Record<string, PropertyDescriptor | undefined>
   let ownedPersistentDirectories: string[]
+  let queueKeys: TenantDataEncryptionService
+  beforeAll(() => {
+    const env = process.env
+    try {
+      process.env = { ...env, OM_ENABLE_ENTERPRISE_MODULES: 'true', TENANT_DATA_ENCRYPTION: 'yes', OM_ENTERPRISE_QUEUE_ENCRYPTION_MODE: 'write' }
+      registerQueueProtection(createProtection(async () => queueKeys))
+    } finally { process.env = env }
+  })
+  function registerFixture(em: ReturnType<MikroORM['em']['fork']>) {
+    const windowId = randomUUID()
+    mockContainer.register({
+      em: asValue(em),
+      maintenanceCoordinator: asValue({
+        async getState() { return { active: true, windowId } },
+        async acquireHold() {
+          let released = false
+          return {
+            id: randomUUID(), windowId, drainReport: { drained: true },
+            async assertLive() { expect(released).toBe(false) },
+            async release() { released = true },
+          }
+        },
+      }),
+    })
+    register(mockContainer)
+  }
   beforeEach(async () => {
     previousEnvironment = { ...process.env }
     ownedPersistentDirectories = []
@@ -67,6 +98,10 @@ native('real Core CLI handler with Enterprise DI and native PostgreSQL', () => {
     for (const name of ['TENANT_DATA_ENCRYPTION_KEY', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_OLD_KEY']) delete process.env[name]
     stderrDescriptors = Object.fromEntries(['isTTY', 'columns', 'rows'].map(key => [key, Object.getOwnPropertyDescriptor(process.stderr, key)]))
     directory = await mkdtemp(join(tmpdir(), 'rotation-cli-production-'))
+    const spool = join(directory, 'queues')
+    await mkdir(join(spool, 'rotation-fixture'), { recursive: true })
+    await writeFile(join(spool, 'rotation-fixture', 'queue.json'), '[]')
+    Object.assign(process.env, { QUEUE_BASE_DIR: spool, QUEUE_STRATEGY: 'local', QUEUE_ROUTES: '' })
     base = new URL(process.env.OM_ROTATION_TEST_DATABASE_URL!)
     database = 'rotation_cli_' + randomUUID().replaceAll('-', '')
     const administrator = new Client({ connectionString: base.toString() })
@@ -148,12 +183,55 @@ native('real Core CLI handler with Enterprise DI and native PostgreSQL', () => {
     } else if (outputMode === 'json') process.env.OM_ROTATION_PROGRESS = 'json'
     delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
     mockContainer = createContainer()
-    mockContainer.register({ em: asValue(em) })
-    register(mockContainer)
+    registerFixture(em)
     expect(mockContainer.hasRegistration('rotationProtectionService')).toBe(true)
     const cli = require('@open-mercato/core/modules/entities/cli').default as Array<{ command: string; run(args: string[]): Promise<void> }>
     const handler = cli.find(command => command.command === 'rotate-encryption-key')!
-    await handler.run(['--tenant', tenantId, '--org', organizationId])
+    const args = ['--tenant', tenantId, '--org', organizationId]
+    const keys = (secret: string) => new TenantDataEncryptionService(em, {
+      kms: createDerivedKeyKmsService(secret), defaultEncryptionMaps: [], isolatedKeyCache: true, strictProvider: true,
+    })
+    queueKeys = keys(sourceSecret)
+    const queue = createQueue<{tenantId: string; organizationId: string}>('rotation-fixture', 'local')
+    const pending = { tenantId, organizationId }
+    const sibling = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const file = join(directory, 'queues', 'rotation-fixture', 'queue.json')
+    const input = new PassThrough()
+    const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!
+    const audit: string[] = []
+    let approved = false
+    const warn = jest.spyOn(console, 'warn').mockImplementation(line => {
+      if (!String(line).startsWith('{')) return
+      const { code, challenge, count, deleted, remaining } = JSON.parse(line)
+      if (code) audit.push(JSON.stringify({ code, count, deleted, remaining }))
+      if (approved && challenge) setImmediate(() => input.write('DISCARD ' + challenge + '\n'))
+    })
+    try {
+      Object.defineProperty(process, 'stdin', { configurable: true, value: input })
+      await queue.enqueue(pending)
+      await queue.enqueue(sibling)
+      queueKeys = keys(targetSecret)
+      const before = await readFile(file, 'utf8')
+      await expect(handler.run(args)).rejects.toThrow('QUEUE_NOT_EMPTY')
+      expect(await readFile(file, 'utf8')).toBe(before)
+      expect((await readdir(process.env.OM_ROTATION_BACKUP_OUTPUT!).catch(() => []))).toHaveLength(0)
+      expect(decryptWithAesGcm((await em.execute('SELECT secret FROM cli_fixture_records'))[0].secret, source)).toBe('mapped-private-東京')
+      approved = true
+      await handler.run([...args, '--discard-queue-stdin'])
+      expect(JSON.parse(audit.at(-1)!)).toEqual({ code: 'QUEUE_ROTATION_COMPLETE', deleted: 1 })
+      const received: unknown[] = []
+      queueKeys = keys(sourceSecret)
+      await queue.process(async job => { received.push(job.payload) }, { limit: 1 })
+      expect(received).toEqual([sibling])
+      queueKeys = keys(targetSecret)
+      await queue.enqueue(pending)
+      await queue.process(async job => { received.push(job.payload) }, { limit: 1 })
+      expect(received).toEqual([sibling, pending])
+    } finally {
+      Object.defineProperty(process, 'stdin', stdin)
+      warn.mockRestore()
+      await queue.close()
+    }
     const mapped = (await em.execute('SELECT secret,secret_hash,untouched FROM cli_fixture_records WHERE id=?', [recordId]))[0]
     expect(decryptWithAesGcm(mapped.secret, target)).toBe('mapped-private-東京')
     expect(decryptWithAesGcm(mapped.secret, source)).toBeNull()
@@ -177,9 +255,9 @@ native('real Core CLI handler with Enterprise DI and native PostgreSQL', () => {
     expect(stdout.some(line => line.startsWith('{"schemaVersion"'))).toBe(false)
     expect(stderr.some(line => line.includes('Persisted data verification passed'))).toBe(true)
     if (process.env.OM_ROTATION_CLI_EVIDENCE_OUT) await writeFile(process.env.OM_ROTATION_CLI_EVIDENCE_OUT, JSON.stringify({
-      schemaVersion: 1, scope: 'Actual Core CLI handler, real MikroORM, actual Enterprise DI registration; app container factory is the only mocked integration boundary',
+      schemaVersion: 1, scope: 'Actual Core CLI handler, real MikroORM, actual Enterprise DI registration; synthetic maintenance coordinator and app container, local queue with injected derived KMS',
       fixture: 'Two generated rows, mapped scalar and custom JSON, synthetic tenant/organization',
-      stdout, stderr, receipt: result,
+      stdout, stderr, audit, receipt: result,
       terminal: outputMode === 'tty' ? 'Harness advertises a 100x30 stderr TTY; actual production ANSI output captured verbatim' : outputMode === 'json' ? 'Actual production NDJSON stderr captured verbatim' : 'No live progress; actual production final guidance captured',
       assertions: ['mapped ciphertext opens only with target key', 'custom ciphertext opens with target key', 'lookup hash preserves framework contract', 'untouched columns remain equal', 'complete persisted verification covers both rows', 'Core stdout gains no structured JSON result', 'encrypted recovery artifact remains after verified pass', 'no failure receipt or stale lock'],
     }, null, 2), { mode: 0o600 })
@@ -199,7 +277,7 @@ native('real Core CLI handler with Enterprise DI and native PostgreSQL', () => {
     Object.assign(process.env, await runtimeEnvironment(), { TENANT_DATA_ENCRYPTION: 'yes', TENANT_DATA_ENCRYPTION_OLD_KEY: sourceSecret, TENANT_DATA_ENCRYPTION_KEY: targetSecret, OM_ROTATION_PROGRESS: 'none' })
     delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
     mockContainer = createContainer()
-    mockContainer.register({ em: asValue(em) }); register(mockContainer)
+    registerFixture(em)
     const cli = require('@open-mercato/core/modules/entities/cli').default as Array<{ command: string; run(args: string[]): Promise<void> }>
     await expect(cli.find(command => command.command === 'rotate-encryption-key')!.run(['--tenant', tenantId, '--org', organizationId])).rejects.toThrow('ROTATION_COVERAGE_UNSUPPORTED')
     expect((await em.execute('SELECT secret FROM cli_fixture_records WHERE id=?', [recordId]))[0].secret).toBe(original)
@@ -231,7 +309,7 @@ native('real Core CLI handler with Enterprise DI and native PostgreSQL', () => {
     Object.assign(process.env, await runtimeEnvironment(), { TENANT_DATA_ENCRYPTION: 'yes', TENANT_DATA_ENCRYPTION_OLD_KEY: sourceSecret, TENANT_DATA_ENCRYPTION_KEY: targetSecret, OM_ROTATION_PROGRESS: 'none' })
     delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
     mockContainer = createContainer()
-    mockContainer.register({ em: asValue(em) }); register(mockContainer)
+    registerFixture(em)
     const cli = require('@open-mercato/core/modules/entities/cli').default as Array<{ command: string; run(args: string[]): Promise<void> }>
     await cli.find(command => command.command === 'rotate-encryption-key')!.run(['--tenant', tenantId, '--org', organizationId])
     expect((await em.execute('SELECT secret FROM public.cli_fixture_records WHERE id=?', [recordId]))[0].secret).toBe(publicCiphertext)
@@ -315,7 +393,7 @@ native('real Core CLI handler with Enterprise DI and native PostgreSQL', () => {
     delete process.env.OM_ROTATION_KMS_PROVIDER
     if (sourceKind === 'derived') process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = sourceSecret
     else delete process.env.TENANT_DATA_ENCRYPTION_OLD_KEY
-    mockContainer = createContainer(); mockContainer.register({ em: asValue(em) }); register(mockContainer)
+    mockContainer = createContainer(); registerFixture(em)
     const cli = require('@open-mercato/core/modules/entities/cli').default as Array<{ command: string; run(args: string[]): Promise<void> }>
     const handler = cli.find(command => command.command === 'rotate-encryption-key')!
     return { em, selected, records, oldKeys, nextKeys, sourceKind, targetKind, sourcePrefix, targetPrefix, sourceVersions, targetVersions, call, stage, handler, args: count === 1 ? ['--tenant', tenantId, '--org', organizationId] : [] }

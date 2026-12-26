@@ -737,3 +737,7 @@ Open Mercato includes these built-in workers:
 | `events.worker.ts` | `events` | Dispatches persistent events to subscribers |
 | `fulltext-index.worker.ts` | `fulltext-indexing` | Indexes documents for Meilisearch |
 | `vector-index.worker.ts` | `vector-indexing` | Generates embeddings for vector search |
+
+## Enterprise payload protection
+
+The [Enterprise tenant queue package](../../enterprise/overview.mdx#tenant-queue-protection) seals business data before storage. Declare job ownership through database job declarations. Keep job IDs, labels and trace metadata payload-free. Never use observability attribution as authorization. The handler receives the verified original payload.
