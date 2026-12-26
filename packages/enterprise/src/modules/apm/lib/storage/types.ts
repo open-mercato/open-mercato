@@ -1,4 +1,8 @@
+import type { TelemetryRateLimitSource } from '@open-mercato/shared/lib/telemetry/runtime'
+
 export type ApmRange = '1h' | '6h' | '24h' | '7d' | '30d'
+
+export type ApmRlClientKind = 'ip' | 'user' | 'api_key' | 'tenant' | 'fallback' | 'other'
 
 export type ApmSignalType =
   | 'runtime'
@@ -96,6 +100,41 @@ export type ApmTenantHealthInput = {
   queueMsSum: number
 }
 
+export type ApmRlBucketInput = {
+  bucketTs: string
+  instanceId: string
+  bucketKey: string
+  routeKey: string
+  moduleId: string
+  policyKey: string
+  source: TelemetryRateLimitSource
+  tenantId: string
+  orgId: string
+  limited429Count: number
+  failClosed503Count: number
+  failOpenDegradedCount: number
+  maxRetryAfterSec: number
+  clientHll: Uint8Array
+  partial: boolean
+}
+
+export type ApmRlOffenderInput = {
+  bucketTs: string
+  instanceId: string
+  clientHash: string
+  clientKind: ApmRlClientKind
+  clientHint: string | null
+  topRouteKey: string
+  topPolicyKey: string
+  topSource: TelemetryRateLimitSource
+  tenantId: string
+  orgId: string
+  limited429Count: number
+  failClosed503Count: number
+  estError: number
+  partial: boolean
+}
+
 export type ApmCompletenessInput = {
   bucketTs: string
   instanceId: string
@@ -105,6 +144,8 @@ export type ApmCompletenessInput = {
   routeOverflowHits: number
   tenantOverflowHits: number
   conflictDroppedRows: number
+  rlOverflowHits?: number
+  rlShedRows?: number
 }
 
 export type ApmInstanceHeartbeatInput = {
@@ -122,6 +163,8 @@ export type ApmWindowPayload = {
   httpBuckets: ApmHttpBucketInput[]
   signalBuckets: ApmSignalBucketInput[]
   tenantHealthBuckets: ApmTenantHealthInput[]
+  rlBuckets?: ApmRlBucketInput[]
+  rlOffenders?: ApmRlOffenderInput[]
   completeness: ApmCompletenessInput | null
   heartbeat: ApmInstanceHeartbeatInput
 }
@@ -231,6 +274,116 @@ export type ApmNormalizedCompletenessTotals = {
   routeOverflowHits: number
   tenantOverflowHits: number
   conflictDroppedRows: number
+  rlOverflowHits?: number
+  rlShedRows?: number
+}
+
+export type ApmRateLimitsFilters = {
+  routeKey?: string
+  policyKey?: string
+  tenantId?: string
+  source?: TelemetryRateLimitSource
+}
+
+export type ApmNormalizedRlSeriesRow = {
+  bucketTs: string
+  limited429: number
+  failClosed503: number
+  failOpenDegraded: number
+  clientHll: Uint8Array
+}
+
+export type ApmNormalizedRlRouteRow = {
+  routeKey: string
+  moduleId: string
+  policyKey: string
+  source: TelemetryRateLimitSource
+  limited429: number
+  failClosed503: number
+  clientHll: Uint8Array
+}
+
+export type ApmNormalizedRlPolicyRow = {
+  policyKey: string
+  source: TelemetryRateLimitSource
+  limited429: number
+  failClosed503: number
+  affectedRoutes: number
+}
+
+export type ApmNormalizedRlOffenderRow = {
+  clientHash: string
+  clientKind: ApmRlClientKind
+  clientHint: string | null
+  topRouteKey: string
+  topPolicyKey: string
+  topSource: TelemetryRateLimitSource
+  tenantId: string
+  orgId: string
+  limited429: number
+  failClosed503: number
+  estError: number
+}
+
+export type ApmNormalizedRlTenantRow = {
+  tenantId: string
+  orgId: string
+  limited429: number
+  failClosed503: number
+  affectedRoutes: number
+  clientHll: Uint8Array
+}
+
+export type ApmRlLive5mSummary = {
+  limited429: number
+  failClosed503: number
+  failOpenDegraded: number
+  authOverruns: number
+  clientHll: Uint8Array
+}
+
+export type ApmRlBaseline24hSummary = {
+  totalOverruns: number
+  elapsedMinutes: number
+}
+
+export type ApmOverviewRlRawData = {
+  schemaReady: boolean
+  live5m: ApmRlLive5mSummary
+  baseline24h: ApmRlBaseline24hSummary
+  rangeTotal429: number
+  rangeTotalFailClosed503: number
+  rangeTotalFailOpenDegraded: number
+  rangeAuthOverruns: number
+  rangeClientHll: Uint8Array
+  topOffenderOverruns: number
+  tenantScopedOverruns: number
+  topRealTenantOverruns: number
+  distinctRealTenants: number
+}
+
+export type ApmRateLimitsRawData = {
+  range: ApmRange
+  windowStartIso: string
+  windowEndIso: string
+  schemaReady: boolean
+  live5m: ApmRlLive5mSummary
+  baseline24h: ApmRlBaseline24hSummary
+  series: ApmNormalizedRlSeriesRow[]
+  topRoutes: ApmNormalizedRlRouteRow[]
+  topPolicies: ApmNormalizedRlPolicyRow[]
+  topOffenders: ApmNormalizedRlOffenderRow[]
+  byTenant: ApmNormalizedRlTenantRow[]
+  totalClientHll: Uint8Array
+  totalAuthOverruns: number
+  affectedRoutesCount: number
+  affectedTenantsCount: number
+  completeness: {
+    rlOverflowHits: number
+    rlShedRows: number
+    breakerOpenSeconds: number
+  }
+  usedColdStartFallback: boolean
 }
 
 export type ApmOverviewRawData = {
@@ -248,6 +401,7 @@ export type ApmOverviewRawData = {
   instances: ApmNormalizedInstanceRow[]
   completeness: ApmNormalizedCompletenessTotals
   usedColdStartFallback: boolean
+  rateLimits?: ApmOverviewRlRawData
 }
 
 export type ApmMigrateOptions = {
@@ -273,5 +427,6 @@ export interface ApmStorage {
   runMaintenance(nowMs?: number): Promise<{ lockAcquired: boolean; partitionsCreated: number; partitionsDropped: number }>
   probe(): Promise<ApmProbeResult>
   queryOverview(range: ApmRange, nowMs?: number): Promise<ApmOverviewRawData>
+  queryRateLimits?(range: ApmRange, filters?: ApmRateLimitsFilters, nowMs?: number): Promise<ApmRateLimitsRawData>
   close(): Promise<void>
 }

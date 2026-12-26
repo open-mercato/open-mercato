@@ -1,6 +1,7 @@
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 
 export type ApmTenantAttributionMode = 'health' | 'off'
+export type ApmRlClientHintMode = 'off' | 'masked'
 
 export type ApmConfig = {
   enterpriseModulesEnabled: boolean
@@ -22,6 +23,19 @@ export type ApmConfig = {
   retention1hDays: number
   isProduction: boolean
   appVersion: string | null
+  rlEnabled: boolean
+  rlOffendersEnabled: boolean
+  rlHashKey: string | null
+  rlClientHint: ApmRlClientHintMode
+  rlMaxBuckets: number
+  rlTopOffenders: number
+  rlMaxRowsPerFlush: number
+  rlOffenderRetentionDays: number
+  rlElevatedPerMin: number
+  rlAttackPerMin: number
+  rlAuthAttackPerMin: number
+  rlSpikeMultiplier: number
+  rlCritical503Count: number
 }
 
 function readTrimmedString(value: string | undefined): string | null {
@@ -69,6 +83,9 @@ export function loadApmConfig(env: NodeJS.ProcessEnv = process.env): ApmConfig {
   const rawAttribution = (env.OM_APM_TENANT_ATTRIBUTION ?? 'health').trim().toLowerCase()
   const tenantAttribution: ApmTenantAttributionMode = rawAttribution === 'off' ? 'off' : 'health'
 
+  const rawClientHint = (env.OM_APM_RL_CLIENT_HINT ?? 'off').trim().toLowerCase()
+  const rlClientHint: ApmRlClientHintMode = rawClientHint === 'masked' ? 'masked' : 'off'
+
   return {
     enterpriseModulesEnabled,
     moduleFlagEnabled,
@@ -89,5 +106,18 @@ export function loadApmConfig(env: NodeJS.ProcessEnv = process.env): ApmConfig {
     retention1hDays: readPositiveInt(env.OM_APM_RETENTION_1H_DAYS, 90, { min: 1, max: 3650 }),
     isProduction,
     appVersion: readTrimmedString(env.OM_APP_VERSION ?? env.npm_package_version),
+    rlEnabled: parseBooleanWithDefault(env.OM_APM_RL_ENABLED, true),
+    rlOffendersEnabled: parseBooleanWithDefault(env.OM_APM_RL_OFFENDERS_ENABLED, true),
+    rlHashKey: readTrimmedString(env.OM_APM_RL_HASH_KEY),
+    rlClientHint,
+    rlMaxBuckets: readPositiveInt(env.OM_APM_RL_MAX_BUCKETS, 128, { min: 16, max: 512 }),
+    rlTopOffenders: readPositiveInt(env.OM_APM_RL_TOP_OFFENDERS, 32, { min: 10, max: 64 }),
+    rlMaxRowsPerFlush: readPositiveInt(env.OM_APM_RL_MAX_ROWS_PER_FLUSH, 200, { min: 32, max: 600 }),
+    rlOffenderRetentionDays: readPositiveInt(env.OM_APM_RL_OFFENDER_RETENTION_DAYS, 7, { min: 1, max: 30 }),
+    rlElevatedPerMin: readPositiveNumber(env.OM_APM_RL_ELEVATED_PER_MIN, 20, { min: 1, max: 100_000 }),
+    rlAttackPerMin: readPositiveNumber(env.OM_APM_RL_ATTACK_PER_MIN, 100, { min: 5, max: 1_000_000 }),
+    rlAuthAttackPerMin: readPositiveNumber(env.OM_APM_RL_AUTH_ATTACK_PER_MIN, 30, { min: 5, max: 100_000 }),
+    rlSpikeMultiplier: readPositiveNumber(env.OM_APM_RL_SPIKE_MULTIPLIER, 5, { min: 1.5, max: 100 }),
+    rlCritical503Count: readPositiveInt(env.OM_APM_RL_CRITICAL_503_COUNT, 5, { min: 1, max: 10_000 }),
   }
 }

@@ -2,17 +2,31 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import * as apmAuthorization from '../lib/authorization'
 import { authorizeApmPrincipal, buildApmAuthErrorResponse } from '../lib/authorization'
+import {
+  GET as getRateLimitsRoute,
+  metadata as rateLimitsMetadata,
+  openApi as rateLimitsOpenApi,
+  rateLimitsQuerySchema,
+} from '../api/rate-limits/route'
 import { computeKpiVariants } from '../components/apmFormatters'
 import { loadApmConfig } from '../lib/config'
 import { evaluateApmOverview } from '../lib/health'
 import { createEmptyHistogram, observeHistogramMs } from '../lib/histogram'
+import { createEmptyHll, Hll64 } from '../lib/hll'
 import {
   getApmOverview,
   lookupTenantNamesBestEffort,
   runApmProbe,
 } from '../lib/overviewService'
-import type { ApmOverviewRawData, ApmStorage } from '../lib/storage/types'
+import { buildResolvedRateLimitHashKey } from '../lib/rateLimitHashKey'
+import {
+  enforceRateLimitsRuntimeConfig,
+  evaluateApmRateLimits,
+} from '../lib/rateLimitHealth'
+import { getApmRateLimits } from '../lib/rateLimitService'
+import type { ApmOverviewRawData, ApmRateLimitsRawData, ApmStorage } from '../lib/storage/types'
 
 jest.mock('@open-mercato/core/modules/auth/lib/installationSuperAdmin', () => ({
   isLiveInstallationSuperAdmin: jest.fn(),
@@ -530,7 +544,7 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(overview.health.status).toBe('no_traffic')
     expect(overview.warnings.clusterIdentityUnverified).toBe(true)
     expect(cacheSetCalls).toHaveLength(1)
-    expect(cacheSetCalls[0].key).toMatch(/^apm:v1:overview:[a-f0-9]+:24h:enabled:health$/)
+    expect(cacheSetCalls[0].key).toMatch(/^apm:v1:overview:[a-f0-9]+:24h:enabled:health:true:true$/)
     expect(cacheSetCalls[0].ttl).toBeLessThanOrEqual(5_000)
 
     const probe = await runApmProbe({
@@ -629,8 +643,8 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(pausedRes.health.windowSlices[pausedRes.health.windowSlices.length - 1]).toBe('paused')
 
     // 3. Enabled pod during mixed rolling rollout is NOT clobbered by the paused pod's cache entry
-    const enabledKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:health'))
-    const pausedKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:paused:health'))
+    const enabledKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:health:true:true'))
+    const pausedKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:paused:health:true:true'))
     expect(enabledKeys).toHaveLength(1)
     expect(pausedKeys).toHaveLength(1)
 
@@ -774,7 +788,7 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(withoutAttr.health.reasons).not.toContain('tenant_degraded')
     expect(withoutAttr.health.status).toBe('healthy')
 
-    const offKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:off'))
+    const offKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:off:true:true'))
     expect(offKeys).toHaveLength(1)
 
     // 3. Defense-in-depth: even if the off key holds a stale attribution-enabled payload, post-read strips it
@@ -866,5 +880,441 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
       kpis: { ...overview.kpis, err5xxRate: 5 },
     })
     expect(variantsAtThreshold.errors).toBe('error')
+  })
+
+  describe('Rate-Limit Overruns API, Attack Detection & 4-Toggle Cache-Flip Safety', () => {
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    function makeSampleRlRaw(overrides: Partial<ApmRateLimitsRawData> = {}): ApmRateLimitsRawData {
+      const hll = new Hll64()
+      const key = buildResolvedRateLimitHashKey('k'.repeat(32), 'env')
+      for (let i = 0; i < 40; i += 1) hll.addKeyed(key.sipHashSubkey, `ip:198.51.100.${i}`)
+
+      return {
+        range: '24h',
+        windowStartIso: '2026-12-23T12:00:00.000Z',
+        windowEndIso: '2026-12-24T12:00:00.000Z',
+        schemaReady: true,
+        live5m: {
+          limited429: 600,
+          failClosed503: 0,
+          failOpenDegraded: 0,
+          authOverruns: 500,
+          clientHll: hll.toBuffer(),
+        },
+        baseline24h: {
+          totalOverruns: 1435,
+          elapsedMinutes: 1435,
+        },
+        series: [
+          {
+            bucketTs: '2026-12-24T11:55:00.000Z',
+            limited429: 600,
+            failClosed503: 0,
+            failOpenDegraded: 0,
+            clientHll: hll.toBuffer(),
+          },
+        ],
+        topRoutes: [
+          {
+            routeKey: 'POST /auth/login',
+            moduleId: 'auth',
+            policyKey: 'login_ip',
+            source: 'store',
+            limited429: 600,
+            failClosed503: 0,
+            clientHll: hll.toBuffer(),
+          },
+        ],
+        topPolicies: [
+          {
+            policyKey: 'login_ip',
+            source: 'store',
+            limited429: 600,
+            failClosed503: 0,
+            affectedRoutes: 1,
+          },
+        ],
+        topOffenders: [
+          {
+            clientHash: 'aabbccdd11223344',
+            clientKind: 'ip',
+            clientHint: '198.51.100.0/24',
+            topRouteKey: 'POST /auth/login',
+            topPolicyKey: 'login_ip',
+            topSource: 'store',
+            tenantId: '11111111-1111-4111-8111-111111111111',
+            orgId: '22222222-2222-4222-8222-222222222222',
+            limited429: 400,
+            failClosed503: 0,
+            estError: 4,
+          },
+        ],
+        byTenant: [
+          {
+            tenantId: '11111111-1111-4111-8111-111111111111',
+            orgId: '22222222-2222-4222-8222-222222222222',
+            limited429: 500,
+            failClosed503: 0,
+            affectedRoutes: 1,
+            clientHll: hll.toBuffer(),
+          },
+          {
+            tenantId: '33333333-3333-4333-8333-333333333333',
+            orgId: '__unscoped__',
+            limited429: 100,
+            failClosed503: 0,
+            affectedRoutes: 1,
+            clientHll: createEmptyHll(),
+          },
+        ],
+        totalClientHll: hll.toBuffer(),
+        totalAuthOverruns: 500,
+        affectedRoutesCount: 1,
+        affectedTenantsCount: 2,
+        completeness: {
+          rlOverflowHits: 0,
+          rlShedRows: 0,
+          breakerOpenSeconds: 0,
+        },
+        usedColdStartFallback: false,
+        ...overrides,
+      }
+    }
+
+    it('enforces authz (404/401/403), Zod 400 validation, private no-store, and OpenAPI metadata on GET /api/apm/rate-limits', async () => {
+      expect(rateLimitsMetadata.GET.requireFeatures).toEqual(['apm.view'])
+      expect(rateLimitsMetadata.GET.skipApmTracking).toBe(true)
+      expect(rateLimitsOpenApi.methods.GET).toBeDefined()
+
+      const authSpy = jest.spyOn(apmAuthorization, 'authorizeApmRequest')
+      const mockContainer = { resolve: jest.fn(() => { throw new Error('unused') }) } as unknown as AppContainer
+
+      authSpy.mockResolvedValueOnce({ ok: false, status: 404, reason: 'disabled' })
+      expect((await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits'))).status).toBe(404)
+
+      authSpy.mockResolvedValueOnce({ ok: false, status: 401, reason: 'unauthenticated' })
+      const res401 = await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits'))
+      expect(res401.status).toBe(401)
+      expect(res401.headers.get('cache-control')).toBe('private, no-store')
+
+      authSpy.mockResolvedValueOnce({ ok: false, status: 403, reason: 'forbidden' })
+      expect((await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits'))).status).toBe(403)
+
+      authSpy.mockResolvedValue({ ok: true, container: mockContainer, auth: { sub: 'u1' } as never })
+      expect((await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits?range=99d'))).status).toBe(400)
+      expect((await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits?tenantId=not-a-uuid'))).status).toBe(400)
+      expect((await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits?source=unknown'))).status).toBe(400)
+      expect(rateLimitsQuerySchema.parse({}).range).toBe('24h')
+
+      const prevUrl = process.env.OM_APM_DATABASE_URL
+      delete process.env.OM_APM_DATABASE_URL
+      try {
+        const res200 = await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits?range=24h'))
+        expect(res200.status).toBe(200)
+        expect(res200.headers.get('cache-control')).toBe('private, no-store')
+        const body = await res200.json()
+        expect(body.configured).toBe(false)
+        expect(body.schemaReady).toBe(false)
+        expect(body.status.level).toBe('unconfigured')
+      } finally {
+        if (prevUrl !== undefined) process.env.OM_APM_DATABASE_URL = prevUrl
+      }
+    })
+
+    it('classifies under_attack/elevated/normal/paused, elevates main health only on 503/degraded, and keeps 429 shedding green', () => {
+      const config = loadApmConfig({
+        OM_ENABLE_ENTERPRISE_MODULES: 'true',
+        OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+        OM_APM_RL_CLIENT_HINT: 'off',
+      })
+      const nowMs = Date.parse('2026-12-20T12:00:00.000Z')
+      const rawRl = makeSampleRlRaw()
+
+      const evaluated = evaluateApmRateLimits({
+        raw: rawRl,
+        config,
+        activeTenantCountFromMainDb: 2,
+      })
+      expect(evaluated.status.level).toBe('under_attack')
+      expect(evaluated.status.patterns).toContain('single_source_burst')
+      expect(evaluated.status.patterns).toContain('auth_targeting')
+      expect(evaluated.status.patterns).toContain('tenant_concentrated')
+      expect(evaluated.topOffenders[0]?.clientHint).toBeNull()
+
+      const histFast = createEmptyHistogram()
+      for (let i = 0; i < 40; i += 1) observeHistogramMs(histFast, 40)
+      const overview429 = evaluateApmOverview({
+        raw: makeSampleRaw({
+          httpSeries: [
+            {
+              bucketTs: '2026-12-20T11:55:00.000Z',
+              reqCount: 200,
+              okCount: 200,
+              err5xxCount: 0,
+              conflict409Count: 0,
+              sloMet: 200,
+              sloTotal: 200,
+              apdexS: 200,
+              apdexT: 0,
+              apdexF: 0,
+              bucketsAll: histFast,
+              bucketsOk: histFast,
+            },
+          ],
+          rateLimits: {
+            schemaReady: true,
+            live5m: rawRl.live5m,
+            baseline24h: rawRl.baseline24h,
+            rangeTotal429: 600,
+            rangeTotalFailClosed503: 0,
+            rangeTotalFailOpenDegraded: 0,
+            rangeAuthOverruns: 500,
+            rangeClientHll: rawRl.totalClientHll,
+            topOffenderOverruns: 400,
+            tenantScopedOverruns: 600,
+            topRealTenantOverruns: 500,
+            distinctRealTenants: 2,
+          },
+        }),
+        config,
+        collectionEnabled: true,
+        nowMs,
+      })
+      expect(overview429.health.status).toBe('healthy')
+      expect(overview429.rateLimits?.level).toBe('under_attack')
+
+      const overview503 = evaluateApmOverview({
+        raw: makeSampleRaw({
+          httpSeries: [
+            {
+              bucketTs: '2026-12-20T11:55:00.000Z',
+              reqCount: 200,
+              okCount: 200,
+              err5xxCount: 0,
+              conflict409Count: 0,
+              sloMet: 200,
+              sloTotal: 200,
+              apdexS: 200,
+              apdexT: 0,
+              apdexF: 0,
+              bucketsAll: histFast,
+              bucketsOk: histFast,
+            },
+          ],
+          rateLimits: {
+            schemaReady: true,
+            live5m: { ...rawRl.live5m, limited429: 0, failClosed503: 7, authOverruns: 0 },
+            baseline24h: rawRl.baseline24h,
+            rangeTotal429: 0,
+            rangeTotalFailClosed503: 7,
+            rangeTotalFailOpenDegraded: 0,
+            rangeAuthOverruns: 0,
+            rangeClientHll: createEmptyHll(),
+            topOffenderOverruns: 0,
+            tenantScopedOverruns: 0,
+            topRealTenantOverruns: 0,
+            distinctRealTenants: 0,
+          },
+        }),
+        config,
+        collectionEnabled: true,
+        nowMs,
+      })
+      expect(overview503.health.status).toBe('critical')
+      expect(overview503.health.reasons).toContain('rate_limit_store_fail_closed_503')
+      expect(overview503.rateLimits?.patterns).toContain('store_degradation')
+    })
+
+    it('enforces 4-toggle cache partitioning, warm-cache config flips on both rate-limits and overview, schemaReady=false short TTL, and filter cache bypass', async () => {
+      const cacheStore = new Map<string, { val: unknown; ttl?: number }>()
+      const fakeCache = {
+        get: jest.fn(async (key: string) => cacheStore.get(key)?.val ?? null),
+        set: jest.fn(async (key: string, val: unknown, opts?: { ttl?: number }) => {
+          cacheStore.set(key, { val, ttl: opts?.ttl })
+        }),
+      }
+      const fakeContainer = {
+        resolve: jest.fn((name: string) => {
+          if (name === 'cache') return fakeCache
+          return undefined
+        }),
+      } as unknown as AppContainer
+
+      const rawRl = makeSampleRlRaw()
+      let schemaReadyFlag = true
+      const fakeStorage: ApmStorage = {
+        getIsolationState: () => 'ready',
+        hasSharedClusterWarning: () => false,
+        isClusterIdentityVerified: () => true,
+        verifyIsolation: async () => ({
+          ok: true,
+          sharedClusterWarning: false,
+          clusterIdentity: 'distinct',
+          clusterIdentityVerified: true,
+        }),
+        migrate: async () => ({ appliedVersions: [], lockAcquired: true }),
+        writeWindow: async () => ({ conflictDroppedRows: 0 }),
+        upsertHeartbeat: async () => undefined,
+        markInstanceStopped: async () => undefined,
+        runMaintenance: async () => ({ lockAcquired: true, partitionsCreated: 0, partitionsDropped: 0 }),
+        probe: async () => ({
+          configured: true,
+          ok: true,
+          latencyMs: 1,
+          isolationState: 'ready',
+          clusterIdentityVerified: true,
+          partitionHorizonDays: 3,
+        }),
+        queryOverview: async () => makeSampleRaw({
+          rateLimits: {
+            schemaReady: true,
+            live5m: rawRl.live5m,
+            baseline24h: rawRl.baseline24h,
+            rangeTotal429: 600,
+            rangeTotalFailClosed503: 0,
+            rangeTotalFailOpenDegraded: 0,
+            rangeAuthOverruns: 500,
+            rangeClientHll: rawRl.totalClientHll,
+            topOffenderOverruns: 400,
+            tenantScopedOverruns: 600,
+            topRealTenantOverruns: 500,
+            distinctRealTenants: 2,
+          },
+        }),
+        queryRateLimits: jest.fn(async () => ({ ...rawRl, schemaReady: schemaReadyFlag })),
+        close: async () => undefined,
+      }
+
+      const baseEnv: NodeJS.ProcessEnv = {
+        OM_ENABLE_ENTERPRISE_MODULES: 'true',
+        OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+        OM_APM_ENABLED: 'true',
+        OM_APM_DATABASE_URL: 'postgres://localhost:5433/apm',
+        OM_APM_TENANT_ATTRIBUTION: 'health',
+        OM_APM_RL_OFFENDERS_ENABLED: 'true',
+        OM_APM_RL_CLIENT_HINT: 'masked',
+      }
+
+      const res1 = await getApmRateLimits({
+        range: '24h',
+        container: fakeContainer,
+        env: baseEnv,
+        storage: fakeStorage,
+      })
+      expect(res1.schemaReady).toBe(true)
+      expect(res1.topOffenders[0]?.clientHint).toBe('198.51.100.0/24')
+      expect(Array.from(cacheStore.keys())[0]).toMatch(
+        /^apm:v1:rate-limits:[a-f0-9]+:24h:enabled:health:true:masked$/,
+      )
+
+      // Drill-filtered request bypasses DI cache and sets primary_match_only
+      const filtered = await getApmRateLimits({
+        range: '24h',
+        filters: { routeKey: 'POST /auth/login' },
+        container: fakeContainer,
+        env: baseEnv,
+        storage: fakeStorage,
+      })
+      expect(filtered.offendersFilterScope).toBe('primary_match_only')
+      expect(cacheStore.size).toBe(1)
+
+      // Post-read defense-in-depth across all toggles on warm cache
+      const flipped = enforceRateLimitsRuntimeConfig(res1, {
+        collectionEnabled: false,
+        rlEnabled: true,
+        tenantAttribution: 'off',
+        rlOffendersEnabled: false,
+        rlClientHint: 'off',
+      })
+      expect(flipped.status.level).toBe('paused')
+      expect(flipped.byTenant.hidden).toBe(true)
+      expect(flipped.topOffenders).toEqual([])
+      expect(flipped.status.patterns).not.toContain('tenant_concentrated')
+      expect(flipped.status.patterns).not.toContain('single_source_burst')
+      expect(flipped.status.patterns).not.toContain('distributed_attack')
+
+      const rlDisabled = enforceRateLimitsRuntimeConfig(res1, {
+        collectionEnabled: true,
+        rlEnabled: false,
+        tenantAttribution: 'health',
+        rlOffendersEnabled: true,
+        rlClientHint: 'masked',
+      })
+      expect(rlDisabled.collectionEnabled).toBe(false)
+      expect(rlDisabled.status.level).toBe('paused')
+
+      const hintOff = enforceRateLimitsRuntimeConfig(res1, {
+        collectionEnabled: true,
+        rlEnabled: true,
+        tenantAttribution: 'health',
+        rlOffendersEnabled: true,
+        rlClientHint: 'off',
+      })
+      expect(hintOff.topOffenders[0]?.clientHint).toBeNull()
+
+      // ?tenantId filter is stripped when OM_APM_TENANT_ATTRIBUTION=off so callers cannot probe per-tenant rows
+      const querySpy = jest.fn(async (_range: unknown, filters?: unknown) => makeSampleRlRaw({ schemaReady: true }))
+      const spyStorage = { ...fakeStorage, queryRateLimits: querySpy } as unknown as ApmStorage
+      await getApmRateLimits({
+        range: '24h',
+        filters: { tenantId: '11111111-1111-4111-8111-111111111111', routeKey: 'POST /auth/login' },
+        container: fakeContainer,
+        env: { ...baseEnv, OM_APM_TENANT_ATTRIBUTION: 'off' },
+        storage: spyStorage,
+      })
+      expect(querySpy).toHaveBeenCalledWith(
+        '24h',
+        { routeKey: 'POST /auth/login', policyKey: undefined, source: undefined },
+        expect.any(Number),
+      )
+
+      // OM_APM_RL_OFFENDERS_ENABLED=false suppresses distributed_attack false positives even with >=25 HLL clients
+      const offendersDisabledRes = await getApmRateLimits({
+        range: '24h',
+        container: fakeContainer,
+        env: { ...baseEnv, OM_APM_RL_OFFENDERS_ENABLED: 'false' },
+        storage: fakeStorage,
+      })
+      expect(offendersDisabledRes.status.patterns).not.toContain('distributed_attack')
+      expect(offendersDisabledRes.status.patterns).not.toContain('single_source_burst')
+
+      // Overview warm-cache config flips coerce rateLimits.level to paused & strip tenant_concentrated/offender patterns
+      const ov1 = await getApmOverview({
+        range: '24h',
+        container: fakeContainer,
+        env: baseEnv,
+        storage: fakeStorage,
+      })
+      expect(ov1.rateLimits?.level).toBe('under_attack')
+      expect(ov1.rateLimits?.patterns).toContain('tenant_concentrated')
+      const ovKeyPausedOff = Array.from(cacheStore.keys()).find((k) => k.startsWith('apm:v1:overview:'))!
+      cacheStore.set(ovKeyPausedOff.replace(':enabled:health:true:true', ':paused:off:true:false'), { val: ov1 })
+      const ovFlipped = await getApmOverview({
+        range: '24h',
+        container: fakeContainer,
+        env: { ...baseEnv, OM_APM_ENABLED: 'false', OM_APM_TENANT_ATTRIBUTION: 'off', OM_APM_RL_OFFENDERS_ENABLED: 'false' },
+        storage: fakeStorage,
+      })
+      expect(ovFlipped.rateLimits?.level).toBe('paused')
+      expect(ovFlipped.rateLimits?.patterns).not.toContain('tenant_concentrated')
+      expect(ovFlipped.rateLimits?.patterns).not.toContain('single_source_burst')
+      expect(ovFlipped.rateLimits?.patterns).not.toContain('distributed_attack')
+
+      // schemaReady = false returns 200 migration-pending with <= 5s cache TTL
+      schemaReadyFlag = false
+      cacheStore.clear()
+      const pending = await getApmRateLimits({
+        range: '24h',
+        container: fakeContainer,
+        env: baseEnv,
+        storage: fakeStorage,
+      })
+      expect(pending.configured).toBe(true)
+      expect(pending.schemaReady).toBe(false)
+      expect(Array.from(cacheStore.values())[0]?.ttl).toBeLessThanOrEqual(5_000)
+    })
   })
 })

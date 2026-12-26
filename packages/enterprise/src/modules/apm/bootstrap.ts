@@ -4,11 +4,17 @@ import {
   registerTelemetryHttpObserver,
   registerTelemetryJobObserver,
   registerTelemetryMetricObserver,
+  registerTelemetryRateLimitObserver,
   reportTelemetryError,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ApmCollector } from './lib/collector'
 import { isApmCollectionEnabled, loadApmConfig, type ApmConfig } from './lib/config'
 import { ApmFlusher } from './lib/flusher'
+import {
+  buildResolvedRateLimitHashKey,
+  resolveRateLimitHashKey,
+  type ResolvedRateLimitHashKey,
+} from './lib/rateLimitHashKey'
 import { sanitizeApmError } from './lib/redact'
 import { ApmRuntimeSampler } from './lib/sampler'
 import { createPostgresApmStorage } from './lib/storage/postgres'
@@ -98,6 +104,11 @@ export type StartApmRuntimeOptions = {
   flushTimeoutMs?: number
   jitterMaxMs?: number
   maintenanceIntervalMs?: number
+  resolveRlHashKey?: (options: {
+    config: ApmConfig
+    env: NodeJS.ProcessEnv
+    signal: AbortSignal
+  }) => Promise<ResolvedRateLimitHashKey | null>
 }
 
 export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<ApmRuntimeHandle | null> {
@@ -198,7 +209,12 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
     }
   }
 
-  const collector = new ApmCollector({ config, role: options.role })
+  const envRlHashKey = config.rlHashKey?.trim() ?? ''
+  const initialRlHashKey: ResolvedRateLimitHashKey | null =
+    config.rlEnabled && !options.resolveRlHashKey && envRlHashKey.length >= 16
+      ? buildResolvedRateLimitHashKey(envRlHashKey, 'env')
+      : null
+  const collector = new ApmCollector({ config, role: options.role, initialRlHashKey })
   const sampler = new ApmRuntimeSampler({
     collector,
     intervalMs: options.samplerIntervalMs,
@@ -217,15 +233,78 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
   let unregisterMetric: (() => void) | null = null
   let unregisterHttp: (() => void) | null = null
   let unregisterJob: (() => void) | null = null
+  let unregisterRateLimit: (() => void) | null = null
   let unregisterShutdown: (() => void) | null = null
   let deferredRetryTimer: ReturnType<typeof setTimeout> | null = null
   let retryStep = 0
   let retryInFlight = false
+  let rlKeyRetryTimer: ReturnType<typeof setTimeout> | null = null
+  let rlKeyRetryStep = 0
+  let rlKeyResolveInFlight = false
+  const rlKeyAbortController = new AbortController()
 
   const clearDeferredRetryTimer = () => {
     if (deferredRetryTimer) {
       clearTimeout(deferredRetryTimer)
       deferredRetryTimer = null
+    }
+  }
+
+  const clearRlKeyRetryTimer = () => {
+    if (rlKeyRetryTimer) {
+      clearTimeout(rlKeyRetryTimer)
+      rlKeyRetryTimer = null
+    }
+  }
+
+  const resolveRlHashKeyFn = options.resolveRlHashKey ?? (
+    ({ config: cfg, env: e, signal }) => resolveRateLimitHashKey({ config: cfg, env: e, signal })
+  )
+
+  const scheduleRlKeyRetry = () => {
+    if (stopped || permanentlyDisabled || !config.rlEnabled || collector.hasRateLimitHashKey()) return
+    // Do not retry if an explicit env key was configured (invalid/short env key won't change via DB retry)
+    if (config.rlHashKey) return
+    clearRlKeyRetryTimer()
+    const baseDelay = retrySchedule[Math.min(rlKeyRetryStep, retrySchedule.length - 1)] ?? 300_000
+    const jitterFactor = 0.85 + random() * 0.3
+    const delayMs = Math.max(10, Math.round(baseDelay * jitterFactor))
+    rlKeyRetryTimer = setTimeout(() => {
+      rlKeyRetryTimer = null
+      void attemptRlHashKeyResolution()
+    }, delayMs)
+    rlKeyRetryTimer.unref?.()
+  }
+
+  const attemptRlHashKeyResolution = async (): Promise<void> => {
+    if (stopped || permanentlyDisabled || !isolationVerified || !config.rlEnabled) return
+    if (collector.hasRateLimitHashKey() || rlKeyResolveInFlight) return
+    rlKeyResolveInFlight = true
+    try {
+      const resolved = await resolveRlHashKeyFn({
+        config,
+        env,
+        signal: rlKeyAbortController.signal,
+      })
+      if (stopped || permanentlyDisabled) return
+      if (resolved) {
+        collector.setRateLimitHashKey(resolved)
+        clearRlKeyRetryTimer()
+        return
+      }
+      scheduleRlKeyRetry()
+      rlKeyRetryStep = Math.min(rlKeyRetryStep + 1, retrySchedule.length - 1)
+    } catch (error) {
+      if (!stopped && !permanentlyDisabled) {
+        logger.warn('APM rate-limit hash key resolution threw; will retry with backoff', {
+          err: sanitizeApmError(error, 'apm_rl_hash_key_threw'),
+        })
+        safeReportLifecycleError(error, 'apm.rl_hash_key_threw')
+        scheduleRlKeyRetry()
+        rlKeyRetryStep = Math.min(rlKeyRetryStep + 1, retrySchedule.length - 1)
+      }
+    } finally {
+      rlKeyResolveInFlight = false
     }
   }
 
@@ -242,6 +321,13 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
     unregisterJob = registerTelemetryJobObserver((event) => {
       collector.recordJob(event)
     })
+    if (config.rlEnabled) {
+      unregisterRateLimit = registerTelemetryRateLimitObserver((event) => {
+        collector.recordRateLimit(event)
+      })
+      // Strictly gated after isolationVerified && config.rlEnabled; non-blocking so startup deadline is never extended.
+      void attemptRlHashKeyResolution()
+    }
     sampler.start()
     flusher.start()
   }
@@ -368,6 +454,8 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
     if (stopped) return
     stopped = true
     clearDeferredRetryTimer()
+    clearRlKeyRetryTimer()
+    rlKeyAbortController.abort()
     const scope = getGlobalScope()
     if (scope[GLOBAL_APM_RUNTIME_KEY] === handle) {
       scope[GLOBAL_APM_RUNTIME_KEY] = null
@@ -393,6 +481,14 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
         unregisterJob()
       } catch (error) {
         logger.warn('Failed to unregister APM job observer', { err: sanitizeApmError(error, 'apm_unregister_job') })
+        safeReportLifecycleError(error, 'apm.shutdown_unregister_failed')
+      }
+    }
+    if (unregisterRateLimit) {
+      try {
+        unregisterRateLimit()
+      } catch (error) {
+        logger.warn('Failed to unregister APM rate-limit observer', { err: sanitizeApmError(error, 'apm_unregister_rate_limit') })
         safeReportLifecycleError(error, 'apm.shutdown_unregister_failed')
       }
     }
