@@ -5,6 +5,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import {
   resolveGlobalSearchStrategiesResult,
   saveGlobalSearchStrategiesRecord,
@@ -82,6 +83,12 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId: auth.tenantId,
+      features: ['search.manage'],
+    })
     const scope = { tenantId: auth.tenantId }
     const current = await resolveGlobalSearchStrategiesResult(container, {
       defaultValue: DEFAULT_GLOBAL_SEARCH_STRATEGIES,

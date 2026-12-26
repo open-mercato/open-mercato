@@ -22,6 +22,9 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   readTaskPermissionsBusinessContext,
@@ -92,7 +95,26 @@ export async function PUT(request: Request) {
     )
   }
 
-  const moduleConfigService = await resolveModuleConfigService()
+  let moduleConfigService: TaskPermissionsConfigService | null
+  try {
+    const container = await createRequestContainer()
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId: auth.tenantId,
+      features: ['workflows.tasks.manage'],
+    })
+    moduleConfigService = container.resolve('moduleConfigService') as TaskPermissionsConfigService
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status })
+    }
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'workflows',
+      code: 'workflows.task_settings_write_failed',
+    })
+    moduleConfigService = null
+  }
   if (!moduleConfigService) {
     return NextResponse.json({ error: 'Settings storage unavailable' }, { status: 503 })
   }
