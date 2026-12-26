@@ -579,6 +579,7 @@
   "wms.backend.inventory.import.errors.alreadyApplying": "Ten import już trwa. Poczekaj na jego zakończenie, zanim zmienisz wiersze.",
   "wms.backend.inventory.import.errors.apply": "Import nie powiódł się.",
   "wms.backend.inventory.import.errors.csvFileRequired": "Plik CSV jest wymagany.",
+  "wms.backend.inventory.import.errors.csvFileTooLarge": "Plik CSV przekracza maksymalny rozmiar przesyłanego pliku.",
   "wms.backend.inventory.import.errors.file": "Najpierw wybierz plik CSV.",
   "wms.backend.inventory.import.errors.jobNotFound": "Nie znaleziono zadania importu.",
   "wms.backend.inventory.import.errors.scope": "Wybierz zakres organizacji przed importem.",

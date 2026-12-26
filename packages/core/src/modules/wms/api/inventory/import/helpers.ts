@@ -12,6 +12,10 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  isMultipartUploadLimitError,
+  parseMultipartFormDataWithinUploadLimit,
+} from '@open-mercato/core/modules/attachments/lib/upload-limits'
 import { InventoryImportMappingError, parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
 import { applyInventoryImport, validateInventoryImport } from '../../../lib/inventoryImportService'
 import { enqueueInventoryImport, getInventoryImportJob } from '../../../lib/inventoryImportJobs'
@@ -124,7 +128,15 @@ async function parseValidatePayload(request: Request): Promise<z.infer<typeof in
   const { translate } = await resolveTranslations()
   const contentType = request.headers.get('content-type') ?? ''
   if (contentType.includes('multipart/form-data')) {
-    const formData = await request.formData()
+    let formData: FormData
+    try {
+      formData = await parseMultipartFormDataWithinUploadLimit(request)
+    } catch (error) {
+      if (!isMultipartUploadLimitError(error)) throw error
+      throw new CrudHttpError(413, {
+        error: translate('wms.backend.inventory.import.errors.csvFileTooLarge', 'CSV file exceeds the maximum upload size.'),
+      })
+    }
     const organizationId = String(formData.get('organizationId') ?? '').trim()
     const tenantId = String(formData.get('tenantId') ?? '').trim()
     const importBatchIdRaw = String(formData.get('importBatchId') ?? '').trim()

@@ -26,6 +26,10 @@ import {
   validateImageDimensions,
 } from '@open-mercato/core/modules/attachments/lib/imageSafety'
 import { buildAttachmentFileUrl } from '@open-mercato/core/modules/attachments/lib/imageUrls'
+import {
+  isMultipartUploadLimitError,
+  parseMultipartFormDataWithinUploadLimit,
+} from '@open-mercato/core/modules/attachments/lib/upload-limits'
 import { Attachment, AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import { Form } from '../../../data/entities'
 import { buildFormsRouteContext, handleRouteError, jsonError } from '../../helpers'
@@ -82,7 +86,13 @@ export async function POST(
     if (!contentType.includes('multipart/form-data')) {
       return jsonError(400, 'forms.errors.invalid_upload')
     }
-    const formData = await req.formData()
+    let formData: FormData
+    try {
+      formData = await parseMultipartFormDataWithinUploadLimit(req)
+    } catch (error) {
+      if (!isMultipartUploadLimitError(error)) throw error
+      return jsonError(413, 'forms.errors.file_too_large')
+    }
     const file = formData.get('file')
     if (!(file instanceof File) || file.size === 0) {
       return jsonError(422, 'forms.errors.invalid_upload')

@@ -27,6 +27,8 @@ export type PortalAttachmentsApi = {
   slugifyAttachmentFileName: typeof import('@open-mercato/core/modules/attachments/lib/imageUrls').slugifyAttachmentFileName
   clearAttachmentThumbnailCache: typeof import('@open-mercato/core/modules/attachments/lib/thumbnailCache').clearAttachmentThumbnailCache
   isMultipartRequestWithinUploadLimit: typeof import('@open-mercato/core/modules/attachments/lib/upload-limits').isMultipartRequestWithinUploadLimit
+  parseMultipartFormDataWithinUploadLimit: typeof import('@open-mercato/core/modules/attachments/lib/upload-limits').parseMultipartFormDataWithinUploadLimit
+  isMultipartUploadLimitError: typeof import('@open-mercato/core/modules/attachments/lib/upload-limits').isMultipartUploadLimitError
   resolveAttachmentMaxBytes: typeof import('@open-mercato/core/modules/attachments/lib/upload-limits').resolveAttachmentMaxBytes
   isScopedAttachmentUploadError: typeof import('@open-mercato/core/modules/attachments/lib/scoped-upload-service').isScopedAttachmentUploadError
   removeAttachmentRecord: typeof import('@open-mercato/core/modules/attachments/lib/storageReferences').removeAttachmentRecord
@@ -81,6 +83,8 @@ export async function loadPortalAttachmentsApi(): Promise<PortalAttachmentsApi |
       slugifyAttachmentFileName: imageUrls.slugifyAttachmentFileName,
       clearAttachmentThumbnailCache: thumbnails.clearAttachmentThumbnailCache,
       isMultipartRequestWithinUploadLimit: limits.isMultipartRequestWithinUploadLimit,
+      parseMultipartFormDataWithinUploadLimit: limits.parseMultipartFormDataWithinUploadLimit,
+      isMultipartUploadLimitError: limits.isMultipartUploadLimitError,
       resolveAttachmentMaxBytes: limits.resolveAttachmentMaxBytes,
       isScopedAttachmentUploadError: uploadService.isScopedAttachmentUploadError,
       removeAttachmentRecord: storageReferences.removeAttachmentRecord,

@@ -579,6 +579,7 @@
   "wms.backend.inventory.import.errors.alreadyApplying": "Esta importación ya está en curso. Espera a que termine antes de cambiar las filas.",
   "wms.backend.inventory.import.errors.apply": "La importación falló.",
   "wms.backend.inventory.import.errors.csvFileRequired": "Se requiere un archivo CSV.",
+  "wms.backend.inventory.import.errors.csvFileTooLarge": "El archivo CSV supera el tamaño máximo de carga.",
   "wms.backend.inventory.import.errors.file": "Elija primero un archivo CSV.",
   "wms.backend.inventory.import.errors.jobNotFound": "No se encontró la tarea de importación.",
   "wms.backend.inventory.import.errors.scope": "Seleccione el ámbito de organización antes de importar.",

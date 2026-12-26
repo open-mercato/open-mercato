@@ -579,6 +579,7 @@
   "wms.backend.inventory.import.errors.alreadyApplying": "이미 가져오는 중입니다. 완료될 때까지 기다린 후 행을 변경하세요.",
   "wms.backend.inventory.import.errors.apply": "가져오기에 실패했습니다.",
   "wms.backend.inventory.import.errors.csvFileRequired": "CSV 파일이 필요합니다.",
+  "wms.backend.inventory.import.errors.csvFileTooLarge": "CSV 파일이 최대 업로드 크기를 초과합니다.",
   "wms.backend.inventory.import.errors.file": "먼저 CSV 파일을 선택하세요.",
   "wms.backend.inventory.import.errors.jobNotFound": "가져오기 작업을 찾을 수 없습니다.",
   "wms.backend.inventory.import.errors.scope": "가져오기 전에 조직 범위를 선택하세요.",
