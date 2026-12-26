@@ -197,11 +197,15 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
   })
 
   it('refuses (403) non-portal-admin assigning a role granting features the caller does not hold', async () => {
-    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where?: { role?: { $in?: string[] } }) => {
       if (entity === CustomerRole) return [buyerRole]
       if (entity === CustomerUserRole) return [{ role: viewerRole }]
       if (entity === CustomerRoleAcl) {
-        return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view', 'portal.quotes.manage'] }]
+        const ids = where?.role?.$in ?? []
+        if (ids.includes(buyerRoleId)) {
+          return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view', 'portal.quotes.manage'] }]
+        }
+        return [{ role: viewerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
       }
       return []
     })
@@ -322,6 +326,34 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
       if (entity === CustomerRole) return [viewerRole]
       if (entity === CustomerUserRole) return [{ role: ordersWildcardRole }]
       if (entity === CustomerRoleAcl) {
+        return [{ role: viewerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return []
+    })
+
+    const res = await PUT(makePutRequest(targetUserId, [viewerRoleId]), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot modify roles of a user with permissions you do not hold' })
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) replacing roles when CustomerUserAcl is restrictive but target holds a higher-privileged CustomerRoleAcl (#13952)', async () => {
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.roles.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.view'] }
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where?: { role?: { $in?: string[] } }) => {
+      if (entity === CustomerRole) return [viewerRole]
+      if (entity === CustomerUserRole) return [{ role: buyerRole }]
+      if (entity === CustomerRoleAcl) {
+        const ids = where?.role?.$in ?? []
+        if (ids.includes(buyerRoleId)) {
+          return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.quotes.manage'] }]
+        }
         return [{ role: viewerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
       }
       return []

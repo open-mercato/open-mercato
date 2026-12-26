@@ -4,7 +4,10 @@ import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/
 const mockGetCustomerAuth = jest.fn()
 const mockRequireCustomerFeature = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
-const mockEm = { findOne: jest.fn() }
+const mockEm = {
+  findOne: jest.fn(),
+  transactional: jest.fn(async (work: (tx: typeof mockEm) => Promise<unknown>) => work(mockEm)),
+}
 const mockSoftDelete = jest.fn()
 const mockRevokeAllUserSessions = jest.fn()
 const mockInvalidateUserCache = jest.fn()
@@ -83,16 +86,20 @@ describe('portal DELETE /api/customer_accounts/portal/users/[id]', () => {
         organizationId: ORG_ID,
         deletedAt: null,
       },
-      undefined,
+      expect.objectContaining({ refresh: true }),
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
     expect(mockEm.findOne).not.toHaveBeenCalled()
-    expect(mockSoftDelete).toHaveBeenCalledWith(TARGET_ID, {
-      tenantId: TENANT_ID,
-      organizationId: ORG_ID,
-    })
+    expect(mockSoftDelete).toHaveBeenCalledWith(
+      TARGET_ID,
+      {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      },
+      { ownerTx: mockEm },
+    )
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(TARGET_ID)
-    expect(mockInvalidateUserCache).toHaveBeenCalledWith(TARGET_ID)
+    expect(mockInvalidateUserCache).toHaveBeenCalledWith(TARGET_ID, TENANT_ID)
   })
 
   it('returns 404 without mutating when target user is outside tenant/organization/company scope', async () => {

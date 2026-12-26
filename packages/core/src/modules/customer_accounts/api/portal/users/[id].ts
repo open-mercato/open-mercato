@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -8,6 +9,9 @@ import { CustomerRole, CustomerUser } from '@open-mercato/core/modules/customer_
 import {
   findActiveTargetUserRoles,
   hasPortalCallerPrivilegeCeilingOverTarget,
+  isPortalAdminRoleSlug,
+  loadPortalRolesEffectiveAcl,
+  mergePortalAcls,
   resolvePortalUserMutationDenialMessage,
 } from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -58,73 +62,93 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     tenantId: auth.tenantId,
     organizationId: auth.orgId ?? null,
   }
-  const targetUser = await findOneWithDecryption(
-    em,
-    CustomerUser,
-    {
-      ...baseWhere,
-      deletedAt: null,
-    },
-    undefined,
-    decryptionScope,
-  )
-  const pendingCleanupUser = targetUser
-    ? null
-    : await findOneWithDecryption(
-      em,
+  const rbacScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+  const deleteOutcome = await em.transactional(async (tx) => {
+    const targetUser = await findOneWithDecryption(
+      tx,
       CustomerUser,
       {
         ...baseWhere,
-        deletedAt: { $ne: null },
-        deletionCleanupPendingAt: { $ne: null },
+        deletedAt: null,
       },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       decryptionScope,
     )
+    if (!targetUser) {
+      return { kind: 'not_active' as const }
+    }
 
-  if (!targetUser && !pendingCleanupUser) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
-
-  if (targetUser) {
-    const rbacScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
-    const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope)
+    const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope, { bypassCache: true, em: tx })
     if (!callerAcl.isPortalAdmin) {
-      const targetUserRoles = await findActiveTargetUserRoles(em, targetUser.id, rbacScope)
-      const holdsProtectedRole = targetUserRoles.some((link) => {
+      const targetUserRoles = await findActiveTargetUserRoles(tx, targetUser.id, rbacScope)
+      const activeRoles: Array<InstanceType<typeof CustomerRole>> = []
+      let holdsProtectedRole = false
+      for (const link of targetUserRoles) {
         const role = link.role as InstanceType<typeof CustomerRole> | null | undefined
-        return Boolean(role && (role.slug === 'portal_admin' || !role.customerAssignable))
-      })
+        if (!role) continue
+        activeRoles.push(role)
+        if (
+          isPortalAdminRoleSlug(role)
+          || !role.customerAssignable
+          || (role.organizationId && auth.orgId && role.organizationId !== auth.orgId)
+        ) {
+          holdsProtectedRole = true
+        }
+      }
       if (holdsProtectedRole) {
         const { translate } = await resolveTranslations()
-        return NextResponse.json(
-          { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_protected_user', translate) },
-          { status: 403 },
-        )
+        return {
+          kind: 'denied' as const,
+          response: NextResponse.json(
+            { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_protected_user', translate) },
+            { status: 403 },
+          ),
+        }
       }
-      const targetAcl = await customerRbacService.loadAcl(targetUser.id, rbacScope)
+      const loadedTargetAcl = await customerRbacService.loadAcl(targetUser.id, rbacScope, { bypassCache: true, em: tx })
+      const targetRolesAcl = await loadPortalRolesEffectiveAcl(tx, activeRoles, rbacScope)
+      const targetAcl = mergePortalAcls(loadedTargetAcl, targetRolesAcl)
       if (targetAcl.isPortalAdmin) {
         const { translate } = await resolveTranslations()
-        return NextResponse.json(
-          { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_portal_admin', translate) },
-          { status: 403 },
-        )
+        return {
+          kind: 'denied' as const,
+          response: NextResponse.json(
+            { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_portal_admin', translate) },
+            { status: 403 },
+          ),
+        }
       }
       if (!hasPortalCallerPrivilegeCeilingOverTarget(callerAcl, targetAcl)) {
         const { translate } = await resolveTranslations()
-        return NextResponse.json(
-          { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_higher_privileged_user', translate) },
-          { status: 403 },
-        )
+        return {
+          kind: 'denied' as const,
+          response: NextResponse.json(
+            { ok: false, error: resolvePortalUserMutationDenialMessage('cannot_delete_higher_privileged_user', translate) },
+            { status: 403 },
+          ),
+        }
       }
     }
 
-    await customerUserService.softDelete(targetUser.id, {
-      tenantId: targetUser.tenantId,
-      organizationId: targetUser.organizationId,
-    })
+    await customerUserService.softDelete(
+      targetUser.id,
+      {
+        tenantId: targetUser.tenantId,
+        organizationId: targetUser.organizationId,
+      },
+      { ownerTx: tx },
+    )
+    return { kind: 'deleted' as const, targetUser }
+  })
+
+  if (deleteOutcome.kind === 'denied') {
+    return deleteOutcome.response
+  }
+
+  if (deleteOutcome.kind === 'deleted') {
+    const { targetUser } = deleteOutcome
     await customerSessionService.revokeAllUserSessions(targetUser.id)
-    await customerRbacService.invalidateUserCache(targetUser.id)
+    await customerRbacService.invalidateUserCache(targetUser.id, auth.tenantId)
 
     await dispatchUserDeletionCleanup(
       em,
@@ -142,20 +166,36 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     return NextResponse.json({ ok: true })
   }
 
-  await customerSessionService.revokeAllUserSessions(pendingCleanupUser!.id)
-  await customerRbacService.invalidateUserCache(pendingCleanupUser!.id)
+  const pendingCleanupUser = await findOneWithDecryption(
+    em,
+    CustomerUser,
+    {
+      ...baseWhere,
+      deletedAt: { $ne: null },
+      deletionCleanupPendingAt: { $ne: null },
+    },
+    undefined,
+    decryptionScope,
+  )
+
+  if (!pendingCleanupUser) {
+    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
+  }
+
+  await customerSessionService.revokeAllUserSessions(pendingCleanupUser.id)
+  await customerRbacService.invalidateUserCache(pendingCleanupUser.id, auth.tenantId)
 
   await dispatchUserDeletionCleanup(
     em,
     {
-      id: pendingCleanupUser!.id,
-      email: erasedEmailForCustomerUser(pendingCleanupUser!.id),
-      tenantId: pendingCleanupUser!.tenantId,
-      organizationId: pendingCleanupUser!.organizationId,
+      id: pendingCleanupUser.id,
+      email: erasedEmailForCustomerUser(pendingCleanupUser.id),
+      tenantId: pendingCleanupUser.tenantId,
+      organizationId: pendingCleanupUser.organizationId,
       payloadTenantId: auth.tenantId,
       payloadOrganizationId: auth.orgId,
-      deletedBy: pendingCleanupUser!.deletionCleanupDeletedBy,
-      attempts: pendingCleanupUser!.deletionCleanupAttempts,
+      deletedBy: pendingCleanupUser.deletionCleanupDeletedBy,
+      attempts: pendingCleanupUser.deletionCleanupAttempts,
     },
     { rethrowOnError: true },
   )

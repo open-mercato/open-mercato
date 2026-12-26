@@ -163,4 +163,96 @@ describe('POST /api/customer_accounts/portal/users-invite role ceiling (#9121)',
     expect(mockCreateInvitation).toHaveBeenCalledTimes(1)
     expect(mockSendInvitationEmail).toHaveBeenCalledTimes(1)
   })
+
+  it('refuses (403) replacing a pending invitation whose roles exceed the caller privilege ceiling', async () => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, filter: Record<string, unknown>) => {
+      if (entity === CustomerRole) {
+        const ids = (filter?.id as { $in?: string[] } | undefined)?.$in ?? []
+        if (ids.includes(elevatedRoleId)) return [elevatedRole]
+        return [buyerRole]
+      }
+      if (entity === CustomerRoleAcl) {
+        const roleFilter = (filter?.role as { $in?: string[] } | undefined)?.$in ?? []
+        if (roleFilter.includes(elevatedRoleId)) {
+          return [{ role: elevatedRole, isPortalAdmin: false, featuresJson: ['portal.invoices.pay'] }]
+        }
+        return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return []
+    })
+    mockCreateInvitation.mockImplementationOnce(async (
+      _email: string,
+      _scope: unknown,
+      options: { assertCanReplaceExisting?: (existing: { roleIdsJson: string[] }, tx: unknown) => Promise<void> },
+    ) => {
+      await options.assertCanReplaceExisting?.({ roleIdsJson: [elevatedRoleId] }, {})
+      return {
+        invitation: {
+          id: '77777777-7777-4777-8777-777777777777',
+          email: 'invitee@example.com',
+          customerEntityId,
+          expiresAt: new Date('2026-12-20T00:00:00.000Z'),
+        },
+        rawToken: 'raw-token',
+        rollbackState: {},
+      }
+    })
+
+    const res = await POST(makeInviteRequest([buyerRoleId]))
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({
+      ok: false,
+      error: 'Cannot modify roles of a user with permissions you do not hold',
+    })
+    expect(mockSendInvitationEmail).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) replacing a pending invitation that grants a Portal Admin role', async () => {
+    const portalAdminRole = {
+      id: elevatedRoleId,
+      slug: `portal_admin:${organizationId}`,
+      name: 'Portal Admin',
+      tenantId,
+      organizationId,
+      customerAssignable: true,
+    }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, filter: Record<string, unknown>) => {
+      if (entity === CustomerRole) {
+        const ids = (filter?.id as { $in?: string[] } | undefined)?.$in ?? []
+        if (ids.includes(elevatedRoleId)) return [portalAdminRole]
+        return [buyerRole]
+      }
+      if (entity === CustomerRoleAcl) {
+        return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return []
+    })
+    mockCreateInvitation.mockImplementationOnce(async (
+      _email: string,
+      _scope: unknown,
+      options: { assertCanReplaceExisting?: (existing: { roleIdsJson: string[] }, tx: unknown) => Promise<void> },
+    ) => {
+      await options.assertCanReplaceExisting?.({ roleIdsJson: [elevatedRoleId] }, {})
+      return {
+        invitation: {
+          id: '77777777-7777-4777-8777-777777777777',
+          email: 'invitee@example.com',
+          customerEntityId,
+          expiresAt: new Date('2026-12-20T00:00:00.000Z'),
+        },
+        rawToken: 'raw-token',
+        rollbackState: {},
+      }
+    })
+
+    const res = await POST(makeInviteRequest([buyerRoleId]))
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({
+      ok: false,
+      error: 'Cannot modify roles of a user with protected roles',
+    })
+    expect(mockSendInvitationEmail).not.toHaveBeenCalled()
+  })
 })

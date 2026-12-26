@@ -390,14 +390,14 @@ export class CustomerUserService {
   async softDelete(
     userId: string,
     scope?: { tenantId: string; organizationId: string | null },
-    options?: { deletedBy?: string | null },
+    options?: { deletedBy?: string | null; ownerTx?: EntityManager },
   ): Promise<void> {
     const deletionCleanup = { deletedBy: options?.deletedBy ?? null }
     if (scope) {
-      await this.anonymize(userId, scope, undefined, { deletionCleanup })
+      await this.anonymize(userId, scope, options?.ownerTx, { deletionCleanup })
       return
     }
-    const existing = await this.em.findOne(
+    const existing = await (options?.ownerTx ?? this.em).findOne(
       CustomerUser,
       { id: userId },
       { fields: ['id', 'tenantId', 'organizationId'] },
@@ -409,7 +409,7 @@ export class CustomerUserService {
         tenantId: existing.tenantId,
         organizationId: existing.organizationId,
       },
-      undefined,
+      options?.ownerTx,
       { deletionCleanup },
     )
   }

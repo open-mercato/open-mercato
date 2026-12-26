@@ -60,7 +60,9 @@ for (const writer of ['staff', 'portal'] as const) {
         })
         expect(changed.status()).toBe(200)
       } else {
-        const managerRole = await createCustomerRoleFixture(request, admin, { features: ['portal.users.roles.manage', 'portal.account.manage'] })
+        const managerRole = await createCustomerRoleFixture(request, admin, {
+          features: ['portal.users.roles.manage', 'portal.account.view', 'portal.account.manage'],
+        })
         roleIds.push(managerRole.id)
         const manager = await createCustomerUserFixture(request, admin, {
           roleIds: [managerRole.id], customerEntityId: companyId,

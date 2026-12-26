@@ -13,6 +13,9 @@ import {
   checkPortalRoleAssignmentCeiling,
   findActiveTargetUserRoles,
   hasPortalCallerPrivilegeCeilingOverTarget,
+  isPortalAdminRoleSlug,
+  loadPortalRolesEffectiveAcl,
+  mergePortalAcls,
   resolvePortalUserMutationDenialMessage,
 } from '@open-mercato/core/modules/customer_accounts/lib/portalRoleGuard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -39,16 +42,9 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 
   const rbacScope = { tenantId: auth.tenantId, organizationId: auth.orgId }
-  let callerAclPromise: ReturnType<CustomerRbacService['loadAcl']> | null = null
-  const getCallerAcl = () => {
-    if (!callerAclPromise) {
-      callerAclPromise = customerRbacService.loadAcl(auth.sub, rbacScope)
-    }
-    return callerAclPromise
-  }
 
   if (params.id === auth.sub) {
-    const callerAcl = await getCallerAcl()
+    const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope, { bypassCache: true })
     if (!callerAcl.isPortalAdmin) {
       const { translate } = await resolveTranslations()
       return NextResponse.json(
@@ -72,21 +68,20 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as EntityManager
 
-  // Verify target user belongs to same company and organization
-  const targetUser = await findOneWithDecryption(em, CustomerUser, {
-    ...rbacScope,
-    id: params.id,
-    customerEntityId: auth.customerEntityId,
-    deletedAt: null,
-  }, undefined, rbacScope)
-  if (!targetUser) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
-
   // Replace assignable roles in the current organization atomically while locking
-  // the target roles against concurrent deletion (#8736) and preserving non-assignable
-  // roles, other-organization roles, and soft-deleted rows (#2337, #9121).
+  // the target user and requested roles against concurrent mutations (#8736, #13952)
+  // and preserving non-assignable roles, other-organization roles, and soft-deleted rows (#2337, #9121).
   const assignmentError = await em.transactional(async (tx) => {
+    const targetUser = await findOneWithDecryption(tx, CustomerUser, {
+      ...rbacScope,
+      id: params.id,
+      customerEntityId: auth.customerEntityId,
+      deletedAt: null,
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, rbacScope)
+    if (!targetUser) {
+      return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
+    }
+
     const requestedRoleIds = parsed.data.roleIds
     const fetchedRoles = requestedRoleIds.length > 0
       ? await findWithDecryption(
@@ -113,6 +108,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
     const existingUserRoles = await findActiveTargetUserRoles(tx, targetUser.id, rbacScope)
     const preservedRoleIds = new Set<string>()
+    const currentOrgExistingRoles: Array<InstanceType<typeof CustomerRole>> = []
     let targetHasProtectedRole = false
     for (const link of existingUserRoles) {
       const role = link.role as InstanceType<typeof CustomerRole> | null | undefined
@@ -120,17 +116,19 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
       if (!role.customerAssignable) {
         preservedRoleIds.add(role.id)
         targetHasProtectedRole = true
-      } else if (role.slug === 'portal_admin') {
+      } else if (isPortalAdminRoleSlug(role)) {
         targetHasProtectedRole = true
       }
       // Preserve any role belonging to a different organization so org-scoped updates
       // never wipe the user's roles in sibling organizations (#9121).
       if (role.organizationId && role.organizationId !== auth.orgId) {
         preservedRoleIds.add(role.id)
+      } else {
+        currentOrgExistingRoles.push(role)
       }
     }
 
-    const callerAcl = await getCallerAcl()
+    const callerAcl = await customerRbacService.loadAcl(auth.sub, rbacScope, { bypassCache: true, em: tx })
     if (!callerAcl.isPortalAdmin) {
       if (targetHasProtectedRole) {
         const { translate } = await resolveTranslations()
@@ -139,7 +137,9 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
           { status: 403 },
         )
       }
-      const targetAcl = await customerRbacService.loadAcl(targetUser.id, rbacScope)
+      const loadedTargetAcl = await customerRbacService.loadAcl(targetUser.id, rbacScope, { bypassCache: true, em: tx })
+      const currentOrgRolesAcl = await loadPortalRolesEffectiveAcl(tx, currentOrgExistingRoles, rbacScope)
+      const targetAcl = mergePortalAcls(loadedTargetAcl, currentOrgRolesAcl)
       if (targetAcl.isPortalAdmin) {
         const { translate } = await resolveTranslations()
         return NextResponse.json(
@@ -182,7 +182,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   })
   if (assignmentError) return assignmentError
 
-  await customerRbacService.invalidateUserCache(targetUser.id, auth.tenantId)
+  await customerRbacService.invalidateUserCache(params.id, auth.tenantId)
 
   return NextResponse.json({ ok: true })
 }
