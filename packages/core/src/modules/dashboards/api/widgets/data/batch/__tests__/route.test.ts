@@ -57,6 +57,7 @@ import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/anal
 import {
   buildWidgetDataCachePartitionKey,
   WidgetDataEncryptionUnavailableError,
+  WidgetDataForbiddenError,
   WidgetDataScanLimitError,
   WidgetDataValidationError,
 } from '../../../../../services/widgetDataService'
@@ -234,6 +235,13 @@ describe('widget data batch route error mapping', () => {
       cache,
       undefined,
       expect.objectContaining({ isActive: false }),
+      {
+        rbacService: expect.objectContaining({
+          userHasAllFeatures: expect.any(Function),
+        }),
+        subject: userId,
+        rbacOrganizationId: null,
+      },
     )
   })
 
@@ -278,6 +286,13 @@ describe('widget data batch route error mapping', () => {
       cache,
       undefined,
       expect.objectContaining({ isActive: false }),
+      {
+        rbacService: expect.objectContaining({
+          userHasAllFeatures: expect.any(Function),
+        }),
+        subject: userId,
+        rbacOrganizationId: organizationId,
+      },
     )
     expect(fetchWidgetData).toHaveBeenCalledTimes(2)
     expect(fetchWidgetData).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -368,4 +383,135 @@ describe('widget data batch route error mapping', () => {
       delete rbacService.resolveFeatureOrganizationAccess
     }
   })
+<<<<<<< HEAD
+=======
+
+  test('normalizes authorized widgets before service/cache and isolates denial and interceptor failure', async () => {
+    analyticsRegistry.getRequiredFeatures.mockImplementation((entityType: string) => entityType === 'sales:orders' ? ['sales.orders.view'] : ['customers.deals.view'])
+    rbacService.userHasAllFeatures.mockImplementation(async (_userId: string, features: string[]) => features.every((feature) => feature === 'customers.deals.view'))
+    jest.mocked(resolveDealStatusVocabulary).mockRejectedValueOnce(new Error('database unavailable'))
+    jest.mocked(runApiInterceptorsBefore).mockImplementation(async (args) => {
+      const result = await interceptors[1].before!(args.request, args.context)
+      return result.ok
+        ? { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+        : { ok: false, statusCode: result.statusCode ?? 400, body: { error: result.message } }
+    })
+    fetchWidgetData.mockResolvedValue({ value: 20, data: [], metadata: { fetchedAt: '2026-10-25T00:00:00.000Z', recordCount: 1 } })
+    const dealRequest = { entityType: 'customers:deals', metric: { field: 'valueAmount', aggregate: 'sum' }, filters: [{ field: 'status', operator: 'neq', value: 'win' }] }
+    const response = await POST(new Request('http://localhost/api/dashboards/widgets/data/batch', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requests: [
+        { id: 'denied', request: regionRequest },
+        { id: 'failed', request: dealRequest },
+        { id: 'normalized', request: dealRequest },
+      ] }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await readResults(response)).toEqual([
+      { id: 'denied', ok: false, error: 'Forbidden' },
+      { id: 'failed', ok: false, error: 'An error occurred while processing your request' },
+      { id: 'normalized', ok: true, data: expect.objectContaining({ value: 20 }) },
+    ])
+    expect(rbacService.userHasAllFeatures.mock.calls.map((call) => call[1])).toEqual([
+      ['sales.orders.view', 'customers.deals.view'], ['sales.orders.view'], ['customers.deals.view'],
+    ])
+    expect(runApiInterceptorsBefore).toHaveBeenCalledTimes(2)
+    expect(runApiInterceptorsBefore).toHaveBeenCalledWith(expect.objectContaining({
+      routePath: 'dashboards/widgets/data', context: expect.objectContaining({ metadata: { authenticatedScope: expect.objectContaining({ organizationIds: [organizationId], auth: expect.objectContaining({ sub: userId, tenantId }) }) } }),
+    }))
+    expect(fetchWidgetData).toHaveBeenCalledTimes(1)
+    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({ filters: [{ field: 'status', operator: 'is_not_null' }],
+      authorizationPredicate: { sql: expect.stringContaining('NOT ('), params: ['win'] } }))
+  })
+
+
+  test.each(['eq', 'neq'])('preserves scalar %s arrays without trusted set predicates in a batch', async (operator) => {
+    jest.mocked(runApiInterceptorsBefore).mockImplementation(async (args) => {
+      const result = await interceptors[1].before!(args.request, args.context)
+      return { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+    })
+    const filters = [{ field: 'status', operator, value: ['win', ...Array.from({ length: 200 }, (_, index) => `Review ${index}`)] }]
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+    const response = await POST(new Request('http://localhost/api/dashboards/widgets/data/batch', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requests: [{
+        id: 'scalar', request: { entityType: 'customers:deals', metric: { field: 'id', aggregate: 'count' }, filters },
+      }] }),
+    }))
+    expect(await readResults(response)).toEqual([{ id: 'scalar', ok: true, data: { value: 1 } }])
+    expect(fetchWidgetData.mock.calls[0][0]).toMatchObject({ filters })
+    expect(fetchWidgetData.mock.calls[0][0]).not.toHaveProperty('authorizationPredicate')
+  })
+
+  test('accepts a full mixed status set through bounded normalization in a batch', async () => {
+    jest.mocked(runApiInterceptorsBefore).mockImplementation(async (args) => {
+      const result = await interceptors[1].before!(args.request, args.context)
+      return { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+    })
+    const values = ['win', ...Array.from({ length: 199 }, (_, index) => `Review ${index}`)]
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+    const response = await POST(new Request('http://localhost/api/dashboards/widgets/data/batch', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requests: [{
+        id: 'bounded', request: { entityType: 'customers:deals', metric: { field: 'id', aggregate: 'count' }, filters: [{ field: 'status', operator: 'in', value: values }] },
+      }] }),
+    }))
+    expect(await readResults(response)).toEqual([{ id: 'bounded', ok: true, data: { value: 1 } }])
+    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({
+      authorizationPredicate: { sql: expect.stringContaining(' OR status IN ('), params: values },
+    }))
+  })
+
+  test('keeps a rejected interceptor response local to its widget', async () => {
+    jest.mocked(runApiInterceptorsBefore)
+      .mockResolvedValueOnce({ ok: false, statusCode: 403, body: { error: 'Access denied' } })
+      .mockImplementationOnce(async ({ request }) => ({ ok: true, request, metadataByInterceptor: {} }))
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+
+    expect(await readResults(await POST(buildRequest(['blocked', 'allowed'])))).toEqual([
+      { id: 'blocked', ok: false, error: 'Access denied' },
+      { id: 'allowed', ok: true, data: { value: 1 } },
+    ])
+    expect(fetchWidgetData).toHaveBeenCalledTimes(1)
+  })
+
+  test('maps WidgetDataForbiddenError from the service to a per-widget Forbidden error', async () => {
+    fetchWidgetData
+      .mockRejectedValueOnce(new WidgetDataForbiddenError('Forbidden'))
+      .mockResolvedValueOnce({ value: 7 })
+
+    expect(await readResults(await POST(buildRequest(['denied', 'allowed'])))).toEqual([
+      { id: 'denied', ok: false, error: 'Forbidden' },
+      { id: 'allowed', ok: true, data: { value: 7 } },
+    ])
+  })
+
+  test('memoizes repeated RBAC feature checks across widgets in one batch request', async () => {
+    const { createWidgetDataService } = jest.requireMock(
+      '../../../../../services/widgetDataService',
+    ) as { createWidgetDataService: jest.Mock }
+    rbacService.userHasAllFeatures.mockClear()
+    analyticsRegistry.getRequiredFeatures.mockImplementation((entityType: string) => {
+      if (entityType === 'sales:orders') return ['sales.orders.view']
+      if (entityType === 'hr:payroll') return ['hr.payroll.view']
+      return null
+    })
+    rbacService.userHasAllFeatures.mockImplementation(async (_sub: string, features: string[]) => (
+      features.includes('sales.orders.view')
+    ))
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+
+    const response = await POST(buildRequest(['a', 'b', 'c']))
+    expect(response.status).toBe(200)
+
+    const featureAccess = createWidgetDataService.mock.calls[0][6] as {
+      rbacService: { userHasAllFeatures: (sub: string, features: string[], scope: { tenantId: string | null; organizationId: string | null }) => Promise<boolean> }
+    }
+    const callsBefore = rbacService.userHasAllFeatures.mock.calls.length
+    expect(await featureAccess.rbacService.userHasAllFeatures(userId, ['sales.orders.view'], { tenantId, organizationId })).toBe(true)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledTimes(callsBefore)
+
+    // Different required feature misses the per-request cache and is checked fresh.
+    expect(await featureAccess.rbacService.userHasAllFeatures(userId, ['hr.payroll.view'], { tenantId, organizationId })).toBe(false)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledTimes(callsBefore + 1)
+  })
+>>>>>>> be33da0ff3 (fix(dashboards): enforce entity requiredFeatures in WidgetDataService (#6350) (#13764))
 })
