@@ -239,6 +239,18 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     })
   }
 
+  it('rounds an additive CSV receipt once, preserves retry identity and keeps absolute counts strict', async () => {
+    const row = await createImportRow(1, 1.00145)
+    const batch = randomUUID()
+    const original = await apply(batch, [row])
+    expect(original.summary.applied).toBe(1)
+    expect((await apply(batch, [row])).rows).toEqual(original.rows)
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(1.0015)
+    await expect(movementCount(batch)).resolves.toBe(1)
+    await expect(verifyBalances(entityManager(), scope, { catalogVariantId: row.catalogVariantId })).resolves.toEqual([])
+    await expect(reconcile(randomUUID(), [row])).rejects.toMatchObject({ status: 400, body: { error: 'quantity_invalid' } })
+  })
+
   it('serializes independent stocktakes, rejects stale deltas and replays revalidated counts', async () => {
     const row = await createImportRow(1, 5)
     await apply(randomUUID(), [row])

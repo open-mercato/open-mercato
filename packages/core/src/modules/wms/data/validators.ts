@@ -1,14 +1,18 @@
 import { z } from 'zod'
-import { countDecimalPlaces, decimalStringSchema, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { countDecimalPlaces, decimalStringSchema, parseDecimal, roundDecimal } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
-const numericQuantity = z.preprocess((value) => {
+const quantityInput = z.preprocess((value) => {
   if (typeof value !== 'number' && typeof value !== 'string') return undefined
   const decimal = parseDecimal(value)
-  if (!decimal || decimal.abs().gte(1e12) || countDecimalPlaces(decimal) > 4) return undefined
+  if (!decimal || decimal.abs().gte(1e12)) return undefined
+  const rounded = roundDecimal(decimal, 4)
+  if (rounded.abs().gte(1e12) || (rounded.eq(0) && !decimal.eq(0))) return undefined
   const quantity = Number(decimal.toFixed())
   return decimal.eq(quantity) ? quantity : undefined
 }, z.number().finite())
+const numericQuantity = quantityInput.refine((value) => countDecimalPlaces(value) <= 4)
+export const inventoryImportQuantitySchema = quantityInput.refine((value) => value >= 0)
 const positiveQuantity = numericQuantity.refine((value) => value > 0)
 export const inventoryQuantitySchema = numericQuantity.refine((value) => value >= 0)
 const serialNumber = z.string().trim().max(120).transform((value) => value || undefined).optional()
@@ -690,8 +694,8 @@ export const inventoryImportApplyRowSchema = z.object({
   warehouseId: uuid(),
   locationId: uuid(),
   catalogVariantId: uuid(),
-  quantity: inventoryQuantitySchema,
-  delta: numericQuantity,
+  quantity: inventoryImportQuantitySchema,
+  delta: quantityInput,
   lotId: uuid().optional(),
   serialNumber,
 })

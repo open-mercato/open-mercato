@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
-import { decimalToNumber, subtractDecimals } from '@open-mercato/shared/lib/decimal'
-import { inventoryQuantitySchema } from '../data/validators'
+import { decimalToNumber, roundDecimal, subtractDecimals } from '@open-mercato/shared/lib/decimal'
+import { inventoryImportQuantitySchema, inventoryQuantitySchema } from '../data/validators'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -386,7 +386,7 @@ async function verifyApplyRowDeltas(
     // Additive mode: the delta posted to the ledger always equals the row's
     // quantity (the amount received), regardless of the current on-hand balance.
     return rows.map((row) => {
-      if (Math.abs(row.quantity - row.delta) > 0.000001) {
+      if (row.quantity !== row.delta) {
         throw new CrudHttpError(400, {
           error: 'import_delta_tampering',
           rowNumber: row.rowNumber,
@@ -403,6 +403,9 @@ async function verifyApplyRowDeltas(
   const recalculated: InventoryImportApplyRowInput[] = []
   const seen = new Set<string>()
   for (const row of rows) {
+    if (!inventoryQuantitySchema.safeParse(row.quantity).success) {
+      throw new CrudHttpError(400, { error: 'quantity_invalid', rowNumber: row.rowNumber })
+    }
     const key = buildBucketKey(row)
     if (seen.has(key)) {
       throw new CrudHttpError(400, { error: 'duplicate_row', rowNumber: row.rowNumber })
@@ -416,7 +419,7 @@ async function verifyApplyRowDeltas(
       serialNumber: row.serialNumber,
     })) ?? 0
     const serverDelta = decimalToNumber(subtractDecimals(row.quantity, currentOnHand))
-    if (Math.abs(serverDelta - row.delta) > 0.000001) {
+    if (serverDelta !== row.delta) {
       throw new CrudHttpError(400, {
         error: 'import_delta_tampering',
         rowNumber: row.rowNumber,
@@ -497,12 +500,10 @@ export async function validateInventoryImport(
     const errors: string[] = []
     const warnings: string[] = []
 
-    const quantity = Number(raw.quantity)
-    if (raw.quantity === undefined || raw.quantity.trim().length === 0) {
-      errors.push('quantity_required')
-    } else if (!inventoryQuantitySchema.safeParse(raw.quantity).success) {
-      errors.push('quantity_invalid')
-    }
+    const canRound = mode === 'additive' && !raw.serialNumber?.trim()
+    const parsed = (canRound ? inventoryImportQuantitySchema : inventoryQuantitySchema).safeParse(raw.quantity)
+    if (!parsed.success) errors.push(raw.quantity?.trim() ? 'quantity_invalid' : 'quantity_required')
+    const quantity = parsed.success ? decimalToNumber(roundDecimal(parsed.data, 4)) : 0
 
     const hasWarehouse = Boolean(raw.warehouseId?.trim() || raw.warehouseCode?.trim())
     const hasLocation = Boolean(raw.locationId?.trim() || raw.locationCode?.trim())
@@ -901,6 +902,9 @@ export async function applyInventoryImport(
           return null
         }
 
+        if (mode === 'additive' && row.serialNumber && row.quantity !== 1) {
+          throw new CrudHttpError(422, { error: 'invalid_serial_quantity', rowNumber: row.rowNumber })
+        }
         const importMetadata = {
           importBatchId: input.importBatchId,
           importRowNumber: row.rowNumber,
@@ -926,7 +930,7 @@ export async function applyInventoryImport(
             catalogVariantId: row.catalogVariantId,
             lotId: row.lotId,
             serialNumber: row.serialNumber,
-            delta: row.delta,
+            delta: mode === 'additive' ? decimalToNumber(roundDecimal(row.delta, 4)) : row.delta,
             reason: input.reason,
             referenceType: 'manual' as const,
             referenceId,

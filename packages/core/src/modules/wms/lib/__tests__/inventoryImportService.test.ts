@@ -372,7 +372,7 @@ describe('validateInventoryImport', () => {
     expect(result.ok).toBe(false)
   })
 
-  it('still accepts a decimal quantity written with a dot', async () => {
+  it.each([['2.5', 2.5], ['1.00145', 1.0015]] as const)('previews the posted quantity for %s', async (quantity, posted) => {
     mockWarehouseLocationVariant(0)
     const ctx = createCtx()
     const result = await validateInventoryImport(ctx, {
@@ -383,14 +383,14 @@ describe('validateInventoryImport', () => {
           warehouseCode: 'WH-MAIN',
           locationCode: 'BIN-1',
           sku: 'SKU-001',
-          quantity: '2.5',
+          quantity,
         },
       ],
     })
 
     expect(result.rows[0]?.status).toBe('valid')
     expect(result.rows[0]?.errors).toHaveLength(0)
-    expect(result.rows[0]?.resolved?.delta).toBe(2.5)
+    expect(result.rows[0]?.resolved?.delta).toBe(posted)
   })
 
   it.each([
