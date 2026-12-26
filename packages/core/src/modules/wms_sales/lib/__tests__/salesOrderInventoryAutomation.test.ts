@@ -232,6 +232,111 @@ describe('reserveInventoryForConfirmedOrder', () => {
     )
   })
 
+  it('reserves only stock on eligible lots and reports the rest as shortfall', async () => {
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) return []
+      if (entity === InventoryBalance) {
+        return [
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '5',
+            quantityReserved: '0',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-1' },
+            lot: { id: 'lot-available', status: 'available', expiresAt: null },
+          },
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '10',
+            quantityReserved: '0',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-1' },
+            lot: { id: 'lot-hold', status: 'hold', expiresAt: null },
+          },
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '8',
+            quantityReserved: '0',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-1' },
+            lot: { id: 'lot-expired', status: 'available', expiresAt: new Date('2000-01-01T00:00:00.000Z') },
+          },
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '2',
+            quantityReserved: '0',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-1' },
+            lot: null,
+          },
+        ]
+      }
+      return []
+    })
+
+    const queryEngine = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-LOT', status: 'confirmed' }] })
+        .mockResolvedValueOnce({
+          items: [
+            {
+              id: 'line-1',
+              kind: 'product',
+              product_variant_id: 'variant-1',
+              quantity: '15',
+              line_number: 1,
+            },
+          ],
+        }),
+    }
+
+    const em = { fork: () => forkWithLockTransaction() }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+    const reserve = jest.fn<Promise<{ result: object }>, [string, { input: Record<string, unknown> }]>(
+      async () => ({ result: {} }),
+    )
+
+    await reserveInventoryForConfirmedOrder(
+      {
+        orderId: 'order-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      },
+      {
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute: reserve }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
+      },
+    )
+
+    expect(
+      reserve.mock.calls.map(([commandId, call]) => [commandId, call.input.warehouseId, call.input.quantity]),
+    ).toEqual([['wms.inventory.reserve', 'warehouse-1', 7]])
+    expect(emitWmsEventMock).toHaveBeenCalledWith(
+      'wms.inventory.reservation_shortfall',
+      expect.objectContaining({
+        shortfalls: [
+          expect.objectContaining({
+            catalogVariantId: 'variant-1',
+            reservedQuantity: 7,
+            shortfallQuantity: 8,
+          }),
+        ],
+      }),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    const balanceCall = findWithDecryptionMock.mock.calls.find((call) => call[1] === InventoryBalance)
+    expect(balanceCall?.[3]).toEqual(expect.objectContaining({ populate: expect.arrayContaining(['lot']) }))
+  })
+
   it('continues reserving other variants and emits shortfall when one line lacks stock', async () => {
     loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
     findWithDecryptionMock.mockImplementation(async (_em, entity) => {

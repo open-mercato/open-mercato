@@ -15,7 +15,7 @@ import {
 } from '@open-mercato/core/modules/wms/lib/inventoryRead'
 import { emitWmsEvent } from '@open-mercato/core/modules/wms/events'
 import { loadExplicitWarehouseIdForOrder } from '@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment'
-import { isBalanceLocationReservable } from '@open-mercato/core/modules/wms/lib/inventoryPolicy'
+import { isBalanceLocationReservable, isLotEligible } from '@open-mercato/core/modules/wms/lib/inventoryPolicy'
 import {
   resolvePrimaryWarehouseId,
   sortWarehouseAvailabilityForReservation,
@@ -229,11 +229,13 @@ function buildWarehouseAvailability(
   balances: WarehouseInventoryBalance[],
 ): Map<string, WarehouseAvailability[]> {
   const byVariant = new Map<string, Map<string, number>>()
+  const now = new Date()
   for (const balance of balances) {
     // Staging/dock are inbound holding locations — availability for sales
     // reservation must ignore them so ASN receive re-eval does not claim
     // stock that putaway still needs to move into storage.
     if (!isBalanceLocationReservable(balance)) continue
+    if (!isLotEligible(balance.lot, now)) continue
     const warehouseId = getWarehouseId(balance)
     if (!warehouseId) continue
     const available =
