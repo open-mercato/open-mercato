@@ -56,6 +56,7 @@ export async function handleRunAction(
         },
         subjects: run.subjectRequest?.subjects,
         subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+        identifiers: run.subjectRequest?.identifiers,
         requiredFeatures: requiredFeaturesForErasureMode(mode, run.erasurePolicy ?? 'strict'),
       })
     } catch (error) {

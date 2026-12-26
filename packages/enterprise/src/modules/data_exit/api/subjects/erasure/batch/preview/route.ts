@@ -78,6 +78,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
         { status: 403, description: 'Missing erasure mode feature or scope access', schema: dataExitErrorSchema },
+        { status: 404, description: 'Target user not found in actor tenant', schema: dataExitErrorSchema },
       ],
     },
   },

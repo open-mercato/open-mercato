@@ -8,7 +8,7 @@ import {
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
-import type { PrivacySubject } from '@open-mercato/shared/modules/privacy'
+import type { PrivacyIdentifier, PrivacySubject } from '@open-mercato/shared/modules/privacy'
 import type { SubjectErasurePreviewBlocker } from './subjectErasurePlanner'
 import { DataExitError } from './tableJsonExporter'
 
@@ -38,6 +38,7 @@ export type AssertOperatorCanEraseAuthUserTargetsInput = {
   operator: AuthUserErasureGuardOperator
   subjects?: ReadonlyArray<Pick<PrivacySubject, 'kind' | 'id'>>
   subjectKeys?: readonly string[]
+  identifiers?: ReadonlyArray<Pick<PrivacyIdentifier, 'kind' | 'value'>>
   requiredFeatures?: readonly string[]
 }
 
@@ -52,6 +53,7 @@ function isApiKeyActor(operator: Pick<AuthUserErasureGuardOperator, 'actorUserId
 export function extractAuthUserTargetIds(input: {
   subjects?: ReadonlyArray<Pick<PrivacySubject, 'kind' | 'id'>>
   subjectKeys?: readonly string[]
+  identifiers?: ReadonlyArray<Pick<PrivacyIdentifier, 'kind' | 'value'>>
 }): string[] {
   const ids = new Set<string>()
   for (const subject of input.subjects ?? []) {
@@ -62,6 +64,11 @@ export function extractAuthUserTargetIds(input: {
   for (const key of input.subjectKeys ?? []) {
     if (typeof key !== 'string' || !key.startsWith(AUTH_USER_SUBJECT_KEY_PREFIX)) continue
     const trimmed = key.slice(AUTH_USER_SUBJECT_KEY_PREFIX.length).trim().toLowerCase()
+    if (UUID_RE.test(trimmed)) ids.add(trimmed)
+  }
+  for (const identifier of input.identifiers ?? []) {
+    if (typeof identifier.kind !== 'string' || identifier.kind.trim().toLowerCase() !== 'user_id') continue
+    const trimmed = typeof identifier.value === 'string' ? identifier.value.trim().toLowerCase() : ''
     if (UUID_RE.test(trimmed)) ids.add(trimmed)
   }
   return Array.from(ids)
@@ -206,6 +213,7 @@ export async function assertOperatorCanEraseAuthUserTargets(
   const targetUserIds = extractAuthUserTargetIds({
     subjects: input.subjects,
     subjectKeys: input.subjectKeys,
+    identifiers: input.identifiers,
   })
   if (targetUserIds.length === 0) return
 
@@ -314,7 +322,7 @@ async function resolveWorkerActorScope(
     const connection = typeof queryEm?.getConnection === 'function' ? queryEm.getConnection() : null
     if (!connection || typeof connection.execute !== 'function') return { ok: false }
     const rows = (await connection.execute(
-      'select tenant_id as "tenantId", organization_id as "organizationId" from api_keys where id = ? and deleted_at is null limit 1',
+      'select tenant_id as "tenantId", organization_id as "organizationId" from api_keys where id = ? and deleted_at is null and (expires_at is null or expires_at > now()) limit 1',
       [rawKeyId],
     )) as Array<{ tenantId?: string | null; organizationId?: string | null }>
     const row = rows[0]
@@ -359,11 +367,13 @@ export async function verifyWorkerAuthUserErasureTargets(input: {
   approvedByUserId: string | null
   subjects?: ReadonlyArray<Pick<PrivacySubject, 'kind' | 'id'>>
   subjectKeys?: readonly string[]
+  identifiers?: ReadonlyArray<Pick<PrivacyIdentifier, 'kind' | 'value'>>
   requiredFeatures?: readonly string[]
 }): Promise<SubjectErasurePreviewBlocker[]> {
   const targetUserIds = extractAuthUserTargetIds({
     subjects: input.subjects,
     subjectKeys: input.subjectKeys,
+    identifiers: input.identifiers,
   })
   if (targetUserIds.length === 0) return []
 

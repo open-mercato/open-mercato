@@ -1090,4 +1090,231 @@ describe('subject erasure auth:user target guards (#13877)', () => {
     expect(result.blockers).toHaveLength(1)
     expect(eraseSpy).not.toHaveBeenCalled()
   })
+
+  it('blocks verifiedIdentifiers with kind user_id across preview, submit, worker, and API route', async () => {
+    const { container, em, service } = createGuardHarness()
+    const orgAdmin = {
+      actorUserId: ORG_ADMIN_ID,
+      actorTenantId: TENANT_A,
+      actorOrganizationId: ORG_A,
+      allowedOrganizationIds: [ORG_A],
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      via: 'api' as const,
+    }
+
+    for (const targetId of [TARGET_SUPERADMIN_IN_ORG_A, TARGET_USER_ORG_B, TARGET_USER_ORGLESS]) {
+      const identifiers = [{ kind: 'user_id', value: targetId }]
+      await expect(
+        service.previewErasure(orgAdmin, {
+          mode: 'anonymize',
+          target: { verifiedIdentifiers: identifiers },
+        }),
+      ).rejects.toMatchObject({ code: 'erasure_forbidden' })
+
+      await expect(
+        service.submitErasure(orgAdmin, {
+          mode: 'anonymize',
+          target: { verifiedIdentifiers: identifiers },
+          planHash: 'v1.forged.sig',
+          confirmationText: 'ANONYMIZE 1 IDENTIFIER',
+        }),
+      ).rejects.toMatchObject({ code: 'erasure_forbidden' })
+
+      await expect(
+        verifyWorkerAuthUserErasureTargets({
+          container,
+          em,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          requestedByUserId: ORG_ADMIN_ID,
+          submittedByActorId: ORG_ADMIN_ID,
+          submittedByIsApiKey: false,
+          approvedByUserId: null,
+          identifiers,
+          requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+        }),
+      ).resolves.toHaveLength(1)
+    }
+
+    // Valid control: user_id for in-org non-superadmin user passes target guard
+    await expect(
+      assertOperatorCanEraseAuthUserTargets({
+        container,
+        em,
+        operator: orgAdmin,
+        identifiers: [{ kind: 'user_id', value: TARGET_USER_ORG_A }],
+        requiredFeatures: ['data_exit.view', 'data_exit.subject_anonymize'],
+      }),
+    ).resolves.toBeUndefined()
+  })
+
+  it('re-runs verifyPreflightTargets when domainEffectsCommitted is true before auth.users runs, and skips once auth.users is done', async () => {
+    const { container, eraseSpy, now } = createGuardHarness()
+    const postEraseSpy = jest.fn(async () => ({ deleted: 0, anonymized: 0, retained: [] }))
+    container.register({
+      dependantPrivacyHandler: asValue({
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async () => ({ deleted: 1, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] }),
+      }),
+      postErasePrivacyHandler: asValue({
+        postErase: postEraseSpy,
+      }),
+    })
+    const registry = buildSubjectPrivacyRegistry([
+      {
+        id: 'dep',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'dep.records',
+              subjectKinds: ['auth:user'],
+              tables: ['dep_records'],
+              handler: 'dependantPrivacyHandler',
+              eraseMode: 'delete',
+              erasePhase: 'dependant',
+              capabilities: ['erase'],
+            },
+          ],
+        },
+      },
+      {
+        id: 'auth',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'auth.users',
+              subjectKinds: ['auth:user'],
+              tables: ['users'],
+              handler: 'authPrivacyHandler',
+              eraseMode: 'delete',
+              erasePhase: 'root',
+              capabilities: ['export', 'erase'],
+            },
+          ],
+        },
+      },
+      {
+        id: 'cleanup',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'cleanup.index',
+              subjectKinds: ['auth:user'],
+              tables: [],
+              derivedStores: ['search_index'],
+              handler: 'postErasePrivacyHandler',
+              eraseMode: 'delete',
+              erasePhase: 'post_erase',
+              capabilities: ['post_erase'],
+            },
+          ],
+        },
+      },
+    ])
+
+    const run = {
+      id: RUN_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      kind: 'subject_anonymize',
+      erasurePolicy: 'strict',
+      status: 'incomplete',
+      requestedByUserId: ORG_ADMIN_ID,
+      createdAt: now,
+      startedAt: now,
+      planHash: 'stale-digest',
+    } as unknown as DataExitRun
+
+    // (a) Dependant already committed (domainEffectsCommitted: true) while auth.users is still queued -> MUST still run preflight and block
+    const preflightBlock = jest.fn(async () => [
+      {
+        classId: 'auth.users',
+        moduleId: 'auth',
+        table: 'users',
+        count: 1,
+        reason: 'protected_principal' as const,
+        subject: { kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A },
+        retainedUntil: null,
+        canFallbackAnonymize: false,
+      },
+    ])
+    const blockedRetry = await executeSubjectErasure(
+      {
+        run,
+        subjectRequest: { subjects: [{ kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A }] },
+        registry,
+        existingItems: [
+          { strategyId: 'privacy:dep.records', status: 'done', recordsDone: '1', filesDone: 0, errorCode: null, erasureCheckpoint: null },
+          { strategyId: 'privacy:auth.users', status: 'queued', recordsDone: '0', filesDone: 0, errorCode: null, erasureCheckpoint: null },
+          { strategyId: 'privacy:cleanup.index', status: 'queued', recordsDone: '0', filesDone: 0, errorCode: null, erasureCheckpoint: null },
+        ] as unknown as DataExitRunItem[],
+        existingCheckpoint: {
+          version: 1,
+          via: 'api',
+          lockedSubjects: [{ kind: 'auth:user', id: TARGET_SUPERADMIN_IN_ORG_A }],
+          escalatedSubjects: [],
+          touchedRefs: [],
+          deletedRefs: [],
+          anonymizedRefs: [],
+          filesToDelete: [],
+          receiptWatermark: 1,
+          cleanupWatermark: 0,
+          effectsStarted: true,
+          domainEffectsCommitted: true,
+          ownerReceipts: { erase: { 'erase-dep': { deleted: 1, anonymized: 0 } } },
+        },
+      },
+      { container, verifyPreflightTargets: preflightBlock, now: () => now },
+    )
+    expect(preflightBlock).toHaveBeenCalledTimes(1)
+    expect(blockedRetry.status).toBe('incomplete')
+    expect(blockedRetry.errorCode).toBe('erasure_refused_preflight')
+    expect(eraseSpy).not.toHaveBeenCalled()
+
+    // (b) Once auth.users is already done and only post_erase cleanup remains -> preflight skipped so cleanup completes
+    const preflightSkipped = jest.fn(async () => [
+      {
+        classId: 'auth.users',
+        moduleId: 'auth',
+        table: 'users',
+        count: 1,
+        reason: 'protected_principal' as const,
+        subject: { kind: 'auth:user', id: TARGET_USER_ORG_A },
+        retainedUntil: null,
+        canFallbackAnonymize: false,
+      },
+    ])
+    const completedCleanup = await executeSubjectErasure(
+      {
+        run,
+        subjectRequest: { subjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_A }] },
+        registry,
+        existingItems: [
+          { strategyId: 'privacy:dep.records', status: 'done', recordsDone: '1', filesDone: 0, errorCode: null, erasureCheckpoint: null },
+          { strategyId: 'privacy:auth.users', status: 'done', recordsDone: '1', filesDone: 0, errorCode: null, erasureCheckpoint: null },
+          { strategyId: 'privacy:cleanup.index', status: 'queued', recordsDone: '0', filesDone: 0, errorCode: null, erasureCheckpoint: null },
+        ] as unknown as DataExitRunItem[],
+        existingCheckpoint: {
+          version: 1,
+          via: 'api',
+          lockedSubjects: [{ kind: 'auth:user', id: TARGET_USER_ORG_A }],
+          escalatedSubjects: [],
+          touchedRefs: [],
+          deletedRefs: [],
+          anonymizedRefs: [],
+          filesToDelete: [],
+          receiptWatermark: 2,
+          cleanupWatermark: 0,
+          effectsStarted: true,
+          domainEffectsCommitted: true,
+          ownerReceipts: { erase: { 'erase-root': { deleted: 0, anonymized: 1 } } },
+        },
+      },
+      { container, verifyPreflightTargets: preflightSkipped, now: () => now },
+    )
+    expect(preflightSkipped).not.toHaveBeenCalled()
+    expect(completedCleanup.status).toBe('completed')
+    expect(postEraseSpy).toHaveBeenCalledTimes(1)
+  })
 })

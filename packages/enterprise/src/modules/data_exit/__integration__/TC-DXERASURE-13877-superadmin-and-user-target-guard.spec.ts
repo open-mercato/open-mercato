@@ -205,6 +205,16 @@ test('TC-DXERASURE-13877: org admin gets 403 erasing superadmin or out-of-org/or
         },
       })
       expect(batchSubmitRes.status()).toBe(403)
+
+      const identifierPreviewRes = await apiRequest(request, 'POST', '/api/data_exit/subjects/erasure/preview', {
+        token: orgAdmin.token,
+        data: {
+          organizationId: orgA.id,
+          mode: 'anonymize',
+          target: { verifiedIdentifiers: [{ kind: 'user_id', value: targetId }] },
+        },
+      })
+      expect(identifierPreviewRes.status()).toBe(403)
     }
 
     // 3. Organization-scoped erasure run by superadmin does NOT match organizationId:null user

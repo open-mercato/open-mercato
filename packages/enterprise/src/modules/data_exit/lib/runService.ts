@@ -351,6 +351,7 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
               approvedByUserId: run.approvedByUserId ?? null,
               subjects: subjectRequest?.subjects,
               subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+              identifiers: subjectRequest?.identifiers,
               requiredFeatures: requiredFeaturesForRun(run),
             }),
           beginEffects: async (checkpoint) => {

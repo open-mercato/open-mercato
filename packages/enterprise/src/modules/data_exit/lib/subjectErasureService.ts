@@ -269,6 +269,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         em: deps.em,
         operator,
         subjects: input.target.subjects,
+        identifiers: input.target.verifiedIdentifiers,
         requiredFeatures: requiredFeaturesForErasureMode(input.mode, policy),
       })
       const preview = await previewSubjectErasure(
@@ -325,6 +326,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         em: deps.em,
         operator,
         subjects: input.target.subjects,
+        identifiers: input.target.verifiedIdentifiers,
         requiredFeatures: requiredFeaturesForErasureMode(input.mode, policy),
       })
 
@@ -652,6 +654,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         operator,
         subjects: subjectRequest?.subjects,
         subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+        identifiers: subjectRequest?.identifiers,
         requiredFeatures: [
           'data_exit.subject_erasure_approve',
           ...requiredFeaturesForErasureMode(mode, policy),
@@ -761,6 +764,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         operator,
         subjects: subjectRequest?.subjects,
         subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+        identifiers: subjectRequest?.identifiers,
         requiredFeatures: [
           'data_exit.subject_erasure_approve',
           ...requiredFeaturesForErasureMode(mode, policy),
@@ -800,6 +804,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         operator,
         subjects: subjectRequest?.subjects,
         subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+        identifiers: subjectRequest?.identifiers,
         requiredFeatures: requiredFeaturesForRun(run),
       })
       const coverageBlockers = buildCoverageUnknownBlockers(getRegistry())

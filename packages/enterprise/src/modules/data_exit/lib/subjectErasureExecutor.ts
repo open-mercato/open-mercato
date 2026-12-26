@@ -428,16 +428,16 @@ export async function executeSubjectErasure(
   const isFreshRun =
     !hasOwnerReceipts && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0
   const authUserRoots = ordered.roots.filter((dc) => dc.subjectKinds.includes('auth:user'))
-  const authUserRootPending =
+  const authUserTargetsPending =
     authUserRoots.length > 0
       ? authUserRoots.some((dc) => itemStates.get(strategyIdForClass(dc.id))?.status !== 'done')
-      : true
+      : ordered.dependants.some(
+          (dc) =>
+            (dc.subjectKinds.includes('auth:user') || (dc.identifierKinds ?? []).includes('user_id')) &&
+            itemStates.get(strategyIdForClass(dc.id))?.status !== 'done',
+        )
 
-  if (
-    !hasCoverageGap &&
-    deps.verifyPreflightTargets &&
-    (isFreshRun || (!checkpoint.domainEffectsCommitted && authUserRootPending))
-  ) {
+  if (!hasCoverageGap && deps.verifyPreflightTargets && (isFreshRun || authUserTargetsPending)) {
     const targetAuthBlockers = await deps.verifyPreflightTargets()
     if (targetAuthBlockers.length > 0) {
       const effectsStarted = !isFreshRun || checkpoint.effectsStarted === true
