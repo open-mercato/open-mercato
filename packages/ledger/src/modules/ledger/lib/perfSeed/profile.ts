@@ -78,6 +78,12 @@ export const JOURNAL_ENTRY_SCENARIO_BY_SLOT: readonly JournalEntryScenario[] = [
 
 export const EXTRA_ACCOUNT_TYPE_NUMBERS = ['200', '210', '401', '402', '700', '730'] as const
 
+export const LEDGER_DIMENSION_TYPES = ['CostCenter'] as const
+
+export const LEDGER_DIMENSION_WRITERS = ['posting_rules', 'fixed_assets'] as const
+
+export type LedgerDimensionWriter = (typeof LEDGER_DIMENSION_WRITERS)[number]
+
 export const FX_RATE_TABLE: readonly string[] = [
   '4.32500000',
   '4.28900000',

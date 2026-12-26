@@ -7,6 +7,7 @@ import {
 } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
+  canonicalJson,
   countScopedRows,
   selectRowsByIds,
   type PerfSeedDb,
@@ -75,7 +76,7 @@ export function sampleIndices(
         : bucketStart + (position % bucketWidth)
     indices.add(candidate)
   }
-  return Array.from(indices).sort((a, b) => a - b)
+  return Array.from(indices).sort((left, right) => left - right)
 }
 
 export type CountComparison = {
@@ -116,14 +117,14 @@ function normalizeComparable(value: unknown): string {
     const trimmed = value.trim()
     if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
       try {
-        return JSON.stringify(JSON.parse(trimmed))
+        return canonicalJson(JSON.parse(trimmed))
       } catch {
         return value
       }
     }
     return value
   }
-  if (typeof value === 'object') return JSON.stringify(value)
+  if (typeof value === 'object') return canonicalJson(value)
   return String(value)
 }
 
@@ -141,6 +142,7 @@ function sameValue(expected: unknown, actual: unknown): boolean {
 
 function sameNumeric(expected: unknown, actual: unknown): boolean {
   if (expected === null || expected === undefined) return actual === null || actual === undefined
+  if (actual === null || actual === undefined || actual === '') return false
   const left = Number(expected)
   const right = Number(actual)
   if (!Number.isFinite(left) || !Number.isFinite(right)) return String(expected) === String(actual)

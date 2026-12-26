@@ -8,6 +8,7 @@ import {
 } from '@open-mercato/shared/lib/perfSeed'
 import type { JournalEntryType } from '../../data/entities'
 import {
+  buildAccountIndex,
   buildJournalEntryForIndex,
   entryTypeForScenario,
   journalEntryIdForIndex,
@@ -151,6 +152,7 @@ export function buildLedgerCatalog(ctx: LedgerGeneratorContext): LedgerPerfCatal
   const postingIds = createReservoir<string>(NUMBER_SAMPLE_LIMIT, rng)
   const salesInvoiceIds = createReservoir<string>(NUMBER_SAMPLE_LIMIT, rng)
 
+  const accountIndex = buildAccountIndex(ctx.refs.accounts)
   const recentCutoffIso = new Date(ctx.anchor.getTime() - ctx.profile.recentWindowDays * DAY_MS)
     .toISOString()
     .slice(0, 10)
@@ -170,7 +172,7 @@ export function buildLedgerCatalog(ctx: LedgerGeneratorContext): LedgerPerfCatal
       || entryIndex < Math.min(ctx.journalEntryCount, 300)
       || entryIndex % 5 === 2
     if (needsDetail) {
-      const built = buildJournalEntryForIndex(ctx, entryIndex)
+      const built = buildJournalEntryForIndex(ctx, entryIndex, accountIndex)
       const docNum = String(built.entry.document_number ?? '')
       const opDate = String(built.entry.operation_date ?? '')
       if (opDate >= recentCutoffIso) {

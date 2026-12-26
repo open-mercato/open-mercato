@@ -218,7 +218,7 @@ export function resolveRegistrationCount(
   primaryClaimCount: number,
 ): number {
   if (primaryClaimCount <= 0) return 0
-  return Math.max(3, Math.round(primaryClaimCount * profile.registrationRatio))
+  return Math.max(profile.minRegistrations, Math.round(primaryClaimCount * profile.registrationRatio))
 }
 
 export function primaryClaimIdForIndex(

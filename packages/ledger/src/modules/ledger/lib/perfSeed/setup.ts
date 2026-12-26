@@ -14,7 +14,6 @@ import {
 import type { LedgerNormalBalance } from '../../data/entities'
 import { DEFAULT_CHART_OF_ACCOUNTS_PL } from '../defaultChartOfAccounts'
 import { monthRanges } from '../fiscalPeriodRanges'
-import { seedPolishAccountGroups } from '../seeds'
 import { EXTRA_ACCOUNT_TYPE_NUMBERS } from './profile'
 import type {
   AccountGroupRef,
@@ -49,6 +48,7 @@ type RawCurrencyRow = {
   decimal_places: number
   is_base: boolean
   is_active: boolean
+  deleted_at: Date | string | null
 }
 
 type RawAccountGroupRow = {
@@ -325,16 +325,15 @@ async function ensureCurrencies(
   now: Date,
 ): Promise<{ baseCurrency: CurrencyRef; foreignCurrency: CurrencyRef }> {
   const existingResult = await sql<RawCurrencyRow>`
-    select id::text as id, code, name, decimal_places, is_base, is_active
+    select id::text as id, code, name, decimal_places, is_base, is_active, deleted_at
     from currencies
     where tenant_id = ${scope.tenantId}
       and organization_id = ${scope.organizationId}
-      and deleted_at is null
     order by code asc
   `.execute(db)
 
   const existing = existingResult.rows
-  const liveBases = existing.filter((row) => row.is_base && row.is_active)
+  const liveBases = existing.filter((row) => row.deleted_at == null && row.is_base && row.is_active)
   if (liveBases.length > 1) {
     throw new Error(
       `Organization ${scope.organizationId} has ${liveBases.length} active base currencies; ledger requires exactly one base currency.`,
@@ -358,7 +357,7 @@ async function ensureCurrencies(
     if (existingPln) {
       await sql`
         update currencies
-        set is_base = true, is_active = true, updated_at = ${now}
+        set is_base = true, is_active = true, deleted_at = null, updated_at = ${now}
         where id = ${existingPln.id}
           and tenant_id = ${scope.tenantId}
           and organization_id = ${scope.organizationId}
@@ -411,10 +410,10 @@ async function ensureCurrencies(
   const existingForeign = byCode.get(foreignCode)
   let foreignCurrency: CurrencyRef
   if (existingForeign) {
-    if (!existingForeign.is_active) {
+    if (!existingForeign.is_active || existingForeign.deleted_at != null) {
       await sql`
         update currencies
-        set is_active = true, updated_at = ${now}
+        set is_active = true, deleted_at = null, updated_at = ${now}
         where id = ${existingForeign.id}
           and tenant_id = ${scope.tenantId}
           and organization_id = ${scope.organizationId}
@@ -541,7 +540,6 @@ export async function ensureLedgerPerfSetup(input: {
   now: Date
 }): Promise<SetupResult> {
   const {
-    em,
     db,
     scope,
     namespace,
@@ -559,7 +557,20 @@ export async function ensureLedgerPerfSetup(input: {
 
   const { baseCurrency, foreignCurrency } = await ensureCurrencies(db, scope, namespace, now)
 
-  await seedPolishAccountGroups(em, scope)
+  await insertRows(
+    db,
+    'ledger_account_groups',
+    PL_DEFAULT_GROUPS.map((group) => ({
+      id: seedRecordId(namespace, 'account-group', 'PL', group.code),
+      organization_id: scope.organizationId,
+      tenant_id: scope.tenantId,
+      jurisdiction: 'PL',
+      code: group.code,
+      name: group.name,
+      created_at: now,
+    })),
+    { onConflict: { columns: ['organization_id', 'tenant_id', 'jurisdiction', 'code'] } },
+  )
   const groupResult = await sql<RawAccountGroupRow>`
     select id::text as id, jurisdiction, code, name
     from ledger_account_groups

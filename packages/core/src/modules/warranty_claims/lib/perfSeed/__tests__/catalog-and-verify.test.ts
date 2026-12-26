@@ -23,7 +23,7 @@ import {
 } from '../generator'
 import { createSyntheticUpstreamData } from '../links'
 import { PERF_V1_PROFILE } from '../profile'
-import { buildPlaceholderRefs } from '../setup'
+import { buildPlaceholderRefs, ensurePerfSetup } from '../setup'
 import { emptyManifestCounts, type GeneratorContext, type ManifestCounts } from '../types'
 import { compareCounts, sampleIndices, verifySeed } from '../verify'
 
@@ -309,6 +309,154 @@ describe('warranty_claims perfSeed catalog, manifest, and verify', () => {
     expect(catalog.searchTerms.prefix).not.toContain('NDS-DRV')
     if (catalog.vendorRecoveryClaims.ids.length === 0) {
       expect(catalog.searchTerms.prefix).not.toContain('VRC-PERF-0000')
+    }
+  })
+
+  it('verifySeed accepts PostgreSQL-reordered jsonb keys and rejects null for zero numeric fields', async () => {
+    const ctx = makeCtx(0.05)
+    const refBatch = buildReferenceBatch(ctx)
+    const regBatch = buildRegistrationBatch(ctx, 0, ctx.registrationCount)
+    const claimBatch = buildClaimBatch(ctx, 0, ctx.primaryClaimCount)
+
+    const expected: ManifestCounts = {
+      ...emptyManifestCounts(),
+      settings: 1,
+      sequences: 4,
+      vendorPolicies: refBatch.rows.warranty_claim_vendor_policies.length,
+      troubleshootingGuides: refBatch.rows.warranty_claim_troubleshooting_guides.length,
+      registrations: regBatch.rows.warranty_claim_registrations.length,
+      claims: claimBatch.rows.warranty_claims.length,
+      claimLines: claimBatch.rows.warranty_claim_lines.length,
+      claimEvents: claimBatch.rows.warranty_claim_events.length,
+      slaSignals: claimBatch.rows.warranty_claim_sla_signals.length,
+      returnLabelOperations: claimBatch.rows.warranty_claim_return_label_operations.length,
+    }
+    const baseline = emptyManifestCounts()
+    ;(countScopedRows as jest.Mock).mockImplementation(async (_db: unknown, table: string) => {
+      switch (table) {
+        case 'warranty_claim_settings': return 1
+        case 'warranty_claim_sequences': return 4
+        case 'warranty_claim_vendor_policies': return expected.vendorPolicies
+        case 'warranty_claim_troubleshooting_guides': return expected.troubleshootingGuides
+        case 'warranty_claim_registrations': return expected.registrations
+        case 'warranty_claims': return expected.claims
+        case 'warranty_claim_lines': return expected.claimLines
+        case 'warranty_claim_events': return expected.claimEvents
+        case 'warranty_claim_sla_signals': return expected.slaSignals
+        case 'warranty_claim_return_label_operations': return expected.returnLabelOperations
+        default: return 0
+      }
+    })
+
+    const reorderJson = (raw: unknown): unknown => {
+      if (typeof raw !== 'string') return raw
+      const parsed = JSON.parse(raw) as unknown
+      const reverseKeys = (value: unknown): unknown => {
+        if (Array.isArray(value)) return value.map(reverseKeys)
+        if (value && typeof value === 'object') {
+          const entries = Object.entries(value as Record<string, unknown>).reverse()
+          return Object.fromEntries(entries.map(([key, val]) => [key, reverseKeys(val)]))
+        }
+        return value
+      }
+      return reverseKeys(parsed)
+    }
+
+    const toCamelObj = (row: Record<string, unknown>) => {
+      const out: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(row)) {
+        const camel = key.replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase())
+        out[camel] = value
+      }
+      return out
+    }
+
+    const setupFindMock = (corruptZeroCreditToNull: boolean) => {
+      ;(findWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === WarrantyClaim) return claimBatch.rows.warranty_claims.map(toCamelObj)
+        if (entity === WarrantyClaimLine) {
+          let corrupted = false
+          return claimBatch.rows.warranty_claim_lines.map((row) => {
+            const camel = toCamelObj(row)
+            const isZeroCredit = row.credit_amount === '0' || row.credit_amount === '0.0000'
+            if (corruptZeroCreditToNull && !corrupted && isZeroCredit) {
+              corrupted = true
+              camel.creditAmount = null
+            }
+            camel.assessmentPayload = reorderJson(row.assessment_payload)
+            return camel
+          })
+        }
+        if (entity === WarrantyClaimEvent) return claimBatch.rows.warranty_claim_events.map(toCamelObj)
+        if (entity === WarrantyClaimRegistration) return regBatch.rows.warranty_claim_registrations.map(toCamelObj)
+        if (entity === WarrantyVendorPolicy) return refBatch.rows.warranty_claim_vendor_policies.map(toCamelObj)
+        if (entity === WarrantyTroubleshootingGuide) {
+          return refBatch.rows.warranty_claim_troubleshooting_guides.map((row) => ({
+            ...toCamelObj(row),
+            steps: reorderJson(row.steps),
+          }))
+        }
+        return []
+      })
+    }
+
+    setupFindMock(false)
+    const reorderedResult = await verifySeed({
+      ctx,
+      db: {} as PerfSeedDb,
+      em: {} as EntityManager,
+      service: null,
+      expected,
+      baseline,
+    })
+    expect(reorderedResult.ok).toBe(true)
+    expect(reorderedResult.failures).toEqual([])
+
+    setupFindMock(true)
+    const nullZeroResult = await verifySeed({
+      ctx,
+      db: {} as PerfSeedDb,
+      em: {} as EntityManager,
+      service: null,
+      expected,
+      baseline,
+    })
+    expect(nullZeroResult.ok).toBe(false)
+    expect(nullZeroResult.failures.some((msg) => msg.includes('credit_amount'))).toBe(true)
+  })
+
+  it('ensurePerfSetup reads DB-generated sequence.id values after em.flush()', async () => {
+    const persisted: Array<Record<string, unknown>> = []
+    let counter = 0
+    const em = {
+      find: jest.fn(async () => []),
+      findOne: jest.fn(async () => null),
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+      persist: jest.fn((entity: Record<string, unknown>) => {
+        persisted.push(entity)
+      }),
+      flush: jest.fn(async () => {
+        for (const entity of persisted) {
+          if (!entity.id) {
+            counter += 1
+            entity.id = `00000000-0000-4000-8000-${String(counter).padStart(12, '0')}`
+          }
+        }
+      }),
+    } as unknown as EntityManager
+
+    const result = await ensurePerfSetup(
+      em,
+      SCOPE,
+      ['33333333-3333-4333-8333-333333333333'],
+      createSyntheticUpstreamData(),
+      new Date('2026-11-26T00:00:00.000Z'),
+    )
+    expect(result.createdSettings).toBe(1)
+    expect(result.createdSequences).toBe(CLAIM_TYPES.length)
+    expect(result.refs.settingsId).toMatch(/^00000000-0000-4000-8000-/)
+    for (const claimType of CLAIM_TYPES) {
+      expect(result.refs.sequenceIds[claimType]).toMatch(/^00000000-0000-4000-8000-/)
     }
   })
 })

@@ -88,6 +88,13 @@ export function rootMessageIdForThread(
   return seedRecordId(namespaceFor(input), 'message', threadIndex, 0)
 }
 
+export function emailWindowIdForThread(
+  input: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>,
+  threadIndex: number,
+): string {
+  return seedRecordId(namespaceFor(input), 'ext-email-window', threadIndex)
+}
+
 function emptyBatchRows(): Record<MessageSeedTable, SqlRow[]> {
   return {
     messages: [],
@@ -575,10 +582,16 @@ export function buildThreadBundle(ctx: GeneratorContext, threadIndex: number): T
     }
 
     if (plan.hasChannelInboxState) {
+      const recipientSet = new Set(messageRecipients)
+      const nonRecipientOwners = ctx.refs.owners.filter(
+        (ownerId) => ownerId !== plan.senderUserId && !recipientSet.has(ownerId),
+      )
+      const inboxOwnerPool =
+        nonRecipientOwners.length > 0 ? nonRecipientOwners : ctx.refs.owners
       const inboxUsers = pickDistinctRecipients(
-        ctx.refs.owners,
+        inboxOwnerPool,
         plan.senderUserId,
-        Math.min(2, ctx.refs.owners.length),
+        Math.min(2, inboxOwnerPool.length),
         rng,
       )
       for (let iIndex = 0; iIndex < inboxUsers.length; iIndex += 1) {

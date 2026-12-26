@@ -21,11 +21,11 @@ import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encrypt
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { PerfSeedDb } from '@open-mercato/shared/lib/perfSeed'
 import { Message, MessageExternalParticipant } from '../../../data/entities'
-import { buildBatch, parseAnchorDate } from '../generator'
+import { buildBatch, parseAnchorDate, planThread } from '../generator'
 import { PERF_PROFILES } from '../profile'
 import { batchCounts } from '../run'
 import { emptyManifestCounts, type GeneratorContext, type MessageSeedTable } from '../types'
-import { captureTableCounts, verifySeed } from '../verify'
+import { captureTableCounts, sampleThreadIndices, verifySeed } from '../verify'
 
 const SCOPE = {
   tenantId: '11111111-1111-4111-8111-111111111111',
@@ -236,5 +236,23 @@ describe('messages perfSeed verify', () => {
         line.includes('message_external_participants.email: stored as plaintext'),
       ),
     ).toBe(true)
+  })
+
+  it('sampleThreadIndices stratifies across channel modes and message types on Tiers XS/S/M/L', () => {
+    const ctx = makeCtx()
+    for (const tierCount of [250, 2_500, 15_000, 50_000]) {
+      const sampled = sampleThreadIndices(tierCount, 50)
+      expect(sampled).toHaveLength(50)
+      const plans = sampled.map((threadIndex) => planThread(ctx, threadIndex))
+      const channelModes = new Set(plans.map((plan) => plan.channelMode))
+      const messageTypes = new Set(plans.map((plan) => plan.messageType))
+      expect(channelModes.has('internal')).toBe(true)
+      expect(channelModes.has('internal_with_email')).toBe(true)
+      expect(channelModes.has('public_outbound')).toBe(true)
+      expect(channelModes.has('public_inbound_channel')).toBe(true)
+      expect(messageTypes.has('default')).toBe(true)
+      expect(messageTypes.has('messages.defaultWithObjects')).toBe(true)
+      expect(plans.some((plan) => plan.hasExternalParticipants)).toBe(true)
+    }
   })
 })

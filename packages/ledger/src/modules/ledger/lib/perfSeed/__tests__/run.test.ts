@@ -50,16 +50,21 @@ jest.mock('../setup', () => {
   }
 })
 
-jest.mock('../links', () => ({
-  loadLedgerLinkedRefs: (...args: unknown[]) => mockLoadLinkedRefs(...args),
-}))
+jest.mock('../links', () => {
+  const actual = jest.requireActual('../links')
+  return {
+    ...actual,
+    loadLedgerLinkedRefs: (...args: unknown[]) => mockLoadLinkedRefs(...args),
+  }
+})
 
 jest.mock('../verify', () => ({
   captureLedgerTableCounts: (...args: unknown[]) => mockCaptureCounts(...args),
   verifyLedgerSeed: (...args: unknown[]) => mockVerifySeed(...args),
 }))
 
-import { ledgerNamespace } from '../generator'
+import { buildJournalEntryForIndex, ledgerNamespace } from '../generator'
+import { LinkedSalesUsageError } from '../links'
 import { LEDGER_PERF_PROFILES, resolveCostCenterCount, resolveExtraAccountCount } from '../profile'
 import { runPerfSeed } from '../run'
 import { buildPlaceholderRefs } from '../setup'
@@ -426,6 +431,97 @@ describe('ledger perfSeed run orchestration', () => {
       expect(errLines.some((line) => line.includes('sales_invoice_line_revenue_accounts:sales_invoice_line_id'))).toBe(true)
     } finally {
       await rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('classifies LinkedSalesUsageError as usage (2) and operational DB errors from loadLedgerLinkedRefs as resumable with telemetry', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'ledger-seed-link-err-'))
+    try {
+      const { container } = makeFakeContainer()
+      const errLines: string[] = []
+
+      mockLoadLinkedRefs.mockRejectedValueOnce(new LinkedSalesUsageError('sales_invoices table missing'))
+      const usageExit = await runPerfSeed(
+        [
+          '--tenant', TENANT_ID,
+          '--org', ORG_ID,
+          '--tier', 'XS',
+          '--scale', '0.1',
+          '--anchor', ANCHOR_ISO,
+          '--link-existing',
+          '--out', tmpDir,
+        ],
+        {
+          createContainer: async () => container,
+          writeLine: () => {},
+          writeError: (line) => errLines.push(line),
+        },
+      )
+      expect(usageExit).toBe(SEED_PERF_EXIT.usage)
+      expect(mockReportTelemetryError).not.toHaveBeenCalled()
+
+      mockLoadLinkedRefs.mockRejectedValueOnce(new Error('ECONNRESET'))
+      const operationalExit = await runPerfSeed(
+        [
+          '--tenant', TENANT_ID,
+          '--org', ORG_ID,
+          '--tier', 'XS',
+          '--scale', '0.1',
+          '--anchor', ANCHOR_ISO,
+          '--link-existing',
+          '--out', tmpDir,
+        ],
+        {
+          createContainer: async () => container,
+          writeLine: () => {},
+          writeError: (line) => errLines.push(line),
+        },
+      )
+      expect(operationalExit).toBe(SEED_PERF_EXIT.resumable)
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'ECONNRESET' }),
+        expect.objectContaining({ code: 'ledger.perf_seed_setup_failed' }),
+      )
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('stamps identical posted_at/created_at on journal_entries and child postings/dimensions', () => {
+    const profile = LEDGER_PERF_PROFILES['perf-v1']
+    const ns = ledgerNamespace({ profile, seed: 42, scope: { tenantId: TENANT_ID, organizationId: ORG_ID } })
+    const refs = buildPlaceholderRefs({
+      namespace: ns,
+      profile,
+      anchor: parseAnchorDate(ANCHOR_ISO),
+      owners: [],
+      extraAccountCount: resolveExtraAccountCount(profile, 'XS', 0.1),
+      costCenterCount: resolveCostCenterCount(profile, 'XS', 0.1),
+    })
+    const ctx = {
+      profile,
+      tier: 'XS' as const,
+      seed: 42,
+      anchor: parseAnchorDate(ANCHOR_ISO),
+      anchorIso: ANCHOR_ISO,
+      scale: 0.1,
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      namespace: ns,
+      scopeTag: 'test',
+      journalEntryCount: 20,
+      idempotencyReceiptCount: 4,
+      refs,
+    }
+    for (let index = 0; index < 10; index += 1) {
+      const built = buildJournalEntryForIndex(ctx, index)
+      const parentPostedAt = built.entry.posted_at as Date
+      for (const posting of built.invoicePostings) {
+        expect((posting.posted_at as Date).getTime()).toBe(parentPostedAt.getTime())
+        expect((posting.created_at as Date).getTime()).toBe(parentPostedAt.getTime())
+      }
+      for (const dim of built.dimensions) {
+        expect((dim.created_at as Date).getTime()).toBe(parentPostedAt.getTime())
+      }
     }
   })
 

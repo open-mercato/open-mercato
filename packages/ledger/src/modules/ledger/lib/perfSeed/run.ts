@@ -46,7 +46,7 @@ import {
   journalEntryIdForIndex,
   ledgerNamespace,
 } from './generator'
-import { loadLedgerLinkedRefs } from './links'
+import { loadLedgerLinkedRefs, LinkedSalesUsageError } from './links'
 import {
   LEDGER_SEED_PERF_USAGE,
   parseLedgerSeedPerfOptions,
@@ -76,6 +76,7 @@ import {
   LEDGER_JSON_COLUMNS,
   LEDGER_SUITE,
   type GeneratedJournalBatch,
+  type GeneratedReceiptBatch,
   type LedgerGeneratorContext,
   type LedgerManifestCounts,
   type LedgerPerfProfile,
@@ -241,10 +242,10 @@ function identityFor(
 async function runDryRun(
   options: LedgerSeedPerfOptions,
   profile: LedgerPerfProfile,
+  owners: readonly string[],
   deps: LedgerPerfSeedDeps,
 ): Promise<number> {
   const scope: SeedScope = { tenantId: options.tenantId, organizationId: options.organizationId }
-  const owners = options.ownersFile ? await readOwnersFile(options.ownersFile) : []
   const namespace = ledgerNamespace({ profile, seed: options.seed, scope })
   const anchor = parseAnchorDate(options.anchor)
   const journalEntryCount = resolveJournalEntryCount(profile, options.tier, options.scale)
@@ -323,7 +324,7 @@ async function insertJournalBatch(
   })
 }
 
-async function insertReceiptBatch(db: PerfSeedDb, rows: GeneratedJournalBatch['rows']['journal_entries']): Promise<void> {
+async function insertReceiptBatch(db: PerfSeedDb, rows: GeneratedReceiptBatch['rows']): Promise<void> {
   if (!rows.length) return
   await db.transaction().execute(async (trx) => {
     await insertRows(trx, 'ledger_idempotency_receipts', rows, { onConflict: { columns: ['id'] } })
@@ -342,15 +343,6 @@ export async function runPerfSeed(argv: readonly string[], deps: LedgerPerfSeedD
   const options = parsed.options
   const profile = LEDGER_PERF_PROFILES[options.profile]
 
-  if (options.dryRun) {
-    try {
-      return await runDryRun(options, profile, deps)
-    } catch (error) {
-      deps.writeError(`[ledger:seed-perf] dry run failed: ${errorMessage(error)}`)
-      return SEED_PERF_EXIT.usage
-    }
-  }
-
   let owners: string[] = []
   if (options.ownersFile) {
     try {
@@ -358,6 +350,19 @@ export async function runPerfSeed(argv: readonly string[], deps: LedgerPerfSeedD
     } catch (error) {
       deps.writeError(`[ledger:seed-perf] cannot read --owners-file: ${errorMessage(error)}`)
       return SEED_PERF_EXIT.usage
+    }
+  }
+
+  if (options.dryRun) {
+    try {
+      return await runDryRun(options, profile, owners, deps)
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: LEDGER_SUITE,
+        code: 'ledger.perf_seed_dry_run_failed',
+      })
+      deps.writeError(`[ledger:seed-perf] dry run failed: ${errorMessage(error)}`)
+      return SEED_PERF_EXIT.resumable
     }
   }
 
@@ -504,8 +509,11 @@ async function runDatabaseSeed(input: {
         cwd,
       })
     } catch (error) {
-      deps.writeError(`[ledger:seed-perf] ${errorMessage(error)}`)
-      return SEED_PERF_EXIT.usage
+      if (error instanceof LinkedSalesUsageError) {
+        deps.writeError(`[ledger:seed-perf] ${errorMessage(error)}`)
+        return SEED_PERF_EXIT.usage
+      }
+      throw error
     }
 
     if (decision.kind === 'fresh') {

@@ -24,7 +24,6 @@ import {
   type SqlRow,
 } from '@open-mercato/shared/lib/perfSeed'
 import type { JournalEntryType } from '../../data/entities'
-import { DIMENSION_TYPES, DIMENSION_WRITERS, type DimensionWriter } from '../../../ledger_dimensions/data/validators'
 import { canonicalRequestDigest, hashIdempotencyKey, type IdempotentOperation } from '../idempotency'
 import {
   CONTRACTOR_PREFIXES,
@@ -33,8 +32,11 @@ import {
   FX_RATE_TABLE,
   JOURNAL_ENTRY_CYCLE_LENGTH,
   JOURNAL_ENTRY_SCENARIO_BY_SLOT,
+  LEDGER_DIMENSION_TYPES,
+  LEDGER_DIMENSION_WRITERS,
   REVENUE_DESCRIPTIONS,
   type JournalEntryScenario,
+  type LedgerDimensionWriter,
 } from './profile'
 import {
   LEDGER_SUITE,
@@ -159,12 +161,12 @@ export function assertBalancedEntryLines(
   return { totalDebit, totalCredit }
 }
 
-type AccountIndex = {
+export type AccountIndex = {
   byNumber: Map<string, AccountRef>
   byTypeNumber: Map<string, AccountRef[]>
 }
 
-function buildAccountIndex(accounts: readonly AccountRef[]): AccountIndex {
+export function buildAccountIndex(accounts: readonly AccountRef[]): AccountIndex {
   const byNumber = new Map<string, AccountRef>()
   const byTypeNumber = new Map<string, AccountRef[]>()
   for (const account of accounts) {
@@ -462,7 +464,7 @@ function buildLineRow(input: {
 function buildDimensionRows(input: {
   ctx: LedgerGeneratorContext
   lineId: string
-  writer: DimensionWriter
+  writer: LedgerDimensionWriter
   rng: Rng
   createdAt: Date
   tagCount: number
@@ -476,9 +478,9 @@ function buildDimensionRows(input: {
     () => input.rng.int(0, input.ctx.refs.costCenterIds.length - 1),
   )
   return indices.map((ccIndex, ordinal) => ({
-    id: seedRecordId(input.ctx.namespace, 'line-dimension', input.lineId, DIMENSION_TYPES[0], ordinal),
+    id: seedRecordId(input.ctx.namespace, 'line-dimension', input.lineId, LEDGER_DIMENSION_TYPES[0], ordinal),
     journal_entry_line_id: input.lineId,
-    dimension_type: DIMENSION_TYPES[0],
+    dimension_type: LEDGER_DIMENSION_TYPES[0],
     dimension_id: input.ctx.refs.costCenterIds[ccIndex],
     writer: input.writer,
     tenant_id: input.ctx.scope.tenantId,
@@ -609,6 +611,7 @@ export function buildJournalEntryForIndex(
   let headerExchangeRate: string | null = null
   let referenceType: string | null = null
   let referenceId: string | null = null
+  let entryPostedAt: Date | null = null
 
   if (scenario === 'opening_balance') {
     documentType = 'BO'
@@ -749,7 +752,7 @@ export function buildJournalEntryForIndex(
       }
     }
 
-    const postedAtForInvoice = buildPostedAt(operationDate, rng)
+    entryPostedAt = buildPostedAt(operationDate, rng)
     if (postedInvoiceId && ctx.refs.optionalTables.invoiceGlPostings) {
       invoicePostings.push({
         id: seedRecordId(ctx.namespace, 'sales-invoice-gl-posting', postedInvoiceId),
@@ -758,8 +761,8 @@ export function buildJournalEntryForIndex(
         sales_invoice_id: postedInvoiceId,
         journal_entry_id: entryId,
         contractor_id: postedContractorId,
-        posted_at: postedAtForInvoice,
-        created_at: postedAtForInvoice,
+        posted_at: entryPostedAt,
+        created_at: entryPostedAt,
       })
     }
 
@@ -778,7 +781,7 @@ export function buildJournalEntryForIndex(
           tenant_id: ctx.scope.tenantId,
           sales_invoice_line_id: salesInvoiceLineId,
           account_id: accountId,
-          created_at: postedAtForInvoice,
+          created_at: entryPostedAt,
         })
       }
     }
@@ -813,14 +816,14 @@ export function buildJournalEntryForIndex(
       contractorSnapshot: snapshot,
     })
 
-    const postedAtForDim = buildPostedAt(operationDate, rng)
+    entryPostedAt = buildPostedAt(operationDate, rng)
     dimensions.push(
       ...buildDimensionRows({
         ctx,
         lineId: expenseLineId,
-        writer: DIMENSION_WRITERS[0],
+        writer: LEDGER_DIMENSION_WRITERS[0],
         rng,
-        createdAt: postedAtForDim,
+        createdAt: entryPostedAt,
         tagCount: 1 + (entryIndex % 2),
       }),
     )
@@ -868,7 +871,7 @@ export function buildJournalEntryForIndex(
     const opsAccount = requireAccount(accounts, '500-1', '500')
     const adminAccount = requireAccount(accounts, '550-1', '550')
     const clearingAccount = requireAccount(accounts, '490-1', '490')
-    const postedAtForDim = buildPostedAt(operationDate, rng)
+    entryPostedAt = buildPostedAt(operationDate, rng)
 
     let nextOrd = 0
     if (isPositiveMoney(opsCost)) {
@@ -877,9 +880,9 @@ export function buildJournalEntryForIndex(
         ...buildDimensionRows({
           ctx,
           lineId: opsLineId,
-          writer: DIMENSION_WRITERS[0],
+          writer: LEDGER_DIMENSION_WRITERS[0],
           rng,
-          createdAt: postedAtForDim,
+          createdAt: entryPostedAt,
           tagCount: 1,
         }),
       )
@@ -891,9 +894,9 @@ export function buildJournalEntryForIndex(
         ...buildDimensionRows({
           ctx,
           lineId: adminLineId,
-          writer: DIMENSION_WRITERS[0],
+          writer: LEDGER_DIMENSION_WRITERS[0],
           rng,
-          createdAt: postedAtForDim,
+          createdAt: entryPostedAt,
           tagCount: 1,
         }),
       )
@@ -908,7 +911,7 @@ export function buildJournalEntryForIndex(
     const depAmount = moneyFromMinorUnits(rng.int(150_00, 12_500_00), baseCurrency)
     const depExpenseAccount = requireAccount(accounts, '400-1', '400')
     const accDepAccount = requireAccount(accounts, '070-1', '070')
-    const postedAtForDim = buildPostedAt(operationDate, rng)
+    entryPostedAt = buildPostedAt(operationDate, rng)
 
     const depLineId = addLine(0, { accountId: depExpenseAccount.id, debit: depAmount, credit: zeroBase })
     addLine(1, { accountId: accDepAccount.id, debit: zeroBase, credit: depAmount })
@@ -917,9 +920,9 @@ export function buildJournalEntryForIndex(
       ...buildDimensionRows({
         ctx,
         lineId: depLineId,
-        writer: DIMENSION_WRITERS[1],
+        writer: LEDGER_DIMENSION_WRITERS[1],
         rng,
-        createdAt: postedAtForDim,
+        createdAt: entryPostedAt,
         tagCount: 1,
       }),
     )
@@ -942,7 +945,7 @@ export function buildJournalEntryForIndex(
     const socialAccount = requireAccount(accounts, '405-1', '405')
     const salaryPayableAccount = requireAccount(accounts, '230-1', '230')
     const zusAccount = requireAccount(accounts, '225-1', '225')
-    const postedAtForDim = buildPostedAt(operationDate, rng)
+    entryPostedAt = buildPostedAt(operationDate, rng)
 
     const wageLineId = addLine(0, { accountId: wagesAccount.id, debit: grossWages, credit: zeroBase })
     addLine(1, { accountId: socialAccount.id, debit: socialContrib, credit: zeroBase })
@@ -953,16 +956,16 @@ export function buildJournalEntryForIndex(
       ...buildDimensionRows({
         ctx,
         lineId: wageLineId,
-        writer: DIMENSION_WRITERS[0],
+        writer: LEDGER_DIMENSION_WRITERS[0],
         rng,
-        createdAt: postedAtForDim,
+        createdAt: entryPostedAt,
         tagCount: 1,
       }),
     )
   }
 
   assertBalancedEntryLines(lines, baseCurrency)
-  const postedAt = buildPostedAt(operationDate, rng)
+  const postedAt = entryPostedAt ?? buildPostedAt(operationDate, rng)
 
   return {
     entry: {

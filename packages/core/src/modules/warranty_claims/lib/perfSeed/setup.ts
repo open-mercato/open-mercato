@@ -164,7 +164,7 @@ export async function ensurePerfSetup(
   }
 
   let createdSequences = 0
-  const sequenceIds = {} as Record<WarrantyClaimType, string>
+  const sequenceByType = new Map<WarrantyClaimType, WarrantyClaimSequence>()
   for (const claimType of CLAIM_TYPES) {
     let sequence = await em.findOne(WarrantyClaimSequence, {
       tenantId: scope.tenantId,
@@ -183,10 +183,19 @@ export async function ensurePerfSetup(
       em.persist(sequence)
       createdSequences += 1
     }
-    sequenceIds[claimType] = sequence.id
+    sequenceByType.set(claimType, sequence)
   }
 
   await em.flush()
+
+  const sequenceIds = {} as Record<WarrantyClaimType, string>
+  for (const claimType of CLAIM_TYPES) {
+    const sequence = sequenceByType.get(claimType)
+    if (!sequence?.id) {
+      throw new Error(`WarrantyClaimSequence id missing after flush for claimType=${claimType}`)
+    }
+    sequenceIds[claimType] = sequence.id
+  }
 
   return {
     refs: {

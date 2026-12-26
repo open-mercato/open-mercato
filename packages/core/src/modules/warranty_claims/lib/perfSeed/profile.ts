@@ -329,7 +329,7 @@ export const PERF_V1_PROFILE: WarrantyClaimsPerfProfile = {
     L: 100_000,
   },
   registrationRatio: 0.4,
-  minRegistrations: 12,
+  minRegistrations: 3,
   catalogArrayCap: 500,
   currencies: [
     { code: 'USD', decimalPlaces: 2 },

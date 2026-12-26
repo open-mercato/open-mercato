@@ -9,6 +9,7 @@ import {
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createMoney, moneyEquals } from '@open-mercato/shared/lib/money'
 import {
+  canonicalJson,
   countByColumnValues,
   countScopedRows,
   selectRowsByIds,
@@ -67,7 +68,7 @@ export function sampleIndices(
     const candidate = bucketStart + delta < bucketEnd ? bucketStart + delta : bucketStart
     indices.add(candidate)
   }
-  return Array.from(indices).sort((a, b) => a - b)
+  return Array.from(indices).sort((left, right) => left - right)
 }
 
 const SETUP_KEYS = new Set<ManifestCountKey>([
@@ -122,14 +123,14 @@ function normalizeComparable(value: unknown): string {
     const trimmed = value.trim()
     if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
       try {
-        return JSON.stringify(JSON.parse(trimmed))
+        return canonicalJson(JSON.parse(trimmed))
       } catch {
         return value
       }
     }
     return value
   }
-  if (typeof value === 'object') return JSON.stringify(value)
+  if (typeof value === 'object') return canonicalJson(value)
   return String(value)
 }
 
@@ -397,7 +398,7 @@ export async function verifyLedgerSeed(input: {
         em,
         FiscalPeriod,
         {
-          id: { $in: sampledPeriods.map((p) => p.id) },
+          id: { $in: sampledPeriods.map((period) => period.id) },
           tenantId: ctx.scope.tenantId,
           organizationId: ctx.scope.organizationId,
           deletedAt: null,
@@ -416,7 +417,7 @@ export async function verifyLedgerSeed(input: {
         em,
         LedgerAccount,
         {
-          id: { $in: sampledAccounts.map((a) => a.id) },
+          id: { $in: sampledAccounts.map((account) => account.id) },
           tenantId: ctx.scope.tenantId,
           organizationId: ctx.scope.organizationId,
           deletedAt: null,
@@ -434,7 +435,7 @@ export async function verifyLedgerSeed(input: {
         em,
         LedgerIdempotencyReceipt,
         {
-          id: { $in: expectedReceipts.map((r) => String(r.id)) },
+          id: { $in: expectedReceipts.map((receipt) => String(receipt.id)) },
           tenantId: ctx.scope.tenantId,
           organizationId: ctx.scope.organizationId,
         },

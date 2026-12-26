@@ -39,17 +39,37 @@ export type CountComparison = {
 }
 
 export const VERIFY_SAMPLE_SIZE = 50
+const VERIFY_STRATIFICATION_CYCLE = 240
 
 export function sampleThreadIndices(
   threadCount: number,
   size: number = VERIFY_SAMPLE_SIZE,
 ): number[] {
-  const indices = new Set<number>()
+  if (threadCount <= 0 || size <= 0) return []
   const total = Math.min(size, threadCount)
-  for (let position = 0; position < total; position += 1) {
-    indices.add(Math.floor((position * threadCount) / total))
+  if (total === threadCount) {
+    return Array.from({ length: threadCount }, (_, index) => index)
   }
-  return Array.from(indices)
+  const indices = new Set<number>()
+  for (let position = 0; position < total; position += 1) {
+    const bucketStart = Math.floor((position * threadCount) / total)
+    const bucketEnd = Math.max(bucketStart + 1, Math.floor(((position + 1) * threadCount) / total))
+    const bucketWidth = bucketEnd - bucketStart
+    const effectiveCycle =
+      bucketWidth >= VERIFY_STRATIFICATION_CYCLE
+        ? VERIFY_STRATIFICATION_CYCLE
+        : bucketWidth >= 40
+          ? 40
+          : bucketWidth
+    const desiredResidue = position % effectiveCycle
+    const delta = (desiredResidue - (bucketStart % effectiveCycle) + effectiveCycle) % effectiveCycle
+    const candidate =
+      delta < bucketWidth
+        ? bucketStart + delta
+        : bucketStart + (position % bucketWidth)
+    indices.add(candidate)
+  }
+  return Array.from(indices).sort((left, right) => left - right)
 }
 
 export function compareCounts(

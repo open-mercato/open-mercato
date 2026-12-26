@@ -15,6 +15,10 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { inspectTenantEncryptionSecret } from '@open-mercato/shared/lib/encryption/keyPolicy'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { createSeedNamespace, seedRecordId } from '@open-mercato/shared/lib/perfSeed'
+import { PERF_PROFILES } from '../lib/perfSeed/profile'
+import { resolveThreadCount, rootMessageIdForThread } from '../lib/perfSeed/generator'
+import { MESSAGE_SEED_SUITE } from '../lib/perfSeed/types'
 
 export const integrationMeta = {
   dependsOnModules: ['messages', 'auth', 'directory', 'entities'],
@@ -85,8 +89,6 @@ test('messages seed-perf enforces tenant scope, encrypts text and jsonb at rest,
   const foreignTenantId = randomUUID()
   const foreignUserId = randomUUID()
   let organizationId: string | null = null
-  let preExistingRecipientDayIds: string[] = []
-  let preExistingEmailWindowIds: string[] = []
 
   try {
     organizationId = await createOrganizationFixture(request, token, {
@@ -147,19 +149,6 @@ test('messages seed-perf enforces tenant scope, encrypts text and jsonb at rest,
       })
 
     await withClient(async (client) => {
-      preExistingRecipientDayIds = (
-        await client.query<{ id: string }>(
-          'select id from message_external_recipient_days where tenant_id = $1',
-          [tenantId],
-        )
-      ).rows.map((row) => row.id)
-      preExistingEmailWindowIds = (
-        await client.query<{ id: string }>(
-          'select id from message_external_email_windows where tenant_id = $1',
-          [tenantId],
-        )
-      ).rows.map((row) => row.id)
-
       await client.query(
         'insert into tenants (id, name, created_at, updated_at) values ($1, $2, now(), now())',
         [foreignTenantId, `Messages perf seed control ${suffix}`],
@@ -303,26 +292,34 @@ test('messages seed-perf enforces tenant scope, encrypts text and jsonb at rest,
             'delete from messages where tenant_id = $1 and organization_id = $2',
             [tenantId, organizationId],
           )
-        }
-        if (preExistingRecipientDayIds.length > 0) {
+
+          const scope = { tenantId, organizationId }
+          const perfProfile = PERF_PROFILES['perf-v1']
+          const namespace = createSeedNamespace({
+            suite: MESSAGE_SEED_SUITE,
+            profile: perfProfile.id,
+            seed: 42,
+            scope,
+          })
+          const threadCount = resolveThreadCount(perfProfile, 'XS', 0.05)
+          const recipientDayIds: string[] = []
+          const emailWindowIds: string[] = []
+          for (let threadIndex = 0; threadIndex < threadCount; threadIndex += 1) {
+            const rootMsgId = rootMessageIdForThread(
+              { profile: perfProfile, seed: 42, scope },
+              threadIndex,
+            )
+            recipientDayIds.push(seedRecordId(namespace, 'ext-recipient-day', rootMsgId))
+            emailWindowIds.push(seedRecordId(namespace, 'ext-email-window', threadIndex))
+          }
           await client.query(
-            'delete from message_external_recipient_days where tenant_id = $1 and not (id = any($2::uuid[]))',
-            [tenantId, preExistingRecipientDayIds],
+            'delete from message_external_recipient_days where tenant_id = $1 and id = any($2::uuid[])',
+            [tenantId, recipientDayIds],
           )
-        } else {
-          await client.query('delete from message_external_recipient_days where tenant_id = $1', [
-            tenantId,
-          ])
-        }
-        if (preExistingEmailWindowIds.length > 0) {
           await client.query(
-            'delete from message_external_email_windows where tenant_id = $1 and not (id = any($2::uuid[]))',
-            [tenantId, preExistingEmailWindowIds],
+            'delete from message_external_email_windows where tenant_id = $1 and id = any($2::uuid[])',
+            [tenantId, emailWindowIds],
           )
-        } else {
-          await client.query('delete from message_external_email_windows where tenant_id = $1', [
-            tenantId,
-          ])
         }
         await client.query('delete from users where id = $1 and tenant_id = $2', [
           foreignUserId,

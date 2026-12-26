@@ -216,10 +216,10 @@ function identityFor(
 async function runDryRun(
   options: WarrantyClaimsSeedPerfOptions,
   profile: WarrantyClaimsPerfProfile,
+  owners: readonly string[],
   deps: PerfSeedDeps,
 ): Promise<number> {
   const scope: SeedScope = { tenantId: options.tenantId, organizationId: options.organizationId }
-  const owners = options.ownersFile ? await readOwnersFile(options.ownersFile) : []
   const linked = createSyntheticUpstreamData()
   const namespace = idNamespace({ profile, seed: options.seed, scope })
   const primaryClaimCount = resolvePrimaryClaimCount(profile, options.tier, options.scale)
@@ -325,15 +325,6 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
     return SEED_PERF_EXIT.usage
   }
 
-  if (options.dryRun) {
-    try {
-      return await runDryRun(options, profile, deps)
-    } catch (error) {
-      deps.writeError(`[warranty_claims:seed-perf] dry run failed: ${errorMessage(error)}`)
-      return SEED_PERF_EXIT.usage
-    }
-  }
-
   let owners: string[] = []
   if (options.ownersFile) {
     try {
@@ -341,6 +332,19 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
     } catch (error) {
       deps.writeError(`[warranty_claims:seed-perf] cannot read --owners-file: ${errorMessage(error)}`)
       return SEED_PERF_EXIT.usage
+    }
+  }
+
+  if (options.dryRun) {
+    try {
+      return await runDryRun(options, profile, owners, deps)
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: WARRANTY_CLAIMS_PERF_SUITE,
+        code: 'warranty_claims.perf_seed_dry_run_failed',
+      })
+      deps.writeError(`[warranty_claims:seed-perf] dry run failed: ${errorMessage(error)}`)
+      return SEED_PERF_EXIT.resumable
     }
   }
 

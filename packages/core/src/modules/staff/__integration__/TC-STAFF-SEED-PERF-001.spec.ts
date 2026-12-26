@@ -111,8 +111,13 @@ test('TC-STAFF-SEED-PERF-001: staff seed-perf validates tenant scope, encrypts t
 
     const readLeaveRequests = () =>
       withClient(async (client) =>
-        (await client.query<{ id: string; note: string | null; unavailability_reason_value: string | null }>(
-          'select id, note, unavailability_reason_value from staff_leave_requests where tenant_id = $1 and organization_id = $2 order by id',
+        (await client.query<{
+          id: string
+          note: string | null
+          decision_comment: string | null
+          unavailability_reason_value: string | null
+        }>(
+          'select id, note, decision_comment, unavailability_reason_value from staff_leave_requests where tenant_id = $1 and organization_id = $2 order by id',
           [tenantId, organizationId],
         )).rows,
       )
@@ -169,8 +174,14 @@ test('TC-STAFF-SEED-PERF-001: staff seed-perf validates tenant scope, encrypts t
         (row) =>
           typeof row.note === 'string'
           && isEncryptedPayloadShape(row.note)
+          && (row.decision_comment === null || isEncryptedPayloadShape(row.decision_comment))
           && typeof row.unavailability_reason_value === 'string'
           && isEncryptedPayloadShape(row.unavailability_reason_value),
+      ),
+    ).toBe(true)
+    expect(
+      seededLeaves.some(
+        (row) => typeof row.decision_comment === 'string' && isEncryptedPayloadShape(row.decision_comment),
       ),
     ).toBe(true)
 

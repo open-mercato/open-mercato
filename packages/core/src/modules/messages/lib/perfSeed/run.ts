@@ -34,7 +34,12 @@ import {
 } from '@open-mercato/shared/lib/perfSeed'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildCatalog, buildManifest } from './catalog'
-import { buildBatch, resolveThreadCount, rootMessageIdForThread } from './generator'
+import {
+  buildBatch,
+  emailWindowIdForThread,
+  resolveThreadCount,
+  rootMessageIdForThread,
+} from './generator'
 import {
   parseSeedPerfOptions,
   readOwnersFile,
@@ -162,13 +167,12 @@ function errorMessage(error: unknown): string {
 async function runDryRun(
   options: SeedPerfOptions,
   profile: PerfProfile,
+  explicitOwners: readonly string[],
   deps: PerfSeedDeps,
 ): Promise<number> {
   const scope: SeedScope = { tenantId: options.tenantId, organizationId: options.organizationId }
   const namespace = `dry-run|${MESSAGE_SEED_SUITE}|${options.profile}|${options.seed}`
-  const owners = options.ownersFile
-    ? await readOwnersFile(options.ownersFile)
-    : buildPlaceholderOwners(namespace)
+  const owners = explicitOwners.length > 0 ? [...explicitOwners] : buildPlaceholderOwners(namespace)
   const threadCount = resolveThreadCount(profile, options.tier, options.scale)
   const ctx: GeneratorContext = {
     profile,
@@ -243,15 +247,6 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
     return SEED_PERF_EXIT.usage
   }
 
-  if (options.dryRun) {
-    try {
-      return await runDryRun(options, profile, deps)
-    } catch (error) {
-      deps.writeError(`[messages:seed-perf] dry run failed: ${errorMessage(error)}`)
-      return SEED_PERF_EXIT.usage
-    }
-  }
-
   let explicitOwners: string[] = []
   if (options.ownersFile) {
     try {
@@ -259,6 +254,19 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
     } catch (error) {
       deps.writeError(`[messages:seed-perf] cannot read --owners-file: ${errorMessage(error)}`)
       return SEED_PERF_EXIT.usage
+    }
+  }
+
+  if (options.dryRun) {
+    try {
+      return await runDryRun(options, profile, explicitOwners, deps)
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: MESSAGE_SEED_SUITE,
+        code: 'messages.perf_seed_dry_run_failed',
+      })
+      deps.writeError(`[messages:seed-perf] dry run failed: ${errorMessage(error)}`)
+      return SEED_PERF_EXIT.resumable
     }
   }
 
@@ -291,7 +299,12 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
 
     const exit = await withPerfSeedLock(
       db,
-      { moduleName: MESSAGE_SEED_SUITE, scope, outDir: options.outDir },
+      {
+        moduleName: MESSAGE_SEED_SUITE,
+        scope,
+        outDir: options.outDir,
+        extraKeys: [`${MESSAGE_SEED_SUITE}.seed-perf:tenant:${scope.tenantId}`],
+      },
       () =>
         runDatabaseSeed({
           options,
@@ -338,6 +351,12 @@ async function runDatabaseSeed(input: {
   }
 
   const effectiveAnchor = resolveResumeAnchor(existing, options)
+  try {
+    parseAnchorDate(effectiveAnchor)
+  } catch {
+    deps.writeError(`[messages:seed-perf] invalid checkpoint anchor date: ${effectiveAnchor}`)
+    return SEED_PERF_EXIT.usage
+  }
   if (effectiveAnchor !== options.anchor) {
     options = { ...options, anchor: effectiveAnchor }
   }
@@ -390,19 +409,35 @@ async function runDatabaseSeed(input: {
     }
 
     const firstMessageId = rootMessageIdForThread({ profile, seed: options.seed, scope }, 0)
+    const firstEmailWindowId = emailWindowIdForThread({ profile, seed: options.seed, scope }, 0)
     if (decision.kind === 'fresh') {
-      const existingCollisionCount = await countByColumnValues(
-        db,
-        'messages',
-        'id',
-        scope,
-        [firstMessageId],
-        { scopeMode: 'org', schema, includeDeleted: true },
-      )
+      const [existingMessageCollisions, existingWindowCollisions] = await Promise.all([
+        countByColumnValues(
+          db,
+          'messages',
+          'id',
+          scope,
+          [firstMessageId],
+          { scopeMode: 'org', schema, includeDeleted: true },
+        ),
+        countByColumnValues(
+          db,
+          'message_external_email_windows',
+          'id',
+          scope,
+          [firstEmailWindowId],
+          { scopeMode: 'tenant', schema, includeDeleted: true },
+        ),
+      ])
+      const existingCollisionCount = existingMessageCollisions + existingWindowCollisions
+      const conflictingKeys = [
+        ...(existingMessageCollisions > 0 ? [firstMessageId] : []),
+        ...(existingWindowCollisions > 0 ? [firstEmailWindowId] : []),
+      ]
       const collisionGuard = checkFreshCollisionGuard({
         decisionKind: decision.kind,
         existingRowCount: existingCollisionCount,
-        conflictingKeys: [firstMessageId],
+        conflictingKeys: conflictingKeys.length > 0 ? conflictingKeys : [firstMessageId],
         detail: 'This profile and seed already have messages in the selected scope',
       })
       if (!collisionGuard.ok) {

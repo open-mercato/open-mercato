@@ -71,7 +71,7 @@ export function sampleIndices(
         : bucketStart + (position % bucketWidth)
     indices.add(candidate)
   }
-  return Array.from(indices).sort((a, b) => a - b)
+  return Array.from(indices).sort((left, right) => left - right)
 }
 
 export async function captureStaffTableCounts(

@@ -743,9 +743,9 @@ export function entryIndicesForReport(ctx: StaffGeneratorContext, reportIndex: n
 
   const indices: number[] = []
   for (let ordinal = 0; ordinal < ctx.profile.maxEntriesPerReport; ordinal += 1) {
-    const halfK = slot + ordinal * projectReports
-    const k = halfK * 2
-    const entryIndex = projectIndex + k * projectCount
+    const evenPairSlot = slot + ordinal * projectReports
+    const projectEntrySlot = evenPairSlot * 2
+    const entryIndex = projectIndex + projectEntrySlot * projectCount
     if (entryIndex >= ctx.entryCount) break
     indices.push(entryIndex)
   }
@@ -767,11 +767,11 @@ export function findReportForEntry(
   const projectReports = reportsForProjectCount(ctx.reportCount, projectCount, projectIndex)
   if (projectReports <= 0) return null
 
-  const k = Math.floor(entryIndex / projectCount)
-  if (k % 2 !== 0) return null
-  const halfK = Math.floor(k / 2)
-  const slot = halfK % projectReports
-  const ordinal = Math.floor(halfK / projectReports)
+  const projectEntrySlot = Math.floor(entryIndex / projectCount)
+  if (projectEntrySlot % 2 !== 0) return null
+  const evenPairSlot = Math.floor(projectEntrySlot / 2)
+  const slot = evenPairSlot % projectReports
+  const ordinal = Math.floor(evenPairSlot / projectReports)
   if (ordinal >= ctx.profile.maxEntriesPerReport) return null
 
   const reportIndex = projectIndex + slot * projectCount

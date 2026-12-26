@@ -1,6 +1,7 @@
 import { sql } from 'kysely'
 import { z } from 'zod'
 import {
+  computeReferenceFingerprint,
   extractCatalogReferencePool,
   inspectTableSchemas,
   loadScopedReferenceRows,
@@ -14,6 +15,13 @@ import type {
   LinkedSalesInvoiceRef,
   LinkedSalesOrderRef,
 } from './types'
+
+export class LinkedSalesUsageError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'LinkedSalesUsageError'
+  }
+}
 
 const IN_CLAUSE_CHUNK_SIZE = 2_000
 
@@ -99,15 +107,20 @@ async function loadScopedRowsWithOptionalIds<TRow extends Record<string, unknown
   const filterIds = input.filterIds
   if (!filterIds || filterIds.length <= IN_CLAUSE_CHUNK_SIZE) {
     const filterColumn = input.filterColumn ?? 'id'
-    return loadScopedReferenceRows<TRow>(db, {
+    const pool = await loadScopedReferenceRows<TRow>(db, {
       table: input.table,
       key: input.key,
       scope: input.scope,
       schema: input.schema,
       columns: input.columns,
       where: filterIds ? sql`${sql.ref(filterColumn)} in (${sql.join([...filterIds])})` : undefined,
-      minCount: input.minCount,
     })
+    if (input.minCount !== undefined && pool.count < input.minCount) {
+      throw new LinkedSalesUsageError(
+        `--link-existing expected at least ${input.minCount} existing rows in ${input.table} for linking, found ${pool.count}. Seed sales first or omit --link-existing.`,
+      )
+    }
+    return pool
   }
 
   const filterColumn = input.filterColumn ?? 'id'
@@ -126,14 +139,14 @@ async function loadScopedRowsWithOptionalIds<TRow extends Record<string, unknown
   }
 
   mergedRows.sort((left, right) => {
-    const a = String(left.id ?? '')
-    const b = String(right.id ?? '')
-    return a < b ? -1 : a > b ? 1 : 0
+    const leftId = String(left.id ?? '')
+    const rightId = String(right.id ?? '')
+    return leftId < rightId ? -1 : leftId > rightId ? 1 : 0
   })
 
   if (input.minCount !== undefined && mergedRows.length < input.minCount) {
-    throw new Error(
-      `[internal] perfSeed: expected at least ${input.minCount} existing rows in ${input.table} for linking, found ${mergedRows.length}`,
+    throw new LinkedSalesUsageError(
+      `--link-existing expected at least ${input.minCount} existing rows in ${input.table} for linking, found ${mergedRows.length}. Seed sales first or omit --link-existing.`,
     )
   }
 
@@ -141,7 +154,6 @@ async function loadScopedRowsWithOptionalIds<TRow extends Record<string, unknown
     .map((row) => row.id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
 
-  const { computeReferenceFingerprint } = await import('@open-mercato/shared/lib/perfSeed')
   return {
     key: input.key,
     source: 'database',
@@ -179,12 +191,12 @@ export async function loadLedgerLinkedRefs(
     'sales_orders',
   ])
   if (!upstreamSchema.columns.has('sales_invoices')) {
-    throw new Error(
+    throw new LinkedSalesUsageError(
       '--link-existing requires the sales_invoices table in the database, but it was not found. Seed sales first or omit --link-existing.',
     )
   }
   if (!upstreamSchema.columns.has('sales_orders')) {
-    throw new Error(
+    throw new LinkedSalesUsageError(
       '--link-existing requires the sales_orders table in the database, but it was not found. Seed sales first or omit --link-existing.',
     )
   }
@@ -194,30 +206,34 @@ export async function loadLedgerLinkedRefs(
   let catalogOrderIds: readonly string[] | null = null
 
   if (options.salesCatalog) {
-    const loadedCatalog = await loadUpstreamCatalog(options.salesCatalog, {
-      cwd: options.cwd,
-      schema: salesCatalogSchema,
-      expectedSuite: 'sales',
-      expectedScope: scope,
-    })
+    try {
+      const loadedCatalog = await loadUpstreamCatalog(options.salesCatalog, {
+        cwd: options.cwd,
+        schema: salesCatalogSchema,
+        expectedSuite: 'sales',
+        expectedScope: scope,
+      })
 
-    const catalogInvoicePool = extractCatalogReferencePool({
-      key: 'sales_catalog_invoices',
-      catalogPath: loadedCatalog.catalogPath,
-      catalog: loadedCatalog.catalog,
-      extractIds: (catalog) => catalog.invoices?.ids ?? [],
-      minCount: 1,
-    })
-    const catalogOrderPool = extractCatalogReferencePool({
-      key: 'sales_catalog_orders',
-      catalogPath: loadedCatalog.catalogPath,
-      catalog: loadedCatalog.catalog,
-      extractIds: collectCatalogOrderIds,
-      minCount: 1,
-    })
-    pools.push(catalogInvoicePool, catalogOrderPool)
-    catalogInvoiceIds = catalogInvoicePool.ids
-    catalogOrderIds = catalogOrderPool.ids
+      const catalogInvoicePool = extractCatalogReferencePool({
+        key: 'sales_catalog_invoices',
+        catalogPath: loadedCatalog.catalogPath,
+        catalog: loadedCatalog.catalog,
+        extractIds: (catalog) => catalog.invoices?.ids ?? [],
+        minCount: 1,
+      })
+      const catalogOrderPool = extractCatalogReferencePool({
+        key: 'sales_catalog_orders',
+        catalogPath: loadedCatalog.catalogPath,
+        catalog: loadedCatalog.catalog,
+        extractIds: collectCatalogOrderIds,
+        minCount: 1,
+      })
+      pools.push(catalogInvoicePool, catalogOrderPool)
+      catalogInvoiceIds = catalogInvoicePool.ids
+      catalogOrderIds = catalogOrderPool.ids
+    } catch (error) {
+      throw new LinkedSalesUsageError(error instanceof Error ? error.message : String(error))
+    }
   }
 
   const invoicePool = await loadScopedRowsWithOptionalIds<RawSalesInvoiceRow>(db, {
@@ -277,7 +293,6 @@ export async function loadLedgerLinkedRefs(
     const liveLineRows = linePool.rows.filter((row) => invoiceIdSet.has(row.invoice_id))
     if (liveLineRows.length > 0) {
       const liveLineIds = liveLineRows.map((row) => row.id)
-      const { computeReferenceFingerprint } = await import('@open-mercato/shared/lib/perfSeed')
       pools.push({
         key: 'sales_invoice_lines',
         source: 'database',

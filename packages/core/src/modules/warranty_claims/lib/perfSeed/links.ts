@@ -134,7 +134,7 @@ export function extractSalesOrderIdsFromCatalog(catalog: Record<string, unknown>
   const orders = catalog.orders
   if (orders && typeof orders === 'object' && !Array.isArray(orders)) {
     const record = orders as Record<string, unknown>
-    for (const key of ['light', 'medium', 'heavy', 'hot', 'recent'] as const) {
+    for (const key of ['light', 'medium', 'heavy', 'extreme', 'hot', 'recent'] as const) {
       collectUuidStrings(record[key], ids)
     }
     if (record.byStatus) collectUuidStrings(record.byStatus, ids)
