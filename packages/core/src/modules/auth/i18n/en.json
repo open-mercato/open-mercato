@@ -769,6 +769,7 @@
   "auth.profile.timeZone.preview": "Current time",
   "auth.profile.timeZone.previewAfterSave": "Shown in the organization time zone after you save.",
   "auth.profile.timeZone.profileGroup": "Profile",
+  "auth.profile.timeZone.retry": "Retry",
   "auth.profile.timeZone.save": "Save time zone",
   "auth.profile.timeZone.saved": "Time zone saved.",
   "auth.profile.title": "Profile",
