@@ -1,17 +1,20 @@
 import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isRecord } from '@open-mercato/shared/lib/utils'
+import { BusinessRule } from '../data/entities'
 import {
   createLocalizedBusinessRuleSchema, createLocalizedUpdateBusinessRuleSchema, createRuleSetSchema,
   updateRuleSetSchema, createRuleSetMemberSchema, updateMemberCommandSchema,
@@ -19,8 +22,44 @@ import {
 } from '../data/validators'
 
 const logger = createLogger('business_rules').child({ component: 'writes' })
+const BUSINESS_RULE_UNIQUE_CONSTRAINT = 'business_rules_rule_id_tenant_id_unique'
 
 type Translator = Awaited<ReturnType<typeof resolveTranslations>>['t']
+
+async function hasDeletedRuleWithRuleId(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  scope: { tenantId: string; organizationId: string },
+  ruleId: string,
+  excludeId: string | null,
+): Promise<boolean> {
+  if (!ruleId) return false
+  try {
+    const em = container.resolve<EntityManager | undefined>('em')
+    if (!em || typeof em.findOne !== 'function') return false
+    // Fork a clean EntityManager outside the rolled-back write transaction.
+    const lookupEm = typeof em.fork === 'function' ? em.fork() : em
+    const existing = await findOneWithDecryption(
+      lookupEm,
+      BusinessRule,
+      {
+        ruleId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        ...(excludeId ? { id: { $ne: excludeId } } : {}),
+      },
+      { fields: ['id', 'deletedAt'] },
+      scope,
+    )
+    return Boolean(existing && existing.deletedAt != null)
+  } catch (lookupError) {
+    logger.warn('Failed to inspect deleted rule conflict state', { err: lookupError })
+    reportTelemetryError(lookupError, {
+      module: 'business_rules',
+      code: 'business_rules.duplicate_lookup_failed',
+    })
+    return false
+  }
+}
 
 function writeSchemas(t: Translator) {
   return {
@@ -83,6 +122,7 @@ export async function runBusinessRuleWrite(req: Request, commandId: keyof Return
   }
   const schema = writeSchemas(t)[commandId]
   const container = await createRequestContainer()
+  let submittedRuleId = typeof body.ruleId === 'string' ? body.ruleId : null
   try {
     const parsed = schema.parse({ ...body, ...trusted })
     const guard = await runRouteMutationGuards({
@@ -91,6 +131,9 @@ export async function runBusinessRuleWrite(req: Request, commandId: keyof Return
     })
     if (!guard.ok) return guard.response
     const input = guard.modifiedPayload ? schema.parse({ ...parsed, ...guard.modifiedPayload, ...trusted }) : parsed
+    if ('ruleId' in input && typeof input.ruleId === 'string') {
+      submittedRuleId = input.ruleId
+    }
     const commandBus = container.resolve<CommandBus>('commandBus')
     const { result, logEntry } = await commandBus.execute<typeof input, { id: string }>(commandId, {
       input,
@@ -100,6 +143,9 @@ export async function runBusinessRuleWrite(req: Request, commandId: keyof Return
         beforeTransactionalWrite: async (_em, effective) => {
           if (!isRecord(effective) || (isMember && effective.ruleSetId !== ruleSetId)
             || (operation !== 'create' && effective[idKey] !== resourceId)) throw forbidden()
+          if (typeof effective.ruleId === 'string') {
+            submittedRuleId = effective.ruleId
+          }
         },
       },
     })
@@ -116,9 +162,25 @@ export async function runBusinessRuleWrite(req: Request, commandId: keyof Return
       const details = error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join(', ')
       return Response.json({ error: t('business_rules.errors.validationFailedWithDetails', { details }) }, { status: 400 })
     }
-    if (commandId === 'business_rules.rule.create' && isUniqueViolation(error)) {
-      const message = t('business_rules.errors.duplicateRuleId', { ruleId: String(body.ruleId) })
-      return Response.json({ error: message, fieldErrors: { ruleId: message } }, { status: 409 })
+    if (
+      (commandId === 'business_rules.rule.create' || commandId === 'business_rules.rule.update')
+      && isUniqueViolation(error)
+    ) {
+      const constraint = getUniqueViolationConstraint(error)
+      if (!constraint || constraint === BUSINESS_RULE_UNIQUE_CONSTRAINT) {
+        const conflictingRuleId = submittedRuleId ?? (typeof body.ruleId === 'string' ? body.ruleId : '')
+        const excludeId = operation === 'update' && typeof resourceId === 'string' ? resourceId : null
+        const isDeletedConflict = await hasDeletedRuleWithRuleId(
+          container,
+          scope,
+          conflictingRuleId,
+          excludeId,
+        )
+        const message = isDeletedConflict
+          ? t('business_rules.errors.duplicateDeletedRuleId', { ruleId: conflictingRuleId })
+          : t('business_rules.errors.duplicateRuleId', { ruleId: conflictingRuleId })
+        return Response.json({ error: message, fieldErrors: { ruleId: message } }, { status: 409 })
+      }
     }
     if (commandId === 'business_rules.rule_set_member.add' && isUniqueViolation(error)) {
       return Response.json({ error: t('business_rules.errors.memberAlreadyExists') }, { status: 409 })

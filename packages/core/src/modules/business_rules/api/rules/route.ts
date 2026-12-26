@@ -66,6 +66,11 @@ const errorResponseSchema = z.object({
   error: z.string(),
 })
 
+const conflictErrorResponseSchema = z.object({
+  error: z.string(),
+  fieldErrors: z.record(z.string(), z.string()).optional(),
+})
+
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['business_rules.view'] },
   POST: { requireAuth: true, requireFeatures: ['business_rules.manage'] },
@@ -214,7 +219,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 409, description: 'A rule with this Rule ID already exists for the tenant', schema: errorResponseSchema },
+        { status: 409, description: 'A rule with this Rule ID already exists or is reserved by a deleted rule for the tenant', schema: conflictErrorResponseSchema },
       ],
     },
     PUT: {
@@ -235,6 +240,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 404, description: 'Business rule not found', schema: errorResponseSchema },
+        { status: 409, description: 'A rule with this Rule ID already exists or is reserved by a deleted rule for the tenant', schema: conflictErrorResponseSchema },
       ],
     },
     DELETE: {
