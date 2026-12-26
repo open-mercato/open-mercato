@@ -991,6 +991,7 @@ export default function CustomersPeoplePage() {
     <Page>
       <PageBody>
         <DataTableWithFieldDefinitions<PersonRow>
+          variant="flat"
           tourAnchor={{ anchor: 'customers.people.row' }}
           error={loadError}
           stickyFirstColumn

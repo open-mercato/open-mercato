@@ -1311,6 +1311,7 @@ export default function CustomersDealsPage() {
           className="mb-4"
         />
         <DataTable<DealRow>
+          variant="flat"
           stickyFirstColumn
           stickyActionsColumn
           actionsColumnAlign="center"

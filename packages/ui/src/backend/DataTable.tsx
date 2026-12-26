@@ -595,6 +595,12 @@ export type DataTableProps<T extends RowData> = {
    */
   showSaveViewButton?: boolean
   embedded?: boolean
+  /**
+   * Visual frame of a non-embedded table. `card` (default) wraps it in a
+   * bordered card; `flat` renders it on the page background with a single
+   * divider under the column headers. Ignored when `embedded` is set.
+   */
+  variant?: 'card' | 'flat'
   tourAnchor?: { anchor: string; params?: (row: T) => TourAnchorParams }
   onCustomFieldFilterFieldsetChange?: (fieldset: string | null, entityId?: string) => void
   customFieldFilterKeyExtras?: Array<string | number | boolean | null | undefined>
@@ -1730,6 +1736,7 @@ function DataTableImpl<T extends RowData>({
   viewApiRef,
   showSaveViewButton = false,
   embedded = false,
+  variant = 'card',
   onCustomFieldFilterFieldsetChange,
   customFieldFilterKeyExtras,
   injectionSpotId,
@@ -4439,7 +4446,9 @@ function DataTableImpl<T extends RowData>({
   const renderToolbarInline = (embedded || !hasTitle) && hasToolbar
   const shouldRenderToolbarBelow = hasToolbar && !renderToolbarInline
   const shouldRenderHeader = hasTitle || renderToolbarInline || shouldRenderActionsWrapper || shouldRenderToolbarBelow
-  const containerClassName = embedded ? '' : 'rounded-lg border bg-card mx-1 sm:mx-2'
+  const isFlat = !embedded && variant === 'flat'
+  const usesPageSurface = embedded || isFlat
+  const containerClassName = embedded ? '' : isFlat ? 'mx-1 sm:mx-2' : 'rounded-lg border bg-card mx-1 sm:mx-2'
   const headerWrapperClassName = embedded ? 'pb-3' : 'px-4 py-3 border-b'
   // The header row wraps once the actions no longer fit beside the title (the
   // title keeps a 12rem floor); before, the title collapsed to a sliver and
@@ -4449,9 +4458,9 @@ function DataTableImpl<T extends RowData>({
   // `isolate` keeps the z-index of pinned cells local to the table so they
   // scroll beneath the sticky app top bar instead of over it.
   const tableScrollWrapperClassName = embedded ? 'isolate overflow-x-auto md:overflow-visible' : 'isolate overflow-auto'
-  // Non-embedded tables sit on the `bg-card` container above; embedded ones
+  // Card tables sit on the `bg-card` container above; embedded and flat ones
   // render on whatever surface hosts them, so they keep the page background.
-  const stickySurfaceClass = embedded ? 'md:bg-background' : 'md:bg-card'
+  const stickySurfaceClass = usesPageSurface ? 'md:bg-background' : 'md:bg-card'
   const stickyHeaderSurfaceClass = `${stickySurfaceClass} ${STICKY_HEADER_TINT_CLASS}`
   const stickyBodySurfaceClass = `${stickySurfaceClass} ${STICKY_ROW_HOVER_TINT_CLASS}`
   const stickySelectionColumn = stickyFirstColumn && hasInjectedBulkActions
@@ -4706,7 +4715,13 @@ function DataTableImpl<T extends RowData>({
           <LoadingMessage label={t('ui.dataTable.loading', 'Loading data...')} className="h-24 justify-center border-0 bg-transparent" />
         ) : (
         <Table className="min-w-[640px] md:min-w-0">
-          <TableHeader className={cn('sticky top-0 z-30 [&_tr]:bg-muted/40', embedded ? 'bg-background' : 'bg-card')}>
+          <TableHeader
+            className={cn(
+              'sticky top-0 z-30 [&_tr]:bg-muted/40',
+              usesPageSurface ? 'bg-background' : 'bg-card',
+              isFlat && 'after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:z-30 after:h-px after:bg-border',
+            )}
+          >
             {table.getHeaderGroups().map((hg) => (
               <TableRow key={hg.id}>
                 {hasInjectedBulkActions ? (
