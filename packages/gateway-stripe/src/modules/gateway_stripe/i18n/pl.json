@@ -8,6 +8,7 @@
   "gateway_stripe.config.statementDescriptor": "Opis na wyciągu",
   "gateway_stripe.config.statementDescriptor.help": "Co pojawia się na wyciągu bankowym klienta (maks. 22 znaki)",
   "gateway_stripe.config.validation.captureMethod": "Metoda przechwytywania musi być automatyczna lub manualna",
+  "gateway_stripe.credentials.errors.requiredFields": "Klucz publiczny, klucz tajny i sekret podpisu webhooka są wymagane.",
   "gateway_stripe.credentials.publishableKey.helpText": "Panel Stripe → Developers → API keys. Skopiuj klucz publiczny (Publishable key) dla tego samego trybu, którego tutaj używasz (testowego lub produkcyjnego).",
   "gateway_stripe.credentials.publishableKey.label": "Klucz publiczny",
   "gateway_stripe.credentials.secretKey.helpText": "Panel Stripe → Developers → API keys. Użyj klucza tajnego (Secret key) z tego samego trybu. W trybie produkcyjnym Stripe może pokazać go tylko raz, więc w razie potrzeby wyświetl go lub wygeneruj nowy w panelu.",

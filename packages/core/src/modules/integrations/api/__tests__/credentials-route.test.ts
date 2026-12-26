@@ -287,16 +287,72 @@ describe('integrations credentials route — secret masking (issue #2253)', () =
     }, { organizationId: 'o1', tenantId: 't1' })
   })
 
-  it('PUT keeps explicit empty-string clearing when a secret is configured', async () => {
-    resolveMock.mockResolvedValue({ clientSecret: 'stored-secret' })
+  it('PUT rejects explicit empty, whitespace, or null values for a required secret field (#13941)', async () => {
+    resolveMock.mockResolvedValue({ apiUrl: 'https://akeneo.example', clientSecret: 'stored-secret' })
+    for (const invalidSecret of ['', '   ', null]) {
+      const response = await PUT(
+        buildRequest({ apiUrl: 'https://akeneo.example', clientSecret: invalidSecret }),
+        { params: { id: 'sync_akeneo' } },
+      )
+      expect(response.status).toBe(422)
+      const body = await response.json()
+      expect(body.details.fieldErrors.clientSecret).toBe('Client Secret is required.')
+    }
+
+    const withUnchangedList = await PUT(
+      buildRequest({ apiUrl: 'https://akeneo.example', clientSecret: '' }, ['clientSecret']),
+      { params: { id: 'sync_akeneo' } },
+    )
+    expect(withUnchangedList.status).toBe(422)
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+
+  it('PUT rejects masked or unchanged required secret when no non-blank stored secret exists (#13941)', async () => {
+    for (const stored of [null, { apiUrl: 'https://akeneo.example', clientSecret: '' }, { apiUrl: 'https://akeneo.example', clientSecret: '   ' }]) {
+      resolveMock.mockResolvedValue(stored)
+      const maskedRes = await PUT(
+        buildRequest({ apiUrl: 'https://akeneo.example', clientSecret: MASKED_SECRET_VALUE }),
+        { params: { id: 'sync_akeneo' } },
+      )
+      expect(maskedRes.status).toBe(422)
+      expect((await maskedRes.json()).details.fieldErrors.clientSecret).toBe('Client Secret is required.')
+
+      const unchangedRes = await PUT(
+        buildRequest({ apiUrl: 'https://akeneo.example' }, ['clientSecret']),
+        { params: { id: 'sync_akeneo' } },
+      )
+      expect(unchangedRes.status).toBe(422)
+      expect((await unchangedRes.json()).details.fieldErrors.clientSecret).toBe('Client Secret is required.')
+    }
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(emitIntegrationsEvent).not.toHaveBeenCalled()
+  })
+
+  it('PUT keeps explicit empty-string clearing for optional secret fields', async () => {
+    const optionalSecretSchema: IntegrationCredentialsSchema = {
+      fields: [
+        { key: 'apiUrl', label: 'Akeneo URL', type: 'url', required: true },
+        { key: 'optionalToken', label: 'Optional Token', type: 'secret', required: false },
+      ],
+    }
+    ;(createRequestContainer as jest.Mock).mockResolvedValueOnce({
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') {
+          return { getSchema: () => optionalSecretSchema, save: saveMock, resolve: resolveMock, resolveUpdatedAt: jest.fn().mockResolvedValue(null) }
+        }
+        throw new Error(`unexpected resolve(${key})`)
+      },
+    })
+    resolveMock.mockResolvedValue({ apiUrl: 'https://akeneo.example', optionalToken: 'stored-secret' })
     const response = await PUT(
-      buildRequest({ clientSecret: '' }),
+      buildRequest({ apiUrl: 'https://akeneo.example', optionalToken: '' }),
       { params: { id: 'sync_akeneo' } },
     )
     expect(response.status).toBe(200)
     expect(saveMock).toHaveBeenCalledWith(
       'sync_akeneo',
-      { clientSecret: '' },
+      { apiUrl: 'https://akeneo.example', optionalToken: '' },
       { organizationId: 'o1', tenantId: 't1' },
     )
   })

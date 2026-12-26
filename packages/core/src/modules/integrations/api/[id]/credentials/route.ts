@@ -460,6 +460,30 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       existing ?? {},
       payloadData.unchangedSecretFields,
     )
+    const unchangedSecretSet = new Set(payloadData.unchangedSecretFields ?? [])
+    const missingPreservedRequiredSecrets = (schema?.fields ?? []).filter((field) => {
+      if (!field.required || field.type !== 'secret') return false
+      if (!isCredentialFieldShown(field, credentialsToSave)) return false
+      const requestedPreservation = payloadData.credentials[field.key] === MASKED_SECRET_VALUE
+        || (!Object.prototype.hasOwnProperty.call(payloadData.credentials, field.key) && unchangedSecretSet.has(field.key))
+      if (!requestedPreservation) return false
+      const resolved = credentialsToSave[field.key]
+      return typeof resolved !== 'string' || resolved.trim().length === 0
+    })
+    if (missingPreservedRequiredSecrets.length > 0) {
+      const { translate } = await resolveTranslations()
+      const buildMessage = createCredentialValidationMessageBuilder(translate)
+      const fieldErrors = Object.fromEntries(
+        missingPreservedRequiredSecrets.map((field) => [
+          field.key,
+          buildMessage({ key: field.key, label: field.label }, 'required'),
+        ]),
+      )
+      return NextResponse.json(
+        { error: 'Invalid credentials payload', details: { fieldErrors } },
+        { status: 422 },
+      )
+    }
     const validatorKey = integrationCredentialsValidatorKey(integration.id)
     const validated = container.hasRegistration?.(validatorKey)
       ? container.resolve<EffectiveCredentialsValidator>(validatorKey)(credentialsToSave)

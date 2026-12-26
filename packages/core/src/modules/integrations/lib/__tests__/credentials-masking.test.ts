@@ -38,10 +38,10 @@ describe('maskSecretCredentials', () => {
     expect(secretFieldsConfigured).toEqual({ apiSecret: true, sshKey: true })
   })
 
-  it('omits unconfigured secret fields and reports them as not configured', () => {
+  it('omits unconfigured and whitespace-only secret fields and reports them as not configured', () => {
     const { credentials, secretFieldsConfigured } = maskSecretCredentials(schema, {
       clientId: 'client-123',
-      apiSecret: '',
+      apiSecret: '   ',
     })
 
     expect(credentials).toEqual({ clientId: 'client-123' })

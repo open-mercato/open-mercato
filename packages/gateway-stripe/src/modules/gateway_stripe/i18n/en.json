@@ -8,6 +8,7 @@
   "gateway_stripe.config.statementDescriptor": "Statement Descriptor",
   "gateway_stripe.config.statementDescriptor.help": "What appears on the customer's bank statement (max 22 characters)",
   "gateway_stripe.config.validation.captureMethod": "Capture method must be automatic or manual",
+  "gateway_stripe.credentials.errors.requiredFields": "Publishable Key, Secret Key, and Webhook Signing Secret are all required.",
   "gateway_stripe.credentials.publishableKey.helpText": "Stripe Dashboard -> Developers -> API keys. Copy the Publishable key for the same mode you use here (test or live).",
   "gateway_stripe.credentials.publishableKey.label": "Publishable Key",
   "gateway_stripe.credentials.secretKey.helpText": "Stripe Dashboard -> Developers -> API keys. Use the Secret key from the same mode. In live mode Stripe may only show it once, so reveal or rotate it there if needed.",

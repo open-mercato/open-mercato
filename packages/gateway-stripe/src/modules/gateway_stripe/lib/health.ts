@@ -7,10 +7,36 @@ export interface HealthCheckResult {
   checkedAt: Date
 }
 
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 export const stripeHealthCheck = {
   async check(credentials: Record<string, unknown>): Promise<HealthCheckResult> {
     try {
-      const stripe = new Stripe(credentials.secretKey as string)
+      const secretKey = readNonEmptyString(credentials.secretKey)
+      if (!secretKey) {
+        return {
+          status: 'unhealthy',
+          message: 'Stripe secret key is not configured.',
+          details: { error: 'Missing Stripe secret key', missingCredential: 'secretKey' },
+          checkedAt: new Date(),
+        }
+      }
+
+      const webhookSecret = readNonEmptyString(credentials.webhookSecret)
+      if (!webhookSecret) {
+        return {
+          status: 'unhealthy',
+          message: 'Stripe webhook signing secret is not configured.',
+          details: { error: 'Missing Stripe webhook signing secret', missingCredential: 'webhookSecret' },
+          checkedAt: new Date(),
+        }
+      }
+
+      const stripe = new Stripe(secretKey)
       const account = await stripe.accounts.retrieveCurrent()
 
       return {

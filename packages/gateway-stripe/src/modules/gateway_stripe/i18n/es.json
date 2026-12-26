@@ -8,6 +8,7 @@
   "gateway_stripe.config.statementDescriptor": "Statement Descriptor",
   "gateway_stripe.config.statementDescriptor.help": "What appears on the customer's bank statement (max 22 characters)",
   "gateway_stripe.config.validation.captureMethod": "Capture method must be automatic or manual",
+  "gateway_stripe.credentials.errors.requiredFields": "La clave publicable, la clave secreta y el secreto de firma del webhook son obligatorios.",
   "gateway_stripe.credentials.publishableKey.helpText": "En el Dashboard de Stripe, abre Desarrolladores → Claves de API y copia la clave publicable del modo que uses aquí (pruebas o producción).",
   "gateway_stripe.credentials.publishableKey.label": "Clave publicable",
   "gateway_stripe.credentials.secretKey.helpText": "En el Dashboard de Stripe, abre Desarrolladores → Claves de API y usa la clave secreta del mismo modo. En producción, Stripe puede mostrarla una sola vez. Si es necesario, muéstrala o rótala allí.",

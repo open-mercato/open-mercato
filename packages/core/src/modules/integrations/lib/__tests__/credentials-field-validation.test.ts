@@ -180,24 +180,43 @@ describe('collectCredentialFieldValidationErrors', () => {
     expect(errors).toEqual({})
   })
 
-  it('enforces explicit empty/null required non-secret fields while preserving omission and secret clearing', () => {
+  it('enforces explicit empty/null required fields including secrets while preserving omission and optional secret clearing', () => {
+    const schemaWithOptionalSecret: IntegrationCredentialsSchema = {
+      fields: [
+        ...emailSchema.fields,
+        { key: 'optionalToken', label: 'Optional token', type: 'secret', required: false },
+      ],
+    }
+
     expect(
       collectCredentialFieldValidationErrors(
-        emailSchema,
-        { region: '', fromAddress: '   ', tls: null, sandbox: null, apiKey: '' },
+        schemaWithOptionalSecret,
+        { region: '', fromAddress: '   ', tls: null, sandbox: null, apiKey: '', optionalToken: '' },
         { rejectExplicitEmptyRequired: true },
       ),
     ).toEqual({
       region: 'AWS region is required.',
       fromAddress: 'From address is required.',
+      apiKey: 'API key is required.',
       tls: 'TLS mode is required.',
       sandbox: 'Sandbox is required.',
+    })
+
+    // Explicit blank required secret is rejected even if also listed in preservedSecretFields
+    expect(
+      collectCredentialFieldValidationErrors(
+        schemaWithOptionalSecret,
+        { apiKey: '   ' },
+        { rejectExplicitEmptyRequired: true, preservedSecretFields: { apiKey: true } },
+      ),
+    ).toEqual({
+      apiKey: 'API key is required.',
     })
 
     // Omitted fields remain valid for partial API updates
     expect(
       collectCredentialFieldValidationErrors(
-        emailSchema,
+        schemaWithOptionalSecret,
         { region: 'eu-west-2' },
         { rejectExplicitEmptyRequired: true },
       ),
