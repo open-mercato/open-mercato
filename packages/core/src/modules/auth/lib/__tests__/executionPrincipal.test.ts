@@ -29,6 +29,9 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(async (_em: unknown, entity: unknown, where: Row) =>
     storeFor(entity).find((row) => matches(row, where)) ?? null,
   ),
+  findWithDecryption: jest.fn(async (_em: unknown, entity: unknown, where: Row) =>
+    storeFor(entity).filter((row) => matches(row, where)),
+  ),
 }))
 
 jest.mock('../emailHash', () => ({
@@ -235,6 +238,187 @@ describe('provisionExecutionPrincipal', () => {
         features: ['a.view'],
       }),
     ).rejects.toThrow('[internal] resolved a human User')
+  })
+
+  it('refuses a pre-existing role with human holders and never writes features into it (#13927)', async () => {
+    const preCreatedRole = {
+      id: 'precreated-role-1',
+      name: executionPrincipalRoleName('workflow:def-hijack'),
+      tenantId: TENANT,
+      deletedAt: null,
+    }
+    const humanHolder = {
+      id: 'human-attacker-1',
+      email: 'attacker@example.com',
+      emailHash: computeEmailHash('attacker@example.com'),
+      tenantId: TENANT,
+      organizationId: ORG,
+      deletedAt: null,
+      kind: 'human',
+    }
+    storeFor('Role').push(preCreatedRole)
+    storeFor('User').push(humanHolder)
+    storeFor('UserRole').push({
+      id: 'link-human-1',
+      user: humanHolder,
+      role: preCreatedRole,
+      deletedAt: null,
+    })
+
+    await expect(
+      provisionExecutionPrincipal(container, SCOPE, {
+        principalKey: 'workflow:def-hijack',
+        features: ['staff.leave_requests.manage'],
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { error: expect.stringContaining('human or non-principal holders') },
+    })
+
+    expect(storeFor('RoleAcl')).toHaveLength(0)
+    expect(storeFor('User')).toHaveLength(1)
+    expect(storeFor('UserRole')).toHaveLength(1)
+  })
+
+  it('refuses a pre-existing role when the human UserRole link is unpopulated (id reference only) (#13927)', async () => {
+    const preCreatedRole = {
+      id: 'precreated-role-ref',
+      name: executionPrincipalRoleName('workflow:def-ref'),
+      tenantId: TENANT,
+      deletedAt: null,
+    }
+    const humanHolder = {
+      id: 'human-ref-1',
+      email: 'ref-attacker@example.com',
+      emailHash: computeEmailHash('ref-attacker@example.com'),
+      tenantId: TENANT,
+      organizationId: ORG,
+      deletedAt: null,
+      kind: 'human',
+    }
+    storeFor('Role').push(preCreatedRole)
+    storeFor('User').push(humanHolder)
+    storeFor('UserRole').push({
+      id: 'link-human-ref',
+      user: humanHolder.id,
+      role: preCreatedRole,
+      deletedAt: null,
+    })
+
+    await expect(
+      provisionExecutionPrincipal(container, SCOPE, {
+        principalKey: 'workflow:def-ref',
+        features: ['staff.leave_requests.manage'],
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { error: expect.stringContaining('human or non-principal holders') },
+    })
+
+    expect(storeFor('RoleAcl')).toHaveLength(0)
+  })
+
+  it('refuses an existing technical role if a human holder was also attached to it (#13927)', async () => {
+    await provisionExecutionPrincipal(container, SCOPE, {
+      principalKey: 'workflow:def-mixed',
+      features: ['workflows.definitions.view'],
+    })
+    const role = storeFor('Role')[0]
+    const existingAcl = storeFor('RoleAcl')[0]
+    const humanHolder = {
+      id: 'human-attached-1',
+      email: 'attached@example.com',
+      emailHash: computeEmailHash('attached@example.com'),
+      tenantId: TENANT,
+      organizationId: ORG,
+      deletedAt: null,
+      kind: 'human',
+    }
+    storeFor('User').push(humanHolder)
+    storeFor('UserRole').push({
+      id: 'link-human-attached',
+      user: humanHolder,
+      role,
+      deletedAt: null,
+    })
+
+    await expect(
+      provisionExecutionPrincipal(container, SCOPE, {
+        principalKey: 'workflow:def-mixed',
+        features: ['staff.leave_requests.manage'],
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { error: expect.stringContaining('human or non-principal holders') },
+    })
+
+    expect(existingAcl.featuresJson).toEqual(['workflows.definitions.view'])
+  })
+
+  it('refuses a pre-existing role with no technical principal provenance (#13927)', async () => {
+    storeFor('Role').push({
+      id: 'precreated-empty-role',
+      name: executionPrincipalRoleName('workflow:def-empty'),
+      tenantId: TENANT,
+      deletedAt: null,
+    })
+
+    await expect(
+      provisionExecutionPrincipal(container, SCOPE, {
+        principalKey: 'workflow:def-empty',
+        features: ['staff.leave_requests.manage'],
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { error: expect.stringContaining('was not provisioned for this principal') },
+    })
+
+    expect(storeFor('RoleAcl')).toHaveLength(0)
+    expect(storeFor('User')).toHaveLength(0)
+    expect(storeFor('UserRole')).toHaveLength(0)
+  })
+
+  it('refuses a soft-deleted pre-existing role (#13927)', async () => {
+    storeFor('Role').push({
+      id: 'deleted-role',
+      name: executionPrincipalRoleName('workflow:def-deleted'),
+      tenantId: TENANT,
+      deletedAt: new Date(),
+    })
+
+    await expect(
+      provisionExecutionPrincipal(container, SCOPE, {
+        principalKey: 'workflow:def-deleted',
+        features: ['a.view'],
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { error: expect.stringContaining('deleted') },
+    })
+
+    expect(storeFor('RoleAcl')).toHaveLength(0)
+  })
+
+  it('allows multi-org legacy agent provisioning to share an agent:* role held only by matching agent principals', async () => {
+    const orgB = '33333333-3333-4333-8333-333333333333'
+    const first = await provisionExecutionPrincipal(container, SCOPE, {
+      principalKey: 'deals.shared_agent',
+      features: ['customers.deals.view'],
+      kind: 'agent',
+      namePrefix: 'agent',
+      mergeFeatures: true,
+    })
+    const second = await provisionExecutionPrincipal(container, { tenantId: TENANT, organizationId: orgB }, {
+      principalKey: 'deals.shared_agent',
+      features: ['customers.deals.edit'],
+      kind: 'agent',
+      namePrefix: 'agent',
+      mergeFeatures: true,
+    })
+
+    expect(second.roleId).toBe(first.roleId)
+    expect(second.userId).not.toBe(first.userId)
+    expect(storeFor('RoleAcl')[0].featuresJson).toEqual(['customers.deals.edit', 'customers.deals.view'])
   })
 })
 
