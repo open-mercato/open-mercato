@@ -336,6 +336,8 @@
   "auth.acl.features.ledger.reports.view": "Ver saldos de cuentas y balance de comprobación",
   "auth.acl.features.ledger_invoices.invoices.post": "Contabilizar facturas de venta en el libro mayor",
   "auth.acl.features.ledger_invoices.settings.manage": "Gestionar las cuentas de contabilización de facturas de venta",
+  "auth.acl.features.ledger_posting_rules.cost_centers.manage": "Administrar centros de costes y reglas de cuentas predeterminadas",
+  "auth.acl.features.ledger_posting_rules.settings.manage": "Administrar la configuración de contabilización (cuenta de compensación y cuenta de costes no asignados)",
   "auth.acl.features.messages.actions": "Ejecutar acciones de mensajes",
   "auth.acl.features.messages.attach": "Adjuntar registros a mensajes",
   "auth.acl.features.messages.attach_files": "Adjuntar archivos a mensajes",

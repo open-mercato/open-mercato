@@ -336,6 +336,8 @@
   "auth.acl.features.ledger.reports.view": "View account balances and trial balance",
   "auth.acl.features.ledger_invoices.invoices.post": "Post sales invoices to the General Ledger",
   "auth.acl.features.ledger_invoices.settings.manage": "Manage sales invoice posting accounts",
+  "auth.acl.features.ledger_posting_rules.cost_centers.manage": "Manage cost centres and default account rules",
+  "auth.acl.features.ledger_posting_rules.settings.manage": "Manage posting settings (clearing and unallocated-cost accounts)",
   "auth.acl.features.messages.actions": "Execute message actions",
   "auth.acl.features.messages.attach": "Attach records to messages",
   "auth.acl.features.messages.attach_files": "Attach files to messages",

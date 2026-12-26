@@ -2,7 +2,7 @@
 
 ## Always
 
-- Keep General Ledger and financial accounting modules (`ledger`, `ledger_invoices`, `ledger_dimensions`) inside `packages/ledger/src/modules/` — never move them back into `@open-mercato/core`.
+- Keep General Ledger and financial accounting modules (`ledger`, `ledger_invoices`, `ledger_dimensions`, `ledger_posting_rules`) inside `packages/ledger/src/modules/` — never move them back into `@open-mercato/core`.
 - Preserve tenant and organization scoping, optimistic locking, fiscal period locks, and immutable posting invariants across every ledger write path.
 - Keep `packages/core` free of direct imports from `@open-mercato/ledger` (except deprecated `@open-mercato/core/src/compat` re-export shims).
 - Run `yarn generate` after modifying module discovery files (`entities.ts`, `acl.ts`, `api/`, `backend/`, `commands/`, `cli.ts`, `di.ts`, `privacy.ts`, `i18n/`).
@@ -23,6 +23,7 @@
 - `ledger` — General Ledger core engine: chart of accounts, default PL chart import, fiscal periods, journal entries, account balances, trial balance report, account-create `Idempotency-Key` protocol, and base-currency posting fence.
 - `ledger_invoices` — Per-organization AR sales invoice GL posting settings (`ModuleConfig` storage with advisory lock & optimistic locking, account options API, settings page).
 - `ledger_dimensions` — Multi-dimensional analytical tags on journal entry lines (Phase 1 enables `CostCenter`).
+- `ledger_posting_rules` — Cost centres, default account rules and posting settings per organization (configuration only, no generated postings).
 
 ## Validation Commands
 

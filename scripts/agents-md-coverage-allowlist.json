@@ -109,6 +109,7 @@
     "packages/ledger/src/modules/ledger_dimensions": "Governed by the package-level guide in packages/ledger/AGENTS.md.",
     "packages/ledger/src/modules/ledger": "Governed by the package-level guide in packages/ledger/AGENTS.md.",
     "packages/ledger/src/modules/ledger_invoices": "Governed by the package-level guide in packages/ledger/AGENTS.md.",
+    "packages/ledger/src/modules/ledger_posting_rules": "Governed by the package-level guide in packages/ledger/AGENTS.md.",
     "packages/ocr-provider-openai": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/queue-provider-bullmq": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/queue-provider-kit": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",

@@ -150,6 +150,8 @@
       "elevenlabs.wizard.steps.agent": "Agent",
       "example.portal.dashboard.quickLinks.support.label": "Support",
       "finance_previews.screen.dashboardPeriod": "September 2026",
+      "ledger_posting_rules.cost_centers.form.group.details": "Details",
+      "ledger_posting_rules.default_account_posting_rules.form.group.details": "Details",
       "security.admin.portalMfa.enforcement.optional": "Optional",
       "security.admin.portalMfa.fields.status": "Status",
       "security.admin.portalMfa.methods.passkey": "Passkey",

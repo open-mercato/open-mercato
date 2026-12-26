@@ -336,6 +336,8 @@
   "auth.acl.features.ledger.reports.view": "Kontensalden und Summen- und Saldenliste anzeigen",
   "auth.acl.features.ledger_invoices.invoices.post": "Ausgangsrechnungen ins Hauptbuch buchen",
   "auth.acl.features.ledger_invoices.settings.manage": "Buchungskonten für Ausgangsrechnungen verwalten",
+  "auth.acl.features.ledger_posting_rules.cost_centers.manage": "Kostenstellen und Standard-Kontenregeln verwalten",
+  "auth.acl.features.ledger_posting_rules.settings.manage": "Buchungseinstellungen verwalten (Verrechnungskonto und Konto für nicht zugeordnete Kosten)",
   "auth.acl.features.messages.actions": "Execute message actions",
   "auth.acl.features.messages.attach": "Attach records to messages",
   "auth.acl.features.messages.attach_files": "Attach files to messages",

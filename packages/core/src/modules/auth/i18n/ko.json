@@ -336,6 +336,8 @@
   "auth.acl.features.ledger.reports.view": "계정 잔액 및 시산표 보기",
   "auth.acl.features.ledger_invoices.invoices.post": "판매 송장을 총계정원장에 전기",
   "auth.acl.features.ledger_invoices.settings.manage": "판매 송장 전기 계정 관리",
+  "auth.acl.features.ledger_posting_rules.cost_centers.manage": "비용 센터 및 기본 계정 규칙 관리",
+  "auth.acl.features.ledger_posting_rules.settings.manage": "전기 설정 관리 (정산 계정 및 미배분 비용 계정)",
   "auth.acl.features.messages.actions": "Execute message actions",
   "auth.acl.features.messages.attach": "Attach records to messages",
   "auth.acl.features.messages.attach_files": "Attach files to messages",
