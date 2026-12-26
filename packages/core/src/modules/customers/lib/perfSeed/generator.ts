@@ -9,7 +9,16 @@ import {
   CUSTOMER_PERSON_CUSTOM_FIELDS,
 } from '../../customFieldDefaults'
 import { hashPersonPhoneDigits } from '../personPhoneLookup'
-import { createRng, deterministicUuid, zipfWeights, type Rng } from './prng'
+import {
+  createRng,
+  createSeedNamespace,
+  formatAnchorDate,
+  parseAnchorDate,
+  seedRecordId as sharedSeedRecordId,
+  zipfWeights,
+  type Rng,
+} from '@open-mercato/shared/lib/perfSeed'
+import { CUSTOMERS_SUITE } from './state'
 import {
   ACTION_WORDS,
   CITY_HEADS,
@@ -57,30 +66,23 @@ const INTERACTION_DURATIONS: Record<string, number[]> = {
 const DEAL_KINDS = ['expansion', 'renewal', 'pilot', 'upgrade', 'rollout']
 const ENTITY_ID_CUSTOMER_ENTITY = CoreEntities.customers.customer_entity
 
+export { formatAnchorDate, parseAnchorDate }
+
 export function resolveEntityCount(profile: PerfProfile, tier: PerfTier, scale: number): number {
   return Math.max(1, Math.round(profile.tierEntities[tier] * scale))
 }
 
-export function parseAnchorDate(value: string): Date {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
-  if (!match) throw new Error(`[internal] Invalid anchor date: ${value}`)
-  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
-  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
-    throw new Error(`[internal] Invalid anchor date: ${value}`)
-  }
-  return date
-}
-
-export function formatAnchorDate(date: Date): string {
-  return date.toISOString().slice(0, 10)
-}
-
 function idNamespace(ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>): string {
-  return `${ctx.profile.id}|${ctx.seed}|${ctx.scope.tenantId}|${ctx.scope.organizationId}`
+  return createSeedNamespace({
+    suite: CUSTOMERS_SUITE,
+    profile: ctx.profile.id,
+    seed: ctx.seed,
+    scope: ctx.scope,
+  })
 }
 
 export function seedRecordId(ctx: Pick<GeneratorContext, 'profile' | 'seed' | 'scope'>, ...parts: Array<string | number>): string {
-  return deterministicUuid(idNamespace(ctx), ...parts)
+  return sharedSeedRecordId(idNamespace(ctx), ...parts)
 }
 
 function rngFor(ctx: GeneratorContext, ...parts: Array<string | number>): Rng {
