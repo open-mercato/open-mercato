@@ -91,6 +91,11 @@ function isBooleanRecord(value: unknown): value is Record<string, boolean> {
   )
 }
 
+declare global {
+  interface Window {
+    __omShellLogo?: { src: string; preserveAspectRatio: boolean; unoptimized: boolean } | null
+  }
+}
 export type ShellLogo = {
   src: string
   alt?: string
@@ -713,6 +718,15 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
     usingTenantLogo
     || shouldBypassLogoOptimization(resolvedLogo?.src)
     || shouldBypassLogoOptimization(resolvedDarkLogo?.src)
+  if (typeof window !== 'undefined') {
+    window.__omShellLogo = resolvedLogo?.src
+      ? {
+          src: resolvedLogo.src,
+          preserveAspectRatio: Boolean(resolvedLogo.preserveAspectRatio),
+          unoptimized: resolvedLogoBypassesOptimization,
+        }
+      : null
+  }
   const [mobileOpen, setMobileOpen] = React.useState(false)
   // When the mobile drawer opens on a settings/profile route, it follows the
   // section sidebar by default. Set to 'main' to force-show the main nav even
