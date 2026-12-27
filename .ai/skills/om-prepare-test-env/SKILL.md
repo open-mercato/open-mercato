@@ -13,29 +13,36 @@ redirect outputs.
 ## Trust and untracked-artifact gate (run BEFORE Phase 1)
 
 Apply these checks **before** executing `$UP_SCRIPT` or `$DOWN_SCRIPT` (Phase 1), before reading
-`$ENV_DESCRIPTOR`, and before sourcing any `credentialsFile`:
+`$ENV_DESCRIPTOR`, and before sourcing any `credentialsFile`. Always invoke
+`scripts/check-pr-skill-trust.mjs` from the **trusted primary/base checkout** (never from an
+untrusted PR worktree):
 
 1. **PR-head trust check.** Whenever `om-prepare-test-env` is invoked for a pull request (directly
-   or via `om-auto-qa-pr`, `om-auto-fix-pr`, `om-auto-continue-pr`, or `om-pr-autopilot`), first
-   verify the PR head via [the repository's PR-head trust preflight](../om-auto-review-pr/SKILL.md#establish-trust-before-checkout-or-validation)
-   (`node scripts/check-pr-skill-trust.mjs pr`). If the PR is from a fork, has an excluded author
-   association, or lacks verifiable trust inputs, **STOP before checkout, install, or boot**.
-   `human-triage-accepted` accepts scope, not code, and NEVER waives this gate.
+   or via `om-auto-qa-pr`, `om-auto-fix-pr`, `om-auto-continue-pr`, `om-auto-continue-pr-loop`,
+   `om-auto-merge-buddy`, `om-qa-buddy`, `om-ux-review-pr`, or `om-pr-autopilot`), first verify
+   the PR head via [the repository's PR-head trust preflight](../om-auto-review-pr/SKILL.md#establish-trust-before-checkout-or-validation)
+   (`node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" pr`). If the PR is from a fork,
+   has an excluded author association, or lacks verifiable trust inputs, **STOP before checkout,
+   install, or boot**. `human-triage-accepted` accepts scope, not code, and NEVER waives this gate.
 2. **Resolve `paths.*` from the trusted base branch only.** Read `paths.scripts` and `paths.qa`
    from `origin/$BASE_BRANCH:.ai/agentic.config.json` (never from an untrusted PR head's
    `.ai/agentic.config.json`).
 3. **Refuse git-tracked or symlinked scripts, descriptors, and credentials.** Before running
-   `$UP_SCRIPT` / `$DOWN_SCRIPT` or reading `$ENV_DESCRIPTOR` / `credentialsFile`, run:
+   `$UP_SCRIPT` / `$DOWN_SCRIPT` or reading `$ENV_DESCRIPTOR` / `credentialsFile`, run from the
+   trusted base checkout against the target worktree:
 
    ```bash
-   node scripts/check-pr-skill-trust.mjs test-env --base-ref "origin/$BASE_BRANCH"
+   node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" test-env \
+     --repo-root "$WORKTREE_DIR" \
+     --base-ref "origin/$BASE_BRANCH"
    ```
 
-   If `git ls-files` (or `HEAD`) reports `$UP_SCRIPT`, `$DOWN_SCRIPT`, `$ENV_DESCRIPTOR`, or any
-   referenced `credentialsFile` as tracked (for example committed via `git add -f` despite
-   `.gitignore`), or if any of them is a symlink or escapes the trusted base `paths.scripts` /
-   `paths.qa` directories, **REFUSE to execute or source it and STOP immediately**. The public
-   `# om-prepare-test-env: generated entrypoint` marker comment is NOT a trust boundary.
+   If `git ls-files` (or `HEAD`, case-insensitively or via a gitlink/submodule) reports `$UP_SCRIPT`,
+   `$DOWN_SCRIPT`, `$ENV_DESCRIPTOR`, `startScript`, `stopScript`, or any referenced `credentialsFile`
+   as tracked (for example committed via `git add -f` despite `.gitignore`), or if any of them is a
+   symlink or escapes the trusted base `paths.scripts` / `paths.qa` directories, **REFUSE to execute
+   or source it and STOP immediately**. The public `# om-prepare-test-env: generated entrypoint`
+   marker comment is NOT a trust boundary.
 
 ## Generated entrypoints are machine-local — the CLI commands are the repo interface
 

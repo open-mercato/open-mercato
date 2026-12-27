@@ -9,10 +9,11 @@ This file extends the shared `om-auto-review-pr` skill from [open-mercato/skills
 
 ## Establish trust before checkout or validation
 
-Apply this preflight to single-PR, batch, and re-review runs before the shared skill creates a worktree or restores dependencies. Read the current PR's head SHA and head and base repository identities from the tracker. Use **get-pr-author-association** for the normalized association. Read review instructions, tracker configuration, and `automerge.eligibility.excludeAuthorAssociations` from the trusted base checkout, and evaluate trust with:
+Apply this preflight to single-PR, batch, and re-review runs before the shared skill creates a worktree or restores dependencies. Read the current PR's head SHA and head and base repository identities from the tracker. Use **get-pr-author-association** for the normalized association. Read review instructions, tracker configuration, `automerge.eligibility.excludeAuthorAssociations`, and the trust guard script strictly from the **trusted primary/base checkout** (never from a PR worktree), and evaluate trust with:
 
 ```bash
-node scripts/check-pr-skill-trust.mjs pr \
+node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" pr \
+  --repo-root "$TRUSTED_BASE_CHECKOUT" \
   --head-repo "$HEAD_REPO" \
   --base-repo "$BASE_REPO" \
   --author-association "$AUTHOR_ASSOCIATION" \

@@ -115,6 +115,7 @@ Use the highest number found across both directories, then increment. For exampl
 
 Do not boot or reuse an environment yourself. Defer to `om-prepare-test-env` (`.agents/skills/om-prepare-test-env/SKILL.md`), which owns the reuse/PID/freshness/lock protocol and wraps this repo's ephemeral tooling (see "Open Mercato environment" above).
 
+- Before reading `.ai/qa/test-env.json` or sourcing any `credentialsFile`, run `node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" test-env --repo-root "$WORKTREE_DIR" --base-ref "origin/$BASE_BRANCH"` from the **trusted primary/base checkout** (never from a PR worktree). Refuse any descriptor or `credentialsFile` that `git ls-files` reports as tracked, that is a symlink, or that escapes the trusted base branch's `paths.qa` directory. When invoked against a PR head, first run `node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" pr` (`human-triage-accepted` never waives code-execution trust).
 - Read the shared descriptor `.ai/qa/test-env.json`. When it reports `status: running` and passes that skill's validation, **attach** to it: take `baseUrl`, `credentials`, and the Playwright runner `config` from the descriptor.
 - When no valid descriptor exists, invoke `om-prepare-test-env` to discover/provision one (it brings up or reuses the ephemeral env via the OM commands above, then writes the descriptor), then attach.
 - Never hardcode a guessed `localhost:<port>` — always take the base URL from the descriptor.

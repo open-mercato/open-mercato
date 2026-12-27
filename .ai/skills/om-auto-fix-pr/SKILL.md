@@ -9,7 +9,7 @@ This file extends the shared `om-auto-fix-pr` skill from [open-mercato/skills](h
 
 ## Establish trust before checkout, validation, or autofix
 
-Before fetching `pull/{n}/head`, creating a worktree, restoring dependencies, running validation/autofix, or invoking `om-auto-qa-pr` / `om-prepare-test-env`, run [the repository's PR-head trust preflight](../om-auto-review-pr/SKILL.md#establish-trust-before-checkout-or-validation) using `node scripts/check-pr-skill-trust.mjs pr` against the trusted base checkout (`origin/$BASE_BRANCH`).
+Before fetching `pull/{n}/head`, creating a worktree, restoring dependencies, running validation/autofix, or invoking `om-auto-qa-pr` / `om-prepare-test-env`, run [the repository's PR-head trust preflight](../om-auto-review-pr/SKILL.md#establish-trust-before-checkout-or-validation) by invoking `node "$TRUSTED_BASE_CHECKOUT/scripts/check-pr-skill-trust.mjs" pr` from the **trusted primary/base checkout** (never from a PR worktree) against `origin/$BASE_BRANCH`.
 
 - When the PR head is from a fork, the author association is excluded (`automerge.eligibility.excludeAuthorAssociations`), or any trust input is unavailable, **STOP before checkout, install, build, test, boot, or autofix** (do not push fixes or boot the PR head on the maintainer machine). Report the trust refusal and release any held lock cleanly.
 - `human-triage-accepted` accepts PR scope, not code, and NEVER waives this gate.

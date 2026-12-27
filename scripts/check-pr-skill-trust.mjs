@@ -10,6 +10,16 @@ export const DEFAULT_EXCLUDED_AUTHOR_ASSOCIATIONS = Object.freeze([
   'none',
 ])
 
+export const KNOWN_AUTHOR_ASSOCIATIONS = new Set([
+  'owner',
+  'member',
+  'collaborator',
+  'contributor',
+  'outside-collaborator',
+  'first-time-contributor',
+  'none',
+])
+
 export const DEFAULT_TRUSTED_PATHS = Object.freeze({
   scripts: '.ai/scripts',
   qa: '.ai/qa',
@@ -17,10 +27,34 @@ export const DEFAULT_TRUSTED_PATHS = Object.freeze({
 
 const SHA_PATTERN = /^[0-9a-f]{40}$/i
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const UNTRUSTED_BASE_REF_EXACT = new Set([
+  'HEAD',
+  'FETCH_HEAD',
+  'ORIG_HEAD',
+  'MERGE_HEAD',
+  'CHERRY_PICK_HEAD',
+])
+
+const PR_CLI_FLAGS = new Set([
+  'head-repo',
+  'base-repo',
+  'author-association',
+  'head-sha',
+  'base-ref',
+  'repo-root',
+])
+
+const TEST_ENV_CLI_FLAGS = new Set([
+  'base-ref',
+  'repo-root',
+])
 
 export function normalizeAuthorAssociation(value) {
   if (typeof value !== 'string') return ''
-  return value.trim().toLowerCase().replace(/_/g, '-')
+  const normalized = value.trim().toLowerCase().replace(/_/g, '-')
+  if (normalized === 'first-timer') return 'first-time-contributor'
+  if (normalized === 'mannequin') return 'none'
+  return normalized
 }
 
 export function normalizeExcludedAssociations(values) {
@@ -39,10 +73,12 @@ export function validateRepoRelativeDir(candidate, fallback) {
   }
   const trimmed = candidate.trim()
   if (
-    trimmed.includes('\0')
+    trimmed !== candidate
+    || trimmed.includes('\0')
     || trimmed.startsWith('-')
     || path.isAbsolute(trimmed)
     || /^[A-Za-z]:[\\/]/.test(trimmed)
+    || /(^|[\\/])\.\.([\\/]|$)/.test(trimmed)
   ) {
     throw new Error(`Invalid relative directory in trusted config: ${candidate}`)
   }
@@ -58,22 +94,73 @@ export function validateRepoRelativeDir(candidate, fallback) {
   return normalized.replace(/\/+$/, '')
 }
 
+export function validateBaseRefInput(ref) {
+  if (typeof ref !== 'string' || ref.length === 0) {
+    throw new Error('Base ref must be a non-empty string')
+  }
+  if (
+    ref !== ref.trim()
+    || ref.startsWith('-')
+    || /[\s\0\x00-\x1f\x7f]/.test(ref)
+    || ref.includes(':')
+    || ref.includes('..')
+    || ref.includes('@{')
+    || ref.includes('\\')
+  ) {
+    throw new Error(`Invalid base ref: ${ref}`)
+  }
+  const upper = ref.toUpperCase()
+  if (UNTRUSTED_BASE_REF_EXACT.has(upper)) {
+    throw new Error(`Untrusted base ref is not allowed: ${ref}`)
+  }
+  const lower = ref.toLowerCase()
+  if (
+    lower.startsWith('pull/')
+    || lower.startsWith('refs/pull/')
+    || lower.includes('/pull/')
+  ) {
+    throw new Error(`Pull-request ref cannot be used as a trusted base ref: ${ref}`)
+  }
+  return ref
+}
+
 function runGit(repoRoot, args) {
   return execFileSync('git', args, {
     cwd: repoRoot,
     encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
 
+export function verifyGitRepoRoot(repoRoot) {
+  const resolvedInput = realpathSync(repoRoot)
+  let topLevelRaw
+  try {
+    topLevelRaw = runGit(resolvedInput, ['rev-parse', '--show-toplevel']).trim()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(`Not a valid git repository root (${repoRoot}): ${message}`)
+  }
+  const resolvedTopLevel = realpathSync(topLevelRaw)
+  if (resolvedTopLevel !== resolvedInput) {
+    throw new Error(`repoRoot (${resolvedInput}) must be the git repository top-level (${resolvedTopLevel})`)
+  }
+  return resolvedTopLevel
+}
+
 export function resolveTrustedBaseRef(repoRoot, requestedBaseRef) {
+  const verifiedRoot = verifyGitRepoRoot(repoRoot)
   const candidates = requestedBaseRef
-    ? [requestedBaseRef]
+    ? [validateBaseRefInput(requestedBaseRef)]
     : ['origin/main', 'main']
+
   for (const ref of candidates) {
     try {
-      runGit(repoRoot, ['rev-parse', '--verify', `${ref}^{commit}`])
-      return ref
+      const commitSha = runGit(verifiedRoot, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]).trim()
+      if (SHA_PATTERN.test(commitSha)) {
+        return { ref, commitSha }
+      }
     } catch {
       // Try next candidate
     }
@@ -86,13 +173,14 @@ export function resolveTrustedBaseRef(repoRoot, requestedBaseRef) {
  * from an untrusted PR head's working tree.
  */
 export function readTrustedBaseConfig(repoRoot, baseRef) {
-  const resolvedRef = resolveTrustedBaseRef(repoRoot, baseRef)
+  const verifiedRoot = verifyGitRepoRoot(repoRoot)
+  const { ref: resolvedRef, commitSha } = resolveTrustedBaseRef(verifiedRoot, baseRef)
   let raw = ''
   try {
-    raw = runGit(repoRoot, ['show', `${resolvedRef}:.ai/agentic.config.json`])
+    raw = runGit(verifiedRoot, ['show', `${commitSha}:.ai/agentic.config.json`])
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`Failed to read .ai/agentic.config.json from trusted base ref ${resolvedRef}: ${message}`)
+    throw new Error(`Failed to read .ai/agentic.config.json from trusted base ref ${resolvedRef} (${commitSha}): ${message}`)
   }
 
   let parsed
@@ -103,6 +191,10 @@ export function readTrustedBaseConfig(repoRoot, baseRef) {
     throw new Error(`Invalid JSON in ${resolvedRef}:.ai/agentic.config.json: ${message}`)
   }
 
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid root value in ${resolvedRef}:.ai/agentic.config.json`)
+  }
+
   const scripts = validateRepoRelativeDir(parsed?.paths?.scripts, DEFAULT_TRUSTED_PATHS.scripts)
   const qa = validateRepoRelativeDir(parsed?.paths?.qa, DEFAULT_TRUSTED_PATHS.qa)
   const excludedAuthorAssociations = normalizeExcludedAssociations(
@@ -111,6 +203,7 @@ export function readTrustedBaseConfig(repoRoot, baseRef) {
 
   return {
     baseRef: resolvedRef,
+    baseCommit: commitSha,
     paths: { scripts, qa },
     excludedAuthorAssociations,
   }
@@ -118,9 +211,9 @@ export function readTrustedBaseConfig(repoRoot, baseRef) {
 
 /**
  * Evaluates whether a PR head is trusted for local checkout, install, build, test,
- * or test-env boot. Fails closed on missing/malformed inputs, forks, or excluded
- * author associations. `human-triage-accepted` accepts scope, not code, and is
- * deliberately never accepted as a trust bypass.
+ * or test-env boot. Fails closed on missing/malformed/unknown inputs, forks, or
+ * excluded author associations. `human-triage-accepted` accepts scope, not code,
+ * and is deliberately never accepted as a trust bypass.
  */
 export function evaluatePrHeadTrust({
   headRepo,
@@ -151,6 +244,8 @@ export function evaluatePrHeadTrust({
   const excluded = new Set(normalizeExcludedAssociations(excludedAuthorAssociations))
   if (!normalizedAssociation) {
     reasons.push('missing_author_association')
+  } else if (!KNOWN_AUTHOR_ASSOCIATIONS.has(normalizedAssociation)) {
+    reasons.push(`unknown_author_association:${normalizedAssociation}`)
   } else if (excluded.has(normalizedAssociation)) {
     reasons.push(`excluded_author_association:${normalizedAssociation}`)
   }
@@ -166,32 +261,85 @@ export function evaluatePrHeadTrust({
   }
 }
 
-function isTrackedInGitIndexOrHead(repoRoot, relPosixPath) {
-  try {
-    runGit(repoRoot, ['ls-files', '--error-unmatch', '--', relPosixPath])
-    return true
-  } catch {
-    // Not in index; also check HEAD tree in case a tracked file was unstaged/deleted in index
+function collectTrackedGitState(repoRoot) {
+  const trackedLower = new Set()
+  const gitlinkLower = new Set()
+
+  const stageOutput = runGit(repoRoot, ['-c', 'core.quotepath=false', 'ls-files', '--stage', '-z'])
+  for (const record of stageOutput.split('\0')) {
+    if (!record) continue
+    const tabIndex = record.indexOf('\t')
+    if (tabIndex === -1) continue
+    const meta = record.slice(0, tabIndex)
+    const filePath = record.slice(tabIndex + 1)
+    const mode = meta.split(' ')[0]
+    const lowered = filePath.toLowerCase()
+    trackedLower.add(lowered)
+    if (mode === '160000') {
+      gitlinkLower.add(lowered)
+    }
   }
+
+  // HEAD tree check (fail closed on git errors unless repository literally has no commits yet)
+  let hasHead = false
   try {
-    const treeOut = runGit(repoRoot, ['ls-tree', '--name-only', 'HEAD', '--', relPosixPath]).trim()
-    if (treeOut.length > 0) return true
-  } catch {
-    // Repo may have no HEAD yet; treat as not in HEAD
+    const headSha = runGit(repoRoot, ['rev-parse', '--verify', 'HEAD^{commit}']).trim()
+    hasHead = SHA_PATTERN.test(headSha)
+  } catch (error) {
+    const stderr = error && typeof error === 'object' && 'stderr' in error ? String(error.stderr) : ''
+    if (!/Needed a single revision|unknown revision|not a valid object/i.test(stderr)) {
+      throw error
+    }
+  }
+
+  if (hasHead) {
+    const treeOutput = runGit(repoRoot, ['-c', 'core.quotepath=false', 'ls-tree', '-r', '-z', 'HEAD'])
+    for (const record of treeOutput.split('\0')) {
+      if (!record) continue
+      const tabIndex = record.indexOf('\t')
+      if (tabIndex === -1) continue
+      const meta = record.slice(0, tabIndex)
+      const filePath = record.slice(tabIndex + 1)
+      const mode = meta.split(' ')[0]
+      const lowered = filePath.toLowerCase()
+      trackedLower.add(lowered)
+      if (mode === '160000') {
+        gitlinkLower.add(lowered)
+      }
+    }
+  }
+
+  return { trackedLower, gitlinkLower }
+}
+
+function ancestorPrefixes(relPosixPath) {
+  const segments = relPosixPath.split('/').filter(Boolean)
+  const prefixes = []
+  for (let index = 0; index < segments.length; index += 1) {
+    prefixes.push(segments.slice(0, index + 1).join('/'))
+  }
+  return prefixes
+}
+
+function hasSymlinkComponentInRawSegments(rootDir, rawSegments) {
+  let current = rootDir
+  for (const segment of rawSegments) {
+    current = path.join(current, segment)
+    const stat = lstatSync(current, { throwIfNoEntry: false })
+    if (!stat) break
+    if (stat.isSymbolicLink()) return true
   }
   return false
 }
 
-function hasSymlinkComponent(rootDir, targetPath) {
-  const rel = path.relative(rootDir, targetPath)
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return true
-  const parts = rel.split(path.sep).filter(Boolean)
+function hasNestedGitBoundary(rootDir, rawSegments) {
+  // Check parent directories for a nested `.git` file/dir (submodule/nested repo)
   let current = rootDir
-  for (const part of parts) {
-    current = path.join(current, part)
-    const stat = lstatSync(current, { throwIfNoEntry: false })
-    if (!stat) break
-    if (stat.isSymbolicLink()) return true
+  for (let index = 0; index < rawSegments.length - 1; index += 1) {
+    current = path.join(current, rawSegments[index])
+    if (lstatSync(path.join(current, '.git'), { throwIfNoEntry: false })) {
+      return true
+    }
   }
   return false
 }
@@ -202,26 +350,53 @@ function isWithinDir(parentDir, targetPath) {
 }
 
 /**
- * Verifies a local test-env artifact (script, descriptor, or credentialsFile) is:
+ * Verifies a local test-env artifact (script, descriptor, credentialsFile, startScript,
+ * or stopScript) is:
+ * - a clean repo-relative path without `..`, NUL, or whitespace padding
  * - inside `repoRoot` and `allowedBaseDir` (when specified)
- * - not a symlink (nor beneath any symlink inside `repoRoot`)
- * - not tracked by git (`git ls-files` / `HEAD`)
+ * - not a symlink (nor beneath any symlink or nested `.git` boundary inside `repoRoot`)
+ * - not tracked by git (`git ls-files` / `HEAD`), checked case-insensitively and for gitlinks
  */
-export function checkTestEnvArtifact(repoRoot, candidatePath, { allowedBaseDir, label }) {
+export function checkTestEnvArtifact(
+  repoRoot,
+  candidatePath,
+  { allowedBaseDir, label, trackedState, allowAbsolute = false },
+) {
   const violations = []
   if (typeof candidatePath !== 'string' || candidatePath.trim().length === 0) {
     violations.push(`${label}: empty path`)
     return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
   }
+  if (candidatePath !== candidatePath.trim()) {
+    violations.push(`${label}: path contains leading or trailing whitespace (${JSON.stringify(candidatePath)})`)
+  }
   if (candidatePath.includes('\0')) {
     violations.push(`${label}: null byte in path`)
     return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
   }
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(candidatePath)) {
+    violations.push(`${label}: refuses parent-directory traversal segment in path (${candidatePath})`)
+    return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
+  }
+  if (!allowAbsolute && (path.isAbsolute(candidatePath) || /^[A-Za-z]:[\\/]/.test(candidatePath))) {
+    violations.push(`${label}: refuses absolute path (${candidatePath})`)
+    return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
+  }
 
-  const resolvedRoot = realpathSync(repoRoot)
-  const resolvedCandidate = path.isAbsolute(candidatePath)
-    ? path.resolve(candidatePath)
-    : path.resolve(resolvedRoot, candidatePath)
+  const resolvedRoot = verifyGitRepoRoot(repoRoot)
+  const state = trackedState ?? collectTrackedGitState(resolvedRoot)
+
+  const trimmedCandidate = candidatePath.trim()
+  const rawPosix = trimmedCandidate.replace(/\\/g, '/')
+  const rawSegments = rawPosix.split('/').filter((segment) => segment.length > 0 && segment !== '.')
+  if (rawSegments.length === 0) {
+    violations.push(`${label}: empty normalized path (${candidatePath})`)
+    return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
+  }
+
+  const resolvedCandidate = allowAbsolute && path.isAbsolute(trimmedCandidate)
+    ? path.resolve(trimmedCandidate)
+    : path.resolve(resolvedRoot, ...rawSegments)
 
   if (!isWithinDir(resolvedRoot, resolvedCandidate)) {
     violations.push(`${label}: path escapes repository root (${candidatePath})`)
@@ -230,6 +405,7 @@ export function checkTestEnvArtifact(repoRoot, candidatePath, { allowedBaseDir, 
 
   const relNative = path.relative(resolvedRoot, resolvedCandidate)
   const relPosix = relNative.split(path.sep).join('/')
+  const relSegments = relPosix.split('/').filter(Boolean)
 
   if (allowedBaseDir) {
     const resolvedAllowed = path.resolve(resolvedRoot, allowedBaseDir)
@@ -238,12 +414,26 @@ export function checkTestEnvArtifact(repoRoot, candidatePath, { allowedBaseDir, 
     }
   }
 
-  if (isTrackedInGitIndexOrHead(resolvedRoot, relPosix)) {
+  const symlinked = !allowAbsolute
+    ? hasSymlinkComponentInRawSegments(resolvedRoot, rawSegments)
+    : hasSymlinkComponentInRawSegments(resolvedRoot, relSegments)
+  if (symlinked) {
+    violations.push(`${label}: refuses symlinked path (${relPosix})`)
+  }
+
+  const relLower = relPosix.toLowerCase()
+  if (state.trackedLower.has(relLower)) {
     violations.push(`${label}: refuses git-tracked file (${relPosix}) — local test-env artifacts must be untracked`)
   }
 
-  if (hasSymlinkComponent(resolvedRoot, resolvedCandidate)) {
-    violations.push(`${label}: refuses symlinked path (${relPosix})`)
+  for (const prefix of ancestorPrefixes(relPosix)) {
+    if (state.gitlinkLower.has(prefix.toLowerCase())) {
+      violations.push(`${label}: refuses path inside git-tracked submodule/gitlink (${prefix})`)
+    }
+  }
+
+  if (hasNestedGitBoundary(resolvedRoot, relSegments)) {
+    violations.push(`${label}: refuses path inside nested .git repository (${relPosix})`)
   }
 
   const stat = lstatSync(resolvedCandidate, { throwIfNoEntry: false })
@@ -257,17 +447,31 @@ export function checkTestEnvArtifact(repoRoot, candidatePath, { allowedBaseDir, 
     }
   }
 
-  if (!violations.some((v) => v.includes('symlinked'))) {
+  if (!symlinked) {
     if (!stat.isFile()) {
       violations.push(`${label}: expected regular file (${relPosix})`)
     } else {
-      const realTarget = realpathSync(resolvedCandidate)
-      if (!isWithinDir(resolvedRoot, realTarget)) {
+      const realTarget = typeof realpathSync.native === 'function'
+        ? realpathSync.native(resolvedCandidate)
+        : realpathSync(resolvedCandidate)
+      const realRoot = typeof realpathSync.native === 'function'
+        ? realpathSync.native(resolvedRoot)
+        : resolvedRoot
+
+      if (!isWithinDir(realRoot, realTarget)) {
         violations.push(`${label}: realpath escapes repository root (${relPosix})`)
+      } else {
+        const nativeRelPosix = path.relative(realRoot, realTarget).split(path.sep).join('/')
+        if (nativeRelPosix.toLowerCase() !== relLower && state.trackedLower.has(nativeRelPosix.toLowerCase())) {
+          violations.push(`${label}: refuses git-tracked file via case-variant path (${nativeRelPosix})`)
+        }
       }
+
       if (allowedBaseDir) {
-        const resolvedAllowed = path.resolve(resolvedRoot, allowedBaseDir)
-        const realAllowed = existsSync(resolvedAllowed) ? realpathSync(resolvedAllowed) : resolvedAllowed
+        const resolvedAllowed = path.resolve(realRoot, allowedBaseDir)
+        const realAllowed = existsSync(resolvedAllowed)
+          ? (typeof realpathSync.native === 'function' ? realpathSync.native(resolvedAllowed) : realpathSync(resolvedAllowed))
+          : resolvedAllowed
         if (!isWithinDir(realAllowed, realTarget)) {
           violations.push(`${label}: realpath escapes trusted directory ${allowedBaseDir} (${relPosix})`)
         }
@@ -285,11 +489,14 @@ export function checkTestEnvArtifact(repoRoot, candidatePath, { allowedBaseDir, 
 }
 
 /**
- * Validates test-env entrypoints, descriptor, and referenced credentialsFile against
- * trusted base-branch paths and untracked-only rules.
+ * Validates test-env entrypoints, descriptor, and descriptor-referenced files
+ * (`credentialsFile`, `startScript`, `stopScript`) against trusted base-branch
+ * paths and untracked-only rules.
  */
 export function validateTestEnvArtifacts(repoRoot, { baseRef } = {}) {
-  const config = readTrustedBaseConfig(repoRoot, baseRef)
+  const verifiedRoot = verifyGitRepoRoot(repoRoot)
+  const config = readTrustedBaseConfig(verifiedRoot, baseRef)
+  const trackedState = collectTrackedGitState(verifiedRoot)
   const violations = []
   const checked = []
 
@@ -302,18 +509,20 @@ export function validateTestEnvArtifacts(repoRoot, { baseRef } = {}) {
 
   for (const { name, label } of scriptFiles) {
     const rel = path.posix.join(config.paths.scripts, name)
-    const result = checkTestEnvArtifact(repoRoot, rel, {
+    const result = checkTestEnvArtifact(verifiedRoot, rel, {
       allowedBaseDir: config.paths.scripts,
       label,
+      trackedState,
     })
     checked.push({ label, path: rel, exists: result.exists, safe: result.safe })
     violations.push(...result.violations)
   }
 
   const descriptorRel = path.posix.join(config.paths.qa, 'test-env.json')
-  const descriptorResult = checkTestEnvArtifact(repoRoot, descriptorRel, {
+  const descriptorResult = checkTestEnvArtifact(verifiedRoot, descriptorRel, {
     allowedBaseDir: config.paths.qa,
     label: 'envDescriptor',
+    trackedState,
   })
   checked.push({
     label: 'envDescriptor',
@@ -331,50 +540,132 @@ export function validateTestEnvArtifacts(repoRoot, { baseRef } = {}) {
       const message = error instanceof Error ? error.message : String(error)
       violations.push(`envDescriptor: invalid JSON (${message})`)
     }
-    if (descriptor && typeof descriptor === 'object' && typeof descriptor.credentialsFile === 'string' && descriptor.credentialsFile.trim().length > 0) {
-      const credsResult = checkTestEnvArtifact(repoRoot, descriptor.credentialsFile, {
-        allowedBaseDir: config.paths.qa,
-        label: 'credentialsFile',
-      })
-      checked.push({
-        label: 'credentialsFile',
-        path: descriptor.credentialsFile,
-        exists: credsResult.exists,
-        safe: credsResult.safe,
-      })
-      violations.push(...credsResult.violations)
+
+    if (descriptor !== null && (typeof descriptor !== 'object' || Array.isArray(descriptor))) {
+      violations.push('envDescriptor: root JSON value must be an object')
+    } else if (descriptor && typeof descriptor === 'object') {
+      const descriptorFields = [
+        { key: 'credentialsFile', allowedBaseDir: config.paths.qa },
+        { key: 'startScript', allowedBaseDir: config.paths.scripts },
+        { key: 'stopScript', allowedBaseDir: config.paths.scripts },
+      ]
+
+      for (const { key, allowedBaseDir } of descriptorFields) {
+        if (!Object.prototype.hasOwnProperty.call(descriptor, key) || descriptor[key] === undefined || descriptor[key] === null) {
+          continue
+        }
+        const value = descriptor[key]
+        if (typeof value !== 'string' || value.trim().length === 0) {
+          violations.push(`${key}: expected non-empty string in test-env.json`)
+          checked.push({ label: key, path: null, exists: false, safe: false })
+          continue
+        }
+        const fieldResult = checkTestEnvArtifact(verifiedRoot, value, {
+          allowedBaseDir,
+          label: key,
+          trackedState,
+        })
+        checked.push({
+          label: key,
+          path: value,
+          exists: fieldResult.exists,
+          safe: fieldResult.safe,
+        })
+        violations.push(...fieldResult.violations)
+      }
     }
   }
 
   return {
     safe: violations.length === 0,
     baseRef: config.baseRef,
+    baseCommit: config.baseCommit,
     paths: config.paths,
     checked,
     violations,
   }
 }
 
-function parseCliArgs(argv) {
+export function parseCliArgs(argv) {
   const [command, ...rest] = argv
-  const flags = {}
-  for (let i = 0; i < rest.length; i += 1) {
-    const arg = rest[i]
-    if (!arg.startsWith('--')) continue
-    const key = arg.slice(2)
-    const next = rest[i + 1]
-    if (next !== undefined && !next.startsWith('--')) {
-      flags[key] = next
-      i += 1
-    } else {
-      flags[key] = 'true'
-    }
+  const allowedFlags = command === 'pr'
+    ? PR_CLI_FLAGS
+    : command === 'test-env'
+      ? TEST_ENV_CLI_FLAGS
+      : null
+
+  if (!allowedFlags) {
+    return { command, flags: {}, errors: [`Unknown command: ${command || '(none)'}`] }
   }
-  return { command, flags }
+
+  const flags = {}
+  const errors = []
+
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]
+    if (!arg.startsWith('--')) {
+      errors.push(`Unexpected positional argument: ${arg}`)
+      continue
+    }
+    const equalIndex = arg.indexOf('=')
+    let key
+    let value
+    if (equalIndex !== -1) {
+      key = arg.slice(2, equalIndex)
+      value = arg.slice(equalIndex + 1)
+    } else {
+      key = arg.slice(2)
+      const next = rest[index + 1]
+      if (next === undefined || next.startsWith('--')) {
+        errors.push(`Missing value for flag --${key}`)
+        continue
+      }
+      value = next
+      index += 1
+    }
+
+    if (!allowedFlags.has(key)) {
+      errors.push(`Unknown flag: --${key}`)
+      continue
+    }
+    if (Object.prototype.hasOwnProperty.call(flags, key)) {
+      errors.push(`Duplicate flag: --${key}`)
+      continue
+    }
+    flags[key] = value
+  }
+
+  return { command, flags, errors }
 }
 
 function main() {
-  const { command, flags } = parseCliArgs(process.argv.slice(2))
+  const { command, flags, errors } = parseCliArgs(process.argv.slice(2))
+
+  if (command !== 'pr' && command !== 'test-env') {
+    process.stderr.write(
+      'Usage:\n'
+      + '  node scripts/check-pr-skill-trust.mjs pr --head-repo <owner/repo> --base-repo <owner/repo> --author-association <assoc> --head-sha <sha> [--base-ref <ref>] [--repo-root <dir>]\n'
+      + '  node scripts/check-pr-skill-trust.mjs test-env [--base-ref <ref>] [--repo-root <dir>]\n',
+    )
+    process.exit(1)
+  }
+
+  if (errors.length > 0) {
+    if (command === 'pr') {
+      process.stdout.write(`${JSON.stringify({
+        trusted: false,
+        mode: 'static-only',
+        reasons: errors.map((entry) => `invalid_cli_args:${entry}`),
+      })}\n`)
+    } else {
+      process.stdout.write(`${JSON.stringify({
+        safe: false,
+        violations: errors.map((entry) => `invalid_cli_args:${entry}`),
+      })}\n`)
+    }
+    process.exit(2)
+  }
+
   const repoRoot = path.resolve(flags['repo-root'] || process.cwd())
 
   if (command === 'pr') {
@@ -403,30 +694,29 @@ function main() {
     process.exit(result.trusted ? 0 : 2)
   }
 
-  if (command === 'test-env') {
-    try {
-      const result = validateTestEnvArtifacts(repoRoot, { baseRef: flags['base-ref'] })
-      process.stdout.write(`${JSON.stringify(result)}\n`)
-      process.exit(result.safe ? 0 : 2)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      process.stdout.write(`${JSON.stringify({
-        safe: false,
-        violations: [message],
-      })}\n`)
-      process.exit(2)
-    }
+  try {
+    const result = validateTestEnvArtifacts(repoRoot, { baseRef: flags['base-ref'] })
+    process.stdout.write(`${JSON.stringify(result)}\n`)
+    process.exit(result.safe ? 0 : 2)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    process.stdout.write(`${JSON.stringify({
+      safe: false,
+      violations: [message],
+    })}\n`)
+    process.exit(2)
   }
-
-  process.stderr.write(
-    'Usage:\n'
-    + '  node scripts/check-pr-skill-trust.mjs pr --head-repo <owner/repo> --base-repo <owner/repo> --author-association <assoc> --head-sha <sha> [--base-ref <ref>] [--repo-root <dir>]\n'
-    + '  node scripts/check-pr-skill-trust.mjs test-env [--base-ref <ref>] [--repo-root <dir>]\n',
-  )
-  process.exit(1)
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-if (isMain) {
+function isInvokedAsMain() {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  }
+}
+
+if (isInvokedAsMain()) {
   main()
 }

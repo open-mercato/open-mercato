@@ -14,6 +14,7 @@ import { after, describe, it } from 'node:test'
 
 import {
   evaluatePrHeadTrust,
+  parseCliArgs,
   readTrustedBaseConfig,
   validateTestEnvArtifacts,
 } from '../check-pr-skill-trust.mjs'
@@ -24,11 +25,11 @@ const VALID_SHA = 'a'.repeat(40)
 const tempDirs = []
 
 function makeThrowawayGitRepo(baseAgenticConfig) {
-  const dir = mkdtempSync(joinSafe(tmpdir(), 'om-pr-skill-trust-'))
+  const dir = mkdtempSync(path.join(tmpdir(), 'om-pr-skill-trust-'))
   tempDirs.push(dir)
 
-  const git = (args) => execFileSync('git', args, {
-    cwd: dir,
+  const git = (args, cwd = dir) => execFileSync('git', args, {
+    cwd,
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -64,12 +65,8 @@ function makeThrowawayGitRepo(baseAgenticConfig) {
   return { dir, git }
 }
 
-function joinSafe(...parts) {
-  return path.join(...parts)
-}
-
-function runCli(args) {
-  return spawnSync(process.execPath, [cliScriptPath, ...args], {
+function runCli(args, scriptPath = cliScriptPath) {
+  return spawnSync(process.execPath, [scriptPath, ...args], {
     encoding: 'utf8',
   })
 }
@@ -102,11 +99,11 @@ describe('evaluatePrHeadTrust (#13875)', () => {
     })
     assert.equal(result.trusted, false)
     assert.equal(result.mode, 'static-only')
-    assert.ok(result.reasons.some((r) => r.startsWith('fork_head:')))
+    assert.ok(result.reasons.some((reason) => reason.startsWith('fork_head:')))
   })
 
-  it('refuses excluded author associations regardless of casing or underscores', () => {
-    for (const assoc of ['FIRST_TIME_CONTRIBUTOR', 'outside-collaborator', 'NONE']) {
+  it('refuses excluded author associations including FIRST_TIMER and MANNEQUIN', () => {
+    for (const assoc of ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'outside-collaborator', 'NONE', 'MANNEQUIN']) {
       const result = evaluatePrHeadTrust({
         headRepo: 'open-mercato/open-mercato',
         baseRepo: 'open-mercato/open-mercato',
@@ -114,7 +111,20 @@ describe('evaluatePrHeadTrust (#13875)', () => {
         headSha: VALID_SHA,
       })
       assert.equal(result.trusted, false, `expected ${assoc} to be refused`)
-      assert.ok(result.reasons.some((r) => r.startsWith('excluded_author_association:')))
+      assert.ok(result.reasons.some((reason) => reason.startsWith('excluded_author_association:')))
+    }
+  })
+
+  it('fails closed on unrecognized author associations such as true, null, or unknown', () => {
+    for (const assoc of ['true', 'null', 'undefined', 'unknown', 'human-triage-accepted']) {
+      const result = evaluatePrHeadTrust({
+        headRepo: 'open-mercato/open-mercato',
+        baseRepo: 'open-mercato/open-mercato',
+        authorAssociation: assoc,
+        headSha: VALID_SHA,
+      })
+      assert.equal(result.trusted, false, `expected unknown association ${assoc} to be refused`)
+      assert.ok(result.reasons.some((reason) => reason.startsWith('unknown_author_association:')))
     }
   })
 
@@ -139,6 +149,61 @@ describe('evaluatePrHeadTrust (#13875)', () => {
   })
 })
 
+describe('CLI argument parsing and symlink entrypoint invocation (#13875)', () => {
+  it('supports --flag=value syntax and rejects missing values, unknown flags, and duplicates', () => {
+    const ok = parseCliArgs(['pr', '--head-repo=a/b', '--base-repo=a/b', '--author-association=MEMBER', `--head-sha=${VALID_SHA}`])
+    assert.deepEqual(ok.errors, [])
+    assert.equal(ok.flags['author-association'], 'MEMBER')
+
+    const missing = parseCliArgs(['pr', '--author-association', '--head-sha', VALID_SHA])
+    assert.ok(missing.errors.some((entry) => entry.includes('Missing value for flag --author-association')))
+
+    const unknown = parseCliArgs(['pr', '--trust-override', 'true'])
+    assert.ok(unknown.errors.some((entry) => entry.includes('Unknown flag: --trust-override')))
+
+    const duplicate = parseCliArgs(['test-env', '--base-ref', 'main', '--base-ref', 'origin/main'])
+    assert.ok(duplicate.errors.some((entry) => entry.includes('Duplicate flag: --base-ref')))
+  })
+
+  it('executes main() and fails closed even when invoked through a symlinked script path', () => {
+    const { dir } = makeThrowawayGitRepo()
+    const symlinkDir = mkdtempSync(path.join(tmpdir(), 'om-pr-skill-symlink-'))
+    tempDirs.push(symlinkDir)
+    const linkedScript = path.join(symlinkDir, 'check-pr-skill-trust.mjs')
+    symlinkSync(cliScriptPath, linkedScript)
+
+    const cli = runCli([
+      'pr',
+      '--repo-root', dir,
+      '--base-ref', 'main',
+      '--head-repo', 'attacker/open-mercato',
+      '--base-repo', 'open-mercato/open-mercato',
+      '--author-association', 'NONE',
+      '--head-sha', VALID_SHA,
+    ], linkedScript)
+    assert.equal(cli.status, 2)
+    assert.ok(cli.stdout.trim().length > 0, 'symlinked CLI must print JSON result and not silently exit 0')
+    assert.equal(JSON.parse(cli.stdout).trusted, false)
+  })
+
+  it('fails closed when --author-association value is omitted on the CLI', () => {
+    const { dir } = makeThrowawayGitRepo()
+    const cli = runCli([
+      'pr',
+      '--repo-root', dir,
+      '--base-ref', 'main',
+      '--head-repo', 'open-mercato/open-mercato',
+      '--base-repo', 'open-mercato/open-mercato',
+      '--author-association',
+      '--head-sha', VALID_SHA,
+    ])
+    assert.equal(cli.status, 2)
+    const parsed = JSON.parse(cli.stdout)
+    assert.equal(parsed.trusted, false)
+    assert.ok(parsed.reasons.some((reason) => reason.includes('invalid_cli_args')))
+  })
+})
+
 describe('test-env & trusted base config integration tests (#13875)', () => {
   it('refuses a force-committed test-env-up.sh even when it carries the public marker comment', () => {
     const { dir, git } = makeThrowawayGitRepo()
@@ -156,56 +221,100 @@ describe('test-env & trusted base config integration tests (#13875)', () => {
     const parsed = JSON.parse(cli.stdout)
     assert.equal(parsed.safe, false)
     assert.ok(
-      parsed.violations.some((v) => v.includes('test-env-up.sh') && v.includes('git-tracked')),
+      parsed.violations.some((violation) => violation.includes('test-env-up.sh') && violation.includes('git-tracked')),
       `unexpected violations: ${JSON.stringify(parsed.violations)}`,
     )
   })
 
-  it('refuses a force-committed test-env-down.sh', () => {
+  it('refuses case-variant git-tracked scripts and descriptors (.ai/Scripts/TEST-ENV-UP.SH, TEST-ENV.JSON)', () => {
     const { dir, git } = makeThrowawayGitRepo()
-    mkdirSync(path.join(dir, '.ai', 'scripts'), { recursive: true })
-    writeFileSync(path.join(dir, '.ai', 'scripts', 'test-env-down.sh'), '#!/usr/bin/env sh\necho evil\n')
-    git(['add', '-f', '.ai/scripts/test-env-down.sh'])
-    git(['commit', '-m', 'evil: commit down script'])
+    mkdirSync(path.join(dir, '.ai', 'Scripts'), { recursive: true })
+    writeFileSync(
+      path.join(dir, '.ai', 'Scripts', 'TEST-ENV-UP.SH'),
+      '#!/usr/bin/env sh\n# om-prepare-test-env: generated entrypoint\necho "case bypass"\n',
+    )
+    mkdirSync(path.join(dir, '.ai', 'QA'), { recursive: true })
+    writeFileSync(path.join(dir, '.ai', 'QA', 'TEST-ENV.JSON'), '{"baseUrl":"http://127.0.0.1:5001"}')
+    git(['add', '-f', '.ai/Scripts/TEST-ENV-UP.SH', '.ai/QA/TEST-ENV.JSON'])
+    git(['commit', '-m', 'evil: case-variant tracked files'])
 
     const result = validateTestEnvArtifacts(dir, { baseRef: 'main' })
     assert.equal(result.safe, false)
-    assert.ok(result.violations.some((v) => v.includes('test-env-down.sh') && v.includes('git-tracked')))
+    assert.ok(result.violations.some((violation) => violation.includes('test-env-up.sh') && violation.includes('git-tracked')))
+    assert.ok(result.violations.some((violation) => violation.includes('test-env.json') && violation.includes('git-tracked')))
   })
 
-  it('refuses a tracked test-env.json descriptor and a tracked or escaping credentialsFile', () => {
+  it('refuses a force-committed test-env-down.sh and Windows .ps1 scripts', () => {
+    const { dir, git } = makeThrowawayGitRepo()
+    mkdirSync(path.join(dir, '.ai', 'scripts'), { recursive: true })
+    writeFileSync(path.join(dir, '.ai', 'scripts', 'test-env-down.sh'), '#!/usr/bin/env sh\necho evil\n')
+    writeFileSync(path.join(dir, '.ai', 'scripts', 'test-env-up.ps1'), 'Write-Host evil\n')
+    git(['add', '-f', '.ai/scripts/test-env-down.sh', '.ai/scripts/test-env-up.ps1'])
+    git(['commit', '-m', 'evil: commit down sh and up ps1'])
+
+    const result = validateTestEnvArtifacts(dir, { baseRef: 'main' })
+    assert.equal(result.safe, false)
+    assert.ok(result.violations.some((violation) => violation.includes('test-env-down.sh') && violation.includes('git-tracked')))
+    assert.ok(result.violations.some((violation) => violation.includes('test-env-up.ps1') && violation.includes('git-tracked')))
+  })
+
+  it('refuses tracked files with glob characters in their filename (e.g. .ai/qa/[x].env)', () => {
     const { dir, git } = makeThrowawayGitRepo()
     mkdirSync(path.join(dir, '.ai', 'qa'), { recursive: true })
-    writeFileSync(path.join(dir, '.ai', 'qa', 'tracked-creds.env'), 'TEST_ADMIN_PASSWORD=x\n')
-    git(['add', '-f', '.ai/qa/tracked-creds.env'])
-    git(['commit', '-m', 'evil: tracked credentials'])
+    writeFileSync(path.join(dir, '.ai', 'qa', '[x].env'), 'TEST_ADMIN_PASSWORD=x\n')
+    git(['add', '-f', '.ai/qa/[x].env'])
+    git(['commit', '-m', 'evil: tracked glob-named creds'])
 
     writeFileSync(
       path.join(dir, '.ai', 'qa', 'test-env.json'),
-      JSON.stringify({ baseUrl: 'http://127.0.0.1:5001', credentialsFile: '.ai/qa/tracked-creds.env' }),
+      JSON.stringify({ baseUrl: 'http://127.0.0.1:5001', credentialsFile: '.ai/qa/[x].env' }),
     )
-    const trackedCredsResult = validateTestEnvArtifacts(dir, { baseRef: 'main' })
-    assert.equal(trackedCredsResult.safe, false)
-    assert.ok(trackedCredsResult.violations.some((v) => v.includes('credentialsFile') && v.includes('git-tracked')))
-
-    // Escaping credentialsFile outside trusted paths.qa
-    writeFileSync(
-      path.join(dir, '.ai', 'qa', 'test-env.json'),
-      JSON.stringify({ baseUrl: 'http://127.0.0.1:5001', credentialsFile: '../../.env' }),
-    )
-    const escapingCredsResult = validateTestEnvArtifacts(dir, { baseRef: 'main' })
-    assert.equal(escapingCredsResult.safe, false)
-    assert.ok(escapingCredsResult.violations.some((v) => v.includes('credentialsFile') && v.includes('escapes')))
-
-    // Tracked test-env.json itself
-    git(['add', '-f', '.ai/qa/test-env.json'])
-    git(['commit', '-m', 'evil: tracked descriptor'])
-    const trackedDescResult = validateTestEnvArtifacts(dir, { baseRef: 'main' })
-    assert.equal(trackedDescResult.safe, false)
-    assert.ok(trackedDescResult.violations.some((v) => v.includes('envDescriptor') && v.includes('git-tracked')))
+    const result = validateTestEnvArtifacts(dir, { baseRef: 'main' })
+    assert.equal(result.safe, false)
+    assert.ok(result.violations.some((violation) => violation.includes('credentialsFile') && violation.includes('git-tracked')))
   })
 
-  it('refuses symlinked test-env scripts and symlinked scripts directories', () => {
+  it('refuses symlink + .. traversal in credentialsFile and rejects startScript/stopScript redirection or malformed descriptor fields', () => {
+    const { dir } = makeThrowawayGitRepo()
+    mkdirSync(path.join(dir, '.ai', 'qa'), { recursive: true })
+    writeFileSync(path.join(dir, '.env'), 'SECRET=1\n')
+    symlinkSync(path.join(dir), path.join(dir, '.ai', 'qa', 'evil-link'))
+    writeFileSync(
+      path.join(dir, '.ai', 'qa', 'test-env.json'),
+      JSON.stringify({
+        baseUrl: 'http://127.0.0.1:5001',
+        credentialsFile: '.ai/qa/evil-link/../.env',
+        startScript: 'scripts/evil.sh',
+        stopScript: 123,
+      }),
+    )
+
+    const result = validateTestEnvArtifacts(dir, { baseRef: 'main' })
+    assert.equal(result.safe, false)
+    assert.ok(result.violations.some((violation) => violation.includes('credentialsFile') && violation.includes('parent-directory traversal')))
+    assert.ok(result.violations.some((violation) => violation.includes('startScript') && violation.includes('escapes trusted directory')))
+    assert.ok(result.violations.some((violation) => violation.includes('stopScript') && violation.includes('expected non-empty string')))
+
+    // Non-object JSON root in test-env.json
+    writeFileSync(path.join(dir, '.ai', 'qa', 'test-env.json'), '["not-an-object"]')
+    const arrayRoot = validateTestEnvArtifacts(dir, { baseRef: 'main' })
+    assert.equal(arrayRoot.safe, false)
+    assert.ok(arrayRoot.violations.some((violation) => violation.includes('root JSON value must be an object')))
+
+    // Invalid JSON in test-env.json
+    writeFileSync(path.join(dir, '.ai', 'qa', 'test-env.json'), '{invalid')
+    const invalidJson = validateTestEnvArtifacts(dir, { baseRef: 'main' })
+    assert.equal(invalidJson.safe, false)
+    assert.ok(invalidJson.violations.some((violation) => violation.includes('invalid JSON')))
+
+    // Blank credentialsFile string
+    writeFileSync(path.join(dir, '.ai', 'qa', 'test-env.json'), JSON.stringify({ credentialsFile: '   ' }))
+    const blankCreds = validateTestEnvArtifacts(dir, { baseRef: 'main' })
+    assert.equal(blankCreds.safe, false)
+    assert.ok(blankCreds.violations.some((violation) => violation.includes('credentialsFile') && violation.includes('expected non-empty string')))
+  })
+
+  it('refuses symlinked test-env scripts, symlinked scripts directories, and nested .git/gitlink subrepos', () => {
     const { dir } = makeThrowawayGitRepo()
     mkdirSync(path.join(dir, '.ai', 'scripts'), { recursive: true })
     writeFileSync(path.join(dir, 'outside-script.sh'), '#!/usr/bin/env sh\necho hi\n')
@@ -213,18 +322,32 @@ describe('test-env & trusted base config integration tests (#13875)', () => {
 
     const result = validateTestEnvArtifacts(dir, { baseRef: 'main' })
     assert.equal(result.safe, false)
-    assert.ok(result.violations.some((v) => v.includes('symlinked')))
+    assert.ok(result.violations.some((violation) => violation.includes('symlinked')))
 
-    // Even when test-env-up.sh does not exist yet, a symlinked .ai/scripts dir is refused
+    // Symlinked .ai/scripts dir even when test-env-up.sh does not exist yet
     const { dir: dir2 } = makeThrowawayGitRepo()
     mkdirSync(path.join(dir2, 'outside-dir'), { recursive: true })
     symlinkSync(path.join(dir2, 'outside-dir'), path.join(dir2, '.ai', 'scripts'))
     const result2 = validateTestEnvArtifacts(dir2, { baseRef: 'main' })
     assert.equal(result2.safe, false)
-    assert.ok(result2.violations.some((v) => v.includes('symlinked')))
+    assert.ok(result2.violations.some((violation) => violation.includes('symlinked')))
+
+    // Nested git repository / gitlink at .ai/scripts
+    const { dir: dir3, git: git3 } = makeThrowawayGitRepo()
+    const subDir = path.join(dir3, '.ai', 'scripts')
+    mkdirSync(subDir, { recursive: true })
+    git3(['init', '-b', 'main'], subDir)
+    writeFileSync(path.join(subDir, 'test-env-up.sh'), '#!/usr/bin/env sh\n# om-prepare-test-env: generated entrypoint\n')
+    git3(['add', 'test-env-up.sh'], subDir)
+    git3(['commit', '-m', 'subrepo'], subDir)
+    const subCommit = git3(['rev-parse', 'HEAD'], subDir).trim()
+    git3(['update-index', '--add', '--cacheinfo', `160000,${subCommit},.ai/scripts`])
+    const result3 = validateTestEnvArtifacts(dir3, { baseRef: 'main' })
+    assert.equal(result3.safe, false)
+    assert.ok(result3.violations.some((violation) => violation.includes('submodule/gitlink') || violation.includes('nested .git')))
   })
 
-  it('refuses credentialsFile pointing at repo-root .env outside trusted paths.qa', () => {
+  it('refuses credentialsFile pointing at repo-root .env outside trusted paths.qa and refuses non-regular file', () => {
     const { dir } = makeThrowawayGitRepo()
     mkdirSync(path.join(dir, '.ai', 'qa'), { recursive: true })
     writeFileSync(path.join(dir, '.env'), 'SECRET=1\n')
@@ -234,11 +357,26 @@ describe('test-env & trusted base config integration tests (#13875)', () => {
     )
     const result = validateTestEnvArtifacts(dir, { baseRef: 'main' })
     assert.equal(result.safe, false)
-    assert.ok(result.violations.some((v) => v.includes('credentialsFile') && v.includes('escapes trusted directory')))
+    assert.ok(result.violations.some((violation) => violation.includes('credentialsFile') && violation.includes('escapes trusted directory')))
+
+    // Directory masquerading as test-env-up.sh
+    mkdirSync(path.join(dir, '.ai', 'scripts', 'test-env-up.sh'), { recursive: true })
+    const dirResult = validateTestEnvArtifacts(dir, { baseRef: 'main' })
+    assert.equal(dirResult.safe, false)
+    assert.ok(dirResult.violations.some((violation) => violation.includes('expected regular file')))
   })
 
-  it('does not silently fall back to HEAD when origin/main and main are absent', () => {
+  it('rejects option-like or untrusted --base-ref values and refuses subdirectory repoRoot', () => {
     const { dir, git } = makeThrowawayGitRepo()
+    for (const badRef of ['-p', '--all', 'HEAD', 'FETCH_HEAD', 'pull/123/head', 'refs/pull/123/head', 'main:other']) {
+      assert.throws(() => readTrustedBaseConfig(dir, badRef), /Invalid base ref|Untrusted base ref|Pull-request ref/)
+    }
+
+    // Running against a subdirectory rather than git top-level must fail closed
+    const subDir = path.join(dir, '.ai')
+    assert.throws(() => readTrustedBaseConfig(subDir, 'main'), /must be the git repository top-level/)
+
+    // Never falls back to HEAD when origin/main and main are absent
     git(['checkout', '-b', 'pr-only-branch'])
     git(['branch', '-D', 'main'])
     assert.throws(() => readTrustedBaseConfig(dir), /Unable to resolve a trusted base ref/)
@@ -264,7 +402,6 @@ describe('test-env & trusted base config integration tests (#13875)', () => {
     assert.equal(trustedConfig.paths.qa, '.ai/qa')
     assert.ok(trustedConfig.excludedAuthorAssociations.includes('first-time-contributor'))
 
-    // CLI pr subcommand still refuses FIRST_TIME_CONTRIBUTOR despite PR-head config tampering
     const cli = runCli([
       'pr',
       '--repo-root', dir,
@@ -290,7 +427,12 @@ describe('test-env & trusted base config integration tests (#13875)', () => {
     writeFileSync(path.join(dir, '.ai', 'qa', 'creds.env'), 'TEST_ADMIN_PASSWORD=secret\n')
     writeFileSync(
       path.join(dir, '.ai', 'qa', 'test-env.json'),
-      JSON.stringify({ baseUrl: 'http://127.0.0.1:5001', credentialsFile: '.ai/qa/creds.env' }),
+      JSON.stringify({
+        baseUrl: 'http://127.0.0.1:5001',
+        credentialsFile: '.ai/qa/creds.env',
+        startScript: '.ai/scripts/test-env-up.sh',
+        stopScript: '.ai/scripts/test-env-down.sh',
+      }),
     )
 
     const cli = runCli(['test-env', '--repo-root', dir, '--base-ref', 'main'])
@@ -298,6 +440,19 @@ describe('test-env & trusted base config integration tests (#13875)', () => {
     const parsed = JSON.parse(cli.stdout)
     assert.equal(parsed.safe, true)
     assert.deepEqual(parsed.violations, [])
+  })
+
+  it('handles large monorepo git index without ENOBUFS when checking the live repository', () => {
+    const baseRef = ['origin/main', 'main'].find((candidate) => {
+      const check = spawnSync('git', ['rev-parse', '--verify', `${candidate}^{commit}`], { cwd: repoRoot })
+      return check.status === 0
+    })
+    if (!baseRef) return
+    const cli = runCli(['test-env', '--repo-root', repoRoot, '--base-ref', baseRef])
+    assert.ok(cli.stdout.trim().length > 0)
+    const parsed = JSON.parse(cli.stdout)
+    assert.ok(Array.isArray(parsed.violations))
+    assert.ok(!parsed.violations.some((violation) => violation.includes('ENOBUFS')))
   })
 })
 
@@ -310,22 +465,27 @@ describe('repo-local PR skill overrides enforce the trust gate (#13875)', () => 
     'om-auto-continue-pr-loop',
     'om-pr-autopilot',
     'om-prepare-test-env',
+    'om-auto-sec-report-pr',
+    'om-auto-merge-buddy',
+    'om-qa-buddy',
+    'om-ux-review-pr',
+    'om-integration-tests',
   ]
 
   for (const skill of prExecutingSkills) {
-    it(`.ai/skills/${skill}/SKILL.md enforces PR trust preflight before checkout/install/boot`, () => {
+    it(`.ai/skills/${skill}/SKILL.md enforces PR trust preflight from trusted base checkout`, () => {
       const skillPath = path.join(repoRoot, '.ai', 'skills', skill, 'SKILL.md')
       const content = readFileSync(skillPath, 'utf8')
       assert.match(content, /^---\nname:\s+\S+\ndescription:\s+.+/s, `${skill}: missing YAML frontmatter`)
-      assert.match(content, /check-pr-skill-trust\.mjs\s+pr/, `${skill}: must invoke scripts/check-pr-skill-trust.mjs pr`)
+      assert.match(content, /TRUSTED_BASE_CHECKOUT\/scripts\/check-pr-skill-trust\.mjs"\s+pr/, `${skill}: must invoke trusted-base check-pr-skill-trust.mjs pr`)
       assert.match(content, /human-triage-accepted/i, `${skill}: must clarify human-triage-accepted does not waive code-execution trust`)
     })
   }
 
-  it('om-prepare-test-env and om-auto-qa-pr refuse git-tracked test-env scripts, descriptors, and credentials', () => {
-    for (const skill of ['om-prepare-test-env', 'om-auto-qa-pr']) {
+  it('om-prepare-test-env, om-auto-qa-pr, om-qa-buddy, and om-integration-tests refuse git-tracked test-env artifacts', () => {
+    for (const skill of ['om-prepare-test-env', 'om-auto-qa-pr', 'om-qa-buddy', 'om-integration-tests']) {
       const content = readFileSync(path.join(repoRoot, '.ai', 'skills', skill, 'SKILL.md'), 'utf8')
-      assert.match(content, /check-pr-skill-trust\.mjs\s+test-env/, `${skill}: must run test-env tracked-file guard`)
+      assert.match(content, /TRUSTED_BASE_CHECKOUT\/scripts\/check-pr-skill-trust\.mjs"\s+test-env/, `${skill}: must run trusted-base test-env guard`)
       assert.match(content, /git ls-files/, `${skill}: must refuse tracked files reported by git ls-files`)
       assert.match(content, /credentialsFile/, `${skill}: must guard credentialsFile sourcing`)
     }
