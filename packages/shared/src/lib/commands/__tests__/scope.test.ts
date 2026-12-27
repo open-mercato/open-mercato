@@ -53,9 +53,12 @@ function buildScope(overrides: Partial<ScopeShape>): ScopeShape {
 }
 
 describe('ensureTenantScope', () => {
-  it('denies a tenant-less non-superadmin acting on a tenant-scoped target (#3910)', () => {
+  it('denies a tenant-less non-superadmin acting on a tenant-scoped target with 404 (#3910, #13964)', () => {
     const ctx = buildCtx({ tenantId: null, isSuperAdmin: false })
     expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(CrudHttpError)
+    expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(
+      expect.objectContaining({ status: 404, body: { error: 'Not found' } }),
+    )
   })
 
   it('allows super admins with no tenant context to act on tenant-scoped targets', () => {
@@ -68,9 +71,12 @@ describe('ensureTenantScope', () => {
     expect(() => ensureTenantScope(ctx, 'tenant-2')).not.toThrow()
   })
 
-  it('denies an explicitly scoped system context acting on another tenant', () => {
+  it('denies an explicitly scoped system context acting on another tenant with 404 (#13964)', () => {
     const ctx = { ...buildCtx({ systemActor: true, organizationScope: buildScope({ tenantId: 'tenant-1' }) }), auth: null }
     expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(CrudHttpError)
+    expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(
+      expect.objectContaining({ status: 404, body: { error: 'Not found' } }),
+    )
   })
 
   it('allows an explicitly scoped system context acting inside its own tenant', () => {
@@ -88,9 +94,34 @@ describe('ensureTenantScope', () => {
     expect(() => ensureTenantScope(ctx, 'tenant-2')).not.toThrow()
   })
 
-  it('denies authenticated tenant-less systemActor contexts unless they are superadmin (#3910)', () => {
+  it('denies authenticated tenant-less systemActor contexts unless they are superadmin (#3910, #13964)', () => {
     const ctx = buildCtx({ tenantId: null, isSuperAdmin: false, systemActor: true })
     expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(CrudHttpError)
+    expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(
+      expect.objectContaining({ status: 404, body: { error: 'Not found' } }),
+    )
+  })
+
+  it('hides cross-tenant mismatch behind 404 while preserving the violation warning log (#13964)', () => {
+    const originalNodeEnv = process.env.NODE_ENV
+    process.env.NODE_ENV = 'development'
+    loggerWarn.mockClear()
+    try {
+      const ctx = buildCtx({ tenantId: 'tenant-1' })
+      expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(
+        expect.objectContaining({ status: 404, body: { error: 'Not found' } }),
+      )
+      expect(loggerWarn).toHaveBeenCalledWith(
+        'Forbidden tenant scope mismatch detected',
+        expect.objectContaining({
+          expectedTenantId: 'tenant-2',
+          actualTenantId: 'tenant-1',
+        }),
+      )
+    } finally {
+      if (originalNodeEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = originalNodeEnv
+    }
   })
 
   it('allows a scoped principal acting inside its own tenant', () => {
