@@ -263,6 +263,61 @@ describe('untrusted-webhook-admission', () => {
     })
   })
 
+  it('stays fail-open even when the telemetry sink itself throws', async () => {
+    registerTelemetryRuntime({
+      reportError: () => {
+        throw new Error('telemetry sink down')
+      },
+    } as unknown as TelemetryRuntime)
+    const throwingLimiter = {
+      trustProxyDepth: 0,
+      consume: jest.fn(async () => {
+        throw new Error('redis down')
+      }),
+      get: jest.fn(async () => {
+        throw new Error('redis down')
+      }),
+      reward: jest.fn(async () => {
+        throw new Error('redis down')
+      }),
+    }
+    const container = { resolve: () => throwingLimiter }
+    const scope = makeScope()
+    const req = new Request('http://localhost/webhook', { method: 'POST' })
+
+    const admission = await acquireUntrustedAdmission(container, req, scope, 'fp')
+    expect(admission.allowed).toBe(true)
+    if (admission.allowed) admission.release()
+
+    const unverifiedRes = await chargeUnverifiedFailure(container, req, scope, 'fp')
+    expect(unverifiedRes).toBeNull()
+  })
+
+  it('shares admission state via globalThis across isolated module instances', async () => {
+    const { limiter, container } = createStatefulLimiter(0)
+    const scopeA = makeScope({ scopeKey: 'stripe', maxConcurrentPerScope: 2, maxConcurrentTotal: 2 })
+    const scopeB = makeScope({ namespace: 'gateway_autopay', scopeKey: 'launch', maxConcurrentPerScope: 2, maxConcurrentTotal: 2 })
+    const req = () => new Request('http://localhost/webhook', { method: 'POST' })
+
+    let secondModule: typeof import('../untrusted-webhook-admission') | undefined
+    jest.isolateModules(() => {
+      secondModule = require('../untrusted-webhook-admission') as typeof import('../untrusted-webhook-admission')
+    })
+    expect(secondModule).toBeDefined()
+
+    const first = await acquireUntrustedAdmission(container, req(), scopeA, 'fp-a')
+    const second = await secondModule!.acquireUntrustedAdmission(container, req(), scopeB, 'fp-b')
+    const third = await secondModule!.acquireUntrustedAdmission(container, req(), scopeB, 'fp-c')
+
+    expect(first.allowed).toBe(true)
+    expect(second.allowed).toBe(true)
+    expect(third.allowed).toBe(false)
+
+    if (first.allowed) first.release()
+    if (second.allowed) second.release()
+    secondModule!.resetUntrustedAdmissionState(limiter)
+  })
+
   it('works end-to-end with a real memory RateLimiterService including reward() and get()', async () => {
     const realLimiter = new RateLimiterService({
       enabled: true,

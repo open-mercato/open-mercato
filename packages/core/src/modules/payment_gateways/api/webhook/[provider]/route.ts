@@ -210,7 +210,7 @@ async function receiveWebhook(
       return { outcome: 'processing_failed' }
     }
 
-    if (candidates.length === 0) return rejectUnverified('no_candidate', requestFingerprint)
+    if (candidates.length === 0) return await rejectUnverified('no_candidate', requestFingerprint)
 
     const verifiedMatches: Array<{
       transaction: GatewayTransaction
@@ -257,7 +257,7 @@ async function receiveWebhook(
         new Error('[internal] Webhook matched multiple verified candidates'),
         { module: 'payment_gateways', code: 'payment_gateways.webhook_ambiguous_candidates' },
       )
-      return rejectUnverified('verification_failed', requestFingerprint)
+      return await rejectUnverified('verification_failed', requestFingerprint)
     }
 
     if (verificationUnavailable && verifiedMatches.length === 1) {
@@ -272,7 +272,7 @@ async function receiveWebhook(
     if (!verified) {
       return verificationUnavailable
         ? { outcome: 'verification_unavailable' }
-        : rejectUnverified('verification_failed', requestFingerprint)
+        : await rejectUnverified('verification_failed', requestFingerprint)
     }
     match = verified
   } catch (error: unknown) {

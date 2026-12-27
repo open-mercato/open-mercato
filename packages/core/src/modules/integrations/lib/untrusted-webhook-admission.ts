@@ -94,9 +94,20 @@ type AdmissionState = {
   negativeFingerprints: Map<string, NegativeFingerprintEntry>
 }
 
-const stateByLimiter = new WeakMap<object, AdmissionState>()
+const ADMISSION_STATE_SYMBOL = Symbol.for('@open-mercato/core/untrusted-webhook-admission-state')
+
+function getStateByLimiter(): WeakMap<object, AdmissionState> {
+  const globals = globalThis as Record<symbol, WeakMap<object, AdmissionState> | undefined>
+  let map = globals[ADMISSION_STATE_SYMBOL]
+  if (!map) {
+    map = new WeakMap<object, AdmissionState>()
+    globals[ADMISSION_STATE_SYMBOL] = map
+  }
+  return map
+}
 
 function getAdmissionState(limiter: object): AdmissionState {
+  const stateByLimiter = getStateByLimiter()
   let state = stateByLimiter.get(limiter)
   if (!state) {
     state = {
@@ -112,10 +123,14 @@ function getAdmissionState(limiter: object): AdmissionState {
 
 function reportAdmissionError(error: unknown, scope: UntrustedAdmissionScope): void {
   const attrs = { module: scope.telemetryModule, code: scope.telemetryCode }
-  if (typeof reportTelemetryError === 'function') {
-    reportTelemetryError(error, attrs)
-  } else if (typeof getTelemetryRuntime === 'function') {
-    getTelemetryRuntime()?.reportError(error, attrs)
+  try {
+    if (typeof reportTelemetryError === 'function') {
+      reportTelemetryError(error, attrs)
+    } else if (typeof getTelemetryRuntime === 'function') {
+      getTelemetryRuntime()?.reportError(error, attrs)
+    }
+  } catch {
+    // Telemetry failures must never disrupt fail-open admission decisions.
   }
 }
 
@@ -441,5 +456,5 @@ export async function chargeUnverifiedFailure(
 /** Test-only helper to clear in-process admission state for a limiter instance. */
 export function resetUntrustedAdmissionState(limiter: object | null | undefined): void {
   if (!limiter) return
-  stateByLimiter.delete(limiter)
+  getStateByLimiter().delete(limiter)
 }
