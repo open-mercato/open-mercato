@@ -28,6 +28,7 @@ import {
   putawayTaskAssignSchema,
   putawayTaskCancelSchema,
   putawayTaskCompleteSchema,
+  positiveStockWriteQuantity,
   putawayTaskCreateFromBalanceSchema,
   putawayTaskCreateSchema,
   putawayTaskStartSchema,
@@ -991,6 +992,7 @@ const completePutawayTaskCommand: CommandHandler<
   isUndoable: false,
   async execute(rawInput, ctx) {
     const input = putawayTaskCompleteSchema.parse(rawInput ?? {})
+    input.confirmedQuantity = positiveStockWriteQuantity.parse(input.confirmedQuantity)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const rootEm = resolveEm(ctx)
@@ -1133,6 +1135,7 @@ const completePutawayTaskCommand: CommandHandler<
         tenantId: scope.tenantId,
         warehouseId,
         fromLocationId: task.sourceLocationId,
+        requireDistinctLocations: true,
         toLocationId: input.targetLocationId,
         catalogVariantId: task.catalogVariantId,
         lotId: input.lotId ?? task.lotId ?? undefined,

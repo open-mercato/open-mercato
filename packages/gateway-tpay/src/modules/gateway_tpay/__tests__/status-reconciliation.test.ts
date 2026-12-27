@@ -6,6 +6,11 @@ import { createPaymentGatewayService } from '@open-mercato/core/modules/payment_
 import { tpayAdapterV1 } from '../lib/adapters/v1'
 import handleStatusPoll from '../workers/status-poller'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),
@@ -91,6 +96,29 @@ describe('Tpay settlement status reconciliation', () => {
     global.fetch = originalFetch
   })
 
+  it('persists a verified refund when capture and refund webhooks are both missing', async () => {
+    const { stored, emit, service } = fixture()
+    const settlement = { status: 'refund', amount: 100, currency: 'PLN', payments: { amountPaid: 100 } }
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'test-token' }))
+      .mockResolvedValueOnce(jsonResponse({ ...settlement, currency: 'EUR' }))
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'test-token' }))
+      .mockResolvedValueOnce(jsonResponse(settlement))
+      .mockResolvedValueOnce(jsonResponse({ access_token: 'test-token' }))
+      .mockResolvedValueOnce(jsonResponse(settlement))
+    expect((await service.getPaymentStatus(stored.id, scope)).status).toBe('pending')
+    expect(emit).not.toHaveBeenCalled()
+    for (let poll = 0; poll < 2; poll++) {
+      expect((await service.getPaymentStatus(stored.id, scope)).status).toBe('refunded')
+      expect(await service.findTransaction(stored.id, scope)).toMatchObject({
+        unifiedStatus: 'refunded', capturedAmount: '100',
+      })
+    }
+    expect(emit.mock.calls.map(([event]) => event)).toEqual([
+      'payment_gateways.payment.captured', 'payment_gateways.payment.refunded',
+    ])
+  })
+
   it('keeps settled responses pending when the stored amount cannot be determined', async () => {
     const { stored, emit, poll } = fixture()
     stored.amount = ''
@@ -137,14 +165,14 @@ describe('Tpay settlement status reconciliation', () => {
       expect.objectContaining({ transactionId: stored.id, previousStatus: 'pending', ...scope }),
       expect.anything(),
     ])
-    expect(em.flush).toHaveBeenCalledTimes(1)
+    expect(em.flush).toHaveBeenCalledTimes(2)
 
     await service.getPaymentStatus(stored.id, scope)
     await poll()
 
     expect(stored).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '100' })
     expect(emit).toHaveBeenCalledTimes(1)
-    expect(em.flush).toHaveBeenCalledTimes(1)
+    expect(em.flush).toHaveBeenCalledTimes(2)
     expect(fetchMock).toHaveBeenCalledTimes(6)
   })
 })

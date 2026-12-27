@@ -262,7 +262,7 @@ describe('MoveInventoryDialog source lot after a variant change', () => {
     ))
     expect(screen.getByText(/SN-123/)).toBeInTheDocument()
     const first = await submitMove()
-    expect(first).toMatchObject({ serialNumber: 'SN-123', lotId, fromLocationId })
+    expect(first).toMatchObject({ serialNumber: 'SN-123', lotId, fromLocationId, requireDistinctLocations: true })
     await waitFor(() => expect(screen.getByTestId('wms-inventory-move-submit')).toBeEnabled())
     fireEvent.click(screen.getByTestId('wms-inventory-move-submit'))
     await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(2))

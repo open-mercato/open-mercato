@@ -519,6 +519,7 @@ export function MoveInventoryDialog({
           tenantId: access.tenantId,
           warehouseId: parsed.data.warehouseId,
           fromLocationId: parsed.data.fromLocationId,
+          requireDistinctLocations: true,
           toLocationId: parsed.data.toLocationId,
           catalogVariantId: parsed.data.catalogVariantId,
           quantity: parsed.data.quantity,

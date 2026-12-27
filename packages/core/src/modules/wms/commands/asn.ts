@@ -33,6 +33,7 @@ import {
   asnCloseSchema,
   asnCreateSchema,
   asnReceiveLineSchema,
+  positiveStockWriteQuantity,
   asnUpdateSchema,
   receivingLineCreateSchema,
   receivingLineUpdateSchema,
@@ -1683,6 +1684,8 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
   isUndoable: false,
   async execute(rawInput, ctx) {
     const input = asnReceiveLineSchema.parse(rawInput ?? {})
+    input.receivedQty = positiveStockWriteQuantity.parse(input.receivedQty)
+    if (input.targetReceivedQty !== undefined) input.targetReceivedQty = positiveStockWriteQuantity.parse(input.targetReceivedQty)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const rootEm = resolveEm(ctx)

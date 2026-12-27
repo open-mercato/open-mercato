@@ -55,13 +55,13 @@ import {
   WarehouseLocation,
 } from '../data/entities'
 import {
-  inventoryAdjustSchema,
-  inventoryCycleCountSchema,
-  inventoryMoveSchema,
-  inventoryReceiveSchema,
+  inventoryAdjustWriteSchema,
+  inventoryCycleCountWriteSchema,
+  inventoryMoveWriteSchema,
+  inventoryReceiveWriteSchema,
   inventoryReservationAllocateSchema,
-  inventoryReservationCreateSchema,
-  inventoryReservationReleaseSchema,
+  inventoryReservationCreateWriteSchema,
+  inventoryReservationReleaseWriteSchema,
   type InventoryAdjustInput,
   type InventoryCycleCountInput,
   type InventoryMoveInput,
@@ -79,10 +79,9 @@ import {
 } from '../lib/inventoryTrackingValidation'
 import {
   extractReservationMetadata,
-  findReservationBucketBalance,
+  lockAllocationBuckets,
   requireReservation,
   WmsReservationService,
-  type AllocationBucket,
 } from '../lib/wmsReservationService'
 import {
   buildCycleCountIdempotencyKey,
@@ -313,7 +312,14 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, wa
   return location
 }
 
-async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope: Scope, catalogVariantId: string) {
+async function requireLot(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  lotId: string,
+  scope: Scope,
+  catalogVariantId: string,
+  lotNumber?: string,
+) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const lot = await findOneWithDecryption(
     em,
@@ -321,11 +327,12 @@ async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: 
     {
       id: lotId,
       catalogVariantId,
+      ...(lotNumber ? { lotNumber } : {}),
       tenantId: resolvedScope.tenantId,
       organizationId: resolvedScope.organizationId,
       deletedAt: null,
     },
-    { lockMode: LockMode.PESSIMISTIC_READ },
+    { lockMode: LockMode.PESSIMISTIC_READ, refresh: true },
     resolvedScope,
   )
   if (!lot) {
@@ -366,10 +373,13 @@ async function resolveReceiveLotId(
       lotNumber,
       deletedAt: null,
     },
-    undefined,
+    { fields: ['id'] },
     scope,
   )
-  if (existing) return existing.id
+  if (existing) {
+    const lot = await requireLot(em, ctx, existing.id, scope, input.catalogVariantId, lotNumber)
+    return lot.id
+  }
 
   const queryEngine = ctx.container.resolve<QueryEngine>('queryEngine')
   const variantResult = await queryEngine.query(E.catalog.catalog_product_variant, {
@@ -649,7 +659,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
   async execute(rawInput, ctx) {
-    const input = inventoryReservationCreateSchema.parse(rawInput ?? {})
+    const input = inventoryReservationCreateWriteSchema.parse(rawInput ?? {})
     if (input.sourceType === 'checkout') {
       throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
     }
@@ -703,7 +713,7 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
   async execute(rawInput, ctx) {
-    const input = inventoryReservationReleaseSchema.parse(rawInput ?? {})
+    const input = inventoryReservationReleaseWriteSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
@@ -712,6 +722,7 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       authorizeReservation: (reservation) =>
         assertRecordCommandFeatures(ctx, reservation, RESERVATION_FEATURES),
     })
+    if (result.idempotentReplay) return { reservationId: result.reservationId }
     if (result.alreadyReleased) {
       throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
     }
@@ -748,6 +759,8 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     }),
 }
 
+const ALLOCATION_DELIVERY_LEASE_MS = 60_000
+
 const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAllocateInput, { reservationId: string; allocationState: 'allocated' }> = {
   id: 'wms.inventory.allocate',
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
@@ -769,78 +782,69 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
       }
       const metadata = extractReservationMetadata(reservation)
       if (metadata.allocationState === 'allocated') {
-        return {
-          reservationId: reservation.id,
-          allocationState: 'allocated' as const,
-          warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
-          catalogVariantId: reservation.catalogVariantId,
-          quantity: reservation.quantity,
-          tenantId: reservation.tenantId,
-          organizationId: reservation.organizationId,
-          reservationEntity: reservation,
-          touchedBalances: [] as InventoryBalance[],
-        }
+        const pending = metadata.pendingAllocationEvent
+        if (!pending || pending.leasedUntil > Date.now()) return { reservation, transitioned: false as const, delivery: null }
+        const delivery = { ...pending, leasedUntil: Date.now() + ALLOCATION_DELIVERY_LEASE_MS }
+        reservation.metadata = { ...metadata, pendingAllocationEvent: delivery }
+        await trx.flush()
+        return { reservation, transitioned: false as const, delivery }
       }
-      const reservationScope: Scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
-      const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
-      const touchedBalances: InventoryBalance[] = []
-      for (const bucket of buckets) {
-        const balance = await findReservationBucketBalance(
-          trx,
-          ctx,
-          reservationScope,
-          reservation,
-          bucket,
-        )
-        if (!balance) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
-        if (toNumber(balance.quantityReserved) < bucket.quantity - 0.000001) {
-          throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
-        }
-        // Guard above ensures the subtraction is non-negative within numeric(16,4) precision.
-        setNumeric(
-          balance as unknown as Record<string, unknown>,
-          'quantityReserved',
-          toNumber(balance.quantityReserved) - bucket.quantity,
-        )
-        setNumeric(
-          balance as unknown as Record<string, unknown>,
-          'quantityAllocated',
-          toNumber(balance.quantityAllocated) + bucket.quantity,
-        )
-        touchedBalances.push(balance)
+      const buckets = Array.isArray(metadata.allocatedBuckets) ? metadata.allocatedBuckets : []
+      const locked = await lockAllocationBuckets(trx, ctx, reservation, buckets)
+      for (const { balance, quantity } of locked) {
+        balance.quantityReserved = toNumericString(toNumber(balance.quantityReserved) - quantity)
+        balance.quantityAllocated = toNumericString(toNumber(balance.quantityAllocated) + quantity)
+      }
+      const delivery = {
+        deliveryId: randomUUID(),
+        quantity: reservation.quantity,
+        leasedUntil: Date.now() + ALLOCATION_DELIVERY_LEASE_MS,
       }
       reservation.metadata = {
         ...metadata,
         allocationState: 'allocated',
         allocatedAt: new Date().toISOString(),
+        pendingAllocationEvent: delivery,
       }
       await trx.flush()
-      return {
-        reservationId: reservation.id,
-        allocationState: 'allocated' as const,
-        warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
-        catalogVariantId: reservation.catalogVariantId,
-        quantity: reservation.quantity,
-        tenantId: reservation.tenantId,
-        organizationId: reservation.organizationId,
-        reservationEntity: reservation,
-        touchedBalances,
+      return { reservation, transitioned: true as const, locked, delivery }
+    })
+    const { reservation, delivery } = result
+    if (delivery) {
+      let accepted = false
+      try {
+        if (result.transitioned) {
+          await emitInventorySideEffects(ctx, {
+            reservations: [{ entity: reservation, action: 'updated' }],
+            balances: result.locked.map(({ balance }) => ({ entity: balance, action: 'updated' as const })),
+          })
+        }
+        await emitWmsEvent('wms.inventory.allocated', {
+          id: reservation.id,
+          reservationId: reservation.id,
+          warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
+          catalogVariantId: reservation.catalogVariantId,
+          quantity: delivery.quantity,
+          tenantId: reservation.tenantId,
+          organizationId: reservation.organizationId,
+          deliveryId: delivery.deliveryId,
+        }, { ...organizationEventScope(reservation), persistent: true, enqueue: { jobId: delivery.deliveryId } })
+        accepted = true
+      } finally {
+        await runInTransaction(em, async (trx) => {
+          const scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
+          const current = await requireReservation(trx, ctx, reservation.id, scope, true)
+          const metadata = extractReservationMetadata(current)
+          const pending = metadata.pendingAllocationEvent
+          if (pending?.deliveryId !== delivery.deliveryId || pending.leasedUntil !== delivery.leasedUntil) return
+          if (accepted) delete metadata.pendingAllocationEvent
+          else metadata.pendingAllocationEvent = { ...pending, leasedUntil: 0 }
+          current.metadata = metadata as InventoryReservation['metadata']
+          await trx.flush()
+        })
       }
-    })
-    await emitInventorySideEffects(ctx, {
-      reservations: [{ entity: result.reservationEntity, action: 'updated' }],
-      balances: result.touchedBalances.map((entity) => ({ entity, action: 'updated' as const })),
-    })
-    void emitWmsEvent('wms.inventory.allocated', {
-      id: result.reservationId,
-      reservationId: result.reservationId,
-      warehouseId: result.warehouseId,
-      catalogVariantId: result.catalogVariantId,
-      quantity: result.quantity,
-      tenantId: result.tenantId,
-      organizationId: result.organizationId,
-    }, organizationEventScope(result)).catch(() => undefined)
-    return { reservationId: result.reservationId, allocationState: result.allocationState }
+    }
+    return { reservationId: reservation.id, allocationState: 'allocated' }
   },
   buildLog: async ({ input, result, ctx }) =>
     buildMutationLog({
@@ -859,7 +863,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
   async execute(rawInput, ctx) {
-    const input = inventoryAdjustSchema.parse(rawInput ?? {})
+    const input = inventoryAdjustWriteSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const ambientEm = ctx.transactionalEm && ownsTransactionLifetime(ctx.transactionalEm, ctx.transactionLifetime)
@@ -1210,7 +1214,7 @@ const receiveInventoryCommand: CommandHandler<InventoryReceiveInput, { movementI
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
   async execute(rawInput, ctx) {
-    const input = inventoryReceiveSchema.parse(rawInput ?? {})
+    const input = inventoryReceiveWriteSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
@@ -1261,7 +1265,8 @@ export async function applyInventoryMoveInTransaction(
 ): Promise<InventoryMoveMutationResult> {
   const scope = resolveScope(ctx, input)
   await lockStockWrite(trx, ctx, scope, input, lockedWarehouse)
-  if (input.fromLocationId.toLowerCase() === input.toLocationId.toLowerCase()) {
+  const sameLocation = input.fromLocationId.toLowerCase() === input.toLocationId.toLowerCase()
+  if (sameLocation && input.requireDistinctLocations) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
   await requireLocation(trx, ctx, input.warehouseId, input.fromLocationId, scope)
@@ -1368,7 +1373,7 @@ export async function applyInventoryMoveInTransaction(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       movementEntity: existingMovement,
-      balances: [
+      balances: sameLocation ? [] : [
         { entity: sourceBalance, action: sourceBalanceAction },
         { entity: targetBalance, action: targetBalanceAction },
       ],
@@ -1378,7 +1383,7 @@ export async function applyInventoryMoveInTransaction(
   assertLocationAcceptsStock(targetLocation)
   if (input.serialNumber) {
     assertSerialUnitQuantity(input.quantity)
-    if (toNumber(sourceBalance.quantityOnHand) > 1 || toNumber(targetBalance.quantityOnHand) > 0) {
+    if (toNumber(sourceBalance.quantityOnHand) > 1 || (!sameLocation && toNumber(targetBalance.quantityOnHand) > 0)) {
       throw new CrudHttpError(422, { error: 'duplicate_serial' })
     }
   }
@@ -1394,7 +1399,7 @@ export async function applyInventoryMoveInTransaction(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       movementEntity: movement,
-      balances: [
+      balances: sameLocation ? [] : [
         { entity: sourceBalance, action: sourceBalanceAction },
         { entity: targetBalance, action: targetBalanceAction },
       ],
@@ -1404,8 +1409,12 @@ export async function applyInventoryMoveInTransaction(
   if (getAvailableQuantity(sourceBalance) < input.quantity - 0.000001) {
     throw new CrudHttpError(409, { error: 'insufficient_stock' })
   }
-  sourceBalance.quantityOnHand = decimalToString(subtractDecimals(sourceBalance.quantityOnHand, input.quantity))
-  targetBalance.quantityOnHand = decimalToString(addDecimals(targetBalance.quantityOnHand, input.quantity))
+  // Legacy same-bin transfers retain their audited movement and replay ID,
+  // but must never debit and credit the same bucket or emit duplicate changes.
+  if (!sameLocation) {
+    sourceBalance.quantityOnHand = decimalToString(subtractDecimals(sourceBalance.quantityOnHand, input.quantity))
+    targetBalance.quantityOnHand = decimalToString(addDecimals(targetBalance.quantityOnHand, input.quantity))
+  }
   await trx.flush()
   return {
     movementId: movement.id,
@@ -1415,7 +1424,7 @@ export async function applyInventoryMoveInTransaction(
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     movementEntity: movement,
-    balances: [
+    balances: sameLocation ? [] : [
       { entity: sourceBalance, action: sourceBalanceAction },
       { entity: targetBalance, action: targetBalanceAction },
     ],
@@ -1476,7 +1485,7 @@ const moveInventoryCommand: CommandHandler<InventoryMoveInput, { movementId: str
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
   async execute(rawInput, ctx) {
-    const input = inventoryMoveSchema.parse(rawInput ?? {})
+    const input = inventoryMoveWriteSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
@@ -1507,7 +1516,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
   async execute(rawInput, ctx) {
-    const input = inventoryCycleCountSchema.parse(rawInput ?? {})
+    const input = inventoryCycleCountWriteSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
