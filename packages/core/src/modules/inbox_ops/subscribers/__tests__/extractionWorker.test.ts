@@ -23,6 +23,15 @@ const mockLogger = jest.requireMock('@open-mercato/shared/lib/logger').createLog
 }
 
 
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/subscribers/__tests__/extractionWorker.test.ts
+=======
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/subscribers/__tests__/extractionWorker.test.ts
 const mockRunExtraction = jest.fn()
 jest.mock('@open-mercato/core/modules/inbox_ops/lib/llmProvider', () => ({
   runExtractionWithConfiguredProvider: (...args: unknown[]) => mockRunExtraction(...args),
@@ -361,13 +370,14 @@ describe('extractionWorker', () => {
       await handle(basePayload, mockCtx as any)
 
       expect(email.status).toBe('failed')
-      expect(email.processingError).toContain('API rate limit exceeded')
+      expect(email.processingError).toBe('LLM extraction failed')
+      expect(email.processingError).not.toContain('API rate limit exceeded')
       expect(mockFlush).toHaveBeenCalled()
       expect(mockEmitInboxOpsEvent).toHaveBeenCalledWith(
         'inbox_ops.email.failed',
         expect.objectContaining({
           emailId: 'email-1',
-          error: expect.stringContaining('API rate limit exceeded'),
+          error: 'LLM extraction failed',
         }),
         { tenantId: 'tenant-1', organizationId: 'org-1' },
       )

@@ -115,9 +115,9 @@ describe('HTTP MCP server transport authentication', () => {
     const request = Object.assign(Readable.from(body ? [body] : []), {
       url: '/mcp',
       method: 'POST',
-      headers: key ? { 'x-api-key': key } : {},
+      headers: { host: 'localhost', ...(key ? { 'x-api-key': key } : {}) },
     })
-    const response = { writeHead: jest.fn(), end: jest.fn(), on: jest.fn(), headersSent: false }
+    const response = { writeHead: jest.fn(), end: jest.fn(), on: jest.fn(), once: jest.fn(), headersSent: false }
     await handler(request as unknown as IncomingMessage, response as unknown as ServerResponse)
     return response
   }

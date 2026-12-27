@@ -15,19 +15,27 @@
  * is invented either.
  */
 
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/core'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+<<<<<<< HEAD
 import { WorkflowInstance, StepInstance } from '../../../../data/entities'
+=======
+import { isReservedTaskFieldName } from '../../../../lib/task-form-schema'
+import { resolveWorkflowDefinitionExecutionUserId } from '../../../../lib/definition-grant'
+import { WorkflowInstance, StepInstance, type WorkflowInstanceStatus } from '../../../../data/entities'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import { findDefinitionForInstance } from '../../../../lib/find-definition'
 import { logWorkflowEvent, WorkflowEventTypes } from '../../../../lib/event-logger'
 import { computeContextDiff, resolveRerunEligibility } from '../../../../lib/rerun-from-step'
-import * as workflowExecutor from '../../../../lib/workflow-executor'
+import type * as WorkflowExecutor from '../../../../lib/workflow-executor'
+import { WorkflowExecutionError } from '../../../../lib/workflow-executor'
 import { workflowInstanceResponseSchema } from '../../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -51,12 +59,14 @@ interface RouteContext {
   params: Promise<{ id: string }>
 }
 
-export async function POST(request: NextRequest, context: RouteContext) {
+export async function POST(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
+    const workflowExecutor = container.resolve<typeof WorkflowExecutor>('workflowExecutor')
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -64,7 +74,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Missing tenant or organization context' }, { status: 400 })
@@ -85,11 +95,15 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Invalid payload' }, { status: 400 })
     }
 
-    const instance = await em.findOne(WorkflowInstance, {
+    if (Object.keys(parsed.data.contextPatch ?? {}).some(isReservedTaskFieldName)) {
+      return NextResponse.json({ error: 'Reserved workflow context key' }, { status: 400 })
+    }
+    const instance = await findOneWithDecryption(em, WorkflowInstance, {
+      deletedAt: null,
       id: params.id,
       tenantId,
       organizationId,
-    })
+    }, undefined, { tenantId, organizationId })
     if (!instance) {
       return NextResponse.json({ error: 'Workflow instance not found' }, { status: 404 })
     }
@@ -99,12 +113,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Workflow definition not found' }, { status: 404 })
     }
 
-    const stepExecutions = (await em.find(StepInstance, {
+    const stepExecutions = (await findWithDecryption(em, StepInstance, {
       workflowInstanceId: instance.id,
       stepId: parsed.data.stepId,
       tenantId,
       organizationId,
-    })) as StepInstance[]
+    }, undefined, { tenantId, organizationId })) as StepInstance[]
 
     const eligibility = resolveRerunEligibility({
       instanceStatus: instance.status,
@@ -127,6 +141,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: eligibility.message, code: eligibility.code }, { status: 409 })
     }
 
+    const actorUserId = await resolveWorkflowDefinitionExecutionUserId(em, definition, auth.sub) ?? undefined
     const editedContextDiff = computeContextDiff(instance.context, parsed.data.contextPatch)
     const now = new Date()
     const previousInstanceStatus = instance.status
@@ -189,13 +204,41 @@ export async function POST(request: NextRequest, context: RouteContext) {
       em,
       instance,
       parsed.data.stepId,
-      { workflowContext: instance.context || {}, userId: auth.sub },
+      { workflowContext: instance.context || {}, userId: actorUserId },
       container
     )
 
+<<<<<<< HEAD
     // Drive the run forward from the replayed step, exactly as any other
     // advance would.
     const execution = await workflowExecutor.executeWorkflow(em, container, instance.id)
+=======
+    // The replayed step can fail again (e.g. a USER_TASK whose deadline still
+    // does not resolve). Without the failure contract the executor would take
+    // the failed step's outgoing route as if it had succeeded, so a failed
+    // human step would be skipped instead of failing, parking or routing.
+    const continueExecution =
+      stepResult.status === 'FAILED'
+        ? (
+            await workflowExecutor.handleExecutedStepFailure(em, container, instance, {
+              failedStepId: parsed.data.stepId,
+              fromStepId: null,
+              error: stepResult.error,
+              details: stepResult.details,
+              errorCode: stepResult.errorCode,
+              userId: actorUserId,
+              definition,
+              source: 'rerunStep',
+            })
+          ).continueExecution
+        : true
+
+    // Drive the run forward from the replayed step, exactly as any other
+    // advance would.
+    const execution = continueExecution
+      ? await workflowExecutor.executeWorkflow(em, container, instance.id, { userId: auth.sub })
+      : null
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     await em.refresh(instance)
 
     return NextResponse.json({
@@ -219,9 +262,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
     }
     logger.error('Error rerunning workflow step', { err: error })
-    if (error instanceof workflowExecutor.WorkflowExecutionError) {
+    if (error instanceof WorkflowExecutionError) {
       return NextResponse.json({ error: error.message }, { status: 400 })
     }
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_by_id_rerun_step.post' })
     return NextResponse.json({ error: 'Failed to rerun the workflow step' }, { status: 500 })
   }
 }
@@ -233,7 +277,7 @@ export const openApi = {
       description:
         'Replay a FAILED or PAUSED instance from one of its executed steps, optionally with an edited context patch. The previous attempt keeps its terminal step-instance row; the replay gets a fresh one, and the rerun is audited as a STEP_RERUN workflow event.',
       tags: ['Workflows'],
-      params: z.object({ id: z.string().uuid() }),
+      pathParams: z.object({ id: z.string().uuid() }),
       requestBody: {
         contentType: 'application/json',
         schema: requestSchema,

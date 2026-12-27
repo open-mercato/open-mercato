@@ -12,12 +12,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { findDefinitionForInstance } from '../../../../lib/find-definition'
 import { hasInvokeAgentActivity } from '../../../../lib/agent-review'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
+import { resolveWorkflowDefinitionExecutionUserId } from '../../../../lib/definition-grant'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { WorkflowInstance } from '../../../../data/entities'
@@ -26,6 +26,7 @@ import type * as TransitionHandler from '../../../../lib/transition-handler'
 import { z } from 'zod'
 import {
   workflowsTag,
+  workflowUuidPathSchema,
   advanceWorkflowRequestSchema,
   advanceWorkflowResponseSchema,
   workflowErrorSchema,
@@ -58,11 +59,11 @@ interface RouteContext {
  *
  * Advance workflow to next step
  */
-export async function POST(request: NextRequest, context: RouteContext) {
+export async function POST(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -70,7 +71,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -81,6 +82,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     // Get instance ID from params
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const instanceId = params.id
 
     // Check permission
@@ -143,7 +145,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       const instance = await findOneWithDecryption(
         transaction,
         WorkflowInstance,
-        { id: instanceId, tenantId, organizationId },
+        { id: instanceId, tenantId, organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         { tenantId, organizationId },
       )
@@ -234,11 +236,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
         request,
       })
       const workflowContext = { ...instance.context, ...contextUpdates.data }
+      const actorUserId = await resolveWorkflowDefinitionExecutionUserId(transaction, definition, auth.sub) ?? undefined
       // Build evaluation context
       const evalContext: TransitionHandler.TransitionEvaluationContext = {
         container,
         workflowContext,
-        userId: auth.sub,
+        userId: actorUserId,
         triggerData: input.triggerData,
       }
 
@@ -283,7 +286,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       // Execute transition
       const execContext: TransitionHandler.TransitionExecutionContext = {
         workflowContext,
-        userId: auth.sub,
+        userId: actorUserId,
         triggerData: input.triggerData,
       }
 
@@ -372,6 +375,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Advance workflow instance',
   methods: {
     POST: {
+      pathParams: workflowUuidPathSchema,
       summary: 'Manually advance workflow to next step',
       description: 'Manually advance a workflow instance to the next step. Validates and executes a transition on a running step eligible for manual progression. Waiting steps use their dedicated completion path.',
       requestBody: {

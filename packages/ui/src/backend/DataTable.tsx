@@ -1700,6 +1700,18 @@ function DataTableImpl<T extends RowData>({
   // fresh `Date.now()`, which would make every server row look older than it is.
   const hydratedSnapshotRef = React.useRef<PerspectiveSnapshot | null>(null)
   const hydratedAdvancedFilterRestoredRef = React.useRef(false)
+<<<<<<< HEAD
+=======
+  const hydratedSearchRestoredRef = React.useRef(false)
+  // The host receives search changes after a debounce. An edit already visible
+  // in the toolbar takes priority over both automatic view restores.
+  const editedSearchTableRef = React.useRef<string | null>(null)
+  const markSearchEdited = React.useCallback(() => {
+    editedSearchTableRef.current = perspectiveTableId
+  }, [perspectiveTableId])
+  const searchValuePropRef = React.useRef<string | undefined>(searchValue)
+  searchValuePropRef.current = searchValue
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   const pendingPerspectiveFiltersRef = React.useRef<{ filters: PerspectiveSettings['filters'] } | null>(null)
   React.useLayoutEffect(() => {
     pendingPerspectiveFiltersRef.current = null
@@ -2422,6 +2434,13 @@ function DataTableImpl<T extends RowData>({
         filters: isPersistedFilterTree(normalized.filters) ? normalized.filters : undefined,
       }
     }
+<<<<<<< HEAD
+=======
+    if (!options?.preserveSearch) {
+      editedSearchTableRef.current = null
+      hydratedSearchRestoredRef.current = false
+    }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     // The applied settings replace the baseline outright, so the defaults hidden under
     // the *previous* view must not leak into it. The pass below re-runs and re-folds
     // whatever this view leaves undecided.
@@ -2576,6 +2595,7 @@ function DataTableImpl<T extends RowData>({
   React.useLayoutEffect(() => {
     if (!perspectiveTableId) return
     if (snapshotHydratedTableRef.current === perspectiveTableId) return
+    if (editedSearchTableRef.current !== perspectiveTableId) editedSearchTableRef.current = null
     snapshotHydratedTableRef.current = perspectiveTableId
     hydratedAdvancedFilterRestoredRef.current = false
     const snapshot = readPerspectiveSnapshot(perspectiveTableId)
@@ -2588,6 +2608,10 @@ function DataTableImpl<T extends RowData>({
     const preserveAdvancedFilter = !!advancedFilter?.onApplyTree && (
       advancedFilter.value.root.children.length > 0 || !restoredTree?.root.children.length
     )
+<<<<<<< HEAD
+=======
+    const preserveSearch = editedSearchTableRef.current === perspectiveTableId || Boolean(searchValuePropRef.current?.trim())
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     applyPerspectiveSettings(
       snapshot.settings,
       snapshot.perspectiveId ?? null,
@@ -3163,6 +3187,18 @@ function DataTableImpl<T extends RowData>({
         ?? source.rolePerspectives.find((p) => p.id === id)
     }
 
+<<<<<<< HEAD
+=======
+    const serverDefault = source.defaultPerspectiveId
+      ? tryResolve(source.defaultPerspectiveId)
+      : undefined
+    const hasControlledSorting = Boolean(sortingPropRef.current && sortingPropRef.current.length > 0)
+    const restoredSearchStillActive = hydratedSearchRestoredRef.current
+      && (searchValuePropRef.current ?? '') === (hydratedSnapshotRef.current?.settings.searchValue ?? '')
+    const preserveSearch = editedSearchTableRef.current === perspectiveTableId
+      || (Boolean(searchValuePropRef.current?.trim()) && !restoredSearchStillActive)
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     // Whatever was painted at mount — the server's initial settings or the
     // localStorage snapshot — is a paint-flash optimisation, not a source of
     // truth. Reconcile it against the server response exactly once per table:
@@ -3915,6 +3951,7 @@ function DataTableImpl<T extends RowData>({
       <FilterBar
         searchValue={searchValue}
         onSearchChange={onSearchChange}
+        onSearchEdit={markSearchEdited}
         searchPlaceholder={searchPlaceholder}
         searchAlign={searchAlign}
         filters={combined}
@@ -3934,6 +3971,7 @@ function DataTableImpl<T extends RowData>({
     toolbar,
     searchValue,
     onSearchChange,
+    markSearchEdited,
     searchPlaceholder,
     searchAlign,
     baseFilters,

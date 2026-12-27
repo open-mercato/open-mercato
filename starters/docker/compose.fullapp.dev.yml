@@ -38,6 +38,9 @@ x-audit-logs-environment: &audit-logs-environment
 
 services:
   opencode:
+    # Read-only access to the transport key written by mcp-entrypoint.sh.
+    group_add:
+      - "54817"
     build:
       context: ./docker/opencode
       args:

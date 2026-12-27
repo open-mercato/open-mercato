@@ -195,7 +195,8 @@ export async function GET(req: Request) {
     requestedOrganizationId: queryOrgId,
   })
   try {
-    resolveSingleOrganizationIdOrDeny(featureContext.scope, auth)
+    // The read predicate already intersects visibility. Do not select a home organization for a list.
+    resolveSingleOrganizationIdOrDeny(featureContext.scope, null)
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     throw err

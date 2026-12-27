@@ -1,3 +1,8 @@
+<<<<<<< HEAD
+=======
+import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
+import { isAlternativeApiAuth, readApiAuthMode, readApiMethodMetadata } from '../../modules/api-auth'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 // Phase 1 of spec 2026-04-27-ai-tools-api-backed-dry-refactor.md.
 //
 // In-process API operation runner used by typed AI tools to reuse existing
@@ -5,14 +10,22 @@
 // resolves the matched route entry from the generated `apiRoutes` manifest,
 // validates that the route is documented (`openApi`) and that mutation routes
 // declare `requiredFeatures`, asserts the route's required features are
+<<<<<<< HEAD
 // covered by the tool definition, then invokes the route handler directly with
 // a synthetic Request that carries a Symbol-keyed trusted-auth envelope so the
 // shared auth resolver short-circuits cookie/JWT/API-key parsing.
+=======
+// covered by the tool definition, and applies feature scope to reads and writes.
+// The synthetic Request carries a Symbol-keyed trusted-auth envelope so the
+// shared auth resolver short-circuits cookie/JWT/API-key parsing.
+import { bindRouteFeatureContext, getRouteFeatureContext } from '../access/routeContext'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import {
   attachTrustedAuthContext,
   type AuthContext,
   type TrustedAuthContextEnvelope,
 } from '../auth/server'
+import type { OrganizationScope } from '../auth/principal-service'
 import {
   findApiRouteManifestMatch,
   getApiRouteManifests,
@@ -21,8 +34,19 @@ import {
 } from '../../modules/registry'
 import { hasAllFeatures } from '../../security/features'
 import { checkFeatureSetsWithLegacy, readLegacyFeatureSets } from '../../security/featurePolicy'
+import type { InterceptorContext } from '../crud/api-interceptor'
+import { isCrudHttpError } from '../crud/errors'
+import { getApiInterceptorsForRoute } from '../crud/interceptor-registry'
+import { runApiInterceptorsBefore } from '../crud/interceptor-runner'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '../crud/optimistic-lock-headers'
 import { normalizeIsoToken } from '../crud/optimistic-lock'
+<<<<<<< HEAD
+=======
+import { runRequestScopeAfterInterceptors } from '../crud/request-after-interceptors'
+import { runWithDatabaseExecutionContext } from '../db/runtime'
+import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
+import { reportTelemetryError } from '../telemetry/runtime'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import type { AiToolDefinition, McpToolContext } from './tool-types'
 
 export type AiApiHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -79,6 +103,36 @@ type MethodMetadata = {
   /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
   legacyRequireFeatures?: string[][]
 }
+<<<<<<< HEAD
+=======
+type FeatureReadAuthorization = {
+  authorizeFeatureRead(input: {
+    auth: NonNullable<AuthContext>
+    request: Request
+    requiredFeatures: string[]
+    legacyFeatureSets?: string[][]
+  }): Promise<boolean>
+  resolveForRequest?(input: {
+    auth: AuthContext | null | undefined
+    request?: Request
+    selectedId?: string | null
+    tenantId?: string | null
+  }): Promise<OrganizationScope>
+}
+
+const UNSAFE_ENCODED_PATH_RE = /%(?:2f|5c|3f|23)/i
+const UNSAFE_DOT_SEGMENTS = new Set(['.', '..', '%2e', '.%2e', '%2e.', '%2e%2e'])
+
+function isUnsafeOperationPath(rawPath: string): boolean {
+  if (typeof rawPath !== 'string' || rawPath.length === 0) return true
+  if (/[\u0000-\u0020\u007f\\?#]/.test(rawPath)) return true
+  if (UNSAFE_ENCODED_PATH_RE.test(rawPath)) return true
+  for (const segment of rawPath.split('/')) {
+    if (UNSAFE_DOT_SEGMENTS.has(segment.toLowerCase())) return true
+  }
+  return false
+}
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
 function normalizeMethod(method: string): AiApiHttpMethod {
   const upper = method.toUpperCase()
@@ -124,7 +178,14 @@ function buildUrl(path: string, query?: AiApiOperationRequest['query']): URL {
 
 function decodePathForManifestMatch(path: string): string | null {
   try {
-    return path.split('/').map((segment) => decodeURIComponent(segment)).join('/')
+    const decodedSegments: string[] = []
+    for (const segment of path.split('/')) {
+      const decoded = decodeURIComponent(segment)
+      if (decoded === '.' || decoded === '..') return null
+      if (/[\u0000-\u0020\u007f/\\?#]/.test(decoded)) return null
+      decodedSegments.push(decoded)
+    }
+    return decodedSegments.join('/')
   } catch {
     return null
   }
@@ -132,20 +193,35 @@ function decodePathForManifestMatch(path: string): string | null {
 
 function buildAuthEnvelope(ctx: AiToolExecutionContext): TrustedAuthContextEnvelope {
   const userId = ctx.userId
-  if (!userId) {
+  if (!userId && !principalApiKeyId) {
     return { auth: null, status: 'invalid' }
   }
   // Match HTTP API-key auth so routes can distinguish a key from a staff user.
+<<<<<<< HEAD
   const apiKeyId = userId.startsWith('api_key:')
     ? userId.slice('api_key:'.length)
     : undefined
   const auth: AuthContext = {
     sub: userId,
+=======
+  const apiKeyId = principalApiKeyId ?? (userId?.startsWith('api_key:')
+    ? userId.slice('api_key:'.length)
+    : undefined)
+  const apiKeyUserId = apiKeyId ? ctx.apiKeyUserId ?? null : null
+  const auth: AuthContext = {
+    sub: principalApiKeyId ? `api_key:${principalApiKeyId}` : (userId as string),
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     tenantId: ctx.tenantId,
     orgId: ctx.organizationId,
     roles: [],
     isSuperAdmin: ctx.isSuperAdmin,
+<<<<<<< HEAD
     ...(apiKeyId ? { isApiKey: true, keyId: apiKeyId } : { userId }),
+=======
+    ...(apiKeyId
+      ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
+      : { userId: userId as string }),
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   }
   return { auth, status: 'authenticated' }
 }
@@ -258,6 +334,9 @@ export function createAiApiOperationRunner(
         const message = error instanceof Error ? error.message : 'Invalid method'
         return failure(400, message) as AiApiOperationResponse<T>
       }
+      if (isUnsafeOperationPath(request.path)) {
+        return failure(400, `Unsafe request path for ${method}`) as AiApiOperationResponse<T>
+      }
       const path = normalizePath(request.path)
       const manifestPath = decodePathForManifestMatch(path)
       if (manifestPath === null) {
@@ -273,6 +352,14 @@ export function createAiApiOperationRunner(
       }
 
       const url = buildUrl(path, request.query)
+      const decodedUrlPathname = decodePathForManifestMatch(url.pathname)
+      if (
+        url.origin !== SYNTHETIC_ORIGIN
+        || url.hash !== ''
+        || decodedUrlPathname !== `/api${manifestPath}`
+      ) {
+        return failure(400, `Unsafe request path for ${method} ${path}`) as AiApiOperationResponse<T>
+      }
       const headers = new Headers()
       if (expectedUpdatedAt) headers.set(OPTIMISTIC_LOCK_HEADER_NAME, expectedUpdatedAt)
       const requestInit: RequestInit = { method, headers }
@@ -321,6 +408,33 @@ export function createAiApiOperationRunner(
         ) as AiApiOperationResponse<T>
       }
 
+<<<<<<< HEAD
+=======
+      if (typeof mod.beforeAuth === 'function') {
+        const beforeAuthFn = mod.beforeAuth as (
+          req: Request,
+          context: { method: AiApiHttpMethod; params: RouteMatchParams },
+        ) => Promise<Response | null | undefined> | Response | null | undefined
+        const beforeAuthResponse = await beforeAuthFn(syntheticRequest, { method, params: match.params })
+        if (beforeAuthResponse instanceof Response) {
+          const beforeStatus = beforeAuthResponse.status
+          const beforeBody = await readResponseBody(beforeAuthResponse)
+          if (beforeStatus >= 200 && beforeStatus < 300) {
+            return { success: true, statusCode: beforeStatus, data: beforeBody as T }
+          }
+          const normalizedBefore = normalizeError(beforeBody)
+          return failure(beforeStatus, normalizedBefore.error, normalizedBefore.details) as AiApiOperationResponse<T>
+        }
+      }
+
+      const authMode = readApiAuthMode(readApiMethodMetadata(mod.metadata, method)?.requireAuth)
+      if (isAlternativeApiAuth(authMode) || authMode === 'invalid') {
+        return failure(
+          403,
+          `[internal] Route ${method} ${path} uses authentication mode "${String(authMode)}" unavailable to staff AI tools`,
+        ) as AiApiOperationResponse<T>
+      }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
       const methodMetadata = extractMethodMetadata(mod.metadata, method)
       const routeFeatures = methodMetadata?.requireFeatures ?? []
       const isMutation = MUTATION_METHODS.has(method)
@@ -345,12 +459,150 @@ export function createAiApiOperationRunner(
         ) as AiApiOperationResponse<T>
       }
 
+<<<<<<< HEAD
       attachTrustedAuthContext(syntheticRequest, buildAuthEnvelope(ctx))
+=======
+      const envelope = buildAuthEnvelope(ctx, ctx.principalApiKeyId)
+      let effectiveOrganizationId: string | null = envelope.auth?.orgId ?? null
+
+      if (routeFeatures.length > 0) {
+        const { auth } = envelope
+        if (!auth) return failure(401, 'Unauthorized') as AiApiOperationResponse<T>
+        try {
+          const scopeService = ctx.container.resolve<FeatureReadAuthorization>('organizationScopeService')
+          const allowed = await scopeService.authorizeFeatureRead({
+            auth,
+            request: syntheticRequest,
+            requiredFeatures: routeFeatures,
+            ...(methodMetadata?.legacyRequireFeatures?.length
+              ? { legacyFeatureSets: methodMetadata.legacyRequireFeatures }
+              : {}),
+          })
+          if (!allowed) return failure(403, 'Forbidden') as AiApiOperationResponse<T>
+          if (typeof scopeService.resolveForRequest === 'function') {
+            const resolvedScope = await scopeService.resolveForRequest({
+              auth,
+              request: syntheticRequest,
+            })
+            if (isMutation && resolvedScope.selectionRejected) {
+              return failure(403, 'Forbidden') as AiApiOperationResponse<T>
+            }
+            effectiveOrganizationId = resolvedScope.selectedId
+              ?? (auth.orgId && (!Array.isArray(resolvedScope.allowedIds) || resolvedScope.allowedIds.includes(auth.orgId))
+                ? auth.orgId
+                : resolvedScope.allowedIds?.[0] ?? auth.orgId ?? null)
+          }
+        } catch (error) {
+          reportTelemetryError(error, { module: 'shared', code: 'shared.ai_operation_scope_resolution_failed' })
+          return failure(503, 'Service temporarily unavailable') as AiApiOperationResponse<T>
+        }
+      } else if (authMode !== false && !envelope.auth) {
+        return failure(401, 'Unauthorized') as AiApiOperationResponse<T>
+      }
+
+      bindRouteFeatureContext(syntheticRequest, {
+        requireFeatures: routeFeatures,
+        effectiveOrganizationId,
+      })
+      attachTrustedAuthContext(syntheticRequest, envelope)
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
+
+      const executeDispatch = async (): Promise<Response> => {
+        const auth = envelope.auth
+        const routePath = auth ? resolveApiInterceptorRoutePath(syntheticRequest) ?? '' : ''
+        const requestInterceptors = auth && routePath.length > 0
+          ? getApiInterceptorsForRoute(routePath, method, 'request')
+              .filter((entry) => entry.interceptor.before || entry.interceptor.after)
+          : []
+        const interceptorRequest = auth && requestInterceptors.length > 0
+          ? { method, url: syntheticRequest.url, headers: Object.fromEntries(syntheticRequest.headers.entries()) }
+          : null
+        let interceptorContext: Omit<InterceptorContext, 'metadata'> | null = null
+        if (auth && interceptorRequest) {
+          let userFeatures = ctx.isSuperAdmin ? ['*'] : [...(ctx.userFeatures ?? [])]
+          if (requestInterceptors.some((entry) => entry.interceptor.features?.length)) {
+            try {
+              const rbac = ctx.container.resolve<{
+                loadAcl(subject: string, scope: { tenantId: string | null; organizationId: string | null }): Promise<{
+                  isSuperAdmin?: boolean
+                  features?: string[]
+                }>
+              }>('rbacService')
+              const acl = await rbac.loadAcl(auth.sub, {
+                tenantId: auth.tenantId ?? null,
+                organizationId: effectiveOrganizationId ?? auth.orgId ?? null,
+              })
+              userFeatures = acl?.isSuperAdmin ? ['*'] : (acl?.features ?? [])
+            } catch {
+              // Fall back to caller features if rbacService is absent in minimal test containers.
+            }
+          }
+          let em: InterceptorContext['em'] = {} as InterceptorContext['em']
+          try {
+            em = ctx.container.resolve<InterceptorContext['em']>('em')
+          } catch {
+            // Optional in minimal test containers.
+          }
+          interceptorContext = {
+            auth,
+            routePattern: match.route.path,
+            userId: auth.sub,
+            tenantId: auth.tenantId ?? '',
+            organizationId: effectiveOrganizationId ?? auth.orgId ?? '',
+            effectiveOrganizationId: getRouteFeatureContext(syntheticRequest)?.effectiveOrganizationId ?? effectiveOrganizationId,
+            requireFeatures: getRouteFeatureContext(syntheticRequest)?.requireFeatures ?? routeFeatures,
+            em,
+            container: ctx.container,
+            userFeatures,
+          }
+        }
+        if (auth && interceptorRequest && interceptorContext && requestInterceptors.some((entry) => entry.interceptor.before)) {
+          const admission = await runApiInterceptorsBefore({
+            routePath,
+            method,
+            scope: 'request',
+            request: interceptorRequest,
+            context: interceptorContext,
+          })
+          if (!admission.ok) {
+            return new Response(JSON.stringify(admission.body), {
+              status: admission.statusCode,
+              headers: { 'content-type': 'application/json' },
+            })
+          }
+        }
+        const handlerResponse = await runWithCacheTenant(
+          auth?.tenantId ?? null,
+          () => handler(syntheticRequest, { params: match.params }),
+        )
+        if (interceptorRequest && interceptorContext && requestInterceptors.some((entry) => entry.interceptor.after)) {
+          return runRequestScopeAfterInterceptors({
+            response: handlerResponse,
+            routePath,
+            method,
+            request: interceptorRequest,
+            context: interceptorContext,
+          })
+        }
+        return handlerResponse
+      }
 
       let response: Response
       try {
-        response = await handler(syntheticRequest, { params: match.params })
+        const tenantId = envelope.auth?.tenantId ?? null
+        response = authMode === false
+          ? await executeDispatch()
+          : await runWithDatabaseExecutionContext(
+              tenantId
+                ? { kind: 'tenant', tenantId, source: 'api', operation: `${method} ${match.route.path}` }
+                : { kind: 'identity', tenantId: null, source: 'identity', operation: `${method} ${match.route.path}` },
+              executeDispatch,
+            )
       } catch (error) {
+        if (isCrudHttpError(error)) {
+          const normalized = normalizeError(error.body)
+          return failure(error.status, normalized.error, normalized.details) as AiApiOperationResponse<T>
+        }
         const message = error instanceof Error ? error.message : 'Route handler threw'
         return failure(500, message) as AiApiOperationResponse<T>
       }

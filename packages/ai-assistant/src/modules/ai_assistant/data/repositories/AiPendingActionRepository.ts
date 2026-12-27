@@ -22,6 +22,7 @@ import {
 } from '../../lib/pending-action-types'
 
 export interface AiPendingActionContext {
+  canApproveAny?: boolean
   tenantId: string
   organizationId?: string | null
   userId?: string | null
@@ -440,6 +441,7 @@ export class AiPendingActionRepository {
       const now = extra?.now ?? new Date()
       existing.status = nextStatus
       if (
+        nextStatus === 'executing' ||
         nextStatus === 'confirmed' ||
         nextStatus === 'cancelled' ||
         nextStatus === 'expired' ||
@@ -517,7 +519,7 @@ function resolveOwnerScope(ctx: AiPendingActionContext): { createdByUserId?: str
 
 function resolveStatusOwnerScope(ctx: AiPendingActionContext): Record<string, unknown> | null {
   const owner = resolveOwnerScope(ctx)
-  if (!owner || !owner.createdByUserId) return owner
+  if (!owner || !owner.createdByUserId || ctx.canApproveAny !== true) return owner
   return { $or: [{ createdByUserId: owner.createdByUserId }, { channel: { $ne: 'agent' } }] }
 }
 

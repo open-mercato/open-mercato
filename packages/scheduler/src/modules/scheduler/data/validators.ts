@@ -1,5 +1,9 @@
 import { z } from 'zod'
+<<<<<<< HEAD
 import { validateCron } from '../lib/cronParser'
+=======
+import { isValidTimezone, MAX_CRON_EXPRESSION_LENGTH, MAX_TIMEZONE_LENGTH, validateCron } from '../lib/cronParser'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import { validateInterval } from '../lib/intervalParser'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -26,6 +30,19 @@ function validateSchedulerSafeQueue(queue: string | null | undefined): boolean {
   return isSchedulerSafeQueue(queue)
 }
 
+const timezoneLengthMessage = `Timezone must be at most ${MAX_TIMEZONE_LENGTH} characters`
+const invalidTimezoneMessage = 'Invalid timezone. Provide a valid IANA timezone identifier (e.g., "UTC", "America/New_York").'
+const timezoneSchema = z.string()
+  .refine((tz) => tz.length <= MAX_TIMEZONE_LENGTH, {
+    message: timezoneLengthMessage,
+    params: { i18nKey: 'scheduler.error.timezone_too_long', i18nFallback: timezoneLengthMessage },
+    abort: true,
+  })
+  .refine((tz) => isValidTimezone(tz), {
+    message: invalidTimezoneMessage,
+    params: { i18nKey: 'scheduler.error.invalid_timezone', i18nFallback: invalidTimezoneMessage },
+  })
+
 /**
  * Base schedule fields
  */
@@ -38,8 +55,19 @@ const scheduleBaseSchema = z.object({
   tenantId: z.uuid().optional().nullable(),
   
   scheduleType: z.enum(['cron', 'interval']),
+<<<<<<< HEAD
   scheduleValue: z.string().min(1, 'Schedule value is required'),
   timezone: z.string().default('UTC'),
+=======
+  scheduleValue: z
+    .string()
+    .min(1, 'Schedule value is required')
+    .max(
+      MAX_CRON_EXPRESSION_LENGTH,
+      `Schedule value must be at most ${MAX_CRON_EXPRESSION_LENGTH} characters`
+    ),
+  timezone: timezoneSchema.default('UTC'),
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   
   targetType: z.enum(['queue', 'command']),
   targetQueue: z.string().optional().nullable(),
@@ -91,7 +119,7 @@ export const scheduleCreateSchema = scheduleBaseSchema
   .refine(
     (data) => {
       if (data.scheduleType === 'cron') {
-        return validateCron(data.scheduleValue)
+        return validateCron(data.scheduleValue, data.timezone)
       }
       if (data.scheduleType === 'interval') {
         return validateInterval(data.scheduleValue)
@@ -162,8 +190,20 @@ export const scheduleUpdateSchema = z.object({
   description: z.string().max(500).optional().nullable(),
   
   scheduleType: z.enum(['cron', 'interval']).optional(),
+<<<<<<< HEAD
   scheduleValue: z.string().min(1).optional(),
   timezone: z.string().optional(),
+=======
+  scheduleValue: z
+    .string()
+    .min(1)
+    .max(
+      MAX_CRON_EXPRESSION_LENGTH,
+      `Schedule value must be at most ${MAX_CRON_EXPRESSION_LENGTH} characters`
+    )
+    .optional(),
+  timezone: timezoneSchema.optional(),
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   
   targetType: z.enum(['queue', 'command']).optional(),
   targetQueue: z.string().optional().nullable(),
@@ -192,7 +232,7 @@ export const scheduleUpdateSchema = z.object({
       // If scheduleValue is provided, validate it based on scheduleType
       if (data.scheduleValue && data.scheduleType) {
         if (data.scheduleType === 'cron') {
-          return validateCron(data.scheduleValue)
+          return validateCron(data.scheduleValue, data.timezone ?? 'UTC')
         }
         if (data.scheduleType === 'interval') {
           return validateInterval(data.scheduleValue)

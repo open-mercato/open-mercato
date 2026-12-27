@@ -211,7 +211,13 @@ export async function resolveDictionaryRouteContext(
   })
   const em = (container.resolve('em') as EntityManager)
   const tenantId = scope?.tenantId ?? auth.tenantId
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+  // A filtered all-organizations view can exclude the caller's home organization.
+  // Read its permitted dictionaries without inventing a write target.
+  const homeId = auth.orgId
+  const canUseHome = homeId
+    && (!scope?.filterIds || scope.filterIds.includes(homeId))
+    && (!scope?.allowedIds || scope.allowedIds.includes(homeId))
+  const organizationId = resolveSingleOrganizationIdOrDeny(scope, canUseHome ? auth : null)
 
   const normalizeId = (value: unknown): string | null => {
     if (typeof value !== 'string') return null
@@ -229,8 +235,14 @@ export async function resolveDictionaryRouteContext(
   pushCandidate(auth.orgId ?? null)
   if (Array.isArray(scope?.filterIds)) {
     for (const id of scope.filterIds) pushCandidate(id)
+<<<<<<< HEAD
   }
   if (Array.isArray(scope?.allowedIds)) {
+=======
+  } else if (organizationId) {
+    pushCandidate(organizationId)
+  } else if (scope?.allowedIds) {
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     for (const id of scope.allowedIds) pushCandidate(id)
   }
 
@@ -274,7 +286,7 @@ export async function resolveDictionaryRouteContext(
     auth,
     organizationScope: scope,
     selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    organizationIds: scope?.filterIds ?? (organizationId ? [organizationId] : scope?.allowedIds ?? null),
     request: req,
   }
 

@@ -15,6 +15,28 @@ import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboxSettings, InboxEmail } from '../../data/entities'
 import { emailContentHash, legacyContentHash, parseAddressListField, parseInboundEmail, type ParsedEmail } from '../../lib/emailParser'
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/api/webhook/inbound.ts
+=======
+import { resolveErrorTranslate } from '../../lib/errorTranslate'
+import { createInboundResendClient } from '../../lib/resendClient'
+import {
+  reportInboundAttachmentError,
+  warnIfStoredInboundAttachmentsReadableByUnguardedReaders,
+} from '../../lib/inboundAttachments'
+import { ensureInboundAttachmentMaintenanceScheduleLazily } from '../../lib/inboundAttachmentSchedule'
+import {
+  catchUpStrandedInboundAttachmentIngestsSafely,
+  enqueueNewInboundAttachmentIngest,
+  findCollidingInboundEmail,
+  intakeRecordsAttachments,
+  NO_INBOUND_ATTACHMENTS,
+  persistInboundEmailWithLedger,
+  readResendInboundAttachments,
+  reenqueueDuplicateInboundAttachmentIngest,
+  resolveInboundAttachmentIntake,
+  type InboundAttachmentIntake,
+} from '../../lib/inboundAttachmentWebhook'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/api/webhook/inbound.ts
 import { checkRateLimit } from '../../lib/rateLimiter'
 import { emitInboxOpsEvent } from '../../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -157,11 +179,6 @@ async function verifyAndParse(req: Request, rawBody: string): Promise<
   const svixId = req.headers.get('svix-id')
 
   if (customSig) {
-    const webhookSecret = process.env.INBOX_OPS_WEBHOOK_SECRET
-    if (!webhookSecret) {
-      logger.error('INBOX_OPS_WEBHOOK_SECRET not configured')
-      return { ok: false, response: NextResponse.json({ error: 'Service unavailable' }, { status: 503 }) }
-    }
     const timestamp = req.headers.get('x-webhook-timestamp') || ''
     // Cheap, secret-independent gate first: reject replayed/stale requests
     // before parsing. The HMAC itself is verified later, against the secret
@@ -217,7 +234,7 @@ async function verifyAndParse(req: Request, rawBody: string): Promise<
 export async function POST(req: Request) {
   const hasCustomSecret = Boolean(process.env.INBOX_OPS_WEBHOOK_SECRET)
   const hasResendSecret = Boolean(process.env.RESEND_WEBHOOK_SIGNING_SECRET)
-  if (!hasCustomSecret && !hasResendSecret) {
+  if (!hasCustomSecret && !hasResendSecret && !req.headers.get('x-webhook-signature')) {
     logger.error('Neither INBOX_OPS_WEBHOOK_SECRET nor RESEND_WEBHOOK_SIGNING_SECRET is configured')
     return NextResponse.json({ error: 'Service unavailable' }, { status: 503 })
   }
@@ -237,6 +254,7 @@ export async function POST(req: Request) {
     return verified.response
   }
 
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/api/webhook/inbound.ts
   let emailInput: Parameters<typeof parseInboundEmail>[0]
 
   if (verified.data.kind === 'custom') {
@@ -276,7 +294,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Too many recipients' }, { status: 400 })
   }
 
+=======
+  if (verified.data.kind === 'custom' && !extractHmacHex(verified.data.signature)) {
+    const translate = await resolveErrorTranslate()
+    return NextResponse.json({ error: translate('inbox_ops.errors.invalidSignature', 'Invalid signature') }, { status: 400 })
+  }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/api/webhook/inbound.ts
   const container = await createRequestContainer()
+  const limiter = tryResolve<RateLimiterService>(container, 'rateLimiterService')
 
   let cache: CacheStrategy | null = null
   try {
@@ -289,7 +314,6 @@ export async function POST(req: Request) {
   const globalSecret = process.env.INBOX_OPS_WEBHOOK_SECRET || ''
   let admissionBucketKey = 'webhook:resend'
   if (verified.data.kind === 'custom') {
-    const limiter = tryResolve<RateLimiterService>(container, 'rateLimiterService')
     const clientIp = getClientIp(req, limiter?.trustProxyDepth)
     if (clientIp && isIP(clientIp)) {
       admissionBucketKey = `webhook:admission:custom:ip:${clientIp}`
@@ -304,12 +328,89 @@ export async function POST(req: Request) {
       admissionBucketKey = 'webhook:admission:custom:unverified'
     }
   }
-  const admissionRateCheck = await checkRateLimit(cache, admissionBucketKey)
+  const anonymous = admissionBucketKey === 'webhook:admission:custom:unverified'
+  const admissionRateCheck = anonymous
+    ? await checkRateLimit(cache, admissionBucketKey, undefined, { maxPerMinute: 300, maxPerHour: 3000, maxPerDay: 30000 }, limiter)
+    : await checkRateLimit(cache, admissionBucketKey, undefined, undefined, limiter)
   if (!admissionRateCheck.allowed) {
     return rateLimitedResponse(admissionRateCheck.retryAfterSeconds)
   }
 
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/api/webhook/inbound.ts
   const em = (container.resolve('em') as EntityManager).fork()
+=======
+  let emailInput: Parameters<typeof parseInboundEmail>[0]
+  let resendAttachments: ResendInboundAttachment[] | null = null
+  let providerEmailId: string | null = null
+
+  if (verified.data.kind === 'custom') {
+    const payload = parseJsonObject(rawBody)
+    if (!payload) {
+      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    }
+    emailInput = {
+      from: payload.from as string | undefined,
+      to: payload.to as string | string[] | undefined,
+      subject: payload.subject as string | undefined,
+      text: payload.text as string | undefined,
+      html: payload.html as string | undefined,
+      messageId: payload.messageId as string | undefined,
+      replyTo: payload.replyTo as string | undefined,
+      inReplyTo: payload.inReplyTo as string | undefined,
+      references: payload.references as string | string[] | undefined,
+    }
+  } else {
+    const rawEnvelope = parseJsonObject(rawBody)
+    if (!rawEnvelope) {
+      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    }
+    const envelope = rawEnvelope as { type?: string; data?: { email_id?: string; from?: string; to?: string[] } }
+    if (envelope.type !== 'email.received') {
+      return NextResponse.json({ ok: true })
+    }
+    const emailId = envelope.data?.email_id
+    if (!emailId) {
+      return NextResponse.json({ error: 'Missing email_id in Resend payload' }, { status: 400 })
+    }
+    const emailFields = await fetchResendEmail(emailId)
+    resendAttachments = emailFields.attachments
+    providerEmailId = emailId
+    const to = [...(envelope.data?.to ?? []), ...(emailFields.to ?? [])]
+    emailInput = {
+      from: emailFields.from,
+      to,
+      subject: emailFields.subject,
+      text: emailFields.text,
+      html: emailFields.html,
+      messageId: emailFields.messageId,
+      replyTo: emailFields.replyTo,
+      inReplyTo: emailFields.inReplyTo,
+      references: emailFields.references,
+    }
+  }
+
+  const parsedRecipients = parseAddressListField(emailInput.to, { maxItems: MAX_RECIPIENTS + 1 })
+  if (parsedRecipients.length === 0) {
+    return NextResponse.json({ error: 'Missing recipient address' }, { status: 400 })
+  }
+
+  if (parsedRecipients.length > MAX_RECIPIENTS) {
+    return NextResponse.json({ error: 'Too many recipients' }, { status: 400 })
+  }
+
+  const recipients = [...new Set(parsedRecipients.map(({ email }) => email))]
+
+  if (anonymous) {
+    for (const recipient of recipients) {
+      const key = `webhook:admission:custom:inbox:${secretFingerprint(recipient.toLowerCase())}`
+      const allowed = await checkRateLimit(cache, key, undefined, undefined, limiter)
+      if (!allowed.allowed) return rateLimitedResponse(allowed.retryAfterSeconds)
+    }
+  }
+
+  const rootEm = container.resolve('em') as EntityManager
+  const em = rootEm.fork()
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/api/webhook/inbound.ts
 
   // No explicit scope: decryptEntitiesWithFallbackScope reads tenant/org off the
   // resolved row, which is exactly what binds webhook_secret to its own tenant.
@@ -326,6 +427,10 @@ export async function POST(req: Request) {
   // behaves as an unauthenticated probe oracle.
   if (verified.data.kind === 'custom') {
     const inboxSecret = settings?.webhookSecret || ''
+    if (!inboxSecret && !globalSecret) {
+      const translate = await resolveErrorTranslate()
+      return NextResponse.json({ error: translate('inbox_ops.errors.serviceUnavailable', 'Service unavailable') }, { status: 503 })
+    }
     const acceptableSecrets = inboxSecret ? [inboxSecret] : [globalSecret]
     const signatureValid = verifyHmacAgainstAny(
       rawBody,
@@ -334,13 +439,14 @@ export async function POST(req: Request) {
       acceptableSecrets,
     )
     if (!signatureValid) {
-      return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
+      const translate = await resolveErrorTranslate()
+      return NextResponse.json({ error: translate('inbox_ops.errors.invalidSignature', 'Invalid signature') }, { status: 400 })
     }
 
     const verifiedBucketKey = settings
       ? `webhook:verified:custom:inbox:${settings.id}`
       : `webhook:verified:custom:${secretFingerprint(globalSecret)}`
-    const verifiedRateCheck = await checkRateLimit(cache, verifiedBucketKey, settings?.tenantId)
+    const verifiedRateCheck = await checkRateLimit(cache, verifiedBucketKey, settings?.tenantId, undefined, limiter)
     if (!verifiedRateCheck.allowed) {
       return rateLimitedResponse(verifiedRateCheck.retryAfterSeconds)
     }
@@ -359,6 +465,7 @@ export async function POST(req: Request) {
     cache,
     `webhook:tenant:${settings.tenantId}`,
     settings.tenantId,
+    undefined, limiter,
   )
   if (!tenantRateCheck.allowed) {
     return rateLimitedResponse(tenantRateCheck.retryAfterSeconds)

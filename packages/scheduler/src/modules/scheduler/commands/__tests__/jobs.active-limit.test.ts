@@ -46,7 +46,17 @@ function makeEm(schedule: Record<string, unknown> | null) {
 
 function makeCtx(em: ReturnType<typeof makeEm>): CommandRuntimeContext {
   return {
+<<<<<<< HEAD
     auth: { isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a' },
+=======
+    auth: { sub: 'operator', isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a' },
+    organizationScope: {
+      tenantId: 'tenant-a',
+      selectedId: 'org-a',
+      filterIds: ['org-a'],
+      allowedIds: null,
+    },
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     container: { resolve: jest.fn(() => em) },
   } as unknown as CommandRuntimeContext
 }
@@ -105,7 +115,7 @@ describe('scheduler.jobs active schedule tenant limit', () => {
     em.count.mockResolvedValue(0)
 
     await expect(create.execute(createInput({ scheduleValue: '1s' }), makeCtx(em))).rejects.toThrow(
-      'Failed to calculate next run time',
+      'translated:scheduler.error.invalid_schedule_value',
     )
 
     expect(em.persist).not.toHaveBeenCalled()

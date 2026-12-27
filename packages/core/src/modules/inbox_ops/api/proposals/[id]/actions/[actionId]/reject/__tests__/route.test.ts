@@ -51,7 +51,7 @@ jest.mock('@open-mercato/core/modules/inbox_ops/lib/cache', () => ({
 }))
 
 function makeRequest() {
-  return new Request('http://localhost/api/inbox_ops/proposals/proposal-1/actions/action-1/reject', {
+  return new Request('http://localhost/api/inbox_ops/proposals/11111111-1111-4111-8111-111111111111/actions/22222222-2222-4222-8222-222222222222/reject', {
     method: 'POST',
   })
 }
@@ -65,14 +65,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/reject', () => {
 
   it('rejects a pending action and returns ok', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'pending',
     } as unknown as InboxProposalAction
 
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -98,14 +98,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/reject', () => {
 
   it('allows rejecting a failed action', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'failed',
     } as unknown as InboxProposalAction
 
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -120,10 +120,17 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/reject', () => {
 
   it('returns a conflict and skips cache invalidation when the guarded rejection affects no row', async () => {
     mockFindOneWithDecryption
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/api/proposals/[id]/actions/[actionId]/reject/__tests__/route.test.ts
       .mockResolvedValueOnce({ id: 'action-1', proposalId: 'proposal-1', status: 'pending' })
       .mockResolvedValueOnce({ id: 'proposal-1', isActive: true })
     const { tryRejectAction } = jest.requireActual<typeof import('@open-mercato/core/modules/inbox_ops/lib/executionEngine')>(
       '@open-mercato/core/modules/inbox_ops/lib/executionEngine',
+=======
+      .mockResolvedValueOnce({ id: '22222222-2222-4222-8222-222222222222', proposalId: '11111111-1111-4111-8111-111111111111', status: 'pending' })
+      .mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', isActive: true })
+    const { tryRejectAction } = jest.requireActual<typeof import('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionEngine')>(
+      '@open-mercato/inbox-ops/modules/inbox_ops/lib/executionEngine',
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/api/proposals/[id]/actions/[actionId]/reject/__tests__/route.test.ts
     )
     mockTryRejectAction.mockImplementationOnce(tryRejectAction)
     mockEm.nativeUpdate.mockResolvedValueOnce(0)
@@ -135,7 +142,7 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/reject', () => {
     expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
       InboxProposalAction,
       {
-        id: 'action-1', proposalId: 'proposal-1', tenantId: 'tenant-1', organizationId: 'org-1',
+        id: '22222222-2222-4222-8222-222222222222', proposalId: '11111111-1111-4111-8111-111111111111', tenantId: 'tenant-1', organizationId: 'org-1',
         status: { $in: ['pending', 'failed'] }, deletedAt: null,
       },
       expect.objectContaining({ status: 'rejected' }),
@@ -147,14 +154,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/reject', () => {
 
   it('returns 409 when action is already executed', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'executed',
     } as unknown as InboxProposalAction
 
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -172,14 +179,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/reject', () => {
 
   it('returns 409 when action is already rejected', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'rejected',
     } as unknown as InboxProposalAction
 
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -205,8 +212,8 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/reject', () => {
 
   it('returns 409 when proposal has been superseded', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'pending',
     } as unknown as InboxProposalAction

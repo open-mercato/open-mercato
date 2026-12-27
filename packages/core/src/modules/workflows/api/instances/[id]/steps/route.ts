@@ -10,11 +10,13 @@
  * read surface comes first.
  */
 
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findAndCountWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { WORKFLOW_LIST_MAX_OFFSET, WORKFLOW_LIST_OFFSET_ERROR } from '../../../../data/pagination'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowInstance, StepInstance } from '../../../../data/entities'
@@ -52,12 +54,13 @@ function parsePositiveInt(raw: string | null, fallback: number): number {
 /**
  * GET /api/workflows/instances/[id]/steps
  */
-export async function GET(request: NextRequest, context: RouteContext) {
+export async function GET(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -71,11 +74,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Missing tenant context' }, { status: 400 })
     }
 
-    const instance = await em.findOne(WorkflowInstance, {
+    const instance = await findOneWithDecryption(em, WorkflowInstance, {
+      deletedAt: null,
       id: params.id,
       tenantId,
       ...orgFilter.where,
-    })
+    }, undefined, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     if (!instance) {
       return NextResponse.json({ error: 'Workflow instance not found' }, { status: 404 })
@@ -93,19 +97,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
     // run in execution order. `createdAt` is the tiebreaker because a step
     // instance is persisted before `enteredAt` is stamped on some paths, and
     // `id` comes last so steps sharing both timestamps page deterministically.
-    const [steps, total] = await em.findAndCount(
-      StepInstance,
-      {
+    const [steps, total] = await findAndCountWithDecryption(em, StepInstance, {
         workflowInstanceId: params.id,
         tenantId,
         ...orgFilter.where,
-      },
-      {
+      }, {
         orderBy: [{ enteredAt: 'ASC' }, { createdAt: 'ASC' }, { id: 'ASC' }],
         limit,
         offset,
-      }
-    )
+      }, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     // A step waiting for an external agent carries a server-only envelope (the
     // run's principal and subject) on `outputData`; only its state and run id
@@ -127,6 +127,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     })
   } catch (error) {
     logger.error('Error getting workflow step instances', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_by_id_steps.get' })
     return NextResponse.json({ error: 'Failed to get workflow step instances' }, { status: 500 })
   }
 }
@@ -138,7 +139,7 @@ export const openApi = {
       description:
         'List the step executions recorded for a workflow instance, including per-step input, output, error payload, duration and attempt count.',
       tags: ['Workflows'],
-      params: z.object({
+      pathParams: z.object({
         id: z.string().uuid(),
       }),
       query: z.object({

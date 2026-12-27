@@ -73,7 +73,7 @@ jest.mock('@/.mercato/generated/inbox-actions.generated', () => ({
 const OPTIMISTIC_LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
 
 function makeRequest(body: Record<string, unknown>, headers: Record<string, string> = {}) {
-  return new Request('http://localhost/api/inbox_ops/proposals/proposal-1/actions/action-1', {
+  return new Request('http://localhost/api/inbox_ops/proposals/11111111-1111-4111-8111-111111111111/actions/22222222-2222-4222-8222-222222222222', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
@@ -92,7 +92,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
   it('resolves the old draft warning when the new recipient is known', async () => {
     const action = {
-      id: 'action-1', proposalId: 'proposal-1', actionType: 'draft_reply', status: 'pending',
+      id: '22222222-2222-4222-8222-222222222222', proposalId: '11111111-1111-4111-8111-111111111111', actionType: 'draft_reply', status: 'pending',
       payload: { to: 'old@example.com', subject: 'Meeting', body: 'Hello' },
     }
     const error = { foundValue: action.payload.to, resolved: false }
@@ -110,7 +110,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
   it('clears stale shipment selectors without dropping the order or the replacement tracking number', async () => {
     const action = {
-      id: 'action-1', proposalId: 'proposal-1', actionType: 'update_shipment', status: 'pending',
+      id: '22222222-2222-4222-8222-222222222222', proposalId: '11111111-1111-4111-8111-111111111111', actionType: 'update_shipment', status: 'pending',
       payload: { orderNumber: 'O1', statusLabel: 'Shipped', shipmentId: '11111111-1111-4111-8111-111111111111', shipmentNumber: 'S1' },
     }
     mockFindOneWithDecryption.mockResolvedValueOnce(action).mockResolvedValueOnce({ id: action.proposalId })
@@ -121,8 +121,8 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
   it('merges payload and saves the action', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'pending',
       payload: {
@@ -138,7 +138,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     } as unknown as InboxProposalAction
 
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -162,24 +162,82 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
       1,
       mockTransactionEm,
       InboxProposalAction,
-      { id: 'action-1', proposalId: 'proposal-1', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
+      { id: '22222222-2222-4222-8222-222222222222', proposalId: '11111111-1111-4111-8111-111111111111', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
     expect(mockTransactionEm.flush).toHaveBeenCalled()
   })
 
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/api/proposals/[id]/actions/[actionId]/__tests__/route.test.ts
+=======
+  it.each(['Company', 'COMPANY'])('stores the edited contact type %p in its normalized form', async (type) => {
+    const action = {
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
+      actionType: 'create_contact',
+      status: 'pending',
+      payload: { type: 'person', name: 'Acme Wholesale', source: 'inbox_ops' },
+    } as unknown as InboxProposalAction
+
+    const proposal = {
+      id: '11111111-1111-4111-8111-111111111111',
+      isActive: true,
+    } as unknown as InboxProposal
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce(proposal)
+
+    const response = await PATCH(makeRequest({ payload: { type } }))
+
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual({ type: 'company', name: 'Acme Wholesale', source: 'inbox_ops' })
+    expect(mockTransactionEm.flush).toHaveBeenCalled()
+  })
+
+  it('stores a contact type rewritten by a mutation guard in its normalized form', async () => {
+    const action = {
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
+      actionType: 'create_contact',
+      status: 'pending',
+      payload: { type: 'person', name: 'Acme Wholesale', source: 'inbox_ops' },
+    } as unknown as InboxProposalAction
+
+    const proposal = {
+      id: '11111111-1111-4111-8111-111111111111',
+      isActive: true,
+    } as unknown as InboxProposal
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce(proposal)
+    mockRunRouteMutationGuards.mockResolvedValueOnce({
+      ok: true,
+      modifiedPayload: { payload: { type: 'COMPANY' } },
+      runAfterSuccess: async () => undefined,
+    })
+
+    const response = await PATCH(makeRequest({ payload: { type: 'person' } }))
+
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual({ type: 'company', name: 'Acme Wholesale', source: 'inbox_ops' })
+    expect(mockTransactionEm.flush).toHaveBeenCalled()
+  })
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/api/proposals/[id]/actions/[actionId]/__tests__/route.test.ts
   it.each(['processing', 'executed'])('leaves a %s action unchanged at the locked read', async (status) => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status,
       payload: {},
     } as unknown as InboxProposalAction
 
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -216,8 +274,8 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
   it('returns 409 when proposal has been superseded', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'pending',
       payload: {},
@@ -244,8 +302,8 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
   it('allows editing a failed action', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'failed',
       payload: {
@@ -257,7 +315,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     } as unknown as InboxProposalAction
 
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -274,8 +332,8 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
   it('returns a 409 optimistic-lock conflict on a stale action edit instead of overwriting', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'pending',
       payload: {
@@ -288,7 +346,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     } as unknown as InboxProposalAction
 
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -314,8 +372,8 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
   it('saves the action when the expected version matches the current one', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'pending',
       payload: {
@@ -328,7 +386,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     } as unknown as InboxProposalAction
 
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -355,10 +413,10 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
   it('runs the mutation success hook, cache invalidation, and event after commit', async () => {
     mockFindOneWithDecryption
       .mockResolvedValueOnce({
-        id: 'action-1', proposalId: 'proposal-1', actionType: 'create_quote', status: 'pending',
+        id: '22222222-2222-4222-8222-222222222222', proposalId: '11111111-1111-4111-8111-111111111111', actionType: 'create_quote', status: 'pending',
         payload: { customerName: 'Old Name' },
       })
-      .mockResolvedValueOnce({ id: 'proposal-1', isActive: true })
+      .mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', isActive: true })
     mockGetInboxAction.mockReturnValue({ payloadSchema: z.object({ customerName: z.string() }) })
     const guardMetadata = { approvalId: 'synthetic-approval' }
     mockGuard.validateMutation.mockResolvedValueOnce({ ok: true, shouldRunAfterSuccess: true, metadata: guardMetadata })
@@ -378,11 +436,66 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     expect(invalidateCountsCache).toHaveBeenCalled()
     expect(emitInboxOpsEvent).toHaveBeenCalledWith(
       'inbox_ops.action.edited',
-      expect.objectContaining({ actionId: 'action-1' }),
+      expect.objectContaining({ actionId: '22222222-2222-4222-8222-222222222222' }),
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/api/proposals/[id]/actions/[actionId]/__tests__/route.test.ts
+=======
+  it('keeps the case-sensitive payload of another registered action unchanged on edit', async () => {
+    mockGetInboxAction.mockReturnValue({
+      type: 'vendor_route_shipment',
+      payloadSchema: z.object({
+        type: z.enum(['B2B', 'B2C']),
+        contactType: z.enum(['Carrier', 'Broker']),
+        note: z.string().optional(),
+      }),
+    })
+    const action = {
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
+      actionType: 'vendor_route_shipment',
+      status: 'pending',
+      payload: { type: 'B2B', contactType: 'Carrier' },
+    } as unknown as InboxProposalAction
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', isActive: true } as unknown as InboxProposal)
+
+    const response = await PATCH(makeRequest({ payload: { note: 'Call before delivery' } }))
+
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual({ type: 'B2B', contactType: 'Carrier', note: 'Call before delivery' })
+    expect(mockTransactionEm.flush).toHaveBeenCalled()
+  })
+
+  it('stores the edited contact type of a link_contact action in its normalized form', async () => {
+    const action = {
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
+      actionType: 'link_contact',
+      status: 'pending',
+      payload: {
+        emailAddress: 'buyer@example.com',
+        contactId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
+        contactType: 'person',
+        contactName: 'Acme Wholesale',
+      },
+    } as unknown as InboxProposalAction
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', isActive: true } as unknown as InboxProposal)
+
+    const response = await PATCH(makeRequest({ payload: { contactType: 'Company' } }))
+
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual(expect.objectContaining({ contactType: 'company' }))
+  })
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/api/proposals/[id]/actions/[actionId]/__tests__/route.test.ts
   it('validates the edit against an overridden action payloadSchema (#6279)', async () => {
     mockGetInboxAction.mockReturnValue({
       type: 'create_quote',
@@ -392,8 +505,8 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
       }),
     })
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_quote',
       status: 'pending',
       payload: { customerName: 'A. Person', customerEmail: 'a@example.com' },
@@ -401,7 +514,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
     mockFindOneWithDecryption
       .mockResolvedValueOnce(action)
-      .mockResolvedValueOnce({ id: 'proposal-1', isActive: true } as unknown as InboxProposal)
+      .mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', isActive: true } as unknown as InboxProposal)
 
     const response = await PATCH(makeRequest({ payload: { customerName: 'B. Person' } }))
     const payload = await response.json()
@@ -419,8 +532,8 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
       payloadSchema: z.object({ customerEmail: z.string().email() }),
     })
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_quote',
       status: 'pending',
       payload: { customerEmail: 'a@example.com' },
@@ -428,7 +541,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
     mockFindOneWithDecryption
       .mockResolvedValueOnce(action)
-      .mockResolvedValueOnce({ id: 'proposal-1', isActive: true } as unknown as InboxProposal)
+      .mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', isActive: true } as unknown as InboxProposal)
 
     const response = await PATCH(makeRequest({ payload: { customerEmail: 'not-an-email' } }))
     const payload = await response.json()
@@ -440,8 +553,8 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
   it('falls back to the installed schema when no action definition is registered', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_quote',
       status: 'pending',
       payload: { customerName: 'A. Person', customerEmail: 'a@example.com' },
@@ -449,7 +562,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
 
     mockFindOneWithDecryption
       .mockResolvedValueOnce(action)
-      .mockResolvedValueOnce({ id: 'proposal-1', isActive: true } as unknown as InboxProposal)
+      .mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', isActive: true } as unknown as InboxProposal)
 
     const response = await PATCH(makeRequest({ payload: { customerName: 'B. Person' } }))
     const payload = await response.json()

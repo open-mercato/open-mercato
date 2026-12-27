@@ -1,3 +1,5 @@
+import { createMcpRequestScope } from './mcp-request-scope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
@@ -148,6 +150,23 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
     ...(principalApiKeyId && apiKeyUserId ? { apiKeyUserId } : {}),
   }
 
+  async function currentContext(requestScope: typeof container): Promise<McpToolContext> {
+    if (apiKeySecret) {
+      const current = await authenticateMcpRequest(apiKeySecret, requestScope)
+      if (!current.success || current.keyId !== principalApiKeyId || current.tenantId !== tenantId || current.organizationId !== organizationId) {
+        throw new Error('MCP authorization expired')
+      }
+      const context = { ...toolContext, container: requestScope, userFeatures: current.features, isSuperAdmin: current.isSuperAdmin }
+    if (current.apiKeyUserId) context.apiKeyUserId = current.apiKeyUserId
+    else delete context.apiKeyUserId
+    return context
+    }
+    if (!userId && allowUnauthenticatedSuperadmin) return { ...toolContext, container: requestScope }
+    if (!userId) throw new Error('MCP authorization expired')
+    const acl = await requestScope.resolve<RbacService>('rbacService').loadAcl(userId, { tenantId, organizationId })
+    return { ...toolContext, container: requestScope, userFeatures: acl.features, isSuperAdmin: acl.isSuperAdmin }
+  }
+
   const server = new Server(
     { name: config.name, version: config.version },
     { capabilities: { tools: {} } }
@@ -155,133 +174,146 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
 
   // List tools handler
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const registry = getToolRegistry()
-    const tools = Array.from(registry.getTools().values())
+    const requestScope = createMcpRequestScope(container)
+    try {
+      const requestContext = await currentContext(requestScope)
+      const registry = getToolRegistry()
+      const tools = Array.from(registry.getTools().values())
 
-    const accessibleTools = await filterRunnableAgentTools(
-      filterToolsForCaller(tools, exposureConfig, { features: userFeatures, isSuperAdmin }),
-      container
-    )
-
-    if (config.debug) {
-      writeStderrLine(
-        `[MCP Server] Listing ${accessibleTools.length}/${tools.length} tools (filtered by exposure config and ACL)`
+      const accessibleTools = await filterRunnableAgentTools(
+        filterToolsForCaller(tools, exposureConfig, { features: requestContext.userFeatures ?? [], isSuperAdmin: requestContext.isSuperAdmin ?? false }),
+        requestScope
       )
-    }
 
-    return {
-      tools: accessibleTools.map((tool) => {
-        const outputSchema = advertisedOutputJsonSchema(tool)
-        return {
-          name: tool.name,
-          description: tool.description,
-          inputSchema: toolInputJsonSchema(tool.inputSchema),
-          ...(outputSchema ? { outputSchema } : {}),
-          annotations: buildMcpToolAnnotations(tool),
-        }
-      }),
+      if (config.debug) {
+        writeStderrLine(
+          `[MCP Server] Listing ${accessibleTools.length}/${tools.length} tools (filtered by exposure config and ACL)`
+        )
+      }
+
+      return {
+        tools: accessibleTools.map((tool) => {
+          const outputSchema = advertisedOutputJsonSchema(tool)
+          return {
+            name: tool.name,
+            description: tool.description,
+            inputSchema: toolInputJsonSchema(tool.inputSchema),
+            ...(outputSchema ? { outputSchema } : {}),
+            annotations: buildMcpToolAnnotations(tool),
+          }
+        }),
+      }
+    } finally {
+      await requestScope.dispose()
     }
   })
 
   // Call tool handler
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params
-
-    if (config.debug) {
-      writeStderrLine(`[MCP Server] Calling tool: ${name} argKeys=${Object.keys(args ?? {}).join(',')}`)
-    }
-
-    const correlationId = resolveCorrelationId(null)
-    const startedAt = Date.now()
-    const toolArgs = args ?? {}
-
-    const audit = (
-      outcome: McpAuditOutcome,
-      errorCode: string | null,
-      pendingActionIds: string[] | null = null,
-      agentAuditIds: AgentToolAuditIds = resolveAgentToolAuditIds(getToolRegistry().getTool(name))
-    ) =>
-      recordMcpToolCall(container, {
-        ...auditIdentity,
-        ...agentAuditIds,
-        toolName: name,
-        tenantId,
-        organizationId,
-        channel: 'mcp',
-        mcpServer: 'stdio',
-        sessionKeyId: null,
-        principal: 'api_key',
-        outcome,
-        errorCode,
-        durationMs: Date.now() - startedAt,
-        isMutation: isMutationTool(getToolRegistry().getTool(name)),
-        pendingActionIds,
-        correlationId,
-        args: toolArgs,
-      })
-
-    const registeredTool = getToolRegistry().getTool(name)
-    if (!registeredTool || !isToolExposed(registeredTool, exposureConfig)) {
-      await audit('denied', 'NOT_FOUND')
-      return attachCorrelationMeta(
-        {
-          content: [
-            {
-              type: 'text' as const,
-              text: JSON.stringify({ error: `Tool "${name}" not found`, code: 'NOT_FOUND' }),
-            },
-          ],
-          isError: true,
-        },
-        correlationId
-      )
-    }
-
-    let result: Awaited<ReturnType<typeof executeTool>>
+    const requestScope = createMcpRequestScope(container)
     try {
-      result = await executeTool(name, toolArgs, toolContext, {
-        channel: 'mcp',
-        mutationMode: exposureConfig.mutationMode,
-        requester: {
-          userId: resolveAuditActorUserId(auditIdentity),
-          apiKeyId: auditIdentity.apiKeyId,
-        },
-        correlationId,
-      })
-    } catch (error) {
-      await audit('error', 'EXCEPTION')
-      throw error
-    }
+      const requestContext = await currentContext(requestScope)
+      const { name, arguments: args } = request.params
 
-    if (result.pendingApproval) {
-      await audit(mapToolResultToAuditOutcome(result), null, [result.pendingApproval.pendingActionId])
-      return attachCorrelationMeta(buildPendingApprovalMcpResponse(result), correlationId)
-    }
+      if (config.debug) {
+        writeStderrLine(`[MCP Server] Calling tool: ${name} argKeys=${Object.keys(args ?? {}).join(',')}`)
+      }
 
-    const toolResultValue = result.success ? result.result : undefined
-    await audit(
-      mapToolResultToAuditOutcome(result),
-      result.errorCode ?? null,
-      resolveAgentToolPendingActionIds(registeredTool, toolResultValue),
-      resolveAgentToolAuditIds(registeredTool, toolResultValue)
-    )
+      const correlationId = resolveCorrelationId(null)
+      const startedAt = Date.now()
+      const toolArgs = args ?? {}
 
-    if (!result.success) {
-      return attachCorrelationMeta(
-        {
-          content: [
-            {
-              type: 'text' as const,
-              text: JSON.stringify({ error: result.error, code: result.errorCode }),
-            },
-          ],
-          isError: true,
-        },
-        correlationId
+      const audit = (
+        outcome: McpAuditOutcome,
+        errorCode: string | null,
+        pendingActionIds: string[] | null = null,
+        agentAuditIds: AgentToolAuditIds = resolveAgentToolAuditIds(getToolRegistry().getTool(name))
+      ) =>
+        recordMcpToolCall(requestScope, {
+          ...auditIdentity,
+          ...agentAuditIds,
+          toolName: name,
+          tenantId,
+          organizationId,
+          channel: 'mcp',
+          mcpServer: 'stdio',
+          sessionKeyId: null,
+          principal: 'api_key',
+          outcome,
+          errorCode,
+          durationMs: Date.now() - startedAt,
+          isMutation: isMutationTool(getToolRegistry().getTool(name)),
+          pendingActionIds,
+          correlationId,
+          args: toolArgs,
+        })
+
+      const registeredTool = getToolRegistry().getTool(name)
+      if (!registeredTool || !isToolExposed(registeredTool, exposureConfig)) {
+        await audit('denied', 'NOT_FOUND')
+        return attachCorrelationMeta(
+          {
+            content: [
+              {
+                type: 'text' as const,
+                text: JSON.stringify({ error: `Tool "${name}" not found`, code: 'NOT_FOUND' }),
+              },
+            ],
+            isError: true,
+          },
+          correlationId
+        )
+      }
+
+      let result: Awaited<ReturnType<typeof executeTool>>
+      try {
+        result = await executeTool(name, toolArgs, requestContext, {
+          channel: 'mcp',
+          mutationMode: exposureConfig.mutationMode,
+          explicitDirectMode: exposureConfig.explicitDirectMode,
+          requester: {
+            userId: resolveAuditActorUserId(auditIdentity),
+            apiKeyId: auditIdentity.apiKeyId,
+          },
+          correlationId,
+        })
+      } catch (error) {
+        await audit('error', 'EXCEPTION')
+        throw error
+      }
+
+      if (result.pendingApproval) {
+        await audit(mapToolResultToAuditOutcome(result), null, [result.pendingApproval.pendingActionId])
+        return attachCorrelationMeta(buildPendingApprovalMcpResponse(result), correlationId)
+      }
+
+      const toolResultValue = result.success ? result.result : undefined
+      await audit(
+        mapToolResultToAuditOutcome(result),
+        result.errorCode ?? null,
+        resolveAgentToolPendingActionIds(registeredTool, toolResultValue),
+        resolveAgentToolAuditIds(registeredTool, toolResultValue)
       )
-    }
 
-    return attachCorrelationMeta(buildToolSuccessResponse(registeredTool, result.result), correlationId)
+      if (!result.success) {
+        return attachCorrelationMeta(
+          {
+            content: [
+              {
+                type: 'text' as const,
+                text: JSON.stringify({ error: result.error, code: result.errorCode }),
+              },
+            ],
+            isError: true,
+          },
+          correlationId
+        )
+      }
+
+      return attachCorrelationMeta(buildToolSuccessResponse(registeredTool, result.result), correlationId)
+    } finally {
+      await requestScope.dispose()
+    }
   })
 
   return server
@@ -369,7 +401,11 @@ export async function runMcpServer(options: McpServerOptions): Promise<void> {
   // Handle shutdown gracefully
   const shutdown = async () => {
     writeStderrLine('[MCP Server] Shutting down...')
-    await server.close()
+    try {
+      await server.close()
+    } finally {
+      await options.container.dispose()
+    }
     process.exit(0)
   }
 

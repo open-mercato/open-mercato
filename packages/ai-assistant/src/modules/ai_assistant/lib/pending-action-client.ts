@@ -28,6 +28,11 @@ import type {
   AiPendingActionRecordDiff,
   AiPendingActionStatus,
 } from './pending-action-types'
+<<<<<<< HEAD
+=======
+import { serializePendingActionError } from './pending-action-error'
+import type { PendingActionReconciliationState } from './pending-action-reconcile'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
 /**
  * Client-visible subset of {@link AiPendingAction}. Never includes
@@ -92,6 +97,11 @@ function optionalDateToIso(value: Date | string | null | undefined): string | nu
   return dateToIso(value)
 }
 
+export function serializeExecutionResult(result?: AiPendingActionExecutionResult | null): AiPendingActionExecutionResult | null {
+  if (!result?.error) return result ?? null
+  return { ...result, error: serializePendingActionError(result.error) }
+}
+
 /**
  * Build the client-facing view of a pending action. Strips server-internal
  * fields (`normalizedInput`, `createdByUserId`, `idempotencyKey`) and
@@ -118,7 +128,7 @@ export function serializePendingActionForClient(
     targetRecordId: row.targetRecordId ?? null,
     recordVersion: row.recordVersion ?? null,
     queueMode: (row.queueMode ?? 'inline') as AiPendingActionQueueMode,
-    executionResult: row.executionResult ?? null,
+    executionResult: serializeExecutionResult(row.executionResult),
     createdAt: dateToIso(row.createdAt),
     expiresAt: dateToIso(row.expiresAt),
     resolvedAt: optionalDateToIso(row.resolvedAt),

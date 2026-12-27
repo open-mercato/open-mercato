@@ -5,11 +5,16 @@
  * - GET /api/workflows/tasks/[id] - Get task details
  */
 
+<<<<<<< HEAD
+=======
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { UserTask } from '../../../data/entities'
@@ -19,6 +24,7 @@ import { withEntityRecordHrefs } from '../../../lib/work-inbox/entity-links'
 import { evaluateTaskCompletionGuards } from '../../../lib/task-completion-guards'
 import {
   workflowsTag,
+  workflowUuidPathSchema,
   userTaskDetailResponseSchema,
   workflowErrorSchema,
 } from '../../openapi'
@@ -46,12 +52,13 @@ export const metadata = {
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  context: { params: { id: string } } & WorkflowRouteAuth
 ) {
   try {
+    const { params } = context
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -72,11 +79,11 @@ export async function GET(
       return NextResponse.json(TASK_NOT_FOUND_BODY, { status: 404 })
     }
 
-    const task = await em.findOne(UserTask, {
+    const task = await findOneWithDecryption(em, UserTask, {
       id: params.id,
       tenantId,
       ...orgFilter.where,
-    })
+    }, undefined, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     // A cross-tenant id, an organization the caller cannot see and a random uuid
     // all land here with the SAME body — existence must not be disclosed by the
@@ -160,6 +167,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'User task detail',
   methods: {
     GET: {
+      pathParams: workflowUuidPathSchema,
       summary: 'Get task details',
       description: 'Returns complete details of a user task by ID.',
       responses: [

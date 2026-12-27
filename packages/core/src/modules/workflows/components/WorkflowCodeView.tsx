@@ -77,6 +77,7 @@ export function WorkflowCodeView({
   lineByIssueId,
 }: WorkflowCodeViewProps) {
   const t = useT()
+  const gutterRef = React.useRef<HTMLOListElement | null>(null)
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
 
   const lineCount = React.useMemo(() => draftText.split('\n').length, [draftText])
@@ -117,11 +118,12 @@ export function WorkflowCodeView({
             <h3 id="workflow-code-view-json" className="mb-2 text-xs font-semibold uppercase text-muted-foreground">
               {t('workflows.visualEditor.codeView.jsonTitle', 'Definition JSON')}
             </h3>
-            <div className="flex max-h-[50vh] overflow-auto rounded-lg border border-border bg-muted/40">
+            <div className="flex max-h-[50vh] overflow-hidden rounded-lg border border-border bg-muted/40">
               <ol
                 aria-hidden="true"
+                ref={gutterRef}
                 data-testid="workflow-code-view-gutter"
-                className="shrink-0 select-none border-r border-border px-2 py-3 text-right font-mono text-xs leading-5 text-muted-foreground"
+                className="shrink-0 select-none overflow-hidden border-r border-border px-2 py-3 text-right font-mono text-xs leading-5 text-muted-foreground"
               >
                 {Array.from({ length: lineCount }, (unused, index) => {
                   const line = index + 1
@@ -148,6 +150,10 @@ export function WorkflowCodeView({
               </ol>
               <textarea
                 ref={textareaRef}
+                wrap="off"
+                onScroll={(event) => {
+                  if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop
+                }}
                 data-testid="workflow-code-view-json"
                 value={draftText}
                 spellCheck={false}

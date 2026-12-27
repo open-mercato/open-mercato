@@ -131,6 +131,28 @@ export async function reopenWorkflowInstance(
 
   try {
     await em.transactional(async (trx) => {
+<<<<<<< HEAD
+=======
+      if (expectedStatus) {
+        const where: FilterQuery<WorkflowInstance> = {
+          id: instance.id,
+          tenantId: instance.tenantId,
+          organizationId: instance.organizationId,
+          status: expectedStatus,
+          deletedAt: null,
+          ...(typeof instance.retryCount === 'number' ? { retryCount: instance.retryCount } : {}),
+          ...(typeof instance.waitVersion === 'number' ? { waitVersion: instance.waitVersion } : {}),
+        }
+        const affected = await trx.nativeUpdate(WorkflowInstance, where, {
+          status: 'RUNNING',
+          updatedAt: new Date(),
+          waitVersion: raw('wait_version + 1'),
+        })
+        if (affected !== 1) {
+          throw new WorkflowInstanceStatusChangedError(expectedStatus)
+        }
+      }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
       options.reopen()
       await trx.flush()
       await options.audit?.(trx)

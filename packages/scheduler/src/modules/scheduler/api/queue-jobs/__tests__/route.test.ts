@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import * as superAdmin from '@open-mercato/shared/lib/auth/installationSuperAdmin'
 
 const scheduleId = '11111111-1111-4111-8111-111111111111'
 const otherTenantId = '99999999-9999-4999-8999-999999999999'
@@ -250,7 +251,8 @@ describe('GET /api/scheduler/queue-jobs/[jobId] — per-schedule access (#9141)'
     expect(mockGetJobLogs).not.toHaveBeenCalled()
   })
 
-  it('returns the unchanged job payload for the schedule’s own organization', async () => {
+  it('returns the unchanged job payload to a live installation superadmin', async () => {
+    jest.spyOn(superAdmin, 'checkLiveInstallationSuperAdmin').mockResolvedValueOnce(true)
     mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: 'org-1', scopeType: 'organization' })
 
     const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
@@ -285,6 +287,73 @@ describe('GET /api/scheduler/queue-jobs/[jobId] — per-schedule access (#9141)'
     expect(mockClose).toHaveBeenCalledTimes(1)
   })
 
+<<<<<<< HEAD
+=======
+  it('allows reading a non-home organization schedule job when included in resolved scope', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: otherOrgId,
+      filterIds: [otherOrgId],
+      allowedIds: ['org-1', otherOrgId],
+    })
+    mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: otherOrgId, scopeType: 'organization' })
+
+    const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
+
+    expect(response.status).toBe(200)
+    expect(mockClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows reading an org-bound schedule job under unrestricted All organizations scope', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+    mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: otherOrgId, scopeType: 'organization' })
+
+    const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
+
+    expect(response.status).toBe(200)
+    expect(mockClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns 404 when resolved organization scope is explicitly empty', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+    })
+    mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: 'org-1', scopeType: 'organization' })
+
+    const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
+
+    expect(response.status).toBe(404)
+    expect(mockGetJobLogs).not.toHaveBeenCalled()
+    expect(mockClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('redacts worker data, raw errors, return values and logs for ordinary viewers', async () => {
+    mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: 'org-1', scopeType: 'organization' })
+    const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ data: {}, returnvalue: null, failedReason: null, stacktrace: null, logs: [] })
+  })
+
+  it('fails closed before opening the queue when organizationScopeService rejects', async () => {
+    mockResolveScopeForRequest.mockRejectedValueOnce(new Error('scope service unavailable'))
+    mockFindOne.mockResolvedValue({ id: scheduleId, tenantId: 'tenant-1', organizationId: 'org-1', scopeType: 'organization' })
+
+    const response = await getQueueJob(queueJobRequest('42', 'scheduler-execution'), { params: { jobId: '42' } })
+
+    expect(response.status).toBe(500)
+    expect(mockGetJobLogs).not.toHaveBeenCalled()
+    expect(mockQueueConstructor).not.toHaveBeenCalled()
+  })
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   it('also applies the schedule check on the scheduler’s other owned queue', async () => {
     mockGetJob.mockResolvedValue(bullJob({ message: 'qa echo' }))
 

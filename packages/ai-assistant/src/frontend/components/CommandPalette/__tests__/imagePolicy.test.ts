@@ -31,15 +31,16 @@ function renderSurface(surface: 'assistant' | 'question' | 'user'): string {
       contents: `
         import * as React from 'react'
         import { renderToStaticMarkup } from 'react-dom/server'
+        import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
         import { MessageBubble } from './MessageBubble'
         import { ToolChatPage } from './ToolChatPage'
         const content = ${JSON.stringify(content)}
-        export const html = renderToStaticMarkup(${JSON.stringify(surface)} === 'question'
+        export const html = renderToStaticMarkup(<I18nProvider locale="en" dict={{}}>{${JSON.stringify(surface)} === 'question'
           ? <ToolChatPage tool={null} messages={[]} pendingToolCalls={[]} isStreaming={false}
               onApproveToolCall={async () => {}} onRejectToolCall={() => {}}
               pendingQuestion={{ id: 'question', sessionID: 'session', tool: { messageID: 'message', callID: 'call' },
                 questions: [{ header: 'Image policy', question: content, options: [{ label: 'Continue', description: '' }] }] }} />
-          : <MessageBubble message={{ id: 'answer', role: ${JSON.stringify(surface === 'user' ? 'user' : 'assistant')}, content }} />)
+          : <MessageBubble message={{ id: 'answer', role: ${JSON.stringify(surface === 'user' ? 'user' : 'assistant')}, content }} />}</I18nProvider>)
       `,
     },
   })

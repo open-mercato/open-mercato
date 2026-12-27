@@ -11,7 +11,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primi
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+<<<<<<< HEAD
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+=======
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useScheduleMutation } from '../../../../lib/useScheduleMutation'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { JobLogsModal } from '../../../../components/JobLogsModal'
 import { ExecutionDetailsDialog } from '../../../../components/ExecutionDetailsDialog'
@@ -24,6 +30,7 @@ import { resolveDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
 
 type ScheduleDetail = {
   id: string
+  updatedAt: string | null
   name: string
   description?: string
   scopeType: 'system' | 'organization' | 'tenant'
@@ -42,6 +49,7 @@ type ScheduleDetail = {
   sourceModule?: string
 }
 
+<<<<<<< HEAD
 type ExecutionRun = {
   id: string
   startedAt: string
@@ -54,12 +62,24 @@ type ExecutionRun = {
   errorStack?: string
   durationMs?: number
 }
+=======
+const executionPageSize = 10
+
+type HistoryState =
+  | { status: 'loading' | 'error' | 'unsupported' }
+  | { status: 'loaded'; items: ExecutionRun[]; total: number; totalIsCapped: boolean; logsAvailable: boolean }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
 export default function ScheduleDetailPage({ params }: { params?: { id?: string } }) {
   const router = useRouter()
   const t = useT()
+<<<<<<< HEAD
   const locale = useOptionalLocale()
   const dateLocale = resolveDateFnsLocale(locale)
+=======
+  const mutateSchedule = useScheduleMutation()
+  const locale = useLocale()
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   const { payload } = useBackendChrome()
   const canManage = hasFeature(payload?.grantedFeatures, 'scheduler.jobs.manage')
   const canTrigger = hasFeature(payload?.grantedFeatures, 'scheduler.jobs.trigger')
@@ -77,15 +97,19 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
   const [triggering, setTriggering] = React.useState(false)
   const [toggling, setToggling] = React.useState(false)
 
+<<<<<<< HEAD
   const queueStrategy = process.env.NEXT_PUBLIC_QUEUE_STRATEGY || 'local'
   const isAsyncStrategy = queueStrategy === 'async'
 
   const fetchScheduleAndRuns = React.useCallback(async () => {
+=======
+  const fetchSchedule = React.useCallback(async () => {
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     if (!scheduleId) return
     try {
       // Fetch schedule details via list API with ID filter
       const { result: listData } = await apiCallOrThrow(
-        `/api/scheduler/jobs?id=${scheduleId}&page=1&pageSize=1`
+        `/api/scheduler/jobs?id=${encodeURIComponent(scheduleId)}&page=1&pageSize=1`
       )
       const schedules = (listData as { items?: unknown[] })?.items || []
       if (schedules.length === 0) {
@@ -119,8 +143,46 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
       setError(t('scheduler.error.missing_schedule_id', 'No schedule selected.'))
       return
     }
+<<<<<<< HEAD
     fetchScheduleAndRuns()
   }, [scheduleId, fetchScheduleAndRuns, t])
+=======
+    fetchSchedule()
+  }, [scheduleId, fetchSchedule, t])
+
+  React.useEffect(() => {
+    if (!scheduleId || schedule?.id !== scheduleId) return
+    const controller = new AbortController()
+    setHistory({ status: 'loading' })
+    const loadHistory = async () => {
+      try {
+        const { ok, status, result } = await apiCall<{ items?: ExecutionRun[]; total?: number; totalIsCapped?: boolean; logsAvailable?: boolean; code?: string }>(
+          `/api/scheduler/jobs/${encodeURIComponent(scheduleId)}/executions?page=${historyPage}&pageSize=${executionPageSize}&view=durable`,
+          { signal: controller.signal },
+        )
+        if (controller.signal.aborted) return
+        if (status === 400 && result?.code === 'history_unavailable_for_strategy') {
+          setHistory({ status: 'unsupported' })
+        } else if (ok && Array.isArray(result?.items) && typeof result.total === 'number') {
+          const lastPage = Math.max(1, Math.ceil(result.total / executionPageSize))
+          if (historyPage > lastPage) setHistoryPage(lastPage)
+          else setHistory({ status: 'loaded', items: result.items, total: result.total, totalIsCapped: result.totalIsCapped === true, logsAvailable: result.logsAvailable === true })
+        } else {
+          setHistory({ status: 'error' })
+        }
+      } catch {
+        if (!controller.signal.aborted) setHistory({ status: 'error' })
+      }
+    }
+    void loadHistory()
+    return () => controller.abort()
+  }, [scheduleId, schedule?.id, historyPage, historyRefresh])
+
+  const refreshHistory = () => {
+    setHistory({ status: 'loading' })
+    setHistoryRefresh((revision) => revision + 1)
+  }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
   const handleTriggerNow = async () => {
     if (!scheduleId || !schedule) return
@@ -144,13 +206,20 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
     
     setTriggering(true)
     try {
-      await apiCallOrThrow(`/api/scheduler/trigger`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: scheduleId }),
+      await mutateSchedule({
+        method: 'POST', id: scheduleId,
+        onSuccess: async () => {
+          flash(t('scheduler.success.triggered', 'Schedule triggered successfully'), 'success')
+          setHistoryPage(1)
+          refreshHistory()
+          await fetchSchedule()
+        },
       })
+<<<<<<< HEAD
       flash(t('scheduler.success.triggered', 'Schedule triggered successfully'), 'success')
       await fetchScheduleAndRuns()
+=======
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     } catch (err: unknown) {
       flash(err instanceof Error ? err.message : t('scheduler.error.trigger_failed', 'Failed to trigger schedule'), 'error')
     } finally {
@@ -162,14 +231,20 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
     if (!schedule || !scheduleId) return
     setToggling(true)
     try {
-      await apiCallOrThrow(`/api/scheduler/jobs`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: scheduleId, isEnabled: enabled }),
+      await mutateSchedule({
+        method: 'PUT', id: scheduleId, isEnabled: enabled, updatedAt: schedule.updatedAt,
+        onSuccess: async () => {
+          flash(enabled ? t('scheduler.success.enabled', 'Schedule enabled') : t('scheduler.success.disabled', 'Schedule disabled'), 'success')
+          await fetchSchedule()
+        },
       })
+<<<<<<< HEAD
       flash(enabled ? t('scheduler.success.enabled', 'Schedule enabled') : t('scheduler.success.disabled', 'Schedule disabled'), 'success')
       await fetchScheduleAndRuns()
+=======
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     } catch (err: unknown) {
+      if (surfaceRecordConflict(err, t, { onRefresh: fetchSchedule })) return
       flash(err instanceof Error ? err.message : t('scheduler.error.update_failed', 'Failed to update schedule'), 'error')
     } finally {
       setToggling(false)
@@ -229,10 +304,16 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
       id: 'actions',
       header: t('scheduler.execution.actions', 'Actions'),
       cell: ({ row }) => {
+<<<<<<< HEAD
         const canViewLogs = isAsyncStrategy && 
           row.original.queueJobId && 
           row.original.queueName
         const hasDetails = row.original.errorMessage || row.original.finishedAt
+=======
+        const canViewLogs = history.status === 'loaded' && history.logsAvailable
+          && row.original.queueJobId && row.original.queueName
+        const hasDetails = row.original.errorMessage || row.original.finishedAt || row.original.outcome
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
         return (
           <div className="flex items-center gap-2">
@@ -336,7 +417,7 @@ export default function ScheduleDetailPage({ params }: { params?: { id?: string 
               </Button>
             )}
             {canManage && (
-              <Button type="button" onClick={() => router.push(`/backend/config/scheduled-jobs/${scheduleId}/edit`)}>
+              <Button type="button" onClick={() => router.push(`/backend/config/scheduled-jobs/${encodeURIComponent(schedule.id)}/edit`)}>
                 {t('scheduler.action.edit', 'Edit')}
               </Button>
             )}

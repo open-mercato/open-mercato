@@ -213,13 +213,13 @@ export function createInboxOpsPrivacyHandler(
 
     if (personIds.size > 0) {
       const personIdList = Array.from(personIds)
-      const matchedActions = await targetEm.find(InboxProposalAction, {
+      const matchedActions = await findWithDecryption(targetEm, InboxProposalAction, {
         ...base,
         $or: [
-          { matchedEntityId: { $in: personIdList } },
-          { createdEntityId: { $in: personIdList } },
+          { matchedEntityType: 'person', matchedEntityId: { $in: personIdList } },
+          { createdEntityType: 'customer_person', createdEntityId: { $in: personIdList } },
         ],
-      })
+      }, undefined, decryptScope)
       const extraProposalIds = new Set<string>()
       for (const action of matchedActions) {
         actionMap.set(action.id, action)
@@ -272,8 +272,8 @@ export function createInboxOpsPrivacyHandler(
     const proposalIds = Array.from(proposalMap.keys())
     if (proposalIds.length > 0) {
       const [proposalActions, proposalDiscrepancies] = await Promise.all([
-        targetEm.find(InboxProposalAction, { ...base, proposalId: { $in: proposalIds } }),
-        targetEm.find(InboxDiscrepancy, { ...base, proposalId: { $in: proposalIds } }),
+        findWithDecryption(targetEm, InboxProposalAction, { ...base, proposalId: { $in: proposalIds } }, undefined, decryptScope),
+        findWithDecryption(targetEm, InboxDiscrepancy, { ...base, proposalId: { $in: proposalIds } }, undefined, decryptScope),
       ])
       for (const action of proposalActions) actionMap.set(action.id, action)
       for (const discrepancy of proposalDiscrepancies) discrepancyMap.set(discrepancy.id, discrepancy)
@@ -313,8 +313,8 @@ export function createInboxOpsPrivacyHandler(
         }
       }
       for (const action of records.actions) {
-        if (action.matchedEntityId) addPerson(action.matchedEntityId)
-        if (action.createdEntityId) addPerson(action.createdEntityId)
+        if (action.matchedEntityType === 'person' && action.matchedEntityId) addPerson(action.matchedEntityId)
+        if (action.createdEntityType === 'customer_person' && action.createdEntityId) addPerson(action.createdEntityId)
       }
       return Array.from(found.values())
     },
@@ -465,20 +465,74 @@ export function createInboxOpsPrivacyHandler(
           ...(records.discrepancies.length > 0 ? [{ table: 'inbox_discrepancies', action: 'anonymize' as const, count: records.discrepancies.length }] : []),
         ]
 
+        const hardDelete = opts.mode === 'hard_delete' || (!opts.mode && opts.prefer === 'delete')
+        if (hardDelete) {
+          for (const row of tableBreakdown) row.action = 'delete'
+        }
         if (opts.dryRun) {
           return {
-            deleted: 0,
-            anonymized: anonymizedCount,
+            deleted: hardDelete ? anonymizedCount : 0,
+            anonymized: hardDelete ? 0 : anonymizedCount,
             retained: [],
             touched,
             filesToDelete,
-            deletedRefs: [],
-            anonymizedRefs,
+            deletedRefs: hardDelete ? [...touched] : [],
+            anonymizedRefs: hardDelete ? [] : anonymizedRefs,
             blockers: [],
             tableBreakdown,
           }
         }
 
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/lib/privacy.ts
+=======
+        // Fence a running attachment ingest before anything else is written, so a claim the worker
+        // took after the scan is invalidated too and its next claim-conditional write fails.
+        const erasedEmailIds = records.emails.map((email) => email.id)
+        if (erasedEmailIds.length > 0) {
+          await ownerEm.nativeUpdate(
+            InboxEmail,
+            { ...scopeWhere(request.scope), id: { $in: erasedEmailIds } },
+            {
+              attachmentsClaimToken: null,
+              attachmentIds: null,
+              status: raw(`case when "status" = 'received' and "attachments_status" in ('pending', 'processing') then 'failed' else "status" end`),
+              attachmentsStatus: raw(`case when "attachments_status" is null then null else 'completed' end`),
+            },
+          )
+        }
+
+        if (hardDelete) {
+          const scopedIds = (rows: { id: string }[]) => ({
+            ...scopeWhere(request.scope), id: { $in: rows.map((row) => row.id) },
+          })
+          const deletedRefs = [...touched]
+          if (records.discrepancies.length) await ownerEm.nativeDelete(InboxDiscrepancy, scopedIds(records.discrepancies))
+          if (records.actions.length) await ownerEm.nativeDelete(InboxProposalAction, scopedIds(records.actions))
+          if (records.proposals.length) await ownerEm.nativeDelete(InboxProposal, scopedIds(records.proposals))
+          if (erasedEmailIds.length) {
+            const ledgerScope = { ...scopeWhere(request.scope), inboxEmailId: { $in: erasedEmailIds } }
+            const stored = await findWithDecryption(ownerEm, InboxEmailAttachment, ledgerScope,
+              { fields: ['id', 'attachmentId'] }, request.scope)
+            const knownFiles = new Set(filesToDelete)
+            for (const part of stored) {
+              if (part.attachmentId && !knownFiles.has(part.attachmentId)) {
+                filesToDelete.push(part.attachmentId)
+                knownFiles.add(part.attachmentId)
+              }
+            }
+            await ownerEm.nativeDelete(InboxEmailAttachment, ledgerScope)
+            await ownerEm.nativeDelete(InboxEmail, scopedIds(records.emails))
+          }
+          const cleared = erasedEmailIds.length && messagesPrivacyService?.clearBySource
+            ? await messagesPrivacyService.clearBySource(request.scope, 'inbox_ops:inbox_email', erasedEmailIds)
+            : []
+          return {
+            deleted: deletedRefs.length, anonymized: cleared.length, retained: [], touched: [...touched, ...cleared],
+            filesToDelete, deletedRefs, anonymizedRefs: cleared, blockers: [], tableBreakdown,
+          }
+        }
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/lib/privacy.ts
         // Preserve messageId and contentHash for inbound deduplication
         for (const email of records.emails) {
           email.forwardedByAddress = ''
@@ -553,6 +607,9 @@ export function createInboxOpsPrivacyHandler(
 
       if (!opts.dryRun && opts.execution?.withReceipt) {
         return opts.execution.withReceipt('erase', (tx) => runErase(tx))
+      }
+      if (!opts.dryRun && (opts.mode === 'hard_delete' || (!opts.mode && opts.prefer === 'delete'))) {
+        return em.transactional((tx) => runErase(tx))
       }
       return runErase(em)
     },

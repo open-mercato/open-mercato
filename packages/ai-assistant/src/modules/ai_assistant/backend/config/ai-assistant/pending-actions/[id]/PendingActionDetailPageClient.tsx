@@ -247,8 +247,10 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
     void refreshPendingActionsNavBadge(t)
   }, [query, t])
 
+  const deciding = React.useRef(false)
   const handleApprove = React.useCallback(async () => {
-    if (submitting) return
+    if (submitting || deciding.current) return
+    deciding.current = true
     setSubmitting('confirm')
     try {
       const result = await runMutation({
@@ -265,14 +267,17 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
     } catch (error) {
       flash(pendingActionErrorMessage(t, errorCodeOf(error)), 'error')
     } finally {
-      setSubmitting(null)
-      await afterDecision()
+      try { await afterDecision() } finally {
+        deciding.current = false
+        setSubmitting(null)
+      }
     }
   }, [afterDecision, id, injectionContext, runMutation, submitting, t])
 
   const handleReject = React.useCallback(
     async (reason: string) => {
-      if (submitting) return
+      if (submitting || deciding.current) return
+      deciding.current = true
       setSubmitting('cancel')
       try {
         await runMutation({
@@ -285,13 +290,57 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
       } catch (error) {
         flash(pendingActionErrorMessage(t, errorCodeOf(error)), 'error')
       } finally {
-        setSubmitting(null)
-        await afterDecision()
+        try { await afterDecision() } finally {
+          deciding.current = false
+          setSubmitting(null)
+        }
       }
     },
     [afterDecision, id, injectionContext, runMutation, submitting, t],
   )
 
+<<<<<<< HEAD
+=======
+  const handleReconcile = React.useCallback(
+    async (payload: {
+      outcome: AiPendingActionReconciliationOutcome
+      auditVerified: true
+      reason: string
+      recordId: string
+    }) => {
+      if (submitting || deciding.current) return
+      deciding.current = true
+      setSubmitting('reconcile')
+      try {
+        await runMutation({
+          operation: () =>
+            postDecision(id, 'reconcile', {
+              outcome: payload.outcome,
+              auditVerified: payload.auditVerified,
+              ...(payload.reason ? { reason: payload.reason } : {}),
+              ...(payload.outcome === 'applied' && payload.recordId ? { recordId: payload.recordId } : {}),
+            }),
+          context: injectionContext,
+          mutationPayload: { decision: 'reconcile', outcome: payload.outcome },
+        })
+        setReconcileOpen(false)
+        flash(
+          t('ai_assistant.pendingActions.flash.reconciled', 'AI action reconciliation recorded.'),
+          'success',
+        )
+      } catch (error) {
+        flash(pendingActionErrorMessage(t, errorCodeOf(error)), 'error')
+      } finally {
+        try { await afterDecision() } finally {
+          deciding.current = false
+          setSubmitting(null)
+        }
+      }
+    },
+    [afterDecision, id, injectionContext, runMutation, submitting, t],
+  )
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   if (query.isLoading) {
     return <LoadingMessage label={t('ai_assistant.pendingActions.detail.loading', 'Loading AI action…')} />
   }

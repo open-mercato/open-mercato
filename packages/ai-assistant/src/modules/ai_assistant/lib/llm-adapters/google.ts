@@ -15,6 +15,7 @@ import type {
   LlmModelInfo,
   LlmProvider,
 } from '@open-mercato/shared/lib/ai/llm-provider'
+import { createHardenedAiFetch } from '../llm-fetch'
 
 const DEFAULT_MODEL = 'gemini-3-flash-preview'
 
@@ -76,6 +77,7 @@ export function createGoogleAdapter(): LlmProvider {
       const google = createGoogleGenerativeAI({
         apiKey: options.apiKey,
         ...(options.baseURL ? { baseURL: options.baseURL } : {}),
+        fetch: createHardenedAiFetch(),
       })
       return google(options.modelId)
     },

@@ -21,8 +21,15 @@ import {
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+<<<<<<< HEAD
 import { isValidScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+=======
+import { isValidBoundedScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import { hasScheduleValueFieldError } from '../lib/schedule-value'
 import { getSyncSummaryVariant } from '../lib/syncRunStatus'
 import type { RunParameter } from '../lib/adapter'
@@ -135,7 +142,7 @@ function detectScheduleValueError(
   scheduleValue: string,
 ): ScheduleValueError {
   if (scheduleValue.length === 0) return 'empty'
-  if (scheduleType === 'interval' && !isValidScheduleInterval(scheduleValue)) return 'format'
+  if (scheduleType === 'interval' && !isValidBoundedScheduleInterval(scheduleValue)) return 'format'
   return undefined
 }
 

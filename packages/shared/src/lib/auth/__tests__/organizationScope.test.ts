@@ -125,6 +125,18 @@ describe('resolveSingleOrganizationIdOrDeny', () => {
   })
 
   it.each([
+    { selectedId: null, allowedIds: [selectedOrgId] },
+    { selectedId: null, filterIds: [selectedOrgId], allowedIds: [accountOrgId, selectedOrgId] },
+    { selectedId: selectedOrgId, allowedIds: [accountOrgId] },
+    { selectedId: selectedOrgId, filterIds: [accountOrgId] },
+    { selectedId: null, selectionRejected: true, allowedIds: [selectedOrgId] },
+  ])('denies a selected or fallback organization outside the effective scope %p', (scope) => {
+    expect(() => resolveSingleOrganizationIdOrDeny(scope, auth)).toThrow(
+      expect.objectContaining({ status: 403, body: { error: 'Forbidden' } }),
+    )
+  })
+
+  it.each([
     { selectedId: null, filterIds: [], allowedIds: [] },
     { selectedId: null, filterIds: [], allowedIds: null },
     { selectedId: null, filterIds: null, allowedIds: [] },

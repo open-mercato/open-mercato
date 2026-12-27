@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   CustomerEntity,
@@ -475,8 +475,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   const interactionMode = interactionFlags.unified ? 'canonical' : 'legacy'
 
   const tenantScope = resolveCustomerDetailTenantScope(parse.data.id, 'company', auth)
-  if (!tenantScope.allowed) return notFound('Company not found')
+  if (!tenantScope.allowed || scope?.selectionRejected || isExplicitlyEmptyOrganizationScope(scope)) return notFound('Company not found')
 
+  // Multi-organization readers may see this company without access to their
+  // home organization. Use the record scope once the read is authorized.
+  const selectedOrganizationId = scope?.selectedId ?? null
   const company = await findOneWithDecryption(
     em,
     CustomerEntity,
@@ -484,7 +487,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     { populate: ['companyProfile'] },
     {
       tenantId: auth.tenantId ?? null,
-      organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+      organizationId: selectedOrganizationId,
     },
   )
   if (!company) return notFound('Company not found')
@@ -505,7 +508,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
 
   const companyScope = {
     tenantId: company.tenantId ?? auth.tenantId ?? null,
-    organizationId: company.organizationId ?? resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+    organizationId: company.organizationId ?? selectedOrganizationId,
   }
 
   const { view, include, cacheAccess } = await resolveCustomerDetailView(
@@ -576,7 +579,12 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         tenantId: cacheTenantId,
         organizationId: companyScope.organizationId,
         companyId: company.id,
+<<<<<<< HEAD
         selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+=======
+        updatedAt: company.updatedAt.toISOString(),
+        selectedOrganizationId,
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
         filterIds: scope?.filterIds ?? null,
         allowedIds: scope?.allowedIds ?? null,
         isSuperAdmin: auth.isSuperAdmin === true,
@@ -708,7 +716,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         em,
         container,
         auth,
-        selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+        selectedOrganizationId: companyScope.organizationId,
         interactions: canonicalActiveInteractions,
         enrich: includeInteractions,
       })
@@ -746,7 +754,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         em,
         container,
         auth,
-        selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+        selectedOrganizationId: companyScope.organizationId,
         interactions: plannedPreviewRows,
         enrich: true,
       })
@@ -876,10 +884,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     )
   }
 
-  const peopleUnionScope = {
-    tenantId: company.tenantId ?? auth.tenantId ?? null,
-    organizationId: company.organizationId ?? resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-  }
+  const peopleUnionScope = companyScope
   let relatedPeople: CompanyPersonUnionEntry[] = []
   if (includePeople) {
     relatedPeople = await recordAccess.filterRows(

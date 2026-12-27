@@ -144,6 +144,7 @@ function safeStringify(value: unknown): string {
     if (raw && typeof raw === 'object') {
       if (seen.has(raw as object)) return '[Circular]'
       seen.add(raw as object)
+      if (Array.isArray(raw)) return raw
       const entries = Object.entries(raw as Record<string, unknown>)
       entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       return entries.reduce<Record<string, unknown>>((acc, [k, v]) => {
@@ -664,7 +665,7 @@ export async function prepareRawToolMutation(
       records: preview.records,
       sideEffectsSummary: preview.sideEffectsSummary,
       recordVersion: preview.recordVersion,
-      attachmentIds: readToolAttachmentIds(normalizedInput),
+      attachmentIds: [...new Set(readToolAttachmentIds(normalizedInput))],
       channel: input.channel,
       apiKeyId: input.apiKeyId ?? null,
       correlationId: input.correlationId ?? null,

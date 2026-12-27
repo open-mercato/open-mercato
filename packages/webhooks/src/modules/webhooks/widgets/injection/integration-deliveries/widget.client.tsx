@@ -5,7 +5,13 @@ import { extensionPoints } from '@open-mercato/webhooks/modules/webhooks/extensi
 import Link from 'next/link'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
+<<<<<<< HEAD
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+=======
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -60,6 +66,11 @@ const statusVariantMap: Record<string, 'default' | 'secondary' | 'destructive' |
 
 export default function IntegrationDeliveriesWidget(_props: InjectionWidgetComponentProps) {
   const t = useT()
+<<<<<<< HEAD
+=======
+  const locale = useLocale()
+  const scopeVersion = useOrganizationScopeVersion()
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   const [items, setItems] = React.useState<DeliveryRow[]>([])
   const [page, setPage] = React.useState(1)
   const [total, setTotal] = React.useState(0)
@@ -67,6 +78,7 @@ export default function IntegrationDeliveriesWidget(_props: InjectionWidgetCompo
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [status, setStatus] = React.useState('')
   const [isLoading, setIsLoading] = React.useState(true)
+  const detailRequest = React.useRef(0)
   const [selectedRow, setSelectedRow] = React.useState<DeliveryRow | null>(null)
   const [selectedDelivery, setSelectedDelivery] = React.useState<DeliveryDetail | null>(null)
   const [selectedDeliveryLoading, setSelectedDeliveryLoading] = React.useState(false)
@@ -75,6 +87,17 @@ export default function IntegrationDeliveriesWidget(_props: InjectionWidgetCompo
   const reload = React.useCallback(() => {
     setRefreshToken((current) => current + 1)
   }, [])
+
+  React.useEffect(() => {
+    detailRequest.current++
+    setPage(1)
+    setItems([])
+    setTotal(0)
+    setTotalPages(1)
+    setSelectedDeliveryLoading(false)
+    setSelectedRow(null)
+    setSelectedDelivery(null)
+  }, [scopeVersion])
 
   React.useEffect(() => {
     let cancelled = false
@@ -104,9 +127,14 @@ export default function IntegrationDeliveriesWidget(_props: InjectionWidgetCompo
         )
 
         if (!cancelled && call.ok && call.result) {
+          const lastPage = Math.max(1, call.result.totalPages)
+          if (page > lastPage) {
+            setPage(lastPage)
+            return
+          }
           setItems(call.result.items)
           setTotal(call.result.total)
-          setTotalPages(call.result.totalPages)
+          setTotalPages(lastPage)
           setTotalIsCapped(call.result.totalIsCapped === true)
         }
       } catch {
@@ -123,9 +151,11 @@ export default function IntegrationDeliveriesWidget(_props: InjectionWidgetCompo
     return () => {
       cancelled = true
     }
-  }, [page, refreshToken, status, t])
+  }, [page, refreshToken, scopeVersion, status, t])
 
   const handleDeliveryOpen = React.useCallback(async (row: DeliveryRow) => {
+    const requestId = ++detailRequest.current
+    setSelectedDelivery(null)
     setSelectedRow(row)
     setSelectedDeliveryLoading(true)
 
@@ -136,6 +166,7 @@ export default function IntegrationDeliveriesWidget(_props: InjectionWidgetCompo
         { fallback: null },
       )
 
+      if (requestId !== detailRequest.current) return
       if (!call.ok || !call.result) {
         flash(t('webhooks.deliveries.loadError'), 'error')
         return
@@ -143,9 +174,9 @@ export default function IntegrationDeliveriesWidget(_props: InjectionWidgetCompo
 
       setSelectedDelivery(call.result)
     } catch {
-      flash(t('webhooks.deliveries.loadError'), 'error')
+      if (requestId === detailRequest.current) flash(t('webhooks.deliveries.loadError'), 'error')
     } finally {
-      setSelectedDeliveryLoading(false)
+      if (requestId === detailRequest.current) setSelectedDeliveryLoading(false)
     }
   }, [t])
 

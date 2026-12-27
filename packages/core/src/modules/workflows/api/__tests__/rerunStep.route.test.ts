@@ -55,7 +55,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 const findOneWithDecryption = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...(args as [])),
+  findOneWithDecryption: (em: typeof mockEm, entity: unknown, where: Record<string, unknown>, options: unknown) =>
+    where.businessKey ? findOneWithDecryption(em, entity, where, options) : em.findOne(entity, where, options),
+  findWithDecryption: (em: typeof mockEm, entity: unknown, where: unknown, options: unknown) =>
+    em.find(entity, where, options),
 }))
 
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
@@ -141,7 +144,7 @@ beforeEach(() => {
 
   const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
   createRequestContainer.mockResolvedValue({
-    resolve: (name: string) => (name === 'em' ? mockEm : name === 'rbacService' ? mockRbac : null),
+    resolve: (name: string) => (name === 'em' ? mockEm : name === 'rbacService' ? mockRbac : name === 'workflowExecutor' ? { executeWorkflow, handleExecutedStepFailure } : null),
   })
 
   const { getAuthFromRequest } = require('@open-mercato/shared/lib/auth/server')
@@ -331,7 +334,7 @@ describe('POST /api/workflows/instances/[id]/rerun-step', () => {
     expect(response.status).toBe(404)
     expect(mockEm.findOne).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ id: instanceId, tenantId, organizationId: orgId })
+      expect.objectContaining({ id: instanceId, tenantId, organizationId: orgId }), undefined
     )
   })
 
@@ -367,7 +370,7 @@ describe('POST /api/workflows/instances/[id]/rerun-step', () => {
         stepId: 'charge',
         tenantId,
         organizationId: orgId,
-      })
+      }), undefined
     )
   })
 

@@ -248,7 +248,7 @@ describe('step failures outside the executor main loop (#8791)', () => {
     world = {
       instance: makeInstance(options.instance),
       definition: makeDefinition(waitingStep, options.extraTransitions),
-      stepInstance: makeStepInstance(options.stepInstance),
+      stepInstance: makeStepInstance({ stepType: waitingStep.stepType, ...options.stepInstance }),
       task: options.task ?? null,
       events: [],
     }

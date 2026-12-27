@@ -25,6 +25,138 @@ export type ScheduleScopeSubject = {
 
 export type ScheduleAccessDecision = 'allowed' | 'not_found' | 'forbidden'
 
+<<<<<<< HEAD
+=======
+export type ScheduleAccessOptions = {
+  /** Write and trigger actions require access to all organizations for tenant schedules. */
+  action?: 'read' | 'write' | 'trigger'
+  /**
+   * When true (used by mutating/manual-trigger paths such as `scheduler.jobs.trigger`),
+   * tenant-wide schedules (`organizationId == null`, `scopeType === 'tenant'`) require
+   * unrestricted access across all organizations; restricted callers receive `forbidden`.
+   * Read paths omit this flag so read/list visibility stays unchanged.
+   */
+  requireAllOrganizationsForTenantScope?: boolean
+  /**
+   * Optional resolved organization id filter list from `CommandRuntimeContext`, used as
+   * an additional fail-closed signal when `scope` is omitted by direct non-HTTP callers.
+   */
+  organizationIds?: readonly string[] | null
+}
+
+function normalizeOrganizationIds(ids: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(ids)) return null
+  return ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+}
+
+/**
+ * Determines whether an actor has unrestricted access to all organizations in the tenant.
+ *
+ * - A missing actor fails closed (`false`).
+ * - Super admins always satisfy the check.
+ * - When a resolved `OrganizationScope` is supplied, explicit empty scopes or a missing
+ *   `tenantId` fail closed and non-super-admins must have `allowedIds === null`.
+ * - When `scope` is omitted (non-HTTP / direct callers), a missing `actor.tenantId`, any
+ *   explicit `organizationIds` array, or a non-null `actor.orgId` fails closed; only a
+ *   tenant-bound actor with no organization binding passes.
+ */
+export function hasAllOrganizationsAccess(
+  actor: ScheduleScopeActor | null | undefined,
+  scope?: ScheduleOrganizationScope | null,
+  organizationIds?: readonly string[] | null,
+): boolean {
+  if (!actor) return false
+  if (actor.isSuperAdmin === true) return true
+  if (scope) {
+    if (typeof scope.tenantId !== 'string' || scope.tenantId.trim().length === 0) {
+      return false
+    }
+    const normalizedFilterIds = normalizeOrganizationIds(scope.filterIds)
+    const normalizedAllowedIds = normalizeOrganizationIds(scope.allowedIds)
+    if (
+      (normalizedFilterIds !== null && normalizedFilterIds.length === 0)
+      || (normalizedAllowedIds !== null && normalizedAllowedIds.length === 0)
+    ) {
+      return false
+    }
+    return isUnrestrictedOrganizationScope({
+      isSuperAdmin: false,
+      allowedOrganizationIds: scope.allowedIds,
+    })
+  }
+  if (typeof actor.tenantId !== 'string' || actor.tenantId.trim().length === 0) {
+    return false
+  }
+  if (Array.isArray(organizationIds)) {
+    return false
+  }
+  return (actor.orgId ?? null) === null
+}
+
+/**
+ * Resolves the caller's effective organization scope for hand-rolled scheduler routes
+ * through the decoupled `organizationScopeService` DI seam (`@open-mercato/shared`).
+ *
+ * Fails closed by throwing when `organizationScopeService` is unavailable so routes never
+ * silently degrade to comparing only the static JWT `auth.orgId`.
+ */
+export async function resolveScheduleRequestScope(input: {
+  container: ScheduleRequestScopeContainer
+  auth: NonNullable<AuthContext>
+  request: OrganizationScopeRequest
+}): Promise<ResolvedScheduleRequestScope> {
+  const organizationScopeService = input.container.resolve<OrganizationScopeService>('organizationScopeService')
+  if (!organizationScopeService || typeof organizationScopeService.resolveForRequest !== 'function') {
+    throw new Error('organizationScopeService is not available in the request container')
+  }
+
+  const scope = await organizationScopeService.resolveForRequest({
+    auth: input.auth,
+    request: input.request,
+  })
+  const scopedTenantId = scope.tenantId ?? null
+  const scopedOrgId = scope.selectedId ?? null
+  const scopedAuth: NonNullable<AuthContext> = {
+    ...input.auth,
+    tenantId: scopedTenantId,
+    orgId: scopedOrgId,
+  }
+
+  const normalizedFilterIds = normalizeOrganizationIds(scope.filterIds)
+  const normalizedAllowedIds = normalizeOrganizationIds(scope.allowedIds)
+  const hasExplicitEmptyScope =
+    (normalizedFilterIds !== null && normalizedFilterIds.length === 0)
+    || (normalizedAllowedIds !== null && normalizedAllowedIds.length === 0)
+
+  let organizationIds: string[] | null
+  if (hasExplicitEmptyScope) {
+    organizationIds = []
+  } else if (scope.filterIds === null) {
+    organizationIds = scope.allowedIds === null
+      ? null
+      : (normalizedAllowedIds && normalizedAllowedIds.length > 0
+          ? Array.from(new Set(normalizedAllowedIds))
+          : [])
+  } else if (normalizedFilterIds !== null && normalizedFilterIds.length > 0) {
+    organizationIds = Array.from(new Set(normalizedFilterIds))
+  } else if (
+    scopedOrgId
+    && (scope.allowedIds === null || (normalizedAllowedIds !== null && normalizedAllowedIds.includes(scopedOrgId)))
+  ) {
+    organizationIds = [scopedOrgId]
+  } else {
+    organizationIds = []
+  }
+
+  return {
+    auth: scopedAuth,
+    organizationScope: scope,
+    selectedOrganizationId: scopedOrgId,
+    organizationIds,
+  }
+}
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 /**
  * Decides whether an actor may act on a single schedule that was loaded by id alone.
  *
@@ -95,6 +227,34 @@ export function resolveScheduleAccess(
   // scope-inconsistent-row class as above and equally not producible by the create path;
   // left loose deliberately rather than diverging from the pre-existing lookup.
   const scheduleOrganizationId = schedule.organizationId ?? null
+<<<<<<< HEAD
+=======
+  if (scheduleOrganizationId === null) {
+    if (schedule.scopeType !== 'tenant') return 'not_found'
+    if (
+      (options?.requireAllOrganizationsForTenantScope === true || options?.action === 'write' || options?.action === 'trigger')
+      && !hasAllOrganizationsAccess(actor, scope, options.organizationIds)
+    ) {
+      return 'forbidden'
+    }
+    return 'allowed'
+  }
+
+  if (scope) {
+    if (scope.allowedIds !== null) {
+      if (normalizedAllowedIds === null || !normalizedAllowedIds.includes(scheduleOrganizationId)) {
+        return 'not_found'
+      }
+    }
+    if (scope.filterIds !== null) {
+      if (normalizedFilterIds === null || !normalizedFilterIds.includes(scheduleOrganizationId)) {
+        return 'not_found'
+      }
+    }
+    return 'allowed'
+  }
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   const actorOrganizationId = actor?.orgId ?? null
   if (scheduleOrganizationId !== null && actorOrganizationId !== null && scheduleOrganizationId !== actorOrganizationId) {
     return 'not_found'

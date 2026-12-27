@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect, request as playwrightRequest } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
@@ -32,7 +33,7 @@ const SETTINGS = '/api/ai_assistant/settings';
 const FLAGS = '/api/ai_assistant/moderation-flags';
 
 interface FlagsResponse {
-  items: Array<{ id: string; tenantId: string; agentId: string; userId: string; categories: Record<string, unknown> }>;
+  items: Array<{ id: string; tenantId: string; organizationId: string | null; agentId: string; userId: string; categories: Record<string, unknown> }>;
   total: number;
   page: number;
   pageSize: number;
@@ -75,30 +76,29 @@ test.describe('TC-AI-MODERATION-008: input moderation settings + audit', () => {
     }
   });
 
-  test('GET /moderation-flags is tenant-scoped (cross-tenant rows are never returned)', async ({ request }) => {
+  test('GET /moderation-flags returns flags only for the selected organization and tenant', async ({ request }) => {
     test.slow();
     const adminToken = await getAuthToken(request, 'admin');
-    const { tenantId } = getTokenScope(adminToken);
-    const otherTenantId = '00000000-0000-4000-8000-0000000face7';
+    const { tenantId, organizationId } = getTokenScope(adminToken);
+    const otherTenantId = randomUUID();
+    const agentId = `it.moderation_audit_${randomUUID()}`;
 
-    let mineId = '';
     try {
-      mineId = await seedModerationFlagInDb({ tenantId, agentId: 'it.moderation_audit', userId: 'it-user-mine' });
-      await seedModerationFlagInDb({ tenantId: otherTenantId, agentId: 'it.moderation_audit', userId: 'it-user-other' });
+      const mineId = await seedModerationFlagInDb({ tenantId, organizationId, agentId });
+      await seedModerationFlagInDb({ tenantId, organizationId: randomUUID(), agentId });
+      await seedModerationFlagInDb({ tenantId: otherTenantId, organizationId, agentId });
 
-      const res = await apiRequest(request, 'GET', `${FLAGS}?pageSize=100`, { token: adminToken });
+      const res = await apiRequest(request, 'GET', `${FLAGS}?pageSize=100&agentId=${agentId}`, {
+        token: adminToken,
+        headers: { Cookie: `om_selected_org=${organizationId}` },
+      });
       expect(res.status()).toBe(200);
       const body = await readJsonSafe<FlagsResponse>(res);
-      expect(body?.items, 'returns an items array').toBeTruthy();
-      const ids = (body?.items ?? []).map((row) => row.id);
-      expect(ids, 'my tenant flag is visible').toContain(mineId);
-      // Every returned row is scoped to the caller's tenant — the other-tenant row never leaks.
-      for (const row of body?.items ?? []) {
-        expect(row.tenantId).toBe(tenantId);
-      }
+      expect(body?.total).toBe(1);
+      expect(body?.items).toMatchObject([{ id: mineId, tenantId, organizationId, agentId }]);
     } finally {
-      await deleteModerationFlagsInDb(tenantId).catch(() => undefined);
-      await deleteModerationFlagsInDb(otherTenantId).catch(() => undefined);
+      await deleteModerationFlagsInDb(tenantId, agentId);
+      await deleteModerationFlagsInDb(otherTenantId, agentId);
     }
   });
 

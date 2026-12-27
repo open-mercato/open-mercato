@@ -1,3 +1,4 @@
+import { acceptsMcpRequest, bindMcpRequestScope } from './mcp-request-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   API_KEY_VERIFICATION_THROTTLE_HEADER,
@@ -107,13 +108,14 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
     req.on('data', (chunk: Buffer) => {
       totalSize += chunk.length
       if (totalSize > MAX_BODY_SIZE) {
-        req.destroy()
+        chunks.length = 0
         reject(new Error('Request payload too large'))
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (totalSize > MAX_BODY_SIZE) return
       try {
         const body = Buffer.concat(chunks).toString('utf-8')
         resolve(body ? JSON.parse(body) : undefined)
@@ -125,33 +127,6 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
   })
 }
 
-/**
- * Wrap the long-lived dev container so each `authenticateMcpRequest` call resolves a
- * fresh EntityManager fork with an empty identity map.
- */
-function createPerRequestAuthContainer(container: McpToolContext['container']): McpToolContext['container'] {
-  let freshEm: unknown
-  let hasFreshEm = false
-  return Object.create(container, {
-    resolve: {
-      value(name: string, resolveOptions?: unknown) {
-        if (name === 'em') {
-          if (!hasFreshEm) {
-            const baseEm = (container.resolve as (token: string, opts?: unknown) => unknown)('em', resolveOptions)
-            // Fresh EM per request so identity map never returns stale ApiKey fields or flushes concurrently.
-            freshEm =
-              baseEm && typeof baseEm === 'object' && typeof (baseEm as { fork?: unknown }).fork === 'function'
-                ? (baseEm as { fork: (opts: { clear: boolean }) => unknown }).fork({ clear: true })
-                : baseEm
-            hasFreshEm = true
-          }
-          return freshEm
-        }
-        return (container.resolve as (token: string, opts?: unknown) => unknown)(name, resolveOptions)
-      },
-    },
-  }) as McpToolContext['container']
-}
 
 /**
  * Create MCP server with tools pre-authenticated for dev use.
@@ -213,7 +188,7 @@ export function createDevMcpServer(
     let safeSchema: ZodType | undefined
     if (tool.inputSchema) {
       try {
-        const jsonSchema = z.toJSONSchema(tool.inputSchema, { unrepresentable: 'any' }) as Record<string, unknown>
+        const jsonSchema = z.toJSONSchema(tool.inputSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
         const converted = jsonSchemaToZod(jsonSchema)
         safeSchema = (converted as z.ZodObject<any>).passthrough()
       } catch (error) {
@@ -244,7 +219,7 @@ export function createDevMcpServer(
           const startedAt = Date.now()
 
           if (debug) {
-            log(`Calling tool: ${tool.name}`, JSON.stringify(toolArgs))
+            log(`Calling tool: ${tool.name}`, Object.keys(toolArgs ?? {}))
           }
 
           const audit = (
@@ -277,6 +252,7 @@ export function createDevMcpServer(
             result = await executeTool(tool.name, toolArgs, toolContext, {
               channel: 'mcp',
               mutationMode: exposureConfig.mutationMode,
+              explicitDirectMode: exposureConfig.explicitDirectMode,
               requester: {
                 userId: resolveAuditActorUserId(auditIdentity),
                 apiKeyId: auditIdentity.apiKeyId,
@@ -474,9 +450,13 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
   const devSessionId = 'dev_' + randomBytes(8).toString('hex')
   log(`Session ID: ${devSessionId} (stable for this server instance)`)
 
-  const startupTenantId = authResult.tenantId
 
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    if (!acceptsMcpRequest(req, host)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Forbidden' }))
+      return
+    }
     const url = new URL(req.url || '/', `http://localhost:${port}`)
 
     // Health check endpoint
@@ -486,7 +466,6 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
         status: 'ok',
         mode: 'development',
         tools: getToolRegistry().listToolNames().length,
-        tenant: startupTenantId,
         timestamp: new Date().toISOString(),
       }))
       return
@@ -520,9 +499,10 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
 
     // Re-authenticate on every request so revocation, expiration, deletion, and ACL changes
     // take effect immediately without reusing the startup auth result.
+    const requestContainer = bindMcpRequestScope(container, res)
     let requestAuth: Awaited<ReturnType<typeof authenticateMcpRequest>>
     try {
-      requestAuth = await authenticateMcpRequest(apiKey, createPerRequestAuthContainer(container))
+      requestAuth = await authenticateMcpRequest(apiKey, requestContainer)
     } catch (error) {
       if (res.destroyed) {
         res.destroy()
@@ -572,7 +552,7 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
       return
     }
 
-    const toolContext = buildDevToolContext(requestAuth, container, apiKey, devSessionId)
+    const toolContext = buildDevToolContext(requestAuth, requestContainer, apiKey, devSessionId)
 
     if (debug) {
       log(`Authenticated request (${req.method})`)
@@ -633,13 +613,18 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
           return
         }
 
+        if (error instanceof SyntaxError) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Invalid JSON' }))
+          return
+        }
         res.writeHead(500, { 'Content-Type': 'application/json' })
         res.end(
           JSON.stringify({
             jsonrpc: '2.0',
             error: {
               code: -32603,
-              message: `Internal server error: ${error instanceof Error ? error.message : String(error)}`,
+              message: 'Internal server error',
             },
             id: null,
           })
@@ -670,6 +655,26 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
         log('Server closed')
         resolve()
       })
+<<<<<<< HEAD
+=======
+      let deadline: NodeJS.Timeout | undefined
+      await Promise.race([
+        Promise.all([closed, ...Array.from(activeRequests, (closeRequest) => closeRequest())]),
+        new Promise<void>((complete) => {
+          deadline = setTimeout(() => {
+            httpServer.closeAllConnections()
+            complete()
+          }, SHUTDOWN_GRACE_MS)
+        }),
+      ])
+      clearTimeout(deadline)
+      await closed
+      await container.dispose().catch(error => reportAiAssistantError(error, 'ai_assistant.mcp_dev_dispose_failed'))
+      process.off('SIGINT', shutdown)
+      process.off('SIGTERM', shutdown)
+      log('Server closed')
+      resolve()
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     }
 
     process.on('SIGINT', shutdown)

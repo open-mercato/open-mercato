@@ -39,6 +39,7 @@ function makeEm(schedule: Record<string, unknown> | null) {
 function makeCtx(auth: Record<string, unknown> | null, em: any) {
   return {
     auth,
+    organizationScope: { tenantId: auth?.tenantId, selectedId: auth?.orgId, allowedIds: null, filterIds: null },
     container: { resolve: jest.fn(() => em) },
   } as any
 }

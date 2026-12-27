@@ -293,7 +293,7 @@ maybe('PostgreSQL trigger store two-controller qualification', () => {
       .toEqual([{ execution_state: 'pending' }])
   })
 
-  it('preserves long-running renewed claims and lets only the original worker settle after expiry', async () => {
+  it.each([false, true])('allows the original worker to settle a stale claim only before operator resolution (resolved=%s)', async (resolved) => {
     const { scheduleId } = await insertDueSchedule()
     await reserveDueOccurrencesInEm(forkEm(), reservationOptions)
     const [occurrence] = await forkEm().execute<Array<{ id: string; tenant_id: string; scheduled_at: Date | string }>>(
@@ -326,9 +326,30 @@ maybe('PostgreSQL trigger store two-controller qualification', () => {
     expect(await forkEm().execute('select execution_state, attention_reason from scheduled_job_occurrences'))
       .toEqual([{ execution_state: 'attention_required', attention_reason: 'worker_claim_stale' }])
 
+<<<<<<< HEAD
     await settleScheduledJobOccurrence(forkEm(), authority, 'completed', { claimToken: aged.claim_token })
     expect(await forkEm().execute('select execution_state, attention_reason from scheduled_job_occurrences'))
       .toEqual([{ execution_state: 'completed', attention_reason: null }])
+=======
+    if (!resolved) {
+      await settleScheduledJobOccurrence(forkEm(), authority, 'completed', { claimToken: aged.claim_token })
+      expect(await forkEm().execute('select execution_state, attention_reason from scheduled_job_occurrences'))
+        .toEqual([{ execution_state: 'completed', attention_reason: null }])
+      return
+    }
+
+    const actorId = randomUUID()
+    await expect(resolveOccurrenceIncident(forkEm(), { tenantId: occurrence.tenant_id, organizationId: null }, {
+      id: occurrence.id, actorId, outcome: 'unconfirmed',
+    })).resolves.toBe(true)
+    await settleScheduledJobOccurrence(forkEm(), authority, 'completed', { claimToken: aged.claim_token })
+    expect(await forkEm().execute(
+      'select execution_state, attention_reason, resolved_by_user_id, resolution_outcome from scheduled_job_occurrences',
+    )).toEqual([{
+      execution_state: 'attention_required', attention_reason: 'worker_claim_stale',
+      resolved_by_user_id: actorId, resolution_outcome: 'unconfirmed',
+    }])
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   })
 
   it('reclaims expired publisher lease after crash, surfaces stale worker claims as attention_required, and prunes settled rows', async () => {

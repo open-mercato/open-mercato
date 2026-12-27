@@ -121,17 +121,21 @@ test.describe('TC-AI-CHAT-OWNERSHIP-001: OpenCode session ownership', () => {
     // ownership-checked path relies on.
     const token = await getAuthToken(request, 'admin');
 
-    const response = await request.fetch(chatPath, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      data: JSON.stringify({ messages: null }),
-    });
+    for (const [data, error] of [
+      [{ messages: null }, 'Invalid chat request'],
+      [{}, 'messages array is required'],
+    ] as const) {
+      const response = await request.fetch(chatPath, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        data: JSON.stringify(data),
+      });
 
-    expect(response.status()).toBe(400);
-    const body = (await response.json()) as { error?: unknown };
-    expect(body.error).toMatch(/messages/);
+      expect(response.status()).toBe(400);
+      expect(await response.json()).toEqual({ error });
+    }
   });
 });

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+<<<<<<< HEAD
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RuleSet, RuleSetMember, BusinessRule } from '../../../../data/entities'
@@ -25,6 +26,11 @@ const updateMemberRequestSchema = z.object({
   sequence: z.number().int().min(0).optional(),
   enabled: z.boolean().optional(),
 })
+=======
+import { runBusinessRuleWrite } from '../../../write'
+import type { BusinessRulesRouteContext } from '../../../scope'
+import { addMemberRequestSchema, updateMemberRequestSchema } from '../../../../data/validators'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
 const memberResponseSchema = z.object({
   id: z.string().uuid(),
@@ -46,6 +52,7 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
+<<<<<<< HEAD
 export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
@@ -217,6 +224,18 @@ export async function DELETE(req: Request, ctx: { params?: { id?: string } }) {
   await em.remove(member).flush()
 
   return NextResponse.json({ ok: true })
+=======
+export async function POST(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  return runBusinessRuleWrite(req, 'business_rules.rule_set_member.add', ctx.params?.id, ctx)
+}
+
+export async function PUT(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  return runBusinessRuleWrite(req, 'business_rules.rule_set_member.update', ctx.params?.id, ctx)
+}
+
+export async function DELETE(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  return runBusinessRuleWrite(req, 'business_rules.rule_set_member.remove', ctx.params?.id, ctx)
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 }
 
 export const openApi: OpenApiRouteDoc = {

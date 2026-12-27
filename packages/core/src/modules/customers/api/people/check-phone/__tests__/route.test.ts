@@ -139,10 +139,18 @@ describe('customers people check-phone route', () => {
     )
   })
 
+  it('rejects a selected organization outside the effective filter before a lookup', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: 'org-1', filterIds: ['org-2'],
+    })
+    await expect(GET(requestFor('9999'))).rejects.toMatchObject({ status: 403 })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
   it('narrows the candidate scan to every allowed organization', async () => {
     mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
       selectedId: 'org-1',
-      filterIds: ['org-2', 'org-3'],
+      filterIds: ['org-1', 'org-2', 'org-3'],
     })
     mockFindWithDecryption.mockResolvedValueOnce([])
 
@@ -299,7 +307,7 @@ describe('customers people check-phone route', () => {
     const oldOrgTwo = hashPersonPhoneDigits('14155550148', 'org-2')
     process.env.LOOKUP_HASH_OLD_PEPPER = process.env.LOOKUP_HASH_PEPPER
     process.env.LOOKUP_HASH_PEPPER = 'active-test-secret'
-    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({ selectedId: 'org-1', filterIds: ['org-2'] })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({ selectedId: 'org-1', filterIds: ['org-1', 'org-2'] })
     mockFindWithDecryption.mockResolvedValueOnce([{ id: 'person', primaryPhone: '14155550148', displayName: 'Person' }])
 
     expect(await (await GET(requestFor('14155550148'))).json()).toEqual({

@@ -24,6 +24,7 @@ jest.mock('@open-mercato/shared/modules/events', () => ({
 
 jest.mock('../../lib/delivery', () => ({
   createWebhookDelivery: jest.fn(),
+  emitWebhookDeliveryEnqueued: jest.fn(async () => undefined),
 }))
 jest.mock('../../lib/queue', () => ({
   enqueueWebhookDelivery: jest.fn(),

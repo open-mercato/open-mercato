@@ -14,7 +14,7 @@ import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import type { WorkflowActivityJob } from '../lib/activity-queue-types'
-import { handleInvokeAgentJob } from '../lib/activity-worker-handler'
+import { INVOKE_AGENT_QUEUE_MAX_ATTEMPTS, handleInvokeAgentJob } from '../lib/activity-worker-handler'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('workflows').child({ worker: 'invoke-agent' })
@@ -68,5 +68,8 @@ export default async function handle(
   // The ctx already has the resolve method we need, we just need to cast it
   const container = ctx as unknown as AwilixContainer
 
-  await handleInvokeAgentJob(em, container, payload)
+  await handleInvokeAgentJob(em, container, payload, {
+    attemptNumber: ctx.attemptNumber,
+    maxAttempts: INVOKE_AGENT_QUEUE_MAX_ATTEMPTS,
+  })
 }

@@ -1,13 +1,21 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RuleExecutionLog } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { executionResultSchema } from '../../../data/validators'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+<<<<<<< HEAD
+=======
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import { extractLogEventType } from '../../../lib/execution-log'
+import {
+  resolveBusinessRulesDetailScope,
+  resolveRequestAuth,
+  type BusinessRulesRouteContext,
+} from '../../scope'
 
 const paramsSchema = z.object({
   id: z.string().regex(/^\d+$/, 'Invalid log id'),
@@ -22,7 +30,7 @@ const logDetailSchema = z.object({
     ruleType: z.string(),
     entityType: z.string(),
   }),
-  entityId: z.string().uuid(),
+  entityId: z.string().min(1).max(255),
   entityType: z.string(),
   eventType: z.string().nullable().optional(),
   executionResult: executionResultSchema,
@@ -46,8 +54,8 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
-  const auth = await getAuthFromRequest(_req)
+export async function GET(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  const auth = await resolveRequestAuth(req, ctx)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -58,7 +66,20 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   }
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveBusinessRulesDetailScope({
+    container,
+    auth,
+    request: req,
+    baseWhere: {
+      id: parse.data.id,
+    },
+    notFoundKey: 'business_rules.logs.errors.entryNotFound',
+    notFoundFallback: 'Log entry not found',
+  })
+  if (!resolvedScope.ok) return resolvedScope.response
+
   const em = container.resolve('em') as EntityManager
+<<<<<<< HEAD
 
   const filters: Record<string, any> = {
     id: parse.data.id,
@@ -78,6 +99,16 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       populate: ['rule'],
     },
     { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+=======
+  const log = await findOneWithDecryption(
+    em,
+    RuleExecutionLog,
+    resolvedScope.where,
+    {
+      populate: ['rule'],
+    },
+    { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.decryptOrganizationId },
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   )
 
   if (!log) {

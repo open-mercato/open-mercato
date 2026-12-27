@@ -31,7 +31,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { isValidScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
+import { isValidBoundedScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
 import { hasScheduleValueFieldError } from '@open-mercato/core/modules/data_sync/lib/schedule-value'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -163,7 +163,7 @@ function detectScheduleValueError(
   scheduleValue: string,
 ): ScheduleValueError {
   if (scheduleValue.length === 0) return 'empty'
-  if (scheduleType === 'interval' && !isValidScheduleInterval(scheduleValue)) return 'format'
+  if (scheduleType === 'interval' && !isValidBoundedScheduleInterval(scheduleValue)) return 'format'
   return null
 }
 

@@ -53,7 +53,7 @@ function makeSchedule(overrides: Partial<ScheduleRow> = {}): ScheduleRow {
     timezone: 'UTC',
     nextRunAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
     targetType: 'command',
-    targetCommand: 'example.todo.cleanup',
+    targetCommand: 'scheduler.test.echo',
     sourceType: 'user',
     ...overrides,
   }
@@ -76,8 +76,19 @@ function makeEm(schedule: ScheduleRow) {
 
 function makeCtx(em: ReturnType<typeof makeEm>): CommandRuntimeContext {
   return {
+<<<<<<< HEAD
     auth: { isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a' },
     container: { resolve: jest.fn(() => em) },
+=======
+    auth: { sub: 'operator', isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a' },
+    organizationScope: {
+      tenantId: 'tenant-a',
+      selectedId: 'org-a',
+      filterIds: ['org-a'],
+      allowedIds: null,
+    },
+    container: { resolve: jest.fn((name: string) => name === 'rbacService' ? { userHasAllFeatures: async () => true } : em) },
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   } as unknown as CommandRuntimeContext
 }
 

@@ -57,7 +57,11 @@ const COVERED_PRIMITIVE =
 // A tokenless `buildOptimisticLockHeader(undefined|null)` — sends no version.
 const TOKENLESS_HEADER = /buildOptimisticLockHeader\s*\(\s*(undefined|null)\s*\)/
 const INLINE_EXEMPT = /optimistic-lock-exempt/
+<<<<<<< HEAD
 const INLINE_EXEMPT_CEILING = 50
+=======
+const INLINE_EXEMPT_CEILING = 47
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 // A real version reference (anything that is NOT only the tokenless call). When a
 // file references a lock primitive AND it is not the tokenless form, it is wired.
 const HEADER_WITH_TOKEN = /buildOptimisticLockHeader\s*\(\s*(?!undefined\b|null\b)/
@@ -80,11 +84,6 @@ const WORKSPACE_ALLOWLIST: Record<string, string> = {
     'exempt — retires a tenant price version: versions are immutable (create-only, never edited in place) and retire is a one-shot soft-delete, so there is no concurrent in-place edit to conflict with.',
   'packages/enterprise/src/modules/agent_orchestrator/backend/settings/model-pricing/page.tsx':
     'exempt — queues the global price sync job (deduplicated) and toggles a watched-model set membership (idempotent add/remove); neither edits a versioned record.',
-  // --- ai_assistant per-tenant config surfaces (single-admin settings) ---
-  'packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/agents/AiAgentSettingsPageClient.tsx':
-    'exempt — per-tenant AI agent enablement/override config (single-admin settings toggles), not a collaborative-edit record surface. Outside Step-5 named scope.',
-  'packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/allowlist/AiTenantAllowlistPageClient.tsx':
-    'exempt — per-tenant AI allowlist config (single-admin settings), not a collaborative-edit record surface. Outside Step-5 named scope.',
   // --- enterprise security config surfaces ---
   'packages/enterprise/src/modules/security/backend/security/enforcement/[id]/page.tsx':
     'exempt — tenant security-enforcement policy config (single-admin), not a collaborative-edit record surface. Outside Step-5 named scope.',

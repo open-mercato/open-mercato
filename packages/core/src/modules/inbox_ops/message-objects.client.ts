@@ -18,8 +18,26 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
         href: '/backend/inbox-ops',
       },
     ],
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/message-objects.client.ts
     loadPreview: async (entityId) => {
       return { title: 'Inbox Email', subtitle: entityId }
+=======
+    loadAuthorizedPreview: async (entityId, ctx) => {
+      if (typeof window !== 'undefined') return { title: 'Inbox Email', subtitle: entityId }
+      const { loadInboxEmailPreview } = await import('./lib/messageObjectPreviews')
+      return loadInboxEmailPreview(entityId, ctx, ctx.container.resolve('em'))
+    },
+    loadPreview: async (entityId, ctx) => {
+      try {
+        if (typeof window !== 'undefined') {
+          return { title: 'Inbox Email', subtitle: entityId }
+        }
+        const { loadInboxEmailPreview } = await import('./lib/messageObjectPreviews')
+        return loadInboxEmailPreview(entityId, ctx)
+      } catch {
+        return { title: 'Inbox Email', subtitle: entityId }
+      }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/message-objects.ts
     },
   },
 ]

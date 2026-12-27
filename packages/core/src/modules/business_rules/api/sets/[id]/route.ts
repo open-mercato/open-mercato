@@ -1,11 +1,20 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RuleSet, RuleSetMember } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
+<<<<<<< HEAD
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+=======
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  resolveBusinessRulesDetailScope,
+  resolveRequestAuth,
+  type BusinessRulesRouteContext,
+} from '../../scope'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
 const paramsSchema = z.object({
   id: z.string().uuid('Invalid rule set id'),
@@ -43,8 +52,8 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
-  const auth = await getAuthFromRequest(_req)
+export async function GET(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  const auth = await resolveRequestAuth(req, ctx)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -55,6 +64,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   }
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
   const em = container.resolve('em') as EntityManager
 
   const ruleSet = await em.findOne(RuleSet, {
@@ -63,26 +73,67 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     organizationId: auth.orgId,
     deletedAt: null,
   })
+=======
+  const resolvedScope = await resolveBusinessRulesDetailScope({
+    container,
+    auth,
+    request: req,
+    baseWhere: {
+      id: parse.data.id,
+      deletedAt: null,
+    },
+    notFoundKey: 'business_rules.errors.setNotFound',
+    notFoundFallback: 'Rule set not found',
+  })
+  if (!resolvedScope.ok) return resolvedScope.response
+
+  const em = container.resolve('em') as EntityManager
+  const ruleSet = await findOneWithDecryption(
+    em,
+    RuleSet,
+    resolvedScope.where,
+    undefined,
+    { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.decryptOrganizationId },
+  )
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
   if (!ruleSet) {
     return NextResponse.json({ error: 'Rule set not found' }, { status: 404 })
   }
 
+<<<<<<< HEAD
   // Fetch members of this rule set
   const members = await findWithDecryption(
+=======
+  // Fetch active (non-deleted) rule members scoped to the loaded rule set's tenant and organization
+  const membersTenantId = resolvedScope.tenantId ?? ruleSet.tenantId ?? null
+  const membersOrganizationId = ruleSet.organizationId ?? resolvedScope.decryptOrganizationId
+  const rawMembers = await findWithDecryption(
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     em,
     RuleSetMember,
     {
       ruleSet: ruleSet.id,
+<<<<<<< HEAD
       tenantId: auth.tenantId,
       organizationId: auth.orgId,
+=======
+      ...(membersTenantId ? { tenantId: membersTenantId } : {}),
+      ...(membersOrganizationId ? { organizationId: membersOrganizationId } : {}),
+      rule: { deletedAt: null },
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     },
     {
       orderBy: { sequence: 'asc', id: 'asc' },
       populate: ['rule'],
     },
+<<<<<<< HEAD
     { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+=======
+    { tenantId: membersTenantId, organizationId: membersOrganizationId ?? null },
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   )
+  const members = rawMembers.filter((member) => member.rule && !member.rule.deletedAt)
 
   const response = {
     id: ruleSet.id,

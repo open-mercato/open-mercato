@@ -20,6 +20,7 @@
  * recipient can execute an action on it.
  */
 
+import { gateTaskAction } from '../lib/task-visibility-request'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -111,6 +112,16 @@ const completeUserTaskCommand: CommandHandler<
     if (!task) {
       throw new Error('[internal] Task not found or already completed')
     }
+
+    const access = await gateTaskAction({
+      container,
+      em,
+      auth: { userId, tenantId, roleNames: ctx.auth?.roles ?? [] },
+      taskId: parsed.id,
+      organizationId,
+      requireOwnership: true,
+    })
+    if (!access.allowed) throw new CrudHttpError(access.refusal.status, access.refusal.body)
 
     // Re-resolved from the pinned definition, exactly as the task page does.
     // More than one decision means the quick action should never have been

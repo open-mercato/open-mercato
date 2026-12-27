@@ -85,15 +85,57 @@ export function createMessagesExtension(): GeneratorExtension {
           ]),
       })
 
+<<<<<<< HEAD
       const coreImportBase = `@open-mercato/core/modules/${ctx.moduleId}`
       if (ctx.imps.pkgBase === coreImportBase) {
         const clientFile = join(ctx.roots.pkgBase, 'message-objects.client')
         if (existsSync(`${clientFile}.ts`) || existsSync(`${clientFile}.js`)) {
+=======
+      // Only first-party packages publish these private browser entries.
+      // Third-party packages retain their documented message-objects export.
+      const firstPartyPackage = ctx.imps.pkgBase.startsWith('@open-mercato/')
+      const hasClientFile = (base: string) => {
+        const clientFile = join(base, 'message-objects.client')
+        return existsSync(`${clientFile}.ts`) || existsSync(`${clientFile}.js`)
+      }
+      const serverFile = serverImportName ? ctx.resolveModuleFile(ctx.roots, ctx.imps, 'message-objects.ts') : null
+      if (serverFile) {
+        const clientBase = serverFile.fromApp
+          ? { root: ctx.roots.appBase, importBase: ctx.imps.appBase }
+          : { root: ctx.roots.pkgBase, importBase: ctx.imps.pkgBase }
+        if ((serverFile.fromApp || firstPartyPackage) && hasClientFile(clientBase.root)) {
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
           clientMessageObjectPaths.set(
             ctx.sanitizeGeneratedModuleSpecifier(`${coreImportBase}/message-objects`),
             ctx.sanitizeGeneratedModuleSpecifier(`${coreImportBase}/message-objects.client`),
           )
         }
+<<<<<<< HEAD
+=======
+      } else if (hasClientFile(ctx.roots.appBase) || (firstPartyPackage && hasClientFile(ctx.roots.pkgBase))) {
+        ctx.processStandaloneConfig({
+          roots: ctx.roots,
+          imps: ctx.imps,
+          modId: ctx.moduleId,
+          relativePath: 'message-objects.client.ts',
+          prefix: 'MSG_OBJECTS_CLIENT',
+          importIdRef: ctx.importIdRef,
+          standaloneImports: clientOnlyMessageObjectImports,
+          standaloneEntries: clientOnlyMessageObjectEntries,
+          writeConfig: ({ importName, moduleId }) =>
+            moduleEntry(moduleId, [
+              {
+                name: 'types',
+                value: namespaceFallback({
+                  importName,
+                  members: ['default', 'messageObjectTypes'],
+                  fallback: emptyArray(),
+                  castType: 'MessageObjectTypeDefinition[]',
+                }),
+              },
+            ]),
+        })
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
       }
     },
     generateOutput() {

@@ -73,7 +73,8 @@ export async function GET(req: Request) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    resolveSingleOrganizationIdOrDeny(scope, auth)
+    // The read predicate already intersects visibility. Do not select a home organization for a list.
+    resolveSingleOrganizationIdOrDeny(scope, null)
     // Resolve the organization scope the same way every other scoped read does.
     // Under "All organizations" (super-admin) `rbacOrganizationId` is null and
     // `where` is empty, so the read scopes by tenant + resource only instead of

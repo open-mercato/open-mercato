@@ -81,6 +81,11 @@ export async function authenticateMcpRequest(
       return { success: false, error: 'Invalid or expired API key' }
     }
 
+    const { isStaffTenantActive } = await import('@open-mercato/core/modules/auth/lib/tenantEligibility')
+    if (!await isStaffTenantActive(em, apiKey.tenantId)) {
+      return { success: false, error: 'Invalid or expired API key' }
+    }
+
     const userId = `api_key:${apiKey.id}`
 
     const rbacService = container.resolve('rbacService') as {

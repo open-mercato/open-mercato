@@ -99,7 +99,7 @@ async function claimDeferredAttempt(
       organizationId: input.organizationId,
     })
     if (!instance) return { claimed: false, reason: 'instance_not_found' }
-    if (instance.status !== 'PAUSED') return { claimed: false, reason: 'instance_not_paused' }
+    if (instance.status !== 'PAUSED' && instance.status !== 'FORKED') return { claimed: false, reason: 'instance_not_paused' }
 
     const attempt = await trx.findOne(StepInstance, {
       id: input.invocationId,
@@ -109,13 +109,19 @@ async function claimDeferredAttempt(
     })
     if (!attempt) return { claimed: false, reason: 'attempt_not_found' }
     if (RESOLVED_STEP_ATTEMPT_STATUSES.has(attempt.status)) return { claimed: false, reason: 'attempt_resolved' }
-    if (instance.currentStepId !== attempt.stepId) return { claimed: false, reason: 'not_current_step' }
+    if (instance.status === 'FORKED') {
+      const { isAgentBranchParked } = await import('./parallel-handler')
+      if (!(await isAgentBranchParked(trx, instance, attempt))) return { claimed: false, reason: 'not_current_step' }
+    } else if (instance.currentStepId !== attempt.stepId) {
+      return { claimed: false, reason: 'not_current_step' }
+    }
     if (attempt.createdAt) {
       const newerAttempt = await trx.findOne(StepInstance, {
         workflowInstanceId: input.workflowInstanceId,
         stepId: attempt.stepId,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
+        ...(attempt.branchInstanceId ? { branchInstanceId: attempt.branchInstanceId } : {}),
         id: { $ne: attempt.id },
         createdAt: { $gt: attempt.createdAt },
       })

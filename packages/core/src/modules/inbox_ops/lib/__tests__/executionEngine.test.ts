@@ -6,6 +6,7 @@ import {
   rejectProposal,
   recalculateProposalStatus,
   acceptAllActions,
+  ensureUserCanExecuteAction,
   getRequiredFeature,
   reconcileCompletedAction,
   tryRejectAction,
@@ -44,6 +45,7 @@ jest.mock('@/.mercato/generated/inbox-actions.generated', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const catalog = require('@open-mercato/core/modules/catalog/inbox-actions')
   const allActions = [
+    { type: 'custom_action', requiredFeature: 'example.custom.manage' },
     ...(sales.default ?? sales.inboxActions ?? []),
     ...(customers.default ?? customers.inboxActions ?? []),
     ...(catalog.default ?? catalog.inboxActions ?? []),
@@ -217,7 +219,7 @@ describe('executionEngine', () => {
       mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-1' } })
       const result = await acceptAllActions('proposal-1', makeCtx(em))
       expect(result.skipped.map((item) => item.actionId)).toEqual(['blocked', 'incomplete'])
-      expect(result.untouched).toBe(2)
+      expect(result.untouched).toBe(0)
       expect(result.stoppedOnFailure).toBe(false)
       expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
       expect(mockCommandBus.execute).toHaveBeenCalledWith('sales.orders.create', expect.objectContaining({
@@ -281,6 +283,12 @@ describe('executionEngine', () => {
       expect(result.statusCode).toBe(403)
       expect(result.error).toContain('Insufficient permissions')
       expect(em.nativeUpdate).not.toHaveBeenCalled()
+    })
+
+    it('uses the registered permission for a custom action independently of its payload', async () => {
+      const action = makeAction({ actionType: 'custom_action' as never, payload: { requiredFeature: 'ignored' } })
+      await expect(ensureUserCanExecuteAction(action, makeCtx(createMockEm()))).resolves.toEqual(['example.custom.manage'])
+      expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['example.custom.manage'], expect.anything())
     })
 
     it('fails closed (403) when the action type has no required feature mapped (#2700)', async () => {
@@ -349,9 +357,9 @@ describe('executionEngine', () => {
       const result = await executeAction(action, makeCtx(em))
 
       expect(result.success).toBe(false)
-      expect(result.error).toBe('Command failed')
+      expect(result.error).toBe('Action execution failed')
       expect(freshAction.status).toBe('failed')
-      expect(freshAction.executionError).toBe('Command failed')
+      expect(freshAction.executionError).toBe('Action execution failed')
       expect(mockEventBus.emit).toHaveBeenCalledWith(
         'inbox_ops.action.failed',
         expect.objectContaining({ actionId: freshAction.id }),
@@ -721,6 +729,7 @@ describe('executionEngine', () => {
       deletedAt: null,
     })
 
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/lib/__tests__/executionEngine.test.ts
     function claimFilter(status: string) {
       return expect.objectContaining({ id: 'a-contact-type', tenantId: 'tenant-1', organizationId: 'org-1', status })
     }
@@ -775,12 +784,43 @@ describe('executionEngine', () => {
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
       mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('Company', { status: 'processing' }))
+=======
+    it('claims only the reviewed millisecond and reads the action back inside one transaction', async () => {
+      grantFeatures(PEOPLE_FEATURE)
+      const em = createMockEm()
+      const claimTx = createMockEm()
+      const updatedAt = new Date('2026-01-01T00:00:00.999123Z')
+      claimTx.nativeUpdate.mockResolvedValue(1)
+      em.transactional.mockImplementationOnce(async (work: (transaction: unknown) => unknown) => work(claimTx))
+      mockFindOneWithDecryption.mockResolvedValueOnce(makeContactAction('person', { status: 'processing' }))
+      mockCommandBus.execute.mockResolvedValue({ result: { entityId: 'person-1' } })
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/lib/__tests__/executionEngine.test.ts
 
-      await executeAction(makeContactAction('person', { status: 'failed', executionError: 'earlier error' }), makeCtx(em))
+      await executeAction(makeContactAction('person', { status: 'failed', executionError: 'earlier error', updatedAt }), makeCtx(em))
 
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/lib/__tests__/executionEngine.test.ts
       for (const [, , data] of em.nativeUpdate.mock.calls) {
         expect(data).not.toHaveProperty('executionError')
       }
+=======
+      expect(claimTx.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        CLAIM_FILTER,
+        { status: 'processing', executionError: null, updatedAt: expect.any(Date) },
+      )
+      expect(claimTx.nativeUpdate.mock.calls[0][1].updatedAt).toEqual({
+        $gte: new Date('2026-01-01T00:00:00.999Z'),
+        $lt: new Date('2026-01-01T00:00:01.000Z'),
+      })
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+      expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+        claimTx,
+        expect.anything(),
+        { id: 'a-contact-type', proposalId: 'proposal-1', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
+        undefined,
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/lib/__tests__/executionEngine.test.ts
     })
 
     it('returns 409 without executing when no executable status is left to claim', async () => {
@@ -900,7 +940,7 @@ describe('executionEngine', () => {
       const result = await executeAction(makeAction({ actionType, payload: { type: 'Company' } }), makeCtx(em))
 
       expect(result.statusCode).toBe(403)
-      expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith('user-1', [feature], expect.anything())
+      expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith('user-1', [actionType === 'link_contact' ? COMPANIES_FEATURE : feature], expect.anything())
       expect(getRequiredFeature(actionType)).toBe(feature)
     })
   })
@@ -972,7 +1012,7 @@ describe('executionEngine', () => {
       expect(results[0].success).toBe(true)
       expect(results[0].createdEntityId).toBe('o-1')
       expect(results[1].success).toBe(false)
-      expect(results[1].error).toBe('Inventory unavailable')
+      expect(results[1].error).toBe('Action execution failed')
       expect(stoppedOnFailure).toBe(true)
       // Action 3 was never attempted
       expect(fresh1.status).toBe('executed')
@@ -1310,6 +1350,22 @@ describe('executionEngine', () => {
   })
 
   describe('executeAction — link_contact', () => {
+    it('requires an active matched contact in the requested organization', async () => {
+      const em = createMockEm()
+      em.nativeUpdate.mockResolvedValue(1)
+      const action = makeAction({
+        actionType: 'link_contact',
+        payload: { emailAddress: 'john@example.com', contactId: VALID_UUID, contactType: 'person', contactName: 'John' },
+      })
+      mockFindOneWithDecryption.mockResolvedValueOnce({ ...action, status: 'processing' }).mockResolvedValueOnce(null)
+      const result = await executeAction(action, makeCtx(em))
+      expect(result.success).toBe(false)
+      expect(mockFindOneWithDecryption).toHaveBeenCalledWith(expect.anything(), MockCustomerEntity, expect.objectContaining({
+        id: VALID_UUID, tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null,
+      }), expect.anything(), expect.anything())
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    })
+
     it('returns matched entity without dispatching a command', async () => {
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(1)
@@ -1325,7 +1381,7 @@ describe('executionEngine', () => {
           contactName: 'John Doe',
         },
       })
-      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction)
+      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction).mockResolvedValueOnce({ id: VALID_UUID })
 
       const action = makeAction({
         id: 'a-link',
@@ -1361,7 +1417,7 @@ describe('executionEngine', () => {
           name: 'John Doe',
         },
       })
-      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction)
+      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction).mockResolvedValueOnce({ id: VALID_UUID })
 
       const action = makeAction({
         id: 'a-link-llm',
@@ -1396,7 +1452,7 @@ describe('executionEngine', () => {
           contactName: 'Acme Corp',
         },
       })
-      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction)
+      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction).mockResolvedValueOnce({ id: VALID_UUID })
 
       const action = makeAction({
         id: 'a-link-co',
@@ -2090,7 +2146,7 @@ describe('executionEngine', () => {
         },
       })
 
-      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction)
+      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction).mockResolvedValueOnce({ id: VALID_UUID })
 
       // resolveActionDiscrepancies
       mockFindWithDecryption.mockResolvedValueOnce([])
@@ -2136,7 +2192,7 @@ describe('executionEngine', () => {
           displayName: 'Hans Mueller',
         },
       })
-      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction)
+      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction).mockResolvedValueOnce({ id: VALID_UUID })
 
       const action = makeAction({
         id: 'a-link-matched',
@@ -2171,7 +2227,7 @@ describe('executionEngine', () => {
           name: 'Naomi Harris',
         },
       })
-      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction)
+      mockFindOneWithDecryption.mockResolvedValueOnce(freshAction).mockResolvedValueOnce({ id: VALID_UUID })
 
       const action = makeAction({
         id: 'a-link-matched-2',

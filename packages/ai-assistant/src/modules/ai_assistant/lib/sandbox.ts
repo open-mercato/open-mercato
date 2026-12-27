@@ -16,6 +16,8 @@ export interface SandboxOptions {
   maxOutputSize?: number
   /** Maximum number of api.request() calls allowed (default: 50) */
   maxApiCalls?: number
+  /** Optional AbortController aborted when execution times out or settles. */
+  abortController?: AbortController
 }
 
 export interface SandboxResult {
@@ -43,6 +45,22 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
     async execute(code: string): Promise<SandboxResult> {
       const logs: string[] = []
       const start = Date.now()
+      const deadlineMs = start + timeout
+      const pendingWakeups: Array<() => void> = []
+      let cleanedUp = false
+
+      const wakeAndAbort = () => {
+        if (cleanedUp) return
+        cleanedUp = true
+        options.abortController?.abort()
+        for (const wake of pendingWakeups) {
+          try {
+            wake()
+          } catch {
+            // Best-effort wakeup prior to isolate disposal
+          }
+        }
+      }
 
       const isolate = new ivm.Isolate({ memoryLimit: MEMORY_LIMIT_MB })
 
@@ -53,7 +71,19 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
         await bootstrapConsole(ctx, logs)
 
         // Inject caller-provided globals (spec, api, context, etc.)
+<<<<<<< HEAD
         await injectGlobals(ctx, globals)
+=======
+        await injectGlobals(ctx, globals, runtime.packHostArgsRef, maxOutputSize, deadlineMs, pendingWakeups)
+
+        // Lock down Atomics and SharedArrayBuffer after injectFn has captured
+        // its private Atomics.wait closure so user code cannot futex-freeze the
+        // isolate thread indefinitely (AI-19).
+        await ctx.eval(
+          `Object.defineProperty(globalThis, 'Atomics', { value: undefined, writable: false, configurable: false });
+           Object.defineProperty(globalThis, 'SharedArrayBuffer', { value: undefined, writable: false, configurable: false });`
+        )
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
         // Shadow globalThis so user code cannot navigate to the isolate's global
         // object and inspect/escape via its properties
@@ -61,7 +91,20 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
 
         const normalized = normalizeCode(code)
 
+<<<<<<< HEAD
         const script = await isolate.compileScript(`(${normalized})()`)
+=======
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutHandle = globalThis.setTimeout(() => {
+            wakeAndAbort()
+            reject(new Error(`Execution timed out after ${timeout}ms`))
+          }, timeout)
+          const timer = timeoutHandle as { unref?: () => void }
+          if (typeof timer.unref === 'function') {
+            timer.unref()
+          }
+        })
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
         // promise: true  — user code is async; awaits the returned Promise
         // copy: true     — structured-clones the result back to the outer heap
@@ -91,6 +134,13 @@ export function createSandbox(globals: Record<string, unknown>, options: Sandbox
           durationMs: Date.now() - start,
         }
       } finally {
+<<<<<<< HEAD
+=======
+        if (timeoutHandle !== undefined) {
+          globalThis.clearTimeout(timeoutHandle)
+        }
+        wakeAndAbort()
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
         // Always release the V8 isolate to avoid memory leaks
         isolate.dispose()
       }
@@ -159,7 +209,15 @@ async function bootstrapConsole(ctx: ivm.Context, logs: string[]): Promise<void>
  */
 async function injectGlobals(
   ctx: ivm.Context,
+<<<<<<< HEAD
   globals: Record<string, unknown>
+=======
+  globals: Record<string, unknown>,
+  packHostArgsRef: SandboxRuntimeRefs['packHostArgsRef'],
+  maxOutputSize: number,
+  deadlineMs: number,
+  pendingWakeups: Array<() => void>
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 ): Promise<void> {
   const jail = ctx.global
 
@@ -170,7 +228,19 @@ async function injectGlobals(
     }
 
     if (typeof value === 'function') {
+<<<<<<< HEAD
       await injectFn(ctx, value as (...a: unknown[]) => unknown, `globalThis[${JSON.stringify(key)}]`)
+=======
+      await injectFn(
+        ctx,
+        value as (...a: unknown[]) => unknown,
+        `globalThis[${JSON.stringify(key)}]`,
+        packHostArgsRef,
+        maxOutputSize,
+        deadlineMs,
+        pendingWakeups
+      )
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
       continue
     }
 
@@ -192,7 +262,19 @@ async function injectGlobals(
 
       // Add function-property SAB bridges one by one
       for (const [prop, fn] of fnProps) {
+<<<<<<< HEAD
         await injectFn(ctx, fn, `globalThis[${JSON.stringify(key)}][${JSON.stringify(prop)}]`)
+=======
+        await injectFn(
+          ctx,
+          fn,
+          `globalThis[${JSON.stringify(key)}][${JSON.stringify(prop)}]`,
+          packHostArgsRef,
+          maxOutputSize,
+          deadlineMs,
+          pendingWakeups
+        )
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
       }
       continue
     }
@@ -218,33 +300,74 @@ async function injectGlobals(
 async function injectFn(
   ctx: ivm.Context,
   fn: (...a: unknown[]) => unknown,
+<<<<<<< HEAD
   target: string
+=======
+  target: string,
+  packHostArgsRef: SandboxRuntimeRefs['packHostArgsRef'],
+  maxOutputSize: number,
+  deadlineMs: number,
+  pendingWakeups: Array<() => void>
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 ): Promise<void> {
   const sab = new SharedArrayBuffer(4)
   const signal = new Int32Array(sab)
   const pending: { result: { ok: boolean; v?: unknown; e?: string } | null } = { result: null }
+  let aborted = false
+
+  pendingWakeups.push(() => {
+    aborted = true
+    if (pending.result === null) {
+      pending.result = { ok: false, e: 'Sandbox execution timed out' }
+    }
+    Atomics.store(signal, 0, 1)
+    Atomics.notify(signal, 0)
+  })
 
   const startCb = new ivm.Callback(
+<<<<<<< HEAD
     (...args: unknown[]) => {
+=======
+    (argsJson: unknown) => {
+      if (aborted) {
+        pending.result = { ok: false, e: 'Sandbox execution timed out' }
+        Atomics.store(signal, 0, 1)
+        Atomics.notify(signal, 0)
+        return
+      }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
       try {
         const ret = fn(...args)
         const p = ret instanceof Promise ? ret : Promise.resolve(ret)
         p.then(
           (v) => {
+            if (aborted) return
             pending.result = { ok: true, v }
             Atomics.store(signal, 0, 1)
             Atomics.notify(signal, 0)
           },
           (e: unknown) => {
+<<<<<<< HEAD
             const err = e as any
             pending.result = { ok: false, e: err?.message ?? String(err) }
+=======
+            if (aborted) return
+            const message = e instanceof Error ? e.message : String(e)
+            pending.result = { ok: false, e: message }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
             Atomics.store(signal, 0, 1)
             Atomics.notify(signal, 0)
           }
         )
       } catch (e) {
+<<<<<<< HEAD
         const err = e as any
         pending.result = { ok: false, e: err?.message ?? String(err) }
+=======
+        if (aborted) return
+        const message = e instanceof Error ? e.message : String(e)
+        pending.result = { ok: false, e: message }
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
         Atomics.store(signal, 0, 1)
         Atomics.notify(signal, 0)
       }
@@ -253,22 +376,38 @@ async function injectFn(
   )
 
   const getResultCb = new ivm.Callback(() => {
-    const r = pending.result!
+    const r = pending.result ?? { ok: false, e: 'Sandbox execution timed out' }
     pending.result = null
     Atomics.store(signal, 0, 0)
     return new ivm.ExternalCopy(r).copyInto()
   })
 
   await ctx.evalClosure(
+<<<<<<< HEAD
     `const _s=$0,_sig=new Int32Array(_s),_start=$1,_get=$2
      ${target} = function(...a) {
        _start(...a)
        Atomics.wait(_sig, 0, 0)
+=======
+    `const _s=$0,_sig=new Int32Array(_s),_start=$1,_get=$2,_pack=$3,_deadline=$4,_wait=Atomics.wait,_now=Date.now,_Error=Error
+     ${target} = function(...a) {
+       const remaining = _deadline - _now()
+       if (remaining <= 0) throw new _Error('Execution timed out')
+       const packed = _pack(a)
+       if (!packed.ok) throw new _Error(packed.error)
+       _start(packed.json)
+       const status = _wait(_sig, 0, 0, remaining)
+       if (status === 'timed-out') throw new _Error('Execution timed out')
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
        const r = _get()
        if (!r.ok) throw new Error(r.e)
        return r.v
      }`,
+<<<<<<< HEAD
     [new ivm.ExternalCopy(sab).copyInto(), startCb, getResultCb]
+=======
+    [new ivm.ExternalCopy(sab).copyInto(), startCb, getResultCb, packHostArgsRef.derefInto(), deadlineMs]
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
   )
 }
 

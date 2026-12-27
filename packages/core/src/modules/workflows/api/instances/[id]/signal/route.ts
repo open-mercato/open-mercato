@@ -1,9 +1,13 @@
+<<<<<<< HEAD
+=======
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { z } from 'zod'
 import { sendSignal } from '../../../../lib/signal-handler'
 import {
@@ -12,6 +16,7 @@ import {
 } from '../../../../lib/signal-refusal'
 import {
   workflowsTag,
+  workflowUuidPathSchema,
   sendSignalRequestSchema,
   sendSignalResponseSchema,
   workflowErrorSchema,
@@ -42,13 +47,14 @@ interface RouteContext {
  *
  * Send signal to workflow instance
  */
-export async function POST(request: NextRequest, context: RouteContext) {
+export async function POST(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
 
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -56,7 +62,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -84,7 +90,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
 
-    const body = await request.json()
+    const body = await readJsonSafe(request)
 
     const input = sendSignalSchema.parse(body)
 
@@ -114,7 +120,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     // Handle Zod validation errors
     if (error.name === 'ZodError') {
       return NextResponse.json(
-        { error: 'Invalid request body', details: error.errors },
+        { error: 'Invalid request body', details: error.issues },
         { status: 400 }
       )
     }
@@ -152,6 +158,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Send signal to workflow instance',
   methods: {
     POST: {
+      pathParams: workflowUuidPathSchema,
       summary: 'Send signal to specific workflow',
       description: 'Sends a signal to a specific workflow instance waiting for a signal. The workflow must be in PAUSED status and waiting for the specified signal.',
       requestBody: {

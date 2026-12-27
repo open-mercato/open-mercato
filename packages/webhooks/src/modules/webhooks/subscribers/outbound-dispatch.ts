@@ -5,7 +5,12 @@ import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/
 import { matchAnyWebhookEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import { getDeclaredEvents } from '@open-mercato/shared/modules/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+<<<<<<< HEAD
 import { createWebhookDelivery } from '../lib/delivery'
+=======
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { createWebhookDelivery, emitWebhookDeliveryEnqueued } from '../lib/delivery'
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 import { enqueueWebhookDelivery } from '../lib/queue'
 import { isWebhookIntegrationEnabled } from '../lib/integration-state'
 import {
@@ -124,34 +129,55 @@ export default async function handler(
 
   if (!matchingWebhooks.length) return
 
-  const integrationEnabledByScope = new Map<string, Promise<boolean>>()
-
-  const resolveIntegrationEnabled = (webhook: WebhookEntity): Promise<boolean> => {
+  const integrationEnabledByScope = new Map<string, boolean>()
+  for (const webhook of matchingWebhooks) {
     const key = integrationScopeKey(webhook.tenantId, webhook.organizationId)
-    let pending = integrationEnabledByScope.get(key)
-    if (!pending) {
-      pending = isWebhookIntegrationEnabled(em, {
-        tenantId: webhook.tenantId,
-        organizationId: webhook.organizationId,
-      })
-      integrationEnabledByScope.set(key, pending)
-    }
-    return pending
+    if (integrationEnabledByScope.has(key)) continue
+    const enabled = await isWebhookIntegrationEnabled(em, {
+      tenantId: webhook.tenantId,
+      organizationId: webhook.organizationId,
+    })
+    integrationEnabledByScope.set(key, enabled)
   }
 
   await Promise.all(
     matchingWebhooks.map(async (webhook) => {
-      if (!(await resolveIntegrationEnabled(webhook))) return
+      const key = integrationScopeKey(webhook.tenantId, webhook.organizationId)
+      if (!integrationEnabledByScope.get(key)) return
 
       const webhookEm = forkOutboundEntityManager(em)
       let createdDeliveryId: string | null = null
       try {
+<<<<<<< HEAD
         const delivery = await createWebhookDelivery({
           em: webhookEm,
           webhook,
           eventId,
           payload,
         })
+=======
+        const deliveryInput = { em: webhookEm, webhook, eventId, payload }
+        let createdNewSignInDelivery = false
+        const delivery = signInAttemptId
+          ? await webhookEm.transactional(async (transaction) => {
+            const messageId = `msg_sign_in_${signInAttemptId}`
+            const scope = { tenantId: webhook.tenantId, organizationId: webhook.organizationId }
+            await transaction.execute('select pg_advisory_xact_lock(hashtextextended(?::text, 0))', [
+              `webhooks:sign-in:${scope.tenantId}:${scope.organizationId}:${webhook.id}:${eventId}:${messageId}`,
+            ])
+            const existing = await findOneWithDecryption(transaction, WebhookDeliveryEntity, {
+              ...scope, webhookId: webhook.id, eventType: eventId, messageId,
+            }, undefined, scope)
+            if (existing) return existing
+            createdNewSignInDelivery = true
+            return createWebhookDelivery({ ...deliveryInput, em: transaction, messageId, emitEvent: false })
+          })
+          : await createWebhookDelivery(deliveryInput)
+        if (createdNewSignInDelivery) {
+          await emitWebhookDeliveryEnqueued(delivery)
+        }
+        if (signInAttemptId && delivery.status !== 'pending') return
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
         createdDeliveryId = delivery.id
 
         await enqueueWebhookDelivery({
@@ -160,6 +186,7 @@ export default async function handler(
           organizationId: delivery.organizationId,
         })
       } catch (error) {
+<<<<<<< HEAD
         if (createdDeliveryId) {
           const failedDelivery = await findOneWithDecryption(
             webhookEm,
@@ -173,15 +200,75 @@ export default async function handler(
             failedDelivery.errorMessage = error instanceof Error ? `Queue enqueue failed: ${error.message}` : 'Queue enqueue failed'
             failedDelivery.nextRetryAt = null
             await webhookEm.flush()
+=======
+        if (signInAttemptId) {
+          const failure = new Error('[internal] Failed to queue a sign-in webhook delivery')
+          try {
+            getTelemetryRuntime()?.reportError(failure, { module: 'webhooks', code: 'webhooks.sign_in_enqueue_failed' })
+          } catch {
+            // best-effort telemetry
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
           }
+          throw failure
         }
         logger.error('Failed to enqueue outbound delivery', {
           webhookId: webhook.id,
+          deliveryId: createdDeliveryId,
           eventId,
           tenantId,
           organizationId: organizationId ?? webhook.organizationId,
           err: error,
         })
+        try {
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'webhooks',
+            code: 'webhooks.outbound_enqueue_failed',
+            attributes: {
+              webhookId: webhook.id,
+              ...(createdDeliveryId ? { deliveryId: createdDeliveryId } : {}),
+            },
+          })
+        } catch {
+          logger.warn('Failed to report outbound delivery enqueue error', {
+            webhookId: webhook.id,
+            deliveryId: createdDeliveryId,
+          })
+        }
+        if (createdDeliveryId) {
+          try {
+            const failedDelivery = await findOneWithDecryption(
+              webhookEm,
+              WebhookDeliveryEntity,
+              { id: createdDeliveryId, tenantId: webhook.tenantId, organizationId: webhook.organizationId },
+              undefined,
+              { tenantId: webhook.tenantId, organizationId: webhook.organizationId },
+            )
+            if (failedDelivery) {
+              failedDelivery.status = 'failed'
+              failedDelivery.errorMessage = error instanceof Error ? `Queue enqueue failed: ${error.message}` : 'Queue enqueue failed'
+              failedDelivery.nextRetryAt = null
+              await webhookEm.flush()
+            }
+          } catch (cleanupError) {
+            logger.error('Failed to mark outbound delivery as failed after enqueue error', {
+              webhookId: webhook.id,
+              deliveryId: createdDeliveryId,
+              eventId,
+              tenantId,
+              organizationId: organizationId ?? webhook.organizationId,
+              err: cleanupError,
+            })
+            try {
+              getTelemetryRuntime()?.reportError(cleanupError, {
+                module: 'webhooks',
+                code: 'webhooks.outbound_enqueue_cleanup_failed',
+                attributes: { webhookId: webhook.id, deliveryId: createdDeliveryId },
+              })
+            } catch {
+              // best-effort telemetry
+            }
+          }
+        }
       }
     }),
   )

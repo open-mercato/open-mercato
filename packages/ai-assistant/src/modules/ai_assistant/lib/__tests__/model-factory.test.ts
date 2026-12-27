@@ -95,17 +95,17 @@ function makeMultiProviderRegistry(
       if (order && order.length > 0) {
         for (const id of order) {
           const found = providers.find((p) => p.id === id)
-          if (found && found.isConfigured()) return found
+          if (found && found.isConfigured(options?.env)) return found
         }
         const listed = new Set(order)
         for (const provider of providers) {
           if (listed.has(provider.id)) continue
-          if (provider.isConfigured()) return provider
+          if (provider.isConfigured(options?.env)) return provider
         }
         return null
       }
       for (const provider of providers) {
-        if (provider.isConfigured()) return provider
+        if (provider.isConfigured(options?.env)) return provider
       }
       return null
     },
@@ -1232,18 +1232,18 @@ describe('Phase 4a — tenantOverride, requestOverride, allowRuntimeOverride (re
       expect(resolution.allowlistFallback).toBeUndefined()
     })
 
-    it('treats an empty tenant model list as "no models permitted" and falls back to provider default', () => {
+    it('treats an empty tenant model list as "no models permitted" and fails closed (AI-09)', () => {
       const provider = makeProvider({ id: 'openai', defaultModel: 'gpt-5-mini' })
       const factory = createModelFactory(fakeContainer, makeFactoryDeps(provider))
-      const resolution = factory.resolveModel({
-        callerOverride: 'gpt-4o',
-        tenantAllowlist: {
-          allowedProviders: null,
-          allowedModelsByProvider: { openai: [] },
-        },
-      })
-      expect(resolution.modelId).toBe('gpt-5-mini')
-      expect(resolution.allowlistFallback).toBeDefined()
+      expect(() =>
+        factory.resolveModel({
+          callerOverride: 'gpt-4o',
+          tenantAllowlist: {
+            allowedProviders: null,
+            allowedModelsByProvider: { openai: [] },
+          },
+        }),
+      ).toThrow(AiModelFactoryError)
     })
 
     it('clipping is the intersection of env and tenant — env stays the outer constraint', () => {
@@ -1498,5 +1498,82 @@ describe('parseTierModel', () => {
       providerHint: 'anthropic',
       modelId: 'claude',
     })
+  })
+})
+
+describe('createModelFactory — fail-closed allowlist enforcement (AI-09)', () => {
+  it('throws AiModelFactoryError(allowlist_no_allowed_model) when allowed provider is unconfigured and only disallowed provider is configured', () => {
+    const { registry } = makeMultiProviderRegistry([
+      makeProvider({ id: 'openai', defaultModel: 'gpt-5-mini', isConfigured: (e) => Boolean(e?.OPENAI_API_KEY) }),
+      makeProvider({ id: 'anthropic', defaultModel: 'claude-haiku-4-5', isConfigured: (e) => Boolean(e?.ANTHROPIC_API_KEY) }),
+    ])
+    const factory = createModelFactory(fakeContainer, {
+      registry,
+      env: {
+        OPENAI_API_KEY: 'sk-openai',
+        OM_AI_AVAILABLE_PROVIDERS: 'anthropic',
+      },
+    })
+
+    expect(() => factory.resolveModel({})).toThrow(AiModelFactoryError)
+    try {
+      factory.resolveModel({})
+    } catch (error) {
+      expect(error).toBeInstanceOf(AiModelFactoryError)
+      expect((error as AiModelFactoryError).code).toBe('allowlist_no_allowed_model')
+    }
+  })
+
+  it('throws AiModelFactoryError(allowlist_no_allowed_model) when tenant allowlist permits zero providers or zero models for the provider', () => {
+    const { registry } = makeMultiProviderRegistry([
+      makeProvider({ id: 'openai', defaultModel: 'gpt-5-mini' }),
+    ])
+    const factory = createModelFactory(fakeContainer, {
+      registry,
+      env: { OPENAI_API_KEY: 'sk-openai' },
+    })
+
+    expect(() => factory.resolveModel({
+      tenantAllowlist: { allowedProviders: [], allowedModelsByProvider: null },
+    })).toThrow(AiModelFactoryError)
+
+    expect(() => factory.resolveModel({
+      tenantAllowlist: { allowedProviders: ['openai'], allowedModelsByProvider: { openai: [] } },
+    })).toThrow(AiModelFactoryError)
+  })
+
+  it('forwards custom deps.env into pickAllowedProvider instead of consulting process.env', () => {
+    const prevAnthropic = process.env.ANTHROPIC_API_KEY
+    delete process.env.ANTHROPIC_API_KEY
+    try {
+      const { registry } = makeMultiProviderRegistry([
+        makeProvider({
+          id: 'openai',
+          defaultModel: 'gpt-5-mini',
+          isConfigured: (e) => Boolean(e?.OPENAI_API_KEY),
+          resolveApiKey: (e) => (e?.OPENAI_API_KEY ? String(e.OPENAI_API_KEY) : null),
+        }),
+        makeProvider({
+          id: 'anthropic',
+          defaultModel: 'claude-haiku-4-5',
+          isConfigured: (e) => Boolean(e?.ANTHROPIC_API_KEY),
+          resolveApiKey: (e) => (e?.ANTHROPIC_API_KEY ? String(e.ANTHROPIC_API_KEY) : null),
+        }),
+      ])
+      const factory = createModelFactory(fakeContainer, {
+        registry,
+        env: {
+          OPENAI_API_KEY: 'sk-openai',
+          ANTHROPIC_API_KEY: 'sk-anthropic-from-deps-env',
+          OM_AI_PROVIDER: 'openai',
+          OM_AI_AVAILABLE_PROVIDERS: 'anthropic',
+        },
+      })
+      const resolution = factory.resolveModel({})
+      expect(resolution.providerId).toBe('anthropic')
+      expect(resolution.source).toBe('allowlist_fallback')
+    } finally {
+      if (prevAnthropic !== undefined) process.env.ANTHROPIC_API_KEY = prevAnthropic
+    }
   })
 })

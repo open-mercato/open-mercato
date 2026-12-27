@@ -69,7 +69,7 @@ const routes = [
     succeed: () => mockFindOne.mockResolvedValue({ id: scheduleId }),
     successBody: { items: [], total: 0, page: 1, pageSize: 20 },
     call: () => getExecutions(
-      new NextRequest(`http://localhost/api/scheduler/jobs/${scheduleId}/executions`),
+      new NextRequest(`http://localhost/api/scheduler/jobs/${scheduleId}/executions?view=queue`),
       { params: { id: scheduleId } },
     ),
   },
@@ -88,9 +88,9 @@ const routes = [
     successBody: {
       id: 'job-1',
       state: 'completed',
-      data: { tenantId: 'tenant-1', organizationId: 'org-1', payload: { scheduleId } },
-      returnvalue: { complete: true },
-      logs: ['completed successfully'],
+      data: {},
+      returnvalue: null,
+      logs: [],
     },
     call: () => getQueueJob(
       new NextRequest('http://localhost/api/scheduler/queue-jobs/job-1?queue=scheduler-execution'),

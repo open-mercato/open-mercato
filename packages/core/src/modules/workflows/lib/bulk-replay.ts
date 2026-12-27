@@ -108,7 +108,8 @@ export function canApplyBulkReplay(
 async function retryInstance(
   em: EntityManager,
   container: AwilixContainer,
-  instance: WorkflowInstance
+  instance: WorkflowInstance,
+  userId?: string | null,
 ): Promise<boolean> {
   const applyRetry = (writeEm: EntityManager) =>
     reopenWorkflowInstance(writeEm, instance, {
@@ -138,7 +139,12 @@ async function retryInstance(
     await applyRetry(em)
   }
 
-  await workflowExecutor.executeWorkflow(em, container, instance.id)
+  await workflowExecutor.executeWorkflow(
+    em,
+    container,
+    instance.id,
+    userId ? { userId } : undefined,
+  )
   return true
 }
 
@@ -173,12 +179,20 @@ export async function runBulkReplay(params: {
   let failedCount = 0
 
   for (const [index, instanceId] of ids.entries()) {
+    // Isolate each instance on its own forked EntityManager identity map so a
+    // 1,000-instance batch cannot leak entity graphs or flush dirty state from
+    // a failed iteration into subsequent instances.
+    const iterEm =
+      typeof (em as { fork?: unknown }).fork === 'function'
+        ? em.fork({ clear: true })
+        : em
     try {
       // Re-read under the caller's tenant + organization on every iteration:
       // an id that belongs to another tenant resolves to nothing and is
       // skipped, never acted on.
-      const instance = await em.findOne(WorkflowInstance, {
+      const instance = await iterEm.findOne(WorkflowInstance, {
         id: instanceId,
+        deletedAt: null,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
       })
@@ -189,13 +203,13 @@ export async function runBulkReplay(params: {
       if (!instance || awaitingAgentReview || !canApplyBulkReplay(action, instance.status, instance.outcome ?? null, instance.metadata ?? null)) {
         skippedCount += 1
       } else if (action === 'retry') {
-        if (await retryInstance(em, container, instance)) {
+        if (await retryInstance(iterEm, container, instance, scope.userId)) {
           affectedCount += 1
         } else {
           skippedCount += 1
         }
       } else {
-        await workflowExecutor.completeWorkflow(em, container, instance.id, 'CANCELLED')
+        await workflowExecutor.completeWorkflow(iterEm, container, instance.id, 'CANCELLED')
         affectedCount += 1
       }
     } catch (error) {
@@ -210,6 +224,10 @@ export async function runBulkReplay(params: {
         failedCount += 1
         logger.error('Bulk replay failed for instance', { instanceId, action, err: error })
         reportErrorSafely(error, { module: 'workflows', code: 'workflows.bulk_replay.instance_failed' })
+      }
+    } finally {
+      if (iterEm === em && typeof (em as { clear?: unknown }).clear === 'function') {
+        em.clear()
       }
     }
 

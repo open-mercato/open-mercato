@@ -1,6 +1,7 @@
 import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   getActiveSchedulerTriggerProvider,
   resolveSchedulerTriggerProviderForOperations,
@@ -89,6 +90,67 @@ export async function openCompatBullmqQueue(queueName = 'scheduler-execution'): 
   })) as unknown as CompatBullQueue
 }
 
+<<<<<<< HEAD
+=======
+const ACTIVE_JOB_READ_TIMEOUT = Symbol('scheduler.active_job_read_timeout')
+
+/**
+ * Inspects BullMQ state for running broker jobs.
+ *
+ * Returns `null` when Redis is unreachable or times out so callers keep rows
+ * as `running` instead of falsely marking them `execution_result_unknown`.
+ */
+export async function readActiveSchedulerQueueJobs(jobIds: string[]): Promise<Set<string> | null> {
+  let connection: Redis | undefined
+  let queue: Queue | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const [{ Queue }, { default: Redis }] = await Promise.all([import('bullmq'), import('ioredis')])
+    connection = new Redis({
+      ...resolveQueueRedisConnection(),
+      lazyConnect: true,
+      retryStrategy: () => null,
+      disconnectTimeout: 0,
+    })
+    queue = new Queue('scheduler-execution', bullMQOptions({ connection, skipMetasUpdate: true }))
+    queue.on('error', () => undefined)
+    const getState = queue.getJobState.bind(queue)
+    const read = Promise.all(jobIds.map(async (id) => {
+      return await getState(id) === 'active' ? id : null
+    }))
+    // Prevent unhandledRejection when deadline wins and connection.disconnect() rejects in-flight reads.
+    void read.catch(() => undefined)
+    const deadline = new Promise<typeof ACTIVE_JOB_READ_TIMEOUT>((resolve) => {
+      timer = setTimeout(() => resolve(ACTIVE_JOB_READ_TIMEOUT), 1_500)
+    })
+    const active = await Promise.race([read, deadline])
+    if (active === ACTIVE_JOB_READ_TIMEOUT) {
+      const timeoutError = new Error('[internal] Timed out reading active BullMQ scheduler jobs')
+      logger.warn('Timed out reading active BullMQ scheduler jobs', { count: jobIds.length })
+      reportTelemetryError(timeoutError, {
+        module: 'scheduler',
+        code: 'scheduler.broker_state_read_failed',
+        attributes: { timedOut: true, jobCount: jobIds.length },
+      })
+      return null
+    }
+    return new Set(active.filter((id): id is string => id !== null))
+  } catch (error) {
+    logger.warn('Failed to read active BullMQ scheduler jobs', { count: jobIds.length, err: error })
+    reportTelemetryError(error, {
+      module: 'scheduler',
+      code: 'scheduler.broker_state_read_failed',
+      attributes: { timedOut: false, jobCount: jobIds.length },
+    })
+    return null
+  } finally {
+    clearTimeout(timer)
+    connection?.disconnect()
+    void queue?.close().catch(() => undefined)
+  }
+}
+
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 export async function readTriggerProviderNextRun(
   scheduleId: string,
   timeoutMs: number,
@@ -134,6 +196,7 @@ export async function readTriggerProviderNextRun(
       })
     }
   })()
+  void read.catch(() => undefined)
 
   try {
     return await Promise.race([read, deadline])
@@ -160,12 +223,13 @@ export async function listScheduleExecutions(options: {
 
   const queue = await openCompatBullmqQueue('scheduler-execution')
   try {
+    const scanEnd = Math.min(500, Math.max(options.limit * 10, 100)) - 1
     const [completed, failed, active, waiting, delayed] = await Promise.all([
-      queue.getCompleted?.(0, options.limit - 1) ?? [],
-      queue.getFailed?.(0, options.limit - 1) ?? [],
-      queue.getActive?.(0, options.limit - 1) ?? [],
-      queue.getWaiting?.(0, options.limit - 1) ?? [],
-      queue.getDelayed?.(0, options.limit - 1) ?? [],
+      queue.getCompleted?.(0, scanEnd) ?? [],
+      queue.getFailed?.(0, scanEnd) ?? [],
+      queue.getActive?.(0, scanEnd) ?? [],
+      queue.getWaiting?.(0, scanEnd) ?? [],
+      queue.getDelayed?.(0, scanEnd) ?? [],
     ])
 
     const allJobs = [...completed, ...failed, ...active, ...waiting, ...delayed]
@@ -181,6 +245,7 @@ export async function listScheduleExecutions(options: {
         const data = job.data as BullJobData | undefined
         return data?.payload?.scheduleId === options.scheduleId || data?.scheduleId === options.scheduleId
       })
+      .sort((a, b) => (b.processedOn ?? b.timestamp ?? 0) - (a.processedOn ?? a.timestamp ?? 0))
       .slice(0, options.limit)
 
     const jobsWithState = await Promise.all(

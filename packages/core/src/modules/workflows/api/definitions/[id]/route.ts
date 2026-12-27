@@ -1,3 +1,6 @@
+import { reportErrorSafely } from '../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Workflow Definition Detail API
  *
@@ -12,13 +15,12 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowDefinition } from '../../../data/entities'
 import {
-  updateWorkflowDefinitionInputSchema,
-  updateWorkflowDefinitionInputCheckedSchema,
+  updateWorkflowDefinitionWriteSchema,
 } from '../../../data/validators'
 import { serializeWorkflowDefinition, serializeCodeWorkflowDefinition } from '../serialize'
 import {
@@ -54,8 +56,9 @@ registerOptimisticLockReaderIfAbsent({
 })
 
 export const metadata = {
-  requireAuth: true,
-  requireFeatures: ['workflows.definitions.view'],
+  GET: { requireAuth: true, requireFeatures: ['workflows.definitions.view'] },
+  PUT: { requireAuth: true, requireFeatures: ['workflows.definitions.edit'] },
+  DELETE: { requireAuth: true, requireFeatures: ['workflows.definitions.delete'] },
 }
 
 interface RouteContext {
@@ -78,13 +81,14 @@ function bindDefinitionTarget(id: string): NonNullable<CommandRuntimeContext['be
  */
 export async function GET(
   request: NextRequest,
-  context: RouteContext
+  context: RouteContext & WorkflowRouteAuth
 ) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id) && !params.id.startsWith('code:')) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -109,12 +113,38 @@ export async function GET(
       })
     }
 
+<<<<<<< HEAD
     const definition = await em.findOne(WorkflowDefinition, {
       id: params.id,
       tenantId,
       ...orgFilter.where,
       deletedAt: null,
     })
+=======
+    const tenantScope = resolveDetailTenantScope(
+      {
+        id: params.id,
+        ...orgFilter.where,
+        deletedAt: null,
+      },
+      auth,
+    )
+    if (!tenantScope.allowed) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate('workflows.errors.definitionNotFound', 'Workflow definition not found') },
+        { status: 404 },
+      )
+    }
+
+    const definition = await findOneWithDecryption(
+      em,
+      WorkflowDefinition,
+      tenantScope.where,
+      undefined,
+      { tenantId: auth.tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null },
+    )
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
     if (!definition) {
       // Instances started from an unpersisted code definition store the
@@ -138,6 +168,7 @@ export async function GET(
     return NextResponse.json({ data: serializeWorkflowDefinition(definition) })
   } catch (error) {
     logger.error('Error getting workflow definition', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_[id].get' })
     return NextResponse.json(
       { error: 'Failed to get workflow definition' },
       { status: 500 }
@@ -165,12 +196,13 @@ function isWriteScopeRejected(
  */
 export async function PUT(
   request: NextRequest,
-  context: RouteContext
+  context: RouteContext & WorkflowRouteAuth
 ) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id) && !params.id.startsWith('code:')) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -178,7 +210,7 @@ export async function PUT(
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
     const customized = params.id.startsWith('code:')
     if (isWriteScopeRejected(scope, tenantId, organizationId)) {
       const { translate } = await resolveTranslations()
@@ -203,7 +235,7 @@ export async function PUT(
       )
     }
 
-    const input = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, await request.json())
+    const input = await parseDefinitionMutation(updateWorkflowDefinitionWriteSchema, await readJsonSafe(request))
 
     if (!tenantId || !organizationId) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
@@ -297,12 +329,13 @@ export async function PUT(
  */
 export async function DELETE(
   request: NextRequest,
-  context: RouteContext
+  context: RouteContext & WorkflowRouteAuth
 ) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id) && !params.id.startsWith('code:')) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -310,7 +343,7 @@ export async function DELETE(
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
     const customized = params.id.startsWith('code:')
     if (isWriteScopeRejected(scope, tenantId, organizationId)) {
       const { translate } = await resolveTranslations()
@@ -477,13 +510,13 @@ export const openApi = {
     },
     PUT: {
       summary: 'Update workflow definition',
-      description: 'Update an existing workflow definition. Supports partial updates - only provided fields will be updated.',
+      description: 'Update only the supplied fields. Additional metadata.editor fields share a 64 KiB UTF-8 JSON limit. Samples, annotations and fixtures have separate limits.',
       tags: ['Workflows'],
       pathParams: z.object({
         id: z.string().uuid(),
       }),
       requestBody: {
-        schema: updateWorkflowDefinitionInputSchema,
+        schema: updateWorkflowDefinitionWriteSchema,
         example: {
           definition: {
             steps: [

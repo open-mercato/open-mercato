@@ -165,8 +165,9 @@ export async function executeAction(
       result = await executeByType(freshAction, ctx)
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
     const statusCode = err instanceof ExecutionError ? err.statusCode : 500
+    const message = err instanceof ExecutionError && statusCode < 500 ? err.message : 'Action execution failed'
+    if (statusCode >= 500) getTelemetryRuntime()?.reportError(err, { module: 'inbox_ops', code: 'inbox_ops.execution_failed' })
 
     freshAction.status = 'failed'
     freshAction.executionError = message
@@ -309,7 +310,7 @@ export async function tryRejectAction(
   const freshAction = await findOneWithDecryption(
     em,
     InboxProposalAction,
-    { id: action.id, deletedAt: null },
+    { id: action.id, tenantId: ctx.tenantId, organizationId: ctx.organizationId, deletedAt: null },
     undefined,
     { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
   )
@@ -411,7 +412,7 @@ export async function acceptAllActions(
     }
   }
 
-  return { results, stoppedOnFailure, skipped, untouched: actions.length - results.length }
+  return { results, stoppedOnFailure, skipped, untouched: actions.length - results.length - skipped.length }
 }
 
 /**
@@ -543,6 +544,11 @@ async function resolveUnknownContactDiscrepanciesInProposal(
 
 export async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<string[]> {
   const requiredFeatures = getRequiredFeaturesForAction(action)
+  if (requiredFeatures.length === 0) {
+    const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
+    const registered = getInboxAction(action.actionType)
+    if (registered?.requiredFeature) requiredFeatures.push(registered.requiredFeature)
+  }
   if (requiredFeatures.length === 0 || requiredFeatures.some((feature) => !feature || feature.trim().length === 0)) {
     throw new ExecutionError(
       `No required feature is mapped for action type "${action.actionType}"; refusing to execute`,
@@ -608,9 +614,13 @@ async function claimActionForExecution(
       deletedAt: null, status: 'executed', executionError: action.executionError, createdEntityId: action.createdEntityId,
       ...(action.executionError === RECONCILING && { updatedAt: { $lt: staleBefore } }),
     }, { status: 'processing', updatedAt: new Date() })
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/lib/executionEngine.ts
     return claimed ? 'executed' : null
   }
   if (action.status === 'processing' && isDocument) {
+=======
+  } else if (action.status === 'processing') {
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/lib/executionEngine.ts
     // A linked form owns the reservation until it supplies a receipt or releases
     // after a definite refusal. Its draft timestamp is not an execution lease.
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
@@ -620,8 +630,20 @@ async function claimActionForExecution(
       { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE }, scope,
     )
     if (!current || current.metadata?.externalReservation) return null
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/lib/executionEngine.ts
     const claimed = await em.nativeUpdate(InboxProposalAction, {
       id: action.id, proposalId: action.proposalId, tenantId: ctx.tenantId, organizationId: ctx.organizationId,
+=======
+    if (!isDocument) {
+      await transaction.nativeUpdate(InboxProposalAction, {
+        id: action.id, proposalId: action.proposalId, ...scope,
+        deletedAt: null, status: 'processing', updatedAt: { $lt: staleBefore },
+      }, { status: 'failed', updatedAt: new Date(), executionError: 'Review interrupted execution before retrying' })
+      return null
+    }
+    claimed = await transaction.nativeUpdate(InboxProposalAction, {
+      id: action.id, proposalId: action.proposalId, ...scope,
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/lib/executionEngine.ts
       deletedAt: null, status: 'processing', updatedAt: { $lt: staleBefore },
     }, { updatedAt: new Date() })
     return claimed ? 'processing' : null
@@ -635,9 +657,19 @@ async function claimActionForExecution(
       {
         id: action.id,
         proposalId: action.proposalId,
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/lib/executionEngine.ts
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
         status: candidateStatus,
+=======
+        ...scope,
+        status: { $in: ACTION_EXECUTABLE_STATUSES },
+        // A JS Date retains the millisecond of a PostgreSQL timestamptz.
+        // Match only that version while the status is still claimable.
+        ...(action.updatedAt && {
+          updatedAt: { $gte: action.updatedAt, $lt: new Date(action.updatedAt.getTime() + 1) },
+        }),
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415)):packages/inbox-ops/src/modules/inbox_ops/lib/executionEngine.ts
         deletedAt: null,
       },
       { status: 'processing', updatedAt: new Date() },
@@ -769,9 +801,10 @@ const COMPANY_CONTACT_FEATURE = 'customers.companies.manage'
 function getRequiredFeaturesForAction(action: InboxProposalAction): string[] {
   const baseFeature = REQUIRED_FEATURES_MAP[action.actionType]
   const baseFeatures = baseFeature ? [baseFeature] : []
-  if (action.actionType !== 'create_contact') return baseFeatures
+  if (action.actionType !== 'create_contact' && action.actionType !== 'link_contact') return baseFeatures
 
   const rawPayload = (action.payload as Record<string, unknown> | null) ?? {}
-  const { type } = normalizeCommonPayloadFields(rawPayload, action.actionType)
+  const normalized = normalizeCommonPayloadFields(rawPayload, action.actionType)
+  const type = action.actionType === 'link_contact' ? normalized.contactType : normalized.type
   return type === 'company' ? [COMPANY_CONTACT_FEATURE] : baseFeatures
 }

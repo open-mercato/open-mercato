@@ -20,7 +20,7 @@ const mockLoadAllModuleTools = jest.fn(async () => undefined)
 const mockRegistryTools = new Map<string, RegistryTool>()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => ({})),
+  createRequestContainer: jest.fn(async () => ({ dispose: jest.fn() })),
   getDiRegistrars: jest.fn(() => []),
 }))
 

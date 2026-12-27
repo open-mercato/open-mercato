@@ -3,7 +3,7 @@ import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { interpolateVariables, type executeActivities } from '../activity-executor'
 import * as stepHandler from '../step-handler'
-import { WorkflowEvent } from '../../data/entities'
+import { WorkflowEvent, UserTask } from '../../data/entities'
 import { workflowsConfig } from '../../workflows'
 import { decideTaskVisibility, type BackofficeTaskPrincipal, type TaskFacts } from '../task-visibility'
 import type {
@@ -11,7 +11,6 @@ import type {
   WorkflowInstance,
   WorkflowBranchInstance,
   StepInstance,
-  UserTask,
 } from '../../data/entities'
 
 const mockExecuteActivities = jest.fn<typeof executeActivities>()
@@ -881,9 +880,9 @@ describe('Step Handler (Unit Tests)', () => {
       )
 
       // Verify user task was created with correct properties
-      // Calls: step instance, event, user task, event
-      expect(mockEm.create).toHaveBeenCalledTimes(4)
-      const userTaskCall = (mockEm.create as jest.Mock).mock.calls[2] as [string, any] // Third call is user task
+      const taskCalls = (mockEm.create as jest.Mock).mock.calls.filter(([entity]) => entity === UserTask)
+      expect(taskCalls).toHaveLength(1)
+      const [userTaskCall] = taskCalls
       expect(userTaskCall[1].formSchema).toBeDefined()
       expect(userTaskCall[1].assignedTo).toBe('manager@example.com')
       expect(userTaskCall[1].dueDate).toBeDefined()
@@ -1025,7 +1024,7 @@ describe('Step Handler (Unit Tests)', () => {
 
       expect(result.status).toBe('FAILED')
       expect(result.error).toContain('sometime next week')
-      expect((mockEm.create as jest.Mock).mock.calls).toHaveLength(2)
+      expect((mockEm.create as jest.Mock).mock.calls.some(([entity]) => entity === UserTask)).toBe(false)
     })
   })
 

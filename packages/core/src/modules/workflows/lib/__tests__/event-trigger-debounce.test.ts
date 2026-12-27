@@ -80,6 +80,8 @@ function codeWorkflow(
 function fakeEntityManager(runningInstances = 0): EntityManager {
   const em = {
     count: jest.fn().mockResolvedValue(runningInstances),
+    execute: jest.fn(),
+    transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(em)),
     fork: jest.fn(() => em),
   }
   return em as unknown as EntityManager
@@ -199,6 +201,13 @@ describe('processEventTriggers — trigger debounceMs (#5922)', () => {
     expect(otherNumericEntity).toEqual({ triggered: 1, skipped: 0 })
     expect(sameNumericEntity).toEqual({ triggered: 0, skipped: 1 })
     expect(mockStartWorkflow).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops recursive chains and refuses reserved keys in event payloads', async () => {
+    registerCodeWorkflowEntries([codeWorkflow('sales.order-followup', {})])
+    expect(await emitEvent({ _workflow: { depth: 8 } })).toEqual({ triggered: 0, skipped: 1 })
+    expect((await emitEvent({ __park: true })).triggered).toBe(0)
+    expect(mockStartWorkflow).not.toHaveBeenCalled()
   })
 
   it('reopens the window when the concurrency limit blocked the start', async () => {

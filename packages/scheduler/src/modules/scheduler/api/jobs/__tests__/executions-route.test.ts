@@ -79,6 +79,7 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
     expect(findOneMock).toHaveBeenCalledWith(expect.anything(), { id: scheduleId, deletedAt: null })
   })
 
+<<<<<<< HEAD
   const redisUrl = process.env.QUEUE_TEST_REDIS_URL
   const itWithRedis = redisUrl ? it : it.skip
   itWithRedis('preserves completed and failed manual triggers with PostgreSQL timing and BullMQ execution', async () => {
@@ -89,9 +90,120 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
       REDIS_KEY_PREFIX: `scheduler-executions-${randomUUID()}`,
       QUEUE_STRATEGY: 'async',
       OM_SCHEDULER_TRIGGER_PROVIDER: 'open-mercato/postgres',
+=======
+  it('pages scoped durable history and keeps the total independent of the items returned', async () => {
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    executeMock.mockResolvedValue([{ items: [], total: '11' }])
+    const response = await GET(
+      request(scheduleId, '?view=durable&page=3&pageSize=10'),
+      { params: { id: scheduleId } },
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 11, page: 3, pageSize: 10, logsAvailable: false })
+    expect(executeMock).toHaveBeenCalledWith(expect.stringContaining('order by started_at desc, sort_id desc limit ? offset ?'), [
+      scheduleId, 'organization', tenantId, organizationId,
+      scheduleId, 'organization', tenantId, organizationId, '30 days', 10, 20,
+    ])
+    expect(mockGetActiveProvider).not.toHaveBeenCalled()
+    expect(mockGetFailed).not.toHaveBeenCalled()
+  })
+
+  it.each(['open-mercato/postgres', 'open-mercato/bullmq'])('uses durable history by default for %s timing with an async execution queue', async (providerId) => {
+    mockResolveSelection.mockReturnValue({ providerId })
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    executeMock.mockResolvedValue([{ items: [], total: '12' }])
+
+    const response = await GET(request(scheduleId, '?page=2&pageSize=10'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 12, page: 2, pageSize: 10, logsAvailable: false })
+    expect(mockGetActiveProvider).not.toHaveBeenCalled()
+    expect(mockGetFailed).not.toHaveBeenCalled()
+  })
+
+  it('offers explicit provider samples without disclosing raw failures to viewers', async () => {
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    const timestamp = Date.parse('2026-12-11T10:00:00Z')
+    const failedState = jest.fn(async () => 'failed')
+    const scrubbedState = jest.fn(async () => 'completed')
+    mockGetCompleted.mockResolvedValue([{
+      id: `repeat:schedule-${scheduleId}:${timestamp}`,
+      data: {},
+      timestamp,
+      getState: scrubbedState,
+    }])
+    mockGetFailed.mockResolvedValue([
+      {
+        id: 'legacy-failure',
+        data: { payload: { scheduleId, triggerType: 'manual', triggeredByUserId: userId } },
+        processedOn: timestamp + 500,
+        finishedOn: timestamp + 1000,
+        getState: failedState,
+        failedReason: 'Previous failed execution',
+        stacktrace: ['Failure stack'],
+        attemptsMade: 2,
+      },
+      { id: 'another-schedule', data: { scheduleId: tenantId }, getState: failedState },
+    ])
+    mockGetActive.mockResolvedValue([{
+      id: 'legacy-active',
+      data: { scheduleId },
+      processedOn: timestamp + 2000,
+      getState: async () => 'active',
+    }])
+    mockGetWaiting.mockResolvedValue([{
+      id: 'legacy-waiting',
+      data: { scheduleId },
+      timestamp: timestamp + 3000,
+      getState: async () => 'waiting',
+    }])
+
+    const response = await GET(request(scheduleId, '?view=queue&page=2&pageSize=10'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      items: [
+        expect.objectContaining({ id: 'legacy-waiting', scheduleId, status: 'waiting', finishedAt: null, result: null }),
+        expect.objectContaining({ id: 'legacy-active', scheduleId, status: 'running', finishedAt: null, result: null }),
+        expect.objectContaining({
+          id: 'legacy-failure', scheduleId, status: 'failed', triggerType: 'manual', triggeredByUserId: userId,
+          errorMessage: null, errorStack: null, durationMs: 500, attemptsMade: 2,
+        }),
+      ],
+      total: 3,
+      page: 1,
+      pageSize: 10,
+      logsAvailable: false,
+    })
+    expect(mockGetFailed).toHaveBeenCalledWith(0, 99)
+    expect(failedState).toHaveBeenCalledTimes(1)
+    expect(scrubbedState).not.toHaveBeenCalled()
+    expect(mockClose).toHaveBeenCalledTimes(1)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the existing trigger-provider hook and its execution DTO', async () => {
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+    const providerItem = {
+      id: 'provider-record',
+      scheduleId,
+      startedAt: '2026-12-11T10:00:00.000Z',
+      finishedAt: '2026-12-11T10:00:01.000Z',
+      status: 'completed',
+      triggerType: 'scheduled',
+      triggeredByUserId: null,
+      errorMessage: null,
+      errorStack: null,
+      durationMs: 1000,
+      queueJobId: 'provider-job',
+      queueName: 'provider-queue',
+      attemptsMade: 1,
+      result: { reference: 'provider-result' },
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
     }
     delete process.env.QUEUE_ROUTES
 
+<<<<<<< HEAD
     const options = bullMQOptions({ connection: resolveQueueRedisConnection() })
     const queueName = 'scheduler-execution'
     const queue = new Queue(queueName, options)
@@ -117,6 +229,16 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
         selectedOrganizationId: organizationId,
         organizationIds: [organizationId],
       } as CommandRuntimeContext
+=======
+    const response = await GET(request(scheduleId, '?view=queue&pageSize=7'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(mockListExecutions).toHaveBeenCalledWith({ scheduleId, limit: 7 })
+    expect(await response.json()).toEqual({ items: [{ ...providerItem, result: null }], total: 1, page: 1, pageSize: 7, logsAvailable: false })
+    expect(executeMock).not.toHaveBeenCalled()
+    expect(mockGetFailed).not.toHaveBeenCalled()
+  })
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
       const successfulRun = await trigger.execute({ id: scheduleId }, context)
       expect(successfulRun.outcome).toBe('enqueued')
@@ -128,6 +250,7 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
       const failedJob = await queue.getJob(failedRun.queueJobId!)
       await expect(failedJob?.waitUntilFinished(queueEvents, 5000)).rejects.toThrow(failure)
 
+<<<<<<< HEAD
       const response = await GET(request(scheduleId), { params: { id: scheduleId } })
       expect(response.status).toBe(200)
       expect((await response.json()).items).toEqual(expect.arrayContaining([
@@ -158,6 +281,77 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
       }
     }
   }, 20_000)
+=======
+  it('allows reading execution history for a non-home organization included in the resolved scope', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId,
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [organizationId, secondaryOrganizationId],
+    })
+    findOneMock.mockResolvedValue({
+      id: scheduleId,
+      scopeType: 'organization',
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
+    executeMock.mockResolvedValue([{ items: [], total: '2' }])
+
+    const response = await GET(request(scheduleId, '?view=durable'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 2, page: 1, pageSize: 20, logsAvailable: false })
+    expect(mockResolveScopeForRequest).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { sub: userId, tenantId, orgId: organizationId },
+    }))
+  })
+
+  it('allows reading execution history under an unrestricted All organizations scope', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+    findOneMock.mockResolvedValue({
+      id: scheduleId,
+      scopeType: 'organization',
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
+    executeMock.mockResolvedValue([{ items: [], total: '1' }])
+
+    const response = await GET(request(scheduleId, '?view=durable'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 1, page: 1, pageSize: 20, logsAvailable: false })
+  })
+
+  it('returns 404 when resolved organization scope is explicitly empty', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+    })
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+
+    const response = await GET(request(scheduleId, '?view=durable'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(404)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 500 when organizationScopeService rejects', async () => {
+    mockResolveScopeForRequest.mockRejectedValueOnce(new Error('scope service unavailable'))
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+
+    const response = await GET(request(scheduleId, '?view=durable'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(500)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
   it('serves PostgreSQL occurrence history without BullMQ when scheduler-execution is externally routed', async () => {
     const prevStrategy = process.env.QUEUE_STRATEGY
@@ -221,6 +415,7 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
         total: 1,
         page: 1,
         pageSize: 20,
+        logsAvailable: false,
       })
     } finally {
       if (prevStrategy === undefined) delete process.env.QUEUE_STRATEGY

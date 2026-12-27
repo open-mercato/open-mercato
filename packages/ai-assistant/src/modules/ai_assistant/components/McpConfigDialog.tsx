@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useState } from 'react'
+import { useCredentialDialog } from './useCredentialDialog'
 import { Copy, RefreshCw, AlertTriangle, Check, Settings } from 'lucide-react'
 import {
   Dialog,
@@ -32,9 +33,9 @@ type ApiKeyResponse = {
 export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
   const t = useT()
   const [apiKey, setApiKey] = useState<string | null>(null)
-  const [isGenerating, setIsGenerating] = useState(false)
   const [copiedConfig, setCopiedConfig] = useState(false)
   const [copiedKey, setCopiedKey] = useState(false)
+<<<<<<< HEAD
   const [error, setError] = useState<string | null>(null)
 
   const generateApiKey = async () => {
@@ -63,6 +64,26 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
       setIsGenerating(false)
     }
   }
+=======
+  const clear = React.useCallback(() => {
+    setApiKey(null)
+    setCopiedConfig(false)
+    setCopiedKey(false)
+  }, [])
+  const { generate, reset, copy, error, isGenerating } = useCredentialDialog(open, clear)
+  const generateApiKey = () => generate(async signal => {
+    const { ok, result } = await apiCall<ApiKeyResponse>('/api/ai_assistant/mcp-key', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({
+        name: 'MCP Config - ' + (formatDisplayDate(new Date(), locale) ?? new Date().toISOString().slice(0, 10)),
+        description: 'Generated from AI Assistant settings for MCP client',
+      }),
+    })
+    const secret = result?.secret
+    return ok && secret ? () => setApiKey(secret) : null
+  }, t('ai_assistant.mcp.error.failed'))
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 
   const mcpConfig = {
     mcpServers: {
@@ -78,25 +99,11 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
 
   const configJson = JSON.stringify(mcpConfig, null, 2)
 
-  const copyConfig = async () => {
-    await navigator.clipboard.writeText(configJson)
-    setCopiedConfig(true)
-    setTimeout(() => setCopiedConfig(false), 2000)
-  }
-
-  const copyKey = async () => {
-    if (apiKey) {
-      await navigator.clipboard.writeText(apiKey)
-      setCopiedKey(true)
-      setTimeout(() => setCopiedKey(false), 2000)
-    }
-  }
+  const copyConfig = () => copy(configJson, setCopiedConfig)
+  const copyKey = () => copy(apiKey, setCopiedKey)
 
   const handleClose = () => {
-    setApiKey(null)
-    setError(null)
-    setCopiedConfig(false)
-    setCopiedKey(false)
+    reset()
     onOpenChange(false)
   }
 

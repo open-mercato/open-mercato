@@ -136,7 +136,7 @@ describe('Workflow Definitions API', () => {
     test('should list workflow definitions with default pagination', async () => {
       const mockDefinitions = [
         {
-          id: 'def-1',
+          id: '12222222-2222-4222-8222-222222222220',
           workflowId: 'approval-workflow',
           workflowName: 'Approval Workflow',
           version: 1,
@@ -317,6 +317,15 @@ describe('Workflow Definitions API', () => {
       enabled: true,
     }
 
+    test('refuses oversized editor extensions before creating a definition', async () => {
+      const response = await createDefinition(new NextRequest('http://localhost/api/workflows/definitions', {
+        method: 'POST',
+        body: JSON.stringify({ ...validDefinition, metadata: { editor: { extra: 'x'.repeat(65_536) } } }),
+      }))
+      expect(response.status).toBe(400)
+      expect(mockEm.create).not.toHaveBeenCalled()
+    })
+
     test('should create workflow definition successfully', async () => {
       mockEm.findOne.mockResolvedValue(null) // No existing definition
       mockEm.create.mockReturnValue({
@@ -352,7 +361,7 @@ describe('Workflow Definitions API', () => {
     test.each(['sibling-org', testOrgId])('checks duplicates within the caller organization (existing=%s)', async (existingOrganizationId) => {
       const existing = {
         id: 'existing-definition', workflowId: validDefinition.workflowId,
-        tenantId: testTenantId, organizationId: existingOrganizationId,
+        tenantId: testTenantId, organizationId: existingOrganizationId, deletedAt: null,
       }
       mockEm.findOne.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
         Object.entries(where).every(([key, value]) => Reflect.get(existing, key) === value) ? existing : null,
@@ -431,7 +440,7 @@ describe('Workflow Definitions API', () => {
       expect(data.error).toContain('already exists')
       expect(mockEm.findOne).toHaveBeenCalledWith(
         WorkflowDefinition,
-        { workflowId: 'test-workflow', tenantId: testTenantId, organizationId: testOrgId },
+        { workflowId: 'test-workflow', tenantId: testTenantId, organizationId: testOrgId, deletedAt: null },
         { fields: ['id'], orderBy: { version: 'DESC' } }
       )
     })
@@ -590,6 +599,20 @@ describe('Workflow Definitions API', () => {
       expect(data.error).toContain('already exists')
     })
 
+    test('accepts and persists both populated and empty Studio effective dates on create', async () => {
+      mockEm.findOne.mockResolvedValue(null)
+      mockEm.create.mockImplementation((_entity: unknown, data: unknown) => data)
+      const effectiveFrom = '2026-03-15T00:00:00.000Z'
+      const response = await createDefinition(new NextRequest('http://localhost/api/workflows/definitions', {
+        method: 'POST',
+        body: JSON.stringify({ ...validDefinition, effectiveFrom, effectiveTo: null }),
+      }))
+      expect(response.status).toBe(201)
+      expect(mockEm.create.mock.calls[0][1]).toMatchObject({
+        effectiveFrom: new Date(effectiveFrom), effectiveTo: null,
+      })
+    })
+
     test('records the author, so the definition-author principal fallback is not dead on arrival', async () => {
       mockEm.findOne.mockResolvedValue(null)
       mockEm.create.mockImplementation((_entity: any, data: any) => data)
@@ -719,7 +742,7 @@ describe('Workflow Definitions API', () => {
   describe('GET /api/workflows/definitions/[id]', () => {
     test('should get workflow definition by id', async () => {
       const mockDefinition = {
-        id: 'def-1',
+        id: '12222222-2222-4222-8222-222222222220',
         workflowId: 'test-workflow',
         version: 1,
         definition: {},
@@ -731,7 +754,7 @@ describe('Workflow Definitions API', () => {
       mockEm.findOne.mockResolvedValue(mockDefinition)
 
       const request = new NextRequest('http://localhost/api/workflows/definitions/def-1')
-      const response = await getDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await getDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
       const data = await response.json()
 
       expect(response.status).toBe(200)
@@ -752,11 +775,11 @@ describe('Workflow Definitions API', () => {
       expect(mockEm.findOne).toHaveBeenCalledWith(
         WorkflowDefinition,
         expect.objectContaining({
-          id: 'def-1',
+          id: '12222222-2222-4222-8222-222222222220',
           tenantId: testTenantId,
           organizationId: { $in: [testOrgId] },
           deletedAt: null,
-        })
+        }), undefined
       )
     })
 
@@ -764,7 +787,7 @@ describe('Workflow Definitions API', () => {
       mockEm.findOne.mockResolvedValue(null)
 
       const request = new NextRequest('http://localhost/api/workflows/definitions/non-existent')
-      const response = await getDefinition(request, { params: Promise.resolve({ id: 'non-existent' }) })
+      const response = await getDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222221' }) })
 
       expect(response.status).toBe(404)
     })
@@ -796,7 +819,7 @@ describe('Workflow Definitions API', () => {
       mockEm.findOne.mockResolvedValue(null) // Simulates finding nothing due to tenant mismatch
 
       const request = new NextRequest('http://localhost/api/workflows/definitions/other-tenant-def')
-      const response = await getDefinition(request, { params: Promise.resolve({ id: 'other-tenant-def' }) })
+      const response = await getDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222222' }) })
 
       expect(response.status).toBe(404)
       expect(mockEm.findOne).toHaveBeenCalledWith(
@@ -804,7 +827,7 @@ describe('Workflow Definitions API', () => {
         expect.objectContaining({
           tenantId: testTenantId,
           organizationId: { $in: [testOrgId] },
-        })
+        }), undefined
       )
     })
   })
@@ -815,7 +838,7 @@ describe('Workflow Definitions API', () => {
 
   describe('PUT /api/workflows/definitions/[id]', () => {
     const mockDefinition = {
-      id: 'def-1',
+      id: '12222222-2222-4222-8222-222222222220',
       workflowId: 'test-workflow',
       version: 1,
       definition: {
@@ -871,7 +894,7 @@ describe('Workflow Definitions API', () => {
         body: JSON.stringify(updates),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
       const data = await response.json()
 
       expect(response.status).toBe(200)
@@ -893,7 +916,7 @@ describe('Workflow Definitions API', () => {
         }),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(response.status).toBe(200)
       expect(mockDefinition.definition).not.toHaveProperty('interpolation')
@@ -913,7 +936,7 @@ describe('Workflow Definitions API', () => {
         }),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(response.status).toBe(200)
       expect((mockDefinition.definition as { interpolation?: string }).interpolation).toBe('strict')
@@ -939,7 +962,7 @@ describe('Workflow Definitions API', () => {
         body: JSON.stringify({ enabled: false }),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(response.status).toBe(403)
       expect(localRbacService.userHasAllFeatures).toHaveBeenCalledWith(
@@ -957,7 +980,7 @@ describe('Workflow Definitions API', () => {
         body: JSON.stringify({ enabled: false }),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'non-existent' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222221' }) })
 
       expect(response.status).toBe(404)
     })
@@ -974,7 +997,7 @@ describe('Workflow Definitions API', () => {
         body: JSON.stringify(invalidUpdate),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
       const data = await response.json()
 
       expect(response.status).toBe(400)
@@ -1019,7 +1042,7 @@ describe('Workflow Definitions API', () => {
         body: JSON.stringify({ definition: unsafeDefinition }),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
       const data = await response.json()
 
       expect(response.status).toBe(400)
@@ -1055,7 +1078,7 @@ describe('Workflow Definitions API', () => {
         body: JSON.stringify(partialUpdate),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(response.status).toBe(200)
       expect(mockDefinition.enabled).toBe(false)
@@ -1108,7 +1131,7 @@ describe('Workflow Definitions API', () => {
         body: JSON.stringify(fullPayload),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(response.status).toBe(200)
       expect(mockDefinition.workflowName).toBe('Renamed Workflow')
@@ -1133,7 +1156,7 @@ describe('Workflow Definitions API', () => {
         }),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(response.status).toBe(200)
       expect(mockDefinition.workflowId).toBe(originalWorkflowId)
@@ -1152,7 +1175,7 @@ describe('Workflow Definitions API', () => {
         }),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(response.status).toBe(400)
     })
@@ -1164,7 +1187,7 @@ describe('Workflow Definitions API', () => {
 
   describe('DELETE /api/workflows/definitions/[id]', () => {
     const mockDefinition = {
-      id: 'def-1',
+      id: '12222222-2222-4222-8222-222222222220',
       workflowId: 'test-workflow',
       version: 1,
       definition: {},
@@ -1183,7 +1206,7 @@ describe('Workflow Definitions API', () => {
         method: 'DELETE',
       })
 
-      const response = await deleteDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await deleteDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
       const data = await response.json()
 
       expect(response.status).toBe(200)
@@ -1211,7 +1234,7 @@ describe('Workflow Definitions API', () => {
         method: 'DELETE',
       })
 
-      const response = await deleteDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await deleteDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(response.status).toBe(403)
       expect(localRbacService.userHasAllFeatures).toHaveBeenCalledWith(
@@ -1228,7 +1251,7 @@ describe('Workflow Definitions API', () => {
         method: 'DELETE',
       })
 
-      const response = await deleteDefinition(request, { params: Promise.resolve({ id: 'non-existent' }) })
+      const response = await deleteDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222221' }) })
 
       expect(response.status).toBe(404)
     })
@@ -1241,7 +1264,7 @@ describe('Workflow Definitions API', () => {
         method: 'DELETE',
       })
 
-      const response = await deleteDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await deleteDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
       const data = await response.json()
 
       expect(response.status).toBe(409)
@@ -1258,13 +1281,14 @@ describe('Workflow Definitions API', () => {
         method: 'DELETE',
       })
 
-      await deleteDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      await deleteDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(mockEm.count).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({
-          definitionId: 'def-1',
-          status: { $in: ['RUNNING', 'WAITING'] },
+          definitionId: '12222222-2222-4222-8222-222222222220',
+          tenantId: testTenantId, organizationId: testOrgId, deletedAt: null,
+          status: { $in: ['RUNNING', 'PAUSED', 'WAITING_FOR_ACTIVITIES', 'FORKED', 'COMPENSATING'] },
         })
       )
     })
@@ -1277,7 +1301,7 @@ describe('Workflow Definitions API', () => {
         method: 'DELETE',
       })
 
-      const response = await deleteDefinition(request, { params: Promise.resolve({ id: 'def-1' }) })
+      const response = await deleteDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222220' }) })
 
       expect(response.status).toBe(500)
     })
@@ -1288,7 +1312,7 @@ describe('Workflow Definitions API', () => {
   // ============================================================================
 
   describe('Workflow definition write side effects', () => {
-    const resourceId = 'definition-write-1'
+    const resourceId = '12222222-2222-4222-8222-222222222223'
     const createUrl = 'http://localhost/api/workflows/definitions'
     const detailUrl = `${createUrl}/${resourceId}`
     const detailContext = { params: Promise.resolve({ id: resourceId }) }
@@ -1541,7 +1565,7 @@ describe('Workflow Definitions API', () => {
       mockEm.findOne.mockResolvedValue(null)
 
       const request = new NextRequest('http://localhost/api/workflows/definitions/other-tenant-def')
-      const response = await getDefinition(request, { params: Promise.resolve({ id: 'other-tenant-def' }) })
+      const response = await getDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222222' }) })
 
       expect(response.status).toBe(404)
     })
@@ -1554,7 +1578,7 @@ describe('Workflow Definitions API', () => {
         body: JSON.stringify({ enabled: false }),
       })
 
-      const response = await updateDefinition(request, { params: Promise.resolve({ id: 'other-tenant-def' }) })
+      const response = await updateDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222222' }) })
 
       expect(response.status).toBe(404)
     })
@@ -1566,7 +1590,7 @@ describe('Workflow Definitions API', () => {
         method: 'DELETE',
       })
 
-      const response = await deleteDefinition(request, { params: Promise.resolve({ id: 'other-tenant-def' }) })
+      const response = await deleteDefinition(request, { params: Promise.resolve({ id: '12222222-2222-4222-8222-222222222222' }) })
 
       expect(response.status).toBe(404)
     })

@@ -11,16 +11,8 @@
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import type { WorkflowActivityJob } from '../lib/activity-queue-types'
 import type { EntityManager } from '@mikro-orm/core'
-import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { WorkflowInstance } from '../data/entities'
-import { logWorkflowEvent } from '../lib/event-logger'
-import { CallApiRefusalError } from '../lib/activity-executor'
-import { executeRegistryActivity, reportCallApiRefusal } from '../lib/activity-worker-handler'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { handleInvokeAgentJob, resumeParentAfterSubWorkflow } from '../lib/activity-worker-handler'
-
-const logger = createLogger('workflows').child({ component: 'activity-worker' })
+import { createActivityWorkerHandler } from '../lib/activity-worker-handler'
 
 // Worker metadata for auto-discovery.
 // NOTE: `queue` MUST be a string literal (or locally-declared const) so the
@@ -43,11 +35,8 @@ type HandlerContext = { resolve: <T = unknown>(name: string) => T }
 /**
  * Process a workflow activity job.
  *
- * This handler:
- * 1. Fetches the workflow instance
- * 2. Executes the activity by type with timeout support
- * 3. Logs success/failure events to workflow event log
- * 4. Attempts to resume the workflow if all activities complete
+ * Reuse the CLI worker's full dispatcher so retry, deadline and idempotency
+ * semantics stay identical for every job kind.
  *
  * @param job - The queued job containing activity payload
  * @param ctx - Job context with DI container access
@@ -56,9 +45,6 @@ export default async function handle(
   job: QueuedJob<WorkflowActivityJob>,
   ctx: JobContext & HandlerContext
 ): Promise<void> {
-  const { payload } = job
-  const startTime = Date.now()
-
   // Resolve services from DI container
   const em = ctx.resolve<EntityManager>('em')
 
@@ -66,6 +52,7 @@ export default async function handle(
   // The ctx already has the resolve method we need, we just need to cast it
   const container = ctx as unknown as AwilixContainer
 
+<<<<<<< HEAD
   // Timer jobs (kind: 'timer') are a distinct flow — they resume a paused
   // workflow at a WAIT_FOR_TIMER step rather than running an activity.
   if (payload.kind === 'timer') {
@@ -351,4 +338,7 @@ async function checkAndResumeWorkflow(
       logger.error('Failed to resume workflow instance', { instanceId: workflowInstanceId, err: error })
     }
   }
+=======
+  await createActivityWorkerHandler(em, container)(job, ctx)
+>>>>>>> 0789c404de (fix(automation): isolate organization data and preserve workflow and delivery state (#14401) (#14415))
 }
