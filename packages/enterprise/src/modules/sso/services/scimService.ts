@@ -616,11 +616,15 @@ export class ScimService {
         userId: event.id,
         err,
       })
-      getTelemetryRuntime()?.reportError(err, {
-        module: 'sso',
-        code: 'sso.scim_user_status_event_failed',
-        attributes: { userId: event.id },
-      })
+      try {
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'sso',
+          code: 'sso.scim_user_status_event_failed',
+          attributes: { userId: event.id },
+        })
+      } catch {
+        logger.warn('Could not report SCIM auth.user.updated emit failure', { userId: event.id })
+      }
     }
   }
 

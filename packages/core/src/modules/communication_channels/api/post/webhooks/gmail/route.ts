@@ -14,6 +14,7 @@ import {
 } from '../../../../lib/gmail-pubsub-jwt'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
+import { findActiveChannelOwnerIds } from '../../../../lib/owner-active'
 
 const logger = createLogger('communication_channels').child({ component: 'gmail-webhook' })
 
@@ -119,10 +120,31 @@ export async function POST(req: Request): Promise<Response> {
     return new NextResponse(null, { status: 204 })
   }
 
+  const ownersByTenant = new Map<string, Set<string>>()
+  for (const channel of channels) {
+    if (!channel.userId) continue
+    let bucket = ownersByTenant.get(channel.tenantId)
+    if (!bucket) {
+      bucket = new Set()
+      ownersByTenant.set(channel.tenantId, bucket)
+    }
+    bucket.add(channel.userId)
+  }
+  const activeOwnersByTenant = new Map<string, Set<string>>()
+  for (const [tenantId, userIds] of ownersByTenant.entries()) {
+    activeOwnersByTenant.set(
+      tenantId,
+      await findActiveChannelOwnerIds(em, userIds, { tenantId, organizationId: null }),
+    )
+  }
+
   const queue = getCommunicationChannelsQueue(
     COMMUNICATION_CHANNELS_QUEUES.gmailHistorySync,
   )
   for (const channel of channels) {
+    if (channel.userId && !activeOwnersByTenant.get(channel.tenantId)?.has(channel.userId)) {
+      continue
+    }
     const job: GmailHistorySyncJobPayload = {
       channelId: channel.id,
       scope: {

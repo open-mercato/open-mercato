@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
 import { pushUnregister } from '../commands/push-unregister'
 import { emitCommunicationChannelsEvent } from '../events'
@@ -127,6 +128,17 @@ export default async function handler(
           channelId: channel.id,
           err,
         })
+        try {
+          getTelemetryRuntime()?.reportError(err, {
+            module: 'communication_channels',
+            code: 'communication_channels.user_deactivated_push_unregister_failed',
+            attributes: { channelId: channel.id },
+          })
+        } catch {
+          logger.warn('could not report push unregister failure during user deactivation', {
+            channelId: channel.id,
+          })
+        }
       }
     }
 

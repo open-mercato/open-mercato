@@ -31,6 +31,7 @@ jest.mock('../../lib/credential-refresh', () => ({
 }))
 
 import { createContainer } from 'awilix'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboundSourcesChangedError, assertInboundSourcesVersion, readInboundSourcesStaleReason, withInboundSourcesFence } from '../../lib/inbound-sources-fence'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
@@ -635,5 +636,19 @@ describe('channel-import-history worker', () => {
     expect(stored.errorMessage).toBe('History import failed. Messages imported before the failure: 0.')
     expect(stored.errorMessage).not.toContain('Offers')
     expect(stored.errorStack).toBeUndefined()
+  })
+
+  it('fails the history import without calling adapter.importHistory when the personal channel owner is deactivated (#13938)', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) return null
+      return { ...buildChannel(), userId: 'user-deactivated' }
+    })
+    const importHistory = jest.fn()
+    const { ctx, progressService } = buildCtx({ importHistory })
+
+    await handler(buildJob(), ctx as never)
+
+    expect(importHistory).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledTimes(1)
   })
 })
