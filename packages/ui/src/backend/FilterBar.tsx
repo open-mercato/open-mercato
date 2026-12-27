@@ -56,12 +56,17 @@ export function FilterBar({
   const resolvedSearchPlaceholder = searchPlaceholder ?? t('ui.filterBar.searchPlaceholder', 'Search')
   const [open, setOpen] = React.useState(false)
   const [searchDraft, setSearchDraft] = React.useState(searchValue ?? '')
-  const lastAppliedSearchRef = React.useRef(searchValue ?? '')
+  const searchInputRef = React.useRef<HTMLInputElement>(null)
+  const lastAppliedSearchRef = React.useRef<string | null>(null)
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const next = searchValue ?? ''
+    if (lastAppliedSearchRef.current === next) return
+    // The server-rendered input can already contain edits when React attaches.
+    // Adopt them once, then let later URL or saved-view changes replace the draft.
+    const draft = lastAppliedSearchRef.current === null ? searchInputRef.current?.value ?? next : next
     lastAppliedSearchRef.current = next
-    setSearchDraft((prev) => (prev === next ? prev : next))
+    setSearchDraft(draft)
   }, [searchValue])
 
   React.useEffect(() => {
@@ -93,6 +98,7 @@ export function FilterBar({
     <div className={`flex items-center gap-2 ${searchAlign === 'right' ? 'sm:ml-auto' : ''}`}>
       <div className="w-full sm:w-72 lg:w-80">
         <SearchInput
+          ref={searchInputRef}
           value={searchDraft}
           onChange={setSearchDraft}
           placeholder={resolvedSearchPlaceholder}
