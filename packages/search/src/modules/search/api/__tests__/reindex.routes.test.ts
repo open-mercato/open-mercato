@@ -770,6 +770,106 @@ describe('POST /api/search/reindex', () => {
     )
   })
 
+  test('omits untrusted client entityId from telemetry attributes when entityId is not in enabledEntities', async () => {
+    const mockDb = { db: true }
+    const mockEm = { getKysely: jest.fn(() => mockDb) }
+    const strategy = {
+      id: 'fulltext',
+      isAvailable: jest.fn().mockResolvedValue(true),
+      recreateIndex: jest.fn().mockResolvedValue(undefined),
+    }
+    const untrustedEntityId = 'untrusted:client_supplied_arbitrary_string'
+    const searchIndexer = {
+      listEnabledEntities: jest.fn(() => ['test:product']),
+      reindexEntityToFulltext: jest.fn().mockResolvedValue({
+        success: false,
+        entitiesProcessed: 0,
+        recordsIndexed: 0,
+        jobsEnqueued: 0,
+        errors: [{ entityId: untrustedEntityId, error: 'Entity not configured for search' }],
+      }),
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'rbacService') return {}
+        if (name === 'em') return mockEm
+        if (name === 'progressService') return mockProgressService
+        if (name === 'searchStrategies') return [strategy]
+        if (name === 'searchIndexer') return searchIndexer
+        return undefined
+      },
+      dispose: jest.fn().mockResolvedValue(undefined),
+    })
+
+    const res = await fulltextReindexPost(makeRequest({ action: 'reindex', entityId: untrustedEntityId, useQueue: false }))
+    expect(res.status).toBe(200)
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'search', code: 'search.reindex_entity_failed', attributes: { action: 'reindex' } },
+    )
+  })
+
+  test('runReindex inner catch preserves EncryptionUnavailableError 503 Retry-After and isolates cleanup faults from duplicate reporting', async () => {
+    const mockDb = { db: true }
+    const mockEm = { getKysely: jest.fn(() => mockDb) }
+    const strategy = {
+      id: 'fulltext',
+      isAvailable: jest.fn().mockResolvedValue(true),
+      recreateIndex: jest.fn().mockResolvedValue(undefined),
+    }
+    const searchIndexer = {
+      listEnabledEntities: jest.fn(() => ['test:product']),
+      reindexEntityToFulltext: jest.fn(),
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'rbacService') return {}
+        if (name === 'em') return mockEm
+        if (name === 'progressService') return mockProgressService
+        if (name === 'searchStrategies') return [strategy]
+        if (name === 'searchIndexer') return searchIndexer
+        return undefined
+      },
+      dispose: jest.fn().mockResolvedValue(undefined),
+    })
+
+    searchIndexer.reindexEntityToFulltext.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 9 }))
+    mockClearReindexLock.mockRejectedValueOnce(new Error('lock table unavailable'))
+    const encRes = await fulltextReindexPost(makeRequest({ action: 'reindex', entityId: 'test:product', useQueue: false }))
+    expect(encRes.status).toBe(503)
+    expect(encRes.headers.get('Retry-After')).toBe('9')
+    await expect(encRes.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockFailReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
+      errorMessage: 'Reindex operation failed.',
+    }))
+    expect(mockReportError).not.toHaveBeenCalled()
+
+    jest.clearAllMocks()
+    mockAuth()
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(null)
+    mockResolveOrganizationScope.mockResolvedValue({
+      tenantId: 'tenant-123', selectedId: null, filterIds: null, allowedIds: null,
+    })
+    mockGetReindexLockStatus.mockResolvedValue(null)
+    mockManagedAcquisition()
+    const marker = 'INTERNAL_MARKER_SEARCH_CLEANUP_13957'
+    searchIndexer.reindexEntityToFulltext.mockRejectedValueOnce(new Error(`primary boom ${marker}`))
+    mockRecordIndexerError.mockRejectedValueOnce(new Error('error log db down'))
+    mockFailReindexProgress.mockRejectedValueOnce(new Error('progress db down'))
+    mockClearReindexLock.mockRejectedValueOnce(new Error('lock db down'))
+
+    const failRes = await fulltextReindexPost(makeRequest({ action: 'reindex', entityId: 'test:product', useQueue: false }))
+    const failBody = await failRes.json()
+    expect(failRes.status).toBe(500)
+    expect(failBody).toEqual({ error: 'Reindex operation failed. Please try again or contact support.' })
+    expect(JSON.stringify(failBody)).not.toContain(marker)
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: `primary boom ${marker}` }),
+      expect.objectContaining({ module: 'search', code: 'search.reindex_failed' }),
+    )
+  })
+
   function makeProducerRace(queryEngine: QueryEngine) {
     let activeGeneration: string | null = null
     const queued: FulltextBatchIndexPayload[] = []

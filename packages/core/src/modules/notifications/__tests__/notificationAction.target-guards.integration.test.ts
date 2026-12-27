@@ -1,5 +1,6 @@
 import { asValue, createContainer } from 'awilix'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import type { Notification } from '../data/entities'
 import { createNotificationService } from '../lib/notificationService'
 import { registerNotificationTypes } from '../lib/notification-type-registry'
@@ -354,6 +355,37 @@ describe('notification action route → service → target mutation guard integr
     )
     expect(mockReportError).toHaveBeenCalledWith(
       serverInterceptorError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: state.notification.id },
+      }),
+    )
+  })
+
+  it('preserves EncryptionUnavailableError 503 with Retry-After and masks pre-context setup failures', async () => {
+    const state = fixture()
+    state.commandBus.execute.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 11 }))
+    const encRes = await state.run()
+    expect(encRes.status).toBe(503)
+    expect(encRes.headers.get('Retry-After')).toBe('11')
+    await expect(encRes.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockReportError).not.toHaveBeenCalled()
+
+    const marker = 'INTERNAL_MARKER_NOTIF_CTX_13957_secret_pool'
+    const ctxError = new Error(`context resolution failed: ${marker}`)
+    jest.mocked(resolveRequestContext).mockRejectedValueOnce(ctxError)
+    const ctxRes = await state.run()
+    const ctxBody = await ctxRes.json()
+    expect(ctxRes.status).toBe(400)
+    expect(ctxBody).toEqual({ error: 'Failed to execute action' })
+    expect(JSON.stringify(ctxBody)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      'Failed to execute notification action',
+      expect.objectContaining({ notificationId: state.notification.id, err: ctxError }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      ctxError,
       expect.objectContaining({
         module: 'notifications',
         code: 'notifications.action_execute_failed',

@@ -11,6 +11,7 @@
  */
 
 import { NextRequest } from 'next/server'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import polishTranslations from '../../i18n/pl.json'
@@ -224,6 +225,20 @@ describe('POST /api/workflows/definitions/generate', () => {
       unexpectedError,
       expect.objectContaining({ module: 'workflows', code: 'workflows.draft_route_failed' }),
     )
+  })
+
+  test('preserves EncryptionUnavailableError 503 with Retry-After in outer catch', async () => {
+    const {
+      resolveOrganizationScopeForRequest,
+    } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+    resolveOrganizationScopeForRequest.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 12 }))
+
+    const { response, data } = await run({ prompt: 'Approve refunds over 500' })
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('12')
+    expect(data).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockReportError).not.toHaveBeenCalled()
   })
 
   test('refuses a response that is not a workflow instead of returning half of one', async () => {

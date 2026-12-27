@@ -435,17 +435,19 @@ async function runReindex(container: AwilixContainer, {
         }
       }
 
+      const enabledEntitySet = new Set<string>(enabledEntities)
       const genericReindexError = t('search.api.errors.reindexFailed', 'Reindex operation failed.')
       for (const err of result.errors) {
         const entityError = new Error(err.error)
+        const trustedEntityId = enabledEntitySet.has(err.entityId) ? err.entityId : undefined
         searchError('search.reindex', 'Reindex entity failed', {
-          entityId: err.entityId,
+          ...(trustedEntityId ? { entityId: trustedEntityId } : {}),
           tenantId,
           organizationId: orgId,
           err: entityError,
         })
         reportSearchError('search.reindex', entityError, 'search.reindex_entity_failed', {
-          entityId: err.entityId,
+          ...(trustedEntityId ? { entityId: trustedEntityId } : {}),
           action,
         })
       }
@@ -664,7 +666,14 @@ async function runReindex(container: AwilixContainer, {
     // Only clear lock immediately if NOT using queue mode
     // When using queue mode, workers update heartbeat and stale detection handles cleanup
     if (!keepLockForQueuedWorkers) {
-      await clearReindexLock(db, tenantId, 'fulltext', organizationId, generation)
+      try {
+        await clearReindexLock(db, tenantId, 'fulltext', organizationId, generation)
+      } catch (lockError) {
+        searchWarn('search.reindex', 'Failed to clear reindex lock', {
+          err: lockError,
+          tenantId,
+        })
+      }
     }
   }
 }
