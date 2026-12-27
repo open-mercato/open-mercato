@@ -59,8 +59,8 @@ Hoist a single top-level `b.id IN (...)` multi-field search-token semi-join pref
 
 ### Phase 2: Homogeneous `$or` semi-join hoisting in `HybridQueryEngine`
 
-- [ ] 2.1 Implement homogeneous `$or` search-token hoisting in HybridQueryEngine
-- [ ] 2.2 Add unit tests for hoisted `$or`, mixed fallbacks, and COUNT parity
+- [x] 2.1 Implement homogeneous `$or` search-token hoisting in HybridQueryEngine — b42dcc3c260
+- [x] 2.2 Add unit tests for hoisted `$or`, mixed fallbacks, and COUNT parity — c79a20793e2
 
 ### Phase 3: Real-Postgres integration tests and full validation
 
