@@ -6,7 +6,7 @@ import { POST as recoveryPost } from '../recovery/route'
 
 const mockGetAuthFromRequest = jest.fn()
 const mockVerifyChallenge = jest.fn()
-const mockVerifyRecoveryCode = jest.fn()
+const mockVerifyStaffRecoveryChallenge = jest.fn()
 const mockGetUserMethods = jest.fn()
 const mockReconcileVerifiedMfaDevice = jest.fn()
 
@@ -21,7 +21,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (name === 'mfaVerificationService') {
         return {
           verifyChallenge: mockVerifyChallenge,
-          verifyRecoveryCode: mockVerifyRecoveryCode,
+          verifyStaffRecoveryChallenge: mockVerifyStaffRecoveryChallenge,
         }
       }
       if (name === 'signInActivityService') {
@@ -57,7 +57,7 @@ describe('MFA verify and recovery device completion', () => {
     })
     mockGetUserMethods.mockResolvedValue([{ type: 'totp' }])
     mockVerifyChallenge.mockResolvedValue(true)
-    mockVerifyRecoveryCode.mockResolvedValue(true)
+    mockVerifyStaffRecoveryChallenge.mockResolvedValue({ status: 'verified' })
     mockReconcileVerifiedMfaDevice.mockResolvedValue(undefined)
   })
 

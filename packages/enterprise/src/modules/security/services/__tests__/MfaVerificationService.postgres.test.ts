@@ -387,6 +387,86 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
     expect(await verify(createService(), challengeId, userId, currentCode())).toBe(true)
   })
 
+  test('staff recovery challenge ends on maxAttempts, locks verification state, and preserves valid recovery codes on PostgreSQL', async () => {
+    const { userId, tenantId } = await fixture()
+    const validCode = 'ABCDE12345'
+    const secondValidCode = 'FEDCBA9876'
+    const em = manager()
+    const now = new Date()
+    em.persist([
+      em.create(MfaRecoveryCode, { userId, tenantId, codeHash: await hash(validCode, 4), isUsed: false, createdAt: now }),
+      em.create(MfaRecoveryCode, { userId, tenantId, codeHash: await hash(secondValidCode, 4), isUsed: false, createdAt: now }),
+    ])
+    await em.flush()
+
+    const createStaffRecoveryService = (serviceEm: EntityManager = manager()) => {
+      const registry = new MfaProviderRegistry()
+      registry.register(new TotpProvider(config, 'test-setup-secret'))
+      const mfaService = new MfaService(serviceEm, registry, config)
+      return new MfaVerificationService(
+        serviceEm,
+        registry,
+        mfaService,
+        { getEffectivePolicyForUser: async () => null } as unknown as MfaEnforcementService,
+        config,
+      )
+    }
+
+    // Control: malformed + valid wrong attempt followed by a valid lowercase/hyphenated code succeeds once and blocks replay
+    const controlChallenge = await createStaffRecoveryService().createChallenge(userId)
+    expect(await createStaffRecoveryService().verifyStaffRecoveryChallenge(userId, 'ab cd', {
+      challengeId: controlChallenge.challengeId,
+      tenantId,
+    })).toEqual({ status: 'invalid', attemptsRemaining: 2 })
+    expect(await createStaffRecoveryService().verifyStaffRecoveryChallenge(userId, '0123456789', {
+      challengeId: controlChallenge.challengeId,
+      tenantId,
+    })).toEqual({ status: 'invalid', attemptsRemaining: 1 })
+    expect(await createStaffRecoveryService().verifyStaffRecoveryChallenge(userId, ' abcde-12345 ', {
+      challengeId: controlChallenge.challengeId,
+      tenantId,
+    })).toEqual({ status: 'verified' })
+    expect(await createStaffRecoveryService().verifyStaffRecoveryChallenge(userId, secondValidCode, {
+      challengeId: controlChallenge.challengeId,
+      tenantId,
+    })).toEqual({ status: 'gone' })
+    expect(await manager().count(MfaRecoveryCode, { userId, isUsed: true })).toBe(1)
+
+    // Exhaustion: maxAttempts (3) wrong codes end the challenge and lock the account without burning remaining valid codes
+    const lockoutChallenge = await createStaffRecoveryService().createChallenge(userId)
+    expect(await createStaffRecoveryService().verifyStaffRecoveryChallenge(userId, 'ab cd', {
+      challengeId: lockoutChallenge.challengeId,
+      tenantId,
+    })).toEqual({ status: 'invalid', attemptsRemaining: 2 })
+    expect(await createStaffRecoveryService().verifyStaffRecoveryChallenge(userId, '0123456789', {
+      challengeId: lockoutChallenge.challengeId,
+      tenantId,
+    })).toEqual({ status: 'invalid', attemptsRemaining: 1 })
+    expect(await createStaffRecoveryService().verifyStaffRecoveryChallenge(userId, 'ab cd', {
+      challengeId: lockoutChallenge.challengeId,
+      tenantId,
+    })).toEqual({ status: 'invalid', attemptsRemaining: 0 })
+
+    const expiredChallenge = await manager().findOneOrFail(MfaChallenge, { id: lockoutChallenge.challengeId })
+    expect(expiredChallenge.attempts).toBe(3)
+    expect(expiredChallenge.expiresAt.getTime()).toBeLessThanOrEqual(Date.now())
+    const lockedState = await manager().findOneOrFail(MfaVerificationState, { userId, tenantId })
+    expect(lockedState.attempts).toBe(3)
+    expect(lockedState.lockedUntil?.getTime()).toBeGreaterThan(Date.now())
+
+    expect(await createStaffRecoveryService().verifyStaffRecoveryChallenge(userId, secondValidCode, {
+      challengeId: lockoutChallenge.challengeId,
+      tenantId,
+    })).toEqual({ status: 'gone' })
+
+    const freshWhileLocked = await createStaffRecoveryService().createChallenge(userId)
+    expect(await createStaffRecoveryService().verifyStaffRecoveryChallenge(userId, secondValidCode, {
+      challengeId: freshWhileLocked.challengeId,
+      tenantId,
+    })).toEqual({ status: 'locked' })
+    expect(await manager().count(MfaRecoveryCode, { userId, isUsed: true })).toBe(1)
+  })
+
   describe('portal mixed factor vs recovery concurrency on PostgreSQL', () => {
     const createPortalFixture = async () => {
       const em = manager()
@@ -406,8 +486,8 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
         createdAt: now,
         updatedAt: now,
       })
-      const codeOne = 'ABCD-EFGH'
-      const codeTwo = 'JKLM-NPQR'
+      const codeOne = 'ABCDE12345'
+      const codeTwo = 'FEDCBA9876'
       const recoveryRows = await Promise.all(
         [codeOne, codeTwo].map(async (plaintext) =>
           em.create(MfaRecoveryCode, {

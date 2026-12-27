@@ -46,7 +46,12 @@ describe('login MFA admission service', () => {
     expect(admission.status).toBe('challenge')
     if (admission.status !== 'challenge') throw new Error('expected challenge')
     expect(admission.challengeId).toBe('challenge-1')
-    expect(verifyAudienceJwt('staff', admission.pendingToken)).toMatchObject({ sub: 'user-1', sid: 'session-1', mfa_pending: true })
+    expect(verifyAudienceJwt('staff', admission.pendingToken)).toMatchObject({
+      sub: 'user-1',
+      sid: 'session-1',
+      mfa_pending: true,
+      mfa_challenge_id: 'challenge-1',
+    })
   })
 
   it('does not require MFA for an account without a factor', async () => {

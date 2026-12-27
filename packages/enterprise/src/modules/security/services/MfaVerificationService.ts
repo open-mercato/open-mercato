@@ -59,6 +59,18 @@ export type RecoveryChallengeResult =
   | { status: 'invalid'; attemptsRemaining: number }
   | { status: 'gone' }
 
+export type StaffRecoveryChallengeScope = {
+  challengeId?: string | null
+  tenantId?: string | null
+  sessionId?: string | null
+}
+
+export type StaffRecoveryChallengeResult =
+  | { status: 'verified' }
+  | { status: 'invalid'; attemptsRemaining: number }
+  | { status: 'gone' }
+  | { status: 'locked' }
+
 export type MfaVerificationAuthScope = {
   userId: string
   tenantId?: string | null
@@ -488,6 +500,167 @@ export class MfaVerificationService {
     } catch {
       reportSignInMfaFailure('security.sign_in_mfa_receipt_failed')
     }
+  }
+
+  async verifyStaffRecoveryChallenge(
+    userId: string,
+    code: string,
+    scope: StaffRecoveryChallengeScope = {},
+  ): Promise<StaffRecoveryChallengeResult> {
+    const principal = toMfaPrincipal(userId)
+    const now = new Date()
+    let lockTenantId = scope.tenantId ?? null
+    if (!lockTenantId) {
+      const initialChallenge = await this.findStaffRecoveryChallenge(this.em, principal, scope, now)
+      if (!initialChallenge) return { status: 'gone' }
+      lockTenantId = initialChallenge.tenantId
+    }
+
+    const maxAttempts = this.securityConfig.mfa.maxAttempts
+    const outcome = await this.em.transactional(async (transactionalEm) => {
+      const [lock] = await transactionalEm.execute<Array<{ locked: boolean }>>(
+        'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
+        [mfaVerificationLockKey(lockTenantId, principal.id, principal.type)],
+      )
+      if (!lock?.locked) return { status: 'locked' as const }
+
+      const txNow = new Date()
+      const challenge = await this.findStaffRecoveryChallenge(
+        transactionalEm,
+        principal,
+        scope,
+        txNow,
+        LockMode.PESSIMISTIC_WRITE,
+      )
+      if (
+        !challenge
+        || challenge.step !== MfaChallengeStep.CHALLENGE
+        || challenge.verifiedAt
+        || challenge.expiresAt.getTime() <= txNow.getTime()
+        || challenge.attempts >= maxAttempts
+      ) {
+        return { status: 'gone' as const }
+      }
+
+      const state = await this.getVerificationState(transactionalEm, challenge, txNow)
+      if (state.lockedUntil && state.lockedUntil > txNow) {
+        return { status: 'locked' as const }
+      }
+      if (state.resetAt <= txNow) {
+        state.attempts = 0
+        state.lockedUntil = null
+        state.resetAt = new Date(txNow.getTime() + this.securityConfig.mfa.challengeTtlMs)
+      }
+
+      const claimed = await this.mfaService.claimRecoveryCode(principal, code, transactionalEm)
+      if (!claimed) {
+        const failure = this.registerFailedAttempt(challenge, state, txNow)
+        if (failure.lockedUntil) {
+          challenge.expiresAt = txNow
+        }
+        const attemptsRemaining = Math.max(
+          0,
+          Math.min(maxAttempts - challenge.attempts, maxAttempts - state.attempts),
+        )
+        return {
+          status: 'invalid' as const,
+          attemptsRemaining,
+          lockedUntil: failure.lockedUntil,
+          tenantId: challenge.tenantId,
+        }
+      }
+
+      challenge.verifiedAt = txNow
+      challenge.methodType = RECOVERY_CODE_METHOD_TYPE
+      state.attempts = 0
+      state.lockedUntil = null
+      state.resetAt = new Date(txNow.getTime() + this.securityConfig.mfa.challengeTtlMs)
+      return { status: 'verified' as const, challenge }
+    })
+
+    if (outcome.status === 'invalid' && outcome.lockedUntil) {
+      await emitSecurityEvent('security.mfa.verification_locked', {
+        userId: principal.id,
+        principalType: principal.type,
+        tenantId: outcome.tenantId,
+        lockedUntil: outcome.lockedUntil.toISOString(),
+      })
+    }
+
+    if (outcome.status === 'verified') {
+      await this.mfaService.emitRecoveryCodeUsed(principal)
+      await this.recordVerifiedChallenge(outcome.challenge, 'recovery')
+      return { status: 'verified' }
+    }
+
+    if (outcome.status === 'invalid') {
+      return { status: 'invalid', attemptsRemaining: outcome.attemptsRemaining }
+    }
+
+    return { status: outcome.status }
+  }
+
+  private async findStaffRecoveryChallenge(
+    em: EntityManager,
+    principal: MfaPrincipal,
+    scope: StaffRecoveryChallengeScope,
+    now: Date,
+    lockMode?: LockMode.PESSIMISTIC_WRITE,
+  ): Promise<MfaChallenge | null> {
+    const decryptScope = scope.tenantId ? { tenantId: scope.tenantId } : undefined
+    if (scope.challengeId) {
+      const challenge = await findOneWithDecryption(
+        em,
+        MfaChallenge,
+        {
+          id: scope.challengeId,
+          ...principalFilter(principal),
+          ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
+        },
+        { refresh: true, lockMode },
+        decryptScope,
+      )
+      if (
+        !challenge
+        || (challenge.signInAttemptId && (
+          (scope.tenantId !== undefined && scope.tenantId !== challenge.tenantId)
+          || (scope.sessionId !== undefined && scope.sessionId !== challenge.signInAttemptId)
+        ))
+      ) {
+        return null
+      }
+      return challenge
+    }
+
+    if (scope.sessionId && scope.tenantId) {
+      const exact = await findOneWithDecryption(
+        em,
+        MfaChallenge,
+        {
+          tenantId: scope.tenantId,
+          ...principalFilter(principal),
+          signInAttemptId: scope.sessionId,
+        },
+        { refresh: true, lockMode },
+        decryptScope,
+      )
+      if (exact) return exact
+    }
+
+    return findOneWithDecryption(
+      em,
+      MfaChallenge,
+      {
+        ...principalFilter(principal),
+        ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
+        signInAttemptId: null,
+        step: MfaChallengeStep.CHALLENGE,
+        verifiedAt: null,
+        expiresAt: { $gt: now },
+      },
+      { refresh: true, orderBy: { createdAt: 'desc' }, lockMode },
+      decryptScope,
+    )
   }
 
   async verifyRecoveryCodeForChallenge(
