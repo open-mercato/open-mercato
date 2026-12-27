@@ -22,6 +22,7 @@ import {
   validateSchedulerTargetPayload,
 } from '../lib/safeQueueTargets.js'
 import type { SchedulerTargetRbacService } from '../lib/safeQueueTargets.js'
+import { hasAllOrganizationsAccess } from '../lib/scheduleAccess.js'
 /**
  * Snapshot of a schedule for undo/redo
  */
@@ -241,6 +242,75 @@ function ensureCanManageSystemScopedJob(
   })
 }
 
+type TenantWideScheduleRbacService = {
+  resolveFeatureOrganizationAccess?: (
+    userId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ unrestricted: boolean }>
+}
+
+function normalizeNonEmptyOrganizationId(organizationId: string | null | undefined): string | null {
+  if (typeof organizationId !== 'string') return null
+  const trimmed = organizationId.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+// Non-system schedules without an organization apply across the whole tenant, so
+// updating, deleting, or replaying them requires access to all organizations (#13945).
+async function ensureCanManageTenantWideJob(
+  ctx: CommandRuntimeContext,
+  job: { scopeType?: string | null; tenantId?: string | null; organizationId?: string | null },
+  options: { skipRbacFeatureCheck?: boolean } = {},
+): Promise<void> {
+  if (job.scopeType === 'system' || job.tenantId == null) return
+  if (normalizeNonEmptyOrganizationId(job.organizationId) !== null) return
+  if (!ctx.auth) return
+  if (isSuperAdminActor(ctx)) return
+
+  const actor = {
+    tenantId: ctx.auth.tenantId ?? null,
+    orgId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+    isSuperAdmin: false,
+  }
+  if (!hasAllOrganizationsAccess(actor, ctx.organizationScope, ctx.organizationIds)) {
+    throw new CrudHttpError(403, {
+      error: 'Tenant-wide scheduled jobs can only be managed with access to all organizations.',
+    })
+  }
+
+  if (options.skipRbacFeatureCheck) return
+  await assertTenantWideManageFeatureUnrestricted(ctx, job.tenantId)
+}
+
+async function assertTenantWideManageFeatureUnrestricted(
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+): Promise<void> {
+  if (!ctx.auth || isSuperAdminActor(ctx)) return
+  const subject = typeof ctx.auth.sub === 'string' && ctx.auth.sub.trim().length > 0
+    ? ctx.auth.sub.trim()
+    : null
+  if (!subject) return
+  const rbacService = (() => {
+    try {
+      return ctx.container?.resolve<TenantWideScheduleRbacService>('rbacService') ?? null
+    } catch {
+      return null
+    }
+  })()
+  if (rbacService && typeof rbacService.resolveFeatureOrganizationAccess === 'function') {
+    const access = await rbacService.resolveFeatureOrganizationAccess(subject, ['scheduler.jobs.manage'], {
+      tenantId,
+    })
+    if (!access.unrestricted) {
+      throw new CrudHttpError(403, {
+        error: 'Tenant-wide scheduled jobs can only be managed with access to all organizations.',
+      })
+    }
+  }
+}
+
 type ScheduleReplayCommandKind = 'create' | 'update' | 'delete'
 
 type ScheduleAuthorizationTarget = {
@@ -264,10 +334,19 @@ async function authorizeScheduleTargets(
   }
 
   const queuesToAuthorize = new Set<string>()
+  const tenantWideTenantsToAuthorize = new Set<string>()
   for (const target of targets) {
     if (target.tenantId) ensureTenantScope(ctx, target.tenantId)
-    if (target.organizationId) ensureOrganizationScope(ctx, target.organizationId)
     ensureCanManageSystemScopedJob(ctx, target)
+    const targetOrgId = normalizeNonEmptyOrganizationId(target.organizationId)
+    if (targetOrgId) {
+      ensureOrganizationScope(ctx, targetOrgId)
+    } else {
+      await ensureCanManageTenantWideJob(ctx, target, { skipRbacFeatureCheck: true })
+      if (target.scopeType !== 'system' && target.tenantId) {
+        tenantWideTenantsToAuthorize.add(target.tenantId)
+      }
+    }
     if (
       target.targetType === 'queue'
       && typeof target.targetQueue === 'string'
@@ -275,6 +354,10 @@ async function authorizeScheduleTargets(
     ) {
       queuesToAuthorize.add(target.targetQueue.trim())
     }
+  }
+
+  for (const tenantId of tenantWideTenantsToAuthorize) {
+    await assertTenantWideManageFeatureUnrestricted(ctx, tenantId)
   }
 
   for (const queue of queuesToAuthorize) {
@@ -531,8 +614,13 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { ok: boolean }
     }
 
     if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
-    if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
+    const scheduleOrgId = normalizeNonEmptyOrganizationId(schedule.organizationId)
+    if (scheduleOrgId) {
+      ensureOrganizationScope(ctx, scheduleOrgId)
+    } else {
+      await ensureCanManageTenantWideJob(ctx, schedule)
+    }
 
     // Module-authored schedules are trusted infrastructure wiring (#5213): their
     // target and payload are owned by the registering module. Submitting them
@@ -779,8 +867,13 @@ const deleteScheduleCommand: CommandHandler<{ id: string }, { ok: boolean }> = {
     }
 
     if (schedule.tenantId) ensureTenantScope(ctx, schedule.tenantId)
-    if (schedule.organizationId) ensureOrganizationScope(ctx, schedule.organizationId)
     ensureCanManageSystemScopedJob(ctx, schedule)
+    const scheduleOrgId = normalizeNonEmptyOrganizationId(schedule.organizationId)
+    if (scheduleOrgId) {
+      ensureOrganizationScope(ctx, scheduleOrgId)
+    } else {
+      await ensureCanManageTenantWideJob(ctx, schedule)
+    }
 
     // Soft delete
     schedule.deletedAt = new Date()

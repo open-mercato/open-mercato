@@ -17,10 +17,18 @@ import type { EntityManager } from '@mikro-orm/core'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportErrorSafely } from './report-error-safely'
-import { WorkflowInstance, type WorkflowInstanceMetadata } from '../data/entities'
+import {
+  WorkflowInstance,
+  type WorkflowInstanceMetadata,
+  type WorkflowInstanceStatus,
+} from '../data/entities'
 import * as workflowExecutor from './workflow-executor'
 import { isRetryableRunOutcome, type WorkflowRunOutcome } from './run-outcome'
-import { WorkflowBusinessKeyHeldError, reopenWorkflowInstance } from './business-key-ownership'
+import {
+  WorkflowBusinessKeyHeldError,
+  WorkflowInstanceStatusChangedError,
+  reopenWorkflowInstance,
+} from './business-key-ownership'
 import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
 import { tryResolve } from './tryResolve'
 import { observeInstanceWait, resumeObservedInstanceWait } from './instance-resume-claim'
@@ -110,8 +118,10 @@ async function retryInstance(
   container: AwilixContainer,
   instance: WorkflowInstance
 ): Promise<boolean> {
-  const applyRetry = (writeEm: EntityManager) =>
+  const previousStatus = instance.status
+  const applyRetry = (writeEm: EntityManager, expectedStatus?: WorkflowInstanceStatus) =>
     reopenWorkflowInstance(writeEm, instance, {
+      ...(expectedStatus ? { expectedStatus } : {}),
       reopen: () => {
         // A parked instance carries an engine-owned attention marker; clearing it
         // is what takes it out of the failure queue. It is deliberately cleared
@@ -130,12 +140,22 @@ async function retryInstance(
   // A parked run may be resumed concurrently (a signal, a timer, a second
   // batch), so leaving the wait is a claim taken BEFORE anything is written: a
   // run another caller already resumed is skipped, never replayed twice, and
-  // `resumed` publishes once.
-  if (instance.status === 'PAUSED') {
-    const resumed = await resumeObservedInstanceWait(em, instance, observeInstanceWait(instance), applyRetry)
+  // `resumed` publishes once. A FAILED run uses an atomic conditional reopen
+  // claim so concurrent retries/reruns cannot double-reopen it either.
+  if (previousStatus === 'PAUSED') {
+    const resumed = await resumeObservedInstanceWait(em, instance, observeInstanceWait(instance), (trx) =>
+      applyRetry(trx),
+    )
     if (!resumed) return false
   } else {
-    await applyRetry(em)
+    try {
+      await applyRetry(em, previousStatus)
+    } catch (error) {
+      if (error instanceof WorkflowInstanceStatusChangedError) {
+        return false
+      }
+      throw error
+    }
   }
 
   await workflowExecutor.executeWorkflow(em, container, instance.id)

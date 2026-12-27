@@ -769,6 +769,7 @@
   "auth.profile.timeZone.preview": "Bieżąca godzina",
   "auth.profile.timeZone.previewAfterSave": "Po zapisaniu będzie wyświetlana w strefie czasowej organizacji.",
   "auth.profile.timeZone.profileGroup": "Profil",
+  "auth.profile.timeZone.retry": "Spróbuj ponownie",
   "auth.profile.timeZone.save": "Zapisz strefę czasową",
   "auth.profile.timeZone.saved": "Zapisano strefę czasową.",
   "auth.profile.title": "Profil",
