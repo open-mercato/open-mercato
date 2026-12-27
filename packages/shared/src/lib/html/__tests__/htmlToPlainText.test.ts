@@ -56,4 +56,65 @@ describe('htmlToPlainText', () => {
   it('trims surrounding whitespace', () => {
     expect(htmlToPlainText('<pre>\n\n  padded  \n\n</pre>')).toBe('padded')
   })
+
+  it('handles deeply nested unclosed tags without overflowing the call stack', () => {
+    const html = `<p>start</p>${'<b>'.repeat(10_000)}text`
+
+    const text = htmlToPlainText(html)
+
+    expect(text).toContain('start')
+    expect(text).toContain('text')
+    expect(text).not.toContain('<b>')
+  })
+
+  it('handles 512 KiB of deeply nested tags in linear time without stalling the event loop', () => {
+    const html = `<p>start</p>${'<b>'.repeat(170_000)}<p>end &amp; done</p>`
+    const startMs = performance.now()
+
+    const text = htmlToPlainText(html)
+    const elapsedMs = performance.now() - startMs
+
+    expect(text).toContain('start')
+    expect(text).toContain('end & done')
+    expect(elapsedMs).toBeLessThan(500)
+  })
+
+  it('drops script, style, and comments when falling back to linear extraction on deep nesting', () => {
+    const html = [
+      '<!-- secret comment -->',
+      '<style>body { color: red; }</style>',
+      '<script>alert("xss")</script>',
+      '<p>Visible</p>',
+      '<div>'.repeat(250),
+      '<span>Nested &lt;ok&gt;</span>',
+    ].join('')
+
+    const text = htmlToPlainText(html)
+
+    expect(text).toContain('Visible')
+    expect(text).toContain('Nested <ok>')
+    expect(text).not.toContain('secret comment')
+    expect(text).not.toContain('color: red')
+    expect(text).not.toContain('alert')
+  })
+
+  it('does not falsely trigger depth fallback for many unclosed sibling paragraphs or void tags', () => {
+    const html = `${'<p>row<br>'.repeat(250)}<p>final`
+
+    const text = htmlToPlainText(html)
+
+    expect(text).toContain('row')
+    expect(text).toContain('final')
+  })
+
+  it('still triggers linear fallback when a stray quote precedes deeply nested tags', () => {
+    const html = `<b ">${'<b>'.repeat(170_000)}recovered`
+    const startMs = performance.now()
+
+    const text = htmlToPlainText(html)
+    const elapsedMs = performance.now() - startMs
+
+    expect(text).toBe('recovered')
+    expect(elapsedMs).toBeLessThan(500)
+  })
 })
