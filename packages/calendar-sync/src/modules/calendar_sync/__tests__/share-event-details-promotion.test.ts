@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -8,9 +9,11 @@ import {
   CalendarInteractionStatus,
   CalendarSyncSettings,
 } from '../data/entities'
+import { updateConnectionCommand } from '../commands/connection'
 import { applyNormalizedEvent, type ApplyEventDeps } from '../lib/apply-normalized-event'
 import { hashAttendeeEmail } from '../lib/content-hash'
 import { handleInteractionRestored } from '../lib/demotion'
+import { CalendarFenceLostError } from '../lib/meeting-locks'
 import type { NormalizedCalendarEvent } from '../lib/provider/types'
 import { promoteExternalEvent, promoteMatchedExternalEvent } from '../lib/promote'
 import personChangedHandler from '../subscribers/person-changed'
@@ -59,6 +62,8 @@ function createMockHarness(options: { autoCreateEnabled?: boolean } = {}) {
 
   const executedCommands: Array<{ commandId: string; input: Record<string, unknown> }> = []
   const matchedEmails = new Map<string, string>()
+  const findOneCalls: Array<{ entity: unknown; where: Record<string, unknown>; options?: Record<string, unknown> }> = []
+  let onBeforeCommandWrite: ((commandId: string, input: Record<string, unknown>) => void | Promise<void>) | null = null
 
   function matchesWhere(obj: Record<string, unknown>, where: Record<string, unknown>): boolean {
     for (const [key, val] of Object.entries(where)) {
@@ -104,9 +109,10 @@ function createMockHarness(options: { autoCreateEnabled?: boolean } = {}) {
     find: jest.fn(async (entity: unknown, where: Record<string, unknown> = {}) =>
       listFor(entity).filter((row) => matchesWhere(row as Record<string, unknown>, where)),
     ),
-    findOne: jest.fn(async (entity: unknown, where: Record<string, unknown> = {}) =>
-      listFor(entity).find((row) => matchesWhere(row as Record<string, unknown>, where)) ?? null,
-    ),
+    findOne: jest.fn(async (entity: unknown, where: Record<string, unknown> = {}, options?: Record<string, unknown>) => {
+      findOneCalls.push({ entity, where, options })
+      return listFor(entity).find((row) => matchesWhere(row as Record<string, unknown>, where)) ?? null
+    }),
     create: jest.fn((entity: new () => Record<string, unknown>, data: Record<string, unknown>) =>
       Object.assign(new entity(), { id: randomUUID(), createdAt: new Date(clock), updatedAt: new Date(clock), ...data }),
     ),
@@ -160,6 +166,9 @@ function createMockHarness(options: { autoCreateEnabled?: boolean } = {}) {
     commands: {
       execute: jest.fn(async (commandId, input, opts) => {
         executedCommands.push({ commandId, input })
+        if (onBeforeCommandWrite) {
+          await onBeforeCommandWrite(commandId, input)
+        }
         await opts.beforeTransactionalWrite(em as unknown as EntityManager)
         const id = String(input.id ?? randomUUID())
         if (commandId === 'customers.interactions.create') {
@@ -251,6 +260,10 @@ function createMockHarness(options: { autoCreateEnabled?: boolean } = {}) {
     em,
     deps,
     executedCommands,
+    findOneCalls,
+    setOnBeforeCommandWrite: (fn: ((commandId: string, input: Record<string, unknown>) => void | Promise<void>) | null) => {
+      onBeforeCommandWrite = fn
+    },
     matchedEmails,
     matchPeopleByEmails,
     autoCreatePeople,
@@ -721,6 +734,483 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
       expect(hiddenLink.interactionId).toBeUndefined()
       expect(hiddenLink.detachedFromInteractionId).toBeNull()
       expect(hiddenExt.deletedAt).toBeUndefined()
+    })
+  })
+
+  describe('post-reservation sharing revocation race (interaction-write transaction lock & rollback)', () => {
+    it('blocks promoteMatchedExternalEvent when shareEventDetails is disabled after reservation commits and restores external placement', async () => {
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, true)
+      const { link, ext } = harness.addExternalFixture(conn)
+
+      let sawCommittedReservation = false
+      harness.setOnBeforeCommandWrite((commandId) => {
+        if (commandId !== 'customers.interactions.create') return
+        // Prove the reservation transaction already committed before sharing is revoked
+        expect(link.state).toBe('promoting')
+        expect(link.placement).toBe('interaction')
+        expect(link.interactionId).toBeTruthy()
+        sawCommittedReservation = true
+        // Owner revokes sharing in the gap between reservation and interaction write
+        conn.shareEventDetails = false
+      })
+
+      await promoteMatchedExternalEvent(harness.deps, {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        externalEvent: ext,
+        link,
+        connection: conn,
+        personIds: [PERSON_ID],
+        trigger: 'person_created',
+      })
+
+      expect(sawCommittedReservation).toBe(true)
+      expect(harness.store.interactions.size).toBe(0)
+      expect(link.placement).toBe('external')
+      expect(link.state).toBe('linked')
+      expect(link.interactionId).toBeNull()
+      expect(link.isPrimary).toBe(false)
+      expect(link.pendingWriteHash).toBeNull()
+      expect(ext.deletedAt).toBeUndefined()
+
+      // Verify interaction-write transaction reloaded scoped connection under row lock (FOR SHARE)
+      expect(harness.findOneCalls).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            entity: CalendarConnection,
+            where: expect.objectContaining({
+              id: conn.id,
+              tenantId: TENANT_ID,
+              organizationId: ORG_ID,
+              deletedAt: null,
+            }),
+            options: expect.objectContaining({
+              lockMode: LockMode.PESSIMISTIC_READ,
+              refresh: true,
+            }),
+          }),
+          expect.objectContaining({
+            entity: CalendarEventLink,
+            where: expect.objectContaining({
+              id: link.id,
+              tenantId: TENANT_ID,
+              organizationId: ORG_ID,
+              state: 'promoting',
+              isPrimary: true,
+              deletedAt: null,
+            }),
+            options: expect.objectContaining({
+              lockMode: LockMode.PESSIMISTIC_WRITE,
+              refresh: true,
+            }),
+          }),
+        ]),
+      )
+    })
+
+    it.each([
+      ['connection paused', (conn: CalendarConnection) => { conn.status = 'paused' }],
+      ['connection error', (conn: CalendarConnection) => { conn.status = 'error' }],
+      ['connection requires_reauth', (conn: CalendarConnection) => { conn.status = 'requires_reauth' }],
+      ['connection soft-deleted', (conn: CalendarConnection) => { conn.deletedAt = new Date('2026-12-15T12:00:05.000Z') }],
+      ['link turned private', (_conn: CalendarConnection, link: CalendarEventLink) => { link.isPrivate = true }],
+      ['external event turned private', (_conn: CalendarConnection, _link: CalendarEventLink, ext: CalendarExternalEvent) => { ext.isPrivate = true }],
+    ])('blocks promoteMatchedExternalEvent when %s after reservation commits', async (_label, mutateAfterReservation) => {
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, true)
+      const { link, ext } = harness.addExternalFixture(conn)
+
+      harness.setOnBeforeCommandWrite((commandId) => {
+        if (commandId !== 'customers.interactions.create') return
+        expect(link.state).toBe('promoting')
+        mutateAfterReservation(conn, link, ext)
+      })
+
+      await promoteMatchedExternalEvent(harness.deps, {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        externalEvent: ext,
+        link,
+        connection: conn,
+        personIds: [PERSON_ID],
+        trigger: 'match',
+      })
+
+      expect(harness.store.interactions.size).toBe(0)
+      expect(link.placement).toBe('external')
+      expect(link.state).toBe('linked')
+      expect(link.interactionId).toBeNull()
+      expect(link.isPrimary).toBe(false)
+    })
+
+    it('blocks applyNormalizedEvent auto-promotion when shareEventDetails is disabled after reservation commits and restores external placement', async () => {
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, true)
+      harness.matchedEmails.set('client@customer.com', PERSON_ID)
+
+      let sawCommittedReservation = false
+      harness.setOnBeforeCommandWrite((commandId) => {
+        if (commandId !== 'customers.interactions.create') return
+        const reservedLink = harness.store.links[0]
+        expect(reservedLink).toBeDefined()
+        expect(reservedLink.state).toBe('promoting')
+        expect(reservedLink.placement).toBe('interaction')
+        expect(reservedLink.interactionId).toBeTruthy()
+        sawCommittedReservation = true
+        // Owner revokes sharing in the gap between reservation tx and interaction-write tx
+        conn.shareEventDetails = false
+      })
+
+      const outcome = await applyNormalizedEvent(harness.deps, {
+        connection: conn,
+        rawEvent: makeNormalizedEvent(),
+        runMode: 'incremental',
+      })
+
+      expect(sawCommittedReservation).toBe(true)
+      expect(outcome).toEqual({
+        action: 'external_upserted',
+        linkId: harness.store.links[0].id,
+        interactionId: null,
+      })
+      expect(harness.store.interactions.size).toBe(0)
+      const restoredLink = harness.store.links[0]
+      expect(restoredLink.placement).toBe('external')
+      expect(restoredLink.state).toBe('linked')
+      expect(restoredLink.interactionId).toBeNull()
+      expect(restoredLink.isPrimary).toBe(false)
+      expect(restoredLink.pendingWriteHash).toBeNull()
+      expect(harness.store.externals).toHaveLength(1)
+      expect(harness.store.externals[0].deletedAt).toBeUndefined()
+
+      expect(harness.findOneCalls).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            entity: CalendarConnection,
+            where: expect.objectContaining({
+              id: conn.id,
+              tenantId: TENANT_ID,
+              organizationId: ORG_ID,
+              deletedAt: null,
+            }),
+            options: expect.objectContaining({
+              lockMode: LockMode.PESSIMISTIC_READ,
+              refresh: true,
+            }),
+          }),
+        ]),
+      )
+    })
+
+    it('blocks applyNormalizedEvent with active lease fence when shareEventDetails is revoked after reservation commits', async () => {
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, true)
+      conn.syncLeaseOwner = 'lease-owner-1'
+      conn.leaseEpoch = '7'
+      conn.channelGeneration = '3'
+      harness.matchedEmails.set('client@customer.com', PERSON_ID)
+
+      // Force fallback branch of checkHubFence so mocked EM exercises lease validation + locked sharing re-check
+      ;(harness.em as unknown as { getConnection?: unknown }).getConnection = undefined
+
+      harness.setOnBeforeCommandWrite((commandId) => {
+        if (commandId !== 'customers.interactions.create') return
+        expect(harness.store.links[0]?.state).toBe('promoting')
+        conn.shareEventDetails = false
+      })
+
+      const outcome = await applyNormalizedEvent(harness.deps, {
+        connection: conn,
+        rawEvent: makeNormalizedEvent(),
+        runMode: 'incremental',
+        fence: {
+          kind: 'lease',
+          connectionId: conn.id,
+          tenantId: TENANT_ID,
+          owner: 'lease-owner-1',
+          epoch: '7',
+          generation: '3',
+        },
+      })
+
+      expect(outcome.action).toBe('external_upserted')
+      expect(outcome.interactionId).toBeNull()
+      expect(harness.store.interactions.size).toBe(0)
+      expect(harness.store.links[0].placement).toBe('external')
+      expect(harness.store.links[0].state).toBe('linked')
+      expect(harness.store.links[0].interactionId).toBeNull()
+    })
+
+    it.each([
+      ['connection paused', (conn: CalendarConnection) => { conn.status = 'paused' }, false],
+      ['connection error', (conn: CalendarConnection) => { conn.status = 'error' }, true],
+      ['connection requires_reauth', (conn: CalendarConnection) => { conn.status = 'requires_reauth' }, true],
+      ['connection soft-deleted', (conn: CalendarConnection) => { conn.deletedAt = new Date('2026-12-15T12:00:05.000Z') }, false],
+      ['lease epoch bumped', (conn: CalendarConnection) => { conn.leaseEpoch = '8' }, true],
+    ])(
+      'restores reserved link cleanly without orphaned promoting state when %s occurs under an active fence after reservation commits',
+      async (_label, mutateAfterReservation, expectExternalRow) => {
+        const harness = createMockHarness()
+        const conn = harness.addConnection(OWNER_ID, true)
+        conn.syncLeaseOwner = 'lease-owner-1'
+        conn.leaseEpoch = '7'
+        conn.channelGeneration = '3'
+        harness.matchedEmails.set('client@customer.com', PERSON_ID)
+        ;(harness.em as unknown as { getConnection?: unknown }).getConnection = undefined
+
+        harness.setOnBeforeCommandWrite((commandId) => {
+          if (commandId !== 'customers.interactions.create') return
+          expect(harness.store.links[0]?.state).toBe('promoting')
+          mutateAfterReservation(conn)
+        })
+
+        await expect(
+          applyNormalizedEvent(harness.deps, {
+            connection: conn,
+            rawEvent: makeNormalizedEvent(),
+            runMode: 'incremental',
+            fence: {
+              kind: 'lease',
+              connectionId: conn.id,
+              tenantId: TENANT_ID,
+              owner: 'lease-owner-1',
+              epoch: '7',
+              generation: '3',
+            },
+          }),
+        ).rejects.toBeInstanceOf(CalendarFenceLostError)
+
+        expect(harness.store.interactions.size).toBe(0)
+        const restoredLink = harness.store.links[0]
+        expect(restoredLink.placement).toBe('external')
+        expect(restoredLink.state).toBe('linked')
+        expect(restoredLink.interactionId).toBeNull()
+        expect(restoredLink.isPrimary).toBe(false)
+        expect(restoredLink.pendingWriteHash).toBeNull()
+        expect(harness.store.externals.length).toBe(expectExternalRow ? 1 : 0)
+      },
+    )
+
+    it.each([
+      ['connection paused', (conn: CalendarConnection) => { conn.status = 'paused' }, false],
+      ['connection error', (conn: CalendarConnection) => { conn.status = 'error' }, true],
+      ['connection requires_reauth', (conn: CalendarConnection) => { conn.status = 'requires_reauth' }, true],
+      ['connection soft-deleted', (conn: CalendarConnection) => { conn.deletedAt = new Date('2026-12-15T12:00:05.000Z') }, false],
+      ['reserved link turned private', (_conn: CalendarConnection, link: CalendarEventLink) => { link.isPrivate = true }, true],
+    ])(
+      'blocks unfenced applyNormalizedEvent when %s after reservation commits and restores external placement',
+      async (_label, mutateAfterReservation, expectExternalRow) => {
+        const harness = createMockHarness()
+        const conn = harness.addConnection(OWNER_ID, true)
+        harness.matchedEmails.set('client@customer.com', PERSON_ID)
+
+        harness.setOnBeforeCommandWrite((commandId) => {
+          if (commandId !== 'customers.interactions.create') return
+          expect(harness.store.links[0]?.state).toBe('promoting')
+          mutateAfterReservation(conn, harness.store.links[0])
+        })
+
+        const outcome = await applyNormalizedEvent(harness.deps, {
+          connection: conn,
+          rawEvent: makeNormalizedEvent(),
+          runMode: 'incremental',
+        })
+
+        expect(outcome.action).toBe('external_upserted')
+        expect(outcome.interactionId).toBeNull()
+        expect(harness.store.interactions.size).toBe(0)
+        expect(harness.store.links[0].placement).toBe('external')
+        expect(harness.store.links[0].state).toBe('linked')
+        expect(harness.store.links[0].interactionId).toBeNull()
+        expect(harness.store.links[0].isPrimary).toBe(false)
+        expect(harness.store.externals.length).toBe(expectExternalRow ? 1 : 0)
+      },
+    )
+
+    it('restores attached colleague siblings and priorSuppression on promote.ts post-reservation rollback', async () => {
+      const harness = createMockHarness()
+      const ownerConn = harness.addConnection(OWNER_ID, true)
+      const activeColleagueConn = harness.addConnection(COLLEAGUE_ID, true)
+      const pausedColleagueConn = harness.addConnection(randomUUID(), true)
+      pausedColleagueConn.status = 'paused'
+
+      const { link, ext } = harness.addExternalFixture(ownerConn, { icalUid: 'uid-rollback-sib' })
+      const suppressedAt = new Date('2026-12-10T00:00:00.000Z')
+      link.autoPromoteSuppressedAt = suppressedAt
+      link.autoPromoteSuppressedHashes = ['hash-prev']
+
+      const { link: activeSibling } = harness.addExternalFixture(activeColleagueConn, { icalUid: 'uid-rollback-sib' })
+      const { link: pausedSibling } = harness.addExternalFixture(pausedColleagueConn, { icalUid: 'uid-rollback-sib' })
+
+      harness.setOnBeforeCommandWrite((commandId) => {
+        if (commandId !== 'customers.interactions.create') return
+        // Simulate siblings attaching to the in-flight reserved interactionId before sharing is revoked
+        activeSibling.placement = 'interaction'
+        activeSibling.interactionId = link.interactionId
+        pausedSibling.placement = 'interaction'
+        pausedSibling.interactionId = link.interactionId
+        ownerConn.shareEventDetails = false
+      })
+
+      await promoteMatchedExternalEvent(harness.deps, {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        externalEvent: ext,
+        link,
+        connection: ownerConn,
+        personIds: [PERSON_ID],
+        trigger: 'person_created',
+      })
+
+      expect(harness.store.interactions.size).toBe(0)
+      expect(link.placement).toBe('external')
+      expect(link.state).toBe('linked')
+      expect(link.interactionId).toBeNull()
+      expect(link.autoPromoteSuppressedAt).toEqual(suppressedAt)
+      expect(link.autoPromoteSuppressedHashes).toEqual(['hash-prev'])
+
+      expect(activeSibling.placement).toBe('external')
+      expect(activeSibling.interactionId).toBeNull()
+      expect(pausedSibling.placement).toBe('external')
+      expect(pausedSibling.interactionId).toBeNull()
+      expect(harness.deps.queues.enqueueReplace).toHaveBeenCalledTimes(1)
+      expect(harness.deps.queues.enqueueReplace).toHaveBeenCalledWith({
+        connectionId: activeColleagueConn.id,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        linkId: activeSibling.id,
+      })
+    })
+
+    it('blocks non-owner manual promotion with 403 details_hidden if sharing is disabled after reservation commits, while preserving explicit owner manual promotion', async () => {
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, true)
+      const { link, ext } = harness.addExternalFixture(conn)
+
+      harness.setOnBeforeCommandWrite((commandId) => {
+        if (commandId !== 'customers.interactions.create') return
+        expect(link.state).toBe('promoting')
+        conn.shareEventDetails = false
+      })
+
+      await expect(
+        promoteExternalEvent(harness.deps, {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          externalEvent: ext,
+          link,
+          connection: conn,
+          personIds: [PERSON_ID],
+          trigger: 'manual',
+          actorUserId: COLLEAGUE_ID,
+        }),
+      ).rejects.toMatchObject({
+        status: 403,
+        body: { code: 'details_hidden' },
+      })
+
+      expect(harness.store.interactions.size).toBe(0)
+      expect(link.placement).toBe('external')
+      expect(link.state).toBe('linked')
+      expect(link.interactionId).toBeNull()
+      expect(link.isPrimary).toBe(false)
+
+      // Explicit owner-initiated manual promotion remains allowed even when sharing is disabled
+      harness.setOnBeforeCommandWrite(null)
+      const ownerResult = await promoteExternalEvent(harness.deps, {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        externalEvent: ext,
+        link,
+        connection: conn,
+        personIds: [PERSON_ID],
+        trigger: 'manual',
+        actorUserId: OWNER_ID,
+      })
+
+      expect(ownerResult.created).toBe(true)
+      expect(harness.store.interactions.size).toBe(1)
+      expect(link.placement).toBe('interaction')
+    })
+
+    it('acquires LockMode.PESSIMISTIC_WRITE in calendar_sync.connection.update execute and undo so sharing toggles serialize with promotion FOR SHARE locks', async () => {
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, true)
+
+      const container = {
+        resolve: jest.fn((key: string) => {
+          if (key === 'em') return harness.em
+          return undefined
+        }),
+      }
+
+      await updateConnectionCommand.execute(
+        { id: conn.id, shareEventDetails: false },
+        {
+          container,
+          auth: { sub: OWNER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
+          selectedOrganizationId: ORG_ID,
+        } as never,
+      )
+
+      expect(conn.shareEventDetails).toBe(false)
+      expect(harness.findOneCalls).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            entity: CalendarConnection,
+            where: expect.objectContaining({
+              id: conn.id,
+              tenantId: TENANT_ID,
+              organizationId: ORG_ID,
+              userId: OWNER_ID,
+              deletedAt: null,
+            }),
+            options: expect.objectContaining({
+              lockMode: LockMode.PESSIMISTIC_WRITE,
+            }),
+          }),
+        ]),
+      )
+
+      harness.findOneCalls.length = 0
+      await updateConnectionCommand.undo?.({
+        logEntry: {
+          commandPayload: {
+            undo: {
+              before: {
+                id: conn.id,
+                tenantId: TENANT_ID,
+                organizationId: ORG_ID,
+                userId: OWNER_ID,
+                shareEventDetails: true,
+                importInteractionType: 'meeting',
+                pushDefaultEnabled: true,
+                notifyAttendeesDefault: true,
+              },
+            },
+          },
+        } as never,
+        ctx: { container } as never,
+      })
+
+      expect(conn.shareEventDetails).toBe(true)
+      expect(harness.findOneCalls).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            entity: CalendarConnection,
+            where: expect.objectContaining({
+              id: conn.id,
+              tenantId: TENANT_ID,
+              organizationId: ORG_ID,
+              deletedAt: null,
+            }),
+            options: expect.objectContaining({
+              lockMode: LockMode.PESSIMISTIC_WRITE,
+            }),
+          }),
+        ]),
+      )
     })
   })
 

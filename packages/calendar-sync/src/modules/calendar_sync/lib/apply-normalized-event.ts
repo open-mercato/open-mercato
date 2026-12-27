@@ -1,6 +1,7 @@
 import { resolvePersonLinks } from './person-links'
 import { findOneExternalEventForLink, findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -437,29 +438,54 @@ async function upsertExternalEventRow(
   return ext
 }
 
+class SharingRevokedDuringPromotionError extends Error {
+  constructor(message = 'Automatic promotion aborted because sharing was disabled or event became private/inactive') {
+    super(message)
+    this.name = 'SharingRevokedDuringPromotionError'
+  }
+}
+
 async function isConnectionSharingEnabledLive(
   trx: EntityManager,
   connection: CalendarConnection,
   fence?: HubFenceSpec,
+  options?: { lockMode?: LockMode },
 ): Promise<boolean> {
   if (!connection.organizationId) return false
   if (fence) {
     const fenced = await checkHubFence(trx, fence)
+    const live = options?.lockMode
+      ? await trx.findOne(
+          CalendarConnection,
+          {
+            id: connection.id,
+            tenantId: connection.tenantId,
+            organizationId: connection.organizationId,
+            deletedAt: null,
+          },
+          { lockMode: options.lockMode, refresh: true },
+        )
+      : fenced.connection
+    if (!live) return false
     return (
-      fenced.connection.deletedAt == null &&
-      fenced.connection.organizationId === connection.organizationId &&
-      fenced.connection.status !== 'paused' &&
-      fenced.connection.shareEventDetails === true
+      live.deletedAt == null &&
+      live.organizationId === connection.organizationId &&
+      live.status === 'active' &&
+      live.shareEventDetails === true
     )
   }
-  const live = await trx.findOne(CalendarConnection, {
-    id: connection.id,
-    tenantId: connection.tenantId,
-    organizationId: connection.organizationId,
-    deletedAt: null,
-  })
+  const live = await trx.findOne(
+    CalendarConnection,
+    {
+      id: connection.id,
+      tenantId: connection.tenantId,
+      organizationId: connection.organizationId,
+      deletedAt: null,
+    },
+    options?.lockMode ? { lockMode: options.lockMode, refresh: true } : undefined,
+  )
   if (!live) return false
-  return live.status !== 'paused' && live.shareEventDetails === true
+  return live.deletedAt == null && live.status === 'active' && live.shareEventDetails === true
 }
 
 function toDemotionDeps(deps: ApplyEventDeps): DemotionDeps {
@@ -830,7 +856,9 @@ export async function applyNormalizedEvent(
 
   try {
     reservedLinkId = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-      const sharingOk = await isConnectionSharingEnabledLive(trx, connection, fence)
+      const sharingOk = await isConnectionSharingEnabledLive(trx, connection, fence, {
+        lockMode: LockMode.PESSIMISTIC_READ,
+      })
       if (!sharingOk) {
         sharingBlocked = true
         return null
@@ -982,8 +1010,14 @@ export async function applyNormalizedEvent(
 
   let pendingHash: string
   let personIds = [...matchedPersonIds]
+  let sharingRevokedAtWrite = false
   try {
     if (personIds.length === 0 && shouldAutoCreate && deps.autoCreatePeople) {
+      const stillSharingBeforeAutoCreate = await isConnectionSharingEnabledLive(deps.em.fork(), connection)
+      if (!stillSharingBeforeAutoCreate) {
+        sharingRevokedAtWrite = true
+        throw new SharingRevokedDuringPromotionError()
+      }
       personIds.push(...await deps.autoCreatePeople({
         tenantId: connection.tenantId,
         organizationId,
@@ -1004,7 +1038,6 @@ export async function applyNormalizedEvent(
         instanceKey,
         contentHash,
         attendeeHashes,
-        fence,
         now,
       })
       return { action: 'external_upserted', linkId: reservedLinkId, interactionId: null }
@@ -1027,13 +1060,32 @@ export async function applyNormalizedEvent(
       syncOrigin: 'calendar_sync',
       beforeTransactionalWrite: async (txEm) => {
         await assertReadCommitted(txEm)
-        if (fence) await checkHubFence(txEm, fence)
-        await acquireInteractionLock(txEm, reservedInteractionId)
-        const primary = await txEm.findOne(CalendarEventLink, {
-          id: reservedLinkId!, tenantId: connection.tenantId, organizationId,
-          interactionId: reservedInteractionId, state: 'promoting', isPrimary: true, deletedAt: null,
+        // Reload connection under FOR SHARE (PESSIMISTIC_READ) before interaction lock:
+        // strictly serializes with commands/connection.ts (FOR UPDATE / PESSIMISTIC_WRITE) and
+        // lifecycle.ts (FOR UPDATE), follows the global CalendarConnection -> interaction lock
+        // order, and avoids lock-upgrade deadlocks with checkHubFence (FOR SHARE).
+        const sharingOk = await isConnectionSharingEnabledLive(txEm, connection, fence, {
+          lockMode: LockMode.PESSIMISTIC_READ,
         })
+        await acquireInteractionLock(txEm, reservedInteractionId)
+        const primary = await txEm.findOne(
+          CalendarEventLink,
+          {
+            id: reservedLinkId!,
+            tenantId: connection.tenantId,
+            organizationId,
+            interactionId: reservedInteractionId,
+            state: 'promoting',
+            isPrimary: true,
+            deletedAt: null,
+          },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        )
         if (!primary) throw new CalendarHubConflictError()
+        if (!sharingOk || primary.isPrivate || event.isPrivate) {
+          sharingRevokedAtWrite = true
+          throw new SharingRevokedDuringPromotionError()
+        }
         primary.pendingWriteHash = pendingHash
         primary.pendingWriteWasPristine = true
         await txEm.flush()
@@ -1042,8 +1094,15 @@ export async function applyNormalizedEvent(
   } catch (error) {
     await releaseFailedReservation(deps, {
       connection, reservedLinkId, reservedInteractionId, event, icalUid: resolvedIcalUid,
-      instanceKey, contentHash, attendeeHashes, fence, now,
+      instanceKey, contentHash, attendeeHashes, now,
     })
+    if (error instanceof SharingRevokedDuringPromotionError || sharingRevokedAtWrite) {
+      return {
+        action: 'external_upserted',
+        linkId: reservedLinkId,
+        interactionId: null,
+      }
+    }
     throw error
   }
 
@@ -1532,7 +1591,9 @@ async function attachToSharedInteraction(
   const organizationId = connection.organizationId!
 
   const attached = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-    const sharingOk = await isConnectionSharingEnabledLive(trx, connection, fence)
+    const sharingOk = await isConnectionSharingEnabledLive(trx, connection, fence, {
+      lockMode: LockMode.PESSIMISTIC_READ,
+    })
     if (!sharingOk) {
       return { sharingBlocked: true as const }
     }
@@ -1699,16 +1760,17 @@ async function releaseFailedReservation(
     instanceKey: string
     contentHash: string
     attendeeHashes: string[]
-    fence?: HubFenceSpec
     now: Date
   },
 ): Promise<void> {
-  const { connection, reservedLinkId, reservedInteractionId, event, icalUid, instanceKey, contentHash, attendeeHashes, fence, now } = input
+  const { connection, reservedLinkId, reservedInteractionId, event, icalUid, instanceKey, attendeeHashes, now } = input
   const organizationId = connection.organizationId!
   const replaceRequests: Array<{ connectionId: string; linkId: string }> = []
 
+  // Intentionally omit checkHubFence here: rollback is uniquely scoped to this attempt's random
+  // reservedInteractionId after confirming no interaction was created, so an inactive/paused/revoked
+  // connection or lost lease still cleans up its own uncommitted 'promoting' reservation cleanly.
   await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-    if (fence) await checkHubFence(trx, fence)
     await acquireMeetingLock(trx, organizationId, icalUid)
 
     await acquireInteractionLock(trx, reservedInteractionId)
@@ -1722,10 +1784,12 @@ async function releaseFailedReservation(
         organizationId,
         interactionId: reservedInteractionId,
         deletedAt: null,
+        state: { $nin: ['unlinked', 'deleting'] },
       },
       { populate: ['connection'] },
     )
     for (const link of links) {
+      if (link.id === reservedLinkId && link.state !== 'promoting') continue
       link.placement = 'external'
       link.state = 'linked'
       link.stateChangedAt = now
@@ -1739,14 +1803,16 @@ async function releaseFailedReservation(
         link.icalUid = icalUid
         link.instanceKey = instanceKey
         await trx.flush()
-        await upsertExternalEventRow(trx, link, connection, event)
+        if (link.connection.deletedAt == null && link.connection.status !== 'paused') {
+          await upsertExternalEventRow(trx, link, connection, event)
+        }
       } else {
         link.contentHash = null
         link.replaceRequestedAt = now
         link.replaceNextAt = now
         link.replaceAttempts = 0
         link.replaceFailedAt = null
-        if (link.connection.status !== 'paused' && link.connection.deletedAt == null) {
+        if (link.connection.status === 'active' && link.connection.deletedAt == null) {
           replaceRequests.push({ connectionId: link.connection.id, linkId: link.id })
         }
       }
@@ -1830,7 +1896,7 @@ async function finalizeInteractionPromotion(
     for (const sib of sameKeyExternalLinks) {
       if (
         sib.isPrivate ||
-        sib.connection.status === 'paused' ||
+        sib.connection.status !== 'active' ||
         sib.connection.deletedAt != null ||
         sib.connection.shareEventDetails !== true
       ) continue
