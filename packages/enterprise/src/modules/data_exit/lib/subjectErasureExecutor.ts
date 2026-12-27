@@ -695,6 +695,7 @@ export async function executeSubjectErasure(
           result.deleted > 0 ||
           result.anonymized > 0 ||
           (result.touched?.length ?? 0) > 0 ||
+          (result.attachmentOwnerRefs?.length ?? 0) > 0 ||
           (result.filesToDelete?.length ?? 0) > 0
         ) {
           checkpoint.domainEffectsCommitted = true

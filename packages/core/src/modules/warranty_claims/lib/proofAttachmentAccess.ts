@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -18,11 +19,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export type ProofAttachmentScope = { organizationId: string; tenantId: string }
 
 /**
- * Verifies that a caller-supplied `proofAttachmentId` belongs to the caller's
- * tenant/organization scope and is bound to `warranty_claims:warranty_claim_registration`
- * (either already owned by the target registration, or uploaded by the caller and not
- * owned or referenced by any other live or soft-deleted registration), and passes
- * attachment owner-access policies across all parent entities.
+ * Verifies that a caller-supplied `proofAttachmentId` belongs to the target
+ * registration's tenant/organization scope and is bound to
+ * `warranty_claims:warranty_claim_registration` (either already owned by the
+ * target registration, or uploaded by the caller and not owned or referenced by
+ * any other live or soft-deleted registration), and passes attachment
+ * owner-access policies across all parent entities.
  */
 export async function assertProofAttachmentAuthorized(
   em: EntityManager,
@@ -106,17 +108,26 @@ export async function assertProofAttachmentAuthorized(
 }
 
 /**
- * Rebinds a draft `warranty_claims:warranty_claim_registration` proof attachment
- * to the persisted registration's ID so GDPR export/erasure (`listByRecordRefs`)
- * and `requirePrimaryOwnerInTouchedRefs` track it as owned by that registration.
+ * Rebinds a caller-uploaded draft `warranty_claims:warranty_claim_registration`
+ * proof attachment to the persisted registration's ID under a row lock so GDPR
+ * export/erasure (`listByRecordRefs`) and `requirePrimaryOwnerInTouchedRefs`
+ * track it as owned by that registration. If a concurrent writer already claimed
+ * the attachment for another registration, clears the duplicate reference on this
+ * registration rather than leaving a cross-registration pointer.
  */
 export async function rebindDraftProofAttachment(
   em: EntityManager,
+  auth: AuthContext | undefined,
   scope: ProofAttachmentScope,
   registrationId: string,
   proofAttachmentId: string | null | undefined,
 ): Promise<void> {
-  if (!proofAttachmentId || !registrationId) return
+  if (!proofAttachmentId || !registrationId || !auth?.sub) return
+  const scopedAuth = {
+    ...auth,
+    tenantId: scope.tenantId,
+    orgId: scope.organizationId,
+  }
   await em.fork().transactional(async (tx) => {
     const attachment = await findOneWithDecryption(
       tx,
@@ -138,14 +149,34 @@ export async function rebindDraftProofAttachment(
       return
     }
     if (attachment.recordId.toLowerCase() === registrationId.toLowerCase()) return
-    if (UUID_RE.test(attachment.recordId)) {
-      const existingOwnerCount = await tx.count(WarrantyClaimRegistration, {
-        id: attachment.recordId,
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-      })
-      if (existingOwnerCount > 0) return
+    if (!hasUploadProvenance(attachment.storageMetadata, scopedAuth)) return
+
+    const referencedByOther = await tx.count(WarrantyClaimRegistration, {
+      proofAttachmentId: attachment.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      id: { $ne: registrationId },
+    })
+    const ownedByOther = UUID_RE.test(attachment.recordId)
+      ? await tx.count(WarrantyClaimRegistration, {
+          id: attachment.recordId,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        })
+      : 0
+    if (referencedByOther > 0 || ownedByOther > 0) {
+      await tx.nativeUpdate(
+        WarrantyClaimRegistration,
+        {
+          id: registrationId,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        },
+        { proofAttachmentId: null },
+      )
+      return
     }
+
     attachment.storageMetadata = moveAttachmentOwnerAssignments(attachment, {
       entityId: REGISTRATION_ATTACHMENT_ENTITY_ID,
       recordId: registrationId,

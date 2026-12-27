@@ -54,6 +54,7 @@ test('TC-AI-13878: chat import, chat route, and retention refuse/preserve foreig
   let foreignControlAttId: string | null = null
   let ownDraftAttId: string | null = null
   let ownImportAttId: string | null = null
+  let runtimeContainer: { dispose?: () => Promise<void> } | null = null
   const seededConversationIds: string[] = []
 
   try {
@@ -232,6 +233,7 @@ test('TC-AI-13878: chat import, chat route, and retention refuse/preserve foreig
 
     await bootstrapFromAppRoot(resolveAppRoot())
     const container = await createRequestContainer()
+    runtimeContainer = container
     const privacyHandler = container.resolve<PrivacyHandler>('aiAssistantPrivacyHandler')
 
     let totalPruned = 0
@@ -252,6 +254,7 @@ test('TC-AI-13878: chat import, chat route, and retention refuse/preserve foreig
     expect(await readAttachmentRowInDb(ownDraftAttId)).toBeNull()
     ownDraftAttId = null
   } finally {
+    await runtimeContainer?.dispose?.().catch(() => undefined)
     if (seededConversationIds.length > 0) {
       await withClient(async (client) => {
         await client.query(

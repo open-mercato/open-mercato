@@ -197,6 +197,23 @@ describe('rebindDraftProofAttachment', () => {
     jest.clearAllMocks()
   })
 
+  function createRebindHarness(txOverrides: Record<string, unknown> = {}) {
+    const flush = jest.fn(async () => undefined)
+    const nativeUpdate = jest.fn(async () => 1)
+    const tx = {
+      count: jest.fn(async () => 0),
+      flush,
+      nativeUpdate,
+      ...txOverrides,
+    }
+    const em = {
+      fork: jest.fn(() => ({
+        transactional: jest.fn(async (fn: (innerTx: unknown) => Promise<void>) => fn(tx)),
+      })),
+    }
+    return { em, tx, flush, nativeUpdate }
+  }
+
   it('rebinds a draft registration proof attachment recordId and owner assignment to the created registration', async () => {
     const draftId = '66666666-6666-4666-8666-666666666666'
     const row = makeAttachment({
@@ -210,24 +227,69 @@ describe('rebindDraftProofAttachment', () => {
         auth,
       ),
     })
-    const flush = jest.fn(async () => undefined)
-    const tx = {
-      count: jest.fn(async () => 0),
-      flush,
-    }
-    const em = {
-      fork: jest.fn(() => ({
-        transactional: jest.fn(async (fn: (innerTx: unknown) => Promise<void>) => fn(tx)),
-      })),
-    }
+    const { em, flush, nativeUpdate } = createRebindHarness()
     jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row as never)
 
-    await rebindDraftProofAttachment(em as never, scope, REG_ID, ATT_ID)
+    await rebindDraftProofAttachment(em as never, auth, scope, REG_ID, ATT_ID)
 
     expect(row.recordId).toBe(REG_ID)
     expect((row.storageMetadata as { assignments?: Array<{ type: string; id: string }> }).assignments).toEqual([
       { type: 'warranty_claims:warranty_claim_registration', id: REG_ID },
     ])
     expect(flush).toHaveBeenCalledTimes(1)
+    expect(nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('rebinds a draft proof attachment cleanly when storageMetadata has no assignments array', async () => {
+    const draftId = '66666666-6666-4666-8666-666666666666'
+    const row = makeAttachment({
+      recordId: draftId,
+      storageMetadata: withUploadProvenance({}, auth),
+    })
+    const { em, flush } = createRebindHarness()
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row as never)
+
+    await rebindDraftProofAttachment(em as never, auth, scope, REG_ID, ATT_ID)
+
+    expect(row.recordId).toBe(REG_ID)
+    expect(flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses to rebind when upload provenance is missing or belongs to another user', async () => {
+    const draftId = '66666666-6666-4666-8666-666666666666'
+    const row = makeAttachment({
+      recordId: draftId,
+      storageMetadata: withUploadProvenance({}, { ...auth, sub: OTHER_USER_ID }),
+    })
+    const { em, flush, nativeUpdate } = createRebindHarness()
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row as never)
+
+    await rebindDraftProofAttachment(em as never, auth, scope, REG_ID, ATT_ID)
+
+    expect(row.recordId).toBe(draftId)
+    expect(flush).not.toHaveBeenCalled()
+    expect(nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('clears the duplicate proofAttachmentId on this registration if a concurrent writer already claimed the attachment', async () => {
+    const draftId = '66666666-6666-4666-8666-666666666666'
+    const row = makeAttachment({
+      recordId: draftId,
+      storageMetadata: withUploadProvenance({}, auth),
+    })
+    const { em, flush, nativeUpdate } = createRebindHarness({
+      count: jest.fn(async () => 1),
+    })
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row as never)
+
+    await rebindDraftProofAttachment(em as never, auth, scope, REG_ID, ATT_ID)
+
+    expect(row.recordId).toBe(draftId)
+    expect(flush).not.toHaveBeenCalled()
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      WarrantyClaimRegistration,
+      { id: REG_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+      { proofAttachmentId: null },
+    )
   })
 })

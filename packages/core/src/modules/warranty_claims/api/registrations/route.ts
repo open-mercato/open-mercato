@@ -3,6 +3,8 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -29,6 +31,7 @@ import {
 
 const rawBodySchema = z.object({}).passthrough()
 const uuid = z.string().uuid()
+const logger = createLogger('warranty_claims')
 
 const expiryWindowSchema = z.enum(['expired', 'expiring_30d', 'active'])
 
@@ -336,22 +339,29 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       if (!result.success) return
       const parsed = result.data
       const em = (ctx.container.resolve('em') as EntityManager).fork()
+      const orgFilter = ctx.organizationIds && ctx.organizationIds.length > 0
+        ? { $in: ctx.organizationIds }
+        : scope.organizationId
       const existing = await findOneWithDecryption(
         em,
         WarrantyClaimRegistration,
         {
           id: parsed.id,
           tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
+          organizationId: orgFilter,
           deletedAt: null,
         },
         {},
         scope,
       )
       if (!existing) return
+      const existingScope = {
+        tenantId: existing.tenantId,
+        organizationId: existing.organizationId,
+      }
       const effectiveCustomerId = hasOwn(parsed, 'customerId') ? (parsed.customerId ?? null) : (existing.customerId ?? null)
       const effectiveOrderId = hasOwn(parsed, 'orderId') ? (parsed.orderId ?? null) : (existing.orderId ?? null)
-      await assertOrderBelongsToCustomer(em, scope, effectiveOrderId, effectiveCustomerId)
+      await assertOrderBelongsToCustomer(em, existingScope, effectiveOrderId, effectiveCustomerId)
       const needsSerialCheck = hasOwn(parsed, 'serialNumber') && (parsed.serialNumber ?? null) !== (existing.serialNumber ?? null)
       const needsProofCheck = hasOwn(parsed, 'proofAttachmentId')
         && Boolean(parsed.proofAttachmentId)
@@ -359,10 +369,10 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       if (needsSerialCheck || needsProofCheck) {
         const { translate } = await resolveTranslations()
         if (needsSerialCheck) {
-          await assertRegistrationSerialUnique(em, scope, parsed.serialNumber ?? null, existing.id, translate)
+          await assertRegistrationSerialUnique(em, existingScope, parsed.serialNumber ?? null, existing.id, translate)
         }
         if (needsProofCheck) {
-          await assertProofAttachmentAuthorized(em, ctx, scope, parsed.proofAttachmentId ?? null, existing.id, translate)
+          await assertProofAttachmentAuthorized(em, ctx, existingScope, parsed.proofAttachmentId ?? null, existing.id, translate)
         }
       }
     },
@@ -371,18 +381,55 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       const registrationId = typeof record.id === 'string' ? record.id : null
       const proofAttachmentId = typeof record.proofAttachmentId === 'string' ? record.proofAttachmentId : null
       if (registrationId && proofAttachmentId) {
-        const em = ctx.container.resolve('em') as EntityManager
-        await rebindDraftProofAttachment(em, scopeFromContext(ctx), registrationId, proofAttachmentId)
+        const fallbackScope = scopeFromContext(ctx)
+        const entityScope = {
+          tenantId: typeof record.tenantId === 'string' ? record.tenantId : fallbackScope.tenantId,
+          organizationId: typeof record.organizationId === 'string' ? record.organizationId : fallbackScope.organizationId,
+        }
+        try {
+          const em = ctx.container.resolve('em') as EntityManager
+          await rebindDraftProofAttachment(em, ctx.auth, entityScope, registrationId, proofAttachmentId)
+        } catch (error) {
+          logger.warn('Failed to rebind draft proof attachment after registration create', {
+            registrationId,
+            proofAttachmentId,
+            err: error,
+          })
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'warranty_claims',
+            code: 'warranty_claims.proof_attachment_rebind_failed',
+            attributes: { registrationId, proofAttachmentId },
+          })
+        }
       }
       await emitRegistrationCreatedEvent(entity)
     },
     afterUpdate: async (entity, ctx) => {
+      if (!ctx.input || !hasOwn(ctx.input, 'proofAttachmentId')) return
       const record = toRecord(entity)
       const registrationId = typeof record.id === 'string' ? record.id : null
       const proofAttachmentId = typeof record.proofAttachmentId === 'string' ? record.proofAttachmentId : null
       if (registrationId && proofAttachmentId) {
-        const em = ctx.container.resolve('em') as EntityManager
-        await rebindDraftProofAttachment(em, scopeFromContext(ctx), registrationId, proofAttachmentId)
+        const fallbackScope = scopeFromContext(ctx)
+        const entityScope = {
+          tenantId: typeof record.tenantId === 'string' ? record.tenantId : fallbackScope.tenantId,
+          organizationId: typeof record.organizationId === 'string' ? record.organizationId : fallbackScope.organizationId,
+        }
+        try {
+          const em = ctx.container.resolve('em') as EntityManager
+          await rebindDraftProofAttachment(em, ctx.auth, entityScope, registrationId, proofAttachmentId)
+        } catch (error) {
+          logger.warn('Failed to rebind draft proof attachment after registration update', {
+            registrationId,
+            proofAttachmentId,
+            err: error,
+          })
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'warranty_claims',
+            code: 'warranty_claims.proof_attachment_rebind_failed',
+            attributes: { registrationId, proofAttachmentId },
+          })
+        }
       }
     },
   },
