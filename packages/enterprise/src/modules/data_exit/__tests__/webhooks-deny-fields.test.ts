@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import ts from 'typescript'
 import { buildDataExitPlan } from '../lib/planner'
-import { buildBatchQuery, readTableBatch, type SqlExecutor } from '../lib/tableJsonExporter'
+import { buildBatchQuery, readTableBatch, type RowDecryptor, type SqlExecutor } from '../lib/tableJsonExporter'
 import type { TableDescriptor } from '../lib/scope'
 
 type SnapshotTable = {
@@ -37,23 +38,49 @@ function loadWebhooksTableDescriptors(): TableDescriptor[] {
   }))
 }
 
+function readPropertyName(name: ts.PropertyName): string | null {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) {
+    return name.text
+  }
+  return null
+}
+
 function loadDeclaredWebhooksDenyFields(): Record<string, string[]> {
   const declarationPath = path.join(WEBHOOKS_MODULE_ROOT, 'data-exit.ts')
-  const source = fs.readFileSync(declarationPath, 'utf8')
-  const blockMatch = /denyFields\s*:\s*\{([\s\S]*?)\n\s*\},/.exec(source)
-  if (!blockMatch) {
-    throw new Error('Could not locate denyFields in webhooks data-exit.ts')
+  const sourceText = fs.readFileSync(declarationPath, 'utf8')
+  const sourceFile = ts.createSourceFile(declarationPath, sourceText, ts.ScriptTarget.Latest, true)
+
+  let denyFieldsObject: ts.ObjectLiteralExpression | null = null
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isPropertyAssignment(node) &&
+      readPropertyName(node.name) === 'denyFields' &&
+      ts.isObjectLiteralExpression(node.initializer)
+    ) {
+      denyFieldsObject = node.initializer
+      return
+    }
+    ts.forEachChild(node, visit)
   }
+  visit(sourceFile)
+
+  if (!denyFieldsObject) {
+    throw new Error('Could not locate denyFields object literal in webhooks data-exit.ts')
+  }
+
   const result: Record<string, string[]> = {}
-  const entryRe = /'([^']+)'\s*:\s*\[([\s\S]*?)\]/g
-  let match: RegExpExecArray | null
-  while ((match = entryRe.exec(blockMatch[1])) !== null) {
-    const [, entityId, rawItems] = match
+  for (const prop of (denyFieldsObject as ts.ObjectLiteralExpression).properties) {
+    if (!ts.isPropertyAssignment(prop)) continue
+    const entityId = readPropertyName(prop.name)
+    if (!entityId || !ts.isArrayLiteralExpression(prop.initializer)) {
+      throw new Error(`Expected array literal for denyFields entry "${entityId ?? '<unknown>'}"`)
+    }
     const fields: string[] = []
-    const itemRe = /'([^']+)'/g
-    let item: RegExpExecArray | null
-    while ((item = itemRe.exec(rawItems)) !== null) {
-      fields.push(item[1])
+    for (const element of prop.initializer.elements) {
+      if (!ts.isStringLiteral(element) && !ts.isNoSubstitutionTemplateLiteral(element)) {
+        throw new Error(`Expected string literal in denyFields["${entityId}"]`)
+      }
+      fields.push(element.text)
     }
     result[entityId] = fields
   }
@@ -124,29 +151,39 @@ describe('data exit webhooks denyFields enforcement (#13933)', () => {
     )
   })
 
-  it('never selects or emits denied webhook or delivery columns in exported JSONL batches', async () => {
-    const webhookItem = plan.items.find(
-      (item) => item.kind === 'table' && item.entityId === 'webhooks:webhook_entity',
-    )
-    const deliveryItem = plan.items.find(
-      (item) => item.kind === 'table' && item.entityId === 'webhooks:webhook_delivery_entity',
-    )
-    expect(webhookItem?.kind).toBe('table')
-    expect(deliveryItem?.kind).toBe('table')
-    if (!webhookItem || webhookItem.kind !== 'table' || !deliveryItem || deliveryItem.kind !== 'table') return
+  for (const mode of ['encrypted', 'plain'] as const) {
+    it(`never selects or emits denied webhook or delivery columns in ${mode} mode JSONL batches`, async () => {
+      const webhookItem = plan.items.find(
+        (item) => item.kind === 'table' && item.entityId === 'webhooks:webhook_entity',
+      )
+      const deliveryItem = plan.items.find(
+        (item) => item.kind === 'table' && item.entityId === 'webhooks:webhook_delivery_entity',
+      )
+      expect(webhookItem?.kind).toBe('table')
+      expect(deliveryItem?.kind).toBe('table')
+      if (!webhookItem || webhookItem.kind !== 'table' || !deliveryItem || deliveryItem.kind !== 'table') return
 
-    const webhookQuery = buildBatchQuery(webhookItem.plan, { tenantId: TENANT, organizationId: ORG }, null, 100)
-    for (const denied of ['"url"', '"custom_headers"', '"strategy_config"', '"secret"', '"previous_secret"']) {
-      expect(webhookQuery.sql).not.toContain(denied)
-    }
+      const webhookQuery = buildBatchQuery(webhookItem.plan, { tenantId: TENANT, organizationId: ORG }, null, 100)
+      for (const denied of ['"url"', '"custom_headers"', '"strategy_config"', '"secret"', '"previous_secret"']) {
+        expect(webhookQuery.sql).not.toContain(denied)
+      }
 
-    const deliveryQuery = buildBatchQuery(deliveryItem.plan, { tenantId: TENANT, organizationId: ORG }, null, 100)
-    for (const denied of ['"target_url"', '"response_body"', '"response_headers"', '"error_message"']) {
-      expect(deliveryQuery.sql).not.toContain(denied)
-    }
+      const deliveryQuery = buildBatchQuery(deliveryItem.plan, { tenantId: TENANT, organizationId: ORG }, null, 100)
+      for (const denied of ['"target_url"', '"response_body"', '"response_headers"', '"error_message"']) {
+        expect(deliveryQuery.sql).not.toContain(denied)
+      }
 
-    const execWebhook: SqlExecutor = jest.fn(async () => [
-      {
+      const projectSelectedRow = (fullRow: Record<string, unknown>, columns: readonly string[]): Record<string, unknown> => {
+        const selected: Record<string, unknown> = {}
+        for (const column of columns) {
+          selected[column] = fullRow[column]
+        }
+        return selected
+      }
+
+      const decrypt: RowDecryptor = jest.fn(async (_entityId, row) => ({ ...row }))
+
+      const fullWebhookRow: Record<string, unknown> = {
         id: WEBHOOK_ID,
         name: 'Orders Webhook',
         description: 'Publishes order events',
@@ -173,42 +210,45 @@ describe('data exit webhooks denyFields enforcement (#13933)', () => {
         created_at: new Date('2026-12-01T00:00:00.000Z'),
         updated_at: new Date('2026-12-01T00:00:00.000Z'),
         deleted_at: null,
-      },
-    ])
+      }
 
-    const webhookBatch = await readTableBatch({
-      exec: execWebhook,
-      plan: webhookItem.plan,
-      scope: { tenantId: TENANT, organizationId: ORG },
-      mode: 'encrypted',
-      after: null,
-      limit: 100,
-    })
+      const execWebhook: SqlExecutor = jest.fn(async () => [
+        projectSelectedRow(fullWebhookRow, webhookItem.plan.exportedColumns),
+      ])
 
-    expect(webhookBatch.rows).toHaveLength(1)
-    const exportedWebhook = webhookBatch.rows[0]
-    expect(exportedWebhook).toMatchObject({
-      id: WEBHOOK_ID,
-      name: 'Orders Webhook',
-      description: 'Publishes order events',
-      subscribed_events: ['sales.order.created'],
-      http_method: 'POST',
-      is_active: true,
-      delivery_strategy: 'http',
-      organization_id: ORG,
-    })
-    for (const denied of ['url', 'secret', 'previous_secret', 'custom_headers', 'strategy_config']) {
-      expect(exportedWebhook).not.toHaveProperty(denied)
-    }
-    const serializedWebhook = JSON.stringify(exportedWebhook)
-    expect(serializedWebhook).not.toContain('LEAK_URL_TOKEN')
-    expect(serializedWebhook).not.toContain('LEAK_SECRET')
-    expect(serializedWebhook).not.toContain('LEAK_PREV_SECRET')
-    expect(serializedWebhook).not.toContain('LEAK_AUTH_HEADER')
-    expect(serializedWebhook).not.toContain('LEAK_STRATEGY_SECRET')
+      const webhookBatch = await readTableBatch({
+        exec: execWebhook,
+        plan: webhookItem.plan,
+        scope: { tenantId: TENANT, organizationId: ORG },
+        mode,
+        after: null,
+        limit: 100,
+        decrypt,
+      })
 
-    const execDelivery: SqlExecutor = jest.fn(async () => [
-      {
+      expect(webhookBatch.rows).toHaveLength(1)
+      const exportedWebhook = webhookBatch.rows[0]
+      expect(exportedWebhook).toMatchObject({
+        id: WEBHOOK_ID,
+        name: 'Orders Webhook',
+        description: 'Publishes order events',
+        subscribed_events: ['sales.order.created'],
+        http_method: 'POST',
+        is_active: true,
+        delivery_strategy: 'http',
+        organization_id: ORG,
+      })
+      for (const denied of ['url', 'secret', 'previous_secret', 'custom_headers', 'strategy_config']) {
+        expect(exportedWebhook).not.toHaveProperty(denied)
+      }
+      const serializedWebhook = JSON.stringify(exportedWebhook)
+      expect(serializedWebhook).not.toContain('LEAK_URL_TOKEN')
+      expect(serializedWebhook).not.toContain('LEAK_SECRET')
+      expect(serializedWebhook).not.toContain('LEAK_PREV_SECRET')
+      expect(serializedWebhook).not.toContain('LEAK_AUTH_HEADER')
+      expect(serializedWebhook).not.toContain('LEAK_STRATEGY_SECRET')
+
+      const fullDeliveryRow: Record<string, unknown> = {
         id: DELIVERY_ID,
         webhook_id: WEBHOOK_ID,
         event_type: 'sales.order.created',
@@ -231,40 +271,66 @@ describe('data exit webhooks denyFields enforcement (#13933)', () => {
         tenant_id: TENANT,
         created_at: new Date('2026-12-01T00:00:00.000Z'),
         updated_at: new Date('2026-12-01T00:01:00.000Z'),
-      },
-    ])
+      }
 
-    const deliveryBatch = await readTableBatch({
-      exec: execDelivery,
-      plan: deliveryItem.plan,
-      scope: { tenantId: TENANT, organizationId: ORG },
-      mode: 'encrypted',
-      after: null,
-      limit: 100,
-    })
+      const execDelivery: SqlExecutor = jest.fn(async () => [
+        projectSelectedRow(fullDeliveryRow, deliveryItem.plan.exportedColumns),
+      ])
 
-    expect(deliveryBatch.rows).toHaveLength(1)
-    const exportedDelivery = deliveryBatch.rows[0]
-    expect(exportedDelivery).toMatchObject({
-      id: DELIVERY_ID,
-      webhook_id: WEBHOOK_ID,
-      event_type: 'sales.order.created',
-      message_id: 'msg_01',
-      payload: { orderId: 'ord_123' },
-      status: 'failed',
-      response_status: 502,
-      attempt_number: 2,
-      max_attempts: 5,
-      duration_ms: 250,
-      organization_id: ORG,
+      const deliveryBatch = await readTableBatch({
+        exec: execDelivery,
+        plan: deliveryItem.plan,
+        scope: { tenantId: TENANT, organizationId: ORG },
+        mode,
+        after: null,
+        limit: 100,
+        decrypt,
+      })
+
+      expect(deliveryBatch.rows).toHaveLength(1)
+      const exportedDelivery = deliveryBatch.rows[0]
+      expect(exportedDelivery).toMatchObject({
+        id: DELIVERY_ID,
+        webhook_id: WEBHOOK_ID,
+        event_type: 'sales.order.created',
+        message_id: 'msg_01',
+        payload: { orderId: 'ord_123' },
+        status: 'failed',
+        response_status: 502,
+        attempt_number: 2,
+        max_attempts: 5,
+        duration_ms: 250,
+        organization_id: ORG,
+      })
+      for (const denied of ['target_url', 'response_body', 'response_headers', 'error_message']) {
+        expect(exportedDelivery).not.toHaveProperty(denied)
+      }
+      const serializedDelivery = JSON.stringify(exportedDelivery)
+      expect(serializedDelivery).not.toContain('LEAK_TARGET_URL')
+      expect(serializedDelivery).not.toContain('LEAK_RESP_BODY')
+      expect(serializedDelivery).not.toContain('LEAK_RESP_COOKIE')
+      expect(serializedDelivery).not.toContain('LEAK_ERR_TOKEN')
+
+      if (mode === 'plain') {
+        expect(decrypt).toHaveBeenCalledTimes(2)
+        for (const [, passedRow] of (decrypt as jest.Mock).mock.calls) {
+          for (const denied of [
+            'url',
+            'secret',
+            'previous_secret',
+            'custom_headers',
+            'strategy_config',
+            'target_url',
+            'response_body',
+            'response_headers',
+            'error_message',
+          ]) {
+            expect(passedRow).not.toHaveProperty(denied)
+          }
+        }
+      } else {
+        expect(decrypt).not.toHaveBeenCalled()
+      }
     })
-    for (const denied of ['target_url', 'response_body', 'response_headers', 'error_message']) {
-      expect(exportedDelivery).not.toHaveProperty(denied)
-    }
-    const serializedDelivery = JSON.stringify(exportedDelivery)
-    expect(serializedDelivery).not.toContain('LEAK_TARGET_URL')
-    expect(serializedDelivery).not.toContain('LEAK_RESP_BODY')
-    expect(serializedDelivery).not.toContain('LEAK_RESP_COOKIE')
-    expect(serializedDelivery).not.toContain('LEAK_ERR_TOKEN')
-  })
+  }
 })
