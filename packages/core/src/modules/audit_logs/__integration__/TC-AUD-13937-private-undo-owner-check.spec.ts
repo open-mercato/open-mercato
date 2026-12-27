@@ -558,7 +558,7 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
 
       const linkRes = await apiRequest(request, 'PUT', `/api/calendar_sync/interactions/${meetingId}/link`, {
         token: ownerToken,
-        data: { connectionId, pushEnabled: true },
+        data: { interactionId: meetingId, connectionId, pushEnabled: true },
       })
       expect(linkRes.status()).toBe(200)
       const linkId = expectId((await readJsonSafe<{ id?: string }>(linkRes))?.id, 'Event link id')
@@ -570,6 +570,8 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       })
       expect((await undoAction(request, tenantAdminToken, linkLog.undoToken)).status()).toBe(403)
       expect((await undoAction(request, ownerToken, linkLog.undoToken)).status()).toBe(200)
+      expect((await redoAction(request, tenantAdminToken, linkLog.id)).status()).toBe(403)
+      expect((await redoAction(request, ownerToken, linkLog.id)).status()).toBe(200)
     } finally {
       await withClient(async (client) => {
         await client.query(
