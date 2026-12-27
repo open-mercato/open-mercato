@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { AccountLinkingService } from '../accountLinkingService'
 import { isEmailNotVerifiedError, resolveSsoCallbackErrorCode } from '../../lib/errors'
-import { ScimToken, SsoIdentity, SsoRoleGrant, SsoUserDeactivation, SsoConfig } from '../../data/entities'
+import { ScimToken, SsoDomainProof, SsoIdentity, SsoRoleGrant, SsoUserDeactivation, SsoConfig } from '../../data/entities'
 import type { SsoAuthorizationService } from '../ssoAuthorizationService'
 import type { SsoIdentityPayload } from '../../lib/types'
 import { lockUserRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
@@ -85,8 +85,19 @@ function buildRoleSyncEntityManager(
       }
       return []
     }),
-    findOne: jest.fn(async (entity: unknown) => {
+    findOne: jest.fn(async (entity: unknown, where?: { domain?: string }) => {
       if (entity === ScimToken) return null
+      if (entity === SsoDomainProof) {
+        return {
+          id: 'proof-1',
+          ssoConfigId: config.id,
+          tenantId: config.tenantId ?? null,
+          organizationId: config.organizationId,
+          domain: where?.domain ?? 'example.com',
+          verifiedAt: new Date('2026-11-15T00:00:00.000Z'),
+          releasedAt: null,
+        }
+      }
       if (entity === SsoRoleGrant) return persisted.find(isPersistedRoleGrant) ?? null
       return null
     }),

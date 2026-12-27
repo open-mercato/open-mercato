@@ -6,7 +6,6 @@ import { DOMAIN_OWNERSHIP_COMPAT_ENV } from '../../lib/domain-ownership'
 
 const mockFindUser = jest.fn()
 const mockFindConfigs = jest.fn()
-const mockFindEligibleConfigForDomain = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindUser(...args),
@@ -26,10 +25,6 @@ jest.mock('@open-mercato/core/modules/auth/data/entities', () => ({
 
 jest.mock('../../data/entities', () => ({
   SsoConfig: class SsoConfig {},
-}))
-
-jest.mock('../../lib/domain-proofs', () => ({
-  findEligibleConfigForDomain: (...args: unknown[]) => mockFindEligibleConfigForDomain(...args),
 }))
 
 import { interceptors } from '../interceptors'
@@ -54,8 +49,8 @@ function buildContext(auth: Record<string, unknown> | null = { sub: USER_ID, ten
   }
 }
 
-function activeConfig(allowedDomains: string[]) {
-  return { id: 'config-1', tenantId: TENANT_ID, organizationId: ORG_ID, isActive: true, allowedDomains }
+function ssoConfig(allowedDomains: string[], overrides: Record<string, unknown> = {}) {
+  return { id: 'config-1', tenantId: TENANT_ID, organizationId: ORG_ID, isActive: true, allowedDomains, ...overrides }
 }
 
 beforeEach(() => {
@@ -68,8 +63,7 @@ beforeEach(() => {
     tenantId: TENANT_ID,
     organizationId: ORG_ID,
   })
-  mockFindConfigs.mockResolvedValue([activeConfig(['corp.example'])])
-  mockFindEligibleConfigForDomain.mockResolvedValue(activeConfig(['corp.example']))
+  mockFindConfigs.mockResolvedValue([ssoConfig(['corp.example'])])
 })
 
 afterEach(() => {
@@ -82,8 +76,8 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
     expect(typeof guard.beforeExecute).toBe('function')
   })
 
-  it('rejects a self email change into a domain verified by a sibling organization in the user’s tenant', async () => {
-    mockFindEligibleConfigForDomain.mockResolvedValue({ ...activeConfig(['corp.example']), organizationId: 'sibling-org' })
+  it('rejects a self email change into a domain listed by a sibling organization in the user’s tenant', async () => {
+    mockFindConfigs.mockResolvedValue([ssoConfig(['corp.example'], { organizationId: 'sibling-org' })])
 
     const result = await guard.beforeExecute!({ id: USER_ID, email: 'cfo@CORP.example' }, buildContext())
 
@@ -100,48 +94,53 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
       undefined,
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
-    expect(mockFindEligibleConfigForDomain).toHaveBeenCalledWith(forkedEm, { domain: 'corp.example' })
-    expect(mockFindConfigs).not.toHaveBeenCalled()
+    expect(mockFindConfigs).toHaveBeenCalledWith(
+      forkedEm,
+      expect.anything(),
+      {
+        deletedAt: null,
+        $or: [{ tenantId: TENANT_ID }, { organizationId: ORG_ID }],
+      },
+      undefined,
+      { tenantId: TENANT_ID, organizationId: null },
+    )
   })
 
-  it('rejects a verified domain owned by the user’s organization when its config has no tenant', async () => {
-    mockFindEligibleConfigForDomain.mockResolvedValue({ ...activeConfig(['corp.example']), tenantId: null })
+  it('rejects a listed domain owned by the user’s organization when its config has no tenant', async () => {
+    mockFindConfigs.mockResolvedValue([ssoConfig(['corp.example'], { tenantId: null })])
 
     const result = await guard.beforeExecute!({ id: USER_ID, email: 'cfo@corp.example' }, buildContext())
 
     expect(result).toMatchObject({ ok: false, status: 403 })
-    expect(mockFindEligibleConfigForDomain).toHaveBeenCalledWith(forkedEm, { domain: 'corp.example' })
+    expect(mockFindConfigs).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['pending', 'released'])('allows a listed domain with a %s proof', async (state) => {
+  it.each(['unverified', 'pending', 'released'])('rejects a listed domain with a %s proof (#13943)', async (state) => {
     const domain = `${state}.example`
-    mockFindConfigs.mockResolvedValue([activeConfig([domain])])
-    mockFindEligibleConfigForDomain.mockResolvedValue(null)
+    mockFindConfigs.mockResolvedValue([ssoConfig(['verified.example', domain])])
 
-    const result = await guard.beforeExecute!({ id: USER_ID, email: `user@${domain}` }, buildContext())
+    const result = await guard.beforeExecute!({ id: USER_ID, email: `ceo@${domain}` }, buildContext())
 
-    expect(result).toBeUndefined()
-    expect(mockFindEligibleConfigForDomain).toHaveBeenCalledWith(forkedEm, { domain })
-    expect(mockFindConfigs).not.toHaveBeenCalled()
+    expect(result).toEqual({
+      ok: false,
+      status: 403,
+      message: BLOCKED_MESSAGE,
+      body: { error: BLOCKED_MESSAGE, issues: [{ path: ['email'], message: BLOCKED_MESSAGE }] },
+    })
   })
 
-  it.each([
-    [TENANT_ID, 'foreign-tenant'],
-    [null, null],
-  ])('allows a foreign organization’s domain for user tenant %s and config tenant %s', async (userTenantId, configTenantId) => {
-    mockFindUser.mockResolvedValue({
-      id: USER_ID,
-      email: 'mallory@personal.example',
-      tenantId: userTenantId,
-      organizationId: ORG_ID,
-    })
-    mockFindEligibleConfigForDomain.mockResolvedValue({
-      ...activeConfig(['corp.example']),
-      tenantId: configTenantId,
-      organizationId: 'foreign-org',
-    })
+  it('rejects a listed domain on an inactive (non-deleted) SSO configuration (#13943)', async () => {
+    mockFindConfigs.mockResolvedValue([ssoConfig(['pending-setup.example'], { isActive: false })])
 
-    const result = await guard.beforeExecute!({ id: USER_ID, email: 'cfo@corp.example' }, buildContext())
+    const result = await guard.beforeExecute!({ id: USER_ID, email: 'ceo@pending-setup.example' }, buildContext())
+
+    expect(result).toMatchObject({ ok: false, status: 403 })
+  })
+
+  it('allows a domain listed only on a foreign tenant or organization (not returned by scoped query)', async () => {
+    mockFindConfigs.mockResolvedValue([])
+
+    const result = await guard.beforeExecute!({ id: USER_ID, email: 'cfo@foreign.example' }, buildContext())
 
     expect(result).toBeUndefined()
   })
@@ -159,19 +158,17 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
     expect(outcome.error).toMatchObject({ status: 403, body: { error: BLOCKED_MESSAGE } })
   })
 
-  it('matches the email domain against allowed domains case-insensitively in compatibility mode', async () => {
-    process.env[DOMAIN_OWNERSHIP_COMPAT_ENV] = 'true'
-    mockFindConfigs.mockResolvedValue([activeConfig([' Corp.Example '])])
+  it.each([undefined, 'true'])('matches the email domain against allowed domains case-insensitively (compat=%s)', async (compat) => {
+    if (compat) process.env[DOMAIN_OWNERSHIP_COMPAT_ENV] = compat
+    mockFindConfigs.mockResolvedValue([ssoConfig([' Corp.Example '])])
 
     const result = await guard.beforeExecute!({ id: USER_ID, email: 'CFO@CORP.example' }, buildContext())
 
     expect(result).toMatchObject({ ok: false, status: 403 })
-    expect(mockFindEligibleConfigForDomain).not.toHaveBeenCalled()
     expect(mockFindConfigs).toHaveBeenCalledWith(
       forkedEm,
       expect.anything(),
       {
-        isActive: true,
         deletedAt: null,
         $or: [{ tenantId: TENANT_ID }, { organizationId: ORG_ID }],
       },
@@ -180,23 +177,20 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
     )
   })
 
-  it('allows a change into a domain no active SSO configuration lists in compatibility mode', async () => {
-    process.env[DOMAIN_OWNERSHIP_COMPAT_ENV] = 'true'
+  it('allows a change into a domain no SSO configuration in scope lists', async () => {
     const result = await guard.beforeExecute!({ id: USER_ID, email: 'mallory@elsewhere.example' }, buildContext())
 
     expect(result).toBeUndefined()
     expect(mockFindConfigs).toHaveBeenCalledTimes(1)
   })
 
-  it('does not match a subdomain of an allowed domain in compatibility mode', async () => {
-    process.env[DOMAIN_OWNERSHIP_COMPAT_ENV] = 'true'
+  it('does not match a subdomain of a listed domain', async () => {
     const result = await guard.beforeExecute!({ id: USER_ID, email: 'cfo@eu.corp.example' }, buildContext())
 
     expect(result).toBeUndefined()
   })
 
-  it('allows the change when the tenant has no active SSO configuration in compatibility mode', async () => {
-    process.env[DOMAIN_OWNERSHIP_COMPAT_ENV] = 'true'
+  it('allows the change when the tenant has no SSO configurations', async () => {
     mockFindConfigs.mockResolvedValue([])
 
     const result = await guard.beforeExecute!({ id: USER_ID, email: 'cfo@corp.example' }, buildContext())
@@ -211,7 +205,6 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
 
     expect(result).toBeUndefined()
     expect(mockFindConfigs).not.toHaveBeenCalled()
-    expect(mockFindEligibleConfigForDomain).not.toHaveBeenCalled()
   })
 
   it('passes an update without an email, such as a password-only change, without database access', async () => {
@@ -220,7 +213,6 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
     expect(result).toBeUndefined()
     expect(mockFindUser).not.toHaveBeenCalled()
     expect(mockFindConfigs).not.toHaveBeenCalled()
-    expect(mockFindEligibleConfigForDomain).not.toHaveBeenCalled()
   })
 
   it('treats the caller’s own id written in another letter case as a self change', async () => {
@@ -262,11 +254,9 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
 
     expect(result).toBeUndefined()
     expect(mockFindConfigs).not.toHaveBeenCalled()
-    expect(mockFindEligibleConfigForDomain).not.toHaveBeenCalled()
   })
 
   it('reads the user in the actor scope and checks the user’s own organization when the tenant is unknown', async () => {
-    process.env[DOMAIN_OWNERSHIP_COMPAT_ENV] = 'true'
     const actorTenantId = '55555555-5555-4555-8555-555555555555'
     const actorOrgId = '66666666-6666-4666-8666-666666666666'
     mockFindUser.mockResolvedValue({ id: USER_ID, email: 'mallory@personal.example', tenantId: null, organizationId: ORG_ID })
@@ -287,7 +277,7 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
     expect(mockFindConfigs).toHaveBeenCalledWith(
       forkedEm,
       expect.anything(),
-      { isActive: true, deletedAt: null, $or: [{ organizationId: ORG_ID }] },
+      { deletedAt: null, $or: [{ organizationId: ORG_ID }] },
       undefined,
       { tenantId: null, organizationId: null },
     )
@@ -300,6 +290,5 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
 
     expect(result).toBeUndefined()
     expect(mockFindConfigs).not.toHaveBeenCalled()
-    expect(mockFindEligibleConfigForDomain).not.toHaveBeenCalled()
   })
 })

@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto'
+import { SsoDomainProof } from '../../data/entities'
+
 const findOneWithDecryption = jest.fn()
 const decryptStateCookie = jest.fn()
 
@@ -15,27 +18,54 @@ jest.mock('../../events', () => ({ emitSsoEvent: jest.fn(async () => undefined) 
 import { SsoService } from '../ssoService'
 
 const savedCompat = process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+const savedJwtSecret = process.env.JWT_SECRET
 
-function buildService(emFindOne: jest.Mock) {
-  const provider = { handleCallback: jest.fn(), buildAuthUrl: jest.fn(async () => 'https://idp.example/authorize') }
+function buildService(
+  emFindOne: jest.Mock,
+  overrides: {
+    idpPayload?: { subject: string; email: string; emailVerified?: boolean }
+    resolvedUser?: { id: string; tenantId: string | null; organizationId: string; email: string }
+  } = {},
+) {
+  const user = overrides.resolvedUser ?? {
+    id: 'user-1',
+    tenantId: 'tenant-1',
+    organizationId: 'org-1',
+    email: overrides.idpPayload?.email ?? 'ceo@a.com',
+  }
+  const provider = {
+    handleCallback: jest.fn(async () => overrides.idpPayload ?? { subject: 'sub-1', email: user.email, emailVerified: true }),
+    buildAuthUrl: jest.fn(async () => 'https://idp.example/authorize'),
+  }
+  const accountLinkingService = {
+    resolveUser: jest.fn(async () => ({ user, identity: { id: 'identity-1' } })),
+  }
+  const authService = {
+    getUserRoles: jest.fn(async () => ['employee']),
+    updateLastLoginAt: jest.fn(async () => undefined),
+    createSession: jest.fn(async () => ({ session: { id: 'session-1' }, token: 'refresh-token' })),
+  }
   const service = new SsoService(
     { findOne: emFindOne } as never,
     { resolve: () => provider } as never,
-    { resolveUser: jest.fn() } as never,
-    {} as never,
-    { invalidateUserCache: jest.fn() } as never,
+    accountLinkingService as never,
+    authService as never,
+    { invalidateUserCache: jest.fn(async () => undefined) } as never,
   )
-  return { service, provider }
+  return { service, provider, accountLinkingService, authService }
 }
 
-describe('SsoService domain ownership binding (#10684)', () => {
+describe('SsoService domain ownership binding (#10684, #13943)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
+    process.env.JWT_SECRET = randomBytes(32).toString('hex')
   })
   afterAll(() => {
     if (savedCompat === undefined) delete process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION
     else process.env.OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION = savedCompat
+    if (savedJwtSecret === undefined) delete process.env.JWT_SECRET
+    else process.env.JWT_SECRET = savedJwtSecret
   })
 
   it('refuses unbound initiation and an initiation whose domain claim is not verified', async () => {
@@ -60,5 +90,161 @@ describe('SsoService domain ownership binding (#10684)', () => {
     const { service, provider } = buildService(jest.fn(async () => null))
     await expect(service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback')).rejects.toThrow('no longer eligible')
     expect(provider.handleCallback).not.toHaveBeenCalled()
+  })
+
+  it('rejects a callback when the returned email domain is listed but unverified (#13943)', async () => {
+    const config = {
+      id: 'config-1',
+      protocol: 'oidc',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      allowedDomains: ['a.com', 'b.com'],
+      isActive: true,
+      deletedAt: null,
+      updatedAt: new Date('2026-12-27T00:00:00.000Z'),
+      clientSecretEnc: null,
+    }
+    decryptStateCookie.mockReturnValue({
+      state: 'flow-state', nonce: 'n', codeVerifier: 'v', configId: 'config-1', returnUrl: '/backend', domain: 'a.com', tenantId: 'tenant-1',
+    })
+    findOneWithDecryption.mockResolvedValue(config)
+    const emFindOne = jest.fn(async (entity: unknown, where: { domain?: string }) => {
+      if (entity === SsoDomainProof && where.domain === 'a.com') {
+        return {
+          id: 'proof-a',
+          ssoConfigId: 'config-1',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          domain: 'a.com',
+          verifiedAt: new Date(),
+          releasedAt: null,
+        }
+      }
+      return null
+    })
+    const { service, accountLinkingService, authService } = buildService(emFindOne, {
+      idpPayload: { subject: 'sub-ceo', email: 'ceo@b.com', emailVerified: true },
+    })
+
+    await expect(service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback'))
+      .rejects.toThrow('Returned email domain is not verified')
+
+    expect(accountLinkingService.resolveUser).not.toHaveBeenCalled()
+    expect(authService.createSession).not.toHaveBeenCalled()
+  })
+
+  it('rejects a callback when the returned email domain is verified by another configuration (#13943)', async () => {
+    const config = {
+      id: 'config-1',
+      protocol: 'oidc',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      allowedDomains: ['a.com', 'b.com'],
+      isActive: true,
+      deletedAt: null,
+      updatedAt: new Date('2026-12-27T00:00:00.000Z'),
+      clientSecretEnc: null,
+    }
+    decryptStateCookie.mockReturnValue({
+      state: 'flow-state', nonce: 'n', codeVerifier: 'v', configId: 'config-1', returnUrl: '/backend', domain: 'a.com', tenantId: 'tenant-1',
+    })
+    findOneWithDecryption.mockResolvedValue(config)
+    const emFindOne = jest.fn(async (entity: unknown, where: { domain?: string }) => {
+      if (entity !== SsoDomainProof) return null
+      if (where.domain === 'a.com') {
+        return { id: 'proof-a', ssoConfigId: 'config-1', tenantId: 'tenant-1', organizationId: 'org-1', domain: 'a.com', verifiedAt: new Date(), releasedAt: null }
+      }
+      if (where.domain === 'b.com') {
+        return { id: 'proof-b', ssoConfigId: 'config-other', tenantId: 'tenant-1', organizationId: 'org-other', domain: 'b.com', verifiedAt: new Date(), releasedAt: null }
+      }
+      return null
+    })
+    const { service, accountLinkingService } = buildService(emFindOne, {
+      idpPayload: { subject: 'sub-ceo', email: 'ceo@b.com', emailVerified: true },
+    })
+
+    await expect(service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback'))
+      .rejects.toThrow('Returned email domain is not verified')
+
+    expect(accountLinkingService.resolveUser).not.toHaveBeenCalled()
+  })
+
+  it('rejects a callback with a malformed multi-at returned email (#13943)', async () => {
+    const config = {
+      id: 'config-1',
+      protocol: 'oidc',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      allowedDomains: ['a.com', 'b.com'],
+      isActive: true,
+      deletedAt: null,
+      updatedAt: new Date('2026-12-27T00:00:00.000Z'),
+      clientSecretEnc: null,
+    }
+    decryptStateCookie.mockReturnValue({
+      state: 'flow-state', nonce: 'n', codeVerifier: 'v', configId: 'config-1', returnUrl: '/backend', domain: 'a.com', tenantId: 'tenant-1',
+    })
+    findOneWithDecryption.mockResolvedValue(config)
+    const emFindOne = jest.fn(async (entity: unknown, where: { domain?: string }) => {
+      if (entity === SsoDomainProof && where.domain === 'a.com') {
+        return { id: 'proof-a', ssoConfigId: 'config-1', tenantId: 'tenant-1', organizationId: 'org-1', domain: 'a.com', verifiedAt: new Date(), releasedAt: null }
+      }
+      return null
+    })
+    const { service, accountLinkingService } = buildService(emFindOne, {
+      idpPayload: { subject: 'sub-ceo', email: 'ceo@a.com@b.com', emailVerified: true },
+    })
+
+    await expect(service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback'))
+      .rejects.toThrow('Returned email domain is not verified')
+
+    expect(accountLinkingService.resolveUser).not.toHaveBeenCalled()
+  })
+
+  it('completes sign-in when the returned email domain is also verified for the same configuration (#13943)', async () => {
+    const config = {
+      id: 'config-1',
+      protocol: 'oidc',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      allowedDomains: ['a.com', 'b.com'],
+      isActive: true,
+      deletedAt: null,
+      updatedAt: new Date('2026-12-27T00:00:00.000Z'),
+      clientSecretEnc: null,
+    }
+    decryptStateCookie.mockReturnValue({
+      state: 'flow-state', nonce: 'n', codeVerifier: 'v', configId: 'config-1', returnUrl: '/backend', domain: 'a.com', tenantId: 'tenant-1',
+    })
+    findOneWithDecryption.mockResolvedValue(config)
+    const emFindOne = jest.fn(async (entity: unknown, where: { domain?: string }) => {
+      if (entity !== SsoDomainProof) return null
+      if (where.domain === 'a.com' || where.domain === 'b.com') {
+        return {
+          id: `proof-${where.domain}`,
+          ssoConfigId: 'config-1',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          domain: where.domain,
+          verifiedAt: new Date(),
+          releasedAt: null,
+        }
+      }
+      return null
+    })
+    const { service, accountLinkingService, authService } = buildService(emFindOne, {
+      idpPayload: { subject: 'sub-ceo', email: 'ceo@B.COM', emailVerified: true },
+    })
+
+    const login = await service.handleOidcCallback({ state: 'flow-state' }, 'cookie', 'https://app/callback')
+
+    expect(accountLinkingService.resolveUser).toHaveBeenCalledWith(
+      config,
+      { subject: 'sub-ceo', email: 'ceo@B.COM', emailVerified: true },
+      'tenant-1',
+      config.updatedAt.getTime(),
+    )
+    expect(authService.createSession).toHaveBeenCalledTimes(1)
+    expect(login.sessionToken).toBe('refresh-token')
   })
 })

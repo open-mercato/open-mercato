@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { SsoConfig, SsoIdentity } from '../../data/entities'
+import { SsoConfig, SsoDomainProof, SsoIdentity } from '../../data/entities'
 import { AccountLinkingService } from '../accountLinkingService'
 import type { SsoAuthorizationService } from '../ssoAuthorizationService'
 import { emitSsoEvent } from '../../events'
@@ -33,6 +33,20 @@ function fixture(linked = true) {
   }
   const em = {
     transactional: jest.fn(async (callback: (manager: EntityManager) => Promise<unknown>) => callback(em as unknown as EntityManager)),
+    findOne: jest.fn(async (entity: unknown, where?: { domain?: string }) => {
+      if (entity === SsoDomainProof) {
+        return {
+          id: 'proof-1',
+          ssoConfigId: config.id,
+          tenantId: config.tenantId ?? null,
+          organizationId: config.organizationId,
+          domain: where?.domain ?? 'example.com',
+          verifiedAt: version,
+          releasedAt: null,
+        } as SsoDomainProof
+      }
+      return null
+    }),
     create: jest.fn(), persist: jest.fn(), flush: jest.fn(), find: jest.fn(),
     count: jest.fn(async () => 0),
   }

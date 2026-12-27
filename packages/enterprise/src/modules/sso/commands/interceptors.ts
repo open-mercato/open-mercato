@@ -4,8 +4,6 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { SsoConfig } from '../data/entities'
-import { isDomainOwnershipEnforced } from '../lib/domain-ownership'
-import { findEligibleConfigForDomain } from '../lib/domain-proofs'
 import { normalizeDomain } from '../lib/domains'
 
 type SelfEmailChange = {
@@ -29,9 +27,10 @@ function normalizeEmail(email: string): string {
 }
 
 function readEmailDomain(email: string): string | null {
-  const separatorIndex = email.lastIndexOf('@')
-  if (separatorIndex < 0) return null
-  const domain = normalizeDomain(email.slice(separatorIndex + 1))
+  const trimmed = email.trim()
+  const separatorIndex = trimmed.lastIndexOf('@')
+  if (separatorIndex <= 0 || trimmed.indexOf('@') !== separatorIndex) return null
+  const domain = normalizeDomain(trimmed.slice(separatorIndex + 1))
   return domain.length > 0 ? domain : null
 }
 
@@ -39,19 +38,13 @@ function readScopeId(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-async function isDomainClaimedByActiveSsoConfig(
+async function isDomainClaimedBySsoConfig(
   em: EntityManager,
   domain: string,
   tenantId: string | null,
   organizationId: string | null,
 ): Promise<boolean> {
   if (!tenantId && !organizationId) return false
-  if (isDomainOwnershipEnforced()) {
-    const config = await findEligibleConfigForDomain(em, { domain })
-    if (!config) return false
-    return (tenantId !== null && (config.tenantId ?? null) === tenantId)
-      || (organizationId !== null && config.organizationId === organizationId)
-  }
 
   const scopes: FilterQuery<SsoConfig>[] = []
   if (tenantId) scopes.push({ tenantId })
@@ -60,7 +53,7 @@ async function isDomainClaimedByActiveSsoConfig(
   const configs = await findWithDecryption(
     em,
     SsoConfig,
-    { isActive: true, deletedAt: null, $or: scopes },
+    { deletedAt: null, $or: scopes },
     undefined,
     { tenantId, organizationId: null },
   )
@@ -97,7 +90,7 @@ export const interceptors: CommandInterceptor[] = [
       if (!user) return
       if (normalizeEmail(String(user.email ?? '')) === normalizeEmail(change.email)) return
 
-      const claimed = await isDomainClaimedByActiveSsoConfig(
+      const claimed = await isDomainClaimedBySsoConfig(
         em,
         domain,
         readScopeId(user.tenantId),

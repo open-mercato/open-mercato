@@ -13,10 +13,22 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { conflict } from '@open-mercato/shared/lib/crud/errors'
 import { lockUserRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { isSsoUserDeactivated } from '../lib/deactivation'
+import { isDomainOwnershipEnforced } from '../lib/domain-ownership'
+import { findVerifiedClaim } from '../lib/domain-proofs'
+import { normalizeDomain } from '../lib/domains'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sso').child({ component: 'account-linking' })
+
+function extractEmailDomain(email: unknown): string | null {
+  if (typeof email !== 'string') return null
+  const trimmed = email.trim()
+  const separatorIndex = trimmed.lastIndexOf('@')
+  if (separatorIndex <= 0 || trimmed.indexOf('@') !== separatorIndex) return null
+  const domain = normalizeDomain(trimmed.slice(separatorIndex + 1))
+  return domain.length > 0 ? domain : null
+}
 
 type AuthorizedSsoAccount = {
   user: User
@@ -72,9 +84,21 @@ export class AccountLinkingService {
         throw new EmailNotVerifiedError('[internal] IdP did not verify the email claim — cannot link or provision account')
       }
 
-      const emailDomain = idpPayload.email.split('@')[1]?.toLowerCase()
-      if (!emailDomain || !currentConfig.allowedDomains.some((domain) => domain.toLowerCase() === emailDomain)) {
+      const emailDomain = extractEmailDomain(idpPayload.email)
+      if (!emailDomain || !currentConfig.allowedDomains.some((domain) => normalizeDomain(domain) === emailDomain)) {
         throw new Error('[internal] Email domain is not in the allowed domains for this SSO configuration')
+      }
+
+      if (isDomainOwnershipEnforced()) {
+        const claim = await findVerifiedClaim(em, emailDomain)
+        if (
+          !claim
+          || claim.ssoConfigId !== currentConfig.id
+          || claim.organizationId !== currentConfig.organizationId
+          || (claim.tenantId ?? null) !== (currentConfig.tenantId ?? null)
+        ) {
+          throw new Error('[internal] Email domain is not verified for this SSO configuration')
+        }
       }
 
       const emailLinked = currentConfig.autoLinkByEmail
