@@ -11,7 +11,7 @@ description: Optional flow that lets visitors create their own tenant and admini
 
 1. Visitors open `/onboarding` and submit their name, email, and organization.
 2. They confirm the terms of service and receive a verification email.
-3. After confirming, Open Mercato provisions a tenant + organization, seeds demo CRM data, and creates an **admin** user for the submitted email.
+3. After opening the verification link, they confirm their name and organization name and choose their password on `/onboarding/verify`. Open Mercato then provisions a tenant + organization, seeds demo CRM data, and creates an **admin** user for the verified email.
 4. Administrators receive an email notification with the details so they can monitor new sign-ups.
 
 ## Environment variables

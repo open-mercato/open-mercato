@@ -83,7 +83,6 @@ async function withAuthorityFixture(
           'select id from sso_configs where organization_id = $1 and tenant_id = $2',
           [cleanupOrganizationId, tenantId],
         )
-        // SCIM provisions humans. Organization setup also creates agent principals owned by the platform.
         const users = await client.query<{ id: string }>(
           `select id from users where organization_id = $1 and tenant_id = $2 and kind = 'human'`,
           [cleanupOrganizationId, tenantId],
