@@ -35,6 +35,7 @@ type TransactionRow = {
   amount: string
   currencyCode: string
   capturedAmount: string
+  refundedAmount: string
   gatewayMetadata: Record<string, unknown>
   gatewayRefundId: string | null
   webhookLog: unknown[] | null
@@ -68,6 +69,7 @@ function makeRow(status: UnifiedPaymentStatus, capturedAmount = '0.0000'): Trans
     amount: '100.0000',
     currencyCode: 'USD',
     capturedAmount,
+    refundedAmount: '0',
     gatewayMetadata: {},
     gatewayRefundId: null,
     webhookLog: null,

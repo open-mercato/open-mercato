@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import * as wmsEntities from '../../data/entities'
 import {
   InventoryBalance,
@@ -10,10 +11,18 @@ import {
   InventoryMovement,
   type InventoryMovementType,
   InventoryReservation,
+  ProductInventoryProfile,
   Warehouse,
   WarehouseLocation,
 } from '../../data/entities'
-import { loadOperationalDashboard, type OperationalDashboardPayload } from '../loadOperationalDashboard'
+import {
+  addUtcDays,
+  buildExpiryLotRows,
+  computeLowStockCounts,
+  loadOperationalDashboard,
+  startOfUtcDay,
+  type OperationalDashboardPayload,
+} from '../loadOperationalDashboard'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn((em: { find: (...args: unknown[]) => unknown }, ...args: unknown[]) =>
@@ -89,7 +98,7 @@ describeWithPostgres('loadOperationalDashboard UTC bucketing across PostgreSQL s
 
   async function loadAt(
     timezone: string,
-    scope: { organizationId: string; tenantId: string; warehouseId: string },
+    scope: { organizationId: string; tenantId: string; warehouseId?: string | null },
     now: Date,
   ): Promise<OperationalDashboardPayload> {
     jest.useFakeTimers({
@@ -357,6 +366,463 @@ describeWithPostgres('loadOperationalDashboard UTC bucketing across PostgreSQL s
 
       expect(warsawPayload.kpis).toEqual(utcPayload.kpis)
       expect(laPayload.kpis).toEqual(utcPayload.kpis)
+    }
+  }, CASE_TIMEOUT_MS)
+
+  it('matches pure helpers identically for low stock, expiry cards, and aging reservations in org-wide and warehouse scopes without hydrating full tables', async () => {
+    const em = getOrm('UTC').em.fork()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const otherTenantId = randomUUID()
+    const otherOrganizationId = randomUUID()
+    const now = new Date('2026-06-10T12:00:00.000Z')
+    const todayStart = startOfUtcDay(now)
+    const expiringCutoff = addUtcDays(todayStart, 30)
+    const agingCutoff = addUtcDays(todayStart, -7)
+
+    const warehouseA = em.create(Warehouse, {
+      tenantId,
+      organizationId,
+      name: 'Warehouse A',
+      code: `WHA-${randomUUID().slice(0, 6)}`,
+      isActive: true,
+    })
+    const warehouseB = em.create(Warehouse, {
+      tenantId,
+      organizationId,
+      name: 'Warehouse B',
+      code: `WHB-${randomUUID().slice(0, 6)}`,
+      isActive: true,
+    })
+    const otherTenantWh = em.create(Warehouse, {
+      tenantId: otherTenantId,
+      organizationId: otherOrganizationId,
+      name: 'Other Tenant WH',
+      code: `WHO-${randomUUID().slice(0, 6)}`,
+      isActive: true,
+    })
+
+    const binA1 = em.create(WarehouseLocation, {
+      tenantId,
+      organizationId,
+      warehouse: warehouseA,
+      code: 'A-BIN-1',
+      type: 'bin',
+    })
+    const binA2 = em.create(WarehouseLocation, {
+      tenantId,
+      organizationId,
+      warehouse: warehouseA,
+      code: 'A-BIN-2',
+      type: 'bin',
+    })
+    const dockA = em.create(WarehouseLocation, {
+      tenantId,
+      organizationId,
+      warehouse: warehouseA,
+      code: 'A-DOCK',
+      type: 'dock',
+    })
+    const stagingA = em.create(WarehouseLocation, {
+      tenantId,
+      organizationId,
+      warehouse: warehouseA,
+      code: 'A-STAGE',
+      type: 'staging',
+    })
+    const binB = em.create(WarehouseLocation, {
+      tenantId,
+      organizationId,
+      warehouse: warehouseB,
+      code: 'B-BIN-1',
+      type: 'bin',
+    })
+    const otherBin = em.create(WarehouseLocation, {
+      tenantId: otherTenantId,
+      organizationId: otherOrganizationId,
+      warehouse: otherTenantWh,
+      code: 'O-BIN-1',
+      type: 'bin',
+    })
+
+    // Variants & products for low-stock parity:
+    const productFallback = randomUUID()
+    const variantFallbackActive = randomUUID()
+    const variantFallbackInactive = randomUUID()
+    const variantFallbackDeleted = randomUUID()
+    const variantFallbackOverriddenZero = randomUUID()
+    const variantDirectLow = randomUUID()
+    const variantDirectDockOnly = randomUUID()
+    const variantDirectSafetyAboveReorder = randomUUID()
+    const variantDirectZeroReorderPositiveSafety = randomUUID()
+
+    await em.flush()
+    await em.getConnection().execute(
+      `insert into catalog_product_variants (id, organization_id, tenant_id, product_id, sku, is_active, deleted_at)
+       values
+         (?, ?, ?, ?, 'SKU-FB-ACT', true, null),
+         (?, ?, ?, ?, 'SKU-FB-INACT', false, null),
+         (?, ?, ?, ?, 'SKU-FB-DEL', true, now()),
+         (?, ?, ?, ?, 'SKU-FB-OVR', true, null)`,
+      [
+        variantFallbackActive, organizationId, tenantId, productFallback,
+        variantFallbackInactive, organizationId, tenantId, productFallback,
+        variantFallbackDeleted, organizationId, tenantId, productFallback,
+        variantFallbackOverriddenZero, organizationId, tenantId, productFallback,
+      ],
+    )
+
+    // Profiles:
+    em.create(ProductInventoryProfile, {
+      tenantId,
+      organizationId,
+      catalogProductId: productFallback,
+      catalogVariantId: null,
+      defaultUom: 'ea',
+      defaultStrategy: 'fifo',
+      reorderPoint: '10',
+      safetyStock: '5',
+    })
+    // Variant-level override with 0/0 must suppress the product-level fallback:
+    em.create(ProductInventoryProfile, {
+      tenantId,
+      organizationId,
+      catalogProductId: productFallback,
+      catalogVariantId: variantFallbackOverriddenZero,
+      defaultUom: 'ea',
+      defaultStrategy: 'fifo',
+      reorderPoint: '0',
+      safetyStock: '0',
+    })
+    em.create(ProductInventoryProfile, {
+      tenantId,
+      organizationId,
+      catalogProductId: randomUUID(),
+      catalogVariantId: variantDirectLow,
+      defaultUom: 'ea',
+      defaultStrategy: 'fifo',
+      reorderPoint: '5',
+      safetyStock: '2',
+    })
+    em.create(ProductInventoryProfile, {
+      tenantId,
+      organizationId,
+      catalogProductId: randomUUID(),
+      catalogVariantId: variantDirectDockOnly,
+      defaultUom: 'ea',
+      defaultStrategy: 'fifo',
+      reorderPoint: '5',
+      safetyStock: '1',
+    })
+    em.create(ProductInventoryProfile, {
+      tenantId,
+      organizationId,
+      catalogProductId: randomUUID(),
+      catalogVariantId: variantDirectSafetyAboveReorder,
+      defaultUom: 'ea',
+      defaultStrategy: 'fifo',
+      reorderPoint: '2',
+      safetyStock: '5',
+    })
+    em.create(ProductInventoryProfile, {
+      tenantId,
+      organizationId,
+      catalogProductId: randomUUID(),
+      catalogVariantId: variantDirectZeroReorderPositiveSafety,
+      defaultUom: 'ea',
+      defaultStrategy: 'fifo',
+      reorderPoint: '0',
+      safetyStock: '4',
+    })
+
+    // Balances for low stock:
+    // variantFallbackActive: WH-A bin=2 + dock=30 + staging=20 => available=2 (low + critical); WH-B bin=8 => available=8 (low, not critical)
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1,
+      catalogVariantId: variantFallbackActive, quantityOnHand: '2', quantityReserved: '0', quantityAllocated: '0',
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: dockA,
+      catalogVariantId: variantFallbackActive, quantityOnHand: '30', quantityReserved: '0', quantityAllocated: '0',
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: stagingA,
+      catalogVariantId: variantFallbackActive, quantityOnHand: '20', quantityReserved: '0', quantityAllocated: '0',
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseB, location: binB,
+      catalogVariantId: variantFallbackActive, quantityOnHand: '8', quantityReserved: '0', quantityAllocated: '0',
+    })
+    // Inactive / deleted / overridden-to-zero variants must NOT count:
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1,
+      catalogVariantId: variantFallbackInactive, quantityOnHand: '1', quantityReserved: '0', quantityAllocated: '0',
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1,
+      catalogVariantId: variantFallbackDeleted, quantityOnHand: '1', quantityReserved: '0', quantityAllocated: '0',
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1,
+      catalogVariantId: variantFallbackOverriddenZero, quantityOnHand: '0', quantityReserved: '0', quantityAllocated: '0',
+    })
+    // Direct variant low stock in WH-A (available = 5 - 2 - 2 = 1 => low + critical), healthy in WH-B (available = 12):
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1,
+      catalogVariantId: variantDirectLow, quantityOnHand: '5', quantityReserved: '2', quantityAllocated: '2',
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseB, location: binB,
+      catalogVariantId: variantDirectLow, quantityOnHand: '12', quantityReserved: '0', quantityAllocated: '0',
+    })
+    // Dock-only variant in WH-A => available = 0 => low + critical:
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: dockA,
+      catalogVariantId: variantDirectDockOnly, quantityOnHand: '50', quantityReserved: '0', quantityAllocated: '0',
+    })
+    // Safety stock above reorder point (reorder=2, safety=5): WH-A avail=3 => critical only; WH-B avail=6 => neither
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1,
+      catalogVariantId: variantDirectSafetyAboveReorder, quantityOnHand: '3', quantityReserved: '0', quantityAllocated: '0',
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseB, location: binB,
+      catalogVariantId: variantDirectSafetyAboveReorder, quantityOnHand: '6', quantityReserved: '0', quantityAllocated: '0',
+    })
+    // Reorder=0, safety=4: WH-A avail=0 => both low & critical; WH-B avail=2 => critical only
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1,
+      catalogVariantId: variantDirectZeroReorderPositiveSafety, quantityOnHand: '0', quantityReserved: '0', quantityAllocated: '0',
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseB, location: binB,
+      catalogVariantId: variantDirectZeroReorderPositiveSafety, quantityOnHand: '2', quantityReserved: '0', quantityAllocated: '0',
+    })
+    // Cross-tenant noise:
+    em.create(ProductInventoryProfile, {
+      tenantId: otherTenantId,
+      organizationId: otherOrganizationId,
+      catalogProductId: randomUUID(),
+      catalogVariantId: variantDirectLow,
+      defaultUom: 'ea',
+      defaultStrategy: 'fifo',
+      reorderPoint: '999',
+      safetyStock: '999',
+    })
+    em.create(InventoryBalance, {
+      tenantId: otherTenantId, organizationId: otherOrganizationId, warehouse: otherTenantWh, location: otherBin,
+      catalogVariantId: variantDirectLow, quantityOnHand: '0', quantityReserved: '0', quantityAllocated: '0',
+    })
+
+    // Expiry lots: >5 expiringSoon with tie-breaking + multi-bin negative balance clamping + pastDue + excluded statuses
+    const sameExpiryDate = new Date('2026-06-15T00:00:00.000Z')
+    const soonLots: InventoryLot[] = []
+    for (let i = 0; i < 6; i += 1) {
+      const lot = em.create(InventoryLot, {
+        tenantId,
+        organizationId,
+        catalogVariantId: variantDirectLow,
+        lotNumber: `LOT-SOON-${i}`,
+        sku: 'SKU-EXP',
+        status: 'available',
+        expiresAt: i < 3 ? sameExpiryDate : new Date(`2026-06-${16 + i}T00:00:00.000Z`),
+      })
+      soonLots.push(lot)
+      em.create(InventoryBalance, {
+        tenantId, organizationId, warehouse: warehouseA, location: binA1, lot,
+        catalogVariantId: variantDirectLow, quantityOnHand: String(i + 2), quantityReserved: '1', quantityAllocated: '0',
+      })
+    }
+    // Add an over-reserved bin (avail = -1, must be ignored via greatest(0, ...)) + second warehouse stock on soonLots[0]:
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA2, lot: soonLots[0],
+      catalogVariantId: variantDirectLow, quantityOnHand: '2', quantityReserved: '3', quantityAllocated: '0',
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseB, location: binB, lot: soonLots[0],
+      catalogVariantId: variantDirectLow, quantityOnHand: '6', quantityReserved: '0', quantityAllocated: '0',
+    })
+    // Boundary lot at exact expiringCutoff + lot 1s past cutoff (excluded) + hold/deleted/zero-stock lots (excluded):
+    const boundaryLot = em.create(InventoryLot, {
+      tenantId, organizationId, catalogVariantId: variantDirectLow,
+      lotNumber: 'LOT-BOUNDARY', sku: 'SKU-EXP', status: 'available', expiresAt: expiringCutoff,
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseB, location: binB, lot: boundaryLot,
+      catalogVariantId: variantDirectLow, quantityOnHand: '3', quantityReserved: '0', quantityAllocated: '0',
+    })
+    const pastWindowLot = em.create(InventoryLot, {
+      tenantId, organizationId, catalogVariantId: variantDirectLow,
+      lotNumber: 'LOT-AFTER-WINDOW', sku: 'SKU-EXP', status: 'available',
+      expiresAt: new Date(expiringCutoff.getTime() + 1000),
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1, lot: pastWindowLot,
+      catalogVariantId: variantDirectLow, quantityOnHand: '10', quantityReserved: '0', quantityAllocated: '0',
+    })
+    const holdLot = em.create(InventoryLot, {
+      tenantId, organizationId, catalogVariantId: variantDirectLow,
+      lotNumber: 'LOT-HOLD', sku: 'SKU-EXP', status: 'hold', expiresAt: todayStart,
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1, lot: holdLot,
+      catalogVariantId: variantDirectLow, quantityOnHand: '10', quantityReserved: '0', quantityAllocated: '0',
+    })
+    const zeroStockLot = em.create(InventoryLot, {
+      tenantId, organizationId, catalogVariantId: variantDirectLow,
+      lotNumber: 'LOT-ZERO', sku: 'SKU-EXP', status: 'available', expiresAt: todayStart,
+    })
+    em.create(InventoryBalance, {
+      tenantId, organizationId, warehouse: warehouseA, location: binA1, lot: zeroStockLot,
+      catalogVariantId: variantDirectLow, quantityOnHand: '5', quantityReserved: '5', quantityAllocated: '0',
+    })
+    // Past-due lots (6 total across WH-A and WH-B):
+    for (let i = 0; i < 6; i += 1) {
+      const lot = em.create(InventoryLot, {
+        tenantId,
+        organizationId,
+        catalogVariantId: variantDirectLow,
+        lotNumber: `LOT-PAST-${i}`,
+        sku: 'SKU-PAST',
+        status: 'available',
+        expiresAt: i < 2 ? new Date('2026-05-10T00:00:00.000Z') : new Date(`2026-05-${11 + i}T00:00:00.000Z`),
+      })
+      em.create(InventoryBalance, {
+        tenantId,
+        organizationId,
+        warehouse: i % 2 === 0 ? warehouseA : warehouseB,
+        location: i % 2 === 0 ? binA1 : binB,
+        lot,
+        catalogVariantId: variantDirectLow,
+        quantityOnHand: String(i + 1),
+        quantityReserved: '0',
+        quantityAllocated: '0',
+      })
+    }
+
+    // Reservations (aging vs fresh vs released vs cross-tenant):
+    const resAgingA1 = em.create(InventoryReservation, {
+      tenantId, organizationId, warehouse: warehouseA, catalogVariantId: variantDirectLow,
+      quantity: '1', sourceType: 'order', sourceId: randomUUID(), status: 'active',
+    })
+    const resAgingA2 = em.create(InventoryReservation, {
+      tenantId, organizationId, warehouse: warehouseA, catalogVariantId: variantDirectLow,
+      quantity: '1', sourceType: 'order', sourceId: randomUUID(), status: 'active',
+    })
+    const resAgingB = em.create(InventoryReservation, {
+      tenantId, organizationId, warehouse: warehouseB, catalogVariantId: variantDirectLow,
+      quantity: '1', sourceType: 'order', sourceId: randomUUID(), status: 'active',
+    })
+    const resFreshA = em.create(InventoryReservation, {
+      tenantId, organizationId, warehouse: warehouseA, catalogVariantId: variantDirectLow,
+      quantity: '1', sourceType: 'order', sourceId: randomUUID(), status: 'active',
+    })
+    const resReleasedAgingA = em.create(InventoryReservation, {
+      tenantId, organizationId, warehouse: warehouseA, catalogVariantId: variantDirectLow,
+      quantity: '1', sourceType: 'order', sourceId: randomUUID(), status: 'released',
+    })
+    const resOtherTenant = em.create(InventoryReservation, {
+      tenantId: otherTenantId, organizationId: otherOrganizationId, warehouse: otherTenantWh,
+      catalogVariantId: variantDirectLow, quantity: '1', sourceType: 'order', sourceId: randomUUID(), status: 'active',
+    })
+    await em.flush()
+
+    await em.execute('update wms_inventory_reservations set created_at = ? where id in (?, ?, ?)', [
+      new Date(agingCutoff.getTime() - 24 * 60 * 60 * 1000),
+      resAgingA1.id,
+      resAgingB.id,
+      resReleasedAgingA.id,
+    ])
+    await em.execute('update wms_inventory_reservations set created_at = ? where id = ?', [
+      agingCutoff,
+      resAgingA2.id,
+    ])
+    await em.execute('update wms_inventory_reservations set created_at = ? where id = ?', [
+      new Date(agingCutoff.getTime() + 1000),
+      resFreshA.id,
+    ])
+    await em.execute('update wms_inventory_reservations set created_at = ? where id = ?', [
+      new Date(agingCutoff.getTime() - 48 * 60 * 60 * 1000),
+      resOtherTenant.id,
+    ])
+
+    // Compute ground truth via pure helpers for each scope (org-wide, WH-A, WH-B):
+    const findWithDecryptionMock = jest.mocked(findWithDecryption)
+    const scopes: Array<{ organizationId: string; tenantId: string; warehouseId?: string | null }> = [
+      { organizationId, tenantId, warehouseId: null },
+      { organizationId, tenantId, warehouseId: warehouseA.id },
+      { organizationId, tenantId, warehouseId: warehouseB.id },
+    ]
+
+    for (const scope of scopes) {
+      const checkEm = getOrm('UTC').em.fork()
+      const baseWhere = { organizationId, tenantId, deletedAt: null }
+      const whWhere = scope.warehouseId ? { warehouse: scope.warehouseId } : {}
+      const profiles = await checkEm.find(ProductInventoryProfile, baseWhere)
+      const balances = await checkEm.find(
+        InventoryBalance,
+        { ...baseWhere, ...whWhere },
+        { populate: ['warehouse', 'location', 'lot'] },
+      )
+      const activeVariants = await checkEm.getConnection().execute<Array<{ id: string; product_id: string }>>(
+        `select id, product_id from catalog_product_variants
+         where organization_id = ? and tenant_id = ? and is_active = true and deleted_at is null`,
+        [organizationId, tenantId],
+      )
+      const variantIdsByProduct = new Map<string, string[]>()
+      for (const row of activeVariants) {
+        const list = variantIdsByProduct.get(row.product_id) ?? []
+        list.push(row.id)
+        variantIdsByProduct.set(row.product_id, list)
+      }
+
+      const expectedLowStock = computeLowStockCounts(profiles, balances, scope.warehouseId, variantIdsByProduct)
+
+      const lotsById = new Map<string, InventoryLot>()
+      for (const balance of balances) {
+        if (balance.lot && balance.lot.organizationId === organizationId && balance.lot.tenantId === tenantId) {
+          lotsById.set(balance.lot.id, balance.lot)
+        }
+      }
+      const eligibleLots = Array.from(lotsById.values())
+        .filter((lot) => !lot.deletedAt && lot.status === 'available' && lot.expiresAt)
+        .sort((left, right) => {
+          const diff = left.expiresAt!.getTime() - right.expiresAt!.getTime()
+          if (diff !== 0) return diff
+          return left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+        })
+      const expectedExpiringSoonLots = eligibleLots.filter(
+        (lot) => lot.expiresAt!.getTime() >= todayStart.getTime() && lot.expiresAt!.getTime() <= expiringCutoff.getTime(),
+      )
+      const expectedPastDueLots = eligibleLots.filter(
+        (lot) => lot.expiresAt!.getTime() < todayStart.getTime(),
+      )
+      const expectedExpiryRows = buildExpiryLotRows(
+        expectedExpiringSoonLots,
+        expectedPastDueLots,
+        balances,
+        scope.warehouseId,
+      )
+      const expectedAgingReservations = await checkEm.count(InventoryReservation, {
+        ...baseWhere,
+        ...whWhere,
+        status: 'active',
+        createdAt: { $lte: agingCutoff },
+      })
+
+      findWithDecryptionMock.mockClear()
+      const payload = await loadAt('UTC', scope, now)
+
+      const kpiCount = (id: string) => payload.kpis.find((kpi) => kpi.id === id)?.count
+      expect(kpiCount('lowStock')).toBe(expectedLowStock.lowStockCount)
+      expect(kpiCount('reorderCritical')).toBe(expectedLowStock.reorderCriticalCount)
+      expect(kpiCount('agingReservations')).toBe(expectedAgingReservations)
+      expect(payload.expiryLots).toEqual(expectedExpiryRows)
+
+      const hydratedEntities = findWithDecryptionMock.mock.calls.map((call) => call[1])
+      expect(hydratedEntities).not.toContain(ProductInventoryProfile)
+      expect(hydratedEntities).not.toContain(InventoryBalance)
+      expect(hydratedEntities).not.toContain(InventoryReservation)
     }
   }, CASE_TIMEOUT_MS)
 })

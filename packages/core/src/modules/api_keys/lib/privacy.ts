@@ -35,13 +35,21 @@ function emptyEraseResult(): PrivacyEraseResult {
 }
 
 function buildSessionKeyWhere(scope: PrivacyScope, userId: string): FilterQuery<ApiKey> {
+  const ownerFilter = {
+    $or: [{ sessionUserId: userId }, { actingUserId: userId }],
+  }
   if (!scope.organizationId) {
-    return { sessionUserId: userId, tenantId: scope.tenantId }
+    return {
+      tenantId: scope.tenantId,
+      ...ownerFilter,
+    }
   }
   return {
-    sessionUserId: userId,
     tenantId: scope.tenantId,
-    $or: [{ organizationId: scope.organizationId }, { organizationId: null }],
+    $and: [
+      ownerFilter,
+      { $or: [{ organizationId: scope.organizationId }, { organizationId: null }] },
+    ],
   }
 }
 
@@ -83,8 +91,8 @@ export async function deleteSessionApiKeysForUser(
   if (!opts?.dryRun) {
     await em.nativeDelete(ApiKey, {
       id: { $in: rows.map((row) => row.id) },
-      sessionUserId: userId,
       tenantId: scope.tenantId,
+      $or: [{ sessionUserId: userId }, { actingUserId: userId }],
     })
   }
 

@@ -211,6 +211,55 @@ describe('authorization state lock ordering', () => {
     }))
   })
 
+  it('locks the actingUserId owner and its ACL before replay authorization (#13909)', async () => {
+    const lockOrder: string[] = []
+    const em = withTransactionMethods({
+      find: jest.fn(async (entity: unknown, where: LockWhere, options?: LockQueryOptions) => {
+        if (options?.lockMode === LockMode.PESSIMISTIC_WRITE) {
+          lockOrder.push(`${entityLabel(entity)}:${lockedIds(where)}`)
+        }
+        if (entity === ApiKey && typeof where.id === 'object') {
+          return [{ id: 'key-acting', rolesJson: ['role-a'], actingUserId: 'acting-1' }]
+        }
+        return []
+      }),
+      findOne: jest.fn(async () => null),
+    })
+    await inTransaction(em, () => lockReplayAuthorizationState(
+      em as never,
+      { auth: { sub: 'api_key:key-acting', tenantId: null, orgId: null } },
+      {},
+    ))
+    expect(lockOrder).toEqual([
+      'key:key-acting', 'user:acting-1', 'role:role-a', 'user-role:', 'user-acl:', 'role-acl:',
+    ])
+    expect(em.find).toHaveBeenCalledWith(UserAcl, { user: { $in: ['acting-1'] } }, expect.objectContaining({
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+    }))
+  })
+
+  it('rejects actingUserId drift when locking refreshes the same managed API key', async () => {
+    const managedApiKey = { id: 'key-acting', rolesJson: ['role-a'], actingUserId: 'acting-1' }
+    const em = withTransactionMethods({
+      find: jest.fn(async (entity: unknown, where: LockWhere, options?: LockQueryOptions) => {
+        if (entity === ApiKey && typeof where.id === 'object') {
+          if (options?.lockMode === LockMode.PESSIMISTIC_WRITE) {
+            managedApiKey.actingUserId = 'acting-2'
+          }
+          return [managedApiKey]
+        }
+        return []
+      }),
+      findOne: jest.fn(async () => null),
+    })
+
+    await expect(inTransaction(em, () => lockReplayAuthorizationState(
+      em as never,
+      { auth: { sub: 'api_key:key-acting', tenantId: null, orgId: null } },
+      {},
+    ))).rejects.toMatchObject({ status: 409 })
+  })
+
   it('rejects an owner binding changed during API-key lock acquisition', async () => {
     let keyReads = 0
     const em = withTransactionMethods({

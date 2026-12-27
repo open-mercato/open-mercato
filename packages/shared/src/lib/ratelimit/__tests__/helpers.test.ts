@@ -1,7 +1,10 @@
+import { isIP } from 'node:net'
 import { RateLimiterService } from '../service'
 import {
   checkRateLimit,
   getClientIp,
+  getRawClientIp,
+  normalizeRateLimitIp,
   RATE_LIMIT_ERROR_KEY,
   RATE_LIMIT_ERROR_FALLBACK,
   RATE_LIMIT_UNAVAILABLE_FALLBACK,
@@ -221,6 +224,101 @@ describe('getClientIp', () => {
     expect(getClientIp(req, 1)).toBe('real-client-ip')
     // Attacker's spoofed IP is NOT returned
     expect(getClientIp(req, 1)).not.toBe('attacker-spoofed-ip')
+  })
+
+  it('groups IPv6 addresses by /64 prefix for rate limiting', () => {
+    const addresses = [
+      '2001:db8:1:2::1',
+      '2001:0db8:0001:0002:abcd:ef01:2345:6789',
+      '2001:DB8:1:2:FFFF:FFFF:FFFF:FFFF',
+      '[2001:db8:1:2::dead:beef]:443',
+      '2001:db8:1:2::42%eth0',
+    ]
+    for (const address of addresses) {
+      const req = new Request('http://localhost', {
+        headers: { 'x-forwarded-for': address },
+      })
+      const normalized = getClientIp(req, 1)
+      expect(normalized).toBe('2001:db8:1:2::')
+      expect(isIP(normalized!)).toBe(6)
+    }
+
+    const otherSubnet = new Request('http://localhost', {
+      headers: { 'x-forwarded-for': '2001:db8:1:3::1' },
+    })
+    expect(getClientIp(otherSubnet, 1)).toBe('2001:db8:1:3::')
+  })
+
+  it('converts IPv4-mapped IPv6 addresses to IPv4', () => {
+    const mappedAddresses = [
+      '::ffff:192.0.2.1',
+      '::FFFF:192.0.2.1',
+      '0:0:0:0:0:ffff:192.0.2.1',
+      '0000:0000:0000:0000:0000:ffff:c000:0201',
+      '[::ffff:192.0.2.1]:54321',
+    ]
+    for (const address of mappedAddresses) {
+      const req = new Request('http://localhost', {
+        headers: { 'x-forwarded-for': address },
+      })
+      expect(getClientIp(req, 1)).toBe('192.0.2.1')
+    }
+  })
+
+  it('preserves full raw IPv6 host addresses in getRawClientIp', () => {
+    const req = new Request('http://localhost', {
+      headers: { 'x-forwarded-for': '2001:db8:1:2::dead:beef' },
+    })
+    expect(getRawClientIp(req, 1)).toBe('2001:db8:1:2::dead:beef')
+    expect(getClientIp(req, 1)).toBe('2001:db8:1:2::')
+  })
+})
+
+describe('normalizeRateLimitIp', () => {
+  it.each([
+    ['', ''],
+    ['   ', ''],
+    ['0.0.0.0', '0.0.0.0'],
+    ['255.255.255.255', '255.255.255.255'],
+    ['203.0.113.10', '203.0.113.10'],
+    ['203.0.113.10:0', '203.0.113.10'],
+    ['203.0.113.10:54321', '203.0.113.10'],
+    ['203.0.113.10:65535', '203.0.113.10'],
+    ['203.0.113.10:65536', '203.0.113.10:65536'],
+    ['256.0.0.1', '256.0.0.1'],
+    ['01.2.3.4', '01.2.3.4'],
+    ['1.2.3', '1.2.3'],
+    ['::1', '::'],
+    ['fe80::1234:5678%en0', 'fe80::'],
+    ['[2001:db8:1:2::1]', '2001:db8:1:2::'],
+    ['[2001:db8:1:2::1]:0', '2001:db8:1:2::'],
+    ['[2001:db8:1:2::1]:65535', '2001:db8:1:2::'],
+    ['[2001:db8:1:2::1]:65536', '[2001:db8:1:2::1]:65536'],
+    ['[2001:db8:1:2::1]:abc', '[2001:db8:1:2::1]:abc'],
+    ['[]', '[]'],
+    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::'],
+    ['2001:0:1:2::1', '2001:0:1:2::'],
+    ['0:0:1:2::1', '0:0:1:2::'],
+    ['2001:0:0:1::5', '2001:0:0:1::'],
+    ['2001:db8::99', '2001:db8::'],
+    ['::ffff:0.0.0.0', '0.0.0.0'],
+    ['::ffff:255.255.255.255', '255.255.255.255'],
+    ['::ffff:203.0.113.42', '203.0.113.42'],
+    ['::ffff:cb00:712a', '203.0.113.42'],
+    ['0:0:0:0:1:ffff:192.0.2.1', '::'],
+    ['1:0:0:0:0:ffff:192.0.2.1', '1::'],
+    ['0:1:0:0:0:ffff:192.0.2.1', '0:1::'],
+    ['0:0:1:0:0:ffff:192.0.2.1', '0:0:1::'],
+    ['0:0:0:1:0:ffff:192.0.2.1', '0:0:0:1::'],
+    ['0:0:0:0:0:fffe:192.0.2.1', '::'],
+    ['  proxy-token  ', 'proxy-token'],
+    ['2001:db8::1::2', '2001:db8::1::2'],
+    ['2001:db8::1:2:3:4:5:6', '2001:db8::1:2:3:4:5:6'],
+    ['2001:db8:1:2:3:4:5', '2001:db8:1:2:3:4:5'],
+    ['2001:db8:zzzz::1', '2001:db8:zzzz::1'],
+    ['::ffff:999.0.0.1', '::ffff:999.0.0.1'],
+  ])('normalizes %s to %s', (input, expected) => {
+    expect(normalizeRateLimitIp(input)).toBe(expected)
   })
 })
 

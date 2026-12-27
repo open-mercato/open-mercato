@@ -15,6 +15,9 @@ export type InboundSummary = {
   nextExpectedAt: string | null
 }
 
+/**
+ * @deprecated Use `ResponseEnricher.presenceGuard` instead. earliest-removal=0.14.0
+ */
 export async function hasAnyWmsInventoryData(
   em: EntityManager,
   scope: Scope,
