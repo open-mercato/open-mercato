@@ -500,8 +500,12 @@ export function AdjustInventoryDialog({
         })
 
         flash(t('wms.backend.inventory.adjust.flash.success', 'Inventory adjusted'), 'success')
-        await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
-        await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-location-detail'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-lot-detail'] }),
+        ])
         closeDialog()
       } catch (error) {
         flashMutationError(error, t('wms.backend.inventory.adjust.errors.submit', 'Failed to adjust inventory.'), t)

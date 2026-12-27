@@ -18,11 +18,19 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
+import {
+  buildEnricherPresenceCacheKey,
+  resetEnricherPresenceStateForTests,
+} from '@open-mercato/shared/lib/crud/enricher-presence'
+import {
+  enricherPresenceSubscriber,
+  resetEnricherPresenceSubscriberStateForTests,
+  setEnricherPresenceDefaultCache,
+} from '@open-mercato/shared/lib/crud/enricher-presence-subscriber'
 import { E } from '#generated/entities.ids.generated'
 import { InventoryBalance, ProductInventoryProfile } from '../entities'
 import { enrichers } from '../enrichers'
-import { WMS_ENRICHER_CACHE_TTL_MS, WMS_INVENTORY_CACHE_TAG } from '../../lib/enricherCacheTags'
-import { invalidateWmsInventoryEnricherCache } from '../../lib/invalidateInventoryEnricherCache'
+import { WMS_ENRICHER_CACHE_TTL_MS } from '../../lib/enricherCacheTags'
 import { hasAnyWmsInventoryData } from '../../lib/inventoryRead'
 
 const findWithDecryptionMock = jest.mocked(findWithDecryption)
@@ -40,9 +48,10 @@ function createCache() {
     set: jest.fn(async (key: string, value: unknown) => {
       store.set(key, value)
     }),
+    delete: jest.fn(async (key: string) => {
+      store.delete(key)
+    }),
     deleteByTags: jest.fn(async (tags: string[]) => {
-      // The runner's tags are opaque here; the unit under test only needs the
-      // whole-store drop a tag invalidation produces for these entries.
       store.clear()
       return tags.length
     }),
@@ -66,14 +75,15 @@ type ContextOptions = {
 }
 
 function createContext(
-  cache: { get: unknown; set: unknown; deleteByTags?: unknown } | null,
+  cache: { get: unknown; set: unknown; delete?: unknown; deleteByTags?: unknown } | null,
   queryEngine: ReturnType<typeof createQueryEngine>,
   options: ContextOptions = {},
 ) {
   const hasDataOption = options.hasData ?? true
-  const execute = jest.fn(async () => [
-    { has_data: typeof hasDataOption === 'function' ? hasDataOption() : hasDataOption },
-  ])
+  const execute = jest.fn(async () => {
+    const flag = typeof hasDataOption === 'function' ? hasDataOption() : hasDataOption
+    return [{ t_0: flag, t_1: flag, has_data: flag }]
+  })
   const forkedEm = {
     getConnection: jest.fn(() => ({ execute })),
   }
@@ -108,6 +118,8 @@ describe('wms.catalog-product-inventory read-through cache behavior', () => {
   let onHand = '10'
 
   beforeEach(() => {
+    resetEnricherPresenceStateForTests()
+    resetEnricherPresenceSubscriberStateForTests()
     registerResponseEnrichers([{ moduleId: 'wms', enrichers: [productEnricher] }])
     onHand = '10'
     findOneWithDecryptionMock.mockReset()
@@ -132,6 +144,8 @@ describe('wms.catalog-product-inventory read-through cache behavior', () => {
 
   afterAll(() => {
     registerResponseEnrichers([])
+    resetEnricherPresenceStateForTests()
+    resetEnricherPresenceSubscriberStateForTests()
   })
 
   const variantsQueryEngine = () =>
@@ -208,8 +222,11 @@ describe('wms.catalog-product-inventory read-through cache behavior', () => {
   })
 })
 
-describe('wms catalog enrichers empty tenant/org short-circuit', () => {
+describe('wms catalog enrichers central presenceGuard short-circuit', () => {
   beforeEach(() => {
+    resetEnricherPresenceStateForTests()
+    resetEnricherPresenceSubscriberStateForTests()
+    registerResponseEnrichers([{ moduleId: 'wms', enrichers: [productEnricher, variantEnricher] }])
     findOneWithDecryptionMock.mockReset()
     findOneWithDecryptionMock.mockResolvedValue(null)
     findWithDecryptionMock.mockReset()
@@ -231,6 +248,12 @@ describe('wms catalog enrichers empty tenant/org short-circuit', () => {
     })
   })
 
+  afterAll(() => {
+    registerResponseEnrichers([])
+    resetEnricherPresenceStateForTests()
+    resetEnricherPresenceSubscriberStateForTests()
+  })
+
   const variantsQueryEngine = () =>
     createQueryEngine((entityId) =>
       entityId === E.catalog.catalog_product_variant
@@ -245,12 +268,13 @@ describe('wms catalog enrichers empty tenant/org short-circuit', () => {
       __spies: { execute: jest.Mock; fork: jest.Mock }
     }
 
-    const first = await productEnricher.enrichMany!(
+    const first = await applyResponseEnrichers(
       [{ id: 'product-1', name: 'Widget' }],
+      E.catalog.catalog_product,
       ctx as never,
     )
 
-    expect(first).toEqual([
+    expect(first.items).toEqual([
       {
         id: 'product-1',
         name: 'Widget',
@@ -271,24 +295,39 @@ describe('wms catalog enrichers empty tenant/org short-circuit', () => {
     expect(queryEngine.query).not.toHaveBeenCalled()
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
     expect(cache.set).toHaveBeenCalledWith(
-      'wms:inventory:has-data:tenant-1:org-1',
+      buildEnricherPresenceCacheKey('wms_product_inventory_profiles', 'tenant-1', 'org-1'),
       false,
       {
         ttl: WMS_ENRICHER_CACHE_TTL_MS,
         tags: expect.arrayContaining([
-          WMS_INVENTORY_CACHE_TAG,
+          'umes:presence',
+          'umes:presence:wms_product_inventory_profiles',
+          'tenant:tenant-1',
+          'organization:org-1',
+        ]),
+      },
+    )
+    expect(cache.set).toHaveBeenCalledWith(
+      buildEnricherPresenceCacheKey('wms_inventory_balances', 'tenant-1', 'org-1'),
+      false,
+      {
+        ttl: WMS_ENRICHER_CACHE_TTL_MS,
+        tags: expect.arrayContaining([
+          'umes:presence',
+          'umes:presence:wms_inventory_balances',
           'tenant:tenant-1',
           'organization:org-1',
         ]),
       },
     )
 
-    // Subsequent call for a different product hits the cached `false` and skips EXISTS SQL too.
-    const second = await productEnricher.enrichMany!(
+    // Subsequent call for a different product hits cached `false` and skips EXISTS SQL too.
+    const second = await applyResponseEnrichers(
       [{ id: 'product-2', name: 'Other' }],
+      E.catalog.catalog_product,
       ctx as never,
     )
-    expect(second[0]).toMatchObject({
+    expect(second.items[0]).toMatchObject({
       id: 'product-2',
       _wms: { inventoryProfile: null, stockSummary: [] },
     })
@@ -305,12 +344,13 @@ describe('wms catalog enrichers empty tenant/org short-circuit', () => {
       __spies: { execute: jest.Mock; fork: jest.Mock }
     }
 
-    const result = await variantEnricher.enrichMany!(
+    const result = await applyResponseEnrichers(
       [{ id: 'variant-1', product_id: 'product-1' }],
+      E.catalog.catalog_product_variant,
       ctx as never,
     )
 
-    expect(result).toEqual([
+    expect(result.items).toEqual([
       {
         id: 'variant-1',
         product_id: 'product-1',
@@ -331,60 +371,50 @@ describe('wms catalog enrichers empty tenant/org short-circuit', () => {
     expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })
 
-  it('passes through for non-empty scopes and caches the positive existence check', async () => {
-    const cache = createCache()
-    const queryEngine = variantsQueryEngine()
-    const ctx = createContext(cache, queryEngine, { hasData: true }) as Record<string, unknown> & {
-      __spies: { execute: jest.Mock; fork: jest.Mock }
-    }
-
-    const first = await productEnricher.enrichMany!(
-      [{ id: 'product-1', name: 'Widget' }],
-      ctx as never,
-    )
-    expect((first[0] as { _wms: { stockSummary: Array<{ available: string }> } })._wms.stockSummary).toEqual([
-      {
-        catalogVariantId: 'variant-1',
-        onHand: '10',
-        reserved: '0',
-        allocated: '0',
-        available: '10',
-      },
-    ])
-    expect(ctx.__spies.execute).toHaveBeenCalledTimes(1)
-    expect(ctx.__spies.fork).toHaveBeenCalledTimes(1)
-    expect(queryEngine.query).toHaveBeenCalledTimes(1)
-
-    await productEnricher.enrichMany!([{ id: 'product-1', name: 'Widget' }], ctx as never)
-    expect(ctx.__spies.execute).toHaveBeenCalledTimes(1)
-    expect(ctx.__spies.fork).toHaveBeenCalledTimes(2)
-  })
-
-  it('evicts cached false on WMS_INVENTORY_CACHE_TAG invalidation via CacheService and resumes enrichment', async () => {
+  it('evicts cached false via ORM presence subscriber and resumes enrichment immediately', async () => {
     const cache = new CacheService({ strategy: 'memory' })
+    setEnricherPresenceDefaultCache(cache)
     const queryEngine = variantsQueryEngine()
     let hasData = false
     const ctx = createContext(cache, queryEngine, { hasData: () => hasData }) as Record<string, unknown> & {
-      container: { resolve: (name: string) => unknown }
       __spies: { execute: jest.Mock; fork: jest.Mock }
     }
 
-    const emptyResult = await productEnricher.enrichMany!(
+    const emptyResult = await applyResponseEnrichers(
       [{ id: 'product-1', name: 'Widget' }],
+      E.catalog.catalog_product,
       ctx as never,
     )
-    expect((emptyResult[0] as { _wms: { stockSummary: unknown[] } })._wms.stockSummary).toEqual([])
+    expect((emptyResult.items[0] as { _wms: { stockSummary: unknown[] } })._wms.stockSummary).toEqual([])
     expect(queryEngine.query).not.toHaveBeenCalled()
 
-    // First inventory record created -> invalidation subscriber clears WMS_INVENTORY_CACHE_TAG
+    // First inventory balance committed -> global ORM subscriber invalidates wms_inventory_balances presence key
     hasData = true
-    await invalidateWmsInventoryEnricherCache(ctx.container as never, 'tenant-1', 'inventory')
+    const mockEm = {
+      getContext: () => mockEm,
+      getTransactionContext: () => null,
+      getEventManager: () => ({ getSubscribers: () => new Set(), registerSubscriber: () => {} }),
+    }
+    await enricherPresenceSubscriber.afterFlush!({
+      em: mockEm,
+      uow: {
+        getChangeSets: () => [
+          {
+            type: 'create',
+            meta: { tableName: 'wms_inventory_balances' },
+            entity: { tenantId: 'tenant-1', organizationId: 'org-1' },
+            payload: {},
+          },
+        ],
+      },
+    } as never)
 
-    const populatedResult = await productEnricher.enrichMany!(
+    const populatedResult = await applyResponseEnrichers(
       [{ id: 'product-1', name: 'Widget' }],
+      E.catalog.catalog_product,
       ctx as never,
     )
-    expect((populatedResult[0] as { _wms: { stockSummary: Array<{ available: string }> } })._wms.stockSummary).toEqual([
+    expect((populatedResult.items[0] as { _wms: { stockSummary: Array<{ available: string }> } })._wms.stockSummary).toEqual([
       {
         catalogVariantId: 'variant-1',
         onHand: '10',
@@ -403,15 +433,16 @@ describe('wms catalog enrichers empty tenant/org short-circuit', () => {
       __spies: { execute: jest.Mock; fork: jest.Mock }
     }
 
-    const result = await productEnricher.enrichMany!(
+    const result = await applyResponseEnrichers(
       [{ id: 'product-1', name: 'Widget' }],
+      E.catalog.catalog_product,
       ctx as never,
     )
 
     expect(ctx.__spies.execute).not.toHaveBeenCalled()
     expect(ctx.__spies.fork).toHaveBeenCalledTimes(1)
     expect(queryEngine.query).toHaveBeenCalledTimes(1)
-    expect((result[0] as { _wms: { stockSummary: Array<{ available: string }> } })._wms.stockSummary[0].available).toBe('10')
+    expect((result.items[0] as { _wms: { stockSummary: Array<{ available: string }> } })._wms.stockSummary[0].available).toBe('10')
   })
 
   it('fails open and reports telemetry error when cache.get throws', async () => {
@@ -425,18 +456,19 @@ describe('wms catalog enrichers empty tenant/org short-circuit', () => {
       __spies: { execute: jest.Mock; fork: jest.Mock }
     }
 
-    const result = await productEnricher.enrichMany!(
+    const result = await applyResponseEnrichers(
       [{ id: 'product-1', name: 'Widget' }],
+      E.catalog.catalog_product,
       ctx as never,
     )
 
     expect(ctx.__spies.execute).not.toHaveBeenCalled()
     expect(ctx.__spies.fork).toHaveBeenCalledTimes(1)
-    expect((result[0] as { _wms: { stockSummary: Array<{ available: string }> } })._wms.stockSummary[0].available).toBe('10')
+    expect((result.items[0] as { _wms: { stockSummary: Array<{ available: string }> } })._wms.stockSummary[0].available).toBe('10')
     expect(reportTelemetryErrorMock).toHaveBeenCalledWith(cacheError, {
-      module: 'wms',
-      code: 'wms.inventory_existence_cache_failed',
-      attributes: { operation: 'get' },
+      module: 'umes',
+      code: 'umes.presence_cache_read_failed',
+      attributes: { 'enricher.id': 'wms.catalog-product-inventory' },
     })
   })
 
@@ -451,18 +483,19 @@ describe('wms catalog enrichers empty tenant/org short-circuit', () => {
       __spies: { execute: jest.Mock; fork: jest.Mock }
     }
 
-    const result = await productEnricher.enrichMany!(
+    const result = await applyResponseEnrichers(
       [{ id: 'product-1', name: 'Widget' }],
+      E.catalog.catalog_product,
       ctx as never,
     )
 
     expect(ctx.__spies.execute).toHaveBeenCalledTimes(1)
     expect(ctx.__spies.fork).not.toHaveBeenCalled()
-    expect((result[0] as { _wms: { stockSummary: unknown[] } })._wms.stockSummary).toEqual([])
+    expect((result.items[0] as { _wms: { stockSummary: unknown[] } })._wms.stockSummary).toEqual([])
     expect(reportTelemetryErrorMock).toHaveBeenCalledWith(cacheError, {
-      module: 'wms',
-      code: 'wms.inventory_existence_cache_failed',
-      attributes: { operation: 'set' },
+      module: 'umes',
+      code: 'umes.presence_cache_write_failed',
+      attributes: { 'enricher.id': 'wms.catalog-product-inventory' },
     })
   })
 
@@ -473,10 +506,11 @@ describe('wms catalog enrichers empty tenant/org short-circuit', () => {
       __spies: { execute: jest.Mock; fork: jest.Mock }
     }
 
-    await productEnricher.enrichMany!([{ id: 'product-1', name: 'Widget' }], ctx as never)
+    await applyResponseEnrichers([{ id: 'product-1', name: 'Widget' }], E.catalog.catalog_product, ctx as never)
 
     expect(ctx.__spies.execute).not.toHaveBeenCalled()
-    expect(cache.get).not.toHaveBeenCalled()
+    expect(cache.get).not.toHaveBeenCalledWith(expect.stringContaining('umes:presence:'))
+    expect(cache.set).not.toHaveBeenCalledWith(expect.stringContaining('umes:presence:'), expect.anything(), expect.anything())
     expect(ctx.__spies.fork).toHaveBeenCalledTimes(1)
   })
 })

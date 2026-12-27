@@ -29,6 +29,7 @@ if (!process.env.OM_TEST_APP_ROOT?.trim()) {
 }
 
 const ENV_VAR = 'OM_ONBOARDING_ONBOARDING_REQUESTS_RETENTION_DAYS'
+const NOTICES_ENV_VAR = 'OM_ONBOARDING_ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_DAYS'
 const SCHEDULE_KEY = 'onboarding:retention-prune'
 const PARTIAL_INDEX_NAME = 'onboarding_requests_retention_expires_at_idx'
 const HOUR_MS = 3_600_000
@@ -451,50 +452,52 @@ test.describe('TC-ONBOARDING-RET-001: operational onboarding_requests retention 
       )
 
       await withEnvVar(ENV_VAR, '7', async () => {
-        const container = await appRuntime()
-        const ctx = makeWorkerContext(container)
-        const enqueued: Array<{ payload: RetentionPrunePayload; options?: unknown }> = []
-        const continuationQueue = {
-          enqueue: async (payload: RetentionPrunePayload, options?: unknown) => {
-            enqueued.push({ payload, options })
-          },
-        }
+        await withEnvVar(NOTICES_ENV_VAR, '0', async () => {
+          const container = await appRuntime()
+          const ctx = makeWorkerContext(container)
+          const enqueued: Array<{ payload: RetentionPrunePayload; options?: unknown }> = []
+          const continuationQueue = {
+            enqueue: async (payload: RetentionPrunePayload, options?: unknown) => {
+              enqueued.push({ payload, options })
+            },
+          }
 
-        const first = await workerModule.handleOnboardingRetentionPruneJob(
-          makeWorkerJob({ module: 'onboarding' }),
-          ctx,
-          {
-            batchSize: 2,
-            maxBatches: 1,
-            continuationQueue,
-            logReport: false,
-          },
-        )
-        expect(first).not.toBeNull()
-        expect(first?.affected).toBe(2)
-        expect(first?.hasMore).toBe(true)
-        expect(first?.continuationQueued).toBe(true)
-        expect(enqueued).toHaveLength(1)
-        expect(enqueued[0]).toEqual({
-          payload: { module: 'onboarding' },
-          options: { coalesce: { key: 'retention-prune:onboarding' } },
-        })
-
-        let rounds = 1
-        while (enqueued.length > 0 && rounds < 10) {
-          const next = enqueued.shift()!
-          rounds += 1
-          await workerModule.handleOnboardingRetentionPruneJob(makeWorkerJob(next.payload), ctx, {
-            batchSize: 2,
-            maxBatches: 1,
-            continuationQueue,
-            logReport: false,
+          const first = await workerModule.handleOnboardingRetentionPruneJob(
+            makeWorkerJob({ module: 'onboarding' }),
+            ctx,
+            {
+              batchSize: 2,
+              maxBatches: 1,
+              continuationQueue,
+              logReport: false,
+            },
+          )
+          expect(first).not.toBeNull()
+          expect(first?.affected).toBe(2)
+          expect(first?.hasMore).toBe(true)
+          expect(first?.continuationQueued).toBe(true)
+          expect(enqueued).toHaveLength(1)
+          expect(enqueued[0]).toEqual({
+            payload: { module: 'onboarding' },
+            options: { coalesce: { key: 'retention-prune:onboarding' } },
           })
-        }
 
-        expect(enqueued).toHaveLength(0)
-        const remaining = await readRemainingFixtureRows(createdIds)
-        expect(remaining.map((row) => row.id).sort()).toEqual(preserved)
+          let rounds = 1
+          while (enqueued.length > 0 && rounds < 10) {
+            const next = enqueued.shift()!
+            rounds += 1
+            await workerModule.handleOnboardingRetentionPruneJob(makeWorkerJob(next.payload), ctx, {
+              batchSize: 2,
+              maxBatches: 1,
+              continuationQueue,
+              logReport: false,
+            })
+          }
+
+          expect(enqueued).toHaveLength(0)
+          const remaining = await readRemainingFixtureRows(createdIds)
+          expect(remaining.map((row) => row.id).sort()).toEqual(preserved)
+        })
       })
     } finally {
       await cleanupFixtureRows(createdIds)
@@ -595,6 +598,108 @@ test.describe('TC-ONBOARDING-RET-001: operational onboarding_requests retention 
           await client.query('delete from scheduled_jobs where id = $1', [scheduleId])
         }
       })
+    }
+  })
+
+  test('prunes stale onboarding_existing_account_notices rows past retention window, preserves recent/active rows, stays idempotent, and respects env=0', async ({ appRuntime }) => {
+    const createdNoticeIds: string[] = []
+    const now = Date.now()
+    const twoDaysAgo = new Date(now - 2 * DAY_MS)
+    const fiveDaysAgo = new Date(now - 5 * DAY_MS)
+    const oneHourAgo = new Date(now - HOUR_MS)
+    const fiveMinutesAgo = new Date(now - 5 * 60_000)
+
+    const insertNotice = async (
+      client: PgClient,
+      row: { createdAt: Date; updatedAt: Date | null; lastNoticeSentAt: Date | null },
+    ): Promise<string> => {
+      const id = randomUUID()
+      const emailHash = hashForLookup(`tc-onboarding-ret-notice-${id}@example.test`)
+      await client.query(
+        `insert into onboarding_existing_account_notices
+          (id, email_hash, last_notice_sent_at, created_at, updated_at)
+         values ($1, $2, $3, $4, $5)`,
+        [id, emailHash, row.lastNoticeSentAt, row.createdAt, row.updatedAt],
+      )
+      createdNoticeIds.push(id)
+      return id
+    }
+
+    const readRemainingNoticeIds = async (): Promise<string[]> =>
+      withDatabase(async (client) => {
+        const result = await client.query<{ id: string }>(
+          'select id from onboarding_existing_account_notices where id = any($1::uuid[]) order by id asc',
+          [createdNoticeIds],
+        )
+        return result.rows.map((row) => row.id)
+      })
+
+    try {
+      const fixtures = await withDatabase(async (client) => ({
+        oldSent: await insertNotice(client, {
+          createdAt: twoDaysAgo,
+          updatedAt: twoDaysAgo,
+          lastNoticeSentAt: twoDaysAgo,
+        }),
+        oldReleased: await insertNotice(client, {
+          createdAt: twoDaysAgo,
+          updatedAt: twoDaysAgo,
+          lastNoticeSentAt: null,
+        }),
+        oldNullUpdated: await insertNotice(client, {
+          createdAt: twoDaysAgo,
+          updatedAt: null,
+          lastNoticeSentAt: null,
+        }),
+        reclaimedActive: await insertNotice(client, {
+          createdAt: fiveDaysAgo,
+          updatedAt: fiveMinutesAgo,
+          lastNoticeSentAt: fiveMinutesAgo,
+        }),
+        reclaimedAndReleased: await insertNotice(client, {
+          createdAt: fiveDaysAgo,
+          updatedAt: fiveMinutesAgo,
+          lastNoticeSentAt: null,
+        }),
+        freshSent: await insertNotice(client, {
+          createdAt: oneHourAgo,
+          updatedAt: oneHourAgo,
+          lastNoticeSentAt: oneHourAgo,
+        }),
+      }))
+
+      const workerModule = await importFromAppRuntime<typeof import('../workers/retention-prune')>(
+        '@open-mercato/onboarding/modules/onboarding/workers/retention-prune',
+      )
+      const container = await appRuntime()
+
+      await withEnvVar(NOTICES_ENV_VAR, '0', async () => {
+        await workerModule.default(makeWorkerJob({ module: 'onboarding' }), makeWorkerContext(container))
+        expect((await readRemainingNoticeIds()).sort()).toEqual([...createdNoticeIds].sort())
+      })
+
+      const expectedPreserved = [
+        fixtures.reclaimedActive,
+        fixtures.reclaimedAndReleased,
+        fixtures.freshSent,
+      ].sort()
+      await withEnvVar(NOTICES_ENV_VAR, undefined, async () => {
+        await workerModule.default(makeWorkerJob({ module: 'onboarding' }), makeWorkerContext(container))
+        expect((await readRemainingNoticeIds()).sort()).toEqual(expectedPreserved)
+
+        // Second run is an idempotent no-op.
+        await workerModule.default(makeWorkerJob({ module: 'onboarding' }), makeWorkerContext(container))
+        expect((await readRemainingNoticeIds()).sort()).toEqual(expectedPreserved)
+      })
+    } finally {
+      if (createdNoticeIds.length > 0) {
+        await withDatabase(async (client) => {
+          await client.query(
+            'delete from onboarding_existing_account_notices where id = any($1::uuid[])',
+            [createdNoticeIds],
+          )
+        })
+      }
     }
   })
 
