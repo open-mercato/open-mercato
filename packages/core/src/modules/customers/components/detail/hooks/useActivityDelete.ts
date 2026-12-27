@@ -12,6 +12,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import type { InteractionSummary } from '../types'
 import type { GuardedMutationRunner } from './useInteractionMutations'
 import { useActivityDeleteAccess } from './useActivityDeleteAccess'
+import { runGuardedActivityWrite } from '../activityRefresh'
 
 const logger = createLogger('customers')
 
@@ -105,11 +106,13 @@ export function useActivityDelete({
           }),
         )
       try {
-        if (runMutation) {
-          await runMutation(operation, { id: activity.id, operation: 'deleteActivity' })
-        } else {
-          await operation()
-        }
+        await runGuardedActivityWrite(
+          runMutation,
+          operation,
+          { id: activity.id, operation: 'deleteActivity' },
+          triggerRefresh,
+          logContext,
+        )
         flash(t('customers.activities.actions.deleteSuccess', 'Activity deleted'), 'success')
         await triggerRefresh()
       } catch (err) {

@@ -1,6 +1,7 @@
 jest.mock('../../lib/sweepers', () => ({
   sweepAbandonedCarts: jest.fn(async () => ({ transitioned: 0 })),
   sweepExpiredCarts: jest.fn(async () => ({ transitioned: 0 })),
+  sweepExpiredProposals: jest.fn(async () => ({ transitioned: 0 })),
 }))
 
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
@@ -53,7 +54,7 @@ describe.each(workers)('%s worker', (_label, handle, sweep) => {
     expect(emArg).toBe(forked)
     expect(scopeArg).toEqual({ tenantId: TENANT })
     expect(nowArg).toBeInstanceOf(Date)
-    expect(optionsArg).toEqual({ codeService })
+    expect(optionsArg).toEqual(expect.objectContaining({ codeService }))
   })
 
   it('fails the tick before any cart transitions when promotionCodeService cannot be resolved', async () => {

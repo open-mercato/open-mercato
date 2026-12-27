@@ -120,7 +120,7 @@ describe('messages send-email worker outbound suppression enforcement', () => {
         email: 'suppressed@example.com',
         error: expect.stringContaining('Do Not Email'),
       }),
-      { persistent: true },
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID },
     )
   })
 

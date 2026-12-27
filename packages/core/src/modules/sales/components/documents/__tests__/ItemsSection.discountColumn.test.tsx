@@ -82,6 +82,7 @@ jest.mock('../LineItemDialog', () => ({
 
 jest.mock('../optimisticLock', () => ({
   handleSectionMutationError: () => false,
+  salesDocumentMutationVersion: ({ updatedAt }: { updatedAt?: string | null }) => updatedAt,
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({

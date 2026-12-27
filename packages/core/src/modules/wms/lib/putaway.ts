@@ -91,14 +91,26 @@ export function assertPutawayLifecycleFieldsForbidden(rawInput: unknown): void {
 }
 
 /**
- * Complete authorization: managers may complete any task; operators with
- * `wms.adjust_inventory` may complete only when the task is assigned to them.
+ * Acceptable feature sets for executing a putaway task (start / complete / scan putaway).
+ * Callers holding `wms.manage_putaway` may start or complete any task in organization scope;
+ * operators holding `wms.adjust_inventory` may start or complete only tasks assigned to themselves.
  */
-export function assertPutawayCompleteAuthorized(input: {
+export const PUTAWAY_EXECUTION_FEATURES = [
+  ['wms.manage_putaway'],
+  ['wms.adjust_inventory'],
+] as const
+
+/**
+ * Start and complete authorization: managers with `wms.manage_putaway` may
+ * start or complete any task; operators with `wms.adjust_inventory` may
+ * start or complete only when the task is assigned to them.
+ */
+export function assertPutawayExecutionAuthorized(input: {
   canManagePutaway: boolean
   canAdjustInventory: boolean
   actorUserId: string | null | undefined
   assignedTo: string | null | undefined
+  forbiddenMessage?: string
 }): void {
   if (input.canManagePutaway) return
   if (
@@ -109,7 +121,21 @@ export function assertPutawayCompleteAuthorized(input: {
   ) {
     return
   }
-  throw new CrudHttpError(403, { error: 'Forbidden' })
+  throw new CrudHttpError(403, { error: input.forbiddenMessage ?? 'Forbidden' })
+}
+
+/**
+ * Complete authorization: managers may complete any task; operators with
+ * `wms.adjust_inventory` may complete only when the task is assigned to them.
+ */
+export function assertPutawayCompleteAuthorized(input: {
+  canManagePutaway: boolean
+  canAdjustInventory: boolean
+  actorUserId: string | null | undefined
+  assignedTo: string | null | undefined
+  forbiddenMessage?: string
+}): void {
+  assertPutawayExecutionAuthorized(input)
 }
 
 /** Reject completing with more than the open task quantity. */

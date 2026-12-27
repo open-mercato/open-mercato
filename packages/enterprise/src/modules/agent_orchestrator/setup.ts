@@ -6,7 +6,11 @@ import { seedDefaultAgentIcons } from './lib/settings/agentSettings'
 import { syncGroundingSets } from './lib/guardrails/syncGroundingSets'
 import { syncIntegritySets } from './lib/guardrails/integrity/integritySets'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { AGENT_ORCHESTRATOR_METRIC_ROLLUP_QUEUE, AGENT_ORCHESTRATOR_PRICING_SYNC_QUEUE } from './lib/queue'
+import {
+  AGENT_ORCHESTRATOR_EXTERNAL_RUN_EXPIRY_QUEUE,
+  AGENT_ORCHESTRATOR_METRIC_ROLLUP_QUEUE,
+  AGENT_ORCHESTRATOR_PRICING_SYNC_QUEUE,
+} from './lib/queue'
 import {
   registerTraceContentRetentionSchedule,
   stableScheduleUuid,
@@ -94,6 +98,33 @@ async function ensurePricingSyncSchedule(container: import('awilix').AwilixConta
   }
 }
 
+async function ensureExternalRunExpirySchedule(container: import('awilix').AwilixContainer): Promise<void> {
+  const cradle = container as { hasRegistration?: (name: string) => boolean }
+  if (typeof cradle.hasRegistration !== 'function' || !cradle.hasRegistration('schedulerService')) return
+  try {
+    const schedulerService = container.resolve('schedulerService') as SchedulerServiceLike
+    await schedulerService.register({
+      id: stableScheduleUuid('agent_orchestrator:agent-external-run-expiry'),
+      name: 'Agent external run expiry',
+      description: 'Every minute, fails agent runs waiting on an external runtime past their deadline (external_timeout).',
+      scopeType: 'system',
+      scheduleType: 'interval',
+      scheduleValue: '60s',
+      timezone: 'UTC',
+      targetType: 'queue',
+      targetQueue: AGENT_ORCHESTRATOR_EXTERNAL_RUN_EXPIRY_QUEUE,
+      targetPayload: {},
+      sourceType: 'module',
+      sourceModule: 'agent_orchestrator',
+      isEnabled: true,
+    })
+  } catch (error) {
+    logger.warn('failed to register external-run-expiry schedule', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+}
+
 async function ensureAgentSchedules(ctx: {
   container: import('awilix').AwilixContainer
   tenantId: string
@@ -102,6 +133,7 @@ async function ensureAgentSchedules(ctx: {
   await ensureMetricRollupSchedule(ctx)
   await ensureTraceContentRetentionSchedule(ctx)
   await ensurePricingSyncSchedule(ctx.container)
+  await ensureExternalRunExpirySchedule(ctx.container)
 }
 
 export async function syncDeclaredAgentPrincipals(ctx: InitSetupContext): Promise<void> {

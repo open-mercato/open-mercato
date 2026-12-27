@@ -8,14 +8,14 @@ import {
   buildApprovalEvent,
   emitPendingApprovalEvents,
 } from '../services/customerPurchaseApprovalService'
-import type { PortalApprovalRbac } from './approvalPortalAudience'
+import { createApprovalAudienceCache, type PortalApprovalRbac } from './approvalPortalAudience'
 
 // The hourly `expire-approvals` job (spec §11, §6.6). Per tenant, in batches of 200, each
 // batch is one compare-and-set statement on `status = 'pending' and expires_at <= now()`
 // with the database clock; a row a concurrent decision or withdrawal won no longer matches
 // and is not returned. Exactly the returned rows emit `approval.expired`. An emit failure is
 // reported and the loop continues: the row is already expired and derived expiry keeps
-// every read right. Safe to re-run.
+// every read right. Safe to re-run. The portal audience is cached per company for the tick.
 export const EXPIRE_APPROVALS_BATCH_SIZE = 200
 export const EXPIRE_APPROVALS_MAX_PAGES = 1000
 
@@ -31,6 +31,7 @@ export async function expirePendingApprovals(input: {
   const { em, rbac, tenantId } = input
   let expiredCount = 0
   let emitFailures = 0
+  const audienceCache = createApprovalAudienceCache()
 
   for (let page = 0; page < EXPIRE_APPROVALS_MAX_PAGES; page += 1) {
     const rows = await em.execute<Array<{ id: string }>>(
@@ -61,7 +62,7 @@ export async function expirePendingApprovals(input: {
       try {
         await emitPendingApprovalEvents(
           [buildApprovalEvent('customer_groups.approval.expired', row, { actorType: 'system', actorId: null })],
-          { em, rbac },
+          { em, rbac, cache: audienceCache },
         )
       } catch (error) {
         emitFailures += 1

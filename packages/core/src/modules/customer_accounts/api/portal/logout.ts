@@ -3,44 +3,44 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { readCookieFromHeader } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import {
+  CUSTOMER_SESSION_COOKIE_NAME,
+  buildClearSessionCookieOptions,
+  getCustomerAuthCookieName,
+  getCustomerSessionCookieName,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
 export async function POST(req: Request) {
   const cookieHeader = req.headers.get('cookie') || ''
-  const sessionToken = readCookieFromHeader(cookieHeader, 'customer_session_token')
+  const sessionRead = readUniqueSessionCookieFromHeader(cookieHeader, CUSTOMER_SESSION_COOKIE_NAME)
+  const decodedToken = sessionRead.status === 'present' ? sessionRead.value : null
 
-  if (sessionToken) {
-    try {
-      const decodedToken = decodeURIComponent(sessionToken)
-      const container = await createRequestContainer()
-      const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
+  try {
+    const container = await createRequestContainer()
+    const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
+    if (decodedToken) {
       const session = await customerSessionService.findByToken(decodedToken)
       if (session) {
         await customerSessionService.revokeSession(session.id)
       }
-    } catch {
-      // Best effort — clear cookies regardless
     }
+    const auth = await getCustomerAuthFromRequest(req)
+    if (auth?.sid) {
+      await customerSessionService.revokeSession(auth.sid)
+    }
+  } catch {
+    // Best effort — clear cookies regardless
   }
 
   const res = NextResponse.json({ ok: true })
+  const clearOptions = buildClearSessionCookieOptions()
 
-  res.cookies.set('customer_auth_token', '', {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 0,
-  })
-  res.cookies.set('customer_session_token', '', {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 0,
-  })
+  res.cookies.set(getCustomerAuthCookieName(), '', clearOptions)
+  res.cookies.set(getCustomerSessionCookieName(), '', clearOptions)
 
   return res
 }

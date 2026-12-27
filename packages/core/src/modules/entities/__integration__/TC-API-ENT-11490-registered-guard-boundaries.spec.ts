@@ -172,37 +172,38 @@ test('registered reply rewrite cannot attach another person’s email history', 
   }
 })
 
-test('registered purge guard cannot retarget and successful callbacks name the queued target', async ({ request, runtime }) => {
+test('registered purge guard reauthorizes the target before queueing and success callbacks', async ({ request, runtime }) => {
   const token = await getAuthToken(request)
   const scope = getTokenScope(token)
   const entityType = `regression:purge_${randomUUID().replaceAll('-', '')}`
   const otherTarget = `${entityType}_other`
   const validations: MutationGuardInput[] = []
   const callbacks: MutationGuardAfterInput[] = []
-  let retarget = true
+  let denyFinalTarget = true
   try {
     await withGuard(runtime, {
       id: 'regression_11490.purge', targetEntity: 'query_index', operations: ['update'],
       async validate(input) {
         validations.push(input)
-        return { ok: true, modifiedPayload: { entityType: retarget ? otherTarget : entityType }, shouldRunAfterSuccess: true }
+        if (input.resourceId === otherTarget && denyFinalTarget) return { ok: false, status: 403, body: { error: 'target-denied' } }
+        return { ok: true, modifiedPayload: { entityType: otherTarget }, shouldRunAfterSuccess: true }
       },
       async afterSuccess(input) { callbacks.push(input) },
     }, async () => {
       const blocked = await runtime.purge.POST(routeRequest(token, '/api/query_index/purge', { entityType }))
-      expect(blocked.status, await blocked.text()).toBe(400)
+      expect(blocked.status, await blocked.text()).toBe(403)
       expect(callbacks).toEqual([])
       const logs = () => withClient(client => client.query('select entity_type, message from indexer_status_logs where entity_type = any($1) and tenant_id = $2 and organization_id = $3', [[entityType, otherTarget], scope.tenantId, scope.organizationId]))
       expect((await logs()).rows).toEqual([])
-      retarget = false
+      denyFinalTarget = false
       const accepted = await runtime.purge.POST(routeRequest(token, '/api/query_index/purge', { entityType }))
       expect(accepted.status, await accepted.text()).toBe(200)
-      expect(validations.map(input => input.resourceId)).toEqual([entityType, entityType])
-      expect(callbacks).toEqual([expect.objectContaining({ resourceId: entityType, tenantId: scope.tenantId, organizationId: scope.organizationId })])
+      expect(validations.map(input => input.resourceId)).toEqual([entityType, otherTarget, entityType, otherTarget])
+      expect(callbacks).toEqual([expect.objectContaining({ resourceId: otherTarget, tenantId: scope.tenantId, organizationId: scope.organizationId })])
       expect((await logs()).rows).toEqual(expect.arrayContaining([
-        { entity_type: entityType, message: `Purge queued for ${entityType}` },
+        { entity_type: otherTarget, message: `Purge queued for ${otherTarget}` },
       ]))
-      expect((await logs()).rows.some(row => row.entity_type === otherTarget)).toBe(false)
+      expect((await logs()).rows.some(row => row.entity_type === entityType)).toBe(false)
     })
   } finally {
     await withClient(client => client.query('delete from indexer_status_logs where entity_type = any($1) and tenant_id = $2 and organization_id = $3', [[entityType, otherTarget], scope.tenantId, scope.organizationId]))

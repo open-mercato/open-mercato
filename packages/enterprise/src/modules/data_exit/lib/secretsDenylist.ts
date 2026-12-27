@@ -134,6 +134,8 @@ export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
   'attempt_token',
   'acceptance_token',
   'undo_token',
+  'owner_token',
+  'revision_token',
   'delivery_claim_token',
   // Rendered consent label digests are retained as internal evidence.
   'label_hash',

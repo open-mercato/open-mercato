@@ -7,7 +7,13 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Pagination } from '@open-mercato/ui/primitives/pagination'
-import { LinkEntityDialog, type LinkEntityAdapter, type LinkEntityOption } from '../linking/LinkEntityDialog'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
+import {
+  LinkEntityDialog,
+  type LinkEntityAdapter,
+  type LinkEntityKind,
+  type LinkEntityOption,
+} from '../linking/LinkEntityDialog'
 
 type LinkedEntityOption = {
   id: string
@@ -16,6 +22,7 @@ type LinkedEntityOption = {
 }
 
 type DealLinkedEntitiesTabProps = {
+  entityKind?: LinkEntityKind
   entityLabel: string
   entityLabelPlural: string
   manageLabel: string
@@ -24,6 +31,8 @@ type DealLinkedEntitiesTabProps = {
   linkedCount?: number
   selectedIds: string[]
   disabled?: boolean
+  readOnly?: boolean
+  canViewItems?: boolean
   savePending?: boolean
   hrefBuilder: (id: string) => string
   onSaveSelection: (nextIds: string[]) => Promise<void> | void
@@ -56,6 +65,7 @@ function applyFilter(items: LinkedEntityOption[], query: string): LinkedEntityOp
 }
 
 export function DealLinkedEntitiesTab({
+  entityKind,
   entityLabel,
   entityLabelPlural,
   manageLabel,
@@ -64,6 +74,8 @@ export function DealLinkedEntitiesTab({
   linkedCount,
   selectedIds,
   disabled = false,
+  readOnly: readOnlyProp = false,
+  canViewItems = true,
   savePending = false,
   hrefBuilder,
   onSaveSelection,
@@ -72,6 +84,7 @@ export function DealLinkedEntitiesTab({
   fetchEntitiesByIds,
   icon,
 }: DealLinkedEntitiesTabProps) {
+  const effectiveReadOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const t = useT()
   const useRemoteLinkedList = typeof loadLinkedPage === 'function'
   const [pageSearch, setPageSearch] = React.useState('')
@@ -80,6 +93,11 @@ export function DealLinkedEntitiesTab({
   const [remoteLinkedTotalPages, setRemoteLinkedTotalPages] = React.useState(1)
   const [remoteLinkedLoading, setRemoteLinkedLoading] = React.useState(false)
   const [dialogOpen, setDialogOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (effectiveReadOnly && dialogOpen) {
+      setDialogOpen(false)
+    }
+  }, [dialogOpen, effectiveReadOnly])
   const selectedIdsKey = React.useMemo(() => selectedIds.join('|'), [selectedIds])
 
   const refreshRemoteLinkedList = React.useCallback(
@@ -131,42 +149,61 @@ export function DealLinkedEntitiesTab({
   const visibleTotalPages = useRemoteLinkedList ? remoteLinkedTotalPages : totalPages
   const totalLinkedCount = linkedCount ?? linkedItems.length
 
-  const adapter = React.useMemo<LinkEntityAdapter>(
-    () => ({
-      kind: 'person',
-      dialogTitle: t(
-        'customers.deals.detail.linkedEntities.dialogTitleShort',
-        'Link {{entity}}',
-        { entity: entityLabel.toLowerCase() },
-      ),
-      dialogSubtitle: t(
-        'customers.deals.detail.linkedEntities.dialogSubtitle',
-        'Link an existing {{entity}} to this deal',
-        { entity: entityLabel.toLowerCase() },
-      ),
-      sectionLabel: t(
-        'customers.deals.detail.linkedEntities.sectionLabel',
-        'MATCHING {{entity}}',
-        { entity: entityLabelPlural.toUpperCase() },
-      ),
-      searchPlaceholder: t(
-        'customers.deals.detail.linkedEntities.searchAll',
-        'Search all {{entity}}…',
-        { entity: entityLabelPlural.toLowerCase() },
-      ),
-      searchEmptyHint: t(
-        'customers.deals.detail.linkedEntities.noResults',
-        'No matching records found.',
-      ),
-      selectedEmptyHint: t(
-        'customers.deals.detail.linkedEntities.noneSelected',
-        'No linked records selected.',
-      ),
-      confirmButtonLabel: t(
-        'customers.deals.detail.linkedEntities.confirmButton',
-        'Link {{entity}}',
-        { entity: entityLabel.toLowerCase() },
-      ),
+  const adapter = React.useMemo<LinkEntityAdapter>(() => {
+    const resolvedKind: LinkEntityKind = entityKind ?? 'person'
+    const isCompany = resolvedKind === 'company'
+    return {
+      kind: resolvedKind,
+      dialogTitle: isCompany
+        ? t('customers.linking.company.dialogTitle', 'Link companies')
+        : t(
+            'customers.deals.detail.linkedEntities.dialogTitleShort',
+            'Link {{entity}}',
+            { entity: entityLabel.toLowerCase() },
+          ),
+      dialogSubtitle: isCompany
+        ? t(
+            'customers.deals.detail.companies.dialogSubtitle',
+            'Link an existing company to this deal',
+          )
+        : t(
+            'customers.deals.detail.linkedEntities.dialogSubtitle',
+            'Link an existing {{entity}} to this deal',
+            { entity: entityLabel.toLowerCase() },
+          ),
+      sectionLabel: isCompany
+        ? t('customers.linking.company.sectionLabel', 'MATCHING COMPANIES')
+        : t(
+            'customers.deals.detail.linkedEntities.sectionLabel',
+            'MATCHING {{entity}}',
+            { entity: entityLabelPlural.toUpperCase() },
+          ),
+      searchPlaceholder: isCompany
+        ? t('customers.linking.company.searchPlaceholder', 'Search all companies…')
+        : t(
+            'customers.deals.detail.linkedEntities.searchAll',
+            'Search all {{entity}}…',
+            { entity: entityLabelPlural.toLowerCase() },
+          ),
+      searchEmptyHint: isCompany
+        ? t('customers.linking.company.searchEmpty', 'No matching companies found.')
+        : t(
+            'customers.deals.detail.linkedEntities.noResults',
+            'No matching records found.',
+          ),
+      selectedEmptyHint: isCompany
+        ? t('customers.linking.company.selectedEmpty', 'No companies selected.')
+        : t(
+            'customers.deals.detail.linkedEntities.noneSelected',
+            'No linked records selected.',
+          ),
+      confirmButtonLabel: isCompany
+        ? t('customers.linking.company.confirmButton', 'Link company')
+        : t(
+            'customers.deals.detail.linkedEntities.confirmButton',
+            'Link {{entity}}',
+            { entity: entityLabel.toLowerCase() },
+          ),
       defaultAvatarIcon: icon,
       searchPage: async (query, searchPageIndex) => {
         const result = await searchEntities(query, searchPageIndex)
@@ -187,9 +224,8 @@ export function DealLinkedEntitiesTab({
           subtitle: item.subtitle ?? null,
         }))
       },
-    }),
-    [entityLabel, entityLabelPlural, fetchEntitiesByIds, icon, searchEntities, t],
-  )
+    }
+  }, [entityKind, entityLabel, entityLabelPlural, fetchEntitiesByIds, icon, searchEntities, t])
 
   const handleDialogConfirm = React.useCallback(
     async ({
@@ -213,7 +249,9 @@ export function DealLinkedEntitiesTab({
       <div className="space-y-5">
         <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/10 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1">
-            <div className="text-sm font-semibold text-foreground">{manageLabel}</div>
+            <div className="text-sm font-semibold text-foreground">
+              {effectiveReadOnly ? entityLabelPlural : manageLabel}
+            </div>
             <div className="text-sm text-muted-foreground">
               {t(
                 'customers.deals.detail.linkedEntities.summary',
@@ -236,41 +274,60 @@ export function DealLinkedEntitiesTab({
                 placeholder={searchPlaceholder}
               />
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-9 rounded-lg px-3"
-              onClick={() => setDialogOpen(true)}
-              disabled={disabled || savePending}
-            >
-              <Link2 className="mr-2 size-4" />
-              {t('customers.deals.detail.linkedEntities.manage', 'Manage links')}
-            </Button>
+            {!effectiveReadOnly ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-9 rounded-lg px-3"
+                onClick={() => setDialogOpen(true)}
+                disabled={disabled || savePending}
+              >
+                <Link2 className="mr-2 size-4" />
+                {t('customers.deals.detail.linkedEntities.manage', 'Manage links')}
+              </Button>
+            ) : null}
           </div>
         </div>
 
         {visibleLinkedItems.length ? (
           <div className="space-y-3">
-            {visibleLinkedItems.map((item) => (
-              <Link
-                key={item.id}
-                href={hrefBuilder(item.id)}
-                className="flex items-start gap-3 rounded-xl border border-border/70 bg-card px-4 py-4 transition-colors hover:bg-accent"
-              >
-                <div className="mt-0.5 rounded-full bg-muted p-2 text-muted-foreground">
-                  {icon}
-                </div>
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-semibold text-foreground">
-                    {item.label}
+            {visibleLinkedItems.map((item) => {
+              const cardBody = (
+                <>
+                  <div className="mt-0.5 rounded-full bg-muted p-2 text-muted-foreground">
+                    {icon}
                   </div>
-                  <div className="mt-1 text-xs text-muted-foreground">
-                    {item.subtitle || '—'}
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-foreground">
+                      {item.label}
+                    </div>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {item.subtitle || '—'}
+                    </div>
                   </div>
-                </div>
-              </Link>
-            ))}
+                </>
+              )
+              if (!canViewItems) {
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-start gap-3 rounded-xl border border-border/70 bg-card px-4 py-4"
+                  >
+                    {cardBody}
+                  </div>
+                )
+              }
+              return (
+                <Link
+                  key={item.id}
+                  href={hrefBuilder(item.id)}
+                  className="flex items-start gap-3 rounded-xl border border-border/70 bg-card px-4 py-4 transition-colors hover:bg-accent"
+                >
+                  {cardBody}
+                </Link>
+              )
+            })}
             {visibleTotalPages > 1 ? (
               <Pagination
                 className="border-t border-border/70 pt-3"
@@ -297,13 +354,15 @@ export function DealLinkedEntitiesTab({
         )}
       </div>
 
-      <LinkEntityDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        adapter={adapter}
-        initialSelectedIds={selectedIds}
-        onConfirm={handleDialogConfirm}
-      />
+      {!effectiveReadOnly ? (
+        <LinkEntityDialog
+          open={dialogOpen}
+          onOpenChange={setDialogOpen}
+          adapter={adapter}
+          initialSelectedIds={selectedIds}
+          onConfirm={handleDialogConfirm}
+        />
+      ) : null}
     </>
   )
 }

@@ -44,6 +44,8 @@ import { applyRelationshipHealth } from './lib/relationshipHealth'
 import { RELATIONSHIP_HEALTH_LEGACY_CF_KEY } from './lib/relationshipHealthConstants'
 import { recomputeNextInteraction } from './lib/interactionProjection'
 import { backfillCustomerLookupHashes } from './lib/backfillLookupHashes'
+import { dealClosureOutcomeFromStatus } from './lib/closureStage'
+import { loadExampleOwnerIds, pickExampleOwner } from './lib/exampleOwners'
 import {
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
   CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
@@ -1362,11 +1364,16 @@ async function seedCustomerExamples(
   const companyEntities = new Map<string, CustomerEntity>()
   const personEntities = new Map<string, CustomerEntity>()
 
+  const exampleOwnerIds = await loadExampleOwnerIds(em, { tenantId, organizationId })
+  let exampleOwnerIndex = 0
+
   for (const company of CUSTOMER_EXAMPLES) {
+    const companyOwnerUserId = pickExampleOwner(exampleOwnerIds, exampleOwnerIndex++)
     const companyEntity = em.create(CustomerEntity, {
       organizationId,
       tenantId,
       kind: 'company',
+      ownerUserId: companyOwnerUserId,
       displayName: company.displayName,
       description: company.description ?? null,
       primaryEmail: company.primaryEmail ?? null,
@@ -1444,6 +1451,7 @@ async function seedCustomerExamples(
         organizationId,
         tenantId,
         kind: 'person',
+        ownerUserId: companyOwnerUserId,
         displayName,
         description: person.description ?? null,
         primaryEmail: person.email,
@@ -1589,6 +1597,7 @@ async function seedCustomerExamples(
     stageValueToId.set(PIPELINE_STAGE_DEFAULTS[i].value, pipelineStages[i].id)
   }
 
+  let exampleDealIndex = 0
   for (const company of CUSTOMER_EXAMPLES) {
     const companyEntity = companyEntities.get(company.slug)
     if (!companyEntity) continue
@@ -1609,7 +1618,8 @@ async function seedCustomerExamples(
         probability:
           typeof dealInfo.probability === 'number' ? Math.round(dealInfo.probability) : null,
         expectedCloseAt: dealInfo.expectedCloseAt ? new Date(dealInfo.expectedCloseAt) : null,
-        ownerUserId: null,
+        ownerUserId: pickExampleOwner(exampleOwnerIds, exampleDealIndex++),
+        closureOutcome: dealClosureOutcomeFromStatus(dealInfo.status),
         source: dealInfo.source ?? company.source ?? null,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -2924,6 +2934,24 @@ const seedStressTest: ModuleCli = {
   },
 }
 
+const seedPerf: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'seed-perf',
+  async run(rest) {
+    const { runPerfSeed } = await import('./lib/perfSeed/run')
+    process.exitCode = await runPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      seedDictionaries: async (em, scope) => {
+        await seedCustomerDictionaries(em, scope)
+        await em.flush()
+      },
+      ensureCustomFieldDefinitions: (em, tenantId) => ensureCustomerCustomFieldDefinitions(em, tenantId),
+      writeLine: (line) => console.log(line),
+      writeError: (line) => console.error(line),
+    })
+  },
+}
+
 async function seedDefaultPipeline(em: EntityManager, { tenantId, organizationId }: SeedArgs): Promise<void> {
   const existing = await em.findOne(CustomerPipeline, { tenantId, organizationId, isDefault: true })
   if (existing) return
@@ -3293,7 +3321,7 @@ const lookupHashBackfill: ModuleCli = {
   },
 }
 
-const customersCliCommands = [seedDictionaries, seedExamples, seedStressTest, interactionsBackfill, phoneDigestBackfill, lookupHashBackfill]
+const customersCliCommands = [seedDictionaries, seedExamples, seedStressTest, seedPerf, interactionsBackfill, phoneDigestBackfill, lookupHashBackfill]
 
 export default customersCliCommands
 export async function ensureCustomerCustomFieldDefinitions(

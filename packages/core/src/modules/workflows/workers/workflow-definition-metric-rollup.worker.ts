@@ -60,12 +60,18 @@ export default async function handle(
   }
 
   const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  const result = await writeRollupsForScope(em, scope)
-  logger.info('Definition metric rollup pass complete', {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    workflowIds: result.workflowIds,
-    written: result.written,
-  })
+  try {
+    const em = container.resolve('em') as EntityManager
+    const result = await writeRollupsForScope(em, scope)
+    logger.info('Definition metric rollup pass complete', {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      workflowIds: result.workflowIds,
+      written: result.written,
+    })
+  } finally {
+    if (typeof (container as { dispose?: () => Promise<void> }).dispose === 'function') {
+      await (container as { dispose: () => Promise<void> }).dispose()
+    }
+  }
 }

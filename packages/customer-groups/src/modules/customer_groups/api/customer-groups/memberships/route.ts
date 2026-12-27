@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { withCreateConflictRecheck } from '../../../lib/createConflictRecheck'
 import {
   customerGroupMembershipCrud,
   customerGroupMembershipListQuerySchema,
@@ -18,7 +17,7 @@ import { createCustomerGroupsCrudOpenApi, createPagedListResponseSchema, default
 export const metadata = customerGroupMembershipRouteMetadata
 
 export const GET = customerGroupMembershipCrud.GET
-export const POST = withCreateConflictRecheck(customerGroupMembershipCrud.POST)
+export const POST = customerGroupMembershipCrud.POST
 export const PUT = customerGroupMembershipCrud.PUT
 export const DELETE = customerGroupMembershipCrud.DELETE
 

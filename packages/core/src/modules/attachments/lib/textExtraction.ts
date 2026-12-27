@@ -2,9 +2,11 @@ import fs from 'fs/promises'
 import path from 'path'
 import { stripNulCharacters } from './extractedText'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveMaxOcrPages, resolvePdfPageIterationLimit } from './ocrLimits'
 import { extractSpreadsheetText } from './spreadsheetText'
 import { openPdfDocument } from './pdfJsLoader'
+import { PdfExpansionBudgetExceededError } from './pdfExpansionBudget'
 import { fitsDocxExpansionBudget } from './docxExpansionBudget'
 
 const logger = createLogger('attachments').child({ component: 'text-extraction' })
@@ -101,6 +103,29 @@ async function extractPlainText(filePath: string): Promise<string | null> {
   }
 }
 
+function reportPdfExtractionError(error: unknown): void {
+  try {
+    if (error instanceof PdfExpansionBudgetExceededError) {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'attachments',
+        code: 'attachments.pdf_expansion_budget_exceeded',
+        attributes: {
+          reason: error.reason,
+          maxBytes: error.maxBytes,
+          expandedBytes: error.expandedBytes,
+        },
+      })
+    } else {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'attachments',
+        code: 'attachments.pdf_text_extraction_failed',
+      })
+    }
+  } catch (reportFailure) {
+    logger.warn('Failed to report PDF text extraction error to telemetry', { err: reportFailure })
+  }
+}
+
 async function extractPdfText(filePath: string): Promise<string | null> {
   try {
     const stats = await fs.stat(filePath)
@@ -110,7 +135,7 @@ async function extractPdfText(filePath: string): Promise<string | null> {
       return null
     }
     const data = new Uint8Array(await fs.readFile(filePath))
-    const loadingTask = await openPdfDocument(data)
+    const loadingTask = await openPdfDocument(data, { maxExpandedBytes: maxBytes })
     const textParts: string[] = []
     let remaining = resolveTextExtractionMaxChars()
     try {
@@ -136,9 +161,10 @@ async function extractPdfText(filePath: string): Promise<string | null> {
           let pageText = ''
           let exhausted = false
           try {
-            while (!exhausted) {
+            while (true) {
               const { done, value } = await reader.read()
               if (done) break
+              if (exhausted) continue
               for (const item of value.items) {
                 if (!('str' in item) || !item.str) continue
                 const text = pageText ? item.str : item.str.trimStart()
@@ -157,7 +183,7 @@ async function extractPdfText(filePath: string): Promise<string | null> {
               }
             }
           } finally {
-            await reader.cancel()
+            reader.releaseLock()
           }
           const trimmed = pageText.trimEnd()
           if (trimmed) textParts.push(separator + trimmed)
@@ -171,7 +197,16 @@ async function extractPdfText(filePath: string): Promise<string | null> {
       await loadingTask.destroy()
     }
     return textParts.join('') || null
-  } catch {
+  } catch (error) {
+    if (error instanceof PdfExpansionBudgetExceededError) {
+      logger.warn('PDF text extraction skipped: expanded size or compression ratio exceeds budget', {
+        filePath,
+        maxBytes: error.maxBytes,
+        reason: error.reason,
+        expandedBytes: error.expandedBytes,
+      })
+    }
+    reportPdfExtractionError(error)
     return null
   }
 }

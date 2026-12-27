@@ -155,6 +155,7 @@
   "portal.verify.submit": "Verify email and set password",
   "portal.verify.success.description": "Your email has been verified. You can now sign in to the portal.",
   "portal.verify.success.loginLink": "Sign In",
+  "portal.verify.success.passwordNotSet": "No new password was set. Use your existing sign-in method or reset your password.",
   "portal.verify.success.title": "Email verified",
   "portal.verify.title": "Verify email"
 }

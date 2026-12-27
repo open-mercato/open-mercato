@@ -188,6 +188,7 @@ describe('wms.putaway-tasks.complete event emit', () => {
 
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
       if (entity === PutawayTask) return task
+      if (entity === Warehouse) return { id: task.warehouse.id, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         const id = String((where as { id?: string }).id)
         return {
@@ -230,6 +231,7 @@ describe('wms.putaway-tasks.complete event emit', () => {
       em,
       expect.anything(),
       expect.objectContaining({ serialNumber: 'S1', quantity: 1 }),
+      { trx: em, warehouse: expect.objectContaining({ id: task.warehouse.id }) },
     )
     expect(task.status).toBe('done')
     expect(sibling.status).toBe('open')
@@ -242,6 +244,141 @@ describe('wms.putaway-tasks.complete event emit', () => {
     await handler!.execute(input, ctx as never)
     expect(applyInventoryMoveInTransaction).toHaveBeenCalledTimes(1)
   })
+
+  it('allows wms.manage_putaway-only lead (without adjust_inventory) to complete unassigned and other-user tasks', async () => {
+    const handler = commandRegistry.get('wms.putaway-tasks.complete')!
+    for (const assignedTo of [null, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']) {
+      const em = createEm()
+      const ctx = createCtx(em, ['wms.manage_putaway'])
+      const task = openTask({ assignedTo, status: 'open', quantity: '5' })
+
+      findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
+        if (entity === PutawayTask) return task
+        if (entity === Warehouse) return { id: task.warehouse.id, tenantId: TENANT, organizationId: ORG }
+        if (entity === WarehouseLocation) {
+          const id = String((where as { id?: string }).id)
+          return {
+            id,
+            tenantId: TENANT,
+            organizationId: ORG,
+            warehouse: { id: '55555555-5555-4555-8555-555555555555' },
+            isActive: true,
+            type: id === task.sourceLocationId ? 'staging' : 'bin',
+          }
+        }
+        return null
+      })
+      findPutawayCompleteMovementByReference.mockResolvedValue(null)
+      applyInventoryMoveInTransaction.mockResolvedValue({
+        movementId: MOVEMENT_ID,
+        warehouseId: '55555555-5555-4555-8555-555555555555',
+        catalogVariantId: task.catalogVariantId,
+        quantity: 5,
+        tenantId: TENANT,
+        organizationId: ORG,
+        movementEntity: { id: MOVEMENT_ID, quantity: '5' },
+        balances: [],
+        idempotentReplay: false,
+      })
+
+      const result = await handler.execute(
+        {
+          organizationId: ORG,
+          tenantId: TENANT,
+          id: TASK_ID,
+          targetLocationId: TARGET_LOC,
+          confirmedQuantity: 5,
+          performedBy: USER_ID,
+        },
+        ctx as never,
+      )
+      expect(result).toEqual({ taskId: TASK_ID, movementId: MOVEMENT_ID })
+      expect(task.status).toBe('done')
+    }
+  })
+
+  it('allows wms.adjust_inventory-only operator to complete their own assigned task', async () => {
+    const em = createEm()
+    const ctx = createCtx(em, ['wms.adjust_inventory'])
+    const task = openTask({ assignedTo: USER_ID, status: 'in_progress', quantity: '5' })
+
+    findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
+      if (entity === PutawayTask) return task
+      if (entity === Warehouse) return { id: task.warehouse.id, tenantId: TENANT, organizationId: ORG }
+      if (entity === WarehouseLocation) {
+        const id = String((where as { id?: string }).id)
+        return {
+          id,
+          tenantId: TENANT,
+          organizationId: ORG,
+          warehouse: { id: '55555555-5555-4555-8555-555555555555' },
+          isActive: true,
+          type: id === task.sourceLocationId ? 'staging' : 'bin',
+        }
+      }
+      return null
+    })
+    findPutawayCompleteMovementByReference.mockResolvedValue(null)
+    applyInventoryMoveInTransaction.mockResolvedValue({
+      movementId: MOVEMENT_ID,
+      warehouseId: '55555555-5555-4555-8555-555555555555',
+      catalogVariantId: task.catalogVariantId,
+      quantity: 5,
+      tenantId: TENANT,
+      organizationId: ORG,
+      movementEntity: { id: MOVEMENT_ID, quantity: '5' },
+      balances: [],
+      idempotentReplay: false,
+    })
+
+    const handler = commandRegistry.get('wms.putaway-tasks.complete')!
+    const result = await handler.execute(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        id: TASK_ID,
+        targetLocationId: TARGET_LOC,
+        confirmedQuantity: 5,
+        performedBy: USER_ID,
+      },
+      ctx as never,
+    )
+    expect(result).toEqual({ taskId: TASK_ID, movementId: MOVEMENT_ID })
+    expect(task.status).toBe('done')
+  })
+
+  it.each([null, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'])(
+    'refuses operator complete when task assignedTo=%s',
+    async (assignedTo) => {
+      const em = createEm()
+      const ctx = createCtx(em, ['wms.adjust_inventory'])
+      const task = openTask({
+        assignedTo,
+        status: 'open',
+      })
+
+      findOneWithDecryption.mockImplementation(async (_em, entity) => {
+        if (entity === PutawayTask) return task
+        return null
+      })
+      findPutawayCompleteMovementByReference.mockResolvedValue(null)
+
+      const handler = commandRegistry.get('wms.putaway-tasks.complete')
+      await expect(
+        handler!.execute(
+          {
+            organizationId: ORG,
+            tenantId: TENANT,
+            id: TASK_ID,
+            targetLocationId: TARGET_LOC,
+            confirmedQuantity: 5,
+            performedBy: USER_ID,
+          },
+          ctx as never,
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+    },
+  )
 
   it('rejects a conflicting lot before moving stock or rewriting the task lot', async () => {
     const em = createEm()
@@ -281,11 +418,12 @@ describe('wms.putaway-tasks.complete event emit', () => {
   it('rejects putaway that exceeds the destination capacity before moving stock', async () => {
     const em = createEm()
     const ctx = createCtx(em)
-    const task = openTask({ quantity: '10', status: 'open' })
+    const task = openTask({ quantity: '10', status: 'open', sourceLocationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })
     em.execute.mockResolvedValue([{ total: '0' }])
 
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
       if (entity === PutawayTask) return task
+      if (entity === Warehouse) return { id: task.warehouse.id, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         const id = String((where as { id?: string }).id)
         return {
@@ -327,11 +465,16 @@ describe('wms.putaway-tasks.complete event emit', () => {
       TENANT,
       TARGET_LOC,
     ])
-    const targetLookup = findOneWithDecryption.mock.calls.find(
-      ([, entity, where]) =>
-        entity === WarehouseLocation && (where as { id?: string }).id === TARGET_LOC,
-    )
-    expect(targetLookup?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
+    const stockLocks = findOneWithDecryption.mock.calls
+      .filter(([, entity, , options]) =>
+        (entity === Warehouse || entity === WarehouseLocation) && options?.lockMode !== undefined,
+      )
+      .map(([, entity, where, options]) => [entity, where.id, options])
+    expect(stockLocks).toEqual([
+      [Warehouse, task.warehouse.id, { lockMode: LockMode.PESSIMISTIC_READ }],
+      [WarehouseLocation, TARGET_LOC, { lockMode: LockMode.PESSIMISTIC_WRITE }],
+      [WarehouseLocation, task.sourceLocationId, { lockMode: LockMode.PESSIMISTIC_WRITE }],
+    ])
   })
 
   it('completes putaway that fits the remaining destination capacity', async () => {
@@ -342,6 +485,7 @@ describe('wms.putaway-tasks.complete event emit', () => {
 
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
       if (entity === PutawayTask) return task
+      if (entity === Warehouse) return { id: task.warehouse.id, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         const id = String((where as { id?: string }).id)
         return {
@@ -394,6 +538,7 @@ describe('wms.putaway-tasks.complete event emit', () => {
 
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
       if (entity === PutawayTask) return task
+      if (entity === Warehouse) return { id: task.warehouse.id, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         const id = String((where as { id?: string }).id)
         return {
@@ -462,9 +607,9 @@ describe('wms.putaway-tasks.complete event emit', () => {
     expect(em.create).not.toHaveBeenCalled()
   })
 
-  it('still allows a whole-unit partial completion when the task has no serial', async () => {
+  it.each(['wms.adjust_inventory', 'wms.manage_putaway'])('creates just the residual for a partial completion with %s', async (feature) => {
     const em = createEm()
-    const ctx = createCtx(em)
+    const ctx = createCtx(em, [feature])
     const task = openTask({ quantity: '5', serialNumber: null, status: 'open' })
 
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
@@ -472,13 +617,7 @@ describe('wms.putaway-tasks.complete event emit', () => {
         if ((where as { putawayKey?: string }).putawayKey) return null
         return task
       }
-      if (entity === Warehouse) {
-        return {
-          id: '55555555-5555-4555-8555-555555555555',
-          tenantId: TENANT,
-          organizationId: ORG,
-        }
-      }
+      if (entity === Warehouse) return { id: task.warehouse.id, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         const id = String((where as { id?: string }).id)
         return {
@@ -523,10 +662,51 @@ describe('wms.putaway-tasks.complete event emit', () => {
       em,
       expect.anything(),
       expect.objectContaining({ quantity: 4, serialNumber: undefined }),
+      { trx: em, warehouse: expect.objectContaining({ id: task.warehouse.id }) },
     )
     expect(task.status).toBe('done')
     expect(task.quantity).toBe('4')
-    expect(em.create).toHaveBeenCalled()
+    expect(em.create).toHaveBeenCalledTimes(1)
+    expect(em.create).toHaveBeenCalledWith(PutawayTask, expect.objectContaining({
+      tenantId: TENANT,
+      organizationId: ORG,
+      warehouse: { id: task.warehouse.id },
+      sourceLocationId: task.sourceLocationId,
+      targetLocationId: null,
+      catalogVariantId: task.catalogVariantId,
+      lotId: task.lotId,
+      serialNumber: null,
+      quantity: '1',
+      status: 'open',
+      assignedTo: USER_ID,
+      putawayKey: `wms:putaway-residual:${TASK_ID}`,
+    }))
+    expect(emitWmsEvent).toHaveBeenCalledWith(
+      'wms.putaway.created',
+      expect.objectContaining({ id: 'generated-id', sourceLocationId: task.sourceLocationId, quantity: '1' }),
+      expect.anything(),
+    )
+    expect(emitWmsEvent).toHaveBeenCalledWith(
+      'wms.putaway.completed',
+      expect.objectContaining({ id: task.id, movementId: MOVEMENT_ID, quantity: '4' }),
+      expect.anything(),
+    )
+  })
+
+  it('requires management permission for independent task creation', async () => {
+    const em = createEm()
+    const task = openTask()
+    const handler = commandRegistry.get('wms.putaway-tasks.create')!
+    await expect(handler.execute({
+      organizationId: ORG,
+      tenantId: TENANT,
+      warehouseId: task.warehouse.id,
+      sourceLocationId: task.sourceLocationId,
+      catalogVariantId: task.catalogVariantId,
+      quantity: 1,
+      assignedTo: USER_ID,
+    }, createCtx(em, ['wms.adjust_inventory']) as never)).rejects.toMatchObject({ status: 403 })
+    expect(em.create).not.toHaveBeenCalled()
   })
 
   it('completes with the task lot when the client omits lotId', async () => {
@@ -537,6 +717,7 @@ describe('wms.putaway-tasks.complete event emit', () => {
 
     findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
       if (entity === PutawayTask) return task
+      if (entity === Warehouse) return { id: task.warehouse.id, tenantId: TENANT, organizationId: ORG }
       if (entity === WarehouseLocation) {
         const id = String((where as { id?: string }).id)
         return {
@@ -580,38 +761,9 @@ describe('wms.putaway-tasks.complete event emit', () => {
       em,
       expect.anything(),
       expect.objectContaining({ lotId: taskLot, quantity: 4 }),
+      { trx: em, warehouse: expect.objectContaining({ id: task.warehouse.id }) },
     )
     expect(task.lotId).toBe(taskLot)
     expect(task.status).toBe('done')
-  })
-
-  it('refuses operator complete when task is not assigned to them', async () => {
-    const em = createEm()
-    const ctx = createCtx(em, ['wms.adjust_inventory'])
-    const task = openTask({
-      assignedTo: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      status: 'open',
-    })
-
-    findOneWithDecryption.mockImplementation(async (_em, entity) => {
-      if (entity === PutawayTask) return task
-      return null
-    })
-    findPutawayCompleteMovementByReference.mockResolvedValue(null)
-
-    const handler = commandRegistry.get('wms.putaway-tasks.complete')
-    await expect(
-      handler!.execute(
-        {
-          organizationId: ORG,
-          tenantId: TENANT,
-          id: TASK_ID,
-          targetLocationId: TARGET_LOC,
-          confirmedQuantity: 5,
-          performedBy: USER_ID,
-        },
-        ctx as never,
-      ),
-    ).rejects.toMatchObject({ status: 403 })
   })
 })

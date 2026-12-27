@@ -1,8 +1,14 @@
+import { LockMode } from '@mikro-orm/core'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import {
+  buildOptimisticLockConflictBody,
+  enforceCommandOptimisticLockWithGuards,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -38,6 +44,7 @@ type EntityRoleSnapshot = {
     roleType: string
     organizationId: string
     tenantId: string
+    updatedAt?: string
   }
   entityKind: 'company' | 'person' | null
 }
@@ -127,6 +134,7 @@ async function loadEntityRoleSnapshot(
       roleType: role.roleType,
       organizationId: role.organizationId,
       tenantId: role.tenantId,
+      ...(role.updatedAt instanceof Date ? { updatedAt: role.updatedAt.toISOString() } : {}),
     },
     entityKind: entity?.kind === 'company' || entity?.kind === 'person' ? entity.kind : null,
   }
@@ -429,6 +437,33 @@ const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: s
   },
 }
 
+function stageRoleUserUpdate(role: CustomerEntityRole, userId: string): number {
+  const previousUpdatedAtMs = role.updatedAt instanceof Date ? role.updatedAt.getTime() : 0
+  if (role.userId !== userId) {
+    role.userId = userId
+    role.updatedAt = new Date(Math.max(Date.now(), previousUpdatedAtMs + 1))
+  }
+  return previousUpdatedAtMs
+}
+
+async function ensureRoleUpdatedAtAdvanced(
+  em: EntityManager,
+  role: CustomerEntityRole,
+  scope: { tenantId: string; organizationId: string },
+  previousUpdatedAtMs: number,
+  didChange: boolean,
+): Promise<void> {
+  if (!didChange || !(role.updatedAt instanceof Date)) return
+  // MikroORM v7 runs prop.onUpdate (() => new Date()) during flush(), which can
+  // snap updatedAt back to previousUpdatedAtMs inside the same millisecond.
+  if (role.updatedAt.getTime() > previousUpdatedAtMs) return
+  await em.nativeUpdate(
+    CustomerEntityRole,
+    { id: role.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    { updatedAt: new Date(previousUpdatedAtMs + 1) },
+  )
+}
+
 const updateEntityRoleCommand: CommandHandler<EntityRoleUpdateInput, { roleId: string }> = {
   id: 'customers.entityRoles.update',
   async prepare(rawInput, ctx) {
@@ -445,26 +480,42 @@ const updateEntityRoleCommand: CommandHandler<EntityRoleUpdateInput, { roleId: s
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const role = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId, deletedAt: null },
-      undefined,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    )
     const { translate } = await resolveTranslations()
-    if (!role) {
-      throw notFound(translate('customers.errors.role_not_found', 'Role not found'))
-    }
-    await assertAssignableUserExists(
-      em,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-      parsed.userId,
-      translate,
-    )
+    const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    let role!: CustomerEntityRole
+    let previousUpdatedAtMs = 0
+    let didChange = false
 
-    role.userId = parsed.userId
-    await em.flush()
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const currentRole = await findOneWithDecryption(
+            em,
+            CustomerEntityRole,
+            { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          )
+          if (!currentRole) {
+            throw notFound(translate('customers.errors.role_not_found', 'Role not found'))
+          }
+          await enforceCommandOptimisticLockWithGuards(ctx.container, {
+            resourceKind: 'customers.entityRole',
+            resourceId: currentRole.id,
+            current: currentRole.updatedAt,
+            request: ctx.request,
+          })
+          await assertAssignableUserExists(em, scope, parsed.userId, translate)
+
+          role = currentRole
+          didChange = role.userId !== parsed.userId
+          previousUpdatedAtMs = stageRoleUserUpdate(role, parsed.userId)
+        },
+        () => ensureRoleUpdatedAtAdvanced(em, role, scope, previousUpdatedAtMs, didChange),
+      ],
+      { transaction: true, label: 'customers.entityRoles.update' },
+    )
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -512,22 +563,114 @@ const updateEntityRoleCommand: CommandHandler<EntityRoleUpdateInput, { roleId: s
     const payload = extractUndoPayload<EntityRoleUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    const after = payload?.after
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const role = await findOneWithDecryption(
-      em,
-      CustomerEntityRole,
-      { id: before.role.id },
-      undefined,
-      { tenantId: before.role.tenantId, organizationId: before.role.organizationId },
-    )
-    if (!role) return
+    const scope = { tenantId: before.role.tenantId, organizationId: before.role.organizationId }
+    let restoredRole: CustomerEntityRole | null = null
+    let previousUpdatedAtMs = 0
+    let didChange = false
 
-    role.userId = before.role.userId
-    await em.flush()
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const role = await findOneWithDecryption(
+            em,
+            CustomerEntityRole,
+            { id: before.role.id, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          )
+          if (!role) return
+          const currentUpdatedAtMs = role.updatedAt instanceof Date ? role.updatedAt.getTime() : null
+          const expectedUpdatedAtMs = after?.role.updatedAt ? Date.parse(after.role.updatedAt) : Number.NaN
+          const versionMismatch =
+            Number.isFinite(expectedUpdatedAtMs)
+            && currentUpdatedAtMs !== null
+            && expectedUpdatedAtMs !== currentUpdatedAtMs
+          const assigneeMismatch = Boolean(after?.role.userId && role.userId !== after.role.userId)
+          if (versionMismatch || assigneeMismatch) {
+            const currentIso = currentUpdatedAtMs !== null
+              ? new Date(currentUpdatedAtMs).toISOString()
+              : (after?.role.updatedAt ?? new Date().toISOString())
+            const expectedIso = Number.isFinite(expectedUpdatedAtMs)
+              ? new Date(expectedUpdatedAtMs).toISOString()
+              : currentIso
+            throw new CrudHttpError(409, buildOptimisticLockConflictBody(currentIso, expectedIso))
+          }
+
+          restoredRole = role
+          didChange = role.userId !== before.role.userId
+          previousUpdatedAtMs = stageRoleUserUpdate(role, before.role.userId)
+        },
+        async () => {
+          if (!restoredRole) return
+          await ensureRoleUpdatedAtAdvanced(em, restoredRole, scope, previousUpdatedAtMs, didChange)
+        },
+      ],
+      { transaction: true, label: 'customers.entityRoles.update.undo' },
+    )
+    if (!restoredRole) return
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudUndoSideEffects({
+      dataEngine,
+      action: 'updated',
+      entity: restoredRole,
+      identifiers: getRoleIdentifiers(restoredRole),
+      syncOrigin: ctx.syncOrigin,
+      events: entityRoleCrudEvents,
+      indexer: { entityType: 'customers:entity_role' },
+    })
+  },
+  redo: async ({ logEntry, ctx }) => {
+    const payload = extractUndoPayload<EntityRoleUndoPayload>(logEntry)
+    const after = resolveRedoSnapshot<EntityRoleSnapshot>(logEntry) ?? payload?.after ?? null
+    if (!after) {
+      throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for entity role update' })
+    }
+    const before = payload?.before ?? null
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const scope = { tenantId: after.role.tenantId, organizationId: after.role.organizationId }
+    const { translate } = await resolveTranslations()
+    let role!: CustomerEntityRole
+    let previousUpdatedAtMs = 0
+    let didChange = false
+
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const currentRole = await findOneWithDecryption(
+            em,
+            CustomerEntityRole,
+            { id: after.role.id, tenantId: after.role.tenantId, organizationId: after.role.organizationId, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          )
+          if (!currentRole) {
+            throw notFound(translate('customers.errors.role_not_found', 'Role not found'))
+          }
+          if (before?.role.userId && currentRole.userId !== before.role.userId) {
+            const currentIso = currentRole.updatedAt instanceof Date
+              ? currentRole.updatedAt.toISOString()
+              : new Date().toISOString()
+            throw new CrudHttpError(409, buildOptimisticLockConflictBody(currentIso, currentIso))
+          }
+          await assertAssignableUserExists(em, scope, after.role.userId, translate)
+
+          role = currentRole
+          didChange = role.userId !== after.role.userId
+          previousUpdatedAtMs = stageRoleUserUpdate(role, after.role.userId)
+        },
+        () => ensureRoleUpdatedAtAdvanced(em, role, scope, previousUpdatedAtMs, didChange),
+      ],
+      { transaction: true, label: 'customers.entityRoles.update.redo' },
+    )
+
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+    await emitCrudSideEffects({
       dataEngine,
       action: 'updated',
       entity: role,
@@ -536,6 +679,8 @@ const updateEntityRoleCommand: CommandHandler<EntityRoleUpdateInput, { roleId: s
       events: entityRoleCrudEvents,
       indexer: { entityType: 'customers:entity_role' },
     })
+
+    return { roleId: role.id }
   },
 }
 

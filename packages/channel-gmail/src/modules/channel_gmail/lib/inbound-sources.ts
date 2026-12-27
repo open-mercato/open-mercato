@@ -89,6 +89,7 @@ export function rebaseGmailStateForSources(input: ApplyInboundSourcesChangeInput
   const state = { ...(input.channelState ?? {}) }
   delete state.pendingHistoryPageToken
   delete state.pendingMessagesPageToken
+  delete state.pendingPageProgress
   delete state.pendingMessagesLabelIndex
   return state
 }

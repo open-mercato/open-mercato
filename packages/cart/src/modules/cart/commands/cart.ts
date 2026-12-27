@@ -304,7 +304,7 @@ function toTrustedBuyerFields(
 // brand-new cart has nothing to sum, so every amount is zero; optional fields
 // (`shippingNetAmount`, `paidTotalAmount`, etc.) are omitted rather than zeroed, matching how
 // `salesCalculationService` itself only populates them when applicable.
-const EMPTY_CART_TOTALS: SalesDocumentAmounts = {
+export const EMPTY_CART_TOTALS: SalesDocumentAmounts = {
   subtotalNetAmount: 0,
   subtotalGrossAmount: 0,
   discountTotalAmount: 0,
@@ -544,6 +544,7 @@ export type CartSummary = {
   promotionEffects: unknown
   requiresApproval: boolean
   approvalId: string | null
+  awaitingApprovalSince: Date | null
   metadata: Record<string, unknown> | null
   salesChannelId: string | null
   lastActivityAt: Date
@@ -594,6 +595,7 @@ export function toCartSummary(cart: Cart): CartSummary {
     promotionEffects: cart.promotionEffects ?? null,
     requiresApproval: cart.requiresApproval,
     approvalId: cart.approvalId ?? null,
+    awaitingApprovalSince: cart.awaitingApprovalSince ?? null,
     metadata: cart.metadata ?? null,
     salesChannelId: cart.salesChannelId ?? null,
     lastActivityAt: cart.lastActivityAt,
@@ -1016,7 +1018,7 @@ export function prepareCartReprice(args: {
   // totals phase closes over the SAME array reference and filters/maps it at its own
   // execution time (after `promotionsPhase` has already run), so it always sees the
   // current set without a second DB round trip.
-  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces)
+  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces, em)
 
 
   const emitSideEffects = async (): Promise<void> => {

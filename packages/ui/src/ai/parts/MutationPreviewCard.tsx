@@ -86,13 +86,23 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
 
   // Prefer the freshest terminal or non-pending snapshot so a stale/failed
   // post-confirm poll cannot briefly revert the card back to an active Cancel.
-  const action = isTerminalAction(polled)
+  // When a confirm response lost a claim race to a terminal row without a
+  // persisted `executionResult` (e.g. TTL expiry), preserve the localized
+  // `mutationResult.error` returned in the confirm response across polls.
+  const baseAction = isTerminalAction(polled)
     ? polled
     : isTerminalAction(confirmSnapshot)
       ? confirmSnapshot
       : polled && polled.status !== 'pending'
         ? polled
         : confirmSnapshot ?? polled ?? injected
+  const action =
+    baseAction &&
+    baseAction.executionResult == null &&
+    confirmSnapshot?.status === baseAction.status &&
+    confirmSnapshot.executionResult?.error
+      ? { ...baseAction, executionResult: confirmSnapshot.executionResult }
+      : baseAction
 
   const handleConfirm = React.useCallback(async () => {
     if (!pendingActionId) return
@@ -116,8 +126,16 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
         void refresh()
         return
       }
-      if (result.data?.pendingAction) {
-        setConfirmSnapshot(result.data.pendingAction)
+      const returnedAction = result.data?.pendingAction ?? null
+      const nextSnapshot =
+        returnedAction &&
+        returnedAction.status !== 'pending' &&
+        returnedAction.executionResult == null &&
+        result.data?.mutationResult?.error != null
+          ? { ...returnedAction, executionResult: result.data.mutationResult }
+          : returnedAction
+      if (nextSnapshot) {
+        setConfirmSnapshot(nextSnapshot)
       }
       // HTTP 200 path. The dispatcher returns `ok: false` AND a populated
       // `mutationResult.error` when the wrapped tool handler failed inside
@@ -166,6 +184,18 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
         endpoint: props.endpoint,
       })
       if (!result.ok) {
+        const extraPendingAction = result.error.extra?.pendingAction
+        if (
+          extraPendingAction &&
+          typeof extraPendingAction === 'object' &&
+          'status' in extraPendingAction
+        ) {
+          const nextAction = extraPendingAction as AiPendingActionCardAction
+          setConfirmSnapshot(nextAction)
+          if (nextAction.status === 'executing') {
+            setPhase('confirming')
+          }
+        }
         setConfirmError(result.error)
       }
       await refresh()

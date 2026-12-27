@@ -38,6 +38,23 @@ const logger = createLogger('promotions').child({ component: 'code-service' })
 
 export type PromotionsCodeScope = { tenantId: string; organizationId: string }
 
+export type PromotionsCodeSearchScope = {
+  tenantId: string
+  organizationId?: string | null
+  organizationIds?: readonly string[] | null
+}
+
+export type MatchedGeneratedCodeInfo = {
+  id: string
+  codeId: string
+  code: string
+  active: boolean
+}
+
+export function normalizeCodeString(codeString: string): string {
+  return codeString.trim().toUpperCase()
+}
+
 // §Data Models (rev C7/D-R4-8): `created_at + 24h`, extended on `extendReservation`.
 const CODE_RESERVATION_TTL_MS = 24 * 60 * 60 * 1000
 
@@ -101,7 +118,8 @@ async function resolveCodeIdentity(
   // the same way so a buyer typing `summer10` resolves the same row as a stored
   // `SUMMER10`. Every caller (reserve/release/use/validate) funnels through this one
   // function, so this single normalization closes the gap for all of them.
-  const normalizedCodeString = codeString.trim().toUpperCase()
+  const normalizedCodeString = normalizeCodeString(codeString)
+  if (!normalizedCodeString) return null
   const staticCode = await em.findOne(Code, {
     code: normalizedCodeString,
     tenantId: scope.tenantId,
@@ -128,6 +146,76 @@ async function resolveCodeIdentity(
   if (!parentCode) return null
 
   return { code: parentCode, type: 'dynamic', generatedCode }
+}
+
+/**
+ * Resolves exact generated-code matches for admin list search within the caller's
+ * tenant and organization scope (single org, multi-org "All organizations", superadmin
+ * "All organizations", or explicitly empty scope which fails closed to `[]`).
+ * Uses `resolveCodeByString` directly for single-org lookups and the exact same
+ * normalization + non-deleted parent check for multi-org/all-org scopes.
+ */
+export async function resolveGeneratedCodesForSearch(
+  em: EntityManager,
+  codeString: string,
+  scope: PromotionsCodeSearchScope,
+): Promise<MatchedGeneratedCodeInfo[]> {
+  const normalizedCodeString = normalizeCodeString(codeString)
+  if (!normalizedCodeString) return []
+  if (Array.isArray(scope.organizationIds) && scope.organizationIds.length === 0) return []
+
+  if (scope.organizationId) {
+    if (Array.isArray(scope.organizationIds) && !scope.organizationIds.includes(scope.organizationId)) {
+      return []
+    }
+    const resolved = await resolveCodeByString(em, normalizedCodeString, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    if (resolved?.type !== 'dynamic' || !resolved.generatedCode) return []
+    return [
+      {
+        id: resolved.generatedCode.id,
+        codeId: resolved.code.id,
+        code: resolved.generatedCode.code,
+        active: resolved.generatedCode.active,
+      },
+    ]
+  }
+
+  const where: Record<string, unknown> = {
+    code: normalizedCodeString,
+    tenantId: scope.tenantId,
+  }
+  if (Array.isArray(scope.organizationIds)) {
+    where.organizationId = { $in: [...scope.organizationIds] }
+  }
+  const generatedCodes = await em.find(GeneratedCode, where)
+  if (generatedCodes.length === 0) return []
+
+  const parentIds = Array.from(new Set(generatedCodes.map((row) => row.codeId)))
+  const parentWhere: Record<string, unknown> = {
+    id: { $in: parentIds },
+    tenantId: scope.tenantId,
+    deletedAt: null,
+  }
+  if (Array.isArray(scope.organizationIds)) {
+    parentWhere.organizationId = { $in: [...scope.organizationIds] }
+  }
+  const parents = await em.find(Code, parentWhere)
+  const parentById = new Map(parents.map((parent) => [parent.id, parent]))
+
+  return generatedCodes
+    .filter((row) => {
+      const parent = parentById.get(row.codeId)
+      return parent != null && parent.organizationId === row.organizationId
+    })
+    .map((row) => ({
+      id: row.id,
+      codeId: row.codeId,
+      code: row.code,
+      active: row.active,
+    }))
 }
 
 function hasGlobalUseHeadroom(code: Code, used: number): boolean {
@@ -512,7 +600,7 @@ export class PromotionCodeService {
               GeneratedCode,
               {
                 codeId: code.id,
-                code: input.codeString.trim().toUpperCase(),
+                code: normalizeCodeString(input.codeString),
                 tenantId: scope.tenantId,
                 organizationId: scope.organizationId,
               },

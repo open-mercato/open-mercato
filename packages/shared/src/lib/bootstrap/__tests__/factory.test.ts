@@ -1,3 +1,4 @@
+import { getApiRouteManifests, registerApiRouteManifests } from '../../../modules/registry'
 import type { BootstrapData } from '../types'
 import { createBootstrap, isBootstrapped, resetBootstrapState, waitForAsyncRegistration } from '../factory'
 
@@ -31,6 +32,11 @@ describe('partitioned bootstrap registration', () => {
     registerCoreInjectionWidgetsMock.mockReset()
     registerCoreInjectionTablesMock.mockReset()
     registerEnabledModuleIdsMock.mockReset()
+    registerApiRouteManifests([])
+  })
+
+  afterEach(() => {
+    registerApiRouteManifests([])
   })
 
   afterAll(() => {
@@ -89,5 +95,39 @@ describe('partitioned bootstrap registration', () => {
     await waitForAsyncRegistration()
 
     expect(registerCoreInjectionWidgetsMock).toHaveBeenCalledWith([], undefined)
+  })
+
+  it('registers apiRoutes when none are registered yet and leaves existing manifests intact', async () => {
+    const workerRoute = {
+      moduleId: 'customers',
+      kind: 'route-file' as const,
+      path: '/customers/people',
+      methods: ['GET' as const],
+      load: async () => ({}),
+    }
+    const existingRoute = {
+      moduleId: 'sales',
+      kind: 'route-file' as const,
+      path: '/sales/orders',
+      methods: ['GET' as const],
+      load: async () => ({}),
+    }
+
+    const workerBootstrap = createBootstrap(
+      { ...emptyBootstrapData, apiRoutes: [workerRoute] },
+      { registrationKey: 'worker-api-routes' },
+    )
+    workerBootstrap()
+    await waitForAsyncRegistration()
+    expect(getApiRouteManifests()).toEqual([workerRoute])
+
+    registerApiRouteManifests([existingRoute])
+    const secondBootstrap = createBootstrap(
+      { ...emptyBootstrapData, apiRoutes: [workerRoute] },
+      { registrationKey: 'worker-api-routes-second' },
+    )
+    secondBootstrap()
+    await waitForAsyncRegistration()
+    expect(getApiRouteManifests()).toEqual([existingRoute])
   })
 })

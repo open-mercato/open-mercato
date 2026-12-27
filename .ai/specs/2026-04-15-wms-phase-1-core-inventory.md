@@ -346,6 +346,8 @@ All list routes:
 
 #### Release reservation
 - `POST /api/wms/inventory/release`
+- A caller releasing a quantity can supply the optional `Idempotency-Key` header. Keep it stable for retries of that release and use a new key for each independent release. A matching replay returns success without changing stock again. Reusing the key on that reservation for different release details returns 409. Unkeyed partial releases remain independent operations.
+- Allocation saves the event identity and quantity in the same transaction as the balance change. If publication fails, retrying allocation on the active reservation publishes the pending event without moving the stock a second time. A claim expires after 60 seconds. After queue acceptance, persistent subscribers can retry with the same delivery ID.
 - Request: `{ "reservationId": "uuid", "reason": "order_cancelled" }`
 - Response: `{ "ok": true }`
 - A reservation with no non-cancelled pick task releases as before. `allocationState = allocated` decrements `quantity_allocated`. Every other state decrements `quantity_reserved`. A non-cancelled pick task returns `409 release_blocked_by_wave` and writes nothing. The phase 3 order-cancel subscriber handles that reservation.
@@ -717,6 +719,10 @@ None.
 
 ## Changelog
 
+### 2026-12-26
+
+- #14395 protects stocked lots on reassignment and undo, serializes receipts by lot number, checks lot eligibility at allocation, suppresses replayed allocation events and uses receipt age to break FEFO ties. Quantity releases accept a retry key.
+
 ### 2026-12-18
 - Deactivating a warehouse did not stop new stock from entering it. `wms.inventory.receive` (and ASN line receipts), positive `wms.inventory.adjust` and positive-variance `wms.inventory.cycleCount` now refuse with `422 inactive_warehouse` after the idempotent-replay lookup, and CSV import preview flags such rows. Coverage: `inventory-actions.inactive-location.test.ts`, `inventoryImportService.test.ts`, `TC-WMS-INACTIVE-WH-001`.
 - Show active allocated reservations as Allocated and refresh the WMS lists after allocation. Read the derived state through a scoped batch lookup and preserve the existing public filter and sort contracts. The Status column displays the derived label without offering a sort on the stored value.
@@ -733,6 +739,7 @@ None.
 
 ### 2026-12-13
 - Inventory CSV imports reject repeated row numbers before writing stock and accept semicolon-delimited files with quoted values. Partial retries retain their batch identity across revalidation. Replay compares the submitted row, including its reconcile target, even when a command interceptor rewrites the adjustment. Coverage includes legacy movements, concurrent applies, the English partial-retry flow, and the Polish import dialog.
+- The inventory import dialog queues batches of 100 or more rows and displays their durable progress and final per-row results. `POST /api/wms/inventory/import/apply?async=1` returns `202` with `progressJobId` for staff in the selected organization. The synchronous `200` contract stays available and is used by installations without the optional Progress module. `GET /api/wms/inventory/import/apply?progressJobId=...` returns the requesting actor's status and results. Identical active jobs and recent successful jobs can be reused. Per-row movement identities protect stock when the original job falls out of the progress listing or a partial import is retried. An edited payload cannot replace a running job.
 
 ### 2026-12-12
 - Hardened WMS location integrity across configuration commands, CSV import preview, and inventory dialogs (#11902, #11903, #11985, #11989, #12066, #12067):

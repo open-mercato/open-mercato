@@ -17,7 +17,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
-    resolve: (name: string) => name === 'em' ? { fork: () => em } : { execute },
+    resolve: (name: string) => {
+      if (name === 'em') return { fork: () => em }
+      if (name === 'commandBus') return { execute }
+      return null
+    },
   }),
 }))
 
@@ -43,7 +47,7 @@ function disconnect() {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  findChannel.mockResolvedValue({ id: channelId })
+  findChannel.mockResolvedValue({ id: channelId, organizationId, userId, channelType: 'email' })
   guard.mockResolvedValue({ afterSuccess })
 })
 
@@ -54,8 +58,14 @@ it('hides unavailable channels from mutation guards and the command bus', async 
   expect(findChannel).toHaveBeenCalledWith(
     em,
     CommunicationChannel,
-    { id: channelId, tenantId, organizationId, userId, deletedAt: null },
-    { fields: ['id'] },
+    {
+      id: channelId,
+      tenantId,
+      $or: [{ organizationId: { $in: [organizationId] } }, { organizationId: null }],
+      userId,
+      deletedAt: null,
+    },
+    { fields: ['id', 'organizationId', 'channelType', 'userId'] },
     { tenantId, organizationId },
   )
   expect(guard).not.toHaveBeenCalled()

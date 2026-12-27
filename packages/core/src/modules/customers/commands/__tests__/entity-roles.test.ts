@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -35,6 +36,8 @@ const orgId = '22222222-2222-4222-8222-222222222222'
 const siblingOrgId = '22222222-2222-4222-8222-222222222223'
 const entityId = '33333333-3333-4333-8333-333333333333'
 const userId = '44444444-4444-4444-8444-444444444444'
+const secondUserId = '44444444-4444-4444-8444-444444444447'
+const thirdUserId = '44444444-4444-4444-8444-444444444448'
 const missingUserId = '00000000-0000-4000-8000-000000000000'
 const deletedUserId = '44444444-4444-4444-8444-444444444445'
 const otherTenantUserId = '44444444-4444-4444-8444-444444444446'
@@ -44,6 +47,8 @@ function makeHarness(overrides?: {
   dictionaryEntries?: Array<{ id: string; tenantId: string; organizationId: string; kind: string; value: string }>
   existingRoles?: Array<Record<string, unknown>>
   flushError?: unknown
+  request?: Request | null
+  simulateOnUpdateSameMs?: boolean
 }) {
   const organizations = [
     { id: orgId, tenant: tenantId, deletedAt: null, ancestorIds: [parentOrgId] },
@@ -54,6 +59,8 @@ function makeHarness(overrides?: {
   ]
   const users = [
     { id: userId, tenantId, deletedAt: null },
+    { id: secondUserId, tenantId, deletedAt: null },
+    { id: thirdUserId, tenantId, deletedAt: null },
     { id: deletedUserId, tenantId, deletedAt: new Date('2026-01-01T00:00:00.000Z') },
     { id: otherTenantUserId, tenantId: otherTenantId, deletedAt: null },
   ]
@@ -74,8 +81,12 @@ function makeHarness(overrides?: {
       return (row[key] ?? null) === (expected ?? null)
     })
 
+  let simulatedOnUpdate = false
   const em = {
     fork: () => em,
+    begin: jest.fn(async () => {}),
+    commit: jest.fn(async () => {}),
+    rollback: jest.fn(async () => {}),
     findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
       if (entity === Organization) return organizations.find((row) => matchesWhere(row, where)) ?? null
       if (entity === CustomerEntity) return entities.find((row) => matchesWhere(row, where)) ?? null
@@ -86,8 +97,23 @@ function makeHarness(overrides?: {
     }),
     create: jest.fn((_entity: unknown, values: Record<string, unknown>) => ({ id: roleId, ...values })),
     persist: jest.fn(),
+    nativeUpdate: jest.fn(async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+      if (entity === CustomerEntityRole) {
+        const match = roles.find((row) => matchesWhere(row, where))
+        if (match) Object.assign(match, data)
+      }
+      return 1
+    }),
     flush: jest.fn(async () => {
       if (overrides?.flushError) throw overrides.flushError
+      // Mirror MikroORM: onUpdate only runs when phase 1's entity change is flushed,
+      // not on phase 2's clean UnitOfWork flush after nativeUpdate.
+      if (overrides?.simulateOnUpdateSameMs && !simulatedOnUpdate) {
+        simulatedOnUpdate = true
+        for (const role of roles) {
+          role.updatedAt = new Date(Date.now())
+        }
+      }
     }),
   }
 
@@ -95,6 +121,7 @@ function makeHarness(overrides?: {
     auth: { sub: userId, tenantId, orgId },
     selectedOrganizationId: orgId,
     organizationIds: [orgId],
+    request: overrides?.request ?? null,
     container: {
       resolve: (token: string) => {
         if (token === 'em') return em
@@ -267,5 +294,208 @@ describe('customers.entityRoles commands', () => {
     })
     expect(existingRole.userId).toBe(userId)
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects a stale optimistic-lock header on update with 409 even if the chosen userId matches current (#8869)', async () => {
+    const staleVersion = '2026-12-01T10:00:00.000Z'
+    const currentVersion = '2026-12-01T10:00:05.000Z'
+    const existingRole = {
+      id: roleId,
+      entityType: 'company',
+      entityId,
+      roleType: 'budget_holder',
+      userId: secondUserId,
+      organizationId: orgId,
+      tenantId,
+      updatedAt: new Date(currentVersion),
+      deletedAt: null,
+    }
+    const { em, ctx } = makeHarness({
+      existingRoles: [existingRole],
+      request: new Request('http://localhost/api/customers/companies/roles', {
+        method: 'PUT',
+        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: staleVersion },
+      }),
+    })
+    const updateCommand = commandRegistry.get('customers.entityRoles.update')!
+
+    await expect(
+      updateCommand.execute({ id: roleId, userId: secondUserId, organizationId: orgId, tenantId }, ctx),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: {
+        error: 'record_modified',
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: currentVersion,
+        expectedUpdatedAt: staleVersion,
+      },
+    })
+    expect(existingRole.userId).toBe(secondUserId)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepts a fresh optimistic-lock header and advances updatedAt even within the same millisecond (#8869)', async () => {
+    const fixedNow = Date.parse('2026-12-01T10:00:00.500Z')
+    const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(fixedNow)
+    try {
+      const existingRole = {
+        id: roleId,
+        entityType: 'company',
+        entityId,
+        roleType: 'budget_holder',
+        userId,
+        organizationId: orgId,
+        tenantId,
+        updatedAt: new Date(fixedNow),
+        deletedAt: null,
+      }
+      const { em, ctx } = makeHarness({
+        existingRoles: [existingRole],
+        simulateOnUpdateSameMs: true,
+        request: new Request('http://localhost/api/customers/companies/roles', {
+          method: 'PUT',
+          headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: new Date(fixedNow).toISOString() },
+        }),
+      })
+      const updateCommand = commandRegistry.get('customers.entityRoles.update')!
+
+      await expect(
+        updateCommand.execute({ id: roleId, userId: secondUserId, organizationId: orgId, tenantId }, ctx),
+      ).resolves.toEqual({ roleId })
+      expect(existingRole.userId).toBe(secondUserId)
+      expect(existingRole.updatedAt.getTime()).toBe(fixedNow + 1)
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        CustomerEntityRole,
+        { id: roleId, tenantId, organizationId: orgId, deletedAt: null },
+        { updatedAt: new Date(fixedNow + 1) },
+      )
+      expect(em.commit).toHaveBeenCalledTimes(1)
+    } finally {
+      dateNowSpy.mockRestore()
+    }
+  })
+
+  it('keeps headerless update backward compatible and respects OM_OPTIMISTIC_LOCK=off (#8869)', async () => {
+    const prevEnv = process.env.OM_OPTIMISTIC_LOCK
+    try {
+      const existingRole = {
+        id: roleId,
+        entityType: 'company',
+        entityId,
+        roleType: 'budget_holder',
+        userId,
+        organizationId: orgId,
+        tenantId,
+        updatedAt: new Date('2026-12-01T10:00:05.000Z'),
+        deletedAt: null,
+      }
+      const updateCommand = commandRegistry.get('customers.entityRoles.update')!
+
+      const headerless = makeHarness({ existingRoles: [existingRole] })
+      await expect(
+        updateCommand.execute({ id: roleId, userId: secondUserId, organizationId: orgId, tenantId }, headerless.ctx),
+      ).resolves.toEqual({ roleId })
+      expect(existingRole.userId).toBe(secondUserId)
+
+      process.env.OM_OPTIMISTIC_LOCK = 'off'
+      const disabled = makeHarness({
+        existingRoles: [existingRole],
+        request: new Request('http://localhost/api/customers/companies/roles', {
+          method: 'PUT',
+          headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-12-01T10:00:00.000Z' },
+        }),
+      })
+      await expect(
+        updateCommand.execute({ id: roleId, userId: thirdUserId, organizationId: orgId, tenantId }, disabled.ctx),
+      ).resolves.toEqual({ roleId })
+      expect(existingRole.userId).toBe(thirdUserId)
+    } finally {
+      if (prevEnv === undefined) delete process.env.OM_OPTIMISTIC_LOCK
+      else process.env.OM_OPTIMISTIC_LOCK = prevEnv
+    }
+  })
+
+  it('protects undo and redo against intervening reassignments and soft deletes (#8869)', async () => {
+    const t0 = new Date('2026-12-01T10:00:00.000Z')
+    const t1 = new Date('2026-12-01T10:00:05.000Z')
+    const t2 = new Date('2026-12-01T10:00:10.000Z')
+    const existingRole = {
+      id: roleId,
+      entityType: 'company',
+      entityId,
+      roleType: 'budget_holder',
+      userId: secondUserId,
+      organizationId: orgId,
+      tenantId,
+      updatedAt: t1,
+      deletedAt: null as Date | null,
+    }
+    const updateCommand = commandRegistry.get('customers.entityRoles.update')!
+    const makeLogEntry = (beforeUserId: string, beforeUpdatedAt: Date, afterUserId: string, afterUpdatedAt: Date) => ({
+      id: 'log-1',
+      commandId: 'customers.entityRoles.update',
+      commandPayload: {
+        undo: {
+          before: {
+            role: { id: roleId, entityType: 'company', entityId, userId: beforeUserId, roleType: 'budget_holder', organizationId: orgId, tenantId, updatedAt: beforeUpdatedAt.toISOString() },
+            entityKind: 'company',
+          },
+          after: {
+            role: { id: roleId, entityType: 'company', entityId, userId: afterUserId, roleType: 'budget_holder', organizationId: orgId, tenantId, updatedAt: afterUpdatedAt.toISOString() },
+            entityKind: 'company',
+          },
+        },
+      },
+    })
+
+    // Fresh undo succeeds and advances updatedAt.
+    const freshUndo = makeHarness({ existingRoles: [existingRole] })
+    await updateCommand.undo!({ input: {}, ctx: freshUndo.ctx, logEntry: makeLogEntry(userId, t0, secondUserId, t1) as never })
+    expect(existingRole.userId).toBe(userId)
+    expect(existingRole.updatedAt.getTime()).toBeGreaterThan(t1.getTime())
+
+    // Fresh redo succeeds after undo and advances updatedAt.
+    const afterUndoMs = existingRole.updatedAt.getTime()
+    const freshRedo = makeHarness({ existingRoles: [existingRole] })
+    await updateCommand.redo!({ input: {}, ctx: freshRedo.ctx, logEntry: makeLogEntry(userId, t0, secondUserId, t1) as never })
+    expect(existingRole.userId).toBe(secondUserId)
+    expect(existingRole.updatedAt.getTime()).toBeGreaterThan(afterUndoMs)
+
+    // Intervening update (even ABA back to the same userId with newer updatedAt) makes undo 409.
+    existingRole.userId = secondUserId
+    existingRole.updatedAt = t2
+    const staleUndo = makeHarness({ existingRoles: [existingRole] })
+    await expect(
+      updateCommand.undo!({ input: {}, ctx: staleUndo.ctx, logEntry: makeLogEntry(userId, t0, secondUserId, t1) as never }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: {
+        error: 'record_modified',
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: t2.toISOString(),
+        expectedUpdatedAt: t1.toISOString(),
+      },
+    })
+    expect(existingRole.userId).toBe(secondUserId)
+
+    // Intervening reassignment after undo makes redo 409.
+    existingRole.userId = thirdUserId
+    const staleRedo = makeHarness({ existingRoles: [existingRole] })
+    await expect(
+      updateCommand.redo!({ input: {}, ctx: staleRedo.ctx, logEntry: makeLogEntry(userId, t0, secondUserId, t1) as never }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'record_modified', code: 'optimistic_lock_conflict' },
+    })
+    expect(existingRole.userId).toBe(thirdUserId)
+
+    // Soft-deleted role is skipped cleanly on undo.
+    existingRole.deletedAt = t2
+    const deletedUndo = makeHarness({ existingRoles: [existingRole] })
+    await expect(
+      updateCommand.undo!({ input: {}, ctx: deletedUndo.ctx, logEntry: makeLogEntry(userId, t0, secondUserId, t1) as never }),
+    ).resolves.toBeUndefined()
+    expect(existingRole.userId).toBe(thirdUserId)
   })
 })

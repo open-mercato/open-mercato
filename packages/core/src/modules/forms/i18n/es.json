@@ -291,6 +291,8 @@
   "forms.runner.actions.submitted": "Enviado",
   "forms.runner.completion.download_pdf": "Descargar copia en PDF",
   "forms.runner.completion.download_pdf_failed": "No se pudo descargar la copia en PDF. Inténtelo de nuevo.",
+  "forms.runner.completion.download_pdf_not_ready": "La copia en PDF aún no está lista.",
+  "forms.runner.completion.download_pdf_unauthorized": "Su sesión para este formulario ha caducado.",
   "forms.runner.completion.download_pdf_unavailable": "Disponible cuando se lance la función de instantánea en PDF.",
   "forms.runner.completion.redirecting": "Redirigiendo…",
   "forms.runner.completion.return_home": "Volver al inicio del portal",

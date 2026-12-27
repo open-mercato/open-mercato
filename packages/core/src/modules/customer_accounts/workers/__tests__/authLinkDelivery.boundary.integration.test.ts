@@ -217,13 +217,6 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
   customerMagicLinkIpRateLimitConfig: {},
 }))
 
-jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier', () => ({
-  readNormalizedEmailFromJsonRequest: jest.fn(async (req: Request) => {
-    const body = await req.clone().json().catch(() => null)
-    return body?.email ?? null
-  }),
-}))
-
 jest.mock('@open-mercato/shared/lib/i18n/server', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/i18n/server')
   return { ...actual, detectLocale: jest.fn(async () => 'en') }
@@ -259,6 +252,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
   getTelemetryRuntime: () => ({
     reportError: (...args: unknown[]) => mockReportError(...args),
     captureTraceContext: () => ({}),

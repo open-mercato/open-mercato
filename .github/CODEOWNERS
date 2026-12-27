@@ -1,5 +1,5 @@
 # CODEOWNERS — requires explicit approval from named owners for sensitive paths.
-# Changes to auth, CI, and publish infrastructure must be reviewed by a maintainer
+# Changes to CI, infrastructure, and publish tooling must be reviewed by a maintainer
 # even if another reviewer has already approved the PR.
 #
 # The repository's core team owns the maintainer rules below.
@@ -17,10 +17,6 @@ scripts/release-snapshot.sh            @open-mercato/core-team
 # Container and infrastructure definitions
 Dockerfile                             @open-mercato/core-team
 docker-compose.fullapp.yml             @open-mercato/core-team
-
-# Authentication and authorization modules
-packages/core/src/modules/auth/        @open-mercato/core-team
-packages/core/src/modules/customer_accounts/  @open-mercato/core-team
 
 # Security policy and tooling
 SECURITY.md                            @open-mercato/core-team

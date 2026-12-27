@@ -10,6 +10,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 
 const apiCallMock = jest.fn()
+const listReads = () => apiCallMock.mock.calls.filter(([url]) => url.startsWith('/api/promotions?'))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -44,7 +45,8 @@ describe('Promotions list tag filtering', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
     apiCallMock.mockImplementation(async (url: string) => {
-      const params = new URL(url, 'http://localhost').searchParams
+      const { pathname, searchParams: params } = new URL(url, 'http://localhost')
+      if (pathname === '/api/promotions/summaries') return { ok: true, result: { items: [] } }
       const tags = params.get('tags')?.split(',') ?? []
       const items = tags.length ? fixtures.filter((row) => row.tags.some((tag) => tags.includes(tag))) : fixtures
       return { ok: true, result: { items, total: items.length, page: 1, totalPages: 1 } }
@@ -68,7 +70,7 @@ describe('Promotions list tag filtering', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Apply' })[0])
     await waitFor(() => expect(screen.queryByText('Summer promotion')).not.toBeInTheDocument())
     expect(screen.getByText('Winter promotion')).toBeInTheDocument()
-    expect(new URL(apiCallMock.mock.lastCall[0], 'http://localhost').searchParams.get('tags')).toBe('winter-test')
+    expect(new URL(listReads().at(-1)?.[0], 'http://localhost').searchParams.get('tags')).toBe('winter-test')
 
     fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
     const reopenedGroup = screen.getByRole('group', { name: 'Tags' })
@@ -79,26 +81,26 @@ describe('Promotions list tag filtering', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Apply' })[0])
     expect(await screen.findByText('Summer promotion')).toBeInTheDocument()
     expect(screen.getByText('Winter promotion')).toBeInTheDocument()
-    expect(new URL(apiCallMock.mock.lastCall[0], 'http://localhost').searchParams.get('tags')).toBe('winter-test,summer-test')
+    expect(new URL(listReads().at(-1)?.[0], 'http://localhost').searchParams.get('tags')).toBe('winter-test,summer-test')
 
     fireEvent.click(screen.getByRole('button', { name: 'Tags: winter-test ×' }))
     await waitFor(() => expect(screen.queryByText('Winter promotion')).not.toBeInTheDocument())
     expect(screen.getByText('Summer promotion')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Tags: summer-test ×' }))
     expect(await screen.findByText('Winter promotion')).toBeInTheDocument()
-    expect(new URL(apiCallMock.mock.lastCall[0], 'http://localhost').searchParams.has('tags')).toBe(false)
+    expect(new URL(listReads().at(-1)?.[0], 'http://localhost').searchParams.has('tags')).toBe(false)
   })
   it('rejects a comma-containing tag without submitting ambiguous API filters', async () => {
     renderWithProviders(<PromotionsListPage />)
     await screen.findByText('Winter promotion')
-    const reads = apiCallMock.mock.calls.length
+    const reads = listReads().length
     fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
     const input = within(screen.getByRole('group', { name: 'Tags' })).getByRole('textbox')
     fireEvent.change(input, { target: { value: 'winter,test' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     fireEvent.click(screen.getAllByRole('button', { name: 'Apply' })[0])
     expect(flash).toHaveBeenCalledWith('Tags containing commas cannot be used as filters.', 'error')
-    expect(apiCallMock).toHaveBeenCalledTimes(reads)
+    expect(listReads()).toHaveLength(reads)
     expect(screen.getByText('Winter promotion')).toBeInTheDocument()
     expect(screen.getByText('Summer promotion')).toBeInTheDocument()
   })

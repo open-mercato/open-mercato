@@ -40,6 +40,7 @@
   "availability.optionalRequires.catalog": "Searchable product and variant pickers on availability policy and check screens",
   "availability.optionalRequires.notifications": "Alerts when an order loses its reserved stock before commit",
   "availability.optionalRequires.sales": "Links from stock-lost alerts to the affected order",
+  "availability.optionalRequires.scheduler": "Expiry of abandoned checkout stock holds and the hourly hold drift check",
   "availability.policies.create.title": "Create Availability Policy",
   "availability.policies.edit.notFound": "Availability policy not found",
   "availability.policies.edit.readOnly": "This policy is view-only. You do not have permission to change it.",
@@ -112,5 +113,9 @@
   "availability.states.not_tracked": "Not tracked",
   "availability.states.out_of_stock": "Out of stock",
   "availability.states.preorder": "Preorder",
+  "availability.upgradeActions.reservationSweepSchedules.cta": "Schedule stock hold sweeps",
+  "availability.upgradeActions.reservationSweepSchedules.loading": "Scheduling stock hold sweeps…",
+  "availability.upgradeActions.reservationSweepSchedules.message": "Register the schedules that free abandoned checkout stock holds every minute and check holds against warehouse reservations every hour.",
+  "availability.upgradeActions.reservationSweepSchedules.success": "Stock hold sweeps are scheduled.",
   "notifications.categories.availability": "Availability"
 }

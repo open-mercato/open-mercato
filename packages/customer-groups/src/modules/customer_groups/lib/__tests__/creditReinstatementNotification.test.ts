@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { notifyCreditReinstatementRefused } from '../creditReinstatementNotification'
 
 const mockCreateBatch = jest.fn()
@@ -53,6 +54,22 @@ describe('credit reinstatement refusal notifications', () => {
       scope,
     )
     expect(mockCreateBatch).not.toHaveBeenCalled()
+  })
+
+  test('falls back to credit managers when the account manager is not a live user of the organization', async () => {
+    const em = { execute: jest.fn().mockResolvedValue([{ user_id: 'manager' }]) } as unknown as EntityManager
+    mockCreateBatch.mockRejectedValueOnce(new CrudHttpError(404, { error: 'Notification recipient not found' }))
+
+    await notifyCreditReinstatementRefused(container, em, scope, 'order', 'customer')
+    expect(mockCreateBatch).toHaveBeenCalledTimes(1)
+    expect(mockCreateForFeature).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...orderNotification,
+        requiredFeature: 'customer_groups.credit.manage',
+        restrictRecipientsToOrganization: true,
+      }),
+      scope,
+    )
   })
 
   test('does not query recipients when the optional service is unregistered', async () => {

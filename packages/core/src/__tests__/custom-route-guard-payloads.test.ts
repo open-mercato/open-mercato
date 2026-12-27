@@ -133,12 +133,13 @@ it('rejects invalid visibility rewrites', async () => {
   expect(mockExecute).not.toHaveBeenCalled()
 })
 
-it('rejects purge retargeting before logs, events or success callbacks', async () => {
+it('queues the transformed purge target after reauthorization and runs only its callbacks', async () => {
   mockRewrite = { entityType: 'customers:company', tenantId: 'other' }
-  expect((await purge(request({ entityType: 'customers:person' }))).status).toBe(400)
-  expect(mockEmit).not.toHaveBeenCalled()
-  expect(mockLog).not.toHaveBeenCalled()
-  expect(mockAfterSuccess).not.toHaveBeenCalled()
+  expect((await purge(request({ entityType: 'customers:person' }))).status).toBe(200)
+  expect(mockGuard.mock.calls.map(([input]) => input.resourceId)).toEqual(['customers:person', 'customers:company'])
+  expect(mockEmit).toHaveBeenCalledWith('query_index.purge', { entityType: 'customers:company', tenantId: 'tenant', organizationId: 'org' }, expect.anything())
+  expect(mockAfterSuccess).toHaveBeenCalledTimes(1)
+  expect(mockAfterSuccess).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'customers:company' }))
 })
 
 it('rejects invalid purge targets without emitting', async () => {

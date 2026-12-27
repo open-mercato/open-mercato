@@ -287,10 +287,16 @@ async function deleteAutopaySchedule(request: APIRequestContext, token: string, 
   })
 }
 
+export type AutopayCredentialOverrides = {
+  /** A host outside the two documented Autopay hosts makes every status call fail before any network I/O. */
+  gatewayUrl?: string
+}
+
 export async function configureAutopayIntegration(
   request: APIRequestContext,
   token: string,
   scope: AutopayScope,
+  overrides: AutopayCredentialOverrides = {},
 ): Promise<void> {
   const credentialsResponse = await apiRequest(
     request,
@@ -304,7 +310,7 @@ export async function configureAutopayIntegration(
           serviceId: AUTOPAY_FIXTURE_SERVICE_ID,
           sharedKey: AUTOPAY_FIXTURE_SHARED_KEY,
           hashAlgorithm: 'sha256',
-          gatewayUrl: AUTOPAY_FIXTURE_GATEWAY_URL,
+          gatewayUrl: overrides.gatewayUrl ?? AUTOPAY_FIXTURE_GATEWAY_URL,
         },
       },
     },
@@ -343,12 +349,18 @@ async function createPaymentSessionFixture(
   }
 }
 
+export type AutopayReturnTargets = {
+  successUrl?: string
+  cancelUrl?: string
+}
+
 /** A hosted Autopay session: no provider call is made, the transaction starts `pending`. */
 export async function createAutopaySession(
   request: APIRequestContext,
   token: string,
   scope: AutopayScope,
   amount: number,
+  returnTargets: AutopayReturnTargets = {},
 ): Promise<PaymentSessionFixture> {
   return createPaymentSessionFixture(request, token, scope, {
     providerKey: AUTOPAY_PROVIDER_KEY,
@@ -356,6 +368,7 @@ export async function createAutopaySession(
     currencyCode: 'PLN',
     description: `TC-AUTOPAY reconciliation ${Date.now()}`,
     metadata: { customerEmail: 'qa-autopay@example.com' },
+    ...returnTargets,
   })
 }
 

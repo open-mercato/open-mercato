@@ -99,6 +99,16 @@ test.describe('TC-PORTAL-013: portal authentication uses persisted scope', () =>
         const headers = portalCookieHeaders(session)
         expect((await request.get('/api/customer_accounts/portal/profile', { headers })).status()).toBe(200)
         expect((await request.get(profilePath, { headers, maxRedirects: 0 })).status()).toBe(200)
+        for (const duplicateCookie of [
+          `customer_auth_token=invalid; ${session.cookieHeader}`,
+          `${session.cookieHeader}; customer_auth_token=invalid`,
+        ]) {
+          const duplicateHeaders = { Cookie: duplicateCookie }
+          expect((await request.get('/api/customer_accounts/portal/profile', { headers: duplicateHeaders })).status()).toBe(401)
+          const duplicatePage = await request.get(profilePath, { headers: duplicateHeaders, maxRedirects: 0 })
+          expect([302, 303, 307, 308]).toContain(duplicatePage.status())
+          expect(duplicatePage.headers().location).toContain('/portal/login')
+        }
 
         if (changedScope === 'tenant') {
           alternateTenantId = randomUUID()

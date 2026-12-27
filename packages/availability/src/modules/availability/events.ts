@@ -7,6 +7,7 @@ const events = [
   { id: 'availability.reservation.created', label: 'Availability Reservation Created', entity: 'reservation', category: 'lifecycle' },
   { id: 'availability.reservation.released', label: 'Availability Reservation Released', entity: 'reservation', category: 'lifecycle' },
   { id: 'availability.reservation.committed', label: 'Availability Reservation Committed', entity: 'reservation', category: 'lifecycle' },
+  { id: 'availability.reservation.expired', label: 'Availability Reservation Expired', entity: 'reservation', category: 'lifecycle' },
   { id: 'availability.shortfall.detected', label: 'Availability Shortfall Detected', entity: 'reservation', category: 'lifecycle' },
 ] as const
 

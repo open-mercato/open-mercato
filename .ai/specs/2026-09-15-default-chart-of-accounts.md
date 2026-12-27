@@ -595,6 +595,13 @@ established for this situation (see File Manifest). Gated by
 `ledger.accounts.manage`, matching the route's own
 `metadata.POST.requireFeatures`.
 
+The chart import uses the account creation idempotency protocol. Obtain the
+epoch, issue date and requirement flag from `GET /api/ledger/idempotency`.
+Send an `Idempotency-Key` for each import intent and retain it across retries,
+including a page reload after a lost response. In scopes requiring keys,
+a missing key returns 428. A matching replay returns the original counts.
+A new attempt on an occupied chart still returns 409.
+
 **Request**: `POST`, no body. Organization/tenant scope comes from the
 caller's own session (`om_selected_org` cookie / JWT claims), same as
 every other route in this module.
@@ -1149,6 +1156,10 @@ nothing to add to §2.
 Updated through four rounds of external review (see Changelog).
 
 ## Changelog
+
+### 2026-12-26
+
+- #14395 stores the import receipt in the same transaction as the chart and reuses the pending key on retry.
 
 ### 2026-12-08 — integration spec renumbered to TC-GL-016
 

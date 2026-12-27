@@ -155,6 +155,7 @@
   "portal.verify.submit": "Zweryfikuj adres e-mail i ustaw hasło",
   "portal.verify.success.description": "Twój adres e-mail został zweryfikowany. Możesz teraz zalogować się do portalu.",
   "portal.verify.success.loginLink": "Zaloguj się",
+  "portal.verify.success.passwordNotSet": "Nie ustawiono nowego hasła. Skorzystaj z dotychczasowej metody logowania lub zresetuj hasło.",
   "portal.verify.success.title": "Adres e-mail zweryfikowany",
   "portal.verify.title": "Zweryfikuj adres e-mail"
 }

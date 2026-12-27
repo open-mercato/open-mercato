@@ -6,9 +6,11 @@ import {
   setUserAclVisibility,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
+  createCustomerCompanyFixture,
   createCustomerRoleFixture,
   createCustomerUserFixture,
   customerTestPassword,
+  deleteCustomerCompanyFixture,
   deleteCustomerRoleFixture,
   deleteCustomerUserFixture,
   portalLogin,
@@ -25,10 +27,12 @@ test('customer user detail shows write controls only to staff who can manage acc
   const tenantId = expectId(adminScope.tenantId, 'fixture admin should have a tenant')
   const viewerEmail = `qa-customer-viewer-${uniqueSuffix()}@test.local`
   const viewerPassword = customerTestPassword()
+  const companyDisplayName = `QA Portal Linked Co ${uniqueSuffix()}`
   const writeActions = ['Save Changes', 'Delete', 'Reset Password', 'Send Reset Link', 'Revoke']
 
   let viewerId: string | null = null
   let customerId: string | null = null
+  let companyId: string | null = null
   let roleId: string | null = null
 
   try {
@@ -46,7 +50,11 @@ test('customer user detail shows write controls only to staff who can manage acc
     const viewerToken = await getAuthToken(request, viewerEmail, viewerPassword)
     const role = await createCustomerRoleFixture(request, adminToken)
     roleId = role.id
-    const customer = await createCustomerUserFixture(request, adminToken, { roleIds: [role.id] })
+    companyId = await createCustomerCompanyFixture(request, adminToken, companyDisplayName)
+    const customer = await createCustomerUserFixture(request, adminToken, {
+      roleIds: [role.id],
+      customerEntityId: companyId,
+    })
     customerId = customer.id
     await portalLogin(request, { email: customer.email, password: customer.password, tenantId })
 
@@ -55,8 +63,21 @@ test('customer user detail shows write controls only to staff who can manage acc
     const active = page.getByRole('switch', { name: 'Active', exact: true })
     const roleButton = page.getByRole('button', { name: role.name, exact: true })
 
+    const disallowedCustomerRequests: string[] = []
+    const trackDisallowedRequests = (req: { url: () => string }) => {
+      const url = req.url()
+      if (url.includes('/api/customers/companies/') || url.includes('/api/customers/people/')) {
+        disallowedCustomerRequests.push(url)
+      }
+    }
+
     await page.context().addCookies([{ name: 'auth_token', value: viewerToken, url: appUrl }])
+    page.on('request', trackDisallowedRequests)
+    const viewerNavLoaded = page.waitForResponse(
+      (res) => res.url().includes('/api/auth/admin/nav') && res.status() === 200,
+    )
     await page.goto(detailPath)
+    await viewerNavLoaded
     await expect(displayName).toHaveValue(customer.displayName)
     await expect(displayName).toHaveJSProperty('readOnly', true)
     await expect(active).toBeDisabled()
@@ -68,6 +89,10 @@ test('customer user detail shows write controls only to staff who can manage acc
     }
     await expect(page.getByPlaceholder('Search people by name...')).toHaveCount(0)
     await expect(page.getByPlaceholder('Search companies by name...')).toHaveCount(0)
+    await expect(page.getByRole('link', { name: companyId, exact: true })).toBeVisible()
+    await expect(page.getByText('Access denied', { exact: false })).toHaveCount(0)
+    expect(disallowedCustomerRequests).toEqual([])
+    page.off('request', trackDisallowedRequests)
 
     await page.context().clearCookies()
     await page.context().addCookies([{ name: 'auth_token', value: adminToken, url: appUrl }])
@@ -75,11 +100,13 @@ test('customer user detail shows write controls only to staff who can manage acc
     await expect(displayName).toBeEditable()
     await expect(active).toBeEnabled()
     await expect(roleButton).toBeEnabled()
+    await expect(page.getByRole('link', { name: companyDisplayName, exact: true })).toBeVisible()
     for (const name of writeActions) {
       await expect(page.getByRole('button', { name, exact: true })).toBeEnabled()
     }
   } finally {
     await deleteCustomerUserFixture(request, adminToken, customerId)
+    await deleteCustomerCompanyFixture(request, adminToken, companyId)
     await deleteCustomerRoleFixture(request, adminToken, roleId)
     await deleteUserIfExists(request, superadminToken, viewerId)
   }

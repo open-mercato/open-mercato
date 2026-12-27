@@ -124,11 +124,11 @@ OM_INTEGRATION_STORAGE_S3_BUCKET=my-mercato-bucket
 
 `OM_ENABLE_STORAGE_S3=true` is the module-enablement gate: without it the `storage_s3` module is not registered in `enabledModules` and the rest of the `OM_INTEGRATION_STORAGE_S3_*` block is ignored. The two layers are intentionally separate so you can preview the integration card in the UI without preconfiguring credentials.
 
-On new tenant setup the module reads `OM_INTEGRATION_STORAGE_S3_*` and pre-populates the Integration Marketplace credentials so no manual configuration step is needed. Setup failures (for example a partial env block) are surfaced through the **Integrations → Logs** UI under the `storage_s3` filter, so operators can see them alongside other integration activity.
+On operator initialization (`yarn initialize`, or `yarn mercato seed:defaults` for tenants explicitly listed in `OM_INTEGRATION_PRESET_TENANTS`), the module reads `OM_INTEGRATION_STORAGE_S3_*` inside `applyIntegrationPresets` and pre-populates the Integration Marketplace credentials so no manual configuration step is needed. Self-service onboarding tenants never receive deployment env presets. Setup failures (for example a partial env block) are surfaced through the **Integrations → Logs** UI under the `storage_s3` filter, so operators can see them alongside other integration activity.
 
 ### Preconfigure existing tenants from the CLI
 
-`onTenantCreated` only runs once per tenant. If you upgrade an existing deployment after setting the `OM_INTEGRATION_STORAGE_S3_*` block, rerun the provider CLI to apply the preset to a tenant that was provisioned before the variables were available:
+`applyIntegrationPresets` only runs automatically for the tenant created by `yarn initialize` or tenants listed in `OM_INTEGRATION_PRESET_TENANTS`. If you upgrade an existing deployment after setting the `OM_INTEGRATION_STORAGE_S3_*` block, rerun the provider CLI to apply the preset to a chosen tenant:
 
 ```bash
 yarn mercato storage_s3 configure-from-env --tenant <tenantId> --org <organizationId>
@@ -151,6 +151,10 @@ yarn mercato storage_s3 configure-from-env \
 ```
 
 ### Apply to every tenant from a deploy hook (`--all-tenants`)
+
+:::caution Single-operator / trusted-tenant deployments only
+Do **not** run `--all-tenants` on instances with `SELF_SERVICE_ONBOARDING_ENABLED=true` or untrusted tenants — it writes the operator's S3 credentials into every active organization. Use `--tenant <tenantId> --org <organizationId>` or `OM_INTEGRATION_PRESET_TENANTS` instead.
+:::
 
 For unattended deploys — Dokploy, Coolify, Kamal, plain `docker run`, etc. — you usually do not want to track tenant and organization UUIDs in your deploy configuration. Use `--all-tenants` instead: the CLI iterates every active organization in the database and applies the preset to each `(tenantId, organizationId)` pair.
 
@@ -214,7 +218,8 @@ All keys passed to these endpoints must be scoped to the authenticated tenant's 
 | ------ | ---- | ----------- |
 | `POST` | `/api/storage-providers/s3/upload` | Upload a file (multipart/form-data) |
 | `GET` | `/api/storage-providers/s3/download?key=…` | Download a file by S3 key |
-| `POST` | `/api/storage-providers/s3/signed-url` | Generate a pre-signed upload or download URL |
+| `POST` | `/api/storage-providers/s3/signed-url` | Generate a provider-signed download URL or a one-time application upload proxy URL |
+| `PUT` | `/api/storage-providers/s3/signed-upload/[token]` | Upload bytes to a one-time upload proxy URL returned for `operation: "upload"` (no session auth; bound to token) |
 | `DELETE` | `/api/storage-providers/s3/delete` | Delete a file by S3 key |
 | `GET` | `/api/storage-providers/s3/list?prefix=…` | List files by prefix (auto-scoped to tenant) |
 
@@ -252,6 +257,90 @@ Response:
 {
   "url": "https://my-bucket.s3.amazonaws.com/uploads/...?X-Amz-Signature=...",
   "expiresAt": "2026-04-28T14:00:00.000Z"
+}
+```
+
+### Signed-upload proxy URLs vs. provider-signed download URLs
+
+Download and upload URLs intentionally use different targets so tenant storage quotas and upload security checks cannot be bypassed by writing directly to the bucket:
+
+| Caller | `operation: "download"` | `operation: "upload"` |
+| ------ | ----------------------- | --------------------- |
+| `StorageService.getSignedUrl(...)` (DI / server) | **Absolute provider-signed URL** (for example `https://my-bucket.s3.amazonaws.com/...`) | **Application-relative one-time proxy route**: `/api/storage-providers/s3/signed-upload/<token>` (returned with `reservationId`) |
+| `POST /api/storage-providers/s3/signed-url` (HTTP) | **Absolute provider-signed URL** | **Application-origin one-time proxy URL**: `<app-origin>/api/storage-providers/s3/signed-upload/<token>` (resolved against `req.url`, returned with `reservationId`) |
+
+Sending the upload through the one-time proxy lets Open Mercato atomically claim the quota reservation, enforce the reserved `size` upper bound (`413`), block dangerous executable extensions and active-content MIME types (`400`), commit the actual stored byte count, and invalidate the token (`410` on reuse or expiry).
+
+#### Upgrade guidance for consumers assuming an absolute provider URL
+
+If a programmatic consumer previously treated every URL returned by `StorageService.getSignedUrl` as an absolute S3 URL:
+
+1. **Resolve relative upload paths before passing to `new URL(...)` or Node `fetch(...)`.** `StorageService.getSignedUrl({ operation: 'upload', ... })` returns a path starting with `/api/storage-providers/s3/signed-upload/...`, which throws `ERR_INVALID_URL` in Node `fetch()` and `new URL(url)` without a base origin. Always resolve with a base URL (`new URL(url, appBaseUrl)` on the server, or `new URL(url, window.location.origin)` in the browser) — that handles both relative proxy paths and absolute URLs safely.
+2. **Do not assume a direct S3 host or S3-specific CORS/headers.** The upload `PUT` targets your Open Mercato application origin, not `*.s3.amazonaws.com`. The token in the path authorizes the single upload; do not attach unrelated third-party headers or retry a consumed token (`410`).
+3. **Prefer `storageService.upload(...)` for in-process server uploads.** Server code that already holds the bytes in memory does not need an HTTP round-trip through the signed-upload proxy.
+
+#### Browser caller example
+
+Browsers accept both the relative proxy path from `StorageService.getSignedUrl` and the application-origin URL returned by `POST /api/storage-providers/s3/signed-url`:
+
+```ts
+// 1. Request a one-time upload URL (browser calls your API route or /api/storage-providers/s3/signed-url)
+const signedRes = await fetch('/api/storage-providers/s3/signed-url', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    key: `uploads/org_${orgId}/tenant_${tenantId}/${file.name}`,
+    operation: 'upload',
+    contentType: file.type || 'application/octet-stream',
+    size: file.size,
+    expiresIn: 900,
+  }),
+})
+if (!signedRes.ok) throw new Error(`Failed to mint upload URL (${signedRes.status})`)
+const { url } = (await signedRes.json()) as { url: string; expiresAt: string; reservationId?: string }
+
+// 2. Resolve safely whether `url` is relative (/api/...) or already absolute
+const uploadTarget = new URL(url, window.location.origin).toString()
+
+// 3. PUT the raw file bytes to the one-time upload proxy (no extra Authorization header needed)
+const putRes = await fetch(uploadTarget, {
+  method: 'PUT',
+  headers: { 'Content-Type': file.type || 'application/octet-stream' },
+  body: file,
+})
+if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`)
+```
+
+#### Server / Node caller example
+
+Server callers invoking `StorageService.getSignedUrl({ operation: 'upload', ... })` receive a relative path (`/api/storage-providers/s3/signed-upload/<token>`). Resolve it against your configured application base URL (`APP_URL` or `NEXT_PUBLIC_APP_URL`) before handing it to an external client or calling `fetch`:
+
+```ts
+const appBaseUrl = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL
+if (!appBaseUrl) {
+  throw new Error('APP_URL (or NEXT_PUBLIC_APP_URL) is required to resolve relative upload proxy URLs')
+}
+
+const { url, expiresAt, reservationId } = await storageService.getSignedUrl({
+  key: `uploads/org_${orgId}/tenant_${tenantId}/report.pdf`,
+  operation: 'upload',
+  contentType: 'application/pdf',
+  size: fileBuffer.byteLength,
+  expiresIn: 900,
+  scope: { tenantId, organizationId: orgId },
+})
+
+// `url` is `/api/storage-providers/s3/signed-upload/<token>` for uploads;
+// `new URL(url, appBaseUrl)` produces an absolute URL and also preserves absolute download URLs unchanged.
+const absoluteUploadUrl = new URL(url, appBaseUrl).toString()
+
+const putRes = await fetch(absoluteUploadUrl, {
+  method: 'PUT',
+  headers: { 'Content-Type': 'application/pdf' },
+  body: fileBuffer,
+})
+if (!putRes.ok) {
+  throw new Error(`Upload failed (${putRes.status}) for reservation ${reservationId ?? 'none'} (expires ${expiresAt.toISOString()})`)
 }
 ```
 

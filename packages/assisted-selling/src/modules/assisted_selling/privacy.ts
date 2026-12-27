@@ -19,7 +19,7 @@ export const privacy: PrivacyModuleDeclaration = {
       handler: 'assistedSellingPrivacyHandler',
       eraseMode: 'delete',
       erasePhase: 'dependant',
-      capabilities: ['export'],
+      capabilities: ['export', 'erase'],
     },
   ],
   exemptTables: {

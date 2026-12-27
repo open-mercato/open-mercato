@@ -21,6 +21,7 @@ import {
   Message,
   MessageAccessToken,
   MessageConfirmation,
+  MessageExternalParticipant,
   MessageObject,
   MessageRecipient,
   MessageChannelInboxState,
@@ -211,6 +212,7 @@ type ResolvedMessageRecords = {
   accessTokens: MessageAccessToken[]
   confirmations: MessageConfirmation[]
   objects: MessageObject[]
+  externalParticipants: MessageExternalParticipant[]
 }
 
 export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler {
@@ -226,6 +228,7 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
       accessTokens: [],
       confirmations: [],
       objects: [],
+      externalParticipants: [],
     }
     if (!request.scope.tenantId) return empty
 
@@ -294,6 +297,17 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
       ? await findExternalMessagesByEmails(targetEm, request.scope, emails)
       : []
 
+    const participantHashes = Array.from(new Set(emails.flatMap((email) => lookupHashCandidates(email))))
+    const externalParticipants = participantHashes.length > 0
+      ? await findWithDecryption(
+          targetEm,
+          MessageExternalParticipant,
+          { ...base, emailHash: { $in: participantHashes } },
+          { orderBy: { createdAt: 'asc' } },
+          decryptScope,
+        )
+      : []
+
     return {
       sentMessages,
       externalMessages,
@@ -302,6 +316,7 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
       accessTokens,
       confirmations,
       objects,
+      externalParticipants,
     }
   }
 
@@ -373,6 +388,7 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
         ...(records.objects.length > 0 ? [{ key: 'message_objects', records: records.objects.length }] : []),
         ...(records.confirmations.length > 0 ? [{ key: 'message_confirmations', records: records.confirmations.length }] : []),
         ...(records.accessTokens.length > 0 ? [{ key: 'message_access_tokens', records: records.accessTokens.length }] : []),
+        ...(records.externalParticipants.length > 0 ? [{ key: 'message_external_participants', records: records.externalParticipants.length }] : []),
       ]
 
       return { sections, files: 0 }
@@ -458,6 +474,22 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
         })
       }
 
+      if (records.externalParticipants.length > 0) {
+        sections.push({
+          key: 'message_external_participants',
+          records: records.externalParticipants.map((row) => ({
+            id: row.id,
+            messageId: row.messageId,
+            role: row.role,
+            email: row.email,
+            name: row.name ?? null,
+            deliveryStatus: row.deliveryStatus ?? null,
+            sentAt: toIso(row.sentAt),
+            createdAt: toIso(row.createdAt),
+          })),
+        })
+      }
+
       return { sections }
     },
 
@@ -537,6 +569,15 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
           touched.push(ref)
           deletedRefs.push(ref)
         }
+        for (const row of records.externalParticipants) {
+          const ref: PrivacyRecordRef = {
+            entityType: 'messages:message_external_participant',
+            recordId: row.id,
+            organizationId: row.organizationId ?? orgId,
+          }
+          touched.push(ref)
+          deletedRefs.push(ref)
+        }
         for (const msg of records.externalMessages) {
           const ref: PrivacyRecordRef = {
             entityType: 'messages:message',
@@ -557,7 +598,7 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
         }
 
         const deletedCount =
-          records.recipients.length + records.channelStates.length + records.accessTokens.length + records.confirmations.length
+          records.recipients.length + records.channelStates.length + records.accessTokens.length + records.confirmations.length + records.externalParticipants.length
         const anonymizedCount = records.externalMessages.length + objectsWithSnapshot.length
 
         const tableBreakdown: PrivacyEraseTableBreakdown[] = [
@@ -566,6 +607,7 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
           ...(records.channelStates.length > 0 ? [{ table: 'message_channel_inbox_states', action: 'delete' as const, count: records.channelStates.length }] : []),
           ...(records.accessTokens.length > 0 ? [{ table: 'message_access_tokens', action: 'delete' as const, count: records.accessTokens.length }] : []),
           ...(records.confirmations.length > 0 ? [{ table: 'message_confirmations', action: 'delete' as const, count: records.confirmations.length }] : []),
+          ...(records.externalParticipants.length > 0 ? [{ table: 'message_external_participants', action: 'delete' as const, count: records.externalParticipants.length }] : []),
           ...(records.externalMessages.length > 0 ? [{ table: 'messages', action: 'anonymize' as const, count: records.externalMessages.length }] : []),
           ...(objectsWithSnapshot.length > 0 ? [{ table: 'message_objects', action: 'anonymize' as const, count: objectsWithSnapshot.length }] : []),
         ]
@@ -603,6 +645,12 @@ export function createMessagesPrivacyHandler(em: EntityManager): PrivacyHandler 
         if (records.confirmations.length > 0) {
           await ownerEm.nativeDelete(MessageConfirmation, {
             id: { $in: records.confirmations.map((c) => c.id) },
+          })
+        }
+
+        if (records.externalParticipants.length > 0) {
+          await ownerEm.nativeDelete(MessageExternalParticipant, {
+            id: { $in: records.externalParticipants.map((row) => row.id) },
           })
         }
 

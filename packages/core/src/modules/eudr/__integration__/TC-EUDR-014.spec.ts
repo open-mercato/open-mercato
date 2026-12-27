@@ -1,3 +1,4 @@
+import { supportFiling } from './filingFixtures'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -6,7 +7,7 @@ import { deleteUserAclInDb, setUserAclInDb, withClient } from '@open-mercato/cor
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['eudr'],
+  dependsOnModules: ['attachments', 'eudr'],
 }
 
 const STATEMENTS_PATH = '/api/eudr/statements'
@@ -42,16 +43,17 @@ async function createStatement(
   return expectId(body?.id, 'Statement create response should include id')
 }
 
-async function submitViaSmeTraderPath(
+async function submitOperator(
   request: APIRequestContext,
   token: string,
   id: string,
 ): Promise<void> {
+  await supportFiling(request, token, id, 'cocoa')
   const response = await apiRequest(request, 'PUT', STATEMENTS_PATH, {
     token,
     data: { id, status: 'submitted' },
   })
-  expect(response.status(), `sme-trader submit failed: ${response.status()}`).toBe(200)
+  expect(response.status(), `operator submit failed: ${response.status()}`).toBe(200)
 }
 
 async function makeAvailableAndWithdraw(
@@ -133,9 +135,9 @@ test.describe('TC-EUDR-014: annual due-diligence report', () => {
     const currentYear = new Date().getUTCFullYear()
     const priorYear = currentYear - 1
     const maliciousUnit = '=SUM(A1:B2)'
-    const smeBase = {
+    const operatorBase = {
       commodity: 'cocoa' as const,
-      actorRole: 'sme_trader',
+      actorRole: 'operator', activityType: 'import',
       referencedStatements: [{ referenceNumber: `UPSTREAM${stamp.replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}` }],
     }
     let draftId: string | null = null
@@ -157,37 +159,40 @@ test.describe('TC-EUDR-014: annual due-diligence report', () => {
         commodity: 'cocoa',
       })
       submittedAId = await createStatement(request, token, {
-        ...smeBase,
+        ...operatorBase,
         title: `TC-EUDR-014 A ${stamp}`,
         quantityKg: 100,
         supplementaryUnit: 'M3',
         supplementaryQuantity: 1.25,
       })
       submittedBId = await createStatement(request, token, {
-        ...smeBase,
+        ...operatorBase,
         title: `TC-EUDR-014 B ${stamp}`,
         quantityKg: 50,
         supplementaryUnit: maliciousUnit,
         supplementaryQuantity: 2,
       })
       withdrawnId = await createStatement(request, token, {
-        ...smeBase,
+        ...operatorBase,
         title: `TC-EUDR-014 Withdrawn ${stamp}`,
         quantityKg: 25,
       })
       priorYearId = await createStatement(request, token, {
-        ...smeBase,
+        ...operatorBase,
         title: `TC-EUDR-014 Prior ${stamp}`,
         quantityKg: 10,
       })
-      await submitViaSmeTraderPath(request, token, submittedAId)
-      await submitViaSmeTraderPath(request, token, submittedBId)
-      await submitViaSmeTraderPath(request, token, withdrawnId)
+      await submitOperator(request, token, submittedAId)
+      await submitOperator(request, token, submittedBId)
+      await submitOperator(request, token, withdrawnId)
       const withdrawnReference = `TC14W${stamp.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}`.toUpperCase()
       await makeAvailableAndWithdraw(request, token, withdrawnId, withdrawnReference)
-      await submitViaSmeTraderPath(request, token, priorYearId)
+      await submitOperator(request, token, priorYearId)
       await backdateSubmittedAt(priorYearId, `${priorYear}-06-15T12:00:00.000Z`)
 
+      const filedResponse = await apiRequest(request, 'GET', `${ANNUAL_PATH}?year=${currentYear}`, { token })
+      expect(filedResponse.status()).toBe(200)
+      const filed = await readJsonSafe<AnnualReport>(filedResponse)
       const riskResponse = await apiRequest(request, 'POST', RISK_PATH, {
         token,
         data: { statementId: submittedAId, criteria: {}, conclusion: 'non_negligible' },
@@ -228,11 +233,10 @@ test.describe('TC-EUDR-014: annual due-diligence report', () => {
       expect(
         supplementaryQuantities.find((entry) => entry.unit === maliciousUnit.toUpperCase())?.quantity,
       ).toBe('2.000')
-      const riskBlock = current?.risk as { nonNegligible?: number } | undefined
-      expect(riskBlock, 'risk block present for a full-feature caller').toBeTruthy()
-      expect(riskBlock?.nonNegligible ?? 0, 'latest non-negligible assessment counted').toBeGreaterThanOrEqual(1)
-      const mitigationBlock = current?.mitigation as { total?: number; completed?: number } | undefined
-      expect(mitigationBlock?.completed ?? 0, 'completed mitigation counted').toBeGreaterThanOrEqual(1)
+      const riskBlock = current?.risk as { negligible?: number } | undefined
+      expect(riskBlock?.negligible ?? 0, 'filed decisions survive a later assessment').toBeGreaterThanOrEqual(2)
+      expect(current?.risk).toEqual(filed?.risk)
+      expect(current?.mitigation).toEqual(filed?.mitigation)
 
       const priorResponse = await apiRequest(request, 'GET', `${ANNUAL_PATH}?year=${priorYear}`, { token })
       expect(priorResponse.status()).toBe(200)
@@ -245,6 +249,10 @@ test.describe('TC-EUDR-014: annual due-diligence report', () => {
       expect(csvResponse.headers()['content-type'] ?? '').toContain('text/csv')
       const csv = await csvResponse.text()
       expect(csv.split('\n')[0]).toContain('commodity')
+      const cocoaRows = csv.split('\n').filter((row) => row.startsWith('cocoa,'))
+      expect(cocoaRows.length).toBeGreaterThanOrEqual(2)
+      expect(cocoaRows.reduce((n, row) => n + Number(row.split(',')[1]), 0)).toBe(cocoa?.count)
+      expect(cocoaRows.reduce((kg, row) => kg + Number(row.split(',')[2]), 0)).toBe(Number(cocoa?.quantityKg))
       expect(csv, 'formula-shaped unit must be neutralized with a leading apostrophe').toContain("'=SUM")
       expect(csv, 'raw formula cell must not appear unneutralized').not.toMatch(/(^|,)"?=SUM/m)
 
@@ -309,11 +317,11 @@ test.describe('TC-EUDR-014: annual due-diligence report', () => {
       ).toBeUndefined()
 
       availableElapsedId = await createStatement(request, token, {
-        ...smeBase,
+        ...operatorBase,
         title: `TC-EUDR-014 Elapsed ${stamp}`,
         quantityKg: 5,
       })
-      await submitViaSmeTraderPath(request, token, availableElapsedId)
+      await submitOperator(request, token, availableElapsedId)
       const elapsedReference = `TC14EL${stamp.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}`.toUpperCase()
       await makeAvailable(request, token, availableElapsedId, elapsedReference)
       await setReferenceIssuedAt(availableElapsedId, new Date(Date.now() - 73 * 60 * 60 * 1000).toISOString())
@@ -326,11 +334,11 @@ test.describe('TC-EUDR-014: annual due-diligence report', () => {
       expect(elapsedReadBody?.items?.[0]?.id, 'blocked delete must leave the statement readable').toBe(availableElapsedId)
 
       upstreamDdsId = await createStatement(request, token, {
-        ...smeBase,
+        ...operatorBase,
         title: `TC-EUDR-014 Upstream ${stamp}`,
         quantityKg: 5,
       })
-      await submitViaSmeTraderPath(request, token, upstreamDdsId)
+      await submitOperator(request, token, upstreamDdsId)
       const upstreamReference = `TC14UP${stamp.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}`.toUpperCase()
       await makeAvailable(request, token, upstreamDdsId, upstreamReference)
       downstreamDdsId = await createStatement(request, token, {
@@ -348,9 +356,8 @@ test.describe('TC-EUDR-014: annual due-diligence report', () => {
       const unreferencedDelete = await apiRequest(request, 'DELETE', `${STATEMENTS_PATH}?id=${encodeURIComponent(upstreamDdsId)}`, { token })
       expect(
         unreferencedDelete.status(),
-        'an in-window, unreferenced available statement must remain deletable',
-      ).toBe(200)
-      upstreamDdsId = null
+        'the filed packet remains protected after downstream removal',
+      ).toBe(400)
     } finally {
       await deleteUserIfExists(request, token, noFeatureUserId)
       if (noFeatureUserId) await deleteUserAclInDb(noFeatureUserId)

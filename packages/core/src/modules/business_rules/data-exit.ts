@@ -7,6 +7,9 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  * exclusions, denyFields, or tenant-shared opt-in) and leaves operational
  * retention pruning of `rule_execution_logs` untouched.
  *
+ * Command history and replay payloads for rules, sets and memberships belong
+ * to the audit module and are outside the business rules export.
+ *
  * Scoping notes:
  * - `business_rules`, `rule_sets`, and `rule_set_members` are strictly scoped
  *   by non-null `tenant_id` and non-null `organization_id`.

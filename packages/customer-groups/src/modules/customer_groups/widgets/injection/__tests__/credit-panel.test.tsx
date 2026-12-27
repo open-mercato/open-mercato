@@ -2,10 +2,14 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall, apiCallOrThrow, readScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
+import {
+  registerCoreInjectionTables,
+  registerCoreInjectionWidgets,
+} from '@open-mercato/shared/modules/widgets/injection-loader'
 import { CreditPanelWidget } from '../credit-panel'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -22,12 +26,6 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() })
 jest.mock('remark-gfm', () => ({ __esModule: true, default: {} }))
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: jest.fn(), ConfirmDialogElement: null }),
-}))
-jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
-  __esModule: true,
-  InjectionSpot: () => null,
-  useInjectionWidgets: () => ({ widgets: [], loading: false, error: null }),
-  useInjectionSpotEvents: () => ({ triggerEvent: jest.fn() }),
 }))
 jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
   __esModule: true,
@@ -186,6 +184,52 @@ beforeEach(() => {
   jest.clearAllMocks()
   grantedFeatures.current = ['customer_groups.credit.view']
   enabledModules.current = ['customers']
+})
+
+describe('credit panel section integration', () => {
+  beforeEach(() => {
+    const widgetId = 'example.injection.credit-section'
+    registerCoreInjectionWidgets([{
+      moduleId: 'example',
+      key: 'example:credit-section',
+      widgetId,
+      source: 'app',
+      loader: async () => ({
+        metadata: { id: widgetId, title: 'Credit section', features: ['customer_groups.credit.view'] },
+        Widget: ({ context }: { context: { customerId: string } }) => (
+          <output data-testid="credit-section">{context.customerId}</output>
+        ),
+      }),
+    }])
+    registerCoreInjectionTables([{
+      moduleId: 'example',
+      table: { 'detail:customer_groups.credit:sections': [widgetId] },
+    }])
+  })
+
+  afterEach(() => {
+    cleanup()
+    registerCoreInjectionTables([])
+    registerCoreInjectionWidgets([])
+  })
+
+  it('mounts a registered section for the current customer only after their accounts load', async () => {
+    mockApi({})
+    const view = renderPanel()
+    expect(screen.queryByTestId('credit-section')).toBeNull()
+    expect(await screen.findByTestId('credit-section')).toHaveTextContent(COMPANY_ID)
+    mockApi({ accounts: { ok: true, status: 200, result: { items: [] } } })
+    view.rerender(<CreditPanelWidget context={{ resourceKind: 'customers.person', resourceId: PERSON_ID }} />)
+    expect(screen.queryByTestId('credit-section')).toBeNull()
+    expect(await screen.findByTestId('credit-section')).toHaveTextContent(PERSON_ID)
+  })
+
+  it.each([403, 500])('keeps sections unmounted after a %i response', async (status) => {
+    mockApi({ accounts: { ok: false, status, result: null } })
+    renderPanel()
+    await screen.findByText(status === 403 ? 'No access to credit accounts' : 'Failed to load the credit accounts.')
+    expect(screen.queryByTestId('credit-section')).toBeNull()
+  })
 })
 
 describe('CreditPanelWidget states', () => {

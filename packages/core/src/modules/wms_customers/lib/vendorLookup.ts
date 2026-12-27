@@ -13,7 +13,9 @@ export const wmsCustomerVendorLookup: WmsVendorLookup = {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         filters: { id: { $eq: vendorId } },
+        // Existence check only reads id on encrypted customer_entity; skip DEK lookups (#5845).
         fields: ['id'],
+        decryptEncryptedFields: false,
         page: { page: 1, pageSize: 1 },
       })
       if (!result.items[0]?.id) {

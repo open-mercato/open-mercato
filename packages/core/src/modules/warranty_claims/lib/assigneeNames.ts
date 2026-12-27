@@ -34,7 +34,7 @@ function toDisplayName(record: Record<string, unknown>): string | null {
   return readSafeDecryptedString(record.name) ?? readSafeDecryptedString(record.email)
 }
 
-function readOrganizationId(record: Record<string, unknown>): string | null {
+export function readOrganizationId(record: Record<string, unknown>): string | null {
   const hidden = (record as Record<PropertyKey, unknown>)[assigneeOrganizationId]
   if (typeof hidden === 'string' && hidden.length) return hidden
   const value = record.organizationId ?? record.organization_id

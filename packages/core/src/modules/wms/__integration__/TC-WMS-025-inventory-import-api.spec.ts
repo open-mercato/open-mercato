@@ -6,6 +6,7 @@ import {
   createVariantFixture,
 } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   getTokenScope,
   readJsonSafe,
@@ -383,6 +384,95 @@ test.describe('TC-WMS-025: Inventory CSV import API', () => {
       } finally {
         await restoreAdminAcl()
       }
+    }
+  })
+
+  test('queues a large import, reports per-row outcomes, and reuses an identical job', async ({ request }) => {
+    test.slow()
+    const token = await getAuthToken(request, 'admin')
+    const scope = getTokenScope(token)
+    const stamp = randomUUID().slice(0, 8)
+    const importBatchId = randomUUID()
+    const path = '/api/wms/inventory/import/apply'
+    const progressIds = new Set<string>()
+    let productId: string | null = null
+    let warehouseId: string | null = null
+    let locationId: string | null = null
+    let variantId: string | null = null
+    let other: Awaited<ReturnType<typeof createMinimalRoleUser>> | undefined
+
+    try {
+      productId = await createProductFixture(request, token, { title: `Import job ${stamp}`, sku: `IMPORT-${stamp}` })
+      variantId = await createVariantFixture(request, token, {
+        productId, name: `Import job variant ${stamp}`, sku: `IMPORT-V-${stamp}`,
+      })
+      warehouseId = await createCrudFixture(request, token, '/api/wms/warehouses', {
+        ...scope, name: `Import warehouse ${stamp}`, code: `IMPORT-W-${stamp}`, timezone: 'UTC', isActive: true,
+      })
+      locationId = await createCrudFixture(request, token, '/api/wms/locations', {
+        ...scope, warehouseId, code: `BIN-${stamp}`, type: 'bin', isActive: true,
+      })
+
+      const first = { rowNumber: 1, warehouseId, locationId, catalogVariantId: variantId, quantity: 3, delta: 3 }
+      const payload = {
+        ...scope,
+        importBatchId,
+        continueOnError: true,
+        rows: [first, ...Array.from({ length: 99 }, (_, index) => ({ ...first, rowNumber: index + 2, delta: 0, quantity: 0 }))],
+      }
+      const submit = async (data: typeof payload) => {
+        const response = await apiRequest(request, 'POST', `${path}?async=1`, { token, data })
+        expect(response.status()).toBe(202)
+        const body = await readJsonSafe<{ progressJobId?: string }>(response)
+        const id = body?.progressJobId
+        expect(id).toBeTruthy()
+        progressIds.add(id!)
+        return id!
+      }
+
+      const [id, simultaneous] = await Promise.all([submit(payload), submit(payload)])
+      expect(simultaneous).toBe(id)
+      const status = async (progressJobId: string) => {
+        const response = await apiRequest(request, 'GET', `${path}?progressJobId=${progressJobId}`, { token })
+        expect(response.status()).toBe(200)
+        return readJsonSafe<{ status?: string; processedCount?: number; result?: ImportApplyResponse }>(response)
+      }
+
+      await expect.poll(() => status(id), { timeout: 25_000 }).toMatchObject({
+        status: 'completed',
+        processedCount: 100,
+        result: { ok: true, summary: { applied: 1, skipped: 99, failed: 0 } },
+      })
+      expect(await submit(payload)).toBe(id)
+      const applied = await status(id)
+      const firstMovementId = applied?.result?.rows?.[0]?.movementId
+      expect(firstMovementId).toBeTruthy()
+      expect(toNumber((await fetchBalance(request, token, warehouseId, variantId))?.quantity_on_hand)).toBe(3)
+
+      other = await createMinimalRoleUser(request, { label: 'wms-import-job-reader', features: ['wms.import'] })
+      const hidden = await apiRequest(request, 'GET', `${path}?progressJobId=${id}`, { token: other.token })
+      expect(hidden.status()).toBe(404)
+
+      const edited = await submit({ ...payload, rows: [{ ...first, quantity: 4, delta: 4 }] })
+      expect(edited).not.toBe(id)
+      await expect.poll(() => status(edited), { timeout: 15_000 }).toMatchObject({
+        status: 'completed',
+        result: {
+          ok: false,
+          summary: { applied: 0, skipped: 0, failed: 1 },
+          rows: [{ rowNumber: 1, status: 'failed', error: 'import_row_replay_mismatch' }],
+        },
+      })
+      expect(toNumber((await fetchBalance(request, token, warehouseId, variantId))?.quantity_on_hand)).toBe(3)
+    } finally {
+      await other?.cleanup()
+      if (progressIds.size) {
+        await withClient((client) => client.query(
+          'delete from progress_jobs where id = any($1::uuid[]) and tenant_id = $2 and organization_id = $3 and job_type = $4 and status in ($5, $6, $7)',
+          [[...progressIds], scope.tenantId, scope.organizationId, 'wms.inventory.import', 'completed', 'failed', 'cancelled'],
+        ))
+      }
+      await deleteInventoryImportFixtures(request, token, { productId, warehouseId, locationId, variantId })
     }
   })
 

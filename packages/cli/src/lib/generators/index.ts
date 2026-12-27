@@ -8,6 +8,12 @@ export {
 } from './module-registry'
 export { generateModuleEntities, type ModuleEntitiesOptions } from './module-entities'
 export { generateModuleDi, type ModuleDiOptions } from './module-di'
+export {
+  generateModuleInstrumentation,
+  INSTRUMENTATION_HOOKS_CHECKSUM_FILE,
+  INSTRUMENTATION_HOOKS_GENERATED_FILE,
+  type ModuleInstrumentationOptions,
+} from './module-instrumentation'
 export { generateModulePackageSources, type ModulePackageSourcesOptions } from './module-package-sources'
 export { generateOpenApi, type GenerateOpenApiOptions } from './openapi'
 export { generateWebResearchAdapters, type WebResearchAdaptersOptions } from './web-research-adapters'

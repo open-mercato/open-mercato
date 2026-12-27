@@ -158,16 +158,19 @@ beforeEach(() => {
     if (entity === FormDistribution) return { id: DISTRIBUTION_ID, redirectUrl: null }
     return null
   })
+  const services = new Map<string, () => unknown>([
+    ['tenantEncryptionService', () => undefined],
+    ['commandBus', () => new CommandBus()],
+    ['formsSubmissionService', () => ({ start, submit, getActiveFormVersionByKey })],
+    ['formsPrefillResolver', () => ({ resolve: jest.fn(async () => ({})) })],
+    ['em', () => ({ findOne, find: jest.fn(async () => []) })],
+    ['formsDistributionService', () => ({ reserveResponseSlot: jest.fn(), markInvitationSubmitted: jest.fn() })],
+  ])
   createRequestContainer.mockResolvedValue({
+    hasRegistration: (name: string) => services.has(name),
     resolve: (name: string) => {
-      if (name === 'tenantEncryptionService') return undefined
-      if (name === 'commandBus') return new CommandBus()
-      if (name === 'formsSubmissionService') return { start, submit, getActiveFormVersionByKey }
-      if (name === 'formsPrefillResolver') return { resolve: jest.fn(async () => ({})) }
-      if (name === 'em') return { findOne, find: jest.fn(async () => []) }
-      if (name === 'formsDistributionService') {
-        return { reserveResponseSlot: jest.fn(), markInvitationSubmitted: jest.fn() }
-      }
+      const resolveService = services.get(name)
+      if (resolveService) return resolveService()
       throw new Error(`[internal] unexpected dependency ${name}`)
     },
   })

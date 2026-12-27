@@ -13,7 +13,11 @@ const tenantId = 'c7700000-0000-4000-8000-000000000001'
 const organizationId = 'c7700000-0000-4000-8000-000000000002'
 const id = 'c7700000-0000-4000-8000-000000000003'
 const mockQuery = jest.fn()
-const mockContainer = createContainer().register({ em: asValue({}), queryEngine: asValue({ query: mockQuery }) })
+const mockContainer = createContainer().register({
+  em: asValue({}),
+  queryEngine: asValue({ query: mockQuery }),
+  rbacService: asValue({ userHasAllFeatures: async () => false }),
+})
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({ sub: 'viewer', tenantId, orgId: organizationId }),

@@ -489,16 +489,18 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
     const after = await handler.captureAfter?.(input, result, ctx)
     const log = await handler.buildLog?.({ input, result, ctx, snapshots: { ...prepared, after } })
     expect(log?.changes).toEqual({ reason: { from: 'Committed before our update', to: 'Our update' } })
-    const commandPayload: unknown = JSON.parse(JSON.stringify(log?.payload))
-    expect(commandPayload).toMatchObject({
-      undo: {
-        before: { creditMemo: { reason: 'Committed before our update', updatedAt: BEFORE_UPDATED_AT } },
-        after: { creditMemo: { reason: 'Our update', updatedAt: AFTER_UPDATED_AT } },
-      },
+    expect(log?.payload).toBeUndefined()
+    const logEntry = JSON.parse(JSON.stringify({
+      snapshotBefore: log?.snapshotBefore,
+      snapshotAfter: log?.snapshotAfter,
+    }))
+    expect(logEntry).toMatchObject({
+      snapshotBefore: { creditMemo: { reason: 'Committed before our update', updatedAt: BEFORE_UPDATED_AT } },
+      snapshotAfter: { creditMemo: { reason: 'Our update', updatedAt: AFTER_UPDATED_AT } },
     })
 
     em.flush.mockClear()
-    await expect(handler.undo!({ input, ctx, logEntry: { commandPayload } })).rejects.toMatchObject({ status: 409 })
+    await expect(handler.undo!({ input, ctx, logEntry })).rejects.toMatchObject({ status: 409 })
     expect(current.reason).toBe('Committed after our update')
     expect(em.flush).not.toHaveBeenCalled()
     expect(em.rollback).toHaveBeenCalledTimes(1)

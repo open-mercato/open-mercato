@@ -291,6 +291,8 @@
   "forms.runner.actions.submitted": "Wysłano",
   "forms.runner.completion.download_pdf": "Pobierz kopię PDF",
   "forms.runner.completion.download_pdf_failed": "Nie udało się pobrać kopii PDF. Spróbuj ponownie.",
+  "forms.runner.completion.download_pdf_not_ready": "Kopia PDF nie jest jeszcze gotowa.",
+  "forms.runner.completion.download_pdf_unauthorized": "Twoja sesja dla tego formularza wygasła.",
   "forms.runner.completion.download_pdf_unavailable": "Dostępne po wdrożeniu funkcji migawki PDF.",
   "forms.runner.completion.redirecting": "Przekierowywanie…",
   "forms.runner.completion.return_home": "Powrót do strony głównej portalu",

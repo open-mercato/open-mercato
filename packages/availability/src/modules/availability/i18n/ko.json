@@ -40,6 +40,7 @@
   "availability.optionalRequires.catalog": "가용성 정책 및 확인 화면의 검색 가능한 상품 및 변형 선택기",
   "availability.optionalRequires.notifications": "주문이 확정 전에 예약 재고를 잃었을 때의 알림",
   "availability.optionalRequires.sales": "재고 손실 알림에서 해당 주문으로 연결되는 링크",
+  "availability.optionalRequires.scheduler": "중단된 체크아웃 재고 예약의 만료와 매시간 예약 불일치 점검",
   "availability.policies.create.title": "가용성 정책 생성",
   "availability.policies.edit.notFound": "가용성 정책을 찾을 수 없습니다",
   "availability.policies.edit.readOnly": "이 정책은 보기 전용입니다. 변경할 권한이 없습니다.",
@@ -112,5 +113,9 @@
   "availability.states.not_tracked": "추적 안 함",
   "availability.states.out_of_stock": "품절",
   "availability.states.preorder": "예약 주문",
+  "availability.upgradeActions.reservationSweepSchedules.cta": "재고 예약 정리 예약하기",
+  "availability.upgradeActions.reservationSweepSchedules.loading": "재고 예약 정리를 예약하는 중…",
+  "availability.upgradeActions.reservationSweepSchedules.message": "중단된 체크아웃의 재고 예약을 매분 해제하고 매시간 예약을 창고 예약과 대조하는 일정을 등록합니다.",
+  "availability.upgradeActions.reservationSweepSchedules.success": "재고 예약 정리가 예약되었습니다.",
   "notifications.categories.availability": "재고 가용성"
 }

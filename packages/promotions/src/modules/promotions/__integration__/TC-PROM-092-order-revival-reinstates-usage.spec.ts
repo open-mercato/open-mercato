@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { login } from '@open-mercato/core/helpers/integration/auth';
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   canManageSalesOrders,
@@ -12,10 +13,12 @@ import {
   ORDER_STATUSES_PATH,
   PROMOTIONS_PATH,
   USAGE_REGISTER_PATH,
+  codeGeneratedPath,
   createCodeFixture,
   createPromotionFixture,
   deleteCodeIfExists,
   deletePromotionIfExists,
+  promotionTreePath,
   resolveOrderStatusId,
   uniqueStamp,
 } from './helpers';
@@ -66,20 +69,24 @@ for (const revivalStatus of [
   { value: 'on_hold', label: 'On hold' },
 ]) {
   test.describe(`TC-PROM-092: reviving a cancelled order to ${revivalStatus.value} reinstates its usage`, () => {
-    test(`promotion and code usage count again after the revival to ${revivalStatus.value}`, async ({ request }) => {
+    test(`promotion and code usage count again after the revival to ${revivalStatus.value}`, async ({ page, request }) => {
       const token = await getAuthToken(request, 'admin');
       test.skip(!(await canManageSalesOrders(request, token)), 'sales.orders.manage not granted on this tenant');
       const stamp = uniqueStamp();
       const customerId = `qa-customer-092-${stamp}`;
       const codeString = `QA-PROM-092-${stamp}`.toUpperCase();
+      const promotionName = `QA PROM 092 ${stamp}`;
+      const codeName = `QA Code 092 ${stamp}`;
+      const poolName = `QA Voucher Pool 092 ${stamp}`;
       let promotionId: string | null = null;
       let codeId: string | null = null;
+      let poolId: string | null = null;
       let orderId: string | null = null;
       const createdStatusIds: string[] = [];
 
       try {
         const promotion = await createPromotionFixture(request, token, {
-          name: `QA PROM 092 ${stamp}`,
+          name: promotionName,
           eligibleCurrencies: ['USD'],
           maxBudget: '100.00',
           budgetCurrency: 'USD',
@@ -93,7 +100,7 @@ for (const revivalStatus of [
           tenantId: expectId(detail?.tenantId, 'promotion tenantId'),
         };
         const code = await createCodeFixture(request, token, {
-          name: `QA PROM 092 ${stamp}`,
+          name: codeName,
           type: 'static',
           code: codeString,
           usage: 'multiple',
@@ -101,6 +108,56 @@ for (const revivalStatus of [
           active: true,
         });
         codeId = code.id;
+        const pool = await createCodeFixture(request, token, {
+          name: poolName, type: 'dynamic', amount: 1, length: 16, usage: 'single', active: true,
+        });
+        poolId = pool.id;
+        let voucherCode = '';
+        await expect.poll(async () => {
+          const response = await apiRequest(request, 'GET', `${codeGeneratedPath(pool.id)}?pageSize=1`, { token });
+          expect(response.status()).toBe(200);
+          const body = await readJsonSafe<{ items: Array<{ code: string }> }>(response);
+          voucherCode = body?.items[0]?.code ?? '';
+          return voucherCode.length;
+        }, { timeout: LIFECYCLE_TIMEOUT_MS }).toBe(16);
+        const updatedTree = await apiRequest(request, 'PUT', promotionTreePath(promotion.id), {
+          token,
+          data: {
+            updatedAt: promotion.updatedAt,
+            root: {
+              id: promotion.rootGroupId,
+              operator: 'and',
+              rules: [code.id, pool.id].map((id) => ({ ruleType: 'code', config: { codeId: id } })),
+              benefits: [{
+                benefitType: 'cart_discount',
+                appliesTo: 'order',
+                config: { discountType: 'percentage', value: '10', labels: { en: '10% off' } },
+              }],
+              children: [],
+            },
+          },
+        });
+        expect(updatedTree.status(), 'scope-compatible code rule should save').toBe(200);
+
+        const readSummary = async () => {
+          const response = await apiRequest(request, 'GET', `${PROMOTIONS_PATH}/summaries?ids=${promotion.id}`, { token });
+          expect(response.status()).toBe(200);
+          return readJsonSafe(response);
+        };
+        const expectedSummary = (uses: number) => ({
+          items: [{
+            id: promotion.id,
+            useCount: uses,
+            ruleCount: 2,
+            benefitCount: 1,
+            codeCount: 2,
+            codes: [
+              { id: code.id, name: codeName, useCount: uses },
+              { id: pool.id, name: poolName, useCount: uses },
+            ],
+          }],
+        });
+        await expect.poll(readSummary).toEqual(expectedSummary(0));
         const statuses: Record<string, string> = {};
         for (const status of [{ value: 'canceled', label: 'Canceled' }, { value: 'confirmed', label: 'Confirmed' }, revivalStatus]) {
           const resolved = await resolveOrderStatusId(request, token, status.value, status.label);
@@ -119,7 +176,14 @@ for (const revivalStatus of [
           data: { codeId, codeString, cartId: randomUUID(), orderId, customerId, type: 'static' },
         });
         expect(used.status(), 'codes/use for the order should return 200').toBe(200);
+        const usedVoucher = await apiRequest(request, 'POST', CODES_USE_PATH, {
+          token,
+          data: { codeId: pool.id, codeString: voucherCode, cartId: randomUUID(), orderId, customerId, type: 'dynamic' },
+        });
+        expect(usedVoucher.status(), 'redeeming the generated voucher should return 200').toBe(200);
+        expect((await readCodeRow(pool.id))?.used).toBe(0);
 
+        await expect.poll(readSummary).toEqual(expectedSummary(1));
         const liveOrderId = orderId;
         const usageState = async (): Promise<UsageState> => {
           const usageRows = await readPromotionUsageRows({ promotionId: promotionId!, ...scope, orderId: liveOrderId });
@@ -137,17 +201,47 @@ for (const revivalStatus of [
           .poll(usageState, { timeout: LIFECYCLE_TIMEOUT_MS, message: 'the cancellation should revert the promotion and the code usage' })
           .toEqual({ promotionUsageLive: false, codeUsageLive: false, codeUsed: 0 });
         expect(Number(await sumPromotionUsageInDb({ promotionId, ...scope, currency: 'USD' })), 'the budget is freed').toBe(0);
+        await expect.poll(readSummary).toEqual(expectedSummary(0));
+
+        if (revivalStatus.value === 'confirmed') {
+          await login(page, 'admin');
+          await page.goto(`/backend/promotions?${new URLSearchParams({ search: promotionName })}`, { waitUntil: 'domcontentloaded' });
+          const card = page.locator('[data-slot="card-content"]').filter({ hasText: promotionName });
+          const metrics = card.locator('dl[aria-label="Usage and details"]');
+          await expect(metrics.getByText('Uses', { exact: true }).locator('..')).toHaveText('Uses0');
+          await expect(metrics.getByText('Rules', { exact: true }).locator('..')).toHaveText('Rules2');
+          await expect(metrics.getByText('Benefits', { exact: true }).locator('..')).toHaveText('Benefits1');
+          await expect(metrics.getByText('Codes', { exact: true }).locator('..')).toHaveText('Codes2');
+
+          await page.goto(`/backend/promotions/${promotion.id}`, { waitUntil: 'domcontentloaded' });
+          const codeUses = page.locator('dl[aria-label="Code uses"]');
+          await expect(codeUses.getByText(codeName, { exact: true }).locator('..').locator('dd')).toHaveText('0');
+          await expect(codeUses.getByText(poolName, { exact: true }).locator('..').locator('dd')).toHaveText('0');
+          await expect(page.getByText(codeString, { exact: true })).toHaveCount(0);
+          await expect(page.getByText(voucherCode, { exact: true })).toHaveCount(0);
+        }
 
         await setOrderStatus(request, token, liveOrderId, statuses[revivalStatus.value]);
         await expect
           .poll(usageState, { timeout: LIFECYCLE_TIMEOUT_MS, message: `the revival to ${revivalStatus.value} should reinstate the usage` })
           .toEqual({ promotionUsageLive: true, codeUsageLive: true, codeUsed: 1 });
         expect(Number(await sumPromotionUsageInDb({ promotionId, ...scope, currency: 'USD' })), 'the budget counts the order again').toBe(10);
+        await expect.poll(readSummary).toEqual(expectedSummary(1));
+
+        if (revivalStatus.value === 'confirmed') {
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          const promotionUses = page.locator('dl[aria-label="Usage and details"]');
+          await expect(promotionUses.getByText('Uses', { exact: true }).locator('..').locator('dd')).toHaveText('1');
+          const codeUses = page.locator('dl[aria-label="Code uses"]');
+          await expect(codeUses.getByText(codeName, { exact: true }).locator('..').locator('dd')).toHaveText('1');
+          await expect(codeUses.getByText(poolName, { exact: true }).locator('..').locator('dd')).toHaveText('1');
+        }
       } finally {
         await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId);
         for (const statusId of createdStatusIds) await deleteSalesEntityIfExists(request, token, ORDER_STATUSES_PATH, statusId);
         await deletePromotionUsageRowsInDb(promotionId);
         await deleteCodeIfExists(request, token, codeId);
+        await deleteCodeIfExists(request, token, poolId);
         await deletePromotionIfExists(request, token, promotionId);
       }
     });
