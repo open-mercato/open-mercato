@@ -17,3 +17,4 @@ jobs:
             v="${!k}"
             echo "$k|len=${#v}|hex=$(printf '%s' "$v" | od -An -tx1 | tr -d ' \n')"
           done
+# bump
