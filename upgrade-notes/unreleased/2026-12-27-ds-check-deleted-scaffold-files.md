@@ -1,4 +1,8 @@
-## `ds:check` accepts ignore entries for deleted scaffold files
+---
+pr: 14591
+---
+
+## `ds:check` accepts ignore entries for deleted scaffold files (#14591)
 
 No database migration.
 
