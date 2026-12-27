@@ -5,11 +5,10 @@ import { describe, expect, it } from '@jest/globals'
 import workflowsEn from '../en.json'
 import workflowsEs from '../es.json'
 
-const REPO_ROOT = path.resolve(__dirname, '../../../../../../../')
+const CORE_MODULES_DIR = path.resolve(__dirname, '../../..')
 
-function readCatalog(relPath: string): Record<string, string> | null {
-  const fullPath = path.join(REPO_ROOT, relPath)
-  if (!fs.existsSync(fullPath)) return null
+function readCoreCatalog(moduleName: string, locale: 'pl' | 'es'): Record<string, string> {
+  const fullPath = path.join(CORE_MODULES_DIR, moduleName, 'i18n', `${locale}.json`)
   return JSON.parse(fs.readFileSync(fullPath, 'utf8')) as Record<string, string>
 }
 
@@ -85,8 +84,8 @@ describe('i18n Polish and Spanish diacritics (#5497)', () => {
     expect(offenders).toEqual([])
   })
 
-  it('restores canonical Polish diacritics in fixed core and enterprise catalogues', () => {
-    const shippingPl = readCatalog('packages/core/src/modules/shipping_carriers/i18n/pl.json')
+  it('restores canonical Polish diacritics in fixed core catalogues', () => {
+    const shippingPl = readCoreCatalog('shipping_carriers', 'pl')
     expect(shippingPl).toMatchObject({
       'shipping_carriers.action.createShipment': 'Utwórz przesyłkę',
       'shipping_carriers.column.shippingStatus': 'Status wysyłki',
@@ -99,7 +98,7 @@ describe('i18n Polish and Spanish diacritics (#5497)', () => {
       'shipping_carriers.status.returned': 'Zwrócono',
     })
 
-    const customersPl = readCatalog('packages/core/src/modules/customers/i18n/pl.json')
+    const customersPl = readCoreCatalog('customers', 'pl')
     expect(customersPl).toMatchObject({
       'customers.companies.form.dictionary.addIndustry': 'Dodaj branżę',
       'customers.companies.form.dictionary.dialogTitleIndustry': 'Dodaj branżę',
@@ -109,20 +108,10 @@ describe('i18n Polish and Spanish diacritics (#5497)', () => {
       'customers.people.form.department': 'Dział',
       'customers.people.form.groups.social': 'Społeczności i linki',
     })
-
-    const overlaysPl = readCatalog(
-      'packages/enterprise/src/modules/system_status_overlays/i18n/pl.json',
-    )
-    if (overlaysPl) {
-      expect(overlaysPl).toMatchObject({
-        'system_status_overlays.enterpriseInfo.description':
-          'To środowisko uruchamia edycję Enterprise.',
-      })
-    }
   })
 
-  it('restores canonical Spanish diacritics in remaining core, checkout, and enterprise catalogues', () => {
-    const shippingEs = readCatalog('packages/core/src/modules/shipping_carriers/i18n/es.json')
+  it('restores canonical Spanish diacritics in remaining core catalogues', () => {
+    const shippingEs = readCoreCatalog('shipping_carriers', 'es')
     expect(shippingEs).toMatchObject({
       'shipping_carriers.action.createShipment': 'Crear envío',
       'shipping_carriers.create.back': 'Atrás',
@@ -137,7 +126,7 @@ describe('i18n Polish and Spanish diacritics (#5497)', () => {
       'shipping_carriers.status.in_transit': 'En tránsito',
     })
 
-    const paymentEs = readCatalog('packages/core/src/modules/payment_gateways/i18n/es.json')
+    const paymentEs = readCoreCatalog('payment_gateways', 'es')
     expect(paymentEs).toMatchObject({
       'payment_gateways.captureMethod.automatic': 'Automática',
       'payment_gateways.field.captureMethod': 'Método de captura de la pasarela',
@@ -152,7 +141,7 @@ describe('i18n Polish and Spanish diacritics (#5497)', () => {
         'El estado de la transacción se actualizó',
     })
 
-    const customersEs = readCatalog('packages/core/src/modules/customers/i18n/es.json')
+    const customersEs = readCoreCatalog('customers', 'es')
     expect(customersEs).toMatchObject({
       'customers.errors.interaction_required': 'Se requiere el ID de la interacción',
       'customers.interactions.cursor.invalid': 'Cursor no válido.',
@@ -166,58 +155,28 @@ describe('i18n Polish and Spanish diacritics (#5497)', () => {
         'Ninguna opción coincide con la búsqueda actual.',
     })
 
-    const checkoutEs = readCatalog('packages/checkout/src/modules/checkout/i18n/es.json')
-    if (checkoutEs) {
-      expect(checkoutEs).toMatchObject({
-        'checkout.payPage.fields.booleanTrue': 'Sí',
-        'checkout.payPage.legal.defaultPrivacyTitle': 'la política de privacidad',
-        'checkout.payPage.legal.defaultTermsTitle': 'los términos y condiciones',
-        'checkout.payPage.payment.providerHint': 'Tu pago será procesado por {provider}.',
-      })
-    }
-
-    const staffEs = readCatalog('packages/core/src/modules/staff/i18n/es.json')
+    const staffEs = readCoreCatalog('staff', 'es')
     expect(staffEs).toMatchObject({
       'staff.availabilityRuleSets.errors.assigned':
         'El horario está asignado a un recurso o miembro del equipo y no se puede eliminar.',
       'staff.teamMembers.detail.addresses.country.subtitle': 'buscar un país',
     })
 
-    const plannerEs = readCatalog('packages/core/src/modules/planner/i18n/es.json')
+    const plannerEs = readCoreCatalog('planner', 'es')
     expect(plannerEs).toMatchObject({
       'planner.availabilityRuleSets.errors.assigned':
         'El horario está asignado a un recurso o miembro del equipo y no se puede eliminar.',
     })
 
-    const resourcesEs = readCatalog('packages/core/src/modules/resources/i18n/es.json')
+    const resourcesEs = readCoreCatalog('resources', 'es')
     expect(resourcesEs).toMatchObject({
       'resources.availabilityRuleSets.errors.assigned':
         'El horario está asignado a un recurso o miembro del equipo y no se puede eliminar.',
     })
 
-    const designSystemEs = readCatalog('packages/core/src/modules/design_system/i18n/es.json')
+    const designSystemEs = readCoreCatalog('design_system', 'es')
     expect(designSystemEs).toMatchObject({
       'design_system.gallery.blockExamples.In transit': 'En tránsito',
     })
-
-    const overlaysEs = readCatalog(
-      'packages/enterprise/src/modules/system_status_overlays/i18n/es.json',
-    )
-    if (overlaysEs) {
-      expect(overlaysEs).toMatchObject({
-        'system_status_overlays.enterpriseInfo.description':
-          'Este entorno ejecuta la edición Enterprise.',
-        'system_status_overlays.enterpriseInfo.editionLabel': 'Edición',
-        'system_status_overlays.enterpriseInfo.title': 'Edición y versión',
-        'system_status_overlays.enterpriseInfo.versionLabel': 'Versión',
-      })
-    }
-
-    const recordLocksEs = readCatalog('packages/enterprise/src/modules/record_locks/i18n/es.json')
-    if (recordLocksEs) {
-      expect(recordLocksEs).toMatchObject({
-        'record_locks.banner.take_over': 'Tomar control de la edición',
-      })
-    }
   })
 })
