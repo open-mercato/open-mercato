@@ -11,6 +11,7 @@ import {
   resolveRateLimiterService,
   type RateLimiterContainer,
 } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { SubmissionServiceError, isSubmissionServiceError } from '../services/submission-service'
 import { DistributionServiceError, isDistributionServiceError } from '../services/distribution-service'
 import { readEmbedSettings } from '../lib/embed-frame-policy'
@@ -83,35 +84,48 @@ export type ResolveTrustedFormsClientIpOptions = {
   trustProxyDepth?: number
 }
 
+const IPV6_ZONE_ID_PATTERN = /^[A-Za-z0-9_.-]+$/
+
+function stripValidatedIpv6Zone(value: string): string | null {
+  const zoneIdx = value.indexOf('%')
+  if (zoneIdx < 0) return value
+  const zone = value.slice(zoneIdx + 1)
+  if (!zone || !IPV6_ZONE_ID_PATTERN.test(zone)) return null
+  return value.slice(0, zoneIdx)
+}
+
 function normalizeValidatedIp(raw: string | null | undefined): string | null {
   if (!raw) return null
   const trimmed = raw.trim()
   if (!trimmed) return null
 
+  if (trimmed.startsWith('[')) {
+    const closing = trimmed.indexOf(']')
+    if (closing <= 1) return null
+    const rest = trimmed.slice(closing + 1)
+    if (rest !== '' && !(/^:\d+$/.test(rest) && Number(rest.slice(1)) <= 65535)) {
+      return null
+    }
+    const inner = stripValidatedIpv6Zone(trimmed.slice(1, closing))
+    return inner && isIP(inner) === 6 ? inner : null
+  }
+
   let candidate = trimmed
-  if (candidate.startsWith('[')) {
-    const closing = candidate.indexOf(']')
-    if (closing > 1) {
-      const rest = candidate.slice(closing + 1)
-      if (rest === '' || (/^:\d+$/.test(rest) && Number(rest.slice(1)) <= 65535)) {
-        candidate = candidate.slice(1, closing)
-      }
+  const colonCount = candidate.split(':').length - 1
+  if (colonCount === 1) {
+    const colonIdx = candidate.indexOf(':')
+    const host = candidate.slice(0, colonIdx)
+    const port = candidate.slice(colonIdx + 1)
+    if (/^\d+$/.test(port) && Number(port) <= 65535 && isIP(host) === 4) {
+      return host
     }
-  } else {
-    const colonCount = candidate.split(':').length - 1
-    if (colonCount === 1) {
-      const colonIdx = candidate.indexOf(':')
-      const host = candidate.slice(0, colonIdx)
-      const port = candidate.slice(colonIdx + 1)
-      if (/^\d+$/.test(port) && Number(port) <= 65535 && isIP(host) === 4) {
-        candidate = host
-      }
-    }
+    return null
   }
 
   if (candidate.includes(':')) {
-    const zoneIdx = candidate.indexOf('%')
-    if (zoneIdx > 0) candidate = candidate.slice(0, zoneIdx)
+    const stripped = stripValidatedIpv6Zone(candidate)
+    if (!stripped) return null
+    candidate = stripped
   }
 
   return isIP(candidate) !== 0 ? candidate : null
@@ -141,7 +155,11 @@ export function resolveTrustedFormsClientIp(
         options?.container !== undefined ? { container: options.container } : undefined,
       )
       trustProxyDepth = limiter?.trustProxyDepth
-    } catch {
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: 'forms',
+        code: 'forms.trusted_client_ip_resolve_failed',
+      })
       trustProxyDepth = undefined
     }
   }

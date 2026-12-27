@@ -4,6 +4,11 @@ import { NextRequest } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryRuntime,
+} from '@open-mercato/shared/lib/telemetry/runtime'
+import {
   buildSubmitMetadata,
   resolveTrustedFormsClientIp,
 } from '../api/runtime-helpers'
@@ -149,6 +154,9 @@ describe('resolveTrustedFormsClientIp', () => {
       'not-an-ip',
       '203.0.113.8:99999',
       '[2001:db8::1]:99999',
+      '[203.0.113.8]:443',
+      'fe80::1%',
+      'fe80::1%bad zone',
       '   ',
     ]) {
       const req = new NextRequest('https://app.example.test/api/forms/public/submissions/1/submit', {
@@ -203,6 +211,37 @@ describe('resolveTrustedFormsClientIp', () => {
 
     process.env.RATE_LIMIT_TRUST_PROXY_DEPTH = 'invalid'
     expect(resolveTrustedFormsClientIp(req, { container: containerWithoutLimiter })).toBeNull()
+  })
+
+  it('reports rate limiter resolver errors to telemetry and falls back safely', () => {
+    const reportError = jest.fn()
+    const runtime: TelemetryRuntime = {
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      reportError,
+      shutdown: async () => {},
+    }
+    registerTelemetryRuntime(runtime)
+    const failure = new Error('rate limiter init failed')
+    setRateLimiterResolver(() => {
+      throw failure
+    })
+
+    try {
+      const req = new NextRequest('https://app.example.test/api/forms/public/submissions/1/submit', {
+        headers: { 'x-forwarded-for': '203.0.113.9' },
+      })
+      expect(resolveTrustedFormsClientIp(req)).toBeNull()
+      expect(reportError).toHaveBeenCalledWith(failure, {
+        module: 'forms',
+        code: 'forms.trusted_client_ip_resolve_failed',
+      })
+    } finally {
+      resetTelemetryRuntime()
+      setRateLimiterResolver(null)
+    }
   })
 })
 
