@@ -164,7 +164,8 @@ async function loadParticipantMessageIds(
 /** BCC addressees are visible to the author only; older links still carry them in metadata. */
 export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!metadata) return null
-  return Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'bcc'))
+  const excluded = ['bcc', 'accepted', 'rejected', 'rejectedTransient', 'lastErrorMetadata']
+  return Object.fromEntries(Object.entries(metadata).filter(([key]) => !excluded.includes(key)))
 }
 
 function isInboxContainer(container: unknown): container is Parameters<typeof resolveChannelInboxPredicate>[0] {
