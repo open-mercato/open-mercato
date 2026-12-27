@@ -1,0 +1,107 @@
+{
+  "runtimeHead": "42f28453e0c69ece7f2eb654c6c9a4f9f92a7cf0",
+  "layer": "Independently authored public-session API, scoped staff cart API and actual cart browser page",
+  "expected": {
+    "quantity": 3,
+    "grossUnitPrice": "15.67",
+    "currencyCode": "USD",
+    "taxRate": "0",
+    "discount": "0",
+    "integerMinorUnitCalculation": "1567 × 3 = 4701 cents",
+    "grossTotal": "47.01"
+  },
+  "session": {
+    "id": "0cdebd50-9944-47f3-9013-87040d6b5640",
+    "cartId": "62e21470-6647-4906-8fd3-056fffc3ed39",
+    "createStatus": 201,
+    "initialState": "open",
+    "initialQuotedTotals": null,
+    "cancelStatus": 200,
+    "finalState": "canceled"
+  },
+  "cart": {
+    "id": "62e21470-6647-4906-8fd3-056fffc3ed39",
+    "currencyCode": "USD",
+    "line": [
+      {
+        "id": "2371a674-34f8-48ad-a127-97990f7dfa87",
+        "quantity": "3.0000",
+        "unitPriceNet": "15.67",
+        "unitPriceGross": "15.67",
+        "taxRate": "0.0000",
+        "netExact": "47.01",
+        "taxExact": "0",
+        "grossExact": "47.01"
+      }
+    ],
+    "totals": {
+      "taxTotalAmount": 0,
+      "paidTotalAmount": 0,
+      "outstandingAmount": 47.01,
+      "shippingNetAmount": 0,
+      "subtotalNetAmount": 47.01,
+      "discountTotalAmount": 0,
+      "grandTotalNetAmount": 47.01,
+      "refundedTotalAmount": 0,
+      "shippingGrossAmount": 0,
+      "subtotalGrossAmount": 47.01,
+      "taxTotalAmountExact": "0",
+      "paidTotalAmountExact": "0",
+      "surchargeTotalAmount": 0,
+      "grandTotalGrossAmount": 47.01,
+      "outstandingAmountExact": "47.01",
+      "shippingNetAmountExact": "0",
+      "subtotalNetAmountExact": "47.01",
+      "discountTotalAmountExact": "0",
+      "grandTotalNetAmountExact": "47.01",
+      "refundedTotalAmountExact": "0",
+      "shippingGrossAmountExact": "0",
+      "subtotalGrossAmountExact": "47.01",
+      "surchargeTotalAmountExact": "0",
+      "grandTotalGrossAmountExact": "47.01"
+    },
+    "afterCancel": {
+      "status": "active",
+      "totals": {
+        "taxTotalAmount": 0,
+        "paidTotalAmount": 0,
+        "outstandingAmount": 47.01,
+        "shippingNetAmount": 0,
+        "subtotalNetAmount": 47.01,
+        "discountTotalAmount": 0,
+        "grandTotalNetAmount": 47.01,
+        "refundedTotalAmount": 0,
+        "shippingGrossAmount": 0,
+        "subtotalGrossAmount": 47.01,
+        "taxTotalAmountExact": "0",
+        "paidTotalAmountExact": "0",
+        "surchargeTotalAmount": 0,
+        "grandTotalGrossAmount": 47.01,
+        "outstandingAmountExact": "47.01",
+        "shippingNetAmountExact": "0",
+        "subtotalNetAmountExact": "47.01",
+        "discountTotalAmountExact": "0",
+        "grandTotalNetAmountExact": "47.01",
+        "refundedTotalAmountExact": "0",
+        "shippingGrossAmountExact": "0",
+        "subtotalGrossAmountExact": "47.01",
+        "surchargeTotalAmountExact": "0",
+        "grandTotalGrossAmountExact": "47.01"
+      }
+    }
+  },
+  "browser": {
+    "route": "/backend/cart/carts/62e21470-6647-4906-8fd3-056fffc3ed39",
+    "locale": "pl",
+    "lineAndHeaderObserved": "47,01 USD",
+    "stableAfterTenSeconds": true,
+    "screenshots": [
+      "step-08-actual-cart-money-total.png",
+      "step-09-cart-stable-ten-seconds.png"
+    ]
+  },
+  "paymentSubmitted": false,
+  "externalProviderCalled": false,
+  "result": "PASS"
+}
+
