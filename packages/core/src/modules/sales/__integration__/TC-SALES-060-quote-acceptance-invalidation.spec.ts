@@ -183,12 +183,10 @@ test.describe('TC-SALES-060: Sent quote acceptance link invalidation & version g
       // 3. Line delete (DELETE /api/sales/quote-lines): old link must be invalidated.
       const tokenAfterLineDelete = randomUUID()
       await markSent(quoteId, tokenAfterLineDelete)
-      const lineDeleteRes = await apiRequest(
-        request,
-        'DELETE',
-        `/api/sales/quote-lines?id=${encodeURIComponent(secondLineId)}&quoteId=${encodeURIComponent(quoteId)}`,
-        { token },
-      )
+      const lineDeleteRes = await apiRequest(request, 'DELETE', '/api/sales/quote-lines', {
+        token,
+        data: { id: secondLineId, quoteId },
+      })
       expect(lineDeleteRes.status(), 'line delete should succeed').toBe(200)
       await assertInvalidated(request, quoteId, tokenAfterLineDelete, 'line delete')
 
@@ -236,12 +234,10 @@ test.describe('TC-SALES-060: Sent quote acceptance link invalidation & version g
       // 6. Adjustment delete (DELETE /api/sales/quote-adjustments): old link must be invalidated.
       const tokenAfterAdjDelete = randomUUID()
       await markSent(quoteId, tokenAfterAdjDelete)
-      const adjDeleteRes = await apiRequest(
-        request,
-        'DELETE',
-        `/api/sales/quote-adjustments?id=${encodeURIComponent(adjustmentId)}&quoteId=${encodeURIComponent(quoteId)}`,
-        { token },
-      )
+      const adjDeleteRes = await apiRequest(request, 'DELETE', '/api/sales/quote-adjustments', {
+        token,
+        data: { id: adjustmentId, quoteId },
+      })
       expect(adjDeleteRes.status(), 'adjustment delete should succeed').toBe(200)
       await assertInvalidated(request, quoteId, tokenAfterAdjDelete, 'adjustment delete')
 
