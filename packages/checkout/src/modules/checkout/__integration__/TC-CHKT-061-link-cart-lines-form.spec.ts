@@ -5,6 +5,7 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { bumpRecordViaApi, expectConflictBanner } from '@open-mercato/core/helpers/integration/optimisticLockUi'
+import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
 import { deleteCheckoutEntityIfExists, readLink } from './helpers/fixtures'
 
 export const integrationMeta = {
@@ -99,7 +100,7 @@ test.describe('TC-CHKT-061: link form cart lines', () => {
 
       await login(page, 'admin')
       await page.goto('/backend/checkout/pay-links/create', { waitUntil: 'domcontentloaded' })
-      await page.getByPlaceholder('January consulting session').fill(linkName)
+      await fillControlledInput(page.getByPlaceholder('January consulting session'), linkName)
       await page.locator('select:has(option[value="mock"])').first().selectOption('mock')
       await page.getByRole('button', { name: 'Simple checkout' }).click()
       await expect(page.getByText('Cart lines', { exact: true }).first()).toBeVisible()
