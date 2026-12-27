@@ -269,6 +269,7 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
         strategy: 'optimistic',
         enabledResources: ['customers.deal'],
         allowIncomingOverride: true,
+        heartbeatSeconds: 5,
       });
 
       await createDealWithTwoStages(request, adminToken, fixture, {
@@ -280,6 +281,18 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
       const dealId = fixture.dealId as string;
 
       const { stageList } = await openDealWithDetailsPanel(page, dealId, firstStageLabel, originalTitle);
+
+      // The first acquire can belong to the header. Wait for the active widget
+      // to apply this deal's lock and baseline before starting validation.
+      const heartbeat = await page.waitForResponse((response) => {
+        if (new URL(response.url()).pathname !== '/api/record_locks/heartbeat') return false;
+        const sent = response.request();
+        if (sent.method() !== 'POST') return false;
+        const resource = sent.postDataJSON();
+        return resource?.resourceKind === 'customers.deal' && resource.resourceId === dealId;
+      });
+      expect(heartbeat.ok()).toBe(true);
+      expect(await heartbeat.json()).toMatchObject({ ok: true, expiresAt: expect.any(String) });
 
       const validatingStage = Promise.withResolvers<Route>();
       await page.route('**/api/record_locks/validate', (route) => validatingStage.resolve(route), { times: 1 });
