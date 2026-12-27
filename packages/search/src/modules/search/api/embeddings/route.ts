@@ -152,6 +152,15 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    const organizationId = auth.tenantId
+      ? await resolveAuthorizedOrganizationIdForRequest({
+          container,
+          auth,
+          request: req,
+          allowAllOrganizations: true,
+        })
+      : null
+
     const lockedByEnv = envDisablesAutoIndexing()
     let autoIndexingEnabled = !lockedByEnv
     if (!lockedByEnv) {
@@ -180,14 +189,6 @@ export async function GET(req: Request) {
     )
 
     // Get document count for vector index
-    const organizationId = auth.tenantId
-      ? await resolveAuthorizedOrganizationIdForRequest({
-          container,
-          auth,
-          request: req,
-          allowAllOrganizations: true,
-        })
-      : null
     const documentCount = auth.tenantId
       ? await getVectorDocumentCount(container, auth.tenantId, organizationId)
       : null

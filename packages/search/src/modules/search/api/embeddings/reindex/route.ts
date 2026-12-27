@@ -34,7 +34,7 @@ export const metadata = {
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: t('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 

@@ -125,6 +125,31 @@ describe('GET /api/currencies/options caching', () => {
     ])
   })
 
+  it('keys and tags the cache by resolved org B rather than home org A when role is limited to org B', async () => {
+    const orgB = '33333333-3333-4333-8333-333333333333'
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    organizationScopeService.resolveForRequest.mockResolvedValue({
+      tenantId,
+      selectedId: null,
+      filterIds: [orgB],
+      allowedIds: [orgB],
+    })
+    const { GET } = await loadRoute()
+    cache.get.mockResolvedValue(null)
+    em.find.mockResolvedValue([{ ...makeRow('PLN', 'Polish Zloty'), organizationId: orgB }])
+
+    const res = await GET(new Request('http://localhost/api/currencies/options'))
+
+    expect(res.status).toBe(200)
+    expect(cache.set).toHaveBeenCalledTimes(1)
+    const [key, , opts] = cache.set.mock.calls[0]
+    expect(key).toBe(`currencies:options:org=${orgB}:active=active:limit=50`)
+    expect(key).not.toContain(orgId)
+    expect(opts.tags).toEqual([
+      `crud:currencies.currency:tenant:${tenantId}:org:${orgB}:collection`,
+    ])
+  })
+
   it('serves the cached payload without hitting the database on a cache hit', async () => {
     process.env.ENABLE_CRUD_API_CACHE = 'true'
     const { GET } = await loadRoute()

@@ -64,7 +64,7 @@ describe('Forms staff API org isolation (#13899: home org A, limited role on org
         'forms.view',
         'forms.submissions.anonymize',
         'forms.submissions.export',
-        'forms.submissions.reopen',
+        'forms.submissions.manage',
       ],
       organizations: [ORG_B],
     })
@@ -241,5 +241,54 @@ describe('Forms staff API org isolation (#13899: home org A, limited role on org
         input: expect.objectContaining({ submissionId: SUBMISSION_B_ID, tenantId: TENANT_ID, organizationId: ORG_B }),
       }),
     )
+  })
+
+  it('clears the stale cookie when a GET route rejects unauthorized home org A with 422', async () => {
+    const res = await listSubmissions(
+      new NextRequest(`http://localhost/api/forms/${FORM_ID}/submissions`, {
+        headers: { Cookie: `om_selected_org=${ORG_A}` },
+      }),
+      { params: Promise.resolve({ id: FORM_ID }) },
+    )
+    expect(res.status).toBe(422)
+    expect(res.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(mockListSubmissionsByForm).not.toHaveBeenCalled()
+  })
+
+  it('supports superadmin own-tenant fallback and returns 400 (never 401) for foreign-tenant null org', async () => {
+    mockListSubmissionsByForm.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 25 })
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'superadmin-1',
+      tenantId: TENANT_ID,
+      actorTenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: ORG_A,
+      roles: ['superadmin'],
+      isSuperAdmin: true,
+    })
+
+    const ownRes = await listSubmissions(
+      new NextRequest(`http://localhost/api/forms/${FORM_ID}/submissions`),
+      { params: Promise.resolve({ id: FORM_ID }) },
+    )
+    expect(ownRes.status).toBe(200)
+    expect(mockListSubmissionsByForm).toHaveBeenCalledWith(expect.objectContaining({ organizationId: ORG_A }))
+
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'superadmin-1',
+      tenantId: '99999999-9999-4999-8999-999999999999',
+      actorTenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: ORG_A,
+      roles: ['superadmin'],
+      isSuperAdmin: true,
+    })
+
+    const foreignRes = await listSubmissions(
+      new NextRequest(`http://localhost/api/forms/${FORM_ID}/submissions`),
+      { params: Promise.resolve({ id: FORM_ID }) },
+    )
+    expect(foreignRes.status).toBe(400)
+    expect(await foreignRes.json()).toMatchObject({ code: 'organization_scope_required' })
   })
 })

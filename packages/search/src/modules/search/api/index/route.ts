@@ -250,6 +250,21 @@ export async function DELETE(req: Request) {
     // holder of search.embeddings.manage in one organization cannot destroy
     // another organization's index entries within the same tenant (issue #2935).
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
+      return NextResponse.json({ ok: true })
+    }
+    if (scope.selectionRejected) {
+      return NextResponse.json(
+        {
+          error: t(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422 },
+      )
+    }
     if (Array.isArray(scope.filterIds) && scope.filterIds.length === 0) {
       return NextResponse.json({ ok: true })
     }
@@ -273,7 +288,6 @@ export async function DELETE(req: Request) {
     for (const organizationId of purgeOrganizationIds) {
       if (organizationId === undefined) {
         registerScope(undefined)
-        if (logOrganizationId) registerScope(logOrganizationId)
       } else {
         registerScope(organizationId)
       }

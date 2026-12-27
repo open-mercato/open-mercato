@@ -1,8 +1,19 @@
 /** @jest-environment node */
 
-import { describe, it, expect } from '@jest/globals'
+import { describe, it, expect, jest } from '@jest/globals'
+import { commandRegistry } from '@open-mercato/shared/lib/commands'
 import { resolveScopedSchedulerOrganizationId } from '../../lib/scheduleAccess'
 import { buildSchedulerJobsFilters } from '../../api/jobs/buildFilters'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    locale: 'en',
+    t: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+
+import '../trigger'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_A = '22222222-2222-4222-8222-222222222222'
@@ -31,6 +42,20 @@ describe('Scheduler org isolation (#13899: home org A, limited role on org B)', 
       resolveScopedSchedulerOrganizationId({
         auth: { tenantId: TENANT_ID, orgId: ORG_A, isSuperAdmin: false },
         selectedOrganizationId: null,
+        organizationScope: {
+          tenantId: TENANT_ID,
+          selectedId: null,
+          allowedIds: [ORG_B],
+          filterIds: [ORG_B],
+          selectionRejected: true,
+        },
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveScopedSchedulerOrganizationId({
+        auth: { tenantId: TENANT_ID, orgId: ORG_A, isSuperAdmin: false },
+        selectedOrganizationId: null,
         organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: [ORG_B, ORG_C], filterIds: [ORG_B, ORG_C] },
       }),
     ).toBeNull()
@@ -42,6 +67,50 @@ describe('Scheduler org isolation (#13899: home org A, limited role on org B)', 
         organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: [], filterIds: [] },
       }),
     ).toBeNull()
+
+    expect(
+      resolveScopedSchedulerOrganizationId({
+        auth: { tenantId: TENANT_ID, orgId: ORG_A, isSuperAdmin: false },
+        selectedOrganizationId: null,
+        organizationScope: null,
+        organizationIds: [ORG_B],
+      }),
+    ).toBe(ORG_B)
+
+    expect(
+      resolveScopedSchedulerOrganizationId({
+        auth: { tenantId: TENANT_ID, orgId: null, isSuperAdmin: true },
+        selectedOrganizationId: null,
+        organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: null, filterIds: null },
+      }),
+    ).toBeNull()
+  })
+
+  it('triggerScheduleCommand.buildLog records resolved org B, never excluded home org A', async () => {
+    const handler = commandRegistry.get('scheduler.jobs.trigger')
+    expect(handler?.buildLog).toBeDefined()
+
+    const log = await handler!.buildLog!({
+      input: { id: '55555555-5555-4555-8555-555555555555' },
+      result: {
+        scheduleId: '55555555-5555-4555-8555-555555555555',
+        scheduleName: 'Nightly sync',
+        targetType: 'queue',
+        target: 'sync',
+        outcome: 'enqueued',
+        queueJobId: 'job-1',
+        error: null,
+      },
+      ctx: {
+        auth: { sub: 'user-a', tenantId: TENANT_ID, orgId: ORG_A, isSuperAdmin: false },
+        selectedOrganizationId: null,
+        organizationIds: [ORG_B],
+        organizationScope: { tenantId: TENANT_ID, selectedId: null, allowedIds: [ORG_B], filterIds: [ORG_B] },
+      } as never,
+    })
+
+    expect(log?.tenantId).toBe(TENANT_ID)
+    expect(log?.organizationId).toBe(ORG_B)
   })
 
   it('buildSchedulerJobsFilters never falls back to excluded home org A when organizationScope limits access to org B', async () => {

@@ -144,6 +144,20 @@ export function resolveScopedSchedulerOrganizationId(ctx: {
   return authOrgId
 }
 
+export function resolveAuthorizedAuthHomeOrganizationId(
+  auth: ScheduleScopeActor | null | undefined,
+  scope: { allowedIds?: readonly string[] | null; filterIds?: readonly string[] | null } | null | undefined,
+): string | null {
+  const authOrgId = normalizeOrganizationId(auth?.orgId)
+  if (!authOrgId) return null
+  if (!scope) return authOrgId
+  const normalizedAllowed = normalizeOrganizationIds(scope.allowedIds)
+  const normalizedFilter = normalizeOrganizationIds(scope.filterIds)
+  if (normalizedAllowed !== null && !normalizedAllowed.includes(authOrgId)) return null
+  if (normalizedFilter !== null && !normalizedFilter.includes(authOrgId)) return null
+  return authOrgId
+}
+
 /**
  * Determines whether an actor has unrestricted access to all organizations in the tenant.
  *

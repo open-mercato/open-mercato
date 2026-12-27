@@ -26,9 +26,9 @@ export const metadata = {
  * GET /api/gus_regon/lookup?nip=<nip>
  *
  * Read-only lookup in a public statutory register; it returns no tenant data.
- * The organization is resolved exactly like the core integration credentials
- * route (`resolveActiveOrganizationId`), so the lookup uses the configuration
- * the admin sees in Settings → Integrations.
+ * The organization is resolved via `resolveAuthorizedOrganizationIdForRequest`
+ * so the lookup uses the caller's authorized organization configuration from
+ * Settings → Integrations.
  *
  * Fail-open: an invalid NIP returns 400, everything else returns 200 with
  * `{ ok: true, company, candidates }` or `{ ok: false, reason }` so the form

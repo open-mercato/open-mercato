@@ -86,6 +86,15 @@ test.describe('TC-SSO-13899: SSO admin routes isolate home org A from role limit
       const tokenAId = await createScimToken(orgA, configAId, 'A')
       const tokenBId = await createScimToken(orgB, configBId, 'B')
 
+      // Seed a real SCIM provisioning log row under org A so the empty read proves org filtering.
+      await withClient(async (client) => {
+        await client.query(
+          `insert into scim_provisioning_log (id, tenant_id, organization_id, sso_config_id, operation, resource_type, response_status, created_at)
+           values ($1, $2, $3, $4, 'create', 'User', 201, now())`,
+          [randomUUID(), tenantId, orgA, configAId],
+        )
+      })
+
       const roleId = await createRoleFixture(request, superadminToken, {
         tenantId,
         name: `qa-sso-13899-orgb-${stamp}`,
@@ -179,6 +188,8 @@ test.describe('TC-SSO-13899: SSO admin routes isolate home org A from role limit
         { token: superadminToken },
       )
       expect(verifyARes.status(), 'org A SSO config must remain intact').toBe(200)
+      const verifyABody = await readJsonSafe<{ hasActiveScimTokens?: boolean }>(verifyARes)
+      expect(verifyABody?.hasActiveScimTokens, 'org A SCIM token must remain active').toBe(true)
     } finally {
       for (const tokenId of [...tokenIds].reverse()) {
         await apiRequest(request, 'DELETE', `/api/sso/scim/tokens/${tokenId}`, { token: superadminToken }).catch(() => undefined)

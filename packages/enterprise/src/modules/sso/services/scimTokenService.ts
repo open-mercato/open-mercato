@@ -162,6 +162,12 @@ export class ScimTokenService {
   }
 
   async revokeToken(tokenId: string, scope: SsoAdminScope): Promise<void> {
+    const authorization = this.ssoAuthorizationService
+    if (!authorization) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('sso.errors.authorizationDenied'))
+    }
+
     const where: Record<string, unknown> = { id: tokenId }
     if (!scope.isSuperAdmin) {
       if (!scope.organizationId) {
@@ -170,22 +176,17 @@ export class ScimTokenService {
       where.organizationId = scope.organizationId
     }
 
-    const revoke = async (em: EntityManager): Promise<ScimToken> => {
-      const token = await em.findOne(ScimToken, where)
-      if (!token) throw new ScimTokenError('SCIM token not found', 404, { key: 'sso.errors.scimTokenNotFound' })
+    const token = await this.em.transactional(async (txEm) => {
+      const em = txEm as EntityManager
+      const existing = await em.findOne(ScimToken, where)
+      if (!existing) throw new ScimTokenError('SCIM token not found', 404, { key: 'sso.errors.scimTokenNotFound' })
 
-      if (this.ssoAuthorizationService) {
-        await this.ssoAuthorizationService.assertFeature(em, token, scope.actorUserId ?? null, 'sso.scim.manage')
-      }
+      await authorization.assertFeature(em, existing, scope.actorUserId ?? null, 'sso.scim.manage')
 
-      token.isActive = false
+      existing.isActive = false
       await em.flush()
-      return token
-    }
-
-    const token = this.ssoAuthorizationService
-      ? await this.em.transactional((txEm) => revoke(txEm as EntityManager))
-      : await revoke(this.em)
+      return existing
+    })
     const cache = this.cache
     if (cache) {
       try {

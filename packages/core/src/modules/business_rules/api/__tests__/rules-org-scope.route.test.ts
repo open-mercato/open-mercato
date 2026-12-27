@@ -118,7 +118,44 @@ describe('Business Rules API org isolation (#13899: home org A, limited role on 
 
     expect(res.status).toBe(422)
     expect(await res.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(res.headers.get('set-cookie')).toContain('om_selected_org=;')
     expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  it('rejects explicitly empty organization scope with 403 on GET', async () => {
+    mockLoadAcl.mockResolvedValueOnce({
+      isSuperAdmin: false,
+      features: ['business_rules.view'],
+      organizations: [],
+    })
+
+    const res = await GET(new Request('http://localhost/api/business_rules/rules'))
+
+    expect(res.status).toBe(403)
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  it('allows superadmin all-organizations view on GET without forcing a single org filter', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'superadmin-1',
+      tenantId: TENANT_ID,
+      orgId: null,
+      roles: ['superadmin'],
+      isSuperAdmin: true,
+    })
+    mockLoadAcl.mockResolvedValueOnce({
+      isSuperAdmin: true,
+      features: ['*'],
+      organizations: null,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([[ruleA, ruleB], 2])
+
+    const res = await GET(new Request('http://localhost/api/business_rules/rules'))
+
+    expect(res.status).toBe(200)
+    const where = mockEm.findAndCount.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(where.tenantId).toBe(TENANT_ID)
+    expect(where.organizationId).toBeUndefined()
   })
 
   it('returns 404 when attempting to update org A rule while authorized only for org B', async () => {

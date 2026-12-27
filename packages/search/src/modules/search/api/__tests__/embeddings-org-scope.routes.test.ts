@@ -15,6 +15,7 @@ const mockCancelReindexProgress = jest.fn()
 const mockVectorCount = jest.fn()
 const mockSaveEmbeddingSettings = jest.fn()
 const mockResolveFeatureOrganizationAccess = jest.fn()
+const mockPurgeEntity = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
@@ -67,6 +68,7 @@ jest.mock('@open-mercato/shared/lib/indexers/status-log', () => ({
 import { POST as reindexEmbeddingsPost } from '../embeddings/reindex/route'
 import { POST as cancelReindexPost } from '../embeddings/reindex/cancel/route'
 import { GET as getEmbeddingsSettings, POST as updateEmbeddingsSettings } from '../embeddings/route'
+import { DELETE as purgeSearchIndex } from '../index/route'
 
 describe('Search embeddings org isolation (#13899: home org A, limited role on org B)', () => {
   beforeEach(() => {
@@ -79,6 +81,7 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
     mockVectorCount.mockResolvedValue(7)
     mockSaveEmbeddingSettings.mockResolvedValue(null)
     mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
+    mockPurgeEntity.mockResolvedValue(undefined)
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-a-limited-to-b',
       tenantId: TENANT_ID,
@@ -113,7 +116,14 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
           }
         }
         if (name === 'moduleConfigService') return { invalidate: jest.fn(async () => undefined) }
-        if (name === 'searchIndexer') return { reindexAllToVector: mockReindexAll, reindexEntityToVector: mockReindexAll }
+        if (name === 'searchIndexer') {
+          return {
+            reindexAllToVector: mockReindexAll,
+            reindexEntityToVector: mockReindexAll,
+            listEnabledEntities: () => ['customers:customer_entity'],
+            purgeEntity: mockPurgeEntity,
+          }
+        }
         if (name === 'vectorDrivers') {
           return [{ id: 'pgvector', isHealthy: async () => true, count: mockVectorCount, getTableDimension: async () => 1536 }]
         }
@@ -204,5 +214,82 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
 
     expect(res.status).toBe(422)
     expect(mockSaveEmbeddingSettings).not.toHaveBeenCalled()
+  })
+
+  it('GET /api/search/embeddings rejects unauthorized home org A with 422 + Set-Cookie clear and empty scope with 403', async () => {
+    const rejectedRes = await getEmbeddingsSettings(
+      new Request('http://localhost/api/search/embeddings', {
+        headers: { Cookie: `om_selected_org=${ORG_A}` },
+      }),
+    )
+    expect(rejectedRes.status).toBe(422)
+    expect(rejectedRes.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(mockVectorCount).not.toHaveBeenCalled()
+
+    mockLoadAcl.mockResolvedValueOnce({
+      isSuperAdmin: false,
+      features: ['search.embeddings.view'],
+      organizations: [],
+    })
+    const emptyRes = await getEmbeddingsSettings(new Request('http://localhost/api/search/embeddings'))
+    expect(emptyRes.status).toBe(403)
+    expect(mockVectorCount).not.toHaveBeenCalled()
+  })
+
+  it('allows superadmin all-organizations mode (organizationId: null) on embeddings GET, reindex, and cancel', async () => {
+    const superadminAuth = {
+      sub: 'superadmin-1',
+      tenantId: TENANT_ID,
+      orgId: null,
+      roles: ['superadmin'],
+      isSuperAdmin: true,
+    }
+    mockGetAuthFromRequest.mockResolvedValue(superadminAuth)
+
+    const getRes = await getEmbeddingsSettings(new Request('http://localhost/api/search/embeddings'))
+    expect(getRes.status).toBe(200)
+    expect(mockVectorCount).toHaveBeenCalledWith({ tenantId: TENANT_ID, organizationId: undefined })
+
+    const reindexRes = await reindexEmbeddingsPost(
+      new Request('http://localhost/api/search/embeddings/reindex', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+    )
+    expect(reindexRes.status).toBe(200)
+    expect(mockAcquireReindexLock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: null }),
+    )
+
+    const cancelRes = await cancelReindexPost(
+      new Request('http://localhost/api/search/embeddings/reindex/cancel', { method: 'POST' }),
+    )
+    expect(cancelRes.status).toBe(200)
+    expect(mockClearReindexLock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, 'vector', null)
+  })
+
+  it('DELETE /api/search/index rejects unauthorized home org A with 422 without purging fallback org B', async () => {
+    const rejectedRes = await purgeSearchIndex(
+      new Request('http://localhost/api/search/index?entityId=customers:customer_entity', {
+        method: 'DELETE',
+        headers: { Cookie: `om_selected_org=${ORG_A}` },
+      }),
+    )
+    expect(rejectedRes.status).toBe(422)
+    expect(await rejectedRes.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(mockPurgeEntity).not.toHaveBeenCalled()
+
+    const okRes = await purgeSearchIndex(
+      new Request('http://localhost/api/search/index?entityId=customers:customer_entity', {
+        method: 'DELETE',
+        headers: { Cookie: `om_selected_org=${ORG_B}` },
+      }),
+    )
+    expect(okRes.status).toBe(200)
+    expect(mockPurgeEntity).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_B }),
+    )
   })
 })

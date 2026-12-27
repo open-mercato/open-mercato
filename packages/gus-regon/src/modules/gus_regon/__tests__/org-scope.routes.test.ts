@@ -101,4 +101,46 @@ describe('GUS REGON API org isolation (#13899: home org A, limited role on org B
     expect(lookupRes.headers.get('set-cookie')).toContain('om_selected_org=;')
     expect(mockIsEnabled).not.toHaveBeenCalled()
   })
+
+  it('rejects explicitly empty organization scope with 403', async () => {
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['gus_regon.lookup'],
+      organizations: [],
+    })
+
+    const statusRes = await getStatus(new Request('http://localhost/api/gus_regon/status'))
+    expect(statusRes.status).toBe(403)
+    expect(mockIsEnabled).not.toHaveBeenCalled()
+  })
+
+  it('supports superadmin own-tenant fallback and rejects foreign-tenant null org with 400', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'superadmin-1',
+      tenantId: TENANT_ID,
+      actorTenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: ORG_A,
+      roles: ['superadmin'],
+      isSuperAdmin: true,
+    })
+
+    const ownRes = await getStatus(new Request('http://localhost/api/gus_regon/status'))
+    expect(ownRes.status).toBe(200)
+    expect(mockIsEnabled).toHaveBeenCalledWith('gus_regon', { tenantId: TENANT_ID, organizationId: ORG_A })
+
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'superadmin-1',
+      tenantId: '99999999-9999-4999-8999-999999999999',
+      actorTenantId: TENANT_ID,
+      orgId: null,
+      actorOrgId: ORG_A,
+      roles: ['superadmin'],
+      isSuperAdmin: true,
+    })
+
+    const foreignRes = await getLookup(new Request('http://localhost/api/gus_regon/lookup?nip=5261040828'))
+    expect(foreignRes.status).toBe(400)
+    expect(await foreignRes.json()).toMatchObject({ code: 'organization_scope_required' })
+  })
 })

@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
 export type FormsAuthorizedScopeResolution =
@@ -25,7 +26,14 @@ export async function resolveAuthorizedFormsScope(input: {
     ? input.auth.tenantId.trim()
     : null
   if (!tenantId) {
-    return { ok: false, response: NextResponse.json({ error: 'Tenant scope required' }, { status: 403 }) }
+    const { translate } = await resolveTranslations()
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: translate('forms.errors.tenant_required', 'Tenant scope required') },
+        { status: 403 },
+      ),
+    }
   }
 
   let organizationId: string | null

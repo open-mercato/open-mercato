@@ -1,4 +1,5 @@
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { resolveAuthorizedAuthHomeOrganizationId } from '../../lib/scheduleAccess.js'
 
 export type SchedulerJobsFilterContext = {
   auth?: {
@@ -64,20 +65,13 @@ export async function buildSchedulerJobsFilters(
     filters.id = { $eq: '00000000-0000-0000-0000-000000000000' }
     return filters
   }
-  const authOrgId = typeof ctx.auth?.orgId === 'string' && ctx.auth.orgId.trim().length > 0
-    ? ctx.auth.orgId.trim()
-    : null
-  const authOrgAllowed = authOrgId !== null
-    && (!ctx.organizationScope || (
-      (scopedAllowedIds === null || scopedAllowedIds.includes(authOrgId))
-      && (scopedFilterIds === null || scopedFilterIds.includes(authOrgId))
-    ))
+  const fallbackOrgId = resolveAuthorizedAuthHomeOrganizationId(ctx.auth, ctx.organizationScope)
   const orgIdsForVisibility = rawOrgIds.length > 0
     ? rawOrgIds
     : scopedFilterIds && scopedFilterIds.length > 0
       ? scopedFilterIds
-      : authOrgAllowed
-        ? [authOrgId]
+      : fallbackOrgId
+        ? [fallbackOrgId]
         : []
 
   const visibilityBranches: Record<string, unknown>[] = []

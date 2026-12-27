@@ -9,6 +9,7 @@ import { Currency } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { currencyCreateSchema, currencyUpdateSchema } from '../../data/validators'
@@ -160,7 +161,7 @@ export async function GET(req: Request) {
     if (!isCrudHttpError(error)) throw error
     return NextResponse.json(error.body, { status: error.status, ...(error.headers ? { headers: error.headers } : {}) })
   }
-  if (!organizationId && !auth.isSuperAdmin) {
+  if (!organizationId && !isSuperAdminAuth(auth)) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
