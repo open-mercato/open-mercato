@@ -25,6 +25,7 @@ import {
   WorkflowInstanceStatusChangedError,
   reopenWorkflowInstance,
 } from '../../../../lib/business-key-ownership'
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
 
 const logger = createLogger('workflows')
 
@@ -143,32 +144,46 @@ export async function POST(
     try {
       result = await workflowExecutor.executeWorkflow(em, container, instance.id)
     } catch (executionError) {
-      // Only revert if the run is still RUNNING from this retry claim; never
-      // overwrite a concurrent CANCELLED/COMPLETED transition or a newer FAILED
-      // verdict already persisted by the executor.
+      // Only revert if the run is still RUNNING from this exact retry claim
+      // (pinned by retryCount); never overwrite a concurrent CANCELLED/COMPLETED
+      // transition, a newer FAILED verdict, or a subsequent retry attempt.
       const revertTimestamp = new Date()
-      const reverted = await em.nativeUpdate(
-        WorkflowInstance,
-        {
-          id: instance.id,
-          tenantId,
-          organizationId,
-          status: 'RUNNING',
-          deletedAt: null,
-        },
-        {
-          status: 'FAILED',
-          errorMessage: previousErrorMessage ?? null,
-          errorDetails: previousErrorDetails ?? null,
-          updatedAt: revertTimestamp,
-          waitVersion: raw('wait_version + 1'),
-        },
-      )
-      if (reverted > 0) {
-        instance.status = 'FAILED'
-        instance.errorMessage = previousErrorMessage
-        instance.errorDetails = previousErrorDetails
-        instance.updatedAt = revertTimestamp
+      try {
+        // Fork a clean EM when available so a tainted execution EM never blocks the revert write.
+        const revertEm = typeof em.fork === 'function' ? em.fork() : em
+        const reverted = await revertEm.nativeUpdate(
+          WorkflowInstance,
+          {
+            id: instance.id,
+            tenantId,
+            organizationId,
+            status: 'RUNNING',
+            deletedAt: null,
+            ...(typeof instance.retryCount === 'number' ? { retryCount: instance.retryCount } : {}),
+          },
+          {
+            status: 'FAILED',
+            errorMessage: previousErrorMessage ?? null,
+            errorDetails: previousErrorDetails ?? null,
+            updatedAt: revertTimestamp,
+            waitVersion: raw('wait_version + 1'),
+          },
+        )
+        if (reverted > 0) {
+          instance.status = 'FAILED'
+          instance.errorMessage = previousErrorMessage
+          instance.errorDetails = previousErrorDetails
+          instance.updatedAt = revertTimestamp
+        }
+      } catch (revertError) {
+        logger.error('Failed to revert workflow instance status after retry error', {
+          instanceId: instance.id,
+          err: revertError,
+        })
+        reportErrorSafely(revertError, {
+          module: 'workflows',
+          code: 'workflows.retry.revert_failed',
+        })
       }
       throw executionError
     }

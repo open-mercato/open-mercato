@@ -1446,6 +1446,7 @@ describe('Workflow Instances API', () => {
           organizationId: testOrgId,
           status: 'RUNNING',
           deletedAt: null,
+          retryCount: 2,
         }),
         expect.objectContaining({
           status: 'FAILED',
@@ -1453,6 +1454,35 @@ describe('Workflow Instances API', () => {
           errorDetails: originalDetails,
         }),
       )
+    })
+
+    test('surfaces original executionError even if the fallback revert write fails (#13993)', async () => {
+      const mockInstance = {
+        id: testInstanceId,
+        status: 'FAILED',
+        retryCount: 0,
+        waitVersion: 1,
+        deletedAt: null,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        errorMessage: 'Original error',
+        errorDetails: { step: 'payment' },
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockResolvedValue(mockInstance)
+      mockEm.nativeUpdate.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('db connection dropped'))
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockRejectedValue(
+        new workflowExecutor.WorkflowExecutionError('Definition disabled', 'DEFINITION_DISABLED'),
+      )
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, {
+        method: 'POST',
+      })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+      const data = await response.json()
+
+      expect(response.status).toBe(400)
+      expect(data.error).toBe('Definition disabled')
     })
 
     test('does not resurrect a concurrently CANCELLED run when execution throws (#13993)', async () => {
