@@ -17,7 +17,6 @@ export const integrationMeta = {
 }
 
 test('TC-CRM-EMAIL-AGENT-010: preview a response in a personal mailbox and stop after a reply', async ({ request }) => {
-  test.slow()
   const admin = await getAuthToken(request, 'admin')
   test.skip(!await isChannelSeedingAvailable(request, admin), 'Requires the isolated test channel provider')
   const scope = getTokenScope(admin)
