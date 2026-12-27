@@ -222,7 +222,7 @@
     "glob": "^14.0.6",
     "jest": "^30.4.2",
     "jest-environment-jsdom": "^30.4.1",
-    "next": "16.4.5",
+    "next": "16.5.3",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "react-is": "^19.2.8",

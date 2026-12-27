@@ -82,7 +82,7 @@ test('stripPrivateEnterpriseDependencies removes private Enterprise packages acr
       '@open-mercato/core': '0.11.0',
       '@open-mercato/enterprise': '0.11.0',
       '@open-mercato/enterprise-queue-kafka': '0.11.0',
-      next: '16.4.5',
+      next: '16.5.3',
     },
     devDependencies: {
       '@open-mercato/enterprise-evals': '0.11.0',
@@ -97,7 +97,7 @@ test('stripPrivateEnterpriseDependencies removes private Enterprise packages acr
   const parsed = JSON.parse(rendered) as Record<string, Record<string, string>>
   assert.deepEqual(parsed.dependencies, {
     '@open-mercato/core': '0.11.0',
-    next: '16.4.5',
+    next: '16.5.3',
   })
   assert.deepEqual(parsed.devDependencies, {
     typescript: '^6.0.3',
