@@ -101,6 +101,7 @@ test.describe('TC-CRM-062: keyboard reorder within group', () => {
       await login(page, 'admin');
       await page.goto('/backend/customers/people', { waitUntil: 'domcontentloaded' });
 
+      await expect(page.getByRole('button', { name: /^Organization:/ }).first()).toBeVisible();
       const opened = await openFiltersOrSkip(page);
       if (!opened) return;
 

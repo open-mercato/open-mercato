@@ -145,6 +145,7 @@ test.describe('TC-CRM-060: Companies filter UX (V2 figma redesign)', () => {
       await login(page, 'admin');
       await page.goto('/backend/customers/companies', { waitUntil: 'domcontentloaded' });
 
+      await expect(page.getByRole('button', { name: /^Organization:/ }).first()).toBeVisible();
       const opened = await openFiltersOrSkip(page);
       if (!opened) return;
 
