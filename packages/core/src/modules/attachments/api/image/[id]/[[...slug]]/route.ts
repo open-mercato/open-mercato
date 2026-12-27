@@ -61,6 +61,8 @@ function isMissingStorageObjectError(error: unknown): boolean {
   return values.some((value) => typeof value === 'string' && MISSING_STORAGE_OBJECT_CODES.has(value))
 }
 
+const attachmentIdSchema = z.string().uuid()
+
 const querySchema = z.object({
   width: z.coerce.number().int().min(1).max(4000).optional(),
   height: z.coerce.number().int().min(1).max(4000).optional(),
@@ -114,6 +116,10 @@ async function readAttachmentImage(
   if (!id) {
     return NextResponse.json({ error: 'Attachment id is required' }, { status: 400 })
   }
+  const parsedId = attachmentIdSchema.safeParse(id)
+  if (!parsedId.success) {
+    return NextResponse.json({ error: 'Invalid attachment id' }, { status: 400 })
+  }
   const parsedQuery = querySchema.safeParse(
     Object.fromEntries(new URL(req.url).searchParams.entries())
   )
@@ -135,7 +141,7 @@ async function readAttachmentImage(
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth
-  const findFilter: Record<string, unknown> = { id }
+  const findFilter: Record<string, unknown> = { id: parsedId.data }
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
     const scopedBranch: Record<string, unknown> = {}
     if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId
