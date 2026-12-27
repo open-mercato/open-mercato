@@ -247,6 +247,12 @@ export async function POST(req: Request) {
       tenantId: auth.tenantId,
       features: ['search.embeddings.manage'],
     })
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
     let service: ModuleConfigService
     try {
       service = (container.resolve('moduleConfigService') as ModuleConfigService)
@@ -390,14 +396,6 @@ export async function POST(req: Request) {
     }
 
     // Get updated document count
-    const organizationId = auth.tenantId
-      ? await resolveAuthorizedOrganizationIdForRequest({
-          container,
-          auth,
-          request: req,
-          allowAllOrganizations: true,
-        })
-      : null
     const updatedDocumentCount = auth.tenantId
       ? await getVectorDocumentCount(container, auth.tenantId, organizationId)
       : null

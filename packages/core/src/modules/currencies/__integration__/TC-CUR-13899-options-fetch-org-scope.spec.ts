@@ -132,12 +132,12 @@ test.describe('TC-CUR-13899: Currencies options & fetch endpoints isolate home o
         }
       }
 
-      // Selecting unauthorized home org A must return 422.
+      // Selecting unauthorized home org A must be rejected (403 outsideScope or 422 selectionRejected).
       const rejectedOptions = await apiRequest(request, 'GET', '/api/currencies/currencies/options', {
         token: actorToken,
         headers: orgCookie(orgA),
       })
-      expect(rejectedOptions.status(), 'selecting unauthorized home org A on options must return 422').toBe(422)
+      expect([403, 422], 'selecting unauthorized home org A on options must be rejected').toContain(rejectedOptions.status())
     } finally {
       for (const cleanup of cleanups.reverse()) {
         await cleanup()

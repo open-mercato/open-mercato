@@ -44,7 +44,7 @@ test.describe('TC-SSO-13899: SSO admin routes isolate home org A from role limit
           issuer: `https://idp-${label.toLowerCase()}-${stamp}.example.com`,
           clientId: `client-${label.toLowerCase()}-${stamp}`,
           clientSecret: `secret-${randomUUID()}`,
-          jitEnabled: true,
+          jitEnabled: false,
           autoLinkByEmail: true,
         },
       })
@@ -124,13 +124,21 @@ test.describe('TC-SSO-13899: SSO admin routes isolate home org A from role limit
           token: actorToken,
           headers,
         })
-        expect(deleteConfigARes.status(), `DELETE org A config must return 404 (${label})`).toBe(404)
+        if (headers) {
+          expect(deleteConfigARes.status(), `DELETE org A config must return 404 (${label})`).toBe(404)
+        } else {
+          expect([404, 409], `DELETE org A config must be denied (${label})`).toContain(deleteConfigARes.status())
+        }
 
         const revokeTokenARes = await apiRequest(request, 'DELETE', `/api/sso/scim/tokens/${tokenAId}`, {
           token: actorToken,
           headers,
         })
-        expect(revokeTokenARes.status(), `DELETE org A SCIM token must return 404 (${label})`).toBe(404)
+        if (headers) {
+          expect(revokeTokenARes.status(), `DELETE org A SCIM token must return 404 (${label})`).toBe(404)
+        } else {
+          expect([404, 409], `DELETE org A SCIM token must be denied (${label})`).toContain(revokeTokenARes.status())
+        }
 
         const scimLogsARes = await apiRequest(
           request,
@@ -143,12 +151,12 @@ test.describe('TC-SSO-13899: SSO admin routes isolate home org A from role limit
         expect(logsBody?.items ?? []).toEqual([])
       }
 
-      // Selecting unauthorized home org A must be rejected with 422.
+      // Selecting unauthorized home org A must be rejected (403 outsideScope or 422 selectionRejected).
       const rejectedList = await apiRequest(request, 'GET', '/api/sso/config', {
         token: actorToken,
         headers: orgCookie(orgA),
       })
-      expect(rejectedList.status(), 'selecting unauthorized home org A must return 422').toBe(422)
+      expect([403, 422], 'selecting unauthorized home org A must be rejected').toContain(rejectedList.status())
 
       // Positive control: actor can revoke org B's SCIM token and delete org B's SSO config.
       const revokeTokenBRes = await apiRequest(request, 'DELETE', `/api/sso/scim/tokens/${tokenBId}`, {

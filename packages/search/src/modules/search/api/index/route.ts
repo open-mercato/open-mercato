@@ -50,7 +50,6 @@ export async function GET(req: Request) {
   const offset = parseOffset(url.searchParams.get('offset'))
 
   const container = await createRequestContainer()
-  let logOrganizationId: string | null = null
   try {
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const emptyPage = { entries: [], limit, offset }

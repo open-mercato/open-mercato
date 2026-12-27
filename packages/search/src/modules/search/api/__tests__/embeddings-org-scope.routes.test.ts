@@ -13,6 +13,8 @@ const mockGetReindexLockStatus = jest.fn()
 const mockReindexAll = jest.fn()
 const mockCancelReindexProgress = jest.fn()
 const mockVectorCount = jest.fn()
+const mockSaveEmbeddingSettings = jest.fn()
+const mockResolveFeatureOrganizationAccess = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
@@ -39,6 +41,9 @@ jest.mock('../../lib/embedding-config', () => ({
   getConfiguredProviders: jest.fn(() => ['openai']),
   getEffectiveDimension: jest.fn(() => 1536),
 }))
+jest.mock('../../lib/embedding-settings', () => ({
+  saveEmbeddingSettings: (...args: unknown[]) => mockSaveEmbeddingSettings(...args),
+}))
 jest.mock('../../lib/auto-indexing', () => ({
   envDisablesAutoIndexing: jest.fn(() => false),
   resolveAutoIndexingEnabled: jest.fn(async () => true),
@@ -61,7 +66,7 @@ jest.mock('@open-mercato/shared/lib/indexers/status-log', () => ({
 
 import { POST as reindexEmbeddingsPost } from '../embeddings/reindex/route'
 import { POST as cancelReindexPost } from '../embeddings/reindex/cancel/route'
-import { GET as getEmbeddingsSettings } from '../embeddings/route'
+import { GET as getEmbeddingsSettings, POST as updateEmbeddingsSettings } from '../embeddings/route'
 
 describe('Search embeddings org isolation (#13899: home org A, limited role on org B)', () => {
   beforeEach(() => {
@@ -72,6 +77,8 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
     mockReindexAll.mockResolvedValue({ entitiesProcessed: 1, recordsIndexed: 0, jobsEnqueued: 0, errors: [] })
     mockCancelReindexProgress.mockResolvedValue(undefined)
     mockVectorCount.mockResolvedValue(7)
+    mockSaveEmbeddingSettings.mockResolvedValue(null)
+    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-a-limited-to-b',
       tenantId: TENANT_ID,
@@ -99,7 +106,13 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
     mockCreateRequestContainer.mockResolvedValue({
       resolve: (name: string) => {
         if (name === 'em') return em
-        if (name === 'rbacService') return { loadAcl: mockLoadAcl }
+        if (name === 'rbacService') {
+          return {
+            loadAcl: mockLoadAcl,
+            resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+          }
+        }
+        if (name === 'moduleConfigService') return { invalidate: jest.fn(async () => undefined) }
         if (name === 'searchIndexer') return { reindexAllToVector: mockReindexAll, reindexEntityToVector: mockReindexAll }
         if (name === 'vectorDrivers') {
           return [{ id: 'pgvector', isHealthy: async () => true, count: mockVectorCount, getTableDimension: async () => 1536 }]
@@ -168,5 +181,28 @@ describe('Search embeddings org isolation (#13899: home org A, limited role on o
     )
     expect(reindexRes.status).toBe(422)
     expect(mockAcquireReindexLock).not.toHaveBeenCalled()
+  })
+
+  it('POST /api/search/embeddings rejects an invalid selected org cookie with 422 before persisting settings', async () => {
+    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true })
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['search.embeddings.manage'],
+      organizations: null,
+    })
+
+    const res = await updateEmbeddingsSettings(
+      new Request('http://localhost/api/search/embeddings', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Cookie: 'om_selected_org=99999999-9999-4999-8999-999999999999',
+        },
+        body: JSON.stringify({ autoIndexingEnabled: false }),
+      }),
+    )
+
+    expect(res.status).toBe(422)
+    expect(mockSaveEmbeddingSettings).not.toHaveBeenCalled()
   })
 })

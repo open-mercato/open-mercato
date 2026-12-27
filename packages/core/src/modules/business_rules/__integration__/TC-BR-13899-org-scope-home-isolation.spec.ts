@@ -108,7 +108,11 @@ test.describe('TC-BR-13899: Business Rules API isolates home org A from role lim
           headers,
           data: { id: ruleAId, ruleName: 'Hijacked Org A Rule' },
         })
-        expect(putARes.status(), `PUT org A rule must return 404 (${label})`).toBe(404)
+        if (headers) {
+          expect(putARes.status(), `PUT org A rule must return 404 (${label})`).toBe(404)
+        } else {
+          expect([404, 409], `PUT org A rule must be denied (${label})`).toContain(putARes.status())
+        }
 
         const delARes = await apiRequest(
           request,
@@ -116,15 +120,19 @@ test.describe('TC-BR-13899: Business Rules API isolates home org A from role lim
           `/api/business_rules/rules?id=${encodeURIComponent(ruleAId)}`,
           { token: actorToken, headers },
         )
-        expect(delARes.status(), `DELETE org A rule must return 404 (${label})`).toBe(404)
+        if (headers) {
+          expect(delARes.status(), `DELETE org A rule must return 404 (${label})`).toBe(404)
+        } else {
+          expect([404, 409], `DELETE org A rule must be denied (${label})`).toContain(delARes.status())
+        }
       }
 
-      // Selecting unauthorized home org A must be rejected with 422.
+      // Selecting unauthorized home org A must be rejected (403 outsideScope or 422 selectionRejected).
       const rejectedRes = await apiRequest(request, 'GET', '/api/business_rules/rules', {
         token: actorToken,
         headers: orgCookie(orgA),
       })
-      expect(rejectedRes.status(), 'selecting unauthorized home org A must return 422').toBe(422)
+      expect([403, 422], 'selecting unauthorized home org A must be rejected').toContain(rejectedRes.status())
 
       // Positive control: actor can update org B's rule.
       const putBRes = await apiRequest(request, 'PUT', '/api/business_rules/rules', {

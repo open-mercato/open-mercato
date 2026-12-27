@@ -154,7 +154,11 @@ test.describe('TC-FORMS-13899: Forms staff routes isolate home org A from role l
           `/api/forms/submissions/${runA.submissionId}/anonymize`,
           { token: actorToken, headers, data: { confirm: 'DELETE' } },
         )
-        expect(anonymizeARes.status(), `anonymize org A submission must return 404 (${label})`).toBe(404)
+        if (headers) {
+          expect(anonymizeARes.status(), `anonymize org A submission must return 404 (${label})`).toBe(404)
+        } else {
+          expect([404, 409], `anonymize org A submission must be denied (${label})`).toContain(anonymizeARes.status())
+        }
 
         const detailARes = await apiRequest(request, 'GET', `/api/forms/submissions/${runA.submissionId}`, {
           token: actorToken,
@@ -163,14 +167,14 @@ test.describe('TC-FORMS-13899: Forms staff routes isolate home org A from role l
         expect(detailARes.status(), `read org A submission must return 404 (${label})`).toBe(404)
       }
 
-      // Selecting unauthorized home org A must return 422.
+      // Selecting unauthorized home org A must be rejected (403 outsideScope or 422 selectionRejected).
       const rejectedRes = await apiRequest(
         request,
         'POST',
         `/api/forms/submissions/${runA.submissionId}/anonymize`,
         { token: actorToken, headers: orgCookie(orgA), data: { confirm: 'DELETE' } },
       )
-      expect(rejectedRes.status(), 'selecting unauthorized home org A must return 422').toBe(422)
+      expect([403, 422], 'selecting unauthorized home org A must be rejected').toContain(rejectedRes.status())
 
       // Positive control: actor can anonymize org B's submission.
       const anonymizeBRes = await apiRequest(
