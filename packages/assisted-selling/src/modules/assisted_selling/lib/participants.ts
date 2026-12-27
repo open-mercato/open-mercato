@@ -54,7 +54,48 @@ export async function resolveOrBuildRepParticipant(
   return { participant, isNew: true }
 }
 
-export type LabelledParticipant = Pick<AssistedSellingParticipant, 'actorType' | 'actorId' | 'displayName'>
+/**
+ * The buyer participant of a thread: the identified customer user, or the one guest row (NULL
+ * `actorId`, unique NULLS NOT DISTINCT). No name is stored; readers render the role label (§5.2).
+ */
+export async function resolveOrBuildBuyerParticipant(
+  em: EntityManager,
+  scope: ParticipantScope,
+  customerUserId: string | null,
+): Promise<{ participant: AssistedSellingParticipant; isNew: boolean }> {
+  const existing = await findOneWithDecryption(
+    em,
+    AssistedSellingParticipant,
+    {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      threadId: scope.threadId,
+      actorType: 'buyer',
+      actorId: customerUserId,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
+  if (existing) return { participant: existing, isNew: false }
+
+  const now = new Date()
+  const participant = em.create(AssistedSellingParticipant, {
+    id: randomUUID(),
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    threadId: scope.threadId,
+    actorType: 'buyer' as const,
+    actorId: customerUserId,
+    displayName: null,
+    joinedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  })
+  return { participant, isNew: true }
+}
+
+export type LabelledParticipant =Pick<AssistedSellingParticipant, 'actorType' | 'actorId' | 'displayName'>
 
 /**
  * Spec §5.2 (rev 6.8, D-AS2b-1): the stored name, else a localized role label. A rep is a former

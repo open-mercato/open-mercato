@@ -166,7 +166,7 @@ async function fetchIncompleteSubmissionsQueue(
       : null
     return {
       id: submission.id,
-      label: readSupplierDisplayName(submission.supplierSnapshot) ?? batchNumber,
+      label: [readSupplierDisplayName(submission.supplierSnapshot), batchNumber].filter(Boolean).join(' · ') || null,
       completeness: submission.completenessScore,
       url: `/backend/eudr/evidence-submissions/${submission.id}`,
     }

@@ -356,20 +356,6 @@
         "short": [],
         "empty": []
       },
-      "cart/cart": {
-        "count": 7,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected"
-        ],
-        "short": [],
-        "empty": []
-      },
       "channel-discord/channel_discord": {
         "count": 2,
         "identical": [
@@ -984,22 +970,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 8,
-        "identical": [
-          "inbox_ops.activity_type.email",
-          "inbox_ops.edit_dialog.email",
-          "inbox_ops.edit_dialog.status",
-          "inbox_ops.list.filters.status",
-          "inbox_ops.list.status",
-          "inbox_ops.log.status",
-          "inbox_ops.settings.status"
-        ],
-        "short": [
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "integrations": {
         "count": 6,
         "identical": [
@@ -1587,6 +1557,22 @@
         ],
         "empty": []
       },
+      "inbox-ops/inbox_ops": {
+        "count": 8,
+        "identical": [
+          "inbox_ops.activity_type.email",
+          "inbox_ops.edit_dialog.email",
+          "inbox_ops.edit_dialog.status",
+          "inbox_ops.list.filters.status",
+          "inbox_ops.list.status",
+          "inbox_ops.log.status",
+          "inbox_ops.settings.status"
+        ],
+        "short": [
+          "inbox_ops.preview.sku"
+        ],
+        "empty": []
+      },
       "ledger/ledger": {
         "count": 3,
         "identical": [
@@ -1768,25 +1754,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -3396,17 +3363,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 3,
-        "identical": [
-          "inbox_ops.activity_type.email",
-          "inbox_ops.edit_dialog.email"
-        ],
-        "short": [
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "integrations": {
         "count": 15,
         "identical": [
@@ -4222,6 +4178,17 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 3,
+        "identical": [
+          "inbox_ops.activity_type.email",
+          "inbox_ops.edit_dialog.email"
+        ],
+        "short": [
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -5151,25 +5118,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -7830,23 +7778,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 9,
-        "identical": [
-          "inbox_ops.activity_type.meeting",
-          "inbox_ops.contact_type.person",
-          "inbox_ops.edit_dialog.status",
-          "inbox_ops.list.filters.status",
-          "inbox_ops.list.status",
-          "inbox_ops.log.status",
-          "inbox_ops.settings.status"
-        ],
-        "short": [
-          "inbox_ops.edit_dialog.name",
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "integrations": {
         "count": 17,
         "identical": [
@@ -9005,6 +8936,23 @@
         ],
         "empty": []
       },
+      "inbox-ops/inbox_ops": {
+        "count": 9,
+        "identical": [
+          "inbox_ops.activity_type.meeting",
+          "inbox_ops.contact_type.person",
+          "inbox_ops.edit_dialog.status",
+          "inbox_ops.list.filters.status",
+          "inbox_ops.list.status",
+          "inbox_ops.log.status",
+          "inbox_ops.settings.status"
+        ],
+        "short": [
+          "inbox_ops.edit_dialog.name",
+          "inbox_ops.preview.sku"
+        ],
+        "empty": []
+      },
       "ledger/ledger": {
         "count": 9,
         "identical": [
@@ -9457,25 +9405,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -11207,15 +11136,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 2,
-        "identical": [],
-        "short": [
-          "inbox_ops.category.rfq",
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "messages": {
         "count": 3,
         "identical": [
@@ -12639,6 +12559,15 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 2,
+        "identical": [],
+        "short": [
+          "inbox_ops.category.rfq",
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },

@@ -11,6 +11,7 @@ import { hasRequiredFeatures } from '../../../../../lib/auth'
 import {
   isKnownMutationPolicy,
   isMutationPolicyEscalation,
+  resolveEffectiveMutationPolicy,
 } from '../../../../../lib/agent-policy'
 import { AiAgentMutationPolicyOverrideRepository } from '../../../../../data/repositories/AiAgentMutationPolicyOverrideRepository'
 import type { AiAgentMutationPolicyOverride } from '../../../../../data/entities'
@@ -53,9 +54,11 @@ export const openApi: OpenApiRouteDoc = {
       summary:
         'Read the effective mutationPolicy for an agent — code-declared value plus any tenant override.',
       description:
-        'Returns `{ agentId, codeDeclared, override }` where `codeDeclared` is the agent\'s ' +
-        'compiled-in `mutationPolicy` and `override` is the persisted tenant-scoped override ' +
-        '(or `null`). Requires `ai_assistant.view`.',
+        'Returns `{ agentId, codeDeclared, effectivePolicy, overrideIgnored, override }` where ' +
+        '`codeDeclared` is the agent\'s compiled-in `mutationPolicy`, `effectivePolicy` is the ' +
+        'enforced policy after clamping any escalating stored override, `overrideIgnored` is true ' +
+        'when a stored override is more permissive than `codeDeclared`, and `override` is the ' +
+        'persisted tenant-scoped override (or `null`). Requires `ai_assistant.view`.',
       responses: [
         {
           status: 200,
@@ -219,6 +222,8 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
       return NextResponse.json({
         agentId: agent.id,
         codeDeclared: declared,
+        effectivePolicy: declared,
+        overrideIgnored: false,
         override: null,
       })
     }
@@ -230,9 +235,22 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
       organizationId: authResult.organizationId,
     })
 
+    const storedPolicy =
+      current && isKnownMutationPolicy(current.mutationPolicy) ? current.mutationPolicy : null
+    const effectivePolicy = resolveEffectiveMutationPolicy(
+      declared,
+      storedPolicy,
+      agent.id,
+    )
+    const overrideIgnored = Boolean(
+      current && (storedPolicy === null || isMutationPolicyEscalation(declared, storedPolicy)),
+    )
+
     return NextResponse.json({
       agentId: agent.id,
       codeDeclared: declared,
+      effectivePolicy,
+      overrideIgnored,
       override: current ? serializeOverride(current) : null,
     })
   } catch (error) {

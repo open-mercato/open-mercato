@@ -94,6 +94,13 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: jest.fn(async () => undefined),
 }))
 
+const actualI18nServer = jest.requireActual('@open-mercato/shared/lib/i18n/server')
+const mockResolveTranslations = jest.fn((...args: unknown[]) => actualI18nServer.resolveTranslations(...args))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/i18n/server'),
+  resolveTranslations: (...args: unknown[]) => mockResolveTranslations(...args),
+}))
+
 const mockResolveOrganizationScope = jest.fn()
 const mockResolveAuthorizedOrganizationId = jest.fn()
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -407,6 +414,35 @@ describe('admin /api/customer_accounts/admin/users — GET organization switcher
 
     expect(res.status).toBe(200)
     expect(body).toEqual({ ok: true, items: [], total: 0, totalPages: 1, page: 1 })
+    expect(mockEmFindAndCount).not.toHaveBeenCalled()
+  })
+
+  it('returns a translated 403 when the caller lacks customer_accounts.view in the selected organization (#13872)', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: selectedOrgId,
+      filterIds: [selectedOrgId],
+      allowedIds: [orgId, selectedOrgId],
+      tenantId,
+    })
+    mockRbac.userHasAllFeatures.mockImplementation(async (_sub: string, _features: string[], scope: any) => (
+      scope.organizationId !== selectedOrgId
+    ))
+    const translate = jest.fn((key: string, fallback?: string) => (
+      key === 'customer_accounts.admin.errors.insufficientPermissions'
+        ? 'Niewystarczające uprawnienia'
+        : (fallback ?? key)
+    ))
+    mockResolveTranslations.mockResolvedValueOnce({ translate })
+
+    const res = await GET(buildRequest())
+    const body = await res.json()
+
+    expect(res.status).toBe(403)
+    expect(body).toEqual({ ok: false, error: 'Niewystarczające uprawnienia' })
+    expect(translate).toHaveBeenCalledWith(
+      'customer_accounts.admin.errors.insufficientPermissions',
+      'Insufficient permissions',
+    )
     expect(mockEmFindAndCount).not.toHaveBeenCalled()
   })
 })

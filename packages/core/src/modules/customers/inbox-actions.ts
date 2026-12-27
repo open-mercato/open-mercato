@@ -4,13 +4,13 @@ import {
   linkContactPayloadSchema,
   logActivityPayloadSchema,
   draftReplyPayloadSchema,
-} from '../inbox_ops/data/validators'
+} from '@open-mercato/inbox-ops/modules/inbox_ops/data/validators'
 import type {
   CreateContactPayload,
   LinkContactPayload,
   LogActivityPayload,
   DraftReplyPayload,
-} from '../inbox_ops/data/validators'
+} from '@open-mercato/inbox-ops/modules/inbox_ops/data/validators'
 import {
   asHelperContext,
   ExecutionError,
@@ -19,8 +19,8 @@ import {
   resolveProposalCompanyId,
   resolveCustomerEntityIdByEmail,
   resolveContactIdByNameAndType,
-} from '../inbox_ops/lib/executionHelpers'
-import { splitPersonName, stripTitleFromName } from '../inbox_ops/lib/contactValidation'
+} from '@open-mercato/inbox-ops/modules/inbox_ops/lib/executionHelpers'
+import { splitPersonName, stripTitleFromName } from '@open-mercato/inbox-ops/modules/inbox_ops/lib/contactValidation'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 

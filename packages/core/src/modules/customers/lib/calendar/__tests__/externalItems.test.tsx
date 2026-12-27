@@ -13,6 +13,7 @@ import {
   type CalendarItemSource,
 } from '../externalItems'
 import { findConflicts } from '../conflicts'
+import { groupCalendarItemsByDay } from '../range'
 import { EventBlock } from '../../../components/calendar/EventBlock'
 import { EventPeekPopover } from '../../../components/calendar/EventPeekPopover'
 
@@ -60,6 +61,17 @@ describe('fetchExternalCalendarItems', () => {
     from: new Date('2026-12-15T00:00:00.000Z'),
     to: new Date('2026-12-16T00:00:00.000Z'),
   }
+
+  it.each(['America/New_York', 'Asia/Tokyo'])('groups a Warsaw all-day event across DST by its original dates in %s', (viewerZone) => {
+    const item = mapExternalItemToCalendarItem(makeExternal({
+      allDay: true,
+      timezone: 'Europe/Warsaw',
+      startsAt: '2026-03-27T23:00:00Z',
+      endsAt: '2026-03-30T22:00:00Z',
+    }))!
+    const days = [27, 28, 29, 30, 31].map((day) => new Date(2026, 2, day, 12))
+    expect([...groupCalendarItemsByDay([item], viewerZone, days).keys()]).toEqual(['2026-03-28', '2026-03-29', '2026-03-30'])
+  })
 
   it('caps items at 500 per source and collects failed sources without throwing', async () => {
     const oversizedSource: CalendarItemSource = {

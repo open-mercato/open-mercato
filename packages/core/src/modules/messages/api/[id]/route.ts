@@ -15,7 +15,10 @@ import { buildResolvedMessageActions } from '../../lib/actions'
 import { ensureChannelInboxRecipient } from '../../lib/channelInboxRecipient'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../../lib/constants'
 import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
-import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../lib/objectPresentation'
+import {
+  resolveMessageObjectPresentationWithVisibility,
+  resolveMessageViewerFeatures,
+} from '../../lib/objectPresentation'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
   buildValidationFieldErrors,
@@ -38,6 +41,7 @@ import {
 } from '../openapi'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
+import { resolveDraftRouting } from '../../lib/externalParticipants'
 import { getOutboundPolicyErrorResponse } from '../../lib/outboundPolicy'
 
 const draftErrorResponseSchema = errorResponseSchema.extend({
@@ -91,9 +95,14 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
   const objects = await em.find(MessageObject, { messageId: params.id })
   const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, scope)
-  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentation(
+  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentationWithVisibility(
     item, scope, ctx.container, grantedFeatures, { loadPreview: true, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
   )))
+  const visibleObjectIds = new Set(
+    objects
+      .filter((_, index) => objectPreviews[index]?.visible)
+      .map((item) => item.id),
+  )
   const allRecipients = await em.find(MessageRecipient, { messageId: params.id, deletedAt: null })
 
   const threadMessages = await findWithDecryption(
@@ -187,7 +196,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const senderEmail = senderUser?.email ?? null
 
   const messageType = getMessageTypeOrDefault(message.type)
-  const resolvedActionData = buildResolvedMessageActions(message, objects)
+  const resolvedActionData = buildResolvedMessageActions(message, objects, {
+    visibleObjectIds,
+    omitDisallowedMessageCommands: true,
+  })
 
   if (autoMarkRead) {
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -291,7 +303,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       actionRequired: item.actionRequired,
       actionType: item.actionType,
       actionLabel: item.actionLabel,
-      ...objectPreviews[index],
+      snapshot: objectPreviews[index]?.snapshot ?? null,
+      preview: objectPreviews[index]?.preview ?? null,
     })),
     thread: actorVisibleThreadMessages.map((threadMessage) => {
       const sender = threadSenderMap.get(threadMessage.senderUserId)
@@ -388,7 +401,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   }
 
   const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
-  const senderChannelId = input.senderChannelId ?? message.senderChannelId ?? null
+  const { senderChannelId } = resolveDraftRouting(message, input)
   if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
     const { t } = await resolveTranslations()
     const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
@@ -503,6 +516,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     if (error instanceof Error) {
       if (error.message === 'Message type cannot be created by users') {
         return Response.json({ error: error.message }, { status: 400 })
+      }
+      if (['at least one recipient is required', 'subject is required', 'body is required'].includes(error.message)) {
+        const { translate } = await resolveTranslations()
+        return Response.json({ error: translate('messages.errors.invalidComposePayload', 'Invalid message payload') }, { status: 422 })
       }
       if (error.message === 'Only draft messages can be edited') {
         return Response.json({ error: error.message }, { status: 409 })

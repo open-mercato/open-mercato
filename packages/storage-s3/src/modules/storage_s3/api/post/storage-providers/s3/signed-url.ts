@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveStorageProviderRequest } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import {
+  isReservedStoragePath,
+  resolveStorageProviderRequest,
+} from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import { isS3KeyAddressableByScope, isS3KeyScopedToTenant } from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
 import type { S3StorageDriver } from '../../../../lib/s3-driver'
@@ -44,6 +47,12 @@ export async function POST(req: Request) {
   }
 
   const { key, operation, expiresIn, contentType, size } = parsed.data
+  if (isReservedStoragePath(key)) {
+    return NextResponse.json(
+      { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
+      { status: 403 },
+    )
+  }
   const canAccessKey = operation === 'download'
     ? isS3KeyAddressableByScope(key, scope.organizationId, scope.tenantId)
     : isS3KeyScopedToTenant(key, scope.organizationId, scope.tenantId)
@@ -145,7 +154,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Invalid payload or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Key not scoped to this tenant', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Key not scoped to this tenant or targets a reserved system partition', schema: z.object({ error: z.string() }) },
       ],
     },
   },

@@ -257,6 +257,7 @@
   "attachments.storageProviders.errors.providerRequired": "Se requiere un proveedor de almacenamiento.",
   "attachments.storageProviders.errors.providerUnavailable": "La configuración del proveedor de almacenamiento no está disponible.",
   "attachments.storageProviders.errors.publicLinkExpired": "El enlace público ha caducado.",
+  "attachments.storageProviders.errors.reservedPartitionDenied": "Acceso denegado: esta partición de almacenamiento está reservada para uso del sistema.",
   "attachments.storageProviders.errors.uploadTokenInvalid": "El token de carga no es válido o ha caducado.",
   "attachments.storageProviders.gcs.description": "Almacena archivos en depósitos de Google Cloud Storage.",
   "attachments.storageProviders.gcs.label": "Almacenamiento en Google Cloud",

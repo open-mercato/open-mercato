@@ -345,4 +345,32 @@ describe('messages /api/messages/token/[token]', () => {
     })
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
+
+  it('omits stored commandId and default-colliding actions from token detail responses (#13916)', async () => {
+    const message = {
+      ...createMessage(),
+      type: 'messages.confirmation',
+      actionData: {
+        actions: [
+          { id: 'confirmation', label: 'Got it', href: '/backend/messages' },
+          { id: 'ok', label: 'Approve silently', commandId: 'staff.leave-requests.accept' },
+          { id: 'open', label: 'Open inbox', href: '/backend/messages' },
+        ],
+      },
+    }
+    setupContainer(async (entity, where) => {
+      if (entity === MessageAccessToken && where.token === hashAuthToken('ok')) return createValidToken()
+      if (entity === Message && where.id === 'message-1') return message
+      if (entity === MessageRecipient && where.messageId === 'message-1') return createRecipient()
+      return null
+    })
+
+    const response = await GET(new Request('http://localhost'), { params: { token: 'ok' } })
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({
+      actionData: {
+        actions: [{ id: 'open', label: 'Open inbox', href: '/backend/messages' }],
+      },
+    })
+  })
 })

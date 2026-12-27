@@ -51,7 +51,7 @@
       "dependsOn": ["^typecheck-dependencies"],
       "inputs": [
         "$TURBO_DEFAULT$", "$TURBO_ROOT$/tsconfig*.json", "generated/**", ".mercato/generated/**", "dist/**/*.d.{ts,mts,cts}",
-        "$TURBO_ROOT$/packages/{ai-assistant,assisted-selling,availability,cart,core,customer-groups,ecommerce,fulltext-meilisearch,ledger,promotions,search,ui}/{src/**,generated/**,dist/**/*.d.{ts,mts,cts},package.json,tsconfig*.json}",
+        "$TURBO_ROOT$/packages/{ai-assistant,assisted-selling,availability,cart,core,customer-groups,ecommerce,fulltext-meilisearch,inbox-ops,ledger,promotions,search,ui}/{src/**,generated/**,dist/**/*.d.{ts,mts,cts},package.json,tsconfig*.json}",
         "$TURBO_ROOT$/packages/{event-transport-provider-postgres,events,queue,queue-provider-bullmq,queue-provider-kit,queue-provider-local,telemetry,vector-store-pgvector}/{src/**,generated/**,dist/**/*.d.{ts,mts,cts},package.json,tsconfig*.json}"
       ]
     },
@@ -59,7 +59,7 @@
       "dependsOn": ["^typecheck-dependencies"],
       "inputs": [
         "$TURBO_DEFAULT$", "$TURBO_ROOT$/tsconfig*.json", "generated/**", ".mercato/generated/**", "dist/**/*.d.{ts,mts,cts}",
-        "$TURBO_ROOT$/packages/{ai-assistant,assisted-selling,availability,cart,core,customer-groups,ecommerce,fulltext-meilisearch,ledger,promotions,shared,ui}/{src/**,generated/**,dist/**/*.d.{ts,mts,cts},package.json,tsconfig*.json}",
+        "$TURBO_ROOT$/packages/{ai-assistant,assisted-selling,availability,cart,core,customer-groups,ecommerce,fulltext-meilisearch,inbox-ops,ledger,promotions,shared,ui}/{src/**,generated/**,dist/**/*.d.{ts,mts,cts},package.json,tsconfig*.json}",
         "$TURBO_ROOT$/packages/{cache,cache-provider-jsonfile,cache-provider-kit,cache-provider-memory,cache-provider-redis-legacy,cache-provider-sqlite,kms-driver-vault,rate-limit-provider-memory,rate-limit-provider-redis,search-token-provider-postgres}/{src/**,generated/**,dist/**/*.d.{ts,mts,cts},package.json,tsconfig*.json}",
         "$TURBO_ROOT$/packages/{event-transport-provider-postgres,events,queue,queue-provider-bullmq,queue-provider-kit,queue-provider-local,telemetry}/{src/**,generated/**,dist/**/*.d.{ts,mts,cts},package.json,tsconfig*.json}"
       ]
