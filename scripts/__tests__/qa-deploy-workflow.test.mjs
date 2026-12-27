@@ -141,9 +141,30 @@ test('QA labels and comments use literal values and the cleanup workflow reads t
     .flatMap((job) => job.steps)
     .find((step) => step.id === 'expected')
   assert.ok(cleanup)
+  const cleanupScript = cleanup.with.script.replace('${{ steps.slot.outputs.slot }}', env.QA_SLOT)
+  const genuineComment = { user: { login: 'github-actions[bot]' }, body: comments[0].body }
+  const forgedComment = {
+    user: { login: 'untrusted-contributor' },
+    body: `<!-- dokploy-qa slot=${env.QA_SLOT} image=ghcr.io/attacker/mercato:qa2-forged -->`,
+  }
+  const cleanupGithub = { ...github, paginate: async () => [genuineComment, forgedComment] }
   const outputs = new Map()
   const core = { info() {}, setOutput: (key, value) => outputs.set(key, value) }
-  const cleanupScript = cleanup.with.script.replace('${{ steps.slot.outputs.slot }}', env.QA_SLOT)
-  await vm.runInNewContext(`(async () => { ${cleanupScript} })()`, { context, github, core })
+  await vm.runInNewContext(`(async () => { ${cleanupScript} })()`, { context, github: cleanupGithub, core })
   assert.deepEqual([...outputs], [['image', env.QA_IMAGE]])
+
+  const rejectedOutputs = new Map()
+  const rejectedCore = {
+    info() {},
+    setOutput: (key, value) => rejectedOutputs.set(key, value),
+    setFailed: (message) => rejectedOutputs.set('failure', message),
+  }
+  const onlyUntrustedGithub = { ...github, paginate: async () => [forgedComment] }
+  await vm.runInNewContext(`(async () => { ${cleanupScript} })()`, {
+    context,
+    github: onlyUntrustedGithub,
+    core: rejectedCore,
+  })
+  assert.equal(rejectedOutputs.has('image'), false)
+  assert.match(rejectedOutputs.get('failure'), /No dokploy-qa marker found/)
 })
