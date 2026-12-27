@@ -211,6 +211,14 @@ describe('executeScheduleWorker command actor attribution', () => {
     )
   })
 
+  it('runs edited commands as the latest editor and checks the same identity', async () => {
+    const schedule = buildCommandSchedule({ createdByUserId: 'user-a', updatedByUserId: 'user-b' })
+    const { context, promise } = runWorker(schedule)
+    await promise
+    expect(context.rbacService.userHasAllFeatures).toHaveBeenCalledWith('user-b', expect.anything(), expect.anything())
+    expect(mockCommandExecute.mock.calls[0][1].ctx.auth).toMatchObject({ sub: 'user-b', userId: 'user-b' })
+  })
+
   it('keeps running an unattended run as the schedule creator', async () => {
     const schedule = buildCommandSchedule({ createdByUserId: 'user-a' })
     const { context, promise } = runWorker(schedule)
@@ -271,7 +279,7 @@ describe('executeScheduleWorker command actor attribution', () => {
     expect(jest.mocked(emitSchedulerEvent).mock.calls.map(([event]) => event)).not.toContain('scheduler.job.failed')
   })
 
-  it('falls back to the creator when a manual trigger carries no user (API-key caller)', async () => {
+  it('refuses a manual command that carries no user, including previously queued jobs', async () => {
     const schedule = buildCommandSchedule({ createdByUserId: 'user-a' })
     const { context, promise } = runWorker(schedule, {
       triggerType: 'manual',
@@ -279,13 +287,9 @@ describe('executeScheduleWorker command actor attribution', () => {
     })
     await promise
 
-    expect(context.rbacService.userHasAllFeatures).toHaveBeenCalledWith(
-      'user-a',
-      expect.anything(),
-      expect.anything(),
-    )
-    const [, { ctx }] = mockCommandExecute.mock.calls[0]
-    expect(ctx.auth).toMatchObject({ sub: 'user-a' })
+    expect(context.rbacService.userHasAllFeatures).not.toHaveBeenCalled()
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(jest.mocked(emitSchedulerEvent).mock.calls.map(([event]) => event)).toContain('scheduler.job.failed')
   })
 })
 

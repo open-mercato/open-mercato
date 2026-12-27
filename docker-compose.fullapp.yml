@@ -93,6 +93,9 @@ services:
         if (!lookupSecret || unsafe(lookupSecret)) fail('supply a unique effective lookup secret of at least 32 bytes; Vault-only deployments require LOOKUP_HASH_PEPPER; migrate existing hashes before changing it')
 
   opencode:
+    # Read-only access to the transport key written by mcp-entrypoint.sh.
+    group_add:
+      - "54817"
     build:
       context: ./docker/opencode
       args:
@@ -417,8 +420,6 @@ services:
       DEMO_MODE: ${DEMO_MODE:-false}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
-      NEW_RELIC_APP_NAME: ${NEW_RELIC_APP_NAME:-}
-      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
       OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING: ${OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING:-true}
       OM_QUERY_INDEX_ENTITY_BLOCKLIST: ${OM_QUERY_INDEX_ENTITY_BLOCKLIST:-}
       OPTIMIZE_INDEX_COVERAGE_STATS: ${OPTIMIZE_INDEX_COVERAGE_STATS:-}

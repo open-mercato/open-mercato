@@ -592,8 +592,9 @@ describe('RuleExpressionEvaluator', () => {
       expect(evaluateExpression(condition, { text: 'test' }, {})).toBe(false)
     })
 
-    test('should reject dangerous exponential backtracking patterns', () => {
+    test('evaluates valid repeated groups using the linear regex engine', () => {
       const dangerousPatterns = [
+        '(foo)+bar+',
         '(a+)+',
         '(a*)*',
         '(a+)*',
@@ -606,7 +607,9 @@ describe('RuleExpressionEvaluator', () => {
           operator: 'MATCHES',
           value: pattern,
         }
-        expect(evaluateExpression(condition, { text: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaa' }, {})).toBe(false)
+        expect(evaluateExpression(condition, { text: 'aaaaafoobar' }, {})).toBe(true)
+        const anchored = { ...condition, value: '^' + pattern + '$' }
+        expect(evaluateExpression(anchored, { text: 'a'.repeat(5000) + '!' }, {})).toBe(pattern === '(.*)*')
       })
     })
 

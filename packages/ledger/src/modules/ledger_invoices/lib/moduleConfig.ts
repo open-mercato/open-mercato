@@ -3,7 +3,8 @@ import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { assertAccountsInScope } from './accounts'
 
@@ -122,6 +123,21 @@ export async function readSettingsSnapshot(
   return toSettings(await loadSettingsRows(em, scope), scope.organizationId)
 }
 
+export async function checkSettingsAccountDeletion(
+  em: EntityManager,
+  scope: SettingsScope,
+  accountIds: string[],
+): Promise<void> {
+  if (!isModuleEnabled('configs')) return
+  const current = await readSettingsSnapshot(em, scope)
+  if (!current.postingEnabled) return
+  const references = [current.receivableAccountId, current.vatOutputAccountId, current.roundingAccountId]
+  if (references.some((id) => id && accountIds.includes(id.toLowerCase()))) {
+    const { translate } = await resolveTranslations()
+    throw conflict(translate('ledger_invoices.errors.accountInUse', 'Change the sales invoice posting settings or disable posting before deleting this account.'))
+  }
+}
+
 function assertExpectedVersion(current: SalesInvoiceGlPostingSettings, rowCount: number, expected: string | null): void {
   if (expected === null) {
     if (rowCount === 0) return
@@ -209,12 +225,18 @@ export async function saveSettings(
     const rows = await loadSettingsRows(txEm, scope)
     const current = toSettings(rows, scope.organizationId)
     assertExpectedVersion(current, rows.length, expectedUpdatedAt)
-    await assertAccountsInScope(
-      txEm,
-      scope,
-      [input.receivableAccountId, input.vatOutputAccountId, input.roundingAccountId],
-      options.translate,
-    )
+    const disablingOnly = !input.postingEnabled &&
+      current.receivableAccountId === input.receivableAccountId &&
+      current.vatOutputAccountId === input.vatOutputAccountId &&
+      current.roundingAccountId === input.roundingAccountId
+    if (!disablingOnly) {
+      await assertAccountsInScope(
+        txEm,
+        scope,
+        [input.receivableAccountId, input.vatOutputAccountId, input.roundingAccountId],
+        options.translate,
+      )
+    }
     const version = nextVersion(current.updatedAt)
     await upsertSettingsRows(txEm, scope, input, version)
     return { ...input, updatedAt: version }

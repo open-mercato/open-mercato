@@ -6,13 +6,8 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
-import {
-  acquireIdempotencyKey,
-  idempotencyErrorMessage,
-  readIdempotencyErrorCodeFromError,
-  releaseIdempotencyKey,
-  settlesIntent,
-} from '../../../lib/idempotencyKey'
+import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
+import { workspaceStorageKey } from '@open-mercato/ui/backend/utils/workspaceStorage'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -21,12 +16,14 @@ import { DataLoader } from '@open-mercato/ui/primitives/DataLoader'
 import { useSelectedOrganizationId } from '../../../lib/selectedOrganization'
 import { OrganizationRequiredNotice } from '../../../lib/OrganizationRequiredNotice'
 import { AccountNumberField } from '../../../lib/prefixedNumberFields'
+import { accountIntentKey, reconcileExpiredAccount, submitAccountIntent } from '../../../lib/accountWriteIntent'
 
 export default function CreateLedgerAccountPage() {
   const t = useT()
   const router = useRouter()
   const { tenantId } = useOrganizationScopeDetail()
   const organizationId = useSelectedOrganizationId()
+  const userId = useCurrentUserId()
 
   const groups = React.useMemo<CrudFormGroup[]>(
     () => [
@@ -114,18 +111,25 @@ export default function CreateLedgerAccountPage() {
               description: values.description ? String(values.description).trim() : null,
             }
 
-            const intent = 'ledger.accounts.create' as const
-            const idempotencyKey = await acquireIdempotencyKey(intent, payload)
-            try {
-              await createCrud('ledger/accounts', payload, { headers: { 'Idempotency-Key': idempotencyKey } })
-              releaseIdempotencyKey(intent)
-            } catch (error) {
-              const status = (error as { status?: unknown } | null)?.status
-              const code = readIdempotencyErrorCodeFromError(error)
-              if (typeof status === 'number' && settlesIntent(status, code)) releaseIdempotencyKey(intent)
-              if (code) throw createCrudFormError(idempotencyErrorMessage(code, t))
-              throw error
-            }
+            const namespace = workspaceStorageKey('ledger.accounts.create', userId, { organizationId, tenantId })
+            const slot = await accountIntentKey(namespace, payload)
+            await submitAccountIntent(
+              slot,
+              t('ledger.idempotency.errors.storageUnavailable', 'Could not save this request for retry. Check your connection and browser storage.'),
+              async (headers) => {
+                const outcomeUnknown = t(
+                  'ledger.idempotency.errors.outcomeUnknown',
+                  'The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.',
+                )
+                try {
+                  const { result } = await createCrud<{ id: string }>('ledger/accounts', payload, { headers })
+                  if (!result?.id) throw createCrudFormError(outcomeUnknown)
+                } catch (error) {
+                  if (error instanceof TypeError) throw createCrudFormError(outcomeUnknown)
+                  await reconcileExpiredAccount(error, organizationId, tenantId)
+                }
+              },
+            )
 
             flash(t('ledger.accounts.flash.created', 'Account created'), 'success')
             router.push('/backend/ledger/accounts')

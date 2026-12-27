@@ -21,7 +21,20 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('../../../data/entities.js', () => ({ ScheduledJob: class ScheduledJob {} }))
-jest.mock('../../../lib/scheduleAccess.js', () => ({ resolveScheduleAccess: () => 'allowed' }))
+jest.mock('../../../lib/scheduleAccess.js', () => ({
+  resolveScheduleAccess: () => 'allowed',
+  resolveScheduleRequestScope: async ({ auth }: { auth: Record<string, unknown> }) => ({
+    auth,
+    organizationScope: {
+      tenantId: (auth.tenantId as string | null | undefined) ?? null,
+      selectedId: (auth.orgId as string | null | undefined) ?? null,
+      filterIds: auth.orgId ? [String(auth.orgId)] : [],
+      allowedIds: auth.orgId ? [String(auth.orgId)] : [],
+    },
+    selectedOrganizationId: (auth.orgId as string | null | undefined) ?? null,
+    organizationIds: auth.orgId ? [String(auth.orgId)] : [],
+  }),
+}))
 
 jest.mock('@open-mercato/shared/lib/redis/connection', () => ({
   getRedisUrlOrThrow: () => 'redis://localhost:6379',
@@ -85,7 +98,7 @@ const routes = [
     succeed: () => mockGetFailed.mockResolvedValue([]),
     successBody: { items: [], total: 0, page: 1, pageSize: 20 },
     call: () => getExecutions(
-      new NextRequest(`http://localhost/api/scheduler/jobs/${scheduleId}/executions`),
+      new NextRequest(`http://localhost/api/scheduler/jobs/${scheduleId}/executions?view=queue`),
       { params: { id: scheduleId } },
     ),
   },
@@ -105,9 +118,9 @@ const routes = [
     successBody: {
       id: 'job-1',
       state: 'completed',
-      data: { tenantId: 'tenant-1', organizationId: 'org-1', payload: { scheduleId } },
-      returnvalue: { complete: true },
-      logs: ['completed successfully'],
+      data: {},
+      returnvalue: null,
+      logs: [],
     },
     call: () => getQueueJob(
       new NextRequest('http://localhost/api/scheduler/queue-jobs/job-1?queue=scheduler-execution'),

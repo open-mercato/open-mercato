@@ -150,7 +150,7 @@ maybe('WAIT_FOR_SIGNAL occurrence identity against PostgreSQL (#7185)', () => {
     return instanceId
   }
 
-  async function seedRunningInstance(): Promise<string> {
+  async function seedRunningInstance(options: { noContinuation?: boolean } = {}): Promise<string> {
     const em = orm.em.fork()
     const definition = em.create(WorkflowDefinition, {
       workflowId: `wf_occurrence_${randomUUID().slice(0, 8)}`,
@@ -163,7 +163,11 @@ maybe('WAIT_FOR_SIGNAL occurrence identity against PostgreSQL (#7185)', () => {
           { stepId: NEXT_WAIT_STEP, stepName: 'Wait for countersign', stepType: 'WAIT_FOR_SIGNAL', signalConfig: { signalName: SIGNAL } },
           { stepId: 'end', stepName: 'End', stepType: 'END' },
         ],
-        transitions: [],
+        // Keep the claimed occurrence RUNNING for the next manual park. A
+        // definition with no possible continuation is a separate error case.
+        transitions: options.noContinuation ? [] : [WAIT_STEP, NEXT_WAIT_STEP].map(fromStepId => ({
+          transitionId: fromStepId + '-end', fromStepId, toStepId: 'end', trigger: 'manual',
+        })),
       },
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -312,6 +316,20 @@ maybe('WAIT_FOR_SIGNAL occurrence identity against PostgreSQL (#7185)', () => {
       ['record', 'COMPLETED'],
       ['review', 'COMPLETED'],
     ])
+  })
+
+  it('parks a consumed signal for attention when the definition has no continuation', async () => {
+    const instanceId = await seedRunningInstance({ noContinuation: true })
+    await park(instanceId)
+    await deliver(orm.em.fork(), instanceId)
+    const em = orm.em.fork()
+    const instance = await em.findOneOrFail(WorkflowInstance, { id: instanceId })
+    expect(instance.status).toBe('PAUSED')
+    expect(instance.metadata?.attention).toMatchObject({ reason: 'NO_VALID_TRANSITION', stepId: WAIT_STEP })
+    expect(await countSignalReceived(instanceId)).toBe(1)
+    expect(await em.count(WorkflowEvent, { workflowInstanceId: instanceId, eventType: 'ERROR_PARKED' })).toBe(1)
+    expect(await em.count(StepInstance, { workflowInstanceId: instanceId, stepId: WAIT_STEP, status: 'ACTIVE' })).toBe(0)
+    expect(executeWorkflow).not.toHaveBeenCalled()
   })
 
   it('refuses a delayed duplicate once the winner re-parked on the same step with a frozen clock', async () => {

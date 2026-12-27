@@ -190,8 +190,8 @@ type SettingsAgentResolutionResponse = {
 
 async function fetchAgentResolutions(): Promise<SettingsAgentResolutionResponse> {
   const result = await apiCall<SettingsAgentResolutionResponse>('/api/ai_assistant/settings')
-  if (!result.ok || !result.result) return { agents: [] }
-  return { agents: result.result.agents ?? [] }
+  if (!result.ok || !result.result) throw new Error('Failed to load settings')
+  return result.result
 }
 
 async function fetchLoopOverrideForAgent(
@@ -201,13 +201,13 @@ async function fetchLoopOverrideForAgent(
     `/api/ai_assistant/ai/agents/${encodeURIComponent(agentId)}/loop-override`,
     { method: 'GET', credentials: 'include' },
   )
-  if (!result.ok || !result.result) return { agentId, override: null }
+  if (!result.ok || !result.result) throw new Error('Failed to load loop policy')
   return result.result
 }
 
 function LoopDisabledPlaygroundBanner({ agentId }: { agentId: string }) {
   const { data } = useQuery({
-    queryKey: ['ai_assistant', 'loop_override', agentId],
+    queryKey: ['ai_assistant', 'agent_settings', 'loop_override', agentId],
     queryFn: () => fetchLoopOverrideForAgent(agentId),
     staleTime: 30000,
   })
@@ -218,7 +218,7 @@ function LoopDisabledPlaygroundBanner({ agentId }: { agentId: string }) {
 function ModelResolutionPanel({ agentId }: { agentId: string }) {
   const t = useT()
   const { data } = useQuery({
-    queryKey: ['ai_assistant', 'settings', 'agents'],
+    queryKey: ['ai_assistant', 'settings'],
     queryFn: fetchAgentResolutions,
     staleTime: 30000,
   })
@@ -274,7 +274,7 @@ type PlaygroundUiPartSeed = {
 }
 
 function readPlaygroundUiPartSeeds(): PlaygroundUiPartSeed[] {
-  if (typeof window === 'undefined') return []
+  if (process.env.NODE_ENV === 'production' || typeof window === 'undefined') return []
   try {
     const params = new URLSearchParams(window.location.search)
     const componentId = params.get('uiPart')
@@ -691,7 +691,7 @@ export function AiPlaygroundPageClient() {
             <ChatLane agent={selectedAgent} debug={debugEnabled} />
           </TabsContent>
           <TabsContent value="object">
-            <ObjectLane agent={selectedAgent} />
+            <ObjectLane key={selectedAgent.id} agent={selectedAgent} />
           </TabsContent>
         </Tabs>
       ) : null}

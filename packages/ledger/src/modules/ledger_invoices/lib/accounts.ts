@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import { LedgerAccount } from '@open-mercato/ledger/modules/ledger/data/entities'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -24,7 +25,7 @@ export async function assertAccountsInScope(
     em,
     LedgerAccount,
     { id: { $in: unique }, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    { fields: ['id'] },
+    { fields: ['id'], lockMode: LockMode.PESSIMISTIC_READ, orderBy: { id: 'asc' } },
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
   const foundIds = new Set(found.map((account) => account.id))

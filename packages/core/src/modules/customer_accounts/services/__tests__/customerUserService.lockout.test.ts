@@ -59,8 +59,8 @@ function buildUser(overrides: Partial<CustomerUser> = {}): CustomerUser {
   return { id: 'user-1', failedLoginAttempts: 2, lockedUntil: null, ...overrides } as CustomerUser
 }
 
-describe('CustomerUserService failed-login counter (#7232)', () => {
-  it('increments the counter and engages the lock in one UPDATE instead of writing a count computed from the loaded row', async () => {
+describe('CustomerUserService failed-login counter (#7232, #13956)', () => {
+  it('restarts the counter at 1 and clears an expired lock, otherwise increments and locks atomically in one UPDATE', async () => {
     const { service, queries, nativeUpdate } = buildService([])
 
     await service.incrementFailedAttempts(buildUser({ failedLoginAttempts: 0 }))
@@ -68,14 +68,18 @@ describe('CustomerUserService failed-login counter (#7232)', () => {
     expect(nativeUpdate).not.toHaveBeenCalled()
     expect(queries).toHaveLength(1)
     expect(queries[0].sql).toBe(
-      'update "customer_users" set "failed_login_attempts" = "failed_login_attempts" + $1, '
-        + '"locked_until" = case when "failed_login_attempts" >= $2 then greatest("locked_until", $3) else "locked_until" end '
-        + 'where "id" = $4',
+      'update "customer_users" set "failed_login_attempts" = case when ("locked_until" is not null and "locked_until" <= $1) then 1 else "failed_login_attempts" + $2 end, '
+        + '"locked_until" = case when ("locked_until" is not null and "locked_until" <= $3) then $4 when "failed_login_attempts" >= $5 then greatest("locked_until", $6) else "locked_until" end '
+        + 'where "id" = $7',
     )
-    expect(queries[0].parameters[0]).toBe(1)
-    expect(queries[0].parameters[1]).toBe(4)
+    expect(queries[0].parameters[0]).toBeInstanceOf(Date)
+    expect(queries[0].parameters[1]).toBe(1)
     expect(queries[0].parameters[2]).toBeInstanceOf(Date)
-    expect(queries[0].parameters[3]).toBe('user-1')
+    expect((queries[0].parameters[2] as Date).getTime()).toBe((queries[0].parameters[0] as Date).getTime())
+    expect(queries[0].parameters[3]).toBeNull()
+    expect(queries[0].parameters[4]).toBe(4)
+    expect(queries[0].parameters[5]).toBeInstanceOf(Date)
+    expect(queries[0].parameters[6]).toBe('user-1')
   })
 
   it('locks for the full lockout window from the moment of the failure', async () => {
@@ -84,9 +88,10 @@ describe('CustomerUserService failed-login counter (#7232)', () => {
 
     await service.incrementFailedAttempts(buildUser())
 
-    const lockUntil = (queries[0].parameters[2] as Date).getTime()
-    expect(lockUntil).toBeGreaterThanOrEqual(before + 15 * 60 * 1000)
-    expect(lockUntil).toBeLessThanOrEqual(Date.now() + 15 * 60 * 1000)
+    const now = (queries[0].parameters[0] as Date).getTime()
+    const lockUntil = (queries[0].parameters[5] as Date).getTime()
+    expect(now).toBeGreaterThanOrEqual(before)
+    expect(lockUntil - now).toBe(15 * 60 * 1000)
   })
 
   it('locks with GREATEST of the stored lock and the new window so a longer stored lock is not shortened', async () => {
@@ -94,8 +99,8 @@ describe('CustomerUserService failed-login counter (#7232)', () => {
 
     await service.incrementFailedAttempts(buildUser({ failedLoginAttempts: 4 }))
 
-    expect(queries[0].sql).toContain('then greatest("locked_until", $3) else "locked_until" end')
-    const lockUntil = (queries[0].parameters[2] as Date).getTime()
+    expect(queries[0].sql).toContain('then greatest("locked_until", $6) else "locked_until" end')
+    const lockUntil = (queries[0].parameters[5] as Date).getTime()
     expect(lockUntil).toBeLessThanOrEqual(Date.now() + 15 * 60 * 1000)
   })
 

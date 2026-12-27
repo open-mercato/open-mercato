@@ -241,7 +241,11 @@ test.describe('TC-STRIPE-001: Stripe charge webhooks drive the persisted gateway
     return { id, paymentIntentId }
   }
 
-  test('retains a single-use checkout reservation after a decline and completes it once on retry', async ({ request }) => {
+  async function withPendingCheckout(run: (fixture: {
+    id: string
+    paymentIntentId: string
+    readCheckout: () => Promise<Record<string, unknown>>
+  }) => Promise<void>) {
     const paymentId = randomUUID()
     const linkId = randomUUID()
     const { id, paymentIntentId } = await seed('pending', '0', paymentId)
@@ -272,6 +276,17 @@ test.describe('TC-STRIPE-001: Stripe charge webhooks drive the persisted gateway
           [paymentId, scope.organizationId, scope.tenantId, linkId, id],
         )
       })
+      await run({ id, paymentIntentId, readCheckout })
+    } finally {
+      await withClient(async (client) => {
+        await client.query('delete from checkout_transactions where id = $1', [paymentId])
+        await client.query('delete from checkout_links where id = $1', [linkId])
+      })
+    }
+  }
+
+  test('retains a single-use checkout reservation after a decline and completes it once on retry', async ({ request }) => {
+    await withPendingCheckout(async ({ id, paymentIntentId, readCheckout }) => {
       const intent = { id: paymentIntentId, object: 'payment_intent', amount: 1000, currency: 'usd' }
       await deliverAndWait(request, id, 'payment_intent.payment_failed', { ...intent, status: 'requires_payment_method', amount_received: 0 })
       expect(await statusOf(id)).toBe('pending')
@@ -286,12 +301,24 @@ test.describe('TC-STRIPE-001: Stripe charge webhooks drive the persisted gateway
       await deliverAndWait(request, id, 'payment_intent.succeeded', success)
       await drainIntegrationQueue('events')
       expect(await readCheckout()).toMatchObject({ active_reservation_count: 0, completion_count: 1 })
-    } finally {
-      await withClient(async (client) => {
-        await client.query('delete from checkout_transactions where id = $1', [paymentId])
-        await client.query('delete from checkout_links where id = $1', [linkId])
-      })
-    }
+    })
+  })
+
+  test('keeps a fully refunded checkout unfulfilled when the capture arrives late and repeats', async ({ request }) => {
+    await withPendingCheckout(async ({ id, paymentIntentId, readCheckout }) => {
+      await deliverAndWait(request, id, 'charge.refunded', charge(paymentIntentId, { amount_refunded: 1000, refunded: true }))
+      await drainIntegrationQueue('events')
+      const refunded = { status: 'cancelled', payment_status: 'refunded', active_reservation_count: 0, completion_count: 0 }
+      await expect.poll(readCheckout).toEqual(refunded)
+      const lateCapture = {
+        id: paymentIntentId, object: 'payment_intent', amount: 1000, amount_received: 1000, currency: 'usd', status: 'succeeded',
+      }
+      await deliverAndWait(request, id, 'payment_intent.succeeded', lateCapture)
+      await deliverAndWait(request, id, 'payment_intent.succeeded', lateCapture)
+      await drainIntegrationQueue('events')
+      expect(await statusOf(id)).toBe('refunded')
+      expect(await readCheckout()).toEqual(refunded)
+    })
   })
 
   test('moves a captured payment from partial to full refund, once per event, and keeps it refunded on a stale partial', async ({ request }) => {
