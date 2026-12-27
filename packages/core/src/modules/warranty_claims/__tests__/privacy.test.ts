@@ -210,6 +210,7 @@ describe('createWarrantyClaimsPrivacyHandler', () => {
     }
     const attachmentService = {
       listByRecordRefs: jest.fn(async () => [
+        { attachmentId: 'att-proof-1', fileName: 'registration-proof-reg-1.pdf', fileSize: 256 },
         { attachmentId: 'att-claim-photo', fileName: 'photo.jpg', fileSize: 512 },
       ]),
     }
@@ -275,5 +276,41 @@ describe('createWarrantyClaimsPrivacyHandler', () => {
       { table: 'warranty_claim_return_label_operations', action: 'anonymize', count: 1 },
     ]))
     expect(flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits unowned registration proofAttachmentId from count, export, and filesToDelete', async () => {
+    const reg: Record<string, unknown> = {
+      id: 'reg-poisoned',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      customerId: PERSON_ID,
+      proofAttachmentId: 'att-foreign-victim',
+      notes: 'Poisoned registration',
+      createdAt: new Date(),
+    }
+    const em: Record<string, unknown> = {
+      find: jest.fn(async (entity: unknown) => (entity === WarrantyClaimRegistration ? [reg] : [])),
+      count: jest.fn(async () => 0),
+      nativeDelete: jest.fn(async () => 1),
+      flush: jest.fn(async () => {}),
+      fork() {
+        return em
+      },
+      transactional: jest.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(em)),
+    }
+    const attachmentService = {
+      listByRecordRefs: jest.fn(async () => []),
+    }
+    const handler = createWarrantyClaimsPrivacyHandler({ em: em as never, attachmentService })
+    const request = {
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      subject: { kind: 'customers:person' as const, id: PERSON_ID },
+      lookup: {},
+    }
+
+    expect((await handler.countSubject!(request)).files).toBe(0)
+    expect((await handler.exportSubject(request)).files).toBeUndefined()
+    const erased = await handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })
+    expect(erased.filesToDelete).toEqual([])
   })
 })

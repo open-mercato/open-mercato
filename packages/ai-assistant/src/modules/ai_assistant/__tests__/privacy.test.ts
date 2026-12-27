@@ -144,6 +144,12 @@ describe('ai_assistant privacy', () => {
 
     expect(result.deleted).toBe(9)
     expect(result.filesToDelete).toEqual([ATT_ID])
+    expect(result.touched).toContainEqual({
+      entityType: 'ai-chat-draft',
+      recordId: 'draft',
+      organizationId: ORG_ID,
+    })
+    expect(result.deletedRefs?.some((ref) => ref.entityType === 'ai-chat-draft')).toBe(false)
     expect(em.nativeDelete).toHaveBeenCalledTimes(9)
     for (const call of em.nativeDelete.mock.calls as unknown[][]) {
       expect(call[1]).toMatchObject({ tenantId: TENANT_ID, organizationId: ORG_ID })
@@ -170,6 +176,7 @@ describe('ai_assistant privacy', () => {
     expect((await handler.exportSubject!(request)).files).toBeUndefined()
     const dryRun = await handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })
     expect(dryRun.filesToDelete).toEqual([])
+    expect(dryRun.touched.some((ref) => ref.entityType === 'ai-chat-draft')).toBe(false)
   })
 
   it('deletes pending actions targeting a customers:person subject', async () => {

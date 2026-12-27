@@ -10,6 +10,7 @@ import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/warranty_claim_registration'
 import { WarrantyClaimRegistration } from '../../data/entities'
 import { assertOrderBelongsToCustomer } from '../../lib/orderOwnership'
+import { assertProofAttachmentAuthorized } from '../../lib/proofAttachmentAccess'
 import { emitWarrantyClaimsEvent } from '../../events'
 import {
   registrationCreateSchema,
@@ -327,6 +328,7 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       const { translate } = await resolveTranslations()
       await assertOrderBelongsToCustomer(em, scope, result.data.orderId ?? null, result.data.customerId ?? null)
       await assertRegistrationSerialUnique(em, scope, result.data.serialNumber ?? null, null, translate)
+      await assertProofAttachmentAuthorized(em, ctx, scope, result.data.proofAttachmentId ?? null, null, translate)
     },
     beforeUpdate: async (input, ctx) => {
       const scope = scopeFromContext(ctx)
@@ -350,9 +352,18 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       const effectiveCustomerId = hasOwn(parsed, 'customerId') ? (parsed.customerId ?? null) : (existing.customerId ?? null)
       const effectiveOrderId = hasOwn(parsed, 'orderId') ? (parsed.orderId ?? null) : (existing.orderId ?? null)
       await assertOrderBelongsToCustomer(em, scope, effectiveOrderId, effectiveCustomerId)
-      if (hasOwn(parsed, 'serialNumber') && (parsed.serialNumber ?? null) !== (existing.serialNumber ?? null)) {
+      const needsSerialCheck = hasOwn(parsed, 'serialNumber') && (parsed.serialNumber ?? null) !== (existing.serialNumber ?? null)
+      const needsProofCheck = hasOwn(parsed, 'proofAttachmentId')
+        && Boolean(parsed.proofAttachmentId)
+        && parsed.proofAttachmentId!.toLowerCase() !== (existing.proofAttachmentId ?? '').toLowerCase()
+      if (needsSerialCheck || needsProofCheck) {
         const { translate } = await resolveTranslations()
-        await assertRegistrationSerialUnique(em, scope, parsed.serialNumber ?? null, existing.id, translate)
+        if (needsSerialCheck) {
+          await assertRegistrationSerialUnique(em, scope, parsed.serialNumber ?? null, existing.id, translate)
+        }
+        if (needsProofCheck) {
+          await assertProofAttachmentAuthorized(em, ctx, scope, parsed.proofAttachmentId ?? null, existing.id, translate)
+        }
       }
     },
     afterCreate: async (entity) => {

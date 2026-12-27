@@ -35,7 +35,11 @@ describe('attachments postErase driver', () => {
     expect(deleteByIds).toHaveBeenCalledWith(
       { tenantId: TENANT_ID, organizationId: ORG_ID },
       ['att-1', 'att-2', 'att-shared', 'att-retry'],
-      expect.objectContaining({ dryRun: false }),
+      expect.objectContaining({
+        dryRun: false,
+        touchedRefs: [{ entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID }],
+        requirePrimaryOwnerInTouchedRefs: true,
+      }),
     )
     expect(result.deleted).toBe(2)
     expect(result.retained).toEqual([
@@ -73,7 +77,11 @@ describe('attachments postErase driver', () => {
     expect(deleteByIds).toHaveBeenCalledWith(
       { tenantId: TENANT_ID, organizationId: ORG_ID },
       ['att-retry'],
-      expect.objectContaining({ dryRun: false }),
+      expect.objectContaining({
+        dryRun: false,
+        touchedRefs: [],
+        requirePrimaryOwnerInTouchedRefs: true,
+      }),
     )
     expect(result.deleted).toBe(1)
     expect(result.pending).toBeNull()

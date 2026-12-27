@@ -315,6 +315,7 @@
   "warranty_claims.errors.orderNotFound": "Nie znaleziono zamówienia",
   "warranty_claims.errors.orderNotOwned": "Nie znaleziono zamówienia.",
   "warranty_claims.errors.organization_required": "Wymagany jest kontekst organizacji.",
+  "warranty_claims.errors.proofAttachmentNotAccessible": "Załącznik dowodu nie jest dostępny dla tej rejestracji.",
   "warranty_claims.errors.qtyApprovedExceedsClaimed": "Zatwierdzona ilość nie może przekraczać ilości reklamowanej.",
   "warranty_claims.errors.qtyExceedsOrdered": "Zgłoszona ilość przekracza ilość sprzedaną w powiązanej pozycji zamówienia.",
   "warranty_claims.errors.qtyReceivedExceedsClaimed": "Otrzymana ilość nie może przekraczać ilości reklamowanej.",

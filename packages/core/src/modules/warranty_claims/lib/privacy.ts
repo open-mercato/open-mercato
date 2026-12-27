@@ -246,13 +246,7 @@ export function createWarrantyClaimsPrivacyHandler(
         claimIds.length > 0 ? em.count(WarrantyClaimEvent, { ...base, claim: { $in: claimIds } }) : 0,
       ])
 
-      const proofIds = new Set(
-        registrations
-          .map((reg) => reg.proofAttachmentId)
-          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
-      )
-
-      let files = proofIds.size
+      let files = 0
       let bytes = 0
       if (attachmentService?.listByRecordRefs) {
         const refs = [
@@ -265,13 +259,13 @@ export function createWarrantyClaimsPrivacyHandler(
         ]
         if (refs.length > 0) {
           const attachments = await attachmentService.listByRecordRefs(request.scope, refs)
-          const seen = new Set(proofIds)
+          const seen = new Set<string>()
           for (const item of attachments) {
             if (!seen.has(item.attachmentId)) {
               seen.add(item.attachmentId)
               files += 1
+              bytes += item.fileSize
             }
-            bytes += item.fileSize
           }
         }
       }
@@ -400,12 +394,6 @@ export function createWarrantyClaimsPrivacyHandler(
 
       const files: PrivacyExportFileRef[] = []
       const seenFileIds = new Set<string>()
-      for (const reg of registrations) {
-        if (reg.proofAttachmentId && !seenFileIds.has(reg.proofAttachmentId)) {
-          seenFileIds.add(reg.proofAttachmentId)
-          files.push({ attachmentId: reg.proofAttachmentId, fileName: `registration-proof-${reg.id}` })
-        }
-      }
       if (attachmentService?.listByRecordRefs) {
         const refs = [
           ...claimIds.map((recordId) => ({ entityType: 'warranty_claims:warranty_claim', recordId })),
@@ -564,11 +552,6 @@ export function createWarrantyClaimsPrivacyHandler(
         ] as const
 
         const fileIdSet = new Set<string>()
-        for (const reg of registrations) {
-          if (reg.proofAttachmentId && reg.proofAttachmentId.trim().length > 0) {
-            fileIdSet.add(reg.proofAttachmentId)
-          }
-        }
         if (attachmentService?.listByRecordRefs) {
           const refs = [
             ...editableClaims.map(({ id: recordId }) => ({ entityType: 'warranty_claims:warranty_claim', recordId })),

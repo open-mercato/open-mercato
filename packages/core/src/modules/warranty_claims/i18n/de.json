@@ -315,6 +315,7 @@
   "warranty_claims.errors.orderNotFound": "Bestellung nicht gefunden",
   "warranty_claims.errors.orderNotOwned": "Auftrag nicht gefunden.",
   "warranty_claims.errors.organization_required": "Organisationskontext ist erforderlich.",
+  "warranty_claims.errors.proofAttachmentNotAccessible": "Der Nachweisanhang ist für diese Registrierung nicht zugänglich.",
   "warranty_claims.errors.qtyApprovedExceedsClaimed": "Die genehmigte Menge darf die beanspruchte Menge nicht überschreiten.",
   "warranty_claims.errors.qtyExceedsOrdered": "Die reklamierte Menge überschreitet die auf der verknüpften Bestellposition verkaufte Menge.",
   "warranty_claims.errors.qtyReceivedExceedsClaimed": "Die erhaltene Menge darf die beanspruchte Menge nicht überschreiten.",

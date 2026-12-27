@@ -74,6 +74,7 @@ const DEFAULT_TEST_TIMEOUT_MS = 20_000;
 // browser sessions or scoped tenant fixtures end to end, or bootstraps the whole app inside
 // the Playwright worker, and cannot fit the default budget.
 const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
+  'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-13878-chat-import-attachment-ownership.spec.ts': 120_000,
   'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-ACTIONS-SCOPE-012-transformed-attachments.spec.ts': 120_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-046-consent-events-and-panel.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-047-consent-erasure-cli.spec.ts': 90_000,
@@ -103,6 +104,7 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/sales/__integration__/TC-SALES-056-convert-canceled-quote.spec.ts': 60_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-10567-order-undo-audit.spec.ts': 60_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-10676-converted-order-search.spec.ts': 60_000,
+  'packages/core/src/modules/warranty_claims/__integration__/TC-WC-13878-registration-proof-attachment-ownership.spec.ts': 60_000,
   'packages/core/src/modules/warranty_claims/__integration__/TC-WC-9743-portal-record-lock-boundary.spec.ts': 180_000,
   'packages/core/src/modules/wms/__integration__/TC-WMS-004-sales-order-warehouse-assignment.spec.ts': 120_000,
   'packages/documents/src/modules/documents/__integration__/TC-DOCUMENTS-031.spec.ts': 120_000,
