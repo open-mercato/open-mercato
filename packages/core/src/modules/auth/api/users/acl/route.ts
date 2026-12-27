@@ -277,7 +277,7 @@ export async function PUT(req: Request) {
         { tenantId: actorIsSuperAdmin ? null : actorTenantId, organizationId: null },
       )
   const targetTenantId = targetUser?.tenantId ? String(targetUser.tenantId) : null
-  if (!targetUser || (!actorIsSuperAdmin && (!targetTenantId || targetTenantId !== actorTenantId))) {
+  if (!targetUser || targetUser.deletedAt != null || (!actorIsSuperAdmin && (!targetTenantId || targetTenantId !== actorTenantId))) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('auth.users.errors.notFound', 'User not found') }, { status: 404 })
   }

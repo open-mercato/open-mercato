@@ -47,7 +47,7 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
   test('returns 404 for both foreign-tenant and unknown UUIDs across orders, user ACL, and catalog products while preserving same-tenant writes', async ({
     request,
   }) => {
-    const stamp = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const stamp = `${Date.now()}-${randomUUID().slice(0, 8)}`;
     const password = `Scope13964!${stamp}`;
     const superadminToken = await getAuthToken(request, 'superadmin');
     const adminToken = await getAuthToken(request, 'admin');
