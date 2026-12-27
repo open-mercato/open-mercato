@@ -1801,8 +1801,8 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
             body: before.interaction.body,
             bodyFormat: before.interaction.bodyFormat ?? null,
             status: before.interaction.status,
-            scheduledAt: before.interaction.scheduledAt,
-            occurredAt: before.interaction.occurredAt,
+            scheduledAt: before.interaction.scheduledAt ?? null,
+            occurredAt: before.interaction.occurredAt ?? null,
             priority: before.interaction.priority,
             authorUserId: before.interaction.authorUserId,
             ownerUserId: before.interaction.ownerUserId,
@@ -1836,8 +1836,8 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           interaction.body = before.interaction.body
           interaction.bodyFormat = before.interaction.bodyFormat ?? null
           interaction.status = before.interaction.status
-          interaction.scheduledAt = before.interaction.scheduledAt
-          interaction.occurredAt = before.interaction.occurredAt
+          interaction.scheduledAt = before.interaction.scheduledAt ?? null
+          interaction.occurredAt = before.interaction.occurredAt ?? null
           interaction.priority = before.interaction.priority
           interaction.authorUserId = before.interaction.authorUserId
           interaction.ownerUserId = before.interaction.ownerUserId

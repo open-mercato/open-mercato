@@ -488,20 +488,47 @@ describe('customers interaction undo/redo snapshot date revival (#6473)', () => 
       expectRevivedDates(existing)
     })
 
-    it('keeps null date fields null on delete undo', async () => {
-      const em = buildFakeEm(null)
-      const { ctx } = buildCtx(em)
+    it('normalizes null and omitted date fields to null on delete undo (re-create and in-place restore)', async () => {
+      const recreateEm = buildFakeEm(null)
+      const { ctx: recreateCtx } = buildCtx(recreateEm)
       const handler = getHandler('customers.interactions.delete')
 
       await handler.undo!({
-        logEntry: buildUndoLogEntry(buildSnapshotJson({ scheduledAt: null, occurredAt: null, recurrenceEnd: null })),
-        ctx,
+        logEntry: buildUndoLogEntry(buildSnapshotJson({})),
+        ctx: recreateCtx,
       } as never)
 
-      const createdData = em.create.mock.calls[0][1]
+      const createdData = recreateEm.create.mock.calls[0][1]
       expect(createdData.scheduledAt).toBeNull()
       expect(createdData.occurredAt).toBeNull()
       expect(createdData.recurrenceEnd).toBeNull()
+
+      const existing: Record<string, unknown> = {
+        id: INTERACTION_ID,
+        organizationId: ORGANIZATION_ID,
+        tenantId: TENANT_ID,
+        entity: { id: ENTITY_ID },
+        interactionType: 'meeting',
+        visibility: null,
+        authorUserId: null,
+        scheduledAt: new Date(SCHEDULED_AT_ISO),
+        occurredAt: new Date(OCCURRED_AT_ISO),
+        recurrenceEnd: new Date(RECURRENCE_END_ISO),
+        deletedAt: new Date('2026-09-02T00:00:00.000Z'),
+      }
+      const restoreEm = buildFakeEm(existing)
+      const { ctx: restoreCtx } = buildCtx(restoreEm)
+
+      await handler.undo!({
+        logEntry: buildUndoLogEntry(buildSnapshotJson({})),
+        ctx: restoreCtx,
+      } as never)
+
+      expect(restoreEm.create).not.toHaveBeenCalled()
+      expect(existing.deletedAt).toBeNull()
+      expect(existing.scheduledAt).toBeNull()
+      expect(existing.occurredAt).toBeNull()
+      expect(existing.recurrenceEnd).toBeNull()
     })
   })
 })
