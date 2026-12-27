@@ -102,14 +102,14 @@ export function ConditionGroup({ group, onChange, onDelete, depth, maxDepth = 5,
               maxDepth={maxDepth}
               entityType={entityType}
             />
-          ) : (
+          ) : rule && typeof rule === 'object' ? (
             <ConditionRow
               condition={rule}
               onChange={(updatedCondition) => handleRuleChange(index, updatedCondition)}
               onDelete={() => handleDeleteRule(index)}
               entityType={entityType}
             />
-          )}
+          ) : null}
         </React.Fragment>
       ))}
       <div className="flex flex-wrap gap-2 pt-2">

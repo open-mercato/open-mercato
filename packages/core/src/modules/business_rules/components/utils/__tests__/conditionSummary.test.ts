@@ -57,4 +57,12 @@ describe('describeConditionExpression', () => {
       'Not (shippedAt is greater than the value of promisedAt and … is …)',
     )
   })
+
+  it('handles malformed or null child entries gracefully without throwing', () => {
+    const malformed = {
+      operator: 'AND',
+      rules: [null, { field: 123, operator: '=' }],
+    } as unknown as GroupCondition
+    expect(describeConditionExpression(malformed, translate)).toBe('… and … is …')
+  })
 })

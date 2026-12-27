@@ -24,6 +24,57 @@ export type ConditionBuilderProps = {
 type BuilderMode = 'builder' | 'json'
 
 const EMPTY_GROUP: GroupCondition = { operator: 'AND', rules: [] }
+const VALID_LOGICAL_OPERATORS = new Set<string>(['AND', 'OR', 'NOT'])
+const VALID_COMPARISON_OPERATORS = new Set<string>([
+  '=',
+  '==',
+  '!=',
+  '>',
+  '>=',
+  '<',
+  '<=',
+  'IN',
+  'NOT_IN',
+  'CONTAINS',
+  'NOT_CONTAINS',
+  'STARTS_WITH',
+  'ENDS_WITH',
+  'MATCHES',
+  'IS_EMPTY',
+  'IS_NOT_EMPTY',
+])
+const MAX_JSON_NODES = 500
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isValidConditionExpressionShape(
+  expr: unknown,
+  depth: number,
+  maxDepth: number,
+  budget: { nodes: number },
+): boolean {
+  if (!isPlainObject(expr) || depth > maxDepth) return false
+  budget.nodes += 1
+  if (budget.nodes > MAX_JSON_NODES) return false
+
+  if ('rules' in expr) {
+    if (!Array.isArray(expr.rules)) return false
+    if (typeof expr.operator !== 'string' || !VALID_LOGICAL_OPERATORS.has(expr.operator)) return false
+    return expr.rules.every((child) => isValidConditionExpressionShape(child, depth + 1, maxDepth, budget))
+  }
+
+  if (typeof expr.field !== 'string') return false
+  if (typeof expr.operator !== 'string' || !VALID_COMPARISON_OPERATORS.has(expr.operator)) return false
+  if (expr.valueField !== undefined && expr.valueField !== null && typeof expr.valueField !== 'string') return false
+  return true
+}
+
+function isValidConditionGroupShape(value: unknown, maxDepth: number): value is GroupCondition {
+  if (!isPlainObject(value) || !isGroupCondition(value)) return false
+  return isValidConditionExpressionShape(value, 0, maxDepth, { nodes: 0 })
+}
 
 function stringifyCondition(value: GroupCondition | null | undefined): string {
   return value && value.rules?.length ? JSON.stringify(value, null, 2) : ''
@@ -94,7 +145,7 @@ export function ConditionBuilder({
       setJsonError(t('business_rules.components.conditionBuilder.json.invalidJson'))
       return
     }
-    if (!isGroupCondition(parsed)) {
+    if (!isValidConditionGroupShape(parsed, maxDepth)) {
       setJsonError(t('business_rules.components.conditionBuilder.json.invalidShape'))
       return
     }
@@ -128,7 +179,10 @@ export function ConditionBuilder({
                 size="sm"
                 variant={mode === 'builder' ? 'default' : 'outline'}
                 aria-pressed={mode === 'builder'}
-                onClick={() => setMode('builder')}
+                onClick={() => {
+                  setJsonError(null)
+                  setMode('builder')
+                }}
               >
                 {t('business_rules.components.conditionBuilder.mode.builder')}
               </Button>

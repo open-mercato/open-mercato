@@ -23,6 +23,8 @@ const OPERATOR_WORD_KEYS: Record<string, string> = {
 const VALUELESS_OPERATORS = new Set(['IS_EMPTY', 'IS_NOT_EMPTY'])
 
 const PLACEHOLDER = '…'
+const MAX_SUMMARY_NODES = 500
+const MAX_SUMMARY_DEPTH = 20
 
 function formatScalar(value: unknown): string {
   if (value === null || value === undefined || value === '') return PLACEHOLDER
@@ -51,15 +53,22 @@ function describeValue(condition: SimpleCondition, t: TranslatorFn): string {
 }
 
 function describeSimple(condition: SimpleCondition, t: TranslatorFn): string {
-  const field = condition.field?.trim() ? condition.field.trim() : PLACEHOLDER
-  const wordKey = OPERATOR_WORD_KEYS[condition.operator]
-  const operator = wordKey ? t(wordKey) : condition.operator
-  if (VALUELESS_OPERATORS.has(condition.operator)) return `${field} ${operator}`
+  const field = typeof condition.field === 'string' && condition.field.trim() ? condition.field.trim() : PLACEHOLDER
+  const rawOperator = typeof condition.operator === 'string' ? condition.operator : ''
+  const wordKey = OPERATOR_WORD_KEYS[rawOperator]
+  const operator = wordKey ? t(wordKey) : rawOperator || PLACEHOLDER
+  if (VALUELESS_OPERATORS.has(rawOperator)) return `${field} ${operator}`
   return `${field} ${operator} ${describeValue(condition, t)}`
 }
 
-function describeGroup(group: GroupCondition, t: TranslatorFn, nested: boolean): string {
-  const parts = group.rules.map((rule) => describeExpression(rule, t, true))
+function describeGroup(
+  group: GroupCondition,
+  t: TranslatorFn,
+  nested: boolean,
+  depth: number,
+  budget: { nodes: number },
+): string {
+  const parts = group.rules.map((rule) => describeExpression(rule, t, true, depth + 1, budget))
   if (group.operator === 'NOT') {
     return t('business_rules.components.conditionSummary.not', {
       rules: joinWords(parts, t('business_rules.components.conditionSummary.word.and')),
@@ -72,8 +81,17 @@ function describeGroup(group: GroupCondition, t: TranslatorFn, nested: boolean):
   return nested && parts.length > 1 ? `(${joined})` : joined
 }
 
-function describeExpression(expression: ConditionExpression, t: TranslatorFn, nested: boolean): string {
-  if (isGroupCondition(expression)) return describeGroup(expression, t, nested)
+function describeExpression(
+  expression: ConditionExpression | null | undefined,
+  t: TranslatorFn,
+  nested: boolean,
+  depth: number,
+  budget: { nodes: number },
+): string {
+  if (!expression || typeof expression !== 'object' || depth > MAX_SUMMARY_DEPTH) return PLACEHOLDER
+  budget.nodes += 1
+  if (budget.nodes > MAX_SUMMARY_NODES) return PLACEHOLDER
+  if (isGroupCondition(expression)) return describeGroup(expression, t, nested, depth, budget)
   return describeSimple(expression as SimpleCondition, t)
 }
 
@@ -86,7 +104,9 @@ export function describeConditionExpression(
   expression: GroupCondition | null | undefined,
   t: TranslatorFn,
 ): string | null {
-  if (!expression || !Array.isArray(expression.rules) || expression.rules.length === 0) return null
-  const sentence = describeGroup(expression, t, false)
+  if (!expression || typeof expression !== 'object' || !Array.isArray(expression.rules) || expression.rules.length === 0) {
+    return null
+  }
+  const sentence = describeGroup(expression, t, false, 0, { nodes: 0 })
   return sentence.charAt(0).toUpperCase() + sentence.slice(1)
 }

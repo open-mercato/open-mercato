@@ -59,6 +59,62 @@ describe('ConditionBuilder', () => {
     fireEvent.change(editor, { target: { value: '{"field": "status"}' } })
     expect(screen.getByText(/Not a valid condition group/)).toBeInTheDocument()
     expect(onChange).not.toHaveBeenCalled()
+
+    fireEvent.change(editor, { target: { value: '{"operator": "AND", "rules": [null]}' } })
+    expect(screen.getByText(/Not a valid condition group/)).toBeInTheDocument()
+    expect(onChange).not.toHaveBeenCalled()
+
+    fireEvent.change(editor, { target: { value: '{"operator": "BOGUS", "rules": []}' } })
+    expect(screen.getByText(/Not a valid condition group/)).toBeInTheDocument()
+    expect(onChange).not.toHaveBeenCalled()
+
+    fireEvent.change(editor, { target: { value: '{"operator": "AND", "rules": [{"field": 123, "operator": "="}]}' } })
+    expect(screen.getByText(/Not a valid condition group/)).toBeInTheDocument()
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('clears the condition to null when JSON mode is emptied', () => {
+    const onChange = renderBuilder(GROUP)
+    fireEvent.click(screen.getByRole('button', { name: 'JSON' }))
+    const editor = screen.getByRole('textbox', { name: 'JSON' })
+
+    fireEvent.change(editor, { target: { value: '   ' } })
+    expect(onChange).toHaveBeenLastCalledWith(null)
+  })
+
+  it('does not leak field-comparison mode onto the next row when deleting a row', () => {
+    function StatefulHarness() {
+      const [val, setVal] = React.useState<GroupCondition | null>({
+        operator: 'AND',
+        rules: [
+          { field: 'shippedAt', operator: '>', value: null, valueField: 'promisedAt' },
+          { field: 'status', operator: '=', value: 'ACTIVE' },
+        ],
+      })
+      return <ConditionBuilder value={val} onChangeAction={setVal} />
+    }
+    renderWithProviders(<StatefulHarness />, { dict })
+
+    const deleteButtons = screen.getAllByRole('button', { name: 'Delete condition' })
+    fireEvent.click(deleteButtons[0])
+
+    expect(screen.getByRole('textbox', { name: 'Value' })).toHaveValue('ACTIVE')
+  })
+
+  it('parses boolean values cleanly in condition value input', () => {
+    const onChange = jest.fn()
+    renderWithProviders(
+      <ConditionBuilder
+        value={{ operator: 'AND', rules: [{ field: 'isActive', operator: '=', value: null }] }}
+        onChangeAction={onChange}
+      />,
+      { dict },
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: 'Value' }), { target: { value: 'true' } })
+    expect(onChange).toHaveBeenLastCalledWith({
+      operator: 'AND',
+      rules: [{ field: 'isActive', operator: '=', value: true, valueField: undefined }],
+    })
   })
 
   it('renders list operators as tags and nested groups without a native nested button', () => {

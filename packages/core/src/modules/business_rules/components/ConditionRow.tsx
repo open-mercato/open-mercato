@@ -56,7 +56,7 @@ function isStringList(value: unknown): value is string[] {
 export function ConditionRow({ condition, onChange, onDelete, error }: ConditionRowProps) {
   const t = useT()
   const operators = getComparisonOperators(t)
-  const [useFieldComparison, setUseFieldComparison] = React.useState(!!condition.valueField)
+  const useFieldComparison = condition.valueField !== undefined && condition.valueField !== null
 
   const operatorNeedsValue = !VALUELESS_OPERATORS.has(condition.operator)
   const listValue = LIST_OPERATORS.has(condition.operator)
@@ -76,10 +76,8 @@ export function ConditionRow({ condition, onChange, onDelete, error }: Condition
   const toggleFieldComparison = () => {
     if (useFieldComparison) {
       onChange({ ...condition, valueField: undefined, value: null })
-      setUseFieldComparison(false)
     } else {
       onChange({ ...condition, value: null, valueField: '' })
-      setUseFieldComparison(true)
     }
   }
 
@@ -160,6 +158,7 @@ export function ConditionRow({ condition, onChange, onDelete, error }: Condition
                 value={isStringList(condition.value) ? condition.value : []}
                 onChange={(values) => onChange({ ...condition, value: values, valueField: undefined })}
                 placeholder={t('business_rules.components.conditionRow.value.listPlaceholder')}
+                aria-label={t('business_rules.components.conditionRow.value')}
               />
             ) : (
               <Input
