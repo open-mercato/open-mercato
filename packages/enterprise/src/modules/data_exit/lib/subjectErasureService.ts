@@ -19,6 +19,7 @@ import {
 import type { DataExitSubjectOriginRef } from '../../../lib/data-exit-subject-contract'
 import { emitDataExitEvent } from '../events'
 import { isTwoPersonErasureApprovalRequired } from './erasureApprovalPolicy'
+import { requiredFeaturesForErasureMode, requiredFeaturesForRun } from './erasureFeatures'
 import {
   DATA_EXIT_DEFAULT_PART_SIZE_BYTES,
   DATA_EXIT_ERASURE_APPROVAL_TTL_MS,
@@ -53,11 +54,19 @@ import { estimateSubjects, type SubjectEstimateResult } from './subjectEstimator
 import { maskEmail, maskGeneric } from './subjectMasking'
 import { assertKnownSubjectKinds, buildSubjectPrivacyRegistry, type SubjectPrivacyRegistry } from './subjectRegistry'
 import { resolveSubjects, type ResolveSubjectsResult } from './subjectResolver'
+import { assertOperatorCanEraseAuthUserTargets } from './subjectErasureUserGuard'
 import { DataExitError } from './tableJsonExporter'
 
 export type DataExitSubjectOperator = {
   actorUserId: string
   isApiKey?: boolean
+<<<<<<< HEAD
+=======
+  apiKeyOwnerUserId?: string | null
+  actorTenantId?: string | null
+  actorOrganizationId?: string | null
+  allowedOrganizationIds?: readonly string[] | null
+>>>>>>> c33f79f07e (fix(data_exit): enforce superadmin and user target guards in subject erasure (#13877) (#14408))
   tenantId: string
   organizationId: string | null
   via: 'ui' | 'api' | 'cli'
@@ -113,7 +122,9 @@ function toStoredSubjectRequest(
     subjects?: Array<PrivacySubject & { maskedLabel?: string }>
     verifiedIdentifiers?: PrivacyIdentifier[]
   },
+  operator: Pick<DataExitSubjectOperator, 'actorUserId' | 'isApiKey'>,
 ): DataExitSubjectRequest {
+  const actorId = operator.actorUserId.trim()
   return {
     subjects: (target.subjects ?? []).map((entry) => {
       const safeLabel = sanitizeMaskedLabel(entry.maskedLabel)
@@ -122,6 +133,8 @@ function toStoredSubjectRequest(
     ...(target.verifiedIdentifiers && target.verifiedIdentifiers.length > 0
       ? { identifiers: target.verifiedIdentifiers }
       : {}),
+    submittedByActorId: actorId.length > 0 ? actorId : null,
+    submittedByIsApiKey: isApiKeyOperator(operator),
   }
 }
 
@@ -134,6 +147,19 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
     tenantId: operator.tenantId,
     ...(operator.organizationId ? { organizationId: operator.organizationId } : {}),
   })
+
+  const loadDecryptedRunSubjectRequest = async (run: DataExitRun): Promise<DataExitSubjectRequest | null | undefined> => {
+    const forked = typeof deps.em?.fork === 'function' ? deps.em.fork() : null
+    if (!forked || typeof forked.findOne !== 'function') return run.subjectRequest
+    const decrypted = await findOneWithDecryption(
+      forked,
+      DataExitRun,
+      { id: run.id },
+      undefined,
+      { tenantId: run.tenantId, organizationId: run.organizationId ?? undefined },
+    )
+    return decrypted?.subjectRequest ?? run.subjectRequest
+  }
 
   return {
     async resolve(
@@ -167,6 +193,14 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
     ): Promise<SubjectErasurePreviewResult> {
       const registry = getRegistry()
       const policy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
+      await assertOperatorCanEraseAuthUserTargets({
+        container: deps.container,
+        em: deps.em,
+        operator,
+        subjects: input.target.subjects,
+        identifiers: input.target.verifiedIdentifiers,
+        requiredFeatures: requiredFeaturesForErasureMode(input.mode, policy),
+      })
       const preview = await previewSubjectErasure(
         { container: deps.container, registry, now: nowFn, secret: deps.secret },
         {
@@ -216,6 +250,15 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       const registry = getRegistry()
       const policy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
 
+      await assertOperatorCanEraseAuthUserTargets({
+        container: deps.container,
+        em: deps.em,
+        operator,
+        subjects: input.target.subjects,
+        identifiers: input.target.verifiedIdentifiers,
+        requiredFeatures: requiredFeaturesForErasureMode(input.mode, policy),
+      })
+
       const freshPreview = await previewSubjectErasure(
         { container: deps.container, registry, now: () => now, secret: deps.secret },
         {
@@ -264,7 +307,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         organizationId: operator.organizationId,
         mode: input.mode,
         erasurePolicy: policy,
-        subjectRequest: toStoredSubjectRequest(input.target),
+        subjectRequest: toStoredSubjectRequest(input.target, operator),
         subjectKeys: freshPreview.subjectKeys,
         planHash: freshPreview.planDigest,
         reasonCode: input.reasonCode ?? 'dsr_art17_request',
@@ -338,13 +381,21 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       },
     ): Promise<BatchSubjectErasurePreviewResult> {
       const registry = getRegistry()
+      const policy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
+      await assertOperatorCanEraseAuthUserTargets({
+        container: deps.container,
+        em: deps.em,
+        operator,
+        subjects: input.subjects,
+        requiredFeatures: requiredFeaturesForErasureMode(input.mode, policy),
+      })
       return previewBatchSubjectErasure(
         { container: deps.container, registry, now: nowFn, secret: deps.secret },
         {
           scope: scopeOf(operator),
           actorUserId: operator.actorUserId,
           mode: input.mode,
-          hardDeletePolicy: input.hardDeletePolicy ?? 'strict',
+          hardDeletePolicy: policy,
           subjects: input.subjects,
         },
       )
@@ -366,6 +417,14 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       const registry = getRegistry()
       assertKnownSubjectKinds(registry, input.subjects)
       const policy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
+
+      await assertOperatorCanEraseAuthUserTargets({
+        container: deps.container,
+        em: deps.em,
+        operator,
+        subjects: input.subjects,
+        requiredFeatures: requiredFeaturesForErasureMode(input.mode, policy),
+      })
 
       const verified = verifyPlanHashToken(
         input.planHash,
@@ -445,7 +504,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
             organizationId: operator.organizationId,
             mode: input.mode,
             erasurePolicy: policy,
-            subjectRequest: toStoredSubjectRequest({ subjects: [subject] }),
+            subjectRequest: toStoredSubjectRequest({ subjects: [subject] }, operator),
             subjectKeys: fresh.subjectKeys,
             planHash: fresh.planDigest,
             reasonCode: input.reasonCode ?? 'dsr_art17_request',
@@ -491,16 +550,22 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         throw new DataExitError('self_approval_forbidden')
       }
 
-      const decrypted = await findOneWithDecryption(
-        deps.em.fork(),
-        DataExitRun,
-        { id: run.id },
-        undefined,
-        { tenantId: run.tenantId, organizationId: run.organizationId ?? undefined },
-      )
-      const subjectRequest = decrypted?.subjectRequest ?? run.subjectRequest
+      const subjectRequest = await loadDecryptedRunSubjectRequest(run)
       const mode: PrivacyEraseMode = run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
       const policy: PrivacyHardDeletePolicy = run.erasurePolicy ?? 'strict'
+
+      await assertOperatorCanEraseAuthUserTargets({
+        container: deps.container,
+        em: deps.em,
+        operator,
+        subjects: subjectRequest?.subjects,
+        subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+        identifiers: subjectRequest?.identifiers,
+        requiredFeatures: [
+          'data_exit.subject_erasure_approve',
+          ...requiredFeaturesForErasureMode(mode, policy),
+        ],
+      })
 
       return previewSubjectErasure(
         { container: deps.container, registry: getRegistry(), now: () => now, secret: deps.secret },
@@ -590,6 +655,27 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       run: DataExitRun,
       input: { reasonCode?: DataExitErasureRejectReason },
     ): Promise<{ runId: string; status: 'cancelled' }> {
+<<<<<<< HEAD
+=======
+      if (isApiKeyOperator(operator) || !operator.actorUserId.trim()) {
+        throw new DataExitError('api_key_approval_forbidden', 'API keys cannot reject erasure requests.')
+      }
+      const subjectRequest = await loadDecryptedRunSubjectRequest(run)
+      const mode: PrivacyEraseMode = run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
+      const policy: PrivacyHardDeletePolicy = run.erasurePolicy ?? 'strict'
+      await assertOperatorCanEraseAuthUserTargets({
+        container: deps.container,
+        em: deps.em,
+        operator,
+        subjects: subjectRequest?.subjects,
+        subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+        identifiers: subjectRequest?.identifiers,
+        requiredFeatures: [
+          'data_exit.subject_erasure_approve',
+          ...requiredFeaturesForErasureMode(mode, policy),
+        ],
+      })
+>>>>>>> c33f79f07e (fix(data_exit): enforce superadmin and user target guards in subject erasure (#13877) (#14408))
       const now = nowFn()
       const updated = await rejectErasureRun(deps.em, run.id, {
         rejectorUserId: operator.actorUserId,
@@ -617,6 +703,26 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       operator: DataExitSubjectOperator,
       run: DataExitRun,
     ): Promise<{ runId: string; status: 'queued'; progressJobId: string | null }> {
+<<<<<<< HEAD
+=======
+      const subjectRequest = await loadDecryptedRunSubjectRequest(run)
+      await assertOperatorCanEraseAuthUserTargets({
+        container: deps.container,
+        em: deps.em,
+        operator,
+        subjects: subjectRequest?.subjects,
+        subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+        identifiers: subjectRequest?.identifiers,
+        requiredFeatures: requiredFeaturesForRun(run),
+      })
+      const coverageBlockers = buildCoverageUnknownBlockers(getRegistry())
+      if (coverageBlockers.length > 0) {
+        throw new ErasureBlockedError(
+          coverageBlockers,
+          'Erasure retry is blocked while privacy coverage is unknown.',
+        )
+      }
+>>>>>>> c33f79f07e (fix(data_exit): enforce superadmin and user target guards in subject erasure (#13877) (#14408))
       const updated = await retryErasureRun(deps.em, run.id, nowFn())
       await enqueue(updated.id)
       return {
@@ -805,10 +911,13 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         tenantId: operator.tenantId,
         organizationId: operator.organizationId,
         kind: 'subject',
-        subjectRequest: toStoredSubjectRequest({
-          subjects: input.subjects,
-          verifiedIdentifiers: input.identifiers,
-        }),
+        subjectRequest: toStoredSubjectRequest(
+          {
+            subjects: input.subjects,
+            verifiedIdentifiers: input.identifiers,
+          },
+          operator,
+        ),
         mode: 'plain',
         includeFiles,
         archivePassword: input.archivePassword ?? null,

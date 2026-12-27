@@ -4,12 +4,21 @@ import type { DataExitRun } from '../data/entities'
 import {
   apiError,
   authorizeRunAction,
+  handleErasureTargetAuthError,
+  isApiKeyAuth,
   loadAccessibleRun,
+  requiredFeaturesForErasureMode,
   resolveDataExitRequest,
   runDataExitGuards,
   type DataExitRequestContext,
 } from './apiContext'
+<<<<<<< HEAD
+=======
+import { isErasureRunKind } from './constants'
+import { runProfile } from './gdprReturn'
+>>>>>>> c33f79f07e (fix(data_exit): enforce superadmin and user target guards in subject erasure (#13877) (#14408))
 import type { RunTransition } from './runStore'
+import { assertOperatorCanEraseAuthUserTargets } from './subjectErasureUserGuard'
 
 export async function handleRunAction(
   req: Request,
@@ -32,6 +41,32 @@ export async function handleRunAction(
           ? 'plain_forbidden'
           : 'forbidden'
     return apiError(code, 403)
+  }
+  if (isErasureRunKind(run.kind)) {
+    const mode = run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
+    try {
+      await assertOperatorCanEraseAuthUserTargets({
+        container: ctx.container,
+        em: ctx.em,
+        operator: {
+          actorUserId: ctx.auth.sub,
+          isApiKey: isApiKeyAuth(ctx.auth),
+          actorTenantId: ctx.auth.tenantId ?? null,
+          actorOrganizationId: ctx.auth.orgId ?? null,
+          allowedOrganizationIds: ctx.access.allowedOrganizationIds,
+          tenantId: run.tenantId,
+          organizationId: run.organizationId ?? null,
+        },
+        subjects: run.subjectRequest?.subjects,
+        subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+        identifiers: run.subjectRequest?.identifiers,
+        requiredFeatures: requiredFeaturesForErasureMode(mode, run.erasurePolicy ?? 'strict'),
+      })
+    } catch (error) {
+      const authResponse = await handleErasureTargetAuthError(error)
+      if (authResponse) return authResponse
+      throw error
+    }
   }
   const guarded = await runDataExitGuards(ctx, req, {
     resourceId: run.id,

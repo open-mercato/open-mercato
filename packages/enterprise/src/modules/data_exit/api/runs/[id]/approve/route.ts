@@ -5,6 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitErasureApproveSchema, dataExitRunIdSchema } from '../../../../data/validators'
 import {
   apiError,
+  handleErasureTargetAuthError,
   hasScopeFeatures,
   loadAccessibleRun,
   requiredFeaturesForErasureMode,
@@ -63,7 +64,14 @@ export async function POST(req: Request, route: RouteContext) {
     const result = await service.approveErasure(
       {
         actorUserId: ctx.auth.sub,
+<<<<<<< HEAD
         isApiKey: ctx.auth.isApiKey,
+=======
+        isApiKey: false,
+        actorTenantId: ctx.auth.tenantId ?? null,
+        actorOrganizationId: ctx.auth.orgId ?? null,
+        allowedOrganizationIds: ctx.access.allowedOrganizationIds,
+>>>>>>> c33f79f07e (fix(data_exit): enforce superadmin and user target guards in subject erasure (#13877) (#14408))
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         via: 'api',
@@ -77,6 +85,8 @@ export async function POST(req: Request, route: RouteContext) {
     await guarded.afterSuccess()
     return NextResponse.json(result, { status: 202 })
   } catch (error) {
+    const authErrorResponse = await handleErasureTargetAuthError(error)
+    if (authErrorResponse) return authErrorResponse
     if (error instanceof ErasureBlockedError) {
       return apiError('blocked', 422, { errorCode: 'data_exit.erasure.blocked', blockers: error.blockers })
     }

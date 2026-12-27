@@ -3,7 +3,17 @@ import { z } from 'zod'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitBatchErasurePreviewSchema } from '../../../../../data/validators'
+<<<<<<< HEAD
 import { apiError, authorizeErasureScope, resolveDataExitRequest } from '../../../../../lib/apiContext'
+=======
+import {
+  apiError,
+  authorizeErasureScope,
+  handleErasureTargetAuthError,
+  isApiKeyAuth,
+  resolveDataExitRequest,
+} from '../../../../../lib/apiContext'
+>>>>>>> c33f79f07e (fix(data_exit): enforce superadmin and user target guards in subject erasure (#13877) (#14408))
 import { dataExitErrorSchema } from '../../../../../lib/apiSchemas'
 import { createDataExitSubjectErasureService } from '../../../../../lib/subjectErasureService'
 import { DataExitError } from '../../../../../lib/tableJsonExporter'
@@ -35,7 +45,14 @@ export async function POST(req: Request) {
     const result = await service.previewBatchErasure(
       {
         actorUserId: ctx.auth.sub,
+<<<<<<< HEAD
         isApiKey: ctx.auth.isApiKey,
+=======
+        isApiKey: isApiKeyAuth(ctx.auth),
+        actorTenantId: ctx.auth.tenantId ?? null,
+        actorOrganizationId: ctx.auth.orgId ?? null,
+        allowedOrganizationIds: ctx.access.allowedOrganizationIds,
+>>>>>>> c33f79f07e (fix(data_exit): enforce superadmin and user target guards in subject erasure (#13877) (#14408))
         tenantId: authorized.scope.tenantId,
         organizationId: authorized.scope.organizationId,
         via: 'api',
@@ -48,6 +65,8 @@ export async function POST(req: Request) {
     )
     return NextResponse.json(result)
   } catch (error) {
+    const authErrorResponse = await handleErasureTargetAuthError(error)
+    if (authErrorResponse) return authErrorResponse
     if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
       return apiError('unknown_subject_kind', 422)
     }
@@ -67,6 +86,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
         { status: 403, description: 'Missing erasure mode feature or scope access', schema: dataExitErrorSchema },
+        { status: 404, description: 'Target user not found in actor tenant', schema: dataExitErrorSchema },
       ],
     },
   },

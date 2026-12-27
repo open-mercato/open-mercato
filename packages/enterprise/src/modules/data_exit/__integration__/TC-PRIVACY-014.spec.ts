@@ -65,11 +65,313 @@ test('TC-PRIVACY-014: commercial order blocks strict hard delete with legal_rete
       }),
     )
 
+<<<<<<< HEAD
     // 1. Strict hard delete preview MUST refuse with legal_retention blocker
     const strictPreviewRes = await apiRequest(request, 'POST', '/api/data_exit/subjects/erasure/preview', {
       token,
       data: {
         organizationId: org.id,
+=======
+    const fixtureOrmOptions = {
+      driver: PostgreSqlDriver,
+      clientUrl: databaseUrl,
+      schema: fixtureSchema,
+      driverOptions: { options: `-c search_path=${fixtureSchema},pg_catalog` },
+    }
+
+    uncoveredOrm = await MikroORM.init({
+      ...fixtureOrmOptions,
+      entities: [User, DataExitRun, DataExitRunItem, DataExitPart, DataExitPartFile, FixtureUncoveredRecordSchema],
+    })
+    await uncoveredOrm.schema.create({ schema: fixtureSchema })
+    await uncoveredOrm.em.execute(
+      `create table if not exists "${fixtureSchema}".encryption_maps (
+        id uuid primary key,
+        entity_id text not null,
+        tenant_id uuid,
+        organization_id uuid,
+        fields_json jsonb not null default '[]'::jsonb,
+        is_active boolean not null default true,
+        created_at timestamptz not null default now(),
+        deleted_at timestamptz
+      )`,
+    )
+
+    cleanOrm = await MikroORM.init({
+      ...fixtureOrmOptions,
+      entities: [User, DataExitRun, DataExitRunItem, DataExitPart, DataExitPartFile],
+    })
+
+    partialOrm = await MikroORM.init({
+      ...fixtureOrmOptions,
+      entities: [
+        User,
+        DataExitRun,
+        DataExitRunItem,
+        DataExitPart,
+        DataExitPartFile,
+        FixturePartialCoveredSchema,
+        FixturePartialUncoveredSchema,
+      ],
+    })
+
+    const registerFixtureRuntime = (modules: Module[]) => {
+      registerModules(modules)
+      registerEntityIds({
+        auth: { user: 'auth:user' },
+        data_exit: {
+          data_exit_run: 'data_exit:data_exit_run',
+          data_exit_run_item: 'data_exit:data_exit_run_item',
+          data_exit_part: 'data_exit:data_exit_part',
+          data_exit_part_file: 'data_exit:data_exit_part_file',
+        },
+        fixture_uncovered_app: {
+          fixture_uncovered_record: 'fixture_uncovered_app:fixture_uncovered_record',
+        },
+        fixture_partial_app: {
+          fixture_partial_covered_record: 'fixture_partial_app:fixture_partial_covered_record',
+          fixture_partial_uncovered_record: 'fixture_partial_app:fixture_partial_uncovered_record',
+        },
+      })
+    }
+
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const actorUserId = randomUUID()
+    const approverUserId = randomUUID()
+    const subjectEmail = `fixture.uncovered.${suffix}@example.test`
+
+    const seedEm = uncoveredOrm.em.fork()
+    const subjectUser = seedEm.create(User, {
+      tenantId,
+      organizationId,
+      email: subjectEmail,
+      name: 'Fixture Subject',
+      isConfirmed: true,
+      createdAt: new Date(),
+    })
+    const uncoveredRecord = seedEm.create(FixtureUncoveredRecordSchema, {
+      id: randomUUID(),
+      tenantId,
+      organizationId,
+      subjectEmail,
+    })
+    await seedEm.persist([subjectUser, uncoveredRecord]).flush()
+
+    let twoPersonApproval = false
+    const authLockCalls: unknown[] = []
+    const authWriteCalls: unknown[] = []
+    const makeContainer = (activeEm: typeof seedEm) => {
+      const container = createContainer()
+      container.register({
+        em: asValue(activeEm),
+        rbacService: asValue({
+          loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }),
+        }),
+        moduleConfigService: asValue({ getRecord: async () => ({ value: twoPersonApproval }) }),
+        authPrivacyHandler: asValue({
+          findSubjects: async () => [{ kind: 'auth:user', id: subjectUser.id }],
+          countSubject: async () => ({ sections: [{ key: 'users', records: 1 }], files: 0 }),
+          exportSubject: async () => ({
+            sections: [{ key: 'users', records: [{ id: subjectUser.id, email: subjectEmail }] }],
+          }),
+          lockSubject: async (req: unknown) => {
+            authLockCalls.push(req)
+            return { locked: true }
+          },
+          eraseSubject: async (_req: unknown, opts: { dryRun: boolean; mode?: string }) => {
+            if (!opts.dryRun) authWriteCalls.push(opts)
+            return {
+              deleted: opts.mode === 'hard_delete' ? 1 : 0,
+              anonymized: opts.mode === 'anonymize' ? 1 : 0,
+              retained: [],
+              touched: [{ entityType: 'auth:user', recordId: subjectUser.id, organizationId }],
+              filesToDelete: [],
+            }
+          },
+        }),
+        dataExitPrivacyHandler: asValue({
+          exportSubject: async () => ({ sections: [] }),
+          eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [] }),
+        }),
+        fixturePartialHandler: asValue({
+          exportSubject: async () => ({ sections: [] }),
+          eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [] }),
+        }),
+      })
+      return container
+    }
+
+    const secret = 'tc-privacy-014-integration-secret'
+    const operator = { actorUserId, tenantId, organizationId, via: 'api' as const }
+    const approver = { actorUserId: approverUserId, tenantId, organizationId, via: 'api' as const }
+    const subjectRef = { kind: 'auth:user', id: subjectUser.id }
+
+    const cleanContainer = makeContainer(cleanOrm.em.fork())
+    const uncoveredContainer = makeContainer(uncoveredOrm.em.fork())
+    const partialContainer = makeContainer(partialOrm.em.fork())
+    cleanup.unshift(async () => {
+      await partialContainer.dispose()
+      await uncoveredContainer.dispose()
+      await cleanContainer.dispose()
+    })
+
+    // 2a. Capture a clean preview and a queued run BEFORE enabling fixture_uncovered_app
+    registerFixtureRuntime([authModuleDecl, dataExitModuleDecl])
+    const cleanService = createDataExitSubjectErasureService({
+      container: cleanContainer,
+      em: cleanOrm.em.fork(),
+      enqueue: async () => undefined,
+      secret,
+    })
+    const staleCleanPreview = await cleanService.previewErasure(operator, {
+      mode: 'hard_delete',
+      hardDeletePolicy: 'strict',
+      target: { subjects: [subjectRef] },
+    })
+    expect(staleCleanPreview.canApply).toBe(true)
+    expect(staleCleanPreview.notCovered).toEqual([])
+
+    const cleanBatchPreview = await cleanService.previewBatchErasure(operator, {
+      mode: 'anonymize',
+      subjects: [subjectRef],
+    })
+    expect(cleanBatchPreview.eligibleCount).toBe(1)
+
+    twoPersonApproval = true
+    const pendingSubmitted = await cleanService.submitErasure(operator, {
+      mode: 'hard_delete',
+      hardDeletePolicy: 'strict',
+      target: { subjects: [subjectRef] },
+      planHash: staleCleanPreview.planHash,
+      confirmationText: staleCleanPreview.confirmationPhrase,
+    })
+    expect(pendingSubmitted.status).toBe('pending_approval')
+
+    const cleanApproverPreview = await cleanService.approvalPreview(
+      approver,
+      await cleanOrm.em.fork().findOneOrFail(DataExitRun, { id: pendingSubmitted.runId }),
+    )
+    expect(cleanApproverPreview.canApply).toBe(true)
+
+    twoPersonApproval = false
+    const toctouSubject = { kind: 'auth:user', id: randomUUID() }
+    const toctouPreview = await cleanService.previewErasure(operator, {
+      mode: 'hard_delete',
+      hardDeletePolicy: 'strict',
+      target: { subjects: [toctouSubject] },
+    })
+    const queuedRun = await cleanService.submitErasure(operator, {
+      mode: 'hard_delete',
+      hardDeletePolicy: 'strict',
+      target: { subjects: [toctouSubject] },
+      planHash: toctouPreview.planHash,
+      confirmationText: toctouPreview.confirmationPhrase,
+    })
+    expect(queuedRun.status).toBe('queued')
+
+    // 2b. Enable fixture_uncovered_app (entity fixture_uncovered_records, NO privacy.ts)
+    registerFixtureRuntime([authModuleDecl, dataExitModuleDecl, { id: 'fixture_uncovered_app' }])
+
+    const uncoveredRegistry = buildSubjectPrivacyRegistry(undefined, undefined, {
+      orm: uncoveredOrm.em.fork(),
+      container: uncoveredContainer,
+      requireOrmMetadata: true,
+    })
+    expect(uncoveredRegistry.coverageStatus).toBe('incomplete')
+    expect(uncoveredRegistry.ormMetadataChecked).toBe(true)
+    expect(uncoveredRegistry.notCovered).toEqual([
+      {
+        moduleId: 'fixture_uncovered_app',
+        reason: 'no_privacy_declaration',
+        tables: ['fixture_uncovered_records'],
+      },
+    ])
+
+    // 2c. Export estimate & export report (subject.json) list fixture_uncovered_app under notCovered by module ID
+    const estimate = await estimateSubjects(
+      { container: uncoveredContainer, registry: uncoveredRegistry },
+      { scope: { tenantId, organizationId }, subjects: [subjectRef] },
+    )
+    expect(estimate.notCovered).toEqual(uncoveredRegistry.notCovered)
+
+    const sealedParts: string[] = []
+    const exportResult = await executeSubjectExport(
+      {
+        runId: randomUUID(),
+        scope: { tenantId, organizationId },
+        subjectRequest: { subjects: [subjectRef] },
+        includeFiles: false,
+        partSizeBytes: 10 * 1024 * 1024,
+        workspaceDir,
+        registry: uncoveredRegistry,
+      },
+      {
+        resolveHandler: (dc) => uncoveredContainer.resolve(dc.handler),
+        onSeal: async (part) => {
+          const copy = join(workspaceDir, `export-${part.seq}.zip`)
+          await copyFile(part.filePath, copy)
+          sealedParts.push(copy)
+        },
+      },
+    )
+    expect(exportResult.status).toBe('completed')
+    const archiveEntries = new Map(readZip(sealedParts[0]).map((entry) => [entry.name, entry.data]))
+    const subjectReport = JSON.parse(archiveEntries.get('subject.json')!.toString('utf8')) as SubjectExportDocument
+    expect(subjectReport.notCovered).toEqual([
+      {
+        moduleId: 'fixture_uncovered_app',
+        reason: 'no_privacy_declaration',
+        tables: ['fixture_uncovered_records'],
+      },
+    ])
+
+    // 2d. Erasure preview lists fixture_uncovered_app under notCovered & blocks all destructive modes
+    const uncoveredService = createDataExitSubjectErasureService({
+      container: uncoveredContainer,
+      em: uncoveredOrm.em.fork(),
+      enqueue: async () => undefined,
+      secret,
+    })
+
+    for (const [mode, hardDeletePolicy] of [
+      ['anonymize', 'strict'],
+      ['hard_delete', 'strict'],
+      ['hard_delete', 'fallback_anonymize'],
+    ] as const) {
+      const preview = await uncoveredService.previewErasure(operator, {
+        mode,
+        hardDeletePolicy,
+        target: { subjects: [subjectRef] },
+      })
+      expect(preview.canApply).toBe(false)
+      expect(preview.notCovered).toEqual(uncoveredRegistry.notCovered)
+      expect(preview.blockers).toEqual([
+        expect.objectContaining({
+          moduleId: 'fixture_uncovered_app',
+          table: 'fixture_uncovered_records',
+          reason: 'coverage_unknown',
+          canFallbackAnonymize: false,
+        }),
+      ])
+
+      await expect(
+        uncoveredService.submitErasure(operator, {
+          mode,
+          hardDeletePolicy,
+          target: { subjects: [subjectRef] },
+          planHash: preview.planHash,
+          confirmationText: preview.confirmationPhrase,
+        }),
+      ).rejects.toBeInstanceOf(ErasureBlockedError)
+    }
+
+    // 2e. Stale & forged preview tokens, batch apply, and two-person approval all fail closed
+    const runsBeforeBlocked = await uncoveredOrm.em.fork().count(DataExitRun, { tenantId })
+
+    await expect(
+      uncoveredService.submitErasure(operator, {
+>>>>>>> c33f79f07e (fix(data_exit): enforce superadmin and user target guards in subject erasure (#13877) (#14408))
         mode: 'hard_delete',
         hardDeletePolicy: 'strict',
         target: { subjects: [{ kind: 'customers:person', id: personId }] },
