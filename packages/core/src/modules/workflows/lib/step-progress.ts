@@ -116,6 +116,7 @@ export async function reportStepProgress(
     id: input.instanceId,
     tenantId: input.tenantId,
     organizationId: input.organizationId,
+    deletedAt: null,
   })
   if (!instance) return { ok: false, reason: 'instance_not_found' }
 

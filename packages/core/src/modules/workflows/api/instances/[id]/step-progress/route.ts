@@ -13,16 +13,18 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { WorkflowInstance } from '../../../../data/entities'
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { workflowRouteAuth, type WorkflowRouteAuth, isWorkflowUuid } from '../../../../lib/route-context'
 import { reportStepProgress, stepProgressBodySchema } from '../../../../lib/step-progress'
 import { workflowsTag, workflowErrorSchema } from '../../../openapi'
 
@@ -51,12 +53,15 @@ const REFUSAL_CODE = {
   step_not_active: 'WORKFLOW_STEP_NOT_ACTIVE',
 } as const
 
-export async function POST(request: NextRequest, context: RouteContext) {
+export async function POST(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) {
+      return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
+    }
     const container = await createRequestContainer()
     const em = container.resolve('em') as EntityManager
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
     if (!auth?.sub) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
@@ -78,7 +83,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
     }
 
-    const instance = await em.findOne(WorkflowInstance, { id: params.id, tenantId, ...orgFilter.where })
+    const instance = await findOneWithDecryption(
+      em,
+      WorkflowInstance,
+      { deletedAt: null, id: params.id, tenantId, ...orgFilter.where },
+      undefined,
+      {
+        tenantId,
+        organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null,
+      },
+    )
     if (!instance) {
       return NextResponse.json(
         {
@@ -87,6 +101,21 @@ export async function POST(request: NextRequest, context: RouteContext) {
         },
         { status: 404 },
       )
+    }
+
+    const rbacService = container.resolve('rbacService') as {
+      userHasAllFeatures: (
+        userId: string,
+        features: string[],
+        scope: { tenantId: string; organizationId: string },
+      ) => Promise<boolean>
+    }
+    const hasPermission = await rbacService.userHasAllFeatures(auth.sub, [FEATURE], {
+      tenantId,
+      organizationId: instance.organizationId,
+    })
+    if (!hasPermission) {
+      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
 
     const guarded = await runRouteMutationGuards({
@@ -140,6 +169,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     })
   } catch (error) {
     logger.error('Error reporting workflow step progress', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_by_id_step_progress.post' })
     return NextResponse.json({ error: 'Failed to report step progress' }, { status: 500 })
   }
 }
