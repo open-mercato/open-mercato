@@ -17,7 +17,7 @@ import {
 import { staffTeamMemberAddressCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -291,7 +291,7 @@ const updateAddressCommand: CommandHandler<StaffTeamMemberAddressUpdateInput, { 
   async execute(rawInput, ctx) {
     const parsed = staffTeamMemberAddressUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const address = await findOneWithDecryption(em, StaffTeamMemberAddress, applyScopeToWhere<StaffTeamMemberAddress>({ id: parsed.id }, scope), undefined, scopeForDecryption(scope))
     if (!address) throw new CrudHttpError(404, { error: 'Address not found' })
     ensureTenantScope(ctx, address.tenantId)
@@ -471,7 +471,7 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
     async execute(input, ctx) {
       const id = requireId(input, 'Address id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const scope = commandActorScope(ctx)
+      const scope = await resolveCommandActorScope(ctx)
       const address = await findOneWithDecryption(em, StaffTeamMemberAddress, applyScopeToWhere<StaffTeamMemberAddress>({ id }, scope), undefined, scopeForDecryption(scope))
       if (!address) throw new CrudHttpError(404, { error: 'Address not found' })
       ensureTenantScope(ctx, address.tenantId)

@@ -89,6 +89,76 @@ function createMockDb(conn: CalendarConnection, initialLinks: CalendarEventLink[
 describe('calendar_sync.event_link.update command', () => {
   const cmd = commandRegistry.get('calendar_sync.event_link.update')!
 
+  function existingLinkFixture() {
+    jest.mocked(enqueueOutbound).mockClear()
+    const conn = Object.assign(new CalendarConnection(), {
+      id: randomUUID(),
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'fake_calendar',
+      userId: USER_ID,
+      status: 'active',
+    })
+    const link = Object.assign(new CalendarEventLink(), {
+      id: randomUUID(),
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      connection: conn,
+      interactionId: INTERACTION_ID,
+      origin: 'crm',
+      isPrimary: true,
+      pushEnabled: true,
+      notifyAttendees: false,
+      intentUpdatedAt: new Date('2026-12-15T10:00:00.000Z'),
+    })
+    const { em, store } = createMockDb(conn, [link])
+    const ctx: CommandRuntimeContext = {
+      container: { resolve: (key: string) => key === 'em' ? em : undefined } as unknown as CommandRuntimeContext['container'],
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: ['admin'] },
+      organizationScope: null,
+      selectedOrganizationId: ORG_ID,
+      organizationIds: [ORG_ID],
+      request: new Request('http://localhost/test', {
+        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: link.intentUpdatedAt.toISOString() },
+      }),
+    }
+    const input = { interactionId: INTERACTION_ID, connectionId: conn.id, pushEnabled: true, notifyAttendees: true }
+    return { link, em, store, ctx, input }
+  }
+
+  it.each([true, false])('saves a matching primary link version with pushEnabled=%s', async (pushEnabled) => {
+    const { link, store, ctx, input } = existingLinkFixture()
+    const result = await cmd.execute({ ...input, pushEnabled }, ctx)
+    expect(result).toMatchObject({ id: link.id, pushEnabled, notifyAttendees: true, queuedOutbound: pushEnabled })
+    expect(store.links).toHaveLength(1)
+    expect(link).toMatchObject({ pushEnabled, notifyAttendees: true })
+    expect(enqueueOutbound).toHaveBeenCalledTimes(pushEnabled ? 1 : 0)
+  })
+
+  it('rejects a stale primary link version before changing preferences', async () => {
+    const { link, em, ctx, input } = existingLinkFixture()
+    link.intentUpdatedAt = new Date('2026-12-15T10:01:00.000Z')
+    await expect(cmd.execute(input, ctx)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict', currentUpdatedAt: link.intentUpdatedAt.toISOString() },
+    })
+    expect(link.notifyAttendees).toBe(false)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(enqueueOutbound).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('rejects a deleted link version with pushEnabled=%s without recreating it', async (pushEnabled) => {
+    const { link, em, ctx, input } = existingLinkFixture()
+    link.deletedAt = new Date()
+    await expect(cmd.execute({ ...input, pushEnabled }, ctx)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(enqueueOutbound).not.toHaveBeenCalled()
+  })
+
   it('creates a CRM-origin primary link with icalUid and enqueues outbound', async () => {
     ;(enqueueOutbound as jest.Mock).mockClear()
     const conn = Object.assign(new CalendarConnection(), {

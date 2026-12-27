@@ -47,7 +47,7 @@ import { DEFAULT_BUDGET_WARN_AT_PERCENT } from '../lib/timesheets-projects/budge
 import { seedProjectTaskStatuses } from '../lib/timesheets-tasks/seedProjectStatuses'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -555,7 +555,7 @@ const updateTimeProjectCommand: CommandHandler<StaffTimeProjectUpdateInput, { ti
   async execute(rawInput, ctx) {
     const parsed = staffTimeProjectUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const project = await em.transactional(async (em) => {
       const project = await findOneWithDecryption(
         em,
@@ -798,7 +798,7 @@ const deleteTimeProjectCommand: CommandHandler<{ id?: string }, { timeProjectId:
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Time project id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const project = await findOneWithDecryption(
       em,
       StaffTimeProject,
@@ -1048,7 +1048,7 @@ const changeTimeProjectCurrencyCommand: CommandHandler<
   async execute(rawInput, ctx) {
     const parsed = changeTimeProjectCurrencyCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const project = await findOneWithDecryption(
       em,
       StaffTimeProject,
@@ -1345,7 +1345,7 @@ const updateTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberUpdat
   async execute(rawInput, ctx) {
     const parsed = updateTimeProjectMemberCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const member = await findOneWithDecryption(
       em,
       StaffTimeProjectMember,
@@ -1461,7 +1461,7 @@ const unassignTimeProjectMemberCommand: CommandHandler<{ id?: string; timeProjec
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Time project member id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const member = await findOneWithDecryption(
       em,
       StaffTimeProjectMember,

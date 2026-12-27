@@ -197,10 +197,7 @@ const updateEventLinkCommand: CommandHandler<
         }
         livePrimary.intentUpdatedAt = now
 
-        enforceRecordGoneIsConflict({
-        resourceKind: 'calendar_sync.event_link', resourceId: interactionId, request: ctx.request,
-      })
-      if (!parsed.pushEnabled) {
+        if (!parsed.pushEnabled) {
           const statusRow = await trx.findOne(CalendarInteractionStatus, {
             tenantId,
             organizationId,
@@ -286,6 +283,11 @@ const updateEventLinkCommand: CommandHandler<
         }
       }
 
+      enforceRecordGoneIsConflict({
+        resourceKind: 'calendar_sync.event_link',
+        resourceId: interactionId,
+        request: ctx.request,
+      })
       if (!parsed.pushEnabled) {
         throw notFound((await resolveTranslations()).t('calendar_sync.errors.noLink'))
       }

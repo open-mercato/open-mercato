@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { CrudHttpError, forbidden, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -6,6 +7,7 @@ import { normalizeAuthorUserId, requireId } from '@open-mercato/shared/lib/comma
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getDatabaseRequest } from '@open-mercato/shared/lib/db/request'
+import { getRequestScopeContainer, getRequestScopeSlot } from '@open-mercato/shared/lib/di/request-scope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { z } from 'zod'
 import type { EntityClass, EntityManager, FilterQuery } from '@mikro-orm/postgresql'
@@ -88,9 +90,51 @@ export async function findResourceRecord<TEntity extends ResourceScope>(
   return record
 }
 
+const lookupScopeKey = Symbol.for('@open-mercato/resources.legacyLookupScope.v1')
+type JobScope = { scope: ResourceScope; active: boolean }
+const registry = globalThis as typeof globalThis & { [lookupScopeKey]?: AsyncLocalStorage<JobScope> }
+const jobScopes = registry[lookupScopeKey] ??= new AsyncLocalStorage<JobScope>()
+
+/** Bind a trusted worker or CLI invocation once, leaving legacy consumers unchanged. */
+export async function runWithResourceLookupScope<T>(ctx: CommandRuntimeContext, run: () => T | Promise<T>): Promise<T> {
+  if (getDatabaseRequest() || ctx.request || (ctx.auth ? !ctx.auth.sub || !ctx.auth.tenantId : !ctx.systemActor)) {
+    throw await resourceForbidden()
+  }
+  const tenantId = ctx.auth?.tenantId ?? ctx.tenantId ?? ctx.organizationScope?.tenantId
+  const organizationId = ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? ctx.auth?.orgId
+  if (!tenantId || !organizationId || (ctx.organizationIds && !ctx.organizationIds.includes(organizationId))) {
+    throw await resourceForbidden()
+  }
+  const scope = await ensureResourceScope(ctx, { tenantId, organizationId })
+  const job = { scope, active: true }
+  try {
+    return await jobScopes.run(job, run)
+  } finally {
+    // Detached tasks must not retain an expired worker's authorization.
+    job.active = false
+  }
+}
+
+async function requestResourceScope(request: Request): Promise<ResourceScope> {
+  const container = getRequestScopeContainer() as CommandRuntimeContext['container'] | null
+  if (!container) throw await resourceForbidden()
+  const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+  const { resolveOrganizationScopeForRequest } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+  // Both readers reuse the dispatcher's trusted auth and feature-bound organization.
+  const auth = await getAuthFromRequest(request)
+  if (!auth?.tenantId || !auth.sub) throw await resourceForbidden()
+  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth)
+  if (!organizationId || organizationScope.tenantId !== auth.tenantId) throw await resourceForbidden()
+  return ensureResourceScope({
+    container, auth, organizationScope, selectedOrganizationId: organizationId,
+    organizationIds: organizationScope.filterIds, request,
+  }, { tenantId: auth.tenantId, organizationId })
+}
+
 /**
  * @deprecated Use requireResourceInScope with a verified tenant and organization.
- * The legacy form derives them from the authenticated API request. earliest-removal=0.14.0
+ * The legacy form uses the dispatcher or trusted job scope. earliest-removal=0.14.0
  */
 export async function requireResource(
   em: EntityManager,
@@ -98,19 +142,18 @@ export async function requireResource(
   message?: string,
 ): Promise<ResourcesResource> {
   const request = getDatabaseRequest()
-  if (!request) throw await resourceForbidden()
-  const { resolveRequestContext } = await import('@open-mercato/shared/lib/api/context')
-  const { resolveOrganizationScopeForRequest } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
-  const { ctx: { container, auth } } = await resolveRequestContext(request)
-  if (!auth?.tenantId || !auth.sub) throw await resourceForbidden()
-  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request })
-  const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth)
-  if (!organizationId || organizationScope.tenantId !== auth.tenantId) throw await resourceForbidden()
-  const scope = await ensureResourceScope({
-    container, auth, organizationScope, selectedOrganizationId: organizationId,
-    organizationIds: organizationScope.filterIds, request,
-  }, { tenantId: auth.tenantId, organizationId })
-  return requireResourceInScope(em, resourceId, scope, message)
+  if (request) {
+    const cache = getRequestScopeSlot(lookupScopeKey, () => new WeakMap<Request, Promise<ResourceScope>>())
+    let pending = cache?.get(request)
+    if (!pending) {
+      pending = requestResourceScope(request)
+      cache?.set(request, pending)
+    }
+    return requireResourceInScope(em, resourceId, await pending, message)
+  }
+  const job = jobScopes.getStore()
+  if (!job?.active) throw await resourceForbidden()
+  return requireResourceInScope(em, resourceId, job.scope, message)
 }
 
 export async function requireResourceInScope(

@@ -2,11 +2,12 @@ import { sql } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CustomerAuthContext } from '@open-mercato/shared/modules/customer-auth'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveStaffPortalAccess } from '../portalAccess'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { StaffSupportTicket, StaffTimeTask } from '../../data/entities'
 import { readCustomerReferences } from '../customerReferences'
-import { PORTAL_SUPPORT_NOT_LINKED_CODE } from '../support-ui/portalSupport'
+
+// Keep the existing import path for callers of the portal request boundary.
+export { resolveSupportPortalScope } from '../../api/portal/_shared/access'
 
 export const PORTAL_SUPPORT_TICKETS_VIEW_FEATURE = 'portal.support_tickets.view'
 export const PORTAL_SUPPORT_TICKETS_MANAGE_FEATURE = 'portal.support_tickets.manage'
@@ -19,32 +20,6 @@ export type SupportPortalScope = {
   container: AppContainer
   em: EntityManager
   hasFeature: (feature: string) => Promise<boolean>
-}
-
-export async function resolveSupportPortalScope(
-  req: Request,
-  requiredFeature: string,
-): Promise<SupportPortalScope | Response> {
-  const access = await resolveStaffPortalAccess(req, requiredFeature, PORTAL_SUPPORT_NOT_LINKED_CODE)
-  if (access instanceof Response) return access
-  const { auth, customerId, container, requireFeatures } = access
-  const hasFeature = async (feature: string): Promise<boolean> => {
-    try {
-      await requireFeatures([feature])
-      return true
-    } catch {
-      return false
-    }
-  }
-  return {
-    auth,
-    customerId,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    container,
-    em: (container.resolve('em') as EntityManager).fork(),
-    hasFeature,
-  }
 }
 
 /**

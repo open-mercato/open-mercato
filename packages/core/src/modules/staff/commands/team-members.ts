@@ -25,7 +25,7 @@ import {
 import { staffTeamMemberCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -375,7 +375,7 @@ const updateTeamMemberCommand: CommandHandler<StaffTeamMemberUpdateInput, { memb
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamMemberUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const member = await findOneWithDecryption(
       em,
       StaffTeamMember,
@@ -550,7 +550,7 @@ const deleteTeamMemberCommand: CommandHandler<{ id?: string }, { memberId: strin
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Member id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const member = await findOneWithDecryption(
       em,
       StaffTeamMember,

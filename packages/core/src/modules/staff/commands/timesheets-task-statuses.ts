@@ -44,7 +44,7 @@ import { deriveTaskStatusSlug } from '../lib/timesheets-tasks/statusSlug'
 import { nextStatusPosition, planStatusReorder } from '../lib/timesheets-tasks/statusPositions'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -418,7 +418,7 @@ const updateTaskStatusCommand: CommandHandler<StaffTimeTaskStatusUpdateInput, { 
     const parsed = staffTimeTaskStatusUpdateSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     const status = await em.findOne(
       StaffTimeTaskStatus,
@@ -598,7 +598,7 @@ const deleteTaskStatusCommand: CommandHandler<{ id?: string }, { taskStatusId: s
       })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const status = await em.findOne(
       StaffTimeTaskStatus,
       applyScopeToWhere<StaffTimeTaskStatus>({ id, deletedAt: null }, scope),
@@ -772,7 +772,7 @@ const reorderTaskStatusesCommand: CommandHandler<
     const parsed = reorderTaskStatusCommandSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     let board: StaffTimeTaskStatus[] = []
     let updatedIds: string[] = []
@@ -839,7 +839,7 @@ const reorderTaskStatusesCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const project = await em.findOne(
       StaffTimeProject,
-      applyScopeToWhere<StaffTimeProject>({ id: result.timeProjectId, deletedAt: null }, commandActorScope(ctx)),
+      applyScopeToWhere<StaffTimeProject>({ id: result.timeProjectId, deletedAt: null }, await resolveCommandActorScope(ctx)),
       { fields: ['tenantId', 'organizationId'] },
     )
     if (!project) return null

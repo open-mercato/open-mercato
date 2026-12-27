@@ -55,7 +55,7 @@ import {
 import {
   applyScopeToWhere,
   explicitStaffCommandScope,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -580,7 +580,7 @@ const updateTagCommand: CommandHandler<StaffTimeTagUpdateInput, { tagId: string 
     const parsed = staffTimeTagUpdateSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     const tag = await em.findOne(StaffTimeTag, applyScopeToWhere<StaffTimeTag>({ id: parsed.id, deletedAt: null }, scope))
     if (!tag) throw tagNotFoundError(translate)
@@ -725,7 +725,7 @@ const deleteTagCommand: CommandHandler<{ id?: string }, DeleteTagResult> = {
       })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const tag = await em.findOne(StaffTimeTag, applyScopeToWhere<StaffTimeTag>({ id, deletedAt: null }, scope))
     if (!tag) throw tagNotFoundError(translate)
     ensureTenantScope(ctx, tag.tenantId)

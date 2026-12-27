@@ -20,7 +20,7 @@ import {
 } from './timesheets-tasks'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -105,7 +105,7 @@ async function resolveActorStaffMemberId(em: EntityManager, ctx: CommandRuntimeC
 async function loadScopedTask(em: EntityManager, ctx: CommandRuntimeContext, id: string, translate: Translate): Promise<StaffTimeTask> {
   const task = await em.findOne(
     StaffTimeTask,
-    applyScopeToWhere<StaffTimeTask>({ id, deletedAt: null }, commandActorScope(ctx)),
+    applyScopeToWhere<StaffTimeTask>({ id, deletedAt: null }, await resolveCommandActorScope(ctx)),
   )
   if (!task) throw notFound(translate)
   ensureTenantScope(ctx, task.tenantId)

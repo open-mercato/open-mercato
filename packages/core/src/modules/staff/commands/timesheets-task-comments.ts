@@ -50,7 +50,7 @@ import {
 } from '../data/validators'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -400,7 +400,7 @@ const updateTaskCommentCommand: CommandHandler<
     const parsed = staffTimeTaskCommentUpdateRequestSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     const comment = await findOneWithDecryption<StaffTimeTaskComment>(
       em,
@@ -527,7 +527,7 @@ const deleteTaskCommentCommand: CommandHandler<{ id?: string }, { commentId: str
       })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const comment = await findOneWithDecryption<StaffTimeTaskComment>(
       em,
       StaffTimeTaskComment,

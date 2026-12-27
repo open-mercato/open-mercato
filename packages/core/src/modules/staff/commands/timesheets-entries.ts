@@ -70,7 +70,7 @@ import {
 import { staffTimeEntryCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -2059,7 +2059,7 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
   async execute(rawInput, ctx) {
     const parsed = withExactAmounts(staffTimeEntryUpdateSchema.parse(rawInput), rawInput, ['rateOverrideAmount'] as const)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const entry = await em.transactional(async (em) => {
       const entry = await findOneWithDecryption(
         em,
@@ -2382,7 +2382,7 @@ const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: str
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Time entry id is required.' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const entry = await findOneWithDecryption(
       em,
       StaffTimeEntry,
@@ -2652,7 +2652,7 @@ const duplicateTimeEntryCommand: CommandHandler<StaffTimeEntryDuplicateInput, { 
   async execute(rawInput, ctx) {
     const parsed = staffTimeEntryDuplicateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const source = await findOneWithDecryption(
       em,
       StaffTimeEntry,

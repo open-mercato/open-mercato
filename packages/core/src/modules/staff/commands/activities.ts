@@ -25,7 +25,7 @@ import {
 import { staffTeamMemberActivityCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -309,7 +309,7 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamMemberActivityUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const activity = await findOneWithDecryption(em, StaffTeamMemberActivity, applyScopeToWhere<StaffTeamMemberActivity>({ id: parsed.id }, scope), undefined, scopeForDecryption(scope))
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
     ensureTenantScope(ctx, activity.tenantId)
@@ -487,7 +487,7 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
     async execute(input, ctx) {
       const id = requireId(input, 'Activity id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const scope = commandActorScope(ctx)
+      const scope = await resolveCommandActorScope(ctx)
       const activity = await findOneWithDecryption(em, StaffTeamMemberActivity, applyScopeToWhere<StaffTeamMemberActivity>({ id }, scope), undefined, scopeForDecryption(scope))
       if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
       ensureTenantScope(ctx, activity.tenantId)

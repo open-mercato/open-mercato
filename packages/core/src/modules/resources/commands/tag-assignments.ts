@@ -21,18 +21,21 @@ type AssignmentUndo = { before?: AssignmentInput | null }
 async function publishAssignment(
   ctx: CommandRuntimeContext,
   entity: ResourcesResourceTagAssignment,
-  action: 'created' | 'deleted',
+  action: 'created' | 'deleted' | 'updated',
   undo: boolean,
 ) {
   const emit = undo ? emitCrudUndoSideEffects : emitCrudSideEffects
   const { id, tenantId, organizationId } = entity
-  await emit({
+  const change = {
     dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
-    action,
     entity,
     identifiers: { id, tenantId, organizationId },
     events: resourcesResourceTagAssignmentCrudEvents,
-  })
+  }
+  // Legacy subscribers rely on .updated, including when replay finds the link already present.
+  await emit({ ...change, action: 'updated' })
+  if (action === 'updated') return
+  await emit({ ...change, action })
   await invalidateCrudCache(ctx.container, 'resources.resource', {
     tenantId, organizationId, id: typeof entity.resource === 'string' ? entity.resource : entity.resource.id,
   }, tenantId, 'resources.resource_tag_assignment.' + action, ['resources:resources_resource'])
@@ -48,6 +51,7 @@ async function addAssignment(ctx: CommandRuntimeContext, input: AssignmentInput,
   const existing = await findOneWithDecryption(em, ResourcesResourceTagAssignment, link, undefined, scope)
   if (existing) {
     if (mode === 'create') throw new CrudHttpError(409, { error: 'Tag already assigned.' })
+    await publishAssignment(ctx, existing, 'updated', mode === 'undo')
     return { assignmentId: existing.id }
   }
   const assignment = em.create(ResourcesResourceTagAssignment, {

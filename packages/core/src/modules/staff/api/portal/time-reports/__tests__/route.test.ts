@@ -81,15 +81,15 @@ const connection = {
 
 const em = { fork: () => em, getConnection: () => connection }
 
+const authenticate = jest.fn(async (_request: Request) => customerAuthValue ? {
+  auth: customerAuthValue,
+  requireFeatures: mockCustomerFeatureGuard,
+} : null)
+
 const container = {
   resolve: jest.fn((name: string): unknown => {
     if (name === 'em') return em
-    if (name === 'core.customerPortalAccess') {
-      return async () => customerAuthValue ? {
-        auth: customerAuthValue,
-        requireFeatures: mockCustomerFeatureGuard,
-      } : null
-    }
+    if (name === 'core.customerPortalAccess') return authenticate
     throw new Error(`[internal] Unexpected container resolve: ${name}`)
   }),
 }
@@ -105,6 +105,8 @@ const shippedCustomerFeatureGuard = jest.fn(async (features: string[]) => {
 })
 let mockCustomerFeatureGuard: unknown = shippedCustomerFeatureGuard
 
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithRequestScopeContainer, type RequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { GET as listReports } from '../route'
 import { GET as readReport } from '../[id]/route'
 
@@ -128,8 +130,8 @@ function assertNoMoney(value: unknown, path = 'response'): void {
 }
 
 beforeEach(() => {
+  jest.clearAllMocks()
   executeCalls.length = 0
-  connection.execute.mockClear()
   mockCustomerFeatureGuard = shippedCustomerFeatureGuard
   grantedPortalFeatures = ['portal.time_reports.view']
   customerAuthValue = {
@@ -146,6 +148,18 @@ beforeEach(() => {
 })
 
 describe('GET /api/staff/portal/time-reports', () => {
+  it('authenticates once using the existing request container', async () => {
+    const request = new Request('http://localhost/api/staff/portal/time-reports')
+    const response = await runWithRequestScopeContainer(
+      container as RequestScopeContainer, () => listReports(request),
+    )
+    expect(response.status).toBe(200)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(authenticate).toHaveBeenCalledWith(request)
+    expect(shippedCustomerFeatureGuard).toHaveBeenCalledTimes(1)
+  })
+
   it('refuses an unavailable portal access provider without reading reports', async () => {
     container.resolve.mockReturnValueOnce(undefined)
     const response = await listReports(new Request('http://localhost/api/staff/portal/time-reports'))
@@ -156,6 +170,8 @@ describe('GET /api/staff/portal/time-reports', () => {
   it('scopes every query by tenant, organization, customer and closed status', async () => {
     const response = await listReports(new Request('http://localhost/api/staff/portal/time-reports'))
     expect(response.status).toBe(200)
+    expect(createRequestContainer).toHaveBeenCalledTimes(1)
+    expect(authenticate).toHaveBeenCalledTimes(1)
 
     expect(executeCalls.length).toBeGreaterThan(0)
     for (const call of executeCalls) {
@@ -194,6 +210,9 @@ describe('GET /api/staff/portal/time-reports', () => {
     grantedPortalFeatures = []
     const response = await listReports(new Request('http://localhost/api/staff/portal/time-reports'))
     expect(response.status).toBe(403)
+    expect(createRequestContainer).toHaveBeenCalledTimes(1)
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(shippedCustomerFeatureGuard).toHaveBeenCalledTimes(1)
     expect(connection.execute).not.toHaveBeenCalled()
   })
 

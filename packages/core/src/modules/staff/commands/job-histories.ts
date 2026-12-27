@@ -14,7 +14,7 @@ import {
 import { staffTeamMemberJobHistoryCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -254,7 +254,7 @@ const updateJobHistoryCommand: CommandHandler<StaffTeamMemberJobHistoryUpdateInp
   async execute(rawInput, ctx) {
     const parsed = staffTeamMemberJobHistoryUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const record = await findOneWithDecryption(em, StaffTeamMemberJobHistory, applyScopeToWhere<StaffTeamMemberJobHistory>({ id: parsed.id }, scope), undefined, scopeForDecryption(scope))
     if (!record) {
       enforceRecordGoneIsConflict({
@@ -411,7 +411,7 @@ const deleteJobHistoryCommand: CommandHandler<{ id?: string; updatedAt?: string;
       const id = requireId(input, 'Job history id required')
       const expectedUpdatedAt = typeof input.updatedAt === 'string' ? input.updatedAt : undefined
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const scope = commandActorScope(ctx)
+      const scope = await resolveCommandActorScope(ctx)
       const record = await findOneWithDecryption(em, StaffTeamMemberJobHistory, applyScopeToWhere<StaffTeamMemberJobHistory>({ id }, scope), undefined, scopeForDecryption(scope))
       if (!record) {
         enforceRecordGoneIsConflict({

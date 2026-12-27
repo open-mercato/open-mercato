@@ -1,4 +1,6 @@
 import type { AwilixContainer } from 'awilix'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import pl from '../../i18n/pl.json'
 
 const mockFindOneWithDecryption = jest.fn()
 
@@ -105,6 +107,26 @@ async function captureError(run: () => Promise<unknown>): Promise<HttpError> {
 describe('leave-request command errors are translated', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  it.each([
+    { selectionRejected: true, tenantId: TENANT_ID, allowedIds: [ORG_ID] },
+    { selectionRejected: false, tenantId: 'other-tenant', allowedIds: [ORG_ID] },
+    { selectionRejected: false, tenantId: TENANT_ID, allowedIds: [] },
+  ])('returns a localized 403 before reading a leave request for invalid scope %j', async (scope) => {
+    const command = await loadCommand('staff.leave-requests.accept')
+    const { resolveTranslations } = await import('@open-mercato/shared/lib/i18n/server')
+    jest.mocked(resolveTranslations).mockResolvedValue({
+      locale: 'pl', dict: pl, t: createTranslator(pl), translate: createFallbackTranslator(pl),
+    })
+    const ctx = {
+      ...createCtx(),
+      organizationScope: { ...scope, selectedId: ORG_ID, filterIds: [ORG_ID] },
+    }
+    const error = await captureError(() => command.execute({ id: LEAVE_REQUEST_ID }, ctx))
+    expect(error.status).toBe(403)
+    expect(error.body).toEqual({ error: 'Brak dostępu' })
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it.each(COMMAND_IDS)('%s returns the translated not-found error for a missing request', async (commandId) => {

@@ -70,7 +70,7 @@ import {
 } from '../lib/timesheets-tasks/taskHierarchy'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -704,7 +704,7 @@ const updateTaskCommand: CommandHandler<StaffTimeTaskUpdateInput, { taskId: stri
     const parsed = staffTimeTaskUpdateSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     const task = await findOneWithDecryption<StaffTimeTask>(
       em,
@@ -878,7 +878,7 @@ async function deleteTaskAndChildren(input: { id?: string }, ctx: CommandRuntime
     })
   }
   const em = (ctx.container.resolve('em') as EntityManager).fork()
-  const scope = undo ? explicitStaffCommandScope(undo.tenantId, undo.organizationId) : commandActorScope(ctx)
+  const scope = undo ? explicitStaffCommandScope(undo.tenantId, undo.organizationId) : await resolveCommandActorScope(ctx)
   const task = await findOneWithDecryption<StaffTimeTask>(
     em,
     StaffTimeTask,
@@ -1135,7 +1135,7 @@ const statusChangeTaskCommand: CommandHandler<
     const parsed = statusChangeInputSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     const task = await findOneWithDecryption<StaffTimeTask>(
       em,

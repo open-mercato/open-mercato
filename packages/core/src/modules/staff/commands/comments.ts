@@ -17,7 +17,7 @@ import {
 import { staffTeamMemberCommentCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -214,7 +214,7 @@ const updateCommentCommand: CommandHandler<StaffTeamMemberCommentUpdateInput, { 
   async execute(rawInput, ctx) {
     const parsed = staffTeamMemberCommentUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const comment = await findOneWithDecryption(em, StaffTeamMemberComment, applyScopeToWhere<StaffTeamMemberComment>({ id: parsed.id }, scope), undefined, scopeForDecryption(scope))
     if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
     ensureTenantScope(ctx, comment.tenantId)
@@ -356,7 +356,7 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
     async execute(input, ctx) {
       const id = requireId(input, 'Comment id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const scope = commandActorScope(ctx)
+      const scope = await resolveCommandActorScope(ctx)
       const comment = await findOneWithDecryption(em, StaffTeamMemberComment, applyScopeToWhere<StaffTeamMemberComment>({ id }, scope), undefined, scopeForDecryption(scope))
       if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
       ensureTenantScope(ctx, comment.tenantId)

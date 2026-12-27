@@ -76,7 +76,7 @@ import {
 import { emitStaffEvent } from '../events'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -676,7 +676,7 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
     const parsed = staffTimeReportUpdateSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     const reportForScope = await findOneWithDecryption<StaffTimeReport>(
       em,
@@ -870,7 +870,7 @@ const deleteReportCommand: CommandHandler<{ id?: string }, { reportId: string }>
       })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
     const reportForScope = await findOneWithDecryption<StaffTimeReport>(
       em,
       StaffTimeReport,
@@ -1042,7 +1042,7 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
     const parsed = staffTimeReportCloseSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     const reportForScope = await findOneWithDecryption<StaffTimeReport>(
       em,
@@ -1371,7 +1371,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
     const parsed = staffTimeReportUnlockSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = commandActorScope(ctx)
+    const scope = await resolveCommandActorScope(ctx)
 
     const report = await findOneWithDecryption<StaffTimeReport>(
       em,

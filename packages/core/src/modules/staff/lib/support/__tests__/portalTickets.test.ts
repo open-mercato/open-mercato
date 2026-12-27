@@ -26,7 +26,7 @@ function matches(row: TaskRow, where: Record<string, unknown>): boolean {
 }
 
 const em = {
-  fork: () => em,
+  fork: jest.fn().mockReturnThis(),
   findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
     findOneCalls.push(where)
     return taskRows.find((row) => matches(row, where)) ?? null
@@ -41,15 +41,15 @@ jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
 
 let grantedFeatures: string[] = ['portal.support_tickets.view']
 
+const authenticate = jest.fn(async (_request: Request) => customerAuthValue ? {
+  auth: customerAuthValue,
+  requireFeatures: mockCustomerFeatureGuard,
+} : null)
+
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
-    if (name === 'core.customerPortalAccess') {
-      return async () => customerAuthValue ? {
-        auth: customerAuthValue,
-        requireFeatures: mockCustomerFeatureGuard,
-      } : null
-    }
+    if (name === 'core.customerPortalAccess') return authenticate
     throw new Error(`[internal] Unexpected container resolve: ${name}`)
   }),
 }
@@ -78,6 +78,8 @@ const customerFeatureGuard = jest.fn(async (features: string[]) => {
 })
 let mockCustomerFeatureGuard: unknown = customerFeatureGuard
 
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runWithRequestScopeContainer, type RequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import {
   PORTAL_SUPPORT_TICKETS_VIEW_FEATURE,
   listPortalTicketPage,
@@ -104,6 +106,7 @@ function signedIn(overrides: Record<string, unknown> = {}): Record<string, unkno
 const request = () => new Request('http://localhost/api/staff/portal/support-tickets')
 
 beforeEach(() => {
+  jest.clearAllMocks()
   findOneCalls.length = 0
   ticketLookups.length = 0
   grantedFeatures = [PORTAL_SUPPORT_TICKETS_VIEW_FEATURE]
@@ -146,9 +149,10 @@ describe('loadPortalOwnedTicket', () => {
 describe('resolveSupportPortalScope', () => {
   it('does not resolve portal services when the module is disabled', async () => {
     mockIsPortalEnabled.mockReturnValueOnce(false)
-    container.resolve.mockClear()
     const result = await resolveSupportPortalScope(request(), PORTAL_SUPPORT_TICKETS_VIEW_FEATURE)
     expect((result as Response).status).toBe(401)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(authenticate).not.toHaveBeenCalled()
     expect(container.resolve).not.toHaveBeenCalled()
   })
 
@@ -183,13 +187,22 @@ describe('resolveSupportPortalScope', () => {
   })
 
   it('takes tenant, organization and customer from the session', async () => {
-    const result = await resolveSupportPortalScope(request(), PORTAL_SUPPORT_TICKETS_VIEW_FEATURE)
+    const req = request()
+    const result = await runWithRequestScopeContainer(container as RequestScopeContainer, () =>
+      resolveSupportPortalScope(req, PORTAL_SUPPORT_TICKETS_VIEW_FEATURE),
+    )
     expect(result).not.toBeInstanceOf(Response)
     const scope = result as Exclude<typeof result, Response>
     expect(scope.tenantId).toBe(TENANT)
     expect(scope.organizationId).toBe(ORGANIZATION)
     expect(scope.customerId).toBe(OWN_CUSTOMER)
+    expect(scope.container).toBe(container)
+    expect(scope.em).toBe(em)
+    expect(em.fork).not.toHaveBeenCalled()
     expect(await scope.hasFeature('portal.support_tickets.manage')).toBe(false)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(authenticate).toHaveBeenCalledTimes(1)
+    expect(authenticate).toHaveBeenCalledWith(req)
   })
 })
 

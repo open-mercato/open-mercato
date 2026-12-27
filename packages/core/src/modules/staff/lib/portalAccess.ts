@@ -1,22 +1,23 @@
 import { NextResponse } from 'next/server'
 import { customerPortalAccessKey, type CustomerPortalAccess } from '@open-mercato/core/helpers/customerPortalAccess'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 
 const logger = createLogger('staff').child({ component: 'lib/portalAccess' })
 
-function unauthorized() {
+export function unauthorized() {
   return NextResponse.json({ ok: false, error: 'staff.errors.unauthorized' }, { status: 401 })
 }
 
-/** Disabled providers and missing sessions are unauthenticated. A missing
- * customer link or feature guard must deny access before any staff query. */
-export async function resolveStaffPortalAccess(request: Request, feature: string, unlinkedCode?: string) {
-  if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return unauthorized()
-  const container = await createRequestContainer()
+/** A missing customer link or feature guard must deny access before any staff query. */
+export async function authorizeStaffPortalAccess(
+  container: AppContainer,
+  request: Request,
+  feature: string,
+  unlinkedCode?: string,
+) {
   let session: Awaited<ReturnType<CustomerPortalAccess>>
   try {
     const authenticate = tryResolve<CustomerPortalAccess>(container, customerPortalAccessKey)

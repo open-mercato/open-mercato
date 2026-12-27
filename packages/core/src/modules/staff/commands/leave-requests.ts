@@ -29,7 +29,7 @@ import {
 } from '../data/validators'
 import {
   applyScopeToWhere,
-  commandActorScope,
+  resolveCommandActorScope,
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
@@ -239,7 +239,7 @@ async function mutatePendingLeave(
   action: 'update' | 'delete' | 'accept' | 'reject',
   change: (request: StaffLeaveRequest, trx: EntityManager) => Promise<void> | void,
 ): Promise<StaffLeaveRequest> {
-  const scope = commandActorScope(ctx)
+  const scope = await resolveCommandActorScope(ctx)
   const decision = action === 'accept' || action === 'reject'
   // Reject ordinary message recipients before loading business data whenever
   // a target organization is known. All-org requests authorize the locked row.

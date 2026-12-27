@@ -39,7 +39,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CustomerAuthContext } from '@open-mercato/shared/modules/customer-auth'
-import { resolveStaffPortalAccess } from '../../../lib/portalAccess'
+import { resolveStaffPortalAccess } from '../_shared/access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -128,7 +128,7 @@ export async function resolvePortalScope(req: Request): Promise<PortalScope | Re
     customerId,
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
-    em: (container.resolve('em') as EntityManager).fork(),
+    em: container.resolve<EntityManager>('em'),
   }
 }
 

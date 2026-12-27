@@ -19,7 +19,7 @@ export type StaffCommandScope = {
   organizationIds?: string[]
 }
 
-export function commandActorScope(ctx: CommandRuntimeContext): StaffCommandScope {
+function deriveActorScope(ctx: CommandRuntimeContext): StaffCommandScope | null {
   const isPrivilegedActor = ctx.auth?.isSuperAdmin === true || ctx.systemActor === true
   const scope = ctx.organizationScope
   const tenantId = ctx.auth?.tenantId ?? scope?.tenantId ?? null
@@ -30,7 +30,7 @@ export function commandActorScope(ctx: CommandRuntimeContext): StaffCommandScope
   const organizationIds = filter?.filter((id) => !allowed || allowed.includes(id)) ?? allowed
   if (scope?.selectionRejected || (tenantId && scope?.tenantId && scope.tenantId !== tenantId)
     || (organizationId && organizationIds && !organizationIds.includes(organizationId))) {
-    throw new CrudHttpError(403, { error: 'Forbidden' })
+    return null
   }
   return {
     tenantId,
@@ -39,6 +39,21 @@ export function commandActorScope(ctx: CommandRuntimeContext): StaffCommandScope
     requireOrganization: !isPrivilegedActor && !scope && !organizationIds,
     ...(!organizationId && organizationIds ? { organizationIds } : {}),
   }
+}
+
+/** Preserve the synchronous API for callers that translate at the HTTP boundary. */
+export function commandActorScope(ctx: CommandRuntimeContext): StaffCommandScope {
+  const scope = deriveActorScope(ctx)
+  if (!scope) throw new CrudHttpError(403, { error: 'staff.errors.forbidden' })
+  return scope
+}
+
+/** Custom routes can forward a command's error body directly. Resolve the locale only on denial. */
+export async function resolveCommandActorScope(ctx: CommandRuntimeContext): Promise<StaffCommandScope> {
+  const scope = deriveActorScope(ctx)
+  if (scope) return scope
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
 }
 
 export function explicitStaffCommandScope(tenantId: string | null, organizationId: string | null): StaffCommandScope {
