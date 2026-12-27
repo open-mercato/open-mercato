@@ -865,7 +865,7 @@ describe('MfaVerificationService', () => {
     expect(work).toHaveBeenCalledTimes(2)
     expect(em.execute).toHaveBeenCalledWith(
       'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
-      ['security:mfa:enrollment:customer_user:customer-1:confirm'],
+      ['security:mfa:enrollment:customer_user:customer-1:tenant-1:confirm'],
     )
 
     em.execute.mockResolvedValueOnce([{ locked: false }])

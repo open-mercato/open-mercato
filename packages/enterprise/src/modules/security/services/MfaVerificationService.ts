@@ -190,7 +190,7 @@ export class MfaVerificationService {
   }
 
   private activeEm(): EntityManager {
-    return (TransactionContext.getEntityManager() as EntityManager | undefined) ?? this.em
+    return (TransactionContext.getEntityManager(this.em.name) as EntityManager | undefined) ?? this.em
   }
 
   async markChallengeVerified(
@@ -241,7 +241,15 @@ export class MfaVerificationService {
           ...(options.tenantId ? { tenantId: options.tenantId } : {}),
           isActive: false,
           deletedAt: null,
-          ...(excludedHashes.length > 0 ? { $not: { secretHash: { $in: excludedHashes } } } : {}),
+          ...(excludedHashes.length > 0
+            ? {
+                $or: [
+                  { secretHash: { $nin: excludedHashes } },
+                  { secretHash: null, secret: { $ne: options.excludeSetupId } },
+                  { secretHash: null, secret: null },
+                ],
+              }
+            : {}),
         },
         { deletedAt: now, updatedAt: now },
       )
@@ -251,12 +259,12 @@ export class MfaVerificationService {
 
   async runWithEnrollmentConfirmationLock<T>(
     principalInput: string | MfaPrincipal,
-    _tenantId: string,
+    tenantId: string,
     work: () => Promise<T>,
     options: { mode?: 'try' | 'wait' } = {},
   ): Promise<{ acquired: true; value: T } | { acquired: false }> {
     const principal = toMfaPrincipal(principalInput)
-    const lockKey = `${enrollmentLockKey(principal)}:confirm`
+    const lockKey = `${enrollmentLockKey(principal)}:${tenantId}:confirm`
     const mode = options.mode ?? 'try'
     return this.em.transactional(async (transactionalEm) => {
       if (mode === 'wait') {
@@ -616,7 +624,7 @@ export class MfaVerificationService {
   ): Promise<MfaChallenge | null> {
     const principal = toMfaPrincipal(principalInput)
     return findOneWithDecryption(
-      this.em,
+      this.activeEm(),
       MfaChallenge,
       {
         id: challengeId,

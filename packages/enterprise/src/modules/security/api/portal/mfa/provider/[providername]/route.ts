@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { EnforcementAudience } from '../../../../../data/constants'
+import type { MfaEnforcementPolicy } from '../../../../../data/entities'
 import { portalMfaConfirmRequestSchema, portalMfaSetupRequestSchema } from '../../../../../data/validators'
 import type { MfaEnforcementService } from '../../../../../services/MfaEnforcementService'
-import { isMethodAllowedByPolicy } from '../../../../../services/PortalMfaGate'
+import { filterMethodsByPolicy, isMethodAllowedByPolicy } from '../../../../../services/PortalMfaGate'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../../openapi'
 import { securityApiError } from '../../../../i18n'
 import { mapMfaError, readJsonRecord, readString } from '../../../../mfa/_shared'
@@ -65,16 +66,16 @@ type PortalPolicyScope = {
   organizationId: string | null
 }
 
-async function rejectMethodOutsidePortalPolicy(
+async function resolvePortalPolicyForProvider(
   context: PortalPolicyScope,
   providerType: string,
-): Promise<NextResponse | null> {
+): Promise<MfaEnforcementPolicy | null | NextResponse> {
   const policy = await context.mfaEnforcementService.resolveEffectivePolicy(
     context.tenantId,
     context.organizationId ?? undefined,
     EnforcementAudience.PORTAL,
   )
-  if (isMethodAllowedByPolicy(providerType, policy)) return null
+  if (isMethodAllowedByPolicy(providerType, policy)) return policy
   return securityApiError(403, PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE)
 }
 
@@ -101,8 +102,8 @@ export async function POST(req: Request, routeContext: ProviderRouteContext) {
 
   try {
     if (enrollment.mode === 'customer') {
-      const policyError = await rejectMethodOutsidePortalPolicy(enrollment.context, providerType)
-      if (policyError) return policyError
+      const policyOrError = await resolvePortalPolicyForProvider(enrollment.context, providerType)
+      if (policyOrError instanceof NextResponse) return policyOrError
       const reauthError = await enforcePortalReauth(enrollment.context, reauth, req)
       if (reauthError) return reauthError
     } else {
@@ -131,20 +132,20 @@ async function confirmForCustomer(
   setupId: string,
   payload: Record<string, unknown>,
 ): Promise<NextResponse> {
-  const policyError = await rejectMethodOutsidePortalPolicy(context, providerType)
-  if (policyError) return policyError
+  const policyOrError = await resolvePortalPolicyForProvider(context, providerType)
+  if (policyOrError instanceof NextResponse) return policyOrError
   const runtimeContext = await buildPortalMfaRuntimeContext(context, req)
   const locked = await context.mfaVerificationService.runWithEnrollmentConfirmationLock(
     context.principal,
     context.tenantId,
     async () => {
       const existingMethods = await listPortalActiveMethods(context)
+      const hadAllowedMethod = filterMethodsByPolicy(existingMethods, policyOrError).length > 0
+      await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
       await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
         tenantId: context.tenantId,
-        invalidatePendingSetups: true,
-        excludeSetupId: setupId,
+        invalidatePendingSetups: !hadAllowedMethod,
       })
-      await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
       return { firstMethod: existingMethods.length === 0 }
     },
     { mode: 'wait' },
@@ -182,19 +183,22 @@ async function confirmForPendingEnrollment(
       const claimed = await context.mfaVerificationService.markChallengeVerified(challenge.id, context.principal, providerType)
       if (!claimed) return portalMfaChallengeGone()
 
+      try {
+        await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
+      } catch (error) {
+        try {
+          await context.mfaVerificationService.releaseChallengeClaim(challenge.id, context.principal)
+        } catch {
+          // Rethrowing rolls back the enclosing transaction, releasing the claim.
+        }
+        throw error
+      }
+
       await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
         tenantId: context.tenantId,
         excludeChallengeId: challenge.id,
         invalidatePendingSetups: true,
-        excludeSetupId: setupId,
       })
-
-      try {
-        await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
-      } catch (error) {
-        await context.mfaVerificationService.releaseChallengeClaim(challenge.id, context.principal)
-        throw error
-      }
 
       return { challenge, firstMethod }
     },

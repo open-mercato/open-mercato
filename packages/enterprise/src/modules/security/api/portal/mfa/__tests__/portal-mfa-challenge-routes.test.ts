@@ -1186,7 +1186,7 @@ describe('forced enrolment under a step=enroll pending token', () => {
     )
     expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
       { type: 'customer_user', id: CUSTOMER_ID },
-      { tenantId: TENANT_ID, excludeChallengeId: CHALLENGE_ID, invalidatePendingSetups: true, excludeSetupId: 'setup-1' },
+      { tenantId: TENANT_ID, excludeChallengeId: CHALLENGE_ID, invalidatePendingSetups: true },
     )
     expect(harness.sessionService.revokeOtherUserSessions).toHaveBeenCalledWith(CUSTOMER_ID, null)
     expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)

@@ -89,9 +89,10 @@ async function enrolPasskeyAndReadRecoveryCodes(
     { timeout: 15_000 },
   )
   await reauthDialog.getByRole('button', { name: 'Confirm', exact: true }).click()
-  await expect(reauthDialog).toBeHidden({ timeout: 15_000 })
-
-  const confirmResponse = await confirmPromise
+  const [confirmResponse] = await Promise.all([
+    confirmPromise,
+    expect(reauthDialog).toBeHidden({ timeout: 15_000 }),
+  ])
   expect(confirmResponse.status(), 'initial passkey confirmation').toBe(200)
   const confirmBody = (await confirmResponse.json()) as ConfirmBody
   expect(Array.isArray(confirmBody.recoveryCodes), 'initial passkey enrolment returns recovery codes').toBe(true)
