@@ -32,6 +32,7 @@ import {
   failReindexProgress,
 } from '../../../lib/reindex-progress'
 import { tryResolve } from '../../../lib/tryResolve'
+import { canReadReindexProgress, resolveReindexOrganizationScope } from '../../../lib/reindex-scope'
 import { embeddingsReindexOpenApi } from '../../openapi'
 
 export const metadata = {
@@ -41,7 +42,7 @@ export const metadata = {
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth?.tenantId || !auth.sub) {
     return NextResponse.json({ error: t('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
@@ -56,19 +57,42 @@ export async function POST(req: Request) {
   const purgeFirst = payload?.purgeFirst === true
 
   const container = await createRequestContainer()
-  const disposeContainer = async () => {
-    const disposable = container as unknown as { dispose?: () => Promise<void> }
-    if (typeof disposable.dispose === 'function') {
-      await disposable.dispose()
+  try {
+    const em = container.resolve<EntityManager>('em')
+    const scope = await resolveReindexOrganizationScope(container, em, req, auth, auth.tenantId, metadata.POST.requireFeatures)
+    if (!scope.ok && scope.status === 503) {
+      return NextResponse.json({ error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') }, { status: 503 })
     }
+    if (!scope.ok || (scope.organizationId === null && scope.organizationIds !== null)) {
+      return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    }
+    return await runVectorReindex(container, em, {
+      tenantId: auth.tenantId, organizationId: scope.organizationId, organizationIds: scope.organizationIds,
+      userId: auth.sub, entityId, purgeFirst, t,
+    })
+  } finally {
+    await container.dispose?.()
   }
+}
 
+async function runVectorReindex(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  em: EntityManager,
+  { tenantId, organizationId, organizationIds, userId, entityId, purgeFirst, t }: {
+    tenantId: string
+    organizationId: string | null
+    organizationIds: string[] | null
+    userId: string
+    entityId?: string
+    purgeFirst: boolean
+    t: Awaited<ReturnType<typeof resolveTranslations>>['t']
+  },
+) {
   // Validate active vector store readiness and required capabilities BEFORE acquiring
   // any lock or queueing background work.
   const vectorStoreResolver = tryResolve<VectorStoreResolver>(container, 'vectorStoreResolver')
   if (vectorStoreResolver) {
     if (purgeFirst && !vectorStoreResolver.hasCapability('purge')) {
-      await disposeContainer()
       return NextResponse.json(
         { error: t('search.api.errors.vectorPurgeUnsupported', 'The active vector store does not support purging index entries.') },
         { status: 409 },
@@ -76,7 +100,6 @@ export async function POST(req: Request) {
     }
     const storeDescriptor = await vectorStoreResolver.getActiveStoreDescriptor()
     if (storeDescriptor.status === 'unavailable') {
-      await disposeContainer()
       return NextResponse.json(
         { error: t('search.api.errors.vectorStoreUnavailable', 'The active vector store is currently unavailable.') },
         { status: 503 },
@@ -84,29 +107,24 @@ export async function POST(req: Request) {
     }
   }
 
-  const em = container.resolve('em') as EntityManager
   const progressService = tryResolve<ProgressService>(container, 'progressService')
   const db = em.getKysely()
-  const tenantId = auth.tenantId
-  const organizationId = auth.orgId ?? null
-  const userId = auth.sub ?? null
 
   // Check if another vector reindex operation is already in progress
-  const existingLock = await getReindexLockStatus(db, auth.tenantId, { type: 'vector' })
+  const existingLock = await getReindexLockStatus(db, tenantId, { type: 'vector' })
   if (existingLock) {
-    await disposeContainer()
     const startedAt = new Date(existingLock.startedAt)
     return NextResponse.json(
       {
         error: t('search.api.errors.reindexInProgress', 'A reindex operation is already in progress'),
-        lock: {
+        ...(canReadReindexProgress(organizationIds, existingLock.organizationId) ? { lock: {
           type: existingLock.type,
           action: existingLock.action,
           startedAt: existingLock.startedAt,
           elapsedMinutes: Math.round((Date.now() - startedAt.getTime()) / 60000),
           processedCount: existingLock.processedCount,
           totalCount: existingLock.totalCount,
-        },
+        } } : {}),
       },
       { status: 409 }
     )
@@ -116,7 +134,7 @@ export async function POST(req: Request) {
   try {
     const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(container, {
       defaultValue: null,
-      scope: { tenantId: auth.tenantId },
+      scope: { tenantId },
     })
     if (embeddingConfig) {
       const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
@@ -129,7 +147,6 @@ export async function POST(req: Request) {
     }
   } catch (err) {
     if (err instanceof UnsafeOllamaBaseUrlError) {
-      await disposeContainer()
       return NextResponse.json(
         {
           error: t(
@@ -148,7 +165,6 @@ export async function POST(req: Request) {
 
   const searchIndexer = tryResolve<SearchIndexer>(container, 'searchIndexer')
   if (!searchIndexer) {
-    await disposeContainer()
     return NextResponse.json(
       { error: t('search.api.errors.indexUnavailable', 'Search indexer unavailable') },
       { status: 503 },
@@ -168,7 +184,6 @@ export async function POST(req: Request) {
   )
 
   if (!lockAcquired) {
-    await disposeContainer()
     return NextResponse.json(
       { error: t('search.api.errors.lockFailed', 'Failed to acquire reindex lock') },
       { status: 409 }
@@ -200,8 +215,8 @@ export async function POST(req: Request) {
           ? `Vector reindex requested for ${entityId}`
           : 'Vector reindex requested for all entities',
         entityType: entityId ?? null,
-        tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        tenantId,
+        organizationId,
         details: { purgeFirst },
       },
     ).catch(() => undefined)
@@ -280,8 +295,8 @@ export async function POST(req: Request) {
           ? `Vector reindex enqueued ${result.jobsEnqueued} jobs for ${entityId ?? 'all entities'}`
           : `Vector reindex completed for ${entityId ?? 'all entities'}`,
         entityType: entityId ?? null,
-        tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        tenantId,
+        organizationId,
         details: {
           purgeFirst,
           recordsIndexed: result.recordsIndexed,
@@ -323,12 +338,8 @@ export async function POST(req: Request) {
     )
   } finally {
     clearInterval(heartbeat)
-    try {
-      await pendingHeartbeat
-      if (!draining) await clearReindexLock(db, tenantId, 'vector', organizationId, generation)
-    } finally {
-      await disposeContainer()
-    }
+    await pendingHeartbeat
+    if (!draining) await clearReindexLock(db, tenantId, 'vector', organizationId, generation)
   }
 }
 

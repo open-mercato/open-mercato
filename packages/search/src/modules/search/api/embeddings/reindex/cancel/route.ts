@@ -8,6 +8,7 @@ import type { ProgressService } from '@open-mercato/core/modules/progress/lib/pr
 import { clearReindexLock, getActiveReindexLock, isManagedReindex, withReindexTransaction } from '../../../../lib/reindex-lock'
 import { cancelReindexProgress, findActiveReindexProgressJob } from '../../../../lib/reindex-progress'
 import { tryResolve } from '../../../../lib/tryResolve'
+import { resolveReindexOrganizationScope } from '../../../../lib/reindex-scope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { embeddingsReindexCancelOpenApi } from '../../../openapi'
@@ -30,15 +31,22 @@ export const metadata = {
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth?.tenantId || !auth.sub) {
     return NextResponse.json({ error: t('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
   const container = await createRequestContainer()
   const tenantId = auth.tenantId
-  const organizationId = auth.orgId ?? null
   try {
     const em = container.resolve('em') as EntityManager
+    const scope = await resolveReindexOrganizationScope(container, em, req, auth, tenantId, metadata.POST.requireFeatures)
+    if (!scope.ok && scope.status === 503) {
+      return NextResponse.json({ error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') }, { status: 503 })
+    }
+    if (!scope.ok || (scope.organizationId === null && scope.organizationIds !== null)) {
+      return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    }
+    const { organizationId } = scope
     const progressService = tryResolve<ProgressService>(container, 'progressService')
     const queue = tryResolve<Queue>(container, 'vectorIndexQueue')
     if (queue && typeof queue.removeQueuedJobsByScope !== 'function') {
@@ -83,8 +91,8 @@ export async function POST(req: Request) {
         source: 'vector',
         handler: 'api:search.embeddings.reindex.cancel',
         message: `Cancelled vector reindex operation (${jobsRemoved} jobs removed)`,
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        tenantId,
+        organizationId,
         details: { jobsRemoved },
       },
     ).catch(() => undefined)

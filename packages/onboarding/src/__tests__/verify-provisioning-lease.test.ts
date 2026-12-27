@@ -337,6 +337,28 @@ describe('onboarding verify provisioning lease', () => {
     expect(events).toEqual(['seedDefaults:start', 'seedDefaults:end', 'markCompleted', 'runDeferredProvisioning'])
   })
 
+  it('preserves the verification link after the binding timeout and accepts a later retry', async () => {
+    const gate = Promise.withResolvers<void>()
+    tenantCreation = gate.promise
+    const original = POST(verifyConfirmRequest())
+    await jest.advanceTimersByTimeAsync(100)
+    const secondTab = GET(verifyRedirectRequest())
+    await jest.advanceTimersByTimeAsync(11_000)
+    const response = await secondTab
+    expect(response.headers.get('location')).toBe(`https://app.example.com/onboarding/verify?token=${TOKEN}`)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(response.headers.get('set-cookie')).toBeNull()
+    gate.resolve()
+    await seedDefaultsEntered
+    const retry = await GET(verifyRedirectRequest())
+    expect(retry.headers.get('location')).toBe(`https://app.example.com/onboarding/preparing?tenant=${TENANT_ID}`)
+    expect(retry.headers.get('set-cookie')).toBeTruthy()
+    releaseSeedDefaults()
+    expect((await original).status).toBe(200)
+    expect(events).toEqual(['seedDefaults:start', 'seedDefaults:end', 'markCompleted', 'runDeferredProvisioning'])
+  })
+
   it('keeps the confirmation form retryable if the workspace remains unbound', async () => {
     Object.assign(row, { status: 'processing', processingStartedAt: new Date() })
     const duplicate = POST(verifyConfirmRequest())

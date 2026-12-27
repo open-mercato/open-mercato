@@ -157,12 +157,13 @@ export async function getActiveReindexLock(
  * Check if a reindex operation is currently in progress for a specific type.
  * Returns the lock status if active, null if no lock or lock is stale.
  *
- * Automatically cleans up stale locks (heartbeat older than 60 seconds).
+ * A delayed queue may still own a stale generation. Only a replacement run
+ * under the tenant lock can retire it, never a status read.
  */
 export async function getReindexLockStatus(
   db: Kysely<any>,
   tenantId: string,
-  options?: { type?: ReindexLockType },
+  options?: { type?: ReindexLockType; reclaimStale?: boolean },
 ): Promise<ReindexLockStatus | null> {
   const typesToCheck: ReindexLockType[] = options?.type
     ? [options.type]
@@ -197,16 +198,16 @@ export async function getReindexLockStatus(
       const elapsed = Date.now() - heartbeatAt
 
       if (elapsed > HEARTBEAT_STALE_MS) {
-        // Auto-cleanup stale lock
-        await db
+        if (!options?.reclaimStale) continue
+        const retired = await db
           .updateTable('entity_index_jobs' as any)
           .set({ finished_at: sql`now()` } as any)
           .where('id' as any, '=', job.id)
           .where('status', '=', job.status)
           .where('finished_at', 'is', null)
           .where(sql<boolean>`(heartbeat_at is null or heartbeat_at < clock_timestamp() - ${HEARTBEAT_STALE_MS} * interval '1 millisecond')`)
-          .execute()
-        continue
+          .executeTakeFirst()
+        if (retired.numUpdatedRows > 0) continue
       }
 
       // started_at comes as string from Kysely, convert if needed
@@ -224,7 +225,8 @@ export async function getReindexLockStatus(
         totalCount: job.total_count ?? null,
       }
       return result
-    } catch {
+    } catch (error) {
+      if (options?.reclaimStale) throw error
       continue
     }
   }
@@ -248,15 +250,12 @@ export async function acquireReindexLock(
     generation?: string
   },
 ): Promise<{ acquired: boolean; jobId?: string }> {
-  // Check existing active lock
-  const existing = await getReindexLockStatus(db, options.tenantId, {
-    type: options.type,
-  })
-  if (existing) {
-    return { acquired: false }
-  }
-
   try {
+    const existing = await getReindexLockStatus(db, options.tenantId, {
+      type: options.type,
+      reclaimStale: true,
+    })
+    if (existing) return { acquired: false }
     const scope = buildScope(
       options.type,
       options.tenantId,

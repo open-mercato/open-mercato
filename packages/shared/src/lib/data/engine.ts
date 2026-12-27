@@ -172,6 +172,9 @@ export interface DataEngine {
     notify?: boolean // keep event emitting as it is via setCustomFields (updated)
   }): Promise<{ id: string }>
 
+  /** Opt in only when the method awaits beforeWrite under its storage lock. */
+  supportsCustomEntityVersionGuard?(method: 'updateCustomEntityRecord' | 'deleteCustomEntityRecord'): boolean
+
   updateCustomEntityRecord(opts: {
     entityId: string
     recordId: string
@@ -704,6 +707,10 @@ export class DefaultDataEngine implements DataEngine {
     }
 
     return { id }
+  }
+
+  supportsCustomEntityVersionGuard(method: 'updateCustomEntityRecord' | 'deleteCustomEntityRecord'): boolean {
+    return this[method] === DefaultDataEngine.prototype[method]
   }
 
   async updateCustomEntityRecord(opts: Parameters<DataEngine['updateCustomEntityRecord']>[0]): Promise<void> {

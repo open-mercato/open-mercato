@@ -3,13 +3,14 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { logCrudAccess, makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { defaultExportFilename, ensureColumns, normalizeExportFormat, serializeExport } from '@open-mercato/shared/lib/crud/exporters'
+import { defaultExportFilename, ensureColumns, normalizeExportFormat, serializeExport, toHeaderLabel } from '@open-mercato/shared/lib/crud/exporters'
 import { logDataExport } from '@open-mercato/shared/lib/crud/export-audit'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { userExportViewSchema } from '@open-mercato/core/modules/auth/data/validators'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { E } from '#generated/entities.ids.generated'
@@ -60,7 +61,18 @@ const querySchema = z.object({
   format: z.enum(['csv', 'json', 'xml', 'markdown']).optional(),
   exportScope: z.enum(['view', 'full']).optional().describe('Download the current page or every matching user'),
   all: z.boolean().optional().describe('Request all matching users for an export'),
+  viewIds: z.string().optional().describe('Comma-separated row IDs in display order, scoped to the current page. Requires viewFields.'),
+  viewFields: z.string().optional().describe('Comma-separated visible user columns in display order. Requires viewIds.'),
 }).passthrough()
+
+const viewColumnLabels = {
+  email: 'auth.users.list.columns.email',
+  name: 'auth.users.list.columns.name',
+  organizationName: 'auth.users.list.columns.organization',
+  tenantName: 'auth.users.list.columns.tenant',
+  roles: 'auth.users.list.columns.roles',
+  isConfirmed: 'auth.users.list.columns.status',
+}
 
 const rawBodySchema = z.object({}).passthrough()
 
@@ -280,6 +292,8 @@ export async function GET(req: Request) {
     format: normalizeExportFormat(url.searchParams.get('format')) ?? undefined,
     exportScope: url.searchParams.get('exportScope') || undefined,
     all: parseBooleanFlag(url.searchParams.get('all') || undefined),
+    viewIds: url.searchParams.get('viewIds') ?? undefined,
+    viewFields: url.searchParams.get('viewFields') ?? undefined,
   })
   if (!parsed.success) return NextResponse.json({ items: [], total: 0, totalPages: 1 })
   const container = await createRequestContainer()
@@ -300,14 +314,30 @@ export async function GET(req: Request) {
   let effectiveTenantId: string | null = null
   let effectiveOrganizationIds: string[] | null = null
   let effectiveSelectedOrganizationId: string | null = null
-  const { format, exportScope, all } = parsed.data
+  const { format, exportScope, all, viewIds, viewFields } = parsed.data
   const exportFormat = format === 'json' && !exportScope && !all ? undefined : format
   const fullExport = !!exportFormat && (exportScope === 'full' || (!exportScope && all === true))
+  let view: z.infer<typeof userExportViewSchema> | undefined
+  if (exportFormat && !fullExport && (viewIds !== undefined || viewFields !== undefined)) {
+    const snapshot = userExportViewSchema.safeParse({ viewIds: viewIds?.split(','), viewFields: viewFields?.split(',') })
+    if (!snapshot.success || (!isSuperAdmin && snapshot.data.viewFields.includes('tenantName'))) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('api.errors.badRequest') }, { status: 400 })
+    }
+    view = snapshot.data
+  }
+  const fields = view ? Array.from(new Set(view.viewFields)) : undefined
   const respond = async (items: Record<string, unknown>[] = [], total = 0) => {
     if (!exportFormat) {
       return NextResponse.json({ items, total, totalPages: Math.max(1, Math.ceil(total / pageSize)), isSuperAdmin })
     }
-    const columns = ensureColumns(items.length ? items : [userListItemSchema.omit({ hasPassword: true }).shape])
+    let columns
+    if (fields) {
+      const { translate } = await resolveTranslations()
+      columns = fields.map((field) => ({ field, header: translate(viewColumnLabels[field], toHeaderLabel(field)) }))
+    } else {
+      columns = ensureColumns(items.length ? items : [userListItemSchema.omit({ hasPassword: true }).shape])
+    }
     const serialized = serializeExport({ columns, rows: items }, exportFormat)
     const filename = defaultExportFilename(fullExport ? 'users_full' : 'users', exportFormat)
     await logDataExport({
@@ -340,9 +370,8 @@ export async function GET(req: Request) {
     if (superAdminUserIds.size) {
       filters.push({ id: { $nin: Array.from(superAdminUserIds) as any } })
     }
-    // Browsing follows the topbar organization selection; explicit `?id=`/`?ids=` lookups stay
-    // tenant-wide so callers resolving a known user (author labels, assignee names) keep working.
-    if (userIdFilter.kind !== 'ids') {
+    // Only explicit JSON staff-reference lookups can use tenant-wide visibility.
+    if (exportFormat || userIdFilter.kind !== 'ids') {
       const scope = await resolveOrganizationScopeForRequest({
         container,
         auth,
@@ -538,7 +567,12 @@ export async function GET(req: Request) {
     scope,
   )
   const options = { actorTenantId, effectiveTenantId, scopeOrganizationId, includePasswordStatus: !!id && !exportFormat }
-  const items = await buildUserListItems(em, rows, options)
+  let visibleRows = rows
+  if (view) {
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    visibleRows = Array.from(new Set(view.viewIds)).flatMap((userId) => byId.get(userId) ?? [])
+  }
+  const items = await buildUserListItems(em, visibleRows, options)
   let cursor = rows.at(-1)?.id
   while (fullExport && cursor && items.length < count) {
     const next = await findWithDecryption(
@@ -557,6 +591,7 @@ export async function GET(req: Request) {
     auth,
     request: req,
     items,
+    fields,
     idField: 'id',
     resourceKind: 'auth.user',
     organizationId: effectiveSelectedOrganizationId,
@@ -892,7 +927,10 @@ export const openApi: OpenApiRouteDoc = {
         'Non-superadmins with auth.users.list browse users in the selected organization and its descendants, bounded by their tenant and organization visibility, excluding superadmin accounts. Selecting all organizations remains bounded by organization visibility. Explicit id/ids lookups retain tenant-wide staff-reference visibility, excluding superadmin accounts. Directory visibility does not grant access to organization-owned records. Super administrators may scope the response via the topbar tenant and organization selection; without a selected tenant, their list can span tenants. Search matches email, organization name, and role name. Pass organizationId for an exact organization filter, or scopeToActiveOrganization=1 to restrict results to the caller\'s exact active organization (used by recipient/assignee pickers); when the caller has no active organization, this selects only users with no organization. Both filters apply when supplied together. These optional list filters further narrow the effective scope. Pass ids=<uuid>,<uuid> (max 100) to resolve a known set of users in one request, for example to label a list of foreign keys; it intersects with id and roleId, and a supplied ids value that contains no valid identifier matches nothing.',
       query: querySchema,
       responses: [
-        { status: 200, description: 'User collection', schema: userListResponseSchema },
+        { status: 200, description: 'User collection or an export attachment. Exports follow the selected organization even with id or ids. View exports can include visible fields and row IDs in display order.', schema: userListResponseSchema },
+      ],
+      errors: [
+        { status: 400, description: 'Invalid export view', schema: errorResponseSchema },
       ],
     },
     POST: {

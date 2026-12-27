@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { QueryEngine, QueryOptions, Where, Sort } from '@open-mercato/shared/lib/query/types'
 import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
@@ -11,11 +13,11 @@ import {
   resolveOrganizationScopeForRequest,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { SYSTEM_ENTITY_RECORDS_BLOCKED_CODE } from '@open-mercato/shared/lib/data/engine'
+import { SYSTEM_ENTITY_RECORDS_BLOCKED_CODE, type DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { setRecordCustomFields } from '../lib/helpers'
-import { CustomFieldValue } from '../data/entities'
+import { CustomEntityStorage, CustomFieldValue } from '../data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { enforceCommandOptimisticLockWithGuards, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -52,12 +54,26 @@ function systemEntityRecordsRejection(entityId: string) {
   )
 }
 
-function guardRecordVersion(container: Awaited<ReturnType<typeof createRequestContainer>>, request: Request, resourceId: string) {
-  return async (current: Date | null) => {
-    const input = { resourceKind: CUSTOM_ENTITY_RECORD_RESOURCE_KIND, resourceId, request }
+async function guardedRecordTarget(
+  container: AppContainer,
+  request: Request,
+  engine: DataEngine,
+  target: { entityId: string; recordId: string; tenantId: string; organizationId: string },
+) {
+  const { entityId, recordId, tenantId, organizationId } = target
+  const beforeWrite = async (current: Date | null) => {
+    const input = { resourceKind: CUSTOM_ENTITY_RECORD_RESOURCE_KIND, resourceId: recordId, request }
     if (!current) enforceRecordGoneIsConflict(input)
     await enforceCommandOptimisticLockWithGuards(container, { ...input, current })
   }
+  const method = request.method === 'PUT' ? 'updateCustomEntityRecord' : 'deleteCustomEntityRecord'
+  if (engine.supportsCustomEntityVersionGuard?.(method)) return { ...target, beforeWrite }
+
+  const record = await findOneWithDecryption(container.resolve<EntityManager>('em'), CustomEntityStorage, {
+    entityType: entityId, entityId: recordId, tenantId, organizationId, deletedAt: null,
+  }, { fields: ['updatedAt'], refresh: true }, { tenantId, organizationId })
+  await beforeWrite(record?.updatedAt ?? null)
+  return target
 }
 
 export const metadata = {
@@ -483,7 +499,7 @@ export async function PUT(req: Request) {
   try {
     const container = await createRequestContainer()
     const { resolve } = container
-    const de = resolve('dataEngine') as any
+    const de = resolve<DataEngine>('dataEngine')
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
@@ -546,15 +562,10 @@ export async function PUT(req: Request) {
     }
 
     try {
-      await de.updateCustomEntityRecord({
-        entityId,
-        recordId: rid,
-        organizationId: targetOrgId,
-        tenantId: auth.tenantId!,
-        values: norm,
-        requireActive: true,
-        beforeWrite: guardRecordVersion(container, req, rid),
+      const target = await guardedRecordTarget(container, req, de, {
+        entityId, recordId: rid, organizationId: targetOrgId, tenantId: auth.tenantId,
       })
+      await de.updateCustomEntityRecord({ ...target, values: norm, requireActive: true })
     } catch (updateError) {
       if (isCrudHttpError(updateError) && updateError.status === 404) {
         const { translate } = await resolveTranslations()
@@ -595,7 +606,7 @@ export async function DELETE(req: Request) {
   try {
     const container = await createRequestContainer()
     const { resolve } = container
-    const de = resolve('dataEngine') as any
+    const de = resolve<DataEngine>('dataEngine')
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
@@ -617,10 +628,10 @@ export async function DELETE(req: Request) {
       rbac,
     })
 
-    await de.deleteCustomEntityRecord({
-      entityId, recordId, organizationId: targetOrgId, tenantId: auth.tenantId!, soft: true,
-      beforeWrite: guardRecordVersion(container, req, recordId),
+    const target = await guardedRecordTarget(container, req, de, {
+      entityId, recordId, organizationId: targetOrgId, tenantId: auth.tenantId,
     })
+    await de.deleteCustomEntityRecord({ ...target, soft: true })
     return NextResponse.json({ ok: true })
   } catch (e) {
     if (isCrudHttpError(e)) return NextResponse.json(e.body, { status: e.status })

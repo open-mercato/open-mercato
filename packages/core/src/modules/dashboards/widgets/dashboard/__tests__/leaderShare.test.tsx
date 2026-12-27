@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
 import { render, screen } from '@testing-library/react'
-import { LeaderBlock } from '../generated-view/blocks'
+import { LeaderBlock, StatusStripBlock } from '../generated-view/blocks'
 import { DEFAULT_SETTINGS } from '../custom-metric/config'
 
 const mockFetch = jest.fn()
@@ -38,4 +38,23 @@ it.each([
   const segments = container.querySelectorAll<HTMLSpanElement>('div[aria-hidden="true"] > span')
   expect(segments[0].style.width).toBe(share)
   expect(segments[segments.length - 1].style.width).toBe(`${100 - (segments.length - 1) * Number.parseInt(share, 10)}%`)
+})
+
+it.each([LeaderBlock, StatusStripBlock])('shows group averages without shares in %p', async (Block) => {
+  mockFetch.mockResolvedValue({
+    value: 60,
+    data: [
+      { groupKey: 'web', groupLabel: 'Web', value: 100 },
+      { groupKey: 'shop', groupLabel: 'Shop', value: 50 },
+    ],
+  })
+  const { container } = render(<Block
+    title="Average order value"
+    settings={{ ...DEFAULT_SETTINGS, entityType: 'sales:orders', groupByField: 'channelId', aggregate: 'avg', limit: 2 }}
+    context={{ userId: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' }}
+    refreshToken={0}
+  />)
+  await screen.findByText('100')
+  expect(container.textContent).not.toContain('%')
+  expect(container.querySelector('div[aria-hidden="true"] > span')).toBeNull()
 })

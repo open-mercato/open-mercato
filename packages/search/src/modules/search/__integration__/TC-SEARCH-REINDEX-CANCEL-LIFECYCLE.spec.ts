@@ -1,18 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import {
-  createOrganizationFixture,
-  createRoleFixture,
-  createUserFixture,
-  deleteOrganizationIfExists,
-  deleteRoleIfExists,
-  deleteUserIfExists,
-  setRoleAclFeatures,
-  setUserAclVisibility,
-} from '@open-mercato/core/helpers/integration/authFixtures'
+import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
+import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = { dependsOnModules: ['search', 'progress'] }
 
@@ -27,16 +19,10 @@ for (const type of ['fulltext', 'vector'] as const) {
   const feature = type === 'vector' ? 'search.embeddings.manage' : 'search.reindex'
   const handler = type === 'vector' ? 'api:search.embeddings.reindex.cancel' : 'api:search.reindex.cancel'
   test(`TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: cancels only the matching ${type} generation and organization and records the outcome`, async ({ request }) => {
-    const stamp = Date.now()
-    const password = `QaCancel!${randomUUID().slice(0, 8)}`
-    const roleName = `qa-search-cancel-${stamp}`
-    const userAEmail = `qa-search-cancel-a-${stamp}@acme.com`
-
-    let superToken: string | null = null
-    let orgAId: string | null = null
+    const superToken = await getAuthToken(request, 'superadmin')
+    const actor = await createMultiOrgAdmin(request, { label: `search-cancel-${type}`, features: [feature] })
+    const { tenantId, otherOrgId: orgAId } = actor
     let orgBId: string | null = null
-    let roleId: string | null = null
-    let userAId: string | null = null
 
     const lockAId = randomUUID()
     const lockBId = randomUUID()
@@ -50,39 +36,12 @@ for (const type of ['fulltext', 'vector'] as const) {
     const genB = `reindexing:${randomUUID()}`
 
     try {
-      superToken = await getAuthToken(request, 'superadmin')
-      const { tenantId } = getTokenContext(superToken)
-
-      orgAId = await createOrganizationFixture(request, superToken, {
-        name: `QA Search Cancel OrgA ${stamp}`,
-        tenantId,
-      })
+      if (!orgAId) throw new Error('[internal] Missing selected organization fixture')
       orgBId = await createOrganizationFixture(request, superToken, {
-        name: `QA Search Cancel OrgB ${stamp}`,
+        name: `QA Search Cancel OrgB ${randomUUID()}`,
         tenantId,
       })
 
-      roleId = await createRoleFixture(request, superToken, { name: roleName, tenantId })
-      await setRoleAclFeatures(request, superToken, {
-        roleId,
-        features: [feature],
-        organizations: [orgAId],
-      })
-
-      userAId = await createUserFixture(request, superToken, {
-        email: userAEmail,
-        password,
-        organizationId: orgAId,
-        roles: [roleName],
-        name: 'QA Search Cancel OrgA User',
-      })
-      await setUserAclVisibility(request, superToken, {
-        userId: userAId,
-        organizations: [orgAId],
-        features: [feature],
-      })
-
-      const userAToken = await getAuthToken(request, userAEmail, password)
       const beforeCancelAt = new Date()
 
       // Seed active generation-fenced locks and progress jobs for both organizations.
@@ -123,7 +82,16 @@ for (const type of ['fulltext', 'vector'] as const) {
         )
       })
 
-      const cancelRes = await apiRequest(request, 'POST', cancelPath, { token: userAToken })
+      const denied = await apiRequest(request, 'POST', cancelPath, {
+        token: actor.token,
+        headers: { Cookie: `om_selected_org=${orgBId}` },
+      })
+      expect(denied.status(), 'an inaccessible organization must not fall back to the home organization').toBe(403)
+
+      const cancelRes = await apiRequest(request, 'POST', cancelPath, {
+        token: actor.token,
+        headers: actor.selectedOrgHeaders,
+      })
       expect(cancelRes.status(), `scoped ${type} cancel should return 200`).toBe(200)
       const cancelBody = await readJsonSafe<CancelResponse>(cancelRes)
       expect(cancelBody?.ok).toBe(true)
@@ -196,9 +164,7 @@ for (const type of ['fulltext', 'vector'] as const) {
           }
         })
       } finally {
-        await deleteUserIfExists(request, superToken, userAId)
-        await deleteRoleIfExists(request, superToken, roleId)
-        await deleteOrganizationIfExists(request, superToken, orgAId)
+        await actor.cleanup()
         await deleteOrganizationIfExists(request, superToken, orgBId)
       }
     }

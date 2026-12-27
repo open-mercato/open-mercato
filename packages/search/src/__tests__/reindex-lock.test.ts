@@ -6,7 +6,14 @@ import {
   PostgresIntrospector,
   PostgresQueryCompiler,
 } from 'kysely'
-import { claimReindexBatch, clearReindexLock, setReindexLockTotal } from '../modules/search/lib/reindex-lock'
+import {
+  acquireReindexLock,
+  claimReindexBatch,
+  clearReindexLock,
+  getActiveReindexLock,
+  getReindexLockStatus,
+  setReindexLockTotal,
+} from '../modules/search/lib/reindex-lock'
 
 jest.mock('@open-mercato/core/modules/query_index/lib/jobs', () => ({}))
 
@@ -23,6 +30,47 @@ function recordingDatabase() {
   })
   return { queries, db }
 }
+
+describe('delayed reindex batches', () => {
+  const generation = 'reindexing:waiting'
+  function delayedRun(retired: boolean) {
+    const { queries, db } = recordingDatabase()
+    const heartbeat = new Date(Date.now() - 60_000)
+    const lock = {
+      id: 'lock', status: generation, organization_id: 'org', heartbeat_at: heartbeat, started_at: heartbeat,
+      processed_count: 0, total_count: 2,
+    }
+    let active = true
+    const connection = db.withPlugin({
+      transformQuery: ({ node }) => node,
+      transformResult: async () => {
+        const query = queries.at(-1)?.sql ?? ''
+        if (query.startsWith('update') && query.includes('heartbeat_at <')) {
+          active = !retired
+          return { rows: [], numAffectedRows: retired ? 1n : 0n }
+        }
+        return { rows: [{ ...lock, generation, active }] }
+      },
+    })
+    return { queries, connection }
+  }
+
+  it.each(['vector', 'fulltext'] as const)('leaves a delayed %s worker its generation after a settings read', async (type) => {
+    const { connection, queries } = delayedRun(true)
+    expect(await getReindexLockStatus(connection, 'tenant', { type })).toBeNull()
+    expect(await getActiveReindexLock(connection, 'tenant', type, 'org')).toBe(generation)
+    expect(queries).toHaveLength(2)
+  })
+
+  it.each([true, false])('only replaces a stale run if its heartbeat has not advanced (retired=%s)', async (retired) => {
+    const { connection, queries } = delayedRun(retired)
+    const result = await acquireReindexLock(connection, {
+      type: 'vector', action: 'reindex:all', tenantId: 'tenant', organizationId: 'org', generation: 'reindexing:new',
+    })
+    expect(result.acquired).toBe(retired)
+    expect(queries.some((query) => query.sql.startsWith('delete'))).toBe(retired)
+  })
+})
 
 describe('claimReindexBatch', () => {
   it.each(['vector', 'fulltext'] as const)('scopes %s batch deduplication and cleanup to the same run', async (type) => {

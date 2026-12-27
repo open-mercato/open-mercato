@@ -1197,7 +1197,7 @@ export class SearchIndexer {
       return result
     }
 
-    const entities = this.listEnabledEntities()
+    const entities = this.listEnabledEntities().filter((entityId) => this.isEntityStrategyAllowed(entityId, 'fulltext'))
     if (!entities.length && resetTenantIndex) await resetTenantIndex()
 
     for (const entityId of entities) {

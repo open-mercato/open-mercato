@@ -115,7 +115,7 @@ async function mockRunCrudAction(action: MockCrudAction | undefined, request: Re
 }
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
-  makeCrudRoute: jest.fn((opts: { metadata: unknown; actions?: { create?: MockCrudAction; update?: MockCrudAction } }) => ({
+  makeCrudRoute: jest.fn((opts: { metadata: unknown; actions?: Partial<Record<'create' | 'update' | 'delete', MockCrudAction>> }) => ({
     metadata: opts.metadata,
     POST: jest.fn((request: Request) => mockRunCrudAction(opts.actions?.create, request)),
     PUT: jest.fn((request: Request) => mockRunCrudAction(opts.actions?.update, request)),
@@ -292,6 +292,53 @@ describe('GET /api/auth/users', () => {
     expect(csv).toMatch(/^Id,Email,Name,/)
     expect(csv).not.toContain('\n')
     expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+
+  test('intersects the view snapshot with the authorized page in display order and audits only exported rows', async () => {
+    const users = ['Alpha', 'Beta', 'Gamma'].map((name, index) => ({
+      id: `423e4567-e89b-12d3-a456-${String(index).padStart(12, '0')}`,
+      name, email: `${name}@example.com`, tenantId,
+    }))
+    mockEm.findAndCount.mockResolvedValue([users, 6])
+    mockLoadCustomFieldValues.mockResolvedValue({ [users[0].id]: { cf_private: 'hidden' } })
+    const params = new URLSearchParams({
+      page: '2', pageSize: '3', format: 'csv', exportScope: 'view', viewFields: 'name,email',
+      viewIds: [users[2].id, roleId, users[0].id, users[0].id].join(','),
+    })
+    const response = await GET(makeRequest(`/api/auth/users?${params}`))
+    expect(await response.text()).toEqual('Name,Email\nGamma,Gamma@example.com\nAlpha,Alpha@example.com')
+    expect(mockEm.findAndCount).toHaveBeenCalledWith(User, expect.anything(), expect.objectContaining({ limit: 3, offset: 3 }))
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      fields: ['name', 'email'],
+      items: [expect.objectContaining({ id: users[2].id }), expect.objectContaining({ id: users[0].id })],
+    }))
+    expect(mockLogDataExport).toHaveBeenCalledWith(expect.objectContaining({ scope: 'page', rowCount: 2 }))
+  })
+
+  test.each([
+    'viewFields=name',
+    `viewIds=${roleId}`,
+    'viewIds=invalid&viewFields=email',
+    `viewIds=${roleId}&viewFields=email,passwordHash`,
+    `viewIds=${roleId}&viewFields=tenantName`,
+    `viewIds=${Array(101).fill(roleId).join(',')}&viewFields=name`,
+  ])('rejects invalid snapshots before loading users (case %#)', async (snapshot) => {
+    const response = await GET(makeRequest(`/api/auth/users?format=csv&exportScope=view&${snapshot}`))
+    expect(response.status).toBe(400)
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+    expect(mockLogDataExport).not.toHaveBeenCalled()
+  })
+
+  test.each(['view', 'full'])('keeps explicit IDs within the selected organization for %s exports', async (exportScope) => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: secondaryOrganizationId, filterIds: [secondaryOrganizationId], tenantId,
+    })
+    await GET(makeRequest(`/api/auth/users?format=csv&exportScope=${exportScope}&ids=${roleId}`))
+    expect(mockEm.findAndCount.mock.calls[0][1].$and).toEqual(expect.arrayContaining([
+      { tenantId },
+      { organizationId: { $in: [secondaryOrganizationId] } },
+      { id: { $in: [roleId] } },
+    ]))
   })
 
   test('returns decrypted user fields after a cached row is rehydrated with ciphertext', async () => {

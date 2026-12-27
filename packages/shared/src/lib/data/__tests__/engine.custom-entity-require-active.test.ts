@@ -72,6 +72,15 @@ describe('updateCustomEntityRecord requireActive', () => {
     registerEntityIds({})
   })
 
+  test('only advertises version guards for the built-in write methods', () => {
+    const { engine } = buildEngine({ selectRow: undefined, updatedRows: 0 })
+    expect(engine.supportsCustomEntityVersionGuard('updateCustomEntityRecord')).toBe(true)
+    expect(engine.supportsCustomEntityVersionGuard('deleteCustomEntityRecord')).toBe(true)
+    engine.updateCustomEntityRecord = jest.fn(async () => undefined)
+    expect(engine.supportsCustomEntityVersionGuard('updateCustomEntityRecord')).toBe(false)
+    expect(engine.supportsCustomEntityVersionGuard('deleteCustomEntityRecord')).toBe(true)
+  })
+
   test('scopes the read and the write to non-deleted rows', async () => {
     const { engine, queries } = buildEngine({ selectRow: { doc: { id: RECORD_ID, before: true } }, updatedRows: 1 })
 
