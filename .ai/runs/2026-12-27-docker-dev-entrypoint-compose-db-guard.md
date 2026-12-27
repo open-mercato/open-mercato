@@ -44,8 +44,8 @@ Fix the containerized dev startup loop where `docker/scripts/dev-entrypoint.sh` 
 
 ### Phase 1: Bundled Compose DB authorization helper and dev entrypoints
 
-- [ ] 1.1 Add `resolveComposeDatabaseAllowArg` to shared database write guard and mirrors
-- [ ] 1.2 Authorize bundled Compose PostgreSQL target in monorepo and template `dev-entrypoint.sh`
+- [x] 1.1 Add `resolveComposeDatabaseAllowArg` to shared database write guard and mirrors — beccb903b8f
+- [x] 1.2 Authorize bundled Compose PostgreSQL target in monorepo and template `dev-entrypoint.sh` — 3fb9f923f3e
 
 ### Phase 2: Regression tests and validation
 
