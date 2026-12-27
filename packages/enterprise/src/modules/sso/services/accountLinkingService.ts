@@ -85,6 +85,9 @@ export class AccountLinkingService {
         const claim = await em.findOne(
           SsoDomainProof,
           {
+            ssoConfigId: currentConfig.id,
+            organizationId: currentConfig.organizationId,
+            tenantId: currentConfig.tenantId ?? null,
             domain: emailDomain,
             verifiedAt: { $ne: null },
             releasedAt: null,

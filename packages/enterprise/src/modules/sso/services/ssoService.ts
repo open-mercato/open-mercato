@@ -183,6 +183,7 @@ export class SsoService {
 
     if (enforced) {
       const returnedDomain = extractEmailDomain(idpPayload.email)
+      // Forked to bypass the request identity map so domain-proof revocations during the IdP roundtrip are read fresh.
       const freshEm = typeof this.em.fork === 'function' ? this.em.fork() : this.em
       const returnedConfig = returnedDomain
         ? await findEligibleConfigForDomain(freshEm, {

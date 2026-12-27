@@ -107,6 +107,9 @@ describe('AccountLinkingService returned email domain verification (#13943)', ()
     expect(em.findOne).toHaveBeenCalledWith(
       SsoDomainProof,
       {
+        ssoConfigId: config.id,
+        organizationId: config.organizationId,
+        tenantId: config.tenantId,
         domain: 'b.com',
         verifiedAt: { $ne: null },
         releasedAt: null,
