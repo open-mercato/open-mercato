@@ -311,6 +311,23 @@ it('reuses the stored reply cutoff before offering or executing a retry', async 
   expect(writes()).toHaveLength(0)
 })
 
+it('refuses delivery lookup and reviewed retries when Messages is disabled', async () => {
+  const { retryInput } = await delivery()
+  const registry = jest.requireActual<typeof import('#generated/entities.ids.generated')>('#generated/entities.ids.generated')
+  const withoutMessages = jest.replaceProperty(registry, 'E', new Proxy(registry.E, {
+    get: (target, key) => key === 'messages' ? undefined : Reflect.get(target, key),
+  }))
+  one.mockClear()
+  try {
+    await expect(delivery()).rejects.toThrow('CRM delivery unavailable')
+    await expect(tool('retry_email').handler(retryInput, approved(retryInput))).rejects.toThrow('CRM delivery unavailable')
+    expect(one.mock.calls.map(([, entity]) => entity)).not.toContain('Message')
+    expect(writes()).toHaveLength(0)
+  } finally {
+    withoutMessages.restore()
+  }
+})
+
 it('marks an ambiguous delivery unknown and refuses even a previously reviewed retry', async () => {
   const { retryInput } = await delivery()
   const retry = tool('retry_email')

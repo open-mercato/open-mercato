@@ -43,8 +43,11 @@ export async function readOutreachDelivery(
 ) {
   const { actor: { tenantId, organizationId, userId }, personId } = person
   const scope = { tenantId, organizationId }
+  const messageEntityId = E.messages?.message
   const access = resolveAiToolRecordReadGuard(ctx, outreachFeatures)
-  if (!person.recipient || !await access.canRead(E.messages.message, messageId)) throw new Error('[internal] CRM delivery unavailable')
+  if (!messageEntityId || !person.recipient || !await access.canRead(messageEntityId, messageId)) {
+    throw new Error('[internal] CRM delivery unavailable')
+  }
   const em = resolveEm(ctx)
   const message = await findOneWithDecryption<MailMessage>(em, 'Message' as never, {
     ...scope, id: messageId, deletedAt: null, senderUserId: userId, sourceEntityId: userChannelId,
@@ -79,7 +82,7 @@ export async function readOutreachDelivery(
     id: messageId, subject: metadata.subject,
     body: typeof link.channelPayload?.text === 'string' ? link.channelPayload.text : null,
   }
-  const projected = await access.projectRecord(E.messages.message, original)
+  const projected = await access.projectRecord(messageEntityId, original)
   const retryable = status === 'failed' && !!metadata.deliveryFailureId && !metadata.outboundAttachments?.length
     && !link.channelPayload?.html && !!original.body && projected.body === original.body && projected.subject === original.subject
     && !!person.recipient && person.recipient.toLowerCase() === participant.email.toLowerCase()
