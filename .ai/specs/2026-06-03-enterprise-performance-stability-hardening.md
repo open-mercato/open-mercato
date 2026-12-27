@@ -212,7 +212,7 @@ The 2026-06-10 audit filed fifteen issues from this research. Eleven map to item
 | P3.3 — bootstrap services cross-request safe, unlock `OM_BOOTSTRAP_CACHE` (finishes #2044 Phase 5) | #2963 | open |
 | DB [HIGH] "information_schema probes per list / caches cold" — process-scope query_index metadata caches + once-guarded event wiring (`OM_QUERY_INDEX_META_CACHE_MS`) | #2967 | open, priority-high. The anchor finding is partly addressed: process-scope `information_schema` memos landed for the shared `BasicQueryEngine` column probes (#5614, merged 2026-08-26, via #5605) and for the `DefaultDataEngine` and query_index `HybridQueryEngine` table probes (#6277, merged 2026-09-22, via #5619). The once-guarded event wiring and the per-request discovery query moved to a once-per-process setup with the opt-in process root (#9628, merged 2026-11-21). The query_index column map is now a process-wide memo (`OM_QUERY_INDEX_COLUMN_CACHE_MS`, default 5 min; an absent column is always re-checked, so scoping columns apply at once), and custom-field definitions and sort kinds are shared through the DI `cache` under the `entities:definitions` tags, so existing `invalidateDefinitionsCache()` calls clear them (TTL `QUERY_INDEX_CF_KEYS_CACHE_MS`). `customEntityCache` stays per instance on purpose: its database-backed negative answers are the #2939 hazard. The single `OM_QUERY_INDEX_META_CACHE_MS` flag was not introduced |
 | Audit cohort, beyond the P-tables — query_index coverage-snapshot thundering herd, single-flight refresh | #2968 | open — the default path still refreshes the snapshot inline and dedups only per engine instance (`pendingCoverageRefreshKeys`); #5766 (2026-09-23, via #5604) made the coverage *counter adjustments* contention-safe but added no single-flight refresh |
-| P0.3 / P2.5 / Queue [MED] auto-spawn fleet — bound the worker fleet (idle reap, spawn ceiling, heap cap) | #2971 | open |
+| P0.3 / P2.5 / Queue [MED] auto-spawn fleet — bound the worker fleet (idle reap, spawn ceiling, heap cap) | #2971 | Implemented as [opt-in CLI controls](#lazy-worker-fleet-2971) |
 | P2.6 — coalesce progress `job.updated` flush + broadcast (`OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS`) | #2972 | **closed / implemented** |
 | Events [MED] payload-cap inconsistency + portalBroadcast cross-process gap | #2973 | fix in #7420 (portal relay + truncation; Map-keyed registry deferred) |
 | P2.4 — negative "has active webhooks" cache before the decrypting `event:'*'` query | #2974 | implemented by #6276 (merged 2026-09-22: per-tenant active-subscription cache, `OM_WEBHOOKS_SUBSCRIPTION_CACHE_TTL_MS`); issue still open |
@@ -280,6 +280,22 @@ Priority implication: the benchmarked build already contained the shipped P0 fix
 
 Existing helper unit tests establish that the dispatcher result is reused; the HTTP cases establish authentication and scope parity through a real consumer. The HTTP suite is expected to remain valid when the optimization is disabled. This coverage does not change MFA, revocation or scope semantics.
 
+## Implementation Plan
+
+### Lazy worker fleet (#2971)
+
+Both `mercato server dev` and `mercato server start` pass their runtime environment to the lazy worker supervisor. Configure these optional positive integers for `OM_AUTO_SPAWN_WORKERS_LAZY_MODE=per-queue`:
+
+| Setting | Behavior |
+| --- | --- |
+| `OM_AUTO_SPAWN_WORKERS_IDLE_EXIT_MS` | Send `SIGTERM` after consecutive empty probes span this many milliseconds. Ready, active or delayed work and failed probes reset the window. Keep the child registered until its graceful exit, then start a worker when work returns. |
+| `OM_AUTO_SPAWN_WORKERS_MAX_SPAWNS_PER_TICK` | Limit launch attempts in each poll, including initial external consumers, failed launches, and retries. External consumers get their first attempt before stock queue probes. Later polls rotate launch opportunities across queues. |
+| `OM_WORKER_MAX_OLD_SPACE_MB` | Set the child Node old-space limit in MiB while preserving inherited preloads and other Node options. |
+
+Unset, zero or invalid settings leave the corresponding controls disabled. Shared mode can host the scheduler, so all three controls apply exclusively to the per-queue mode. External provider queues still start eagerly and stay resident because their backlog counts may be approximate. With idle exit enabled, delayed BullMQ work can also wake an absent worker because a consumer must promote due jobs. The local queue probe reports a delayed job as ready once its timestamp arrives. Idle exit uses POSIX graceful shutdown. Native Windows keeps workers resident because Node signals terminate child processes abruptly there. [Node.js child process signals](https://nodejs.org/download/release/latest-v24.x/docs/api/child_process.html#subprocesskillsignal)
+
+Verify the supervisor with disposable Node children and probe fixtures. Cover the default lifecycle, independent controls, burst rotation, external startup before slow stock probes, failed launches and restart accounting, activity and probe failures resetting idle time, delayed work waking an async consumer, scheduler-triggered shared startup, inherited Node options, and waiting for a signaled child before respawn or shutdown completion. Check the delayed wake-up against a disposable BullMQ instance.
+
 ## Migration & Backward Compatibility
 
 The #2977 review repair uses the existing #8989 process-root lifecycle rather than sharing an initialized request container. `OM_REQUEST_CONTAINER_MEMO` remains supported as an alias only when `OM_PROCESS_CONTAINER_ROOT` is unset; an explicit process-root value wins. Both flags default to off. `createRequestContainer({ fresh: true })` remains accepted, and every caller has isolated services regardless of that option. The old request-only reuse guarantee is replaced by process-wide registration reuse, including workers, CLI and pages. Unsafe custom registrars and overrides fall back to the complete legacy builder. No schema, API route, event or DI-key migration is required.
@@ -317,3 +333,4 @@ Regression coverage includes caller-local auth and EntityManager isolation, eage
 - **2026-12-01** — #8990 encryption-policy memo: unrelated flushes preserve the bounded request policy memo. EntityManager and transaction policy memos still expire at flush boundaries.
 - **2026-12-01** — #8993 budget tests: in integration mode (`OM_INTEGRATION_TEST`) every API response carries its statement, container and schema-probe counts (`x-om-request-cost`), and `TC-CUSTOMERS-BUDGET-001` caps the company list, lookup, create and update routes at today's cost. The flag policy, endpoint-cache re-measurement and one process per CPU stay open on #8993.
 - **2026-12-02** — #8991 (search-token table probe): the token-availability resolver remembers a present `search_tokens` table for the process instead of for one request, so warm company list, lookup, create and update requests send no `information_schema` statement. A missing table is still probed on every request, so a migration that creates it applies without a restart.
+- **2026-12-19** — #2971 adds opt-in idle exit, a per-poll spawn ceiling, and a per-child old-space limit to lazy per-queue supervision.

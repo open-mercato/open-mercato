@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { Message, MessageConfirmation, MessageRecipient } from '../../../data/entities'
 import { resolveMessageContext } from '../../../lib/routeHelpers'
+import { isTechnicalSenderMessage } from '../../../lib/technicalSender'
 import {
   errorResponseSchema,
   messageConfirmationResponseSchema,
@@ -36,12 +37,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  const recipient = await em.findOne(MessageRecipient, {
-    messageId: message.id,
-    recipientUserId: scope.userId,
-    deletedAt: null,
-  })
   const isSender = message.senderUserId === scope.userId
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+  const recipient = message.isDraft
+    ? null
+    : await em.findOne(MessageRecipient, {
+        messageId: message.id,
+        recipientUserId: scope.userId,
+        deletedAt: null,
+      })
   if (!isSender && !recipient) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }

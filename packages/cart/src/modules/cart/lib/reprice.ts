@@ -11,7 +11,9 @@ import type {
 import type { SalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import type { SalesAdjustmentDraft, SalesLineSnapshot } from '@open-mercato/core/modules/sales/lib/types'
 import { Cart, CartLine } from '../data/entities'
-import { absDecimal, decimalToString, resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import type { CartTaxMode } from '../data/entities'
+import { absDecimal, decimalToString, parseDecimal, resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import { computeGoodsGrossExact, resolveCartRequiresApproval } from './approvalGate'
 import { resolvedPriceString, samePrice } from './exactPricing'
 import { applyUnitPriceOverrideSnapshot, pickOverrideTaxRate, readUnitPriceOverride, unitPriceOverrideTotalsInput } from './unitPriceOverride'
 
@@ -68,6 +70,9 @@ export type CartPriceChangeReason =
   // (`lib/promotionContext.ts`'s `buildPromotionsEffectsPhase` + this file's
   // `buildRecomputeCartTotalsPhase`) rather than dispatching a full `cart.reprice`.
   | 'undo'
+  // §5.2 trigger 7: the staff-forced whole-cart re-price (`POST /api/cart/carts/:id/reprice`,
+  // §10.2). Supplied by that route only; it refreshes identity from the cart's own stored buyer.
+  | 'admin_reprice'
 
 export type CartPriceChange = {
   lineId: string
@@ -149,20 +154,111 @@ function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedA
   line.pricedAt = pricedAt
 }
 
+export function resolveResolvedLinePriceBasis(
+  resolved: Pick<ResolvedLinePrice, 'priceRow' | 'priceBasis'>,
+  cartTaxMode?: CartTaxMode | null,
+): CartTaxMode {
+  if (resolved.priceBasis === 'net' || resolved.priceBasis === 'gross') {
+    return resolved.priceBasis
+  }
+  const row = resolved.priceRow
+  if (row) {
+    const hasNet = parseDecimal(row.unitPriceNet) !== null
+    const hasGross = parseDecimal(row.unitPriceGross) !== null
+    if (hasNet && !hasGross) return 'net'
+    if (hasGross && !hasNet) return 'gross'
+    if (hasNet && hasGross) {
+      const priceKind = row.priceKind
+      if (priceKind && typeof priceKind !== 'string') {
+        if (priceKind.displayMode === 'excluding-tax') return 'net'
+        if (priceKind.displayMode === 'including-tax') return 'gross'
+      }
+    }
+  }
+  return cartTaxMode === 'gross' ? 'gross' : 'net'
+}
+
+export function readStoredLinePriceBasis(
+  line: Pick<CartLine, 'lineTotals'>,
+): CartTaxMode | null {
+  const lineTotals = line.lineTotals
+  if (!lineTotals || typeof lineTotals !== 'object') return null
+  const calcLine = (lineTotals as { line?: Record<string, unknown> }).line
+  if (!calcLine || typeof calcLine !== 'object') return null
+  const hasNet = calcLine.unitPriceNetExact != null || calcLine.unitPriceNet != null
+  const hasGross = calcLine.unitPriceGrossExact != null || calcLine.unitPriceGross != null
+  if (hasNet && !hasGross) return 'net'
+  if (hasGross && !hasNet) return 'gross'
+  return null
+}
+
+export function resolveUnitPriceTotalsInput(
+  params: {
+    unitPriceNet: number | null
+    unitPriceGross: number | null
+    unitPriceNetExact?: string | null
+    unitPriceGrossExact?: string | null
+    taxRate: number | null
+  },
+  priceBasis?: CartTaxMode | null,
+  options?: { omitDerivedGross?: boolean },
+) {
+  const hasNet = params.unitPriceNetExact != null || params.unitPriceNet != null
+  const hasGross = params.unitPriceGrossExact != null || params.unitPriceGross != null
+  if (priceBasis === 'gross' && hasGross) {
+    return {
+      unitPriceNet: null,
+      unitPriceGross: params.unitPriceGross,
+      unitPriceNetExact: null,
+      unitPriceGrossExact: params.unitPriceGrossExact ?? null,
+      taxRate: params.taxRate,
+    }
+  }
+  if (priceBasis === 'net' && hasNet && options?.omitDerivedGross) {
+    return {
+      unitPriceNet: params.unitPriceNet,
+      unitPriceGross: null,
+      unitPriceNetExact: params.unitPriceNetExact ?? null,
+      unitPriceGrossExact: null,
+      taxRate: params.taxRate,
+    }
+  }
+  return {
+    unitPriceNet: params.unitPriceNet,
+    unitPriceGross: params.unitPriceGross,
+    unitPriceNetExact: params.unitPriceNetExact ?? null,
+    unitPriceGrossExact: params.unitPriceGrossExact ?? null,
+    taxRate: params.taxRate,
+  }
+}
+
 /**
  * Release 5, slice CA2b (§4.2) — an override line stores both unit sides, but its totals come
  * from the override side alone, so the derived side never shifts them by a rounding step.
+ * For regular lines (#7710 / TC-ECOM-020), honor the line's stored authored price basis
+ * (falling back to `taxMode` when absent): gross-authored lines pass gross alone so
+ * `salesCalculationService` derives net at full precision, while net-authored lines preserve
+ * their original exact net input even on gross-mode carts.
  */
-function lineUnitPriceInputs(line: CartLine) {
+function lineUnitPriceInputs(
+  line: CartLine,
+  taxMode?: CartTaxMode | null,
+  options?: { priceBasis?: CartTaxMode | null; omitDerivedGross?: boolean },
+) {
   const override = readUnitPriceOverride(line)
   if (override) return unitPriceOverrideTotalsInput(override, line.taxRate ?? null)
-  return {
-    unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
-    unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
-    unitPriceNetExact: line.unitPriceNet ?? null,
-    unitPriceGrossExact: line.unitPriceGross ?? null,
-    taxRate: line.taxRate != null ? Number(line.taxRate) : null,
-  }
+  const effectiveBasis = options?.priceBasis ?? readStoredLinePriceBasis(line) ?? taxMode ?? null
+  return resolveUnitPriceTotalsInput(
+    {
+      unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
+      unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
+      unitPriceNetExact: line.unitPriceNet ?? null,
+      unitPriceGrossExact: line.unitPriceGross ?? null,
+      taxRate: line.taxRate != null ? Number(line.taxRate) : null,
+    },
+    effectiveBasis,
+    options,
+  )
 }
 
 async function computeLineTotals(
@@ -170,6 +266,7 @@ async function computeLineTotals(
   cart: Cart,
   line: CartLine,
   amountDecimalPlaces: number,
+  priceBasis?: CartTaxMode | null,
 ): Promise<Record<string, unknown>> {
   const result = await salesCalculationService.calculateLine({
     documentKind: 'quote',
@@ -180,7 +277,7 @@ async function computeLineTotals(
       name: line.name,
       quantity: Number(line.quantity),
       currencyCode: cart.currencyCode,
-      ...lineUnitPriceInputs(line),
+      ...lineUnitPriceInputs(line, cart.taxMode, { priceBasis, omitDerivedGross: true }),
       configuration: line.configuration ?? null,
     },
     context: { tenantId: cart.tenantId, organizationId: cart.organizationId, currencyCode: cart.currencyCode, amountDecimalPlaces },
@@ -218,7 +315,6 @@ export function buildCartLineRepricePhases(
   const scope: CartRepriceScope = { tenantId: cart.tenantId, organizationId: cart.organizationId }
   const buyerPricingService = container.resolve<CatalogBuyerPricingService>('catalogBuyerPricingService')
   const salesCalculationService = container.resolve<SalesCalculationService>('salesCalculationService')
-  const pricingContext = buildPricingContext(cart)
   const amountDecimalPlaces = resolveAmountDecimalPlaces(currencyDecimalPlaces)
 
   // Step 7.1 — §4.2/§6a.2: a flagged line is excluded from re-pricing (same reasoning as the
@@ -245,6 +341,10 @@ export function buildCartLineRepricePhases(
     // actually runs, which is after `buildCartLineRepricePhases` itself was already called
     // (phases are all constructed up front, before `withAtomicFlush` executes any of them).
     if (line.flagState != null) return
+    // Built at execution time (after `applyTriggerFieldsPhase` runs inside the
+    // transaction) so currency/customer/group/priceKind drift is reflected in
+    // the very first re-price rather than fetching rows for the stale context.
+    const pricingContext = buildPricingContext(cart)
     const rows = await fetchLinePriceRows(em, scope, pricingContext, line.productId, line.variantId ?? null)
     const quantity = Number(line.quantity)
     const resolved = await buyerPricingService.resolveLinePrice(
@@ -268,8 +368,9 @@ export function buildCartLineRepricePhases(
 
     const oldNet = line.unitPriceNet ?? null
     const oldGross = line.unitPriceGross ?? null
+    const priceBasis = resolveResolvedLinePriceBasis(resolved, cart.taxMode)
     applyPriceSnapshot(line, resolved, now)
-    line.lineTotals = await computeLineTotals(salesCalculationService, cart, line, amountDecimalPlaces)
+    line.lineTotals = await computeLineTotals(salesCalculationService, cart, line, amountDecimalPlaces, priceBasis)
     touched.push(line)
 
     const newNet = line.unitPriceNet ?? null
@@ -295,7 +396,11 @@ export function buildCartLineRepricePhases(
  * lines exist yet in this worktree (Phase 3 integrates `promotionsService`), so this is
  * always `null` today, but the mapping already follows the rule rather than deferring it.
  */
-export function toCartTotalsLineSnapshot(line: CartLine, currencyCode: string): SalesLineSnapshot {
+export function toCartTotalsLineSnapshot(
+  line: CartLine,
+  currencyCode: string,
+  taxMode?: CartTaxMode | null,
+): SalesLineSnapshot {
   const discountAmountExact = line.discountTotalNet != null ? decimalToString(absDecimal(line.discountTotalNet)) : null
   const discountAmount = discountAmountExact !== null ? Number(discountAmountExact) : null
   return {
@@ -306,7 +411,7 @@ export function toCartTotalsLineSnapshot(line: CartLine, currencyCode: string): 
     quantity: Number(line.quantity),
     quantityUnit: line.quantityUnit ?? null,
     currencyCode,
-    ...lineUnitPriceInputs(line),
+    ...lineUnitPriceInputs(line, taxMode),
     discountAmount,
     discountAmountExact,
     discountAmountBasis: discountAmount !== null ? 'line' : null,
@@ -327,6 +432,10 @@ export function toCartTotalsLineSnapshot(line: CartLine, currencyCode: string): 
  * `lines` is filtered to `flagState == null` here (not by the caller) so this is the one
  * place that ever has to remember a flagged line is excluded from totals (§4.2/§6a.2) —
  * mirrors `buildCartLineRepricePhases`'s own defensive filter above.
+ *
+ * It also recomputes `requiresApproval` from fresh terms (§9a.2). Pass the caller's
+ * transactional `em`: every caller holds `cart:lines:<id>`, and the terms must be read on that
+ * connection (#8414).
  */
 export function buildRecomputeCartTotalsPhase(
   container: { resolve: <T = unknown>(name: string) => T },
@@ -336,13 +445,14 @@ export function buildRecomputeCartTotalsPhase(
   changes: CartPriceChange[],
   adjustments: SalesAdjustmentDraft[] = [],
   currencyDecimalPlaces: number | null = null,
+  em?: EntityManager,
 ): () => Promise<void> {
   return async () => {
     const salesCalculationService = container.resolve<SalesCalculationService>('salesCalculationService')
     const pricableLines = lines.filter((line) => line.flagState == null)
     const result = await salesCalculationService.calculateDocumentTotals({
       documentKind: 'quote',
-      lines: pricableLines.map((line) => toCartTotalsLineSnapshot(line, cart.currencyCode)),
+      lines: pricableLines.map((line) => toCartTotalsLineSnapshot(line, cart.currencyCode, cart.taxMode)),
       adjustments,
       context: {
         tenantId: cart.tenantId,
@@ -353,6 +463,7 @@ export function buildRecomputeCartTotalsPhase(
       },
     })
     cart.totals = result.totals as unknown as Record<string, unknown>
+    cart.requiresApproval = await resolveCartRequiresApproval(container, cart, computeGoodsGrossExact(cart.totals), { em })
     cart.totalsComputedAt = now
     if (changes.length > 0) cart.lastPriceChangeAt = now
   }

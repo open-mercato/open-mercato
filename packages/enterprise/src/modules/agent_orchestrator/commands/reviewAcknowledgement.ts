@@ -1,7 +1,9 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
@@ -15,7 +17,7 @@ import { RUN_REVIEW_NOTE_MAX_LENGTH, runReviewDispositionSchema } from '../data/
 import { emitAgentOrchestratorEvent } from '../events'
 import { invalidateAgentRunCache } from '../lib/crudCache'
 import { AGENT_CORRELATION_KEY, RUN_CORRELATION_KEY } from '../lib/identity/runActionCorrelation'
-import { displayNameOf, loadUserDisplayNames } from '../lib/identity/userDisplayNames'
+import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../lib/identity/userDisplayNames'
 
 const RUN_RESOURCE_KIND = 'agent_orchestrator.run'
 const RUN_RESOURCE_KIND_GUARD = 'agent_orchestrator:agent_run'
@@ -70,11 +72,19 @@ function isUniqueConstraintError(err: unknown): boolean {
 }
 
 async function toReviewView(
+  container: AwilixContainer,
+  auth: AuthContext | undefined,
   em: EntityManager,
   scope: { tenantId: string; organizationId: string },
   review: AgentRunReview,
 ): Promise<RunReviewRecordView> {
-  const userNames = await loadUserDisplayNames(em, scope, [review.reviewedBy])
+  const displayNameAccess = auth
+    ? await resolveUserDisplayNameAccess(container, auth, scope)
+    : { includeUsers: false, includeApiKeys: false }
+  const userNames =
+    displayNameAccess.includeUsers || displayNameAccess.includeApiKeys
+      ? await loadUserDisplayNames(em, scope, [review.reviewedBy], displayNameAccess)
+      : {}
   return {
     id: review.id,
     agentRunId: review.agentRunId,
@@ -165,7 +175,7 @@ export const acknowledgeRunReviewCommand: CommandHandler<
       })
     }
 
-    if (run.status === 'running') {
+    if (run.status === 'running' || run.status === 'waiting_external') {
       throw new CrudHttpError(409, {
         error: (await resolveTranslations()).translate('agent_orchestrator.errors.run_still_running'),
         code: 'run_still_running',
@@ -182,7 +192,7 @@ export const acknowledgeRunReviewCommand: CommandHandler<
     if (existing) {
       if (existing.disposition === input.disposition && (existing.note ?? null) === (input.note ?? null)) {
         return {
-          review: await toReviewView(em, scope, existing),
+          review: await toReviewView(container, ctx.auth, em, scope, existing),
           created: false,
         }
       }
@@ -227,7 +237,7 @@ export const acknowledgeRunReviewCommand: CommandHandler<
         )
         if (winner && winner.disposition === input.disposition && (winner.note ?? null) === (input.note ?? null)) {
           return {
-            review: await toReviewView(retryEm, scope, winner),
+            review: await toReviewView(container, ctx.auth, retryEm, scope, winner),
             created: false,
           }
         }
@@ -247,7 +257,7 @@ export const acknowledgeRunReviewCommand: CommandHandler<
       'agent_orchestrator.runs.acknowledgeReview',
     )
 
-    const reviewView = await toReviewView(em, scope, review)
+    const reviewView = await toReviewView(container, ctx.auth, em, scope, review)
     const commandResult: AcknowledgeRunReviewCommandResult = {
       review: reviewView,
       created: true,

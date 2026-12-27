@@ -40,6 +40,18 @@ const FORBIDDEN_FEATURE_MESSAGE_FALLBACKS: Record<string, string> = {
  * dialogs never flash a raw token such as `putaway_quantity_exceeds_task` (#9742).
  */
 const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
+  duplicate_balance: {
+    key: 'wms.errors.codes.duplicateBalance',
+    fallback: 'Multiple balances match this stock. Ask a supervisor to check the balances before retrying.',
+  },
+  duplicate_serial: {
+    key: 'wms.errors.codes.duplicateSerial',
+    fallback: 'One or more serial numbers are already in stock. Check the serials and try again.',
+  },
+  invalid_serial_quantity: {
+    key: 'wms.errors.codes.invalidSerialQuantity',
+    fallback: 'Enter exactly one unit per serial number.',
+  },
   inactive_location: {
     key: 'wms.errors.codes.inactiveLocation',
     fallback: 'The location is inactive. Activate it or choose another location.',
@@ -68,9 +80,17 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
     key: 'wms.errors.codes.invalidPutawayTargetLocation',
     fallback: 'Stock cannot be put away into a dock or staging location. Choose another target location.',
   },
+  invalid_qc_transition: {
+    key: 'wms.errors.invalidQcTransition',
+    fallback: 'The QC status transition is not allowed for this receiving line.',
+  },
   lifecycle_field_forbidden: {
     key: 'wms.errors.codes.lifecycleFieldForbidden',
     fallback: 'Status and assignee can only be changed with the dedicated putaway actions.',
+  },
+  location_capacity_exceeded: {
+    key: 'wms.errors.codes.locationCapacityExceeded',
+    fallback: 'The destination location does not have enough free capacity for this quantity.',
   },
   lot_required: {
     key: 'wms.backend.inventory.receive.errors.lotRequired',
@@ -87,6 +107,10 @@ const ERROR_CODE_MESSAGES: Record<string, { key: string; fallback: string }> = {
   putaway_delete_requires_terminal_status: {
     key: 'wms.errors.codes.putawayDeleteRequiresTerminalStatus',
     fallback: 'Cancel this putaway task before deleting it.',
+  },
+  putaway_lot_mismatch: {
+    key: 'wms.errors.codes.putawayLotMismatch',
+    fallback: 'The lot does not match the lot assigned to this putaway task.',
   },
   putaway_quantity_exceeds_task: {
     key: 'wms.errors.codes.putawayQuantityExceedsTask',

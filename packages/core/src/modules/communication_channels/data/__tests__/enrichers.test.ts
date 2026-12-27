@@ -2,7 +2,17 @@ import { enrichers } from '../enrichers'
 import { ChannelThreadMapping, CommunicationChannel, ExternalConversation, MessageChannelLink, MessageReaction } from '../entities'
 import { Message } from '../../../messages/data/entities'
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
-import { applyMessageParticipantScope } from '../../../messages/lib/participantScope'
+import {
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+} from 'kysely'
+import { applyMessageParticipantScope, type MessagesParticipantScopeDatabase } from '../../../messages/lib/participantScope'
+import { buildChannelInboxPredicate } from '../../lib/channel-inbox-predicate'
+import { buildInboundMessagePredicate } from '../../lib/inbound-message-predicate'
 
 const findEnricher = (id: string): ResponseEnricher => {
   const e = enrichers.find((x) => x.id === id)
@@ -16,7 +26,9 @@ function makeParticipantQuery(rows: Array<{ id: string }>) {
     on: jest.fn(() => joinBuilder),
   }
   const expressionBuilder: any = jest.fn((...args: unknown[]) => args)
-  expressionBuilder.or = jest.fn((expressions: unknown[]) => expressions)
+  expressionBuilder.or = jest.fn((expressions: unknown[]) => ({ or: expressions }))
+  expressionBuilder.and = jest.fn((expressions: unknown[]) => ({ and: expressions }))
+  expressionBuilder.not = jest.fn((expression: unknown) => ({ not: expression }))
   const query: any = {
     selectFrom: jest.fn(() => query),
     leftJoin: jest.fn((_table: string, join: (builder: any) => unknown) => {
@@ -159,7 +171,7 @@ describe('communication_channels enrichers — no duplicate MessageChannelLink l
   // findWithDecryption is a thin wrapper over em.find(entity, where, options),
   // so each entity passed to findWithDecryption surfaces here as call[0].
   function makeFind() {
-    return jest.fn(async (entity: unknown) => {
+    return jest.fn(async (entity: unknown, _where: unknown) => {
       if (entity === MessageChannelLink) {
         return [
           {
@@ -318,7 +330,9 @@ describe('message-channel enricher — participant scope agrees with the list ro
       on: (...args: unknown[]) => { on.push(args); return joinBuilder },
     }
     const expressionBuilder: any = (...args: unknown[]) => { or.push(args); return args }
-    expressionBuilder.or = (expressions: unknown[]) => expressions
+    expressionBuilder.or = (expressions: unknown[]) => ({ or: expressions })
+    expressionBuilder.and = (expressions: unknown[]) => ({ and: expressions })
+    expressionBuilder.not = (expression: unknown) => ({ not: expression })
     const query: any = {
       selectFrom: () => query,
       leftJoin: (_table: string, join: (builder: any) => unknown) => { join(joinBuilder); return query },
@@ -350,20 +364,117 @@ describe('message-channel enricher — participant scope agrees with the list ro
       container: { resolve: () => null },
     } as any)
 
-    // Both must emit the exact same sender-OR-recipient predicate — a drift in
+    // Both must emit the exact same author-OR-recipient predicate — a drift in
     // either call site would break this equality.
     expect(enricherRecorder.signature()).toEqual(routeRecorder.signature())
-    expect(routeRecorder.signature()).toEqual({
-      onRef: [['m.id', '=', 'r.message_id']],
-      on: [
-        ['r.recipient_user_id', '=', 'user-1'],
-        ['r.deleted_at', 'is', null],
-      ],
-      or: [
-        ['m.sender_user_id', '=', 'user-1'],
-        ['r.message_id', 'is not', null],
-      ],
+    expect(routeRecorder.signature().onRef).toEqual([['m.id', '=', 'r.message_id']])
+    expect(routeRecorder.signature().on).toEqual([
+      ['r.recipient_user_id', '=', 'user-1'],
+      ['r.deleted_at', 'is', null],
+    ])
+    expect(routeRecorder.signature().or).toContainEqual(['m.sender_user_id', '=', 'user-1'])
+    expect(routeRecorder.signature().or).toContainEqual(['r.message_id', 'is not', null])
+  })
+})
+
+describe('message-channel enricher — channel-inbox widening follows the list route (#6106)', () => {
+  function run(options: { granted: boolean; hub?: boolean }) {
+    const recorded: CompiledQuery[] = []
+    const db = new Kysely<MessagesParticipantScopeDatabase>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+      },
+      log: (event) => {
+        if (event.level === 'query') recorded.push(event.query)
+      },
     })
+    const rbac = { userHasAllFeatures: jest.fn(async () => options.granted) }
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'rbacService') return rbac
+        if (name === 'communicationChannelsBuildChannelInboxPredicate') {
+          return options.hub === false ? undefined : buildChannelInboxPredicate
+        }
+        return null
+      },
+    }
+    const enricher = findEnricher('communication_channels.message-channel')
+    return enricher
+      .enrichMany!([{ id: 'm1' }], {
+        organizationId: 'org',
+        tenantId: 'tenant',
+        userId: 'user-1',
+        em: { find: jest.fn(async () => []), getKysely: () => db },
+        container,
+      })
+      .then(() => ({ recorded, rbac }))
+  }
+
+  it('gates channel data on the same channel-inbox predicate the list applies', async () => {
+    const { recorded, rbac } = await run({ granted: true })
+
+    const text = recorded[0]!.sql.replace(/\s+/g, ' ')
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['messages.view'], {
+      tenantId: 'tenant',
+      organizationId: 'org',
+    })
+    expect(text).toContain('"mcl"."direction" = $')
+    expect(text).toContain('"ctm"."assigned_user_id" is null')
+    expect(text).toMatch(/not exists \(select 1 as "one" from "message_recipients" as "rx"/)
+    expect(recorded[0]!.parameters).toEqual(
+      expect.arrayContaining(['public', 'communication_channels.external_conversation', 'inbound']),
+    )
+  })
+
+  it('stays participant-only for a caller without messages.view', async () => {
+    const { recorded } = await run({ granted: false })
+
+    expect(recorded[0]!.sql).not.toContain('message_channel_links')
+    expect(recorded[0]!.sql).not.toContain('channel_thread_mappings')
+  })
+
+  it('stays participant-only when the predicate is not registered', async () => {
+    const { recorded } = await run({ granted: true, hub: false })
+
+    expect(recorded[0]!.sql).not.toContain('channel_thread_mappings')
+  })
+
+  it('excludes technical senders via inbound predicate while keeping recipient participation intact (#13873)', async () => {
+    const recorded: CompiledQuery[] = []
+    const db = new Kysely<MessagesParticipantScopeDatabase>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+      },
+      log: (event) => {
+        if (event.level === 'query') recorded.push(event.query)
+      },
+    })
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'rbacService') return { userHasAllFeatures: jest.fn(async () => false) }
+        if (name === 'communicationChannelsBuildInboundMessagePredicate') return buildInboundMessagePredicate
+        return null
+      },
+    }
+    const enricher = findEnricher('communication_channels.message-channel')
+    await enricher.enrichMany!([{ id: 'm1' }], {
+      organizationId: 'org',
+      tenantId: 'tenant',
+      userId: 'user-1',
+      em: { find: jest.fn(async () => []), getKysely: () => db },
+      container,
+    })
+
+    const text = recorded[0]!.sql.replace(/\s+/g, ' ')
+    expect(text).toContain('not exists (select 1 as "one" from "message_channel_links" as "mcl_in"')
+    expect(text).toContain('"r"."message_id" is not null')
+    expect(recorded[0]!.parameters).toContain('inbound')
   })
 })
 
@@ -441,7 +552,7 @@ describe('messageReactionsEnricher — public shared-channel reader fallback (#1
   function setupChannelReadCtx(options: {
     userFeatures?: string[]
     messages?: Array<{ id: string; threadId?: string | null }>
-    mappings?: Array<{ messageThreadId: string; channelId: string }>
+    mappings?: Array<{ messageThreadId: string; channelId: string; assignedUserId?: string | null }>
     channels?: Array<{ id: string; userId: string | null }>
     reactions?: Array<{
       id: string
@@ -579,5 +690,44 @@ describe('messageReactionsEnricher — public shared-channel reader fallback (#1
     expect(find.mock.calls.filter(([entity]) => entity === ChannelThreadMapping)).toHaveLength(1)
     expect(find.mock.calls.filter(([entity]) => entity === CommunicationChannel)).toHaveLength(1)
     expect(find.mock.calls.filter(([entity]) => entity === MessageReaction)).toHaveLength(1)
+  })
+
+  it('denies _reactions when the channel thread is assigned to another operator and allows the assignee', async () => {
+    const reassigned = setupChannelReadCtx({
+      mappings: [{ messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: 'colleague-1' }],
+    })
+    const deniedOut = (await enricher.enrichMany!([{ id: 'm1' }] as any, reassigned.ctx)) as any[]
+    expect(deniedOut[0]._reactions).toEqual([])
+    expect(reassigned.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
+
+    const assignedToSelf = setupChannelReadCtx({
+      mappings: [{ messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: 'EMPLOYEE-1' }],
+    })
+    const allowedOut = (await enricher.enrichMany!([{ id: 'm1' }] as any, assignedToSelf.ctx)) as any[]
+    expect(allowedOut[0]._reactions).toEqual([
+      expect.objectContaining({ emoji: '🔥', count: 1, reactedByMe: true, myReactionId: 'r-own' }),
+    ])
+
+    const mixed = setupChannelReadCtx({
+      mappings: [
+        { messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: null },
+        { messageThreadId: 't1', channelId: 'ch-shared', assignedUserId: 'colleague-1' },
+      ],
+    })
+    const mixedOut = (await enricher.enrichMany!([{ id: 'm1' }] as any, mixed.ctx)) as any[]
+    expect(mixedOut[0]._reactions).toEqual([])
+    expect(mixed.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
+  })
+
+  it('excludes unsent drafts from channel-thread reaction fallback queries (#13912)', async () => {
+    const { ctx, find } = setupChannelReadCtx({ messages: [] })
+    const out = (await enricher.enrichMany!([{ id: 'm1' }] as any, ctx)) as any[]
+    expect(out[0]._reactions).toEqual([])
+    const messageCall = find.mock.calls.find(([entity]) => entity === Message)
+    expect(messageCall?.[1]).toMatchObject({
+      deletedAt: null,
+      isDraft: false,
+      visibility: 'public',
+    })
   })
 })

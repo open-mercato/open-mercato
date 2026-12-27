@@ -42,7 +42,7 @@ The feature-labelled issues offer alternatives; this run selects the minimum des
 
 ### Phase 2: Messages
 
-- [ ] 2.1 Explain All-folder restrictions and replace draft timestamp placeholders.
+- [x] 2.1 Explain All-folder restrictions and replace draft timestamp placeholders.
 
 ### Phase 3: Verification and publication
 

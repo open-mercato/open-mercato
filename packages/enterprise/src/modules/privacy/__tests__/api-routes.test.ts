@@ -2,6 +2,8 @@ import { GET as staffListGet, POST as staffPost } from '../api/requests/route'
 import { POST as portalPost, GET as portalListGet, metadata as portalRequestsMetadata } from '../api/portal/requests/route'
 import { GET as portalReceiptGet, metadata as portalReceiptMetadata } from '../api/portal/requests/[receipt]/route'
 import { GET as staffEvidenceGet } from '../api/requests/[id]/evidence/route'
+import { POST as staffApprovePost } from '../api/requests/[id]/actions/approve/route'
+import { createPrivacyRequestService } from '../lib/requestService'
 import * as accessMod from '../lib/access'
 import { captureTrustedRequestIp } from '../lib/ip'
 import { PrivacyRequestError } from '../lib/errors'
@@ -249,6 +251,71 @@ describe('privacy API routes security and contracts', () => {
     ).toBe(false)
   })
 
+  it.each([
+    { tenantScopeWide: undefined, organizationId: undefined, isSuperAdmin: true },
+    { tenantScopeWide: false, organizationId: undefined, isSuperAdmin: true },
+    { tenantScopeWide: undefined, organizationId: null, isSuperAdmin: false },
+    { tenantScopeWide: true, organizationId: undefined, isSuperAdmin: false },
+  ])('rejects implicit or unauthorized tenant intake: %j', async ({ isSuperAdmin, ...scopeInput }) => {
+    const createStaffRequest = jest.fn()
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'staff-1', tenantId, orgId },
+        actor: {
+          userId: 'staff-1', tenantId, organizationId: null, isSuperAdmin,
+          features: ['privacy.requests.intake'], allowedOrganizationIds: [orgId],
+        },
+        container: { hasRegistration: () => false, resolve: (name: string) => name === 'privacyRequestService' ? { createStaffRequest } : undefined },
+        em: {},
+      },
+    })
+    const response = await staffPost(new Request('https://app.example.com/api/privacy/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'tenant-intake-scope' },
+      body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-SCOPE', ...scopeInput }),
+    }))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'scope_forbidden' })
+    expect(createStaffRequest).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { scopeInput: { organizationId: null }, selectedOrganizationId: null, expectedOrganizationId: null, isSuperAdmin: true, features: ['privacy.requests.intake'] },
+    { scopeInput: { organizationId: null, tenantScopeWide: false }, selectedOrganizationId: null, expectedOrganizationId: null, isSuperAdmin: true, features: ['privacy.requests.intake'] },
+    { scopeInput: { organizationId: null }, selectedOrganizationId: orgId, expectedOrganizationId: null, isSuperAdmin: false, features: ['privacy.requests.intake', 'data_exit.export_tenant'] },
+    { scopeInput: { tenantScopeWide: true }, selectedOrganizationId: null, expectedOrganizationId: null, isSuperAdmin: true, features: ['privacy.requests.intake'] },
+    { scopeInput: {}, selectedOrganizationId: orgId, expectedOrganizationId: orgId, isSuperAdmin: false, features: ['privacy.requests.intake'] },
+    { scopeInput: { organizationId: orgId }, selectedOrganizationId: null, expectedOrganizationId: orgId, isSuperAdmin: false, features: ['privacy.requests.intake'] },
+  ])('preserves explicit and selected intake scope: %j', async ({ scopeInput, selectedOrganizationId, expectedOrganizationId, isSuperAdmin, features }) => {
+    const createStaffRequest = jest.fn(async () => ({
+      created: true,
+      request: {
+        id: 'request-scope', receipt: 'PRV-AAAA-BBBB-CCCC', state: 'received',
+        createdAt: new Date('2026-12-17T10:00:00Z'), updatedAt: new Date('2026-12-17T10:00:00Z'),
+      },
+    }))
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'staff-1', tenantId, orgId },
+        actor: {
+          userId: 'staff-1', tenantId, organizationId: selectedOrganizationId, isSuperAdmin,
+          features, allowedOrganizationIds: null,
+        },
+        container: { hasRegistration: () => false, resolve: (name: string) => name === 'privacyRequestService' ? { createStaffRequest } : undefined },
+        em: {},
+      },
+    })
+    const response = await staffPost(new Request('https://app.example.com/api/privacy/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'explicit-scope' },
+      body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-SCOPE', ...scopeInput }),
+    }))
+    expect(response.status).toBe(201)
+    expect(createStaffRequest).toHaveBeenCalledWith(expect.objectContaining({ tenantId, organizationId: expectedOrganizationId }))
+  })
+
   it('rejects malformed JSON, missing Idempotency-Key, and unknown staff list query params with 422', async () => {
     const usePolishForNextResponse = () => jest.mocked(resolveTranslations).mockResolvedValueOnce({
       locale: 'pl',
@@ -477,5 +544,69 @@ describe('privacy API routes security and contracts', () => {
     expect(res413.status).toBe(413)
     await expect(res413.json()).resolves.toMatchObject({ code: 'payload_too_large' })
     expect(mockService.createPortalRemovalRequest).not.toHaveBeenCalled()
+  })
+
+  it('POST /api/privacy/requests/[id]/actions/approve refuses API keys with 403 approval_forbidden before guards or service', async () => {
+    const approveLinkedRun = jest.fn()
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: {
+          sub: 'api_key:00000000-0000-4000-8000-000000000401',
+          tenantId,
+          orgId,
+          isApiKey: true,
+          keyId: '00000000-0000-4000-8000-000000000401',
+        },
+        actor: {
+          userId: 'api_key:00000000-0000-4000-8000-000000000401',
+          tenantId,
+          organizationId: orgId,
+          isSuperAdmin: false,
+          features: ['privacy.requests.view', 'data_exit.subject_erasure_approve', 'data_exit.subject_anonymize'],
+          allowedOrganizationIds: [orgId],
+          isApiKey: true,
+        },
+        container: { resolve: () => ({ approveLinkedRun }) },
+        em: {},
+      },
+    })
+
+    const res = await staffApprovePost(
+      new Request('https://app.example.com/api/privacy/requests/00000000-0000-4000-8000-000000000501/actions/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runId: '00000000-0000-4000-8000-000000000502',
+          approvalProof: 'v1.token.sig',
+        }),
+      }),
+      { params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000501' }) },
+    )
+    expect(res.status).toBe(403)
+    await expect(res.json()).resolves.toMatchObject({ code: 'approval_forbidden' })
+    expect(approveLinkedRun).not.toHaveBeenCalled()
+
+    // Service-level defense in depth also refuses API-key actors
+    const service = createPrivacyRequestService({
+      container: { hasRegistration: () => false } as unknown as Parameters<typeof createPrivacyRequestService>[0]['container'],
+      em: {} as unknown as Parameters<typeof createPrivacyRequestService>[0]['em'],
+    })
+    await expect(
+      service.approveLinkedRun({
+        actor: {
+          userId: 'api_key:00000000-0000-4000-8000-000000000401',
+          tenantId,
+          organizationId: orgId,
+          isSuperAdmin: false,
+          features: ['privacy.requests.view', 'data_exit.subject_erasure_approve', 'data_exit.subject_anonymize'],
+          allowedOrganizationIds: [orgId],
+          isApiKey: true,
+        },
+        requestId: '00000000-0000-4000-8000-000000000501',
+        runId: '00000000-0000-4000-8000-000000000502',
+        approvalProof: 'v1.token.sig',
+      }),
+    ).rejects.toMatchObject({ code: 'approval_forbidden', status: 403 })
   })
 })

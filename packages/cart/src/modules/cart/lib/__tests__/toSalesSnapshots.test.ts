@@ -26,7 +26,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Cart, CartLine, CartPromotionApplication } from '../../data/entities'
-import { buildCartSalesSnapshot, getCartSalesSnapshot } from '../toSalesSnapshots'
+import { buildCartCheckoutPricingInput, buildCartSalesSnapshot, getCartCheckoutPricingInput, getCartSalesSnapshot } from '../toSalesSnapshots'
 import type { GetCartSalesSnapshotInput } from '../toSalesSnapshots'
 
 const TENANT_ID = 'tenant-snap-1'
@@ -296,5 +296,120 @@ describe('getCartSalesSnapshot (C1 session binding, D-R5-CA14 attempt fence)', (
       {},
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
+  })
+
+  it('passes gross-only unit prices in sales snapshots for gross-mode carts and keeps net for net-mode carts (#7710)', () => {
+    const line = makeLine({ unitPriceNet: '16.2602', unitPriceGross: '20', taxRate: '23' })
+
+    const grossSnapshot = buildCartSalesSnapshot(makeCart({ taxMode: 'gross' }), [line], [])
+    expect(grossSnapshot.lines[0].snapshot).toMatchObject({
+      unitPriceNet: null,
+      unitPriceNetExact: null,
+      unitPriceGross: 20,
+      unitPriceGrossExact: '20',
+      taxRate: 23,
+    })
+
+    const netSnapshot = buildCartSalesSnapshot(makeCart({ taxMode: 'net' }), [line], [])
+    expect(netSnapshot.lines[0].snapshot).toMatchObject({
+      unitPriceNet: 16.2602,
+      unitPriceNetExact: '16.2602',
+      unitPriceGross: 20,
+      unitPriceGrossExact: '20',
+      taxRate: 23,
+    })
+
+    // Net-authored catalog price on a gross-mode cart preserves net basis from lineTotals.line
+    const netAuthoredLine = makeLine({
+      unitPriceNet: '1.031',
+      unitPriceGross: '1.0826',
+      taxRate: '5',
+      lineTotals: {
+        line: { unitPriceNet: 1.031, unitPriceNetExact: '1.031', unitPriceGross: null, unitPriceGrossExact: null },
+      },
+    })
+    const netAuthoredGrossCartSnapshot = buildCartSalesSnapshot(makeCart({ taxMode: 'gross' }), [netAuthoredLine], [])
+    expect(netAuthoredGrossCartSnapshot.lines[0].snapshot).toMatchObject({
+      unitPriceNet: 1.031,
+      unitPriceNetExact: '1.031',
+      taxRate: 5,
+    })
+  })
+})
+
+describe('getCartCheckoutPricingInput (rev 10.20, checkout §5.4)', () => {
+  const pricingArgs = { cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
+
+  it('answers null for an unknown cart, a cart of another organization and a proposal cart', async () => {
+    expect(await getCartCheckoutPricingInput(em, pricingArgs)).toBeNull()
+    seededCarts = [makeCart({ organizationId: 'org-other' })]
+    expect(await getCartCheckoutPricingInput(em, pricingArgs)).toBeNull()
+    seededCarts = [makeCart({ kind: 'proposal' })]
+    expect(await getCartCheckoutPricingInput(em, pricingArgs)).toBeNull()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('answers for an unlocked basket, with the snapshot keys and the promotion context', async () => {
+    seededCarts = [makeCart({ status: 'active', checkoutSessionId: null, lockExpiresAt: null })]
+    seededCartLines = [makeLine()]
+    seededApplications = [makeApplication()]
+
+    const input = await getCartCheckoutPricingInput(em, pricingArgs)
+
+    expect(input).not.toBeNull()
+    expect(input!.lines.map((line) => line.cartLineId)).toEqual(['line-1'])
+    expect(input!.adjustments).toHaveLength(1)
+    expect(input!.totals).toMatchObject({ grandTotalGrossAmount: 24 })
+    expect(input!.currencyCode).toBe('USD')
+    expect(input!.updatedAt).toEqual(new Date('2026-03-01T00:00:00.000Z'))
+    expect(input!.promotion.items).toEqual([
+      { lineId: 'line-1', productId: 'product-1', variantId: null, quantity: '2', unitPriceNet: '10', unitPriceGross: '12', priceIsPromotional: false },
+    ])
+  })
+
+  it('keeps a gift line in lines but not in items, and drops a flagged line from both', () => {
+    const cart = makeCart()
+    const lines = [
+      makeLine(),
+      makeLine({ id: 'gift-1', origin: 'promotion', unitPriceNet: '0', unitPriceGross: '0' }),
+      makeLine({ id: 'flagged-1', flagState: 'unavailable' }),
+    ]
+
+    const input = buildCartCheckoutPricingInput(cart, lines, [])
+
+    expect(input.lines.map((line) => line.cartLineId)).toEqual(['line-1', 'gift-1'])
+    expect(input.promotion.items.map((item) => item.lineId)).toEqual(['line-1'])
+  })
+
+  it('passes an entered code whose promotion kept a zeroed effect, which appliedCodes leaves out', () => {
+    const zeroed = makeApplication({
+      id: 'application-zeroed',
+      promotionId: 'promo-free-shipping',
+      code: 'FREESHIP',
+      codeId: 'code-freeship',
+      codeType: null,
+      amountNet: null,
+      amountGross: null,
+      effect: {},
+    })
+    const dynamicCode = makeApplication({ id: 'application-dynamic', codeId: 'code-dynamic', code: 'ONEOFF', codeType: 'dynamic' })
+    const sameCodeAgain = makeApplication({ id: 'application-dynamic-2', codeId: 'code-dynamic', code: 'ONEOFF', codeType: 'dynamic', scope: 'line' })
+
+    const input = buildCartCheckoutPricingInput(makeCart(), [makeLine()], [zeroed, dynamicCode, sameCodeAgain])
+
+    expect(input.promotion.codes).toEqual([
+      { id: 'code-freeship', type: 'static' },
+      { id: 'code-dynamic', type: 'dynamic' },
+    ])
+    expect(input.appliedCodes.map((code) => code.codeId)).toEqual(['code-dynamic'])
+  })
+
+  it('copies the buyer ids from the cart', () => {
+    const cart = makeCart({ customerId: 'customer-1', customerIds: ['customer-1', 'customer-2'], customerGroupIds: ['group-1'] })
+
+    const input = buildCartCheckoutPricingInput(cart, [], [])
+
+    expect(input.promotion.buyer).toEqual({ customerId: 'customer-1', customerIds: ['customer-1', 'customer-2'], customerGroupIds: ['group-1'] })
+    expect(buildCartCheckoutPricingInput(makeCart(), [], []).promotion.buyer).toEqual({ customerId: null, customerIds: [], customerGroupIds: [] })
   })
 })

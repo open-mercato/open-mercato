@@ -55,6 +55,7 @@ export type ActivitySummary = {
   bodyFormat?: InteractionBodyFormat | null
   occurredAt?: string | null
   createdAt: string
+  updatedAt?: string | null
   appearanceIcon?: string | null
   appearanceColor?: string | null
   entityId?: string | null
@@ -86,6 +87,7 @@ export type DealSummary = {
   valueCurrency?: string | null
   probability?: number | string | null
   expectedCloseAt?: string | null
+  closedAt?: string | null
   description?: string | null
   ownerUserId?: string | null
   source?: string | null
@@ -171,6 +173,7 @@ export type InteractionSummary = {
     displayName: string | null
     kind: string | null
   } | null
+  externalMessageId?: string | null
   _integrations?: Record<string, unknown>
   pinned?: boolean
   timezone?: string | null

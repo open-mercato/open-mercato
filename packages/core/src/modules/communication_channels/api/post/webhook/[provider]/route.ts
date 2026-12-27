@@ -12,6 +12,7 @@ import type { InboundMessage } from '../../../../lib/adapter'
 import type { InboundProcessorPayload } from '../../../../workers/inbound-processor'
 import type { ReactionInboundJob } from '../../../../lib/reaction-processor-types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { resolveChannelCredentials } from '../../../../lib/channel-credentials'
 import { emitCommunicationChannelsEvent } from '../../../../events'
@@ -229,6 +230,10 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
       } catch (error: unknown) {
         // Verified, but not recorded: answer 5xx so the provider retries the delivery.
         logger.error('could not emit delivery status event', { err: error, providerKey })
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'communication_channels',
+          code: 'communication_channels.delivery_status_event_failed',
+        })
         return NextResponse.json({ error: 'delivery_status_not_recorded' }, { status: 500 })
       }
       return NextResponse.json(

@@ -98,6 +98,23 @@ export function stableScheduleUuid(stableKey: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
+/**
+ * Produces a deterministic RFC 9562 v5-bit UUID string (`8-4-4-4-12`) from a stable
+ * schedule key using SHA-256 (version nibble `5`, variant bits `10xx`), matching the
+ * existing `gateway-tpay` and `checkout` schedule UUID convention.
+ */
+export function stableScheduleUuidV5(stableKey: string): string {
+  const normalized = stableKey.trim()
+  if (!normalized) {
+    throw new Error('[internal] stableScheduleUuidV5 requires a non-empty key')
+  }
+  const bytes = createHash('sha256').update(normalized).digest().subarray(0, 16)
+  bytes[6] = (bytes[6] & 0x0f) | 0x50
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Buffer.from(bytes).toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
 function resolveScheduleKey(moduleId: string, queue: string, key?: string): string {
   if (key !== undefined) {
     const trimmed = key.trim()

@@ -31,14 +31,20 @@ export async function resolveMessageViewerFeatures(
   }
 }
 
-export async function resolveMessageObjectPresentation(
+export type MessageObjectPresentationResult = {
+  visible: boolean
+  snapshot: Record<string, unknown> | null
+  preview: ObjectPreviewData | null
+}
+
+export async function resolveMessageObjectPresentationWithVisibility(
   item: MessageObject,
   scope: MessageScope,
   container: Pick<AppContainer, 'resolve'>,
   grantedFeatures: readonly string[] | undefined,
   options: { loadPreview: boolean; allowRecordAuthorization: boolean },
-): Promise<{ snapshot: Record<string, unknown> | null; preview: ObjectPreviewData | null }> {
-  const hidden = { snapshot: null, preview: null }
+): Promise<MessageObjectPresentationResult> {
+  const hidden: MessageObjectPresentationResult = { visible: false, snapshot: null, preview: null }
   if (!grantedFeatures) return hidden
 
   const objectType = getMessageObjectType(item.entityModule, item.entityType)
@@ -60,12 +66,33 @@ export async function resolveMessageObjectPresentation(
       })
       if (!preview) return hidden
     } else if (options.loadPreview && objectType.loadPreview) {
-      preview = await objectType.loadPreview(item.entityId, previewScope)
+      preview = await objectType.loadPreview(item.entityId, { ...previewScope, grantedFeatures })
     }
   } catch (error) {
     logger.error('Failed to load preview', { entityModule: item.entityModule, entityType: item.entityType, entityId: item.entityId, err: error })
     reportTelemetryError(error, { module: 'messages', code: 'messages.object_preview_failed' })
     if (objectType.loadAuthorizedPreview) return hidden
   }
-  return { snapshot: item.entitySnapshot ?? null, preview: options.loadPreview ? preview : null }
+  return {
+    visible: true,
+    snapshot: item.entitySnapshot ?? null,
+    preview: options.loadPreview ? preview : null,
+  }
+}
+
+export async function resolveMessageObjectPresentation(
+  item: MessageObject,
+  scope: MessageScope,
+  container: Pick<AppContainer, 'resolve'>,
+  grantedFeatures: readonly string[] | undefined,
+  options: { loadPreview: boolean; allowRecordAuthorization: boolean },
+): Promise<{ snapshot: Record<string, unknown> | null; preview: ObjectPreviewData | null }> {
+  const { snapshot, preview } = await resolveMessageObjectPresentationWithVisibility(
+    item,
+    scope,
+    container,
+    grantedFeatures,
+    options,
+  )
+  return { snapshot, preview }
 }

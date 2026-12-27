@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Role, User, UserConsent } from '@open-mercato/core/modules/auth/data/entities'
 
 const mockGetAuthFromRequest = jest.fn()
@@ -51,7 +52,13 @@ type MockCrudAction = {
   mapInput?: (args: {
     parsed: Record<string, unknown>
     raw: Record<string, unknown>
-    ctx: { request: Request; container: typeof mockContainer; auth: unknown }
+    ctx: {
+      request: Request
+      container: typeof mockContainer
+      auth: unknown
+      selectedOrganizationId: string | null
+      organizationScope: Awaited<ReturnType<typeof resolveOrganizationScopeForRequest>>
+    }
   }) => Promise<unknown> | unknown
   status?: number
 }
@@ -68,7 +75,13 @@ async function runMockAction(
     const raw = { body, query: Object.fromEntries(url.searchParams.entries()) }
     const parsed = action?.schema ? action.schema.parse(method === 'DELETE' ? raw : body) : (method === 'DELETE' ? raw : body)
     if (action?.mapInput) {
-      await action.mapInput({ parsed: parsed as Record<string, unknown>, raw, ctx: { request, container: mockContainer, auth } })
+      const organizationScope = await resolveOrganizationScopeForRequest({
+        container: mockContainer, auth, request,
+      })
+      await action.mapInput({
+        parsed: parsed as Record<string, unknown>, raw,
+        ctx: { request, container: mockContainer, auth, selectedOrganizationId: organizationScope.selectedId, organizationScope },
+      })
     }
     return new Response(JSON.stringify({ ok: true, id: 'result-id' }), {
       status: action?.status ?? 200,

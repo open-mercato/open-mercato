@@ -1,5 +1,6 @@
 import { asValue, createContainer } from 'awilix'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -128,4 +129,81 @@ test('external intake returns an existing claim without a create callback', asyn
   await expect(response.json()).resolves.toEqual(externalResponse)
   expect(execute).not.toHaveBeenCalled()
   expect(afterSuccess).not.toHaveBeenCalled()
+})
+
+const draft = {
+  ...externalClaim, status: 'draft', channel: 'api', claimType: 'warranty',
+  contactEmail: 'fixture@example.test', updatedAt: new Date('2026-07-12T10:00:00Z'),
+}
+const draftLine = {
+  ...lines[0], lineStatus: 'pending', lineNo: 1, qtyClaimed: '1.0000', quarantineStatus: 'none',
+  warrantyStatus: 'unknown', creditAmount: null, qtyApproved: null, qtyReceived: null, orderLineId: null,
+}
+
+test('a failed submit and failed cleanup can be retried without creating or submitting twice', async () => {
+  jest.mocked(findOneWithDecryption).mockReset()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(draft)
+    .mockResolvedValueOnce(draft)
+    .mockResolvedValue(externalClaim)
+  jest.mocked(findWithDecryption).mockResolvedValueOnce([draftLine])
+  execute.mockResolvedValueOnce({ result: { claimId } })
+    .mockRejectedValueOnce(new CrudHttpError(409, { error: 'warranty_claims.errors.conflict' }))
+    .mockRejectedValueOnce(new Error('[internal] cleanup interrupted'))
+  expect((await createExternalClaim(externalRequest())).status).toBe(409)
+  const retry = await createExternalClaim(externalRequest())
+  const replay = await createExternalClaim(externalRequest())
+  expect(retry.status).toBe(200)
+  await expect(retry.json()).resolves.toEqual(externalResponse)
+  await expect(replay.json()).resolves.toEqual(externalResponse)
+  expect(execute.mock.calls.map(([command]) => command)).toEqual([
+    'warranty_claims.claim.create',
+    'warranty_claims.claim.submit',
+    'warranty_claims.claim.delete',
+    'warranty_claims.claim.submit',
+  ])
+})
+
+test('external retries submit the same interrupted intake and read the winner after a conflict', async () => {
+  jest.mocked(findOneWithDecryption).mockReset().mockResolvedValueOnce(draft).mockResolvedValue(externalClaim)
+  jest.mocked(findWithDecryption).mockResolvedValueOnce([draftLine])
+  execute.mockRejectedValueOnce(new Error('[internal] another request submitted first'))
+  const retry = await createExternalClaim(externalRequest())
+  const second = await createExternalClaim(externalRequest())
+  expect(retry.status).toBe(200)
+  expect(second.status).toBe(200)
+  await expect(retry.json()).resolves.toEqual(externalResponse)
+  expect(validate).toHaveBeenCalledTimes(1)
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(execute).toHaveBeenCalledWith('warranty_claims.claim.submit', expect.objectContaining({
+    input: { id: claimId, organizationId, tenantId, updatedAt: draft.updatedAt },
+  }))
+})
+
+test.each([
+  [{ ...draft, channel: 'staff' }, 0],
+  [{ ...draft, contactEmail: 'other@example.test' }, 0],
+  [{ ...draft, currencyCode: 'EUR' }, 0],
+  [{ ...draft, totalClaimedAmount: '9' }, 0],
+  [{ ...draft, creditMemoId: claimId }, 0],
+  [draft, 1],
+] as const)('never reports a completed submission for draft %j', async (existing, attempts) => {
+  jest.mocked(findOneWithDecryption).mockReset().mockResolvedValue(existing)
+  jest.mocked(findWithDecryption).mockResolvedValueOnce([draftLine])
+  const response = await createExternalClaim(externalRequest())
+  expect(response.status).toBe(409)
+  await expect(response.json()).resolves.not.toHaveProperty('ok', true)
+  expect(execute).toHaveBeenCalledTimes(attempts)
+})
+
+test.each([
+  { qtyClaimed: '2' }, { creditAmount: '5' }, { creditAmount: '0' }, { qtyApproved: '1' },
+  { disposition: 'credit_only' }, { orderLineId: claimId }, { variantId: claimId },
+  { vendorClaimLineId: claimId }, { coreCreditAmount: '2' }, { restockingFee: '1' },
+])('does not resume an external draft after a staff line edit %j', async (edit) => {
+  jest.mocked(findOneWithDecryption).mockReset().mockResolvedValue(draft)
+  jest.mocked(findWithDecryption).mockResolvedValueOnce([{ ...draftLine, ...edit }])
+  const response = await createExternalClaim(externalRequest())
+  expect(response.status).toBe(409)
+  expect(execute).not.toHaveBeenCalled()
 })

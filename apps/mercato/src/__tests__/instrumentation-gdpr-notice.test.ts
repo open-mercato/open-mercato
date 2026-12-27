@@ -73,8 +73,8 @@ jest.mock('@open-mercato/shared/lib/ratelimit/admission', () => ({
   readSelectedRateLimitAdmissionProviderId: () => undefined,
 }))
 
-jest.mock('@/.mercato/generated/enabled-module-ids.generated', () => ({
-  enabledModuleIds: [],
+jest.mock('@/.mercato/generated/instrumentation-hooks.generated', () => ({
+  moduleInstrumentationHooks: [],
 }))
 
 import {

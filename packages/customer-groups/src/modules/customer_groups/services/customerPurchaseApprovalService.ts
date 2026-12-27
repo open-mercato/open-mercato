@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
+import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isResourceLockEnabled, normalizeIsoToken, parseOptimisticLockEnv } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { moneyFromColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
@@ -16,7 +18,11 @@ import {
 import { emitCustomerGroupsEvent } from '../events'
 import { normalizeResolvedTerms, type CustomerGroupsService } from './customerGroupsService'
 import { resolveCompanyCustomerId, resolveCustomerUserCompanyId } from '../lib/creditIdentity'
-import { resolveApprovalPortalRecipientIds, type PortalApprovalRbac } from '../lib/approvalPortalAudience'
+import {
+  resolveApprovalPortalRecipientIds,
+  type ApprovalAudienceCache,
+  type PortalApprovalRbac,
+} from '../lib/approvalPortalAudience'
 
 // Purchase approvals (spec §5.6, §6, §6.6). Their own DI keys, never a method on
 // `CustomerGroupsService` (G26). The amount is a `Money` stored exactly at the precision the
@@ -85,6 +91,14 @@ export type RequestApprovalInput = {
 
 export type RequestApprovalResult = { approval: ApprovalView; created: boolean }
 
+export type CheckRequestEligibilityInput = {
+  scope: CommerceScope
+  buyer: { customerIds: string[] }
+  requestedBy: { actorType: 'customer_user'; actorId: string }
+}
+
+export type RequestEligibility = { eligible: true } | { eligible: false; reason: 'company_required' }
+
 export type GetApprovalInput = { scope: CommerceScope; approvalId: string }
 
 export type GetActiveApprovalForSubjectInput = {
@@ -101,11 +115,14 @@ export type DecideApprovalInput = {
   decision: 'approved' | 'rejected'
   actor: ApprovalActor
   note?: string
+  expectedUpdatedAt?: string | null
 }
 
 export interface CustomerPurchaseApprovalService {
   requestApproval(input: RequestApprovalInput): Promise<RequestApprovalResult>
   getApproval(input: GetApprovalInput): Promise<ApprovalView | null>
+  /** Read-only: the buyer checks of `requestApproval` that end in `invalid_buyer`, without a write or an event. */
+  checkRequestEligibility?(input: CheckRequestEligibilityInput): Promise<RequestEligibility>
   getActiveApprovalForSubject(input: GetActiveApprovalForSubjectInput): Promise<ApprovalView | null>
   withdrawApproval(input: WithdrawApprovalInput): Promise<ApprovalView>
   decideApproval(input: DecideApprovalInput): Promise<ApprovalView>
@@ -149,7 +166,11 @@ export type PendingApprovalEvent = {
   options: ApprovalEventEmitOptions
 }
 
-export type ApprovalEventAudience = { em: EntityManager; rbac: PortalApprovalRbac | null }
+export type ApprovalEventAudience = {
+  em: EntityManager
+  rbac: PortalApprovalRbac | null
+  cache?: ApprovalAudienceCache | null
+}
 
 export interface TransactionalCustomerPurchaseApprovalService extends CustomerPurchaseApprovalService {
   drainPendingEvents(): PendingApprovalEvent[]
@@ -345,6 +366,7 @@ export async function emitPendingApprovalEvents(
     const recipientUserIds = await resolveApprovalPortalRecipientIds({
       em: audience.em,
       rbac: audience.rbac,
+      cache: audience.cache ?? null,
       approval: {
         tenantId: event.payload.tenantId,
         organizationId: event.payload.organizationId,
@@ -432,16 +454,33 @@ export class DefaultCustomerPurchaseApprovalService implements TransactionalCust
     return drained
   }
 
-  async requestApproval(input: RequestApprovalInput): Promise<RequestApprovalResult> {
+  async checkRequestEligibility(input: CheckRequestEligibilityInput): Promise<RequestEligibility> {
+    const buyer = await this.resolveRequestBuyer(input)
+    return buyer.eligible ? { eligible: true } : { eligible: false, reason: 'company_required' }
+  }
+
+  private async resolveRequestBuyer(
+    input: Pick<RequestApprovalInput, 'scope' | 'buyer'> & { requestedBy: { actorType: string; actorId: string } },
+  ): Promise<{ eligible: true; customerId: string; customerIds: string[] } | { eligible: false; detail: string }> {
     const { scope } = input
     const customerIds = Array.isArray(input.buyer?.customerIds) ? input.buyer.customerIds : []
-    if (!customerIds.length) throw invalidBuyer('buyer.customerIds must not be empty')
+    if (!customerIds.length) return { eligible: false, detail: 'buyer.customerIds must not be empty' }
     const customerId = await resolveCompanyCustomerId(this.em, customerIds, scope)
-    if (!customerId) throw invalidBuyer('buyer.customerIds name no live company of the scope')
+    if (!customerId) return { eligible: false, detail: 'buyer.customerIds name no live company of the scope' }
     if (input.requestedBy.actorType === 'customer_user') {
       const requesterCompanyId = await resolveCustomerUserCompanyId(this.em, input.requestedBy.actorId, scope)
-      if (requesterCompanyId !== customerId) throw invalidBuyer('the requesting customer user does not belong to the buyer company')
+      if (requesterCompanyId !== customerId) {
+        return { eligible: false, detail: 'the requesting customer user does not belong to the buyer company' }
+      }
     }
+    return { eligible: true, customerId, customerIds }
+  }
+
+  async requestApproval(input: RequestApprovalInput): Promise<RequestApprovalResult> {
+    const { scope } = input
+    const buyer = await this.resolveRequestBuyer(input)
+    if (!buyer.eligible) throw invalidBuyer(buyer.detail)
+    const { customerId, customerIds } = buyer
     if (input.expiresAt && !(input.expiresAt.getTime() > (await readDatabaseNow(this.em)).getTime())) {
       throw new CustomerPurchaseApprovalServiceError('invalid_expires_at', '[internal] requestApproval: expiresAt must lie in the future')
     }
@@ -546,6 +585,16 @@ export class DefaultCustomerPurchaseApprovalService implements TransactionalCust
       throw selfDecisionForbidden()
     }
 
+    const expectedUpdatedAt = isResourceLockEnabled(parseOptimisticLockEnv(process.env.OM_OPTIMISTIC_LOCK), CUSTOMER_PURCHASE_APPROVAL_ENTITY_ID)
+      ? normalizeIsoToken(input.expectedUpdatedAt ?? '')
+      : null
+    assertOptimisticLock({
+      resourceKind: CUSTOMER_PURCHASE_APPROVAL_ENTITY_ID,
+      resourceId: approvalId,
+      expected: expectedUpdatedAt,
+      current: current.updatedAt,
+    })
+
     const slot: Slot = actor.actorType === 'customer_user' ? 'buyer' : 'merchant'
     const columns = SLOT_COLUMNS[slot]
     const note = await this.encryptNote(scope, columns.note, input.note ?? null)
@@ -571,6 +620,7 @@ export class DefaultCustomerPurchaseApprovalService implements TransactionalCust
               updated_at = now()
         where id = ? and tenant_id = ? and organization_id = ?
           and status = 'pending' and ${columns.decision} = 'pending' and expires_at > now()
+          and (?::timestamptz is null or date_trunc('milliseconds', updated_at) = ?::timestamptz)
         returning id, status`,
       [
         decisionValue,
@@ -582,8 +632,19 @@ export class DefaultCustomerPurchaseApprovalService implements TransactionalCust
         approvalId,
         scope.tenantId,
         scope.organizationId,
+        expectedUpdatedAt,
+        expectedUpdatedAt,
       ],
     )
+    if (!updated.length && expectedUpdatedAt) {
+      const latest = await this.loadRow(scope, approvalId)
+      assertOptimisticLock({
+        resourceKind: CUSTOMER_PURCHASE_APPROVAL_ENTITY_ID,
+        resourceId: approvalId,
+        expected: expectedUpdatedAt,
+        current: latest?.updatedAt,
+      })
+    }
     const won = updated.length > 0
     const terminal = won && TERMINAL_DECISION_STATUSES.has(updated[0].status)
     return this.finishTransition(scope, approvalId, won, joined, (row) =>

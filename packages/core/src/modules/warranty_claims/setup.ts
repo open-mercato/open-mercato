@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { CLAIM_TYPES } from './data/validators'
 import { WarrantyClaimSequence } from './data/entities'
@@ -67,11 +67,6 @@ const ownerFeatures = [
   'warranty_claims.receiving.manage',
   ...connectedIntakeFeatures,
 ]
-
-function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
 
 function stableSlaSweepScheduleId(organizationId: string): string {
   return stableScheduleUuid(`warranty_claims:sla-sweep:${organizationId}`)

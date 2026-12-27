@@ -14,6 +14,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { assertCatalogDeletionStockSafe } from '../lib/catalogDeleteStock'
 import { resolveRedoSnapshot, restoreCreatedRow } from '@open-mercato/shared/lib/commands/redo'
 import { E } from '#generated/entities.ids.generated'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -767,7 +768,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(CatalogProductVariant, { id: after.id })
+    const record = await findOneWithDecryption(em, CatalogProductVariant, { id: after.id, ...commandScopeWhere(ctx) })
     if (!record) return
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
@@ -781,11 +782,12 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
           const locked = await findOneWithDecryption(
             em,
             CatalogProductVariant,
-            { id: record.id },
+            { id: record.id, ...variantScope },
             { lockMode: LockMode.PESSIMISTIC_WRITE },
             variantScope,
           )
           if (!locked) return
+          await assertCatalogDeletionStockSafe(ctx, em, 'variant', variantScope, [locked.id])
           variantLocked = true
           priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), record.id, variantScope, true)
           await deleteLockedVariantPrices(em, record.id, variantScope, priceSnapshots)
@@ -1190,6 +1192,7 @@ const deleteVariantCommand: CommandHandler<
         }
         priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), id, variantScope, true)
         await ctx.beforeTransactionalWrite?.(em, input)
+        await assertCatalogDeletionStockSafe(ctx, em, 'variant', variantScope, [id])
         await deleteLockedVariantPrices(em, id, variantScope, priceSnapshots)
         em.remove(locked)
       },

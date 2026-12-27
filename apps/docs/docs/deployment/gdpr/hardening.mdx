@@ -36,19 +36,9 @@ The audit history cleanup migration clears replay payloads and undo tokens from 
 
 ## 3. Exclude encrypted fields from Meilisearch (OSS)
 
-By default, `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` is `false` (`packages/search/src/di.ts:76-79`), which sends decrypted values of encrypted columns to Meilisearch.
+Full-text indexing excludes mapped encrypted fields by default when tenant data encryption is enabled. Set `SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true` to enforce exclusion independently of that setting. An explicit `false` allows decrypted values in the index. Keep token search enabled for lookup by encrypted names.
 
-To keep encrypted fields out of fulltext search indexes:
-
-```bash
-SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true
-```
-
-Then rebuild indexes so previously indexed decrypted values are purged:
-
-```bash
-yarn mercato search reindex --tenant <tenantId> --force
-```
+After upgrading, restart web and worker processes with matching settings. For each affected tenant and organization, rebuild the full-text index under **Search Settings → Fulltext Search → Index Management** or use authenticated `POST /api/search/reindex`. Wait for the workers and Meilisearch tasks to finish, then inspect the stored documents. The CLI `search reindex` command leaves Meilisearch untouched. Review earlier snapshots and backups separately.
 
 If you also use vector search, remember that pgvector embeddings are stored unencrypted and that sending text to an external embedding API is an outbound transfer. See [Sub-processors](./sub-processors) and [Encryption setup](../../user-guide/encryption#vector-search-embeddings-important).
 
@@ -90,7 +80,7 @@ Multi-factor authentication for administrative accounts is strongly recommended 
 
 ## 9. Disable unused outbound flows and bound logs (OSS)
 
-- Review [Sub-processors](./sub-processors) and disable every external flow you do not use (`OM_DOCUMENT_OCR_PROVIDER=off`, `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true`, `OM_AI_INPUT_MODERATION=false`, `TELEMETRY_BACKEND` unset, `NEW_RELIC_LICENSE_KEY` unset, `NEXT_PUBLIC_OM_DEALS_MAP_TILE_URL` pointed at a self-hosted/contracted tile server).
+- Review [Sub-processors](./sub-processors) and disable every external flow you do not use (`OM_DOCUMENT_OCR_PROVIDER=off`, `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true`, `OM_AI_INPUT_MODERATION=false`, `TELEMETRY_BACKEND` unset, `NEXT_PUBLIC_OM_DEALS_MAP_TILE_URL` pointed at a self-hosted/contracted tile server).
 - Configure your external log aggregator with access control and a bounded retention window. [CNIL logging guidance](https://www.cnil.fr/fr/la-cnil-publie-une-recommandation-relative-aux-mesures-de-journalisation) suggests **6–12 months** for security/access logs depending on context.
 
 ## 10. Encrypt and bound backups (OSS / Enterprise)

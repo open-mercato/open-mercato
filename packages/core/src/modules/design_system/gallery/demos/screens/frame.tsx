@@ -19,7 +19,7 @@ export function ScreenFrame({ width = 'wide', className, children }: ScreenFrame
   return (
     <div
       data-slot="screen-frame"
-      className="relative transform-gpu bg-background text-foreground"
+      className="relative w-full min-w-0 transform-gpu text-foreground"
     >
       <div data-slot="screen-page" className={cn('mx-auto flex w-full flex-col gap-section', WIDTH_CLASS[width], className)}>
         {children}

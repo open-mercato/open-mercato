@@ -34,6 +34,7 @@ type MappingSuggestion = {
 
 type SuggestionsResponse = {
   items: MappingSuggestion[]
+  nextCursor?: string | null
 }
 
 type ApplyResponse = {
@@ -103,6 +104,9 @@ export function MappingSuggestionsDialog({
 }: MappingSuggestionsDialogProps) {
   const t = useT()
   const [items, setItems] = React.useState<MappingSuggestion[]>([])
+  const [history, setHistory] = React.useState<string[]>([])
+  const [nextCursor, setNextCursor] = React.useState<string | null>(null)
+  const after = history.at(-1)
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set())
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -129,30 +133,45 @@ export function MappingSuggestionsDialog({
   }, [onApplied, onOpenChange])
 
   React.useEffect(() => {
-    if (!open) return
-    appliedDuringSessionRef.current = false
+    if (!open) {
+      setHistory([])
+      return
+    }
     setFailures([])
     setSelectedIds(new Set<string>())
+    setNextCursor(null)
 
     let cancelled = false
     async function loadSuggestions() {
       setLoading(true)
       setError(null)
       try {
-        const fallback: SuggestionsResponse = { items: [] }
-        const call = await apiCall<SuggestionsResponse>(
-          '/api/eudr/product-mappings/suggestions',
-          undefined,
-          { fallback },
-        )
-        if (!call.ok) {
-          setError(t('eudr.suggestions.loadError'))
+        let cursor = after
+        // Skip empty pages without tying up the browser on an entire large catalog.
+        // Leave an explicit continuation even after five fully mapped pages.
+        for (let page = 0; page < 5; page += 1) {
+          const suffix = cursor ? `?after=${encodeURIComponent(cursor)}` : ''
+          const call = await apiCall<SuggestionsResponse>(`/api/eudr/product-mappings/suggestions${suffix}`)
+          if (cancelled) return
+          if (!call.ok || !Array.isArray(call.result?.items)) {
+            setError(t('eudr.suggestions.loadError'))
+            return
+          }
+          const nextItems = normalizeSuggestionsResponse(call.result)
+          const next = call.result.nextCursor
+          if (next && next === cursor) {
+            setError(t('eudr.suggestions.loadError'))
+            return
+          }
+          if (!nextItems.length && next && page < 4) {
+            cursor = next
+            continue
+          }
+          setNextCursor(next ?? null)
+          setItems(nextItems)
+          setSelectedIds(new Set(nextItems.map((item) => item.productId)))
           return
         }
-        const nextItems = normalizeSuggestionsResponse(call.result ?? fallback)
-        if (cancelled) return
-        setItems(nextItems)
-        setSelectedIds(new Set(nextItems.map((item) => item.productId)))
       } catch {
         if (!cancelled) setError(t('eudr.suggestions.loadError'))
       } finally {
@@ -164,7 +183,7 @@ export function MappingSuggestionsDialog({
     return () => {
       cancelled = true
     }
-  }, [open, t])
+  }, [after, open, t])
 
   const selectedItems = React.useMemo(() => {
     return items.filter((item) => selectedIds.has(item.productId))
@@ -173,7 +192,7 @@ export function MappingSuggestionsDialog({
   const selectedCount = selectedItems.length
   const allSelected = items.length > 0 && selectedCount === items.length
   const partiallySelected = selectedCount > 0 && selectedCount < items.length
-  const canApply = selectedCount > 0 && !applying && !loading
+  const canApply = selectedCount > 0 && !applying && !loading && !error
 
   const toggleAll = React.useCallback((checked: boolean | 'indeterminate') => {
     if (checked) {
@@ -315,8 +334,8 @@ export function MappingSuggestionsDialog({
             <EmptyState
               size="sm"
               variant="subtle"
-              title={t('eudr.suggestions.empty')}
-              description={t('eudr.suggestions.emptyHint')}
+              title={nextCursor || after ? t('eudr.suggestions.emptyPage') : t('eudr.suggestions.empty')}
+              description={nextCursor || after ? undefined : t('eudr.suggestions.emptyHint')}
             />
           ) : (
             <div className="space-y-3">
@@ -358,6 +377,19 @@ export function MappingSuggestionsDialog({
             </div>
           )}
         </div>
+
+        {(after || nextCursor) && (
+          <div className="flex items-center justify-between gap-2">
+            <Button type="button" variant="outline" disabled={!after || loading || applying}
+              onClick={() => setHistory((previous) => previous.slice(0, -1))}>
+              {t('eudr.suggestions.previous')}
+            </Button>
+            <Button type="button" variant="outline" disabled={!nextCursor || loading || applying}
+              onClick={() => { if (nextCursor) setHistory((previous) => [...previous, nextCursor]) }}>
+              {t('eudr.suggestions.continue')}
+            </Button>
+          </div>
+        )}
 
         <DialogFooter>
           <span className="mr-auto text-sm text-muted-foreground">

@@ -19,7 +19,7 @@ import {
   useSortable,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { ArrowDown, ArrowUp, GripVertical, Plus } from 'lucide-react'
+import { GripVertical, Plus } from 'lucide-react'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { Card, CardContent } from '@open-mercato/ui/primitives/card'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -46,6 +46,8 @@ import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import type { ResolvedDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/types'
 import { promotionCalendarDate } from '../../components/promotionDates'
+import { PromotionSummaryMetrics, usePromotionSummaries } from '../../components/PromotionSummary'
+import type { PromotionSummary } from '../../data/validators'
 
 const PAGE_SIZE = 50
 const RESOURCE_KIND = 'promotions.promotion'
@@ -73,7 +75,7 @@ type ListResponse = {
 }
 
 type OrderPatchResponse = {
-  updated: string[]
+  updatedAtById?: Record<string, string>
   conflicts: { id: string; currentUpdatedAt: string }[]
 }
 
@@ -105,37 +107,28 @@ type PromotionCardProps = {
   canDrag: boolean
   canEdit: boolean
   canDelete: boolean
-  isFirst: boolean
-  isLast: boolean
+  summary: PromotionSummary | undefined
+  summaryPending: boolean
   onToggleActive: (checked: boolean) => void
   onToggleCumulative: (checked: boolean) => void
-  onMoveUp: () => void
-  onMoveDown: () => void
   onDelete: () => void
 }
 
-// One promotion card. `useSortable` is always called (dnd-kit requires a
-// stable hook per rendered id) but drag is inert via `disabled` when the
-// caller lacks `promotions.update` — the handle and up/down buttons are also
-// hidden in that case, matching the DataTable-row precedent in
-// `customer_groups/backend/customer-groups/page.tsx`.
 function PromotionCard({
   row,
   canDrag,
   canEdit,
   canDelete,
-  isFirst,
-  isLast,
+  summary,
+  summaryPending,
   onToggleActive,
   onToggleCumulative,
-  onMoveUp,
-  onMoveDown,
   onDelete,
 }: PromotionCardProps) {
   const t = useT()
   const locale = useLocale()
   const dateLocaleSettings = useDateLocaleSettings()
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
     id: row.id,
     disabled: !canDrag,
   })
@@ -160,38 +153,17 @@ function PromotionCard({
         <CardContent className="space-y-3 p-4">
           <div className="flex items-start gap-3">
             {canDrag ? (
-              <div className="flex shrink-0 flex-col items-center gap-1 pt-0.5">
-                <span
-                  className="inline-flex cursor-grab items-center text-muted-foreground active:cursor-grabbing"
-                  aria-label={t('promotions.list.card.dragHandle', 'Reorder')}
-                  {...attributes}
-                  {...listeners}
-                >
-                  <GripVertical className="size-4" />
-                </span>
-                <div className="flex flex-col gap-0.5">
-                  <IconButton
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    aria-label={t('promotions.list.card.moveUp', 'Move up')}
-                    disabled={isFirst}
-                    onClick={onMoveUp}
-                  >
-                    <ArrowUp className="size-3.5" />
-                  </IconButton>
-                  <IconButton
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    aria-label={t('promotions.list.card.moveDown', 'Move down')}
-                    disabled={isLast}
-                    onClick={onMoveDown}
-                  >
-                    <ArrowDown className="size-3.5" />
-                  </IconButton>
-                </div>
-              </div>
+              <IconButton
+                ref={setActivatorNodeRef}
+                type="button"
+                variant="ghost"
+                className="shrink-0 cursor-grab touch-none text-muted-foreground active:cursor-grabbing"
+                aria-label={t('promotions.list.card.reorderNamed', 'Reorder {name}', { name: row.name })}
+                {...attributes}
+                {...listeners}
+              >
+                <GripVertical aria-hidden="true" />
+              </IconButton>
             ) : null}
             <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -201,6 +173,7 @@ function PromotionCard({
               {row.description ? (
                 <p className="truncate text-xs text-muted-foreground">{row.description}</p>
               ) : null}
+              <PromotionSummaryMetrics summary={summary} pending={summaryPending} />
               {row.tags.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
                   {row.tags.map((tag) => (
@@ -283,8 +256,6 @@ export default function PromotionsListPage() {
         const params = new URLSearchParams()
         params.set('page', String(page))
         params.set('pageSize', String(PAGE_SIZE))
-        // Drag-sort and the Up/Down buttons both rely on the displayed order
-        // matching `Promotion.order` ascending.
         params.set('sortField', 'order')
         params.set('sortDir', 'asc')
         if (search) params.set('search', search)
@@ -340,9 +311,14 @@ export default function PromotionsListPage() {
   }, [])
 
   const handleFiltersApply = React.useCallback((next: FilterValues) => {
+    const tags = Array.isArray(next.tags) ? next.tags : [next.tags]
+    if (tags.some((tag) => typeof tag === 'string' && tag.includes(','))) {
+      flash(t('promotions.list.filters.commaTagUnsupported', 'Tags containing commas cannot be used as filters.'), 'error')
+      return
+    }
     setFilterValues(next)
     setPage(1)
-  }, [])
+  }, [t])
 
   const isFiltered = Boolean(search) || Object.values(filterValues).some(isFilterValueActive)
   const orderDirty = !sameOrder(rows, serverRows)
@@ -351,6 +327,16 @@ export default function PromotionsListPage() {
     return server ? server.active !== row.active || server.cumulative !== row.cumulative : false
   })
   const isDirty = orderDirty || toggleDirty
+  const visibleIds = React.useMemo(
+    () => serverRows.map(({ id }) => id).sort((left, right) => left.localeCompare(right)).join(','),
+    [serverRows],
+  )
+  const summaries = usePromotionSummaries(visibleIds, reloadToken)
+  const saveLabel = orderDirty
+    ? toggleDirty
+      ? t('promotions.list.save.changes', 'Save list changes')
+      : t('promotions.list.save.order', 'Save order')
+    : t('promotions.list.save.settings', 'Save settings')
   // The reorder command writes an absolute `order` per item (§API Contracts),
   // and the admin only ever sees the current filtered/paginated page, so
   // saving while filtered or across more than one page can only touch the
@@ -364,19 +350,6 @@ export default function PromotionsListPage() {
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
-
-  const moveRow = React.useCallback((id: string, direction: -1 | 1) => {
-    setRows((current) => {
-      const index = current.findIndex((row) => row.id === id)
-      if (index === -1) return current
-      const target = index + direction
-      if (target < 0 || target >= current.length) return current
-      const next = [...current]
-      const [moved] = next.splice(index, 1)
-      next.splice(target, 0, moved)
-      return next
-    })
-  }, [])
 
   const handleDragEnd = React.useCallback((event: DragEndEvent) => {
     const { active, over } = event
@@ -464,6 +437,7 @@ export default function PromotionsListPage() {
     try {
       await runMutation({
         operation: async () => {
+          let reorderedAt: Record<string, string> = {}
           if (orderDirty) {
             // Redistribute the visible rows' own existing `order` slots across
             // their new positions — this keeps promotions outside the current
@@ -483,25 +457,21 @@ export default function PromotionsListPage() {
               if (!call.ok) {
                 throw Object.assign(new Error('[internal] promotions.order save failed'), { status: call.status })
               }
+              reorderedAt = call.result?.updatedAtById ?? {}
               for (const conflict of call.result?.conflicts ?? []) conflictIds.add(conflict.id)
             }
           }
 
-          // Toggle PUTs run after the reorder PATCH and lock against the
-          // pre-save `updatedAt`. A promotion that was BOTH dragged and
-          // toggled in this same Save will therefore see its own just-written
-          // reorder as a conflict here — surfaced through the same per-item
-          // conflict path as a genuine concurrent edit, resolved by pressing
-          // Save again (the reload below refreshes `updatedAt` first).
           const dirtyToggleRows = rows.filter((row) => {
             const server = serverRows.find((candidate) => candidate.id === row.id)
             return server ? server.active !== row.active || server.cumulative !== row.cumulative : false
           })
           for (const row of dirtyToggleRows) {
+            if (conflictIds.has(row.id)) continue
             const server = serverRows.find((candidate) => candidate.id === row.id)
             try {
               await withScopedApiRequestHeaders(
-                buildOptimisticLockHeader(server?.updatedAt ?? null),
+                buildOptimisticLockHeader(reorderedAt[row.id] ?? server?.updatedAt ?? null),
                 () =>
                   apiCallOrThrow('/api/promotions', {
                     method: 'PUT',
@@ -578,6 +548,7 @@ export default function PromotionsListPage() {
         id: 'tags',
         label: t('promotions.list.filters.tags', 'Tags'),
         type: 'tags',
+        allowCustomValues: true,
         placeholder: t('promotions.list.filters.tagsPlaceholder', 'Add a tag...'),
       },
     ],
@@ -642,19 +613,17 @@ export default function PromotionsListPage() {
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
               <SortableContext items={rows.map((row) => row.id)} strategy={verticalListSortingStrategy}>
                 <div className="space-y-3">
-                  {rows.map((row, index) => (
+                  {rows.map((row) => (
                     <PromotionCard
                       key={row.id}
                       row={row}
-                      canDrag={canUpdate}
+                      canDrag={canUpdate && rows.length > 1}
                       canEdit={canUpdate}
                       canDelete={canDelete}
-                      isFirst={index === 0}
-                      isLast={index === rows.length - 1}
+                      summary={summaries?.get(row.id)}
+                      summaryPending={summaries === null}
                       onToggleActive={(checked) => handleToggleActive(row.id, checked)}
                       onToggleCumulative={(checked) => handleToggleCumulative(row.id, checked)}
-                      onMoveUp={() => moveRow(row.id, -1)}
-                      onMoveDown={() => moveRow(row.id, 1)}
                       onDelete={() => handleDelete(row)}
                     />
                   ))}
@@ -674,26 +643,14 @@ export default function PromotionsListPage() {
           </>
         ) : null}
 
-        {canUpdate ? (
-          <div
-            className={`sticky bottom-0 z-sticky mt-4 flex items-center justify-end gap-3 border-t bg-background/95 py-3 backdrop-blur ${
-              isDirty ? 'border-accent' : 'border-border'
-            }`}
-          >
-            <span className="text-xs text-muted-foreground">
-              {isDirty
-                ? t('promotions.list.save.unsavedHint', 'Unsaved changes')
-                : t('promotions.list.save.allSaved', 'All changes saved')}
+        {canUpdate && (isDirty || isSaving) ? (
+          <div className="sticky bottom-0 z-sticky mt-4 flex items-center justify-end gap-3 border-t border-border bg-background/95 py-3 backdrop-blur">
+            <span className="text-xs text-muted-foreground" role="status">
+              {t('promotions.list.save.unsavedHint', 'Unsaved changes')}
             </span>
-            <Button
-              type="button"
-              size="sm"
-              className={isDirty ? 'border-2 border-accent' : undefined}
-              disabled={!isDirty || isSaving}
-              onClick={handleSave}
-            >
+            <Button type="button" size="sm" disabled={isSaving} onClick={handleSave}>
               {isSaving ? <Spinner className="size-4" /> : null}
-              {t('promotions.list.save.button', 'Save')}
+              {saveLabel}
             </Button>
           </div>
         ) : null}

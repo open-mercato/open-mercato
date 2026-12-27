@@ -56,7 +56,7 @@ describe('agent disposition SLA breach', () => {
     stepInstanceId,
     workflowInstanceId: instanceId,
     phase: 'breach' as const,
-    deadlineAt: '2026-07-29T14:00:00.000Z',
+    deadlineAt: new Date(Date.now() - 1_000).toISOString(),
     tenantId,
     organizationId,
   }
@@ -95,7 +95,7 @@ describe('agent disposition SLA breach', () => {
       entityBindings: null,
       updatedAt: new Date(),
     }
-    instance = { id: instanceId, workflowId: 'deal_review', status: 'PAUSED', context: {} }
+    instance = { id: instanceId, workflowId: 'deal_review', status: 'PAUSED', currentStepId: stepId, context: {} }
 
     mockLogWorkflowEvent = jest.fn<() => Promise<unknown>>().mockResolvedValue({})
     mockExecuteTransition = jest.fn<() => Promise<unknown>>().mockResolvedValue({ success: true })
@@ -119,7 +119,7 @@ describe('agent disposition SLA breach', () => {
       findOne: jest.fn((entity: unknown) => {
         if (entity === UserTask) return Promise.resolve(task)
         if (entity === StepInstance) {
-          return Promise.resolve({ id: stepInstanceId, stepId, status: 'ACTIVE' })
+          return Promise.resolve({ id: stepInstanceId, stepId, stepType: 'USER_TASK', status: 'ACTIVE' })
         }
         if (entity === WorkflowInstance) return Promise.resolve(instance)
         return Promise.resolve(null)

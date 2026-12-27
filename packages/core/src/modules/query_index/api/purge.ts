@@ -4,18 +4,24 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { queryIndexTag, queryIndexErrorSchema, queryIndexOkSchema, queryIndexPurgeRequestSchema } from './openapi'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['query_index.purge'] },
 }
 
+async function missingEntityTypeError() {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({ error: translate('query_index.errors.missingEntityType', 'Missing entityType') }, { status: 400 })
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({})) as any
-  const entityType = String(body?.entityType || '')
-  if (!entityType) return NextResponse.json({ error: 'Missing entityType' }, { status: 400 })
+  let entityType = String(body?.entityType || '')
+  if (!entityType) return missingEntityTypeError()
 
   const container = await createRequestContainer()
   let em: any | null = null
@@ -25,24 +31,50 @@ export async function POST(req: Request) {
   const bus = container.resolve('eventBus') as any
 
   const guardUserId = typeof auth.sub === 'string' ? auth.sub : ''
-  const guardResult = await runRouteMutationGuards({
+  const guardAuth = {
+    tenantId: auth.tenantId,
+    organizationId: auth.orgId,
+    userId: guardUserId,
+  }
+  const runGuards = (target: string) => runRouteMutationGuards({
     container,
     req,
-    auth: {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: guardUserId,
-    },
+    auth: guardAuth,
     input: {
       resourceKind: 'query_index',
-      resourceId: entityType,
+      resourceId: target,
       operation: 'custom',
-      mutationPayload: { entityType },
+      mutationPayload: { entityType: target },
     },
     legacyOperation: 'custom',
   })
+  let guardResult = await runGuards(entityType)
   if (!guardResult.ok) {
     return guardResult.response
+  }
+
+  let reauthorized = false
+  while (guardResult.modifiedPayload) {
+    const guarded = queryIndexPurgeRequestSchema.safeParse(guardResult.modifiedPayload)
+    if (!guarded.success) {
+      const guardedEntityType = guardResult.modifiedPayload.entityType
+      if (guardedEntityType === undefined || guardedEntityType === null || guardedEntityType === '') {
+        return missingEntityTypeError()
+      }
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('query_index.errors.invalidEntityType', 'Invalid entityType') }, { status: 400 })
+    }
+    if (guarded.data.entityType === entityType) break
+    if (reauthorized) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({
+        error: translate('query_index.errors.guardTargetChanged', 'A mutation guard cannot change the purge target.'),
+      }, { status: 400 })
+    }
+    entityType = guarded.data.entityType
+    guardResult = await runGuards(entityType)
+    if (!guardResult.ok) return guardResult.response
+    reauthorized = true
   }
 
   await recordIndexerLog(

@@ -156,8 +156,10 @@ test.describe('TC-WMS-10083: putaway queue labels without catalog access', () =>
       })
 
       const catalogLookups: string[] = []
+      const labelLookups: string[] = []
       page.on('request', (req) => {
         if (req.url().includes('/api/catalog/variants')) catalogLookups.push(req.url())
+        if (req.url().includes('/api/wms/catalog-variant-labels')) labelLookups.push(req.url())
       })
 
       await loginWithCredentials(page, email, adminToken)
@@ -166,7 +168,10 @@ test.describe('TC-WMS-10083: putaway queue labels without catalog access', () =>
 
       const taskRow = page.getByRole('row').filter({ hasText: stagingCode })
       await expect(taskRow).toHaveCount(1, { timeout: 20_000 })
-      expect(catalogLookups.some((url) => url.includes(stagingId!))).toBe(false)
+      await expect(taskRow).toContainText(`PL-V-${suffix}`)
+      expect(catalogLookups).toEqual([])
+      expect(labelLookups.some((url) => url.includes(variantId))).toBe(true)
+      expect(labelLookups.some((url) => url.includes(stagingId!))).toBe(false)
     } finally {
       await deleteUserIfExists(request, superadminToken, userId)
       await deleteRoleIfExists(request, superadminToken, roleId)

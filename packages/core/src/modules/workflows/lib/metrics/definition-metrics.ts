@@ -7,14 +7,11 @@
  *
  * Three honesty rules govern what may appear here:
  *
- * 1. **A metric is computed only from a column the engine actually writes.**
- *    `StepInstance.executionTimeMs` is deliberately NOT used: `exitStep` writes
- *    it on the COMPLETED path only, while every FAILED path
- *    (`step-handler`, `activity-worker-handler`, `condition-handler`) sets
- *    `exitedAt` and leaves it null. A p95 over that column would silently be a
- *    success-only latency wearing the name of a step latency. Run duration is
- *    measured instead, from `startedAt` → the terminal timestamp, both of which
- *    the engine always writes.
+ * 1. **A metric is computed only from columns the engine reliably populates.**
+ *    The deprecated `StepInstance.executionTimeMs` column is never used
+ *    (removed from application reads/writes in 0.12.0; scheduled for
+ *    `DROP COLUMN` in 0.13.0). Run duration is measured from `startedAt` →
+ *    the terminal timestamp, both of which the engine always writes.
  * 2. **Dry runs never count.** `WorkflowInstance.isDryRun` is the flag
  *    (spec §8.2: "excludes the instance from KPIs"); the caller filters on it
  *    and the shapes below carry only already-filtered rows.

@@ -1,3 +1,4 @@
+import { decimalToString, sumDecimals } from '@open-mercato/shared/lib/decimal'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
@@ -103,38 +104,14 @@ function relationId(value: unknown): string | null {
   return typeof record.id === 'string' ? record.id : null
 }
 
-const CREDIT_SCALE = 10_000n
-
-function decimalUnits(value: unknown): bigint {
-  const normalized = typeof value === 'number'
-    ? (Number.isFinite(value) ? value.toFixed(4) : '')
-    : typeof value === 'string' ? value.trim() : ''
-  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(normalized)
-  if (!match) return 0n
-  const [, sign, whole, fraction = ''] = match
-  let units = BigInt(whole) * CREDIT_SCALE + BigInt(fraction.slice(0, 4).padEnd(4, '0'))
-  if (fraction.length > 4 && fraction[4] >= '5') units += 1n
-  return sign === '-' ? -units : units
-}
-
-function decimalString(value: bigint): string {
-  const sign = value < 0n ? '-' : ''
-  const absolute = value < 0n ? -value : value
-  const whole = absolute / CREDIT_SCALE
-  const fraction = String(absolute % CREDIT_SCALE).padStart(4, '0').replace(/0+$/, '')
-  return `${sign}${whole}${fraction ? `.${fraction}` : ''}`
-}
-
 function summarizeLines(lines: WarrantyClaimLine[]): LineSummary {
-  let creditTotal = 0n
   const statuses: Record<string, number> = {}
   for (const line of lines) {
-    creditTotal += decimalUnits(line.creditAmount)
     statuses[line.lineStatus] = (statuses[line.lineStatus] ?? 0) + 1
   }
   return {
     count: lines.length,
-    creditTotal: decimalString(creditTotal),
+    creditTotal: decimalToString(sumDecimals(lines.map((line) => line.creditAmount ?? 0))),
     statuses,
   }
 }
@@ -379,7 +356,7 @@ export async function GET(req: Request) {
       WarrantyClaim,
       where,
       {
-        orderBy: { createdAt: 'DESC' },
+        orderBy: { createdAt: 'DESC', id: 'DESC' },
         limit: pageSize,
         offset: (page - 1) * pageSize,
       },

@@ -46,9 +46,10 @@ export async function deliverSignInNotification(
       tenantId, organizationId, sourceAttemptId, userId, result: 'success',
     }, { fields: ['occurredAt', 'browserName', 'osName'] }, scope)
 
-    if (!config.enabled || !config.notifyNewDevice || !attempt || attempt.occurredAt.getTime() < Date.now() - config.retentionMs) {
+    const cutoff = Date.now() - config.retentionMs
+    if (!config.enabled || !config.notifyNewDevice || (attempt?.occurredAt ?? intent.createdAt).getTime() < cutoff) {
       intent.status = 'suppressed'
-    } else if (notificationService) {
+    } else if (attempt && notificationService) {
       if (!signInNewDeviceNotification) throw new Error('[internal] New-device notification type is unavailable')
       const browserName = attempt.browserName ?? ''
       const osName = attempt.osName ?? ''

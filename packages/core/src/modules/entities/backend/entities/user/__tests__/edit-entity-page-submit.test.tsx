@@ -117,8 +117,23 @@ describe('EditDefinitionsPage submit (#3115)', () => {
     expect(apiCallMock).not.toHaveBeenCalled()
   })
 
-  it('refuses editing when the requested entity metadata is missing', async () => {
-    readApiResultOrThrowMock.mockResolvedValue({ items: [] })
+  it('starts definitions with metadata and cancels both when the route changes', async () => {
+    readApiResultOrThrowMock.mockImplementation(() => new Promise(() => {}))
+    const { rerender } = render(<EditDefinitionsPage params={{ entityId: 'demo:previous' }} />)
+    const calls = readApiResultOrThrowMock.mock.calls
+    expect(calls.map(([url]) => url)).toEqual([
+      '/api/entities/entities',
+      '/api/entities/definitions.manage?entityId=demo%3Aprevious',
+    ])
+    mockLoad('demo:next', 'custom')
+    rerender(<EditDefinitionsPage params={{ entityId: 'demo:next' }} />)
+    expect(calls[0][1].signal.aborted).toBe(true)
+    expect(calls[1][1].signal.aborted).toBe(true)
+    await screen.findByTestId('crud-form-mock')
+  })
+
+  it('prioritizes missing entity metadata over a definitions failure', async () => {
+    readApiResultOrThrowMock.mockResolvedValueOnce({ items: [] }).mockRejectedValueOnce(new Error('Definitions unavailable'))
 
     render(<EditDefinitionsPage params={{ entityId: 'demo:missing' }} />)
 

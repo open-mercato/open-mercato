@@ -271,6 +271,7 @@ export async function handleFulltextIndexJob(
         recordId,
         tenantId,
         organizationId,
+        strategyId: 'fulltext',
       })
 
       searchDebug('fulltext-index.worker', 'Indexed single record to fulltext', {

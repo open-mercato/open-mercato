@@ -93,7 +93,7 @@ const ACTION_OPTIONS: Array<{ value: ChangelogActionType; key: string; fallback:
   { value: 'delete', key: 'customers.changelog.actions.delete', fallback: 'Delete' },
   { value: 'assign', key: 'customers.changelog.actions.assign', fallback: 'Assign' },
 ]
-const CRITICAL_FIELDS = ['status', 'lifecycleStage', 'ownerUserId', 'temperature', 'source', 'renewalQuarter'] as const
+const CRITICAL_FIELDS = ['status', 'lifecycleStage', 'ownerUserId', 'temperature', 'source', 'renewalQuarter', 'relationshipHealth'] as const
 const HEADER_COLUMNS: Array<{ field: SortField; key: string; fallback: string; align?: 'left' | 'right' }> = [
   { field: 'createdAt', key: 'customers.changelog.col.when', fallback: 'When' },
   { field: 'user', key: 'customers.changelog.col.user', fallback: 'User' },

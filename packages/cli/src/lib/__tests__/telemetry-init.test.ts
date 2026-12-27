@@ -206,6 +206,7 @@ describe('mercato telemetry init', () => {
     }
     await runTelemetryInit([])
     expect(read(dispatcherPath)).toBe(before.route)
+    expect(logSpy.mock.calls.flat().join('\n')).not.toContain(`manual step for ${dispatcherPath}`)
     expect(read('next.config.ts')).toBe(before.nextConfig)
     expect(read('src/instrumentation.ts')).toBe(before.instrumentation)
   })

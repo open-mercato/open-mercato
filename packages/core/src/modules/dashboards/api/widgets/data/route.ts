@@ -11,11 +11,13 @@ import { resolveEntityApprovedOrganizationScope } from '../../../lib/widgetDataB
 import {
   buildWidgetDataCachePartitionKey,
   createWidgetDataService,
+  WidgetDataForbiddenError,
   WidgetDataValidationError,
   WidgetDataScanLimitError,
   WidgetDataEncryptionUnavailableError,
 } from '../../../services/widgetDataService'
 import type { AnalyticsRegistry } from '../../../services/analyticsRegistry'
+import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { runWidgetDataBeforeInterceptors } from '../../../lib/widgetDataInterceptors'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
@@ -93,7 +95,7 @@ export async function POST(req: Request) {
     organizationId: effectiveRbacOrganizationId,
   })
 
-  const interceptorResult = await runWidgetDataBeforeInterceptors(req, parsed.data, {
+  const interceptorContext: InterceptorContext = {
     em,
     container,
     userId: auth.sub,
@@ -102,7 +104,16 @@ export async function POST(req: Request) {
     organizationIds: scopedOrganizationIds ?? null,
     auth,
     userFeatures,
-  })
+    metadata: {
+      authenticatedScope: {
+        auth,
+        organizationScope: { ...scope, filterIds: scopedOrganizationIds ?? null },
+        selectedOrganizationId: scopedOrganizationIds?.length === 1 ? scopedOrganizationIds[0] : null,
+        organizationIds: scopedOrganizationIds,
+      },
+    },
+  }
+  const interceptorResult = await runWidgetDataBeforeInterceptors(req, parsed.data, interceptorContext)
   if (!interceptorResult.ok) {
     return NextResponse.json(interceptorResult.body, { status: interceptorResult.statusCode })
   }
@@ -123,11 +134,19 @@ export async function POST(req: Request) {
       cache,
       resolveOptionalBaseCurrencyResolver(container),
       resolveRouteRecordReadGuard(container, { request: req, auth }),
+      {
+        rbacService,
+        subject: auth.sub,
+        rbacOrganizationId: effectiveRbacOrganizationId,
+      },
     )
     const result = await withReadReplica(() => service.fetchWidgetData(requestData), { source: 'api', module: 'dashboards' })
     return NextResponse.json(result)
   } catch (err) {
     logger.error('Widget data request failed', { err })
+    if (err instanceof WidgetDataForbiddenError) {
+      return NextResponse.json({ error: err.message }, { status: 403 })
+    }
     if (err instanceof WidgetDataValidationError) {
       return NextResponse.json({ error: err.message }, { status: 400 })
     }

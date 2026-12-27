@@ -3,6 +3,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { buildSessionCookieOptions, getStaffAuthCookieName } from '@open-mercato/shared/lib/auth/cookies'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { buildSafeRedirectResponse, resolveTrustedRedirectBase } from '@open-mercato/core/modules/auth/lib/requestRedirect'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
@@ -86,13 +87,11 @@ export async function GET(req: Request) {
   }, loginScope).catch(() => undefined)
 
   const res = buildSafeRedirectResponse(req, redirectTo)
-  res.cookies.set('auth_token', token, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: accessTokenMaxAgeSeconds,
-  })
+  res.cookies.set(
+    getStaffAuthCookieName(),
+    token,
+    buildSessionCookieOptions({ maxAge: accessTokenMaxAgeSeconds }),
+  )
   return res
 }
 

@@ -42,6 +42,7 @@ export default async function handle(
   payload: unknown,
   ctx: {
     resolve: <T = unknown>(name: string) => T
+    container?: AwilixContainer
     eventName?: string
     tenantId?: string | null
     organizationId?: string | null
@@ -79,15 +80,15 @@ export default async function handle(
 
   try {
     em = ctx.resolve<EntityManager>('em')
-    // Create a minimal container wrapper using the resolve function
-    // This avoids the need to register 'container' as a self-reference in DI
-    container = {
+    // Prefer the real DI container forwarded by the event bus so downstream
+    // CommandBus admission sees exact registrations (including hasRegistration).
+    container = ctx.container ?? ({
       resolve: ctx.resolve,
       // Provide minimal AwilixContainer interface for type compatibility
       cradle: new Proxy({}, {
         get: (_target, prop: string) => ctx.resolve(prop),
       }),
-    } as unknown as AwilixContainer
+    } as unknown as AwilixContainer)
   } catch (error) {
     // DI not available - skip
     logger.warn('Cannot resolve dependencies for event', { event: eventName, err: error })

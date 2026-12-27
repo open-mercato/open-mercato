@@ -267,6 +267,7 @@ function makeCtx(opts: {
         if (token === 'promotionsService') return opts.promotionsService ?? makeDefaultPromotionsService()
         if (token === 'catalogScopedProductService') return opts.catalogScopedProductService ?? makeDefaultCatalogScopedProductService()
         if (token === 'storeContextService') return opts.storeContextService
+        if (token === 'customerGroupsService') return undefined
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn((...args: unknown[]) => {
@@ -1323,6 +1324,96 @@ describe('cart.get — §5.2 triggers 2-4 (Step 5.1)', () => {
     expect(result.cart.currencyCode).toBe('USD')
   })
 
+  it('applies combined buyerDigest, currencyCode and locale changes atomically in the first reprice and resolves precision for the effective currency (#11099)', async () => {
+    const cart = seedCartWithLine({ currencyCode: 'EUR', locale: 'en', buyerDigest: 'digest-eur-en' })
+    const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+    const { em } = makeEm()
+    const dataEngine = makeDataEngine()
+    const seenCurrencies: string[] = []
+    const catalogBuyerPricingService = {
+      resolveLinePrice: jest.fn(async (_em, _rows, context) => {
+        seenCurrencies.push(context.currencyCode)
+        expect(context.currencyDecimalPlaces).toBe(0)
+        return makeResolvedLinePrice({
+          priceRow: { id: 'price-jpy', currencyCode: 'JPY' },
+          amountNet: 1500,
+          amountGross: 1500,
+          taxRatePercent: 0,
+        })
+      }),
+    }
+    const ctx = makeCtx({ em, dataEngine, catalogBuyerPricingService })
+
+    const freshContext = makeRouteContext({
+      buyerDigest: 'digest-jpy-ja',
+      currencyCode: 'JPY',
+      locale: 'ja',
+    })
+    const first = await handler!.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext },
+      ctx,
+    )
+
+    expect(first.found).toBe(true)
+    if (!first.found) throw new Error('expected found')
+    expect(first.versionBumpReason).toBe('repricing')
+    expect(first.priceChanges).toEqual([
+      expect.objectContaining({ lineId: 'line-1', reason: 'buyer_context_changed', newUnitPriceNet: '1500', newUnitPriceGross: '1500' }),
+    ])
+    expect(first.cart.buyerDigest).toBe('digest-jpy-ja')
+    expect(first.cart.currencyCode).toBe('JPY')
+    expect(first.cart.locale).toBe('ja')
+    expect(seenCurrencies).toEqual(['JPY'])
+
+    // A second immediate unchanged GET adds no repricing bump.
+    const commandBus = makeFakeCommandBus()
+    const secondCtx = makeCtx({ em, dataEngine, commandBus, catalogBuyerPricingService })
+    const second = await handler!.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext },
+      secondCtx,
+    )
+    expect(second.found).toBe(true)
+    if (!second.found) throw new Error('expected found')
+    expect(second.versionBumpReason).toBeUndefined()
+    expect(second.priceChanges).toBeUndefined()
+    expect(commandBus.execute as jest.Mock).not.toHaveBeenCalled()
+    expect(second.cart.currencyCode).toBe('JPY')
+    expect(second.cart.locale).toBe('ja')
+  })
+
+  it('rolls back header and line changes together when a combined context-drift reprice fails (#11099)', async () => {
+    const cart = seedCartWithLine({ currencyCode: 'EUR', locale: 'en', buyerDigest: 'digest-eur-en' })
+    const handler = commandRegistry.get<CartGetInput, CartGetResult>('cart.get')
+    const { em } = makeEm()
+    const dataEngine = makeDataEngine()
+    const pricingFailure = new Error('[internal] pricing service unavailable')
+    const catalogBuyerPricingService = {
+      resolveLinePrice: jest.fn(async () => {
+        throw pricingFailure
+      }),
+    }
+    const ctx = makeCtx({ em, dataEngine, catalogBuyerPricingService })
+
+    const freshContext = makeRouteContext({
+      buyerDigest: 'digest-usd-fr',
+      currencyCode: 'USD',
+      locale: 'fr',
+    })
+
+    await expect(
+      handler!.execute(
+        { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: cart.id as string, freshContext },
+        ctx,
+      ),
+    ).rejects.toThrow(pricingFailure)
+
+    expect(em.begin).toHaveBeenCalledTimes(1)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
   it('trigger 4 (staleness): reprices and discloses a stale_snapshot priceChange + versionBumpReason when nothing but the staleness budget differs', async () => {
     // `totalsComputedAt` is 31 minutes in the past — past `DEFAULT_CART_PRICE_STALENESS_MINUTES`
     // (30) — while digest/currency/locale all match the stored cart exactly, isolating trigger
@@ -1676,6 +1767,170 @@ describe('cart.reprice', () => {
       expect(em.refresh).not.toHaveBeenCalled()
       expect(seededCartLines[0].unitPriceNet).toBe('10')
       expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('cart.reprice — admin_reprice (§10.2 trigger 7)', () => {
+    async function runReprice(input: CartRepriceInput, ctx: ReturnType<typeof makeCtx>): Promise<{ result?: CartRepriceResult; error?: unknown }> {
+      const handler = commandRegistry.get<CartRepriceInput, CartRepriceResult>('cart.reprice')
+      try {
+        return { result: await handler!.execute(input, ctx) }
+      } catch (error) {
+        return { error }
+      }
+    }
+
+    function adminInput(cartId: string, extra: Partial<CartRepriceInput> = {}): CartRepriceInput {
+      return { cartId, tenantId: TENANT_ID, organizationId: ORG_ID, trigger: 'admin_reprice', ...extra }
+    }
+
+    it('reprices an abandoned basket and never writes status, resolvedAt or lastActivityAt', async () => {
+      const lastActivityAt = new Date('2025-12-01T00:00:00.000Z')
+      const resolvedAt = new Date('2025-12-15T00:00:00.000Z')
+      const cart = seedCartWithLines({ status: 'abandoned', lastActivityAt, resolvedAt })
+      const { em } = makeEm()
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      const { result, error } = await runReprice(adminInput(cart.id as string), ctx)
+
+      expect(error).toBeUndefined()
+      expect(result!.priceChanges.map((change) => change.reason)).toEqual(['admin_reprice'])
+      expect(seededCartLines[0].unitPriceNet).toBe('8')
+      expect(cart.status).toBe('abandoned')
+      expect(cart.lastActivityAt).toBe(lastActivityAt)
+      expect(cart.resolvedAt).toBe(resolvedAt)
+      expect(em.commit).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['stale_snapshot', 'buyer_context_changed', 'currency_changed', 'locale_changed', 'promotion_applied', 'promotion_removed', 'merge', 'lock', 'undo'] as const)(
+      'refuses an abandoned basket with 409 cart_not_active for trigger %s',
+      async (trigger) => {
+        const cart = seedCartWithLines({ status: 'abandoned' })
+        const { em } = makeEm()
+        const dataEngine = makeDataEngine()
+        const ctx = makeCtx({ em, dataEngine })
+
+        const { error } = await runReprice({ cartId: cart.id as string, tenantId: TENANT_ID, organizationId: ORG_ID, trigger }, ctx)
+
+        expect(isCrudHttpError(error)).toBe(true)
+        expect((error as { status: number }).status).toBe(409)
+        expect((error as { body: Record<string, unknown> }).body).toMatchObject({ code: 'cart_not_active', status: 'abandoned' })
+        expect(seededCartLines[0].unitPriceNet).toBe('10')
+        expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+      },
+    )
+
+    it.each(['merged', 'converted', 'expired'] as const)('still refuses a %s cart with 409 cart_not_active', async (status) => {
+      const cart = seedCartWithLines({ status })
+      const { em } = makeEm()
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      const { error } = await runReprice(adminInput(cart.id as string), ctx)
+
+      expect((error as { status: number }).status).toBe(409)
+      expect((error as { body: Record<string, unknown> }).body).toMatchObject({ code: 'cart_not_active', status })
+    })
+
+    it('answers 423 for a locked cart before the lock', async () => {
+      const cart = seedCartWithLines({ status: 'locked', checkoutSessionId: 'session-1' })
+      const { em } = makeEm()
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      const { error } = await runReprice(adminInput(cart.id as string), ctx)
+
+      expect((error as { status: number }).status).toBe(423)
+      expect(em.execute).not.toHaveBeenCalled()
+    })
+
+    it('accepts abandoned under the lock only for admin_reprice', async () => {
+      const cart = seedCartWithLines()
+      const { em } = makeEm()
+      em.refresh.mockImplementation(async (row: FakeCartRow) => {
+        row.status = 'abandoned'
+        return row
+      })
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      const admin = await runReprice(adminInput(cart.id as string), ctx)
+      expect(admin.error).toBeUndefined()
+      expect(cart.status).toBe('abandoned')
+
+      cart.status = 'active'
+      const stale = await runReprice({ cartId: cart.id as string, tenantId: TENANT_ID, organizationId: ORG_ID, trigger: 'stale_snapshot' }, ctx)
+      expect((stale.error as { status: number }).status).toBe(409)
+      expect((stale.error as { body: Record<string, unknown> }).body).toMatchObject({ code: 'cart_not_active', status: 'abandoned' })
+    })
+
+    it('answers 409 cart_not_active under the lock when the cart was locked after the pre-check', async () => {
+      const cart = seedCartWithLines()
+      const { em } = makeEm()
+      em.refresh.mockImplementation(async (row: FakeCartRow) => {
+        row.status = 'locked'
+        return row
+      })
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      const { error } = await runReprice(adminInput(cart.id as string), ctx)
+
+      expect((error as { status: number }).status).toBe(409)
+      expect((error as { body: Record<string, unknown> }).body).toMatchObject({ code: 'cart_not_active', status: 'locked' })
+    })
+
+    it("a partial field set never wipes the cart's stored buyer identity", async () => {
+      const cart = seedCartWithLines({
+        customerId: 'customer-1',
+        customerIds: ['customer-1', 'company-1'],
+        customerUserId: 'customer-user-1',
+        customerGroupIds: ['group-1'],
+        priceKindId: 'price-kind-1',
+        buyerDigest: 'digest-1',
+      })
+      const { em } = makeEm()
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      const { error } = await runReprice(adminInput(cart.id as string, { buyerDigest: 'digest-2' }), ctx)
+
+      expect(error).toBeUndefined()
+      expect(cart.buyerDigest).toBe('digest-2')
+      expect(cart.customerId).toBe('customer-1')
+      expect(cart.customerIds).toEqual(['customer-1', 'company-1'])
+      expect(cart.customerUserId).toBe('customer-user-1')
+      expect(cart.customerGroupIds).toEqual(['group-1'])
+      expect(cart.priceKindId).toBe('price-kind-1')
+    })
+
+    it('writes the refreshed identity fields and never customerUserId, taxMode or currencyCode', async () => {
+      const cart = seedCartWithLines({
+        customerId: 'customer-1',
+        customerUserId: 'customer-user-1',
+        taxMode: 'gross',
+        currencyCode: 'USD',
+      })
+      const { em } = makeEm()
+      const ctx = makeCtx({ em, dataEngine: makeDataEngine() })
+
+      const { error } = await runReprice(
+        adminInput(cart.id as string, {
+          buyerDigest: 'digest-2',
+          customerId: 'customer-2',
+          customerIds: ['customer-2', 'company-2'],
+          customerUserId: 'customer-user-2',
+          customerGroupIds: ['group-2'],
+          priceKindId: 'price-kind-2',
+          currencyCode: 'EUR',
+        }),
+        ctx,
+      )
+
+      expect(error).toBeUndefined()
+      expect(cart.buyerDigest).toBe('digest-2')
+      expect(cart.customerId).toBe('customer-2')
+      expect(cart.customerIds).toEqual(['customer-2', 'company-2'])
+      expect(cart.customerGroupIds).toEqual(['group-2'])
+      expect(cart.priceKindId).toBe('price-kind-2')
+      expect(cart.customerUserId).toBe('customer-user-1')
+      expect(cart.taxMode).toBe('gross')
+      expect(cart.currencyCode).toBe('USD')
     })
   })
 

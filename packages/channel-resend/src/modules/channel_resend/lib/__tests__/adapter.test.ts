@@ -135,6 +135,20 @@ describe('ResendChannelAdapter', () => {
     expect(sendMock.mock.calls[0][0]).not.toHaveProperty('tags')
   })
 
+  it('leaves externalMessageId empty instead of inventing a synthetic id when Resend returns no id', async () => {
+    sendMock.mockResolvedValueOnce({ data: {}, error: null })
+    const adapter = getResendChannelAdapter()
+
+    const result = await adapter.sendMessage({
+      content: { text: 'Hi' },
+      credentials: { apiKey: 'key', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: 'user@example.com', subject: 'Hi' },
+    })
+
+    expect(result).toEqual(expect.objectContaining({ status: 'sent', externalMessageId: '' }))
+  })
+
   it('accepts the raw recipient string a direct sendMessage caller passes', async () => {
     const adapter = getResendChannelAdapter()
 
@@ -321,6 +335,17 @@ describe('ResendChannelAdapter', () => {
 
     const payload = sendMock.mock.calls[0][0]
     expect(payload.headers).toBeUndefined()
+  })
+
+  it.each([[503, true], [429, true], [400, false]] as const)('uses HTTP %i for retry classification', async (statusCode, transient) => {
+    sendMock.mockResolvedValueOnce({ error: { message: 'Backend busy', statusCode } })
+    const result = await getResendChannelAdapter().sendMessage({
+      content: { text: 'Hello' },
+      credentials: { apiKey: 'key', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: ['user@example.com'], subject: 'Hello' },
+    })
+    expect(result).toMatchObject({ status: 'failed', transient })
   })
 
   it('returns a failed result when Resend reports an error', async () => {

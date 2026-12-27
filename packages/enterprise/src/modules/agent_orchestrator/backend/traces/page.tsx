@@ -78,6 +78,7 @@ function facetParams(facet: FacetKey): Record<string, string> {
 // in-flight runs keep their status colour so the eye catches the anomalies.
 const TRACE_STATUS_VARIANT: Record<string, 'info' | 'error' | 'neutral'> = {
   running: 'info',
+  waiting_external: 'info',
   ok: 'neutral',
   error: 'error',
   cancelled: 'neutral',

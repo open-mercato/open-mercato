@@ -66,6 +66,7 @@ test('failed posting rolls back its sequence and duplicate reversals leave one e
       await client.query(`set local search_path to "${schema}", pg_catalog`)
       await migrate(client, 'up')
       await client.query('create table currencies (like public.currencies including all)')
+      await client.query('create table encryption_maps (like public.encryption_maps including all)')
       await client.query('commit')
       schemaCreated = true
     })

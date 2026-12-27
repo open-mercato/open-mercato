@@ -8,6 +8,8 @@
 // must keep compiling unchanged (BACKWARD_COMPATIBILITY.md §§2/9), so the field stays optional.
 // The checkout seam's reads (`getCheckoutView`, `resolveCheckoutCartByToken`) are optional
 // members for the same reason: a Release 4 replacement without them still satisfies `CartService`.
+// So are the `assisted_selling` reads (§3.1a): `cartServiceOptionalReads` stops compiling as soon
+// as one of them becomes a required member.
 import type { CartSummary } from '../commands/cart'
 import type { CartLockInput, CartLockResult } from '../commands/lock'
 import type { CartService, CartServiceCheckoutView } from './cartService'
@@ -16,6 +18,16 @@ type ReleaseFourLockResult = {
   cart: CartSummary
   priceChanges: CartLockResult['priceChanges']
 }
+
+type OptionalKeys<T> = { [K in keyof T]-?: Partial<Pick<T, K>> extends Pick<T, K> ? K : never }[keyof T]
+
+const cartServiceOptionalReads: Array<OptionalKeys<CartService>> = [
+  'getForOrganizations',
+  'resolveBasketByToken',
+  'getProposalCartLines',
+  'getProposalCartPricedLines',
+  'getCheckoutPricingInput',
+]
 
 declare const releaseFourCart: CartSummary
 
@@ -53,9 +65,17 @@ async function salesSnapshotConsumer(service: CartService): Promise<number> {
   return snapshot.appliedCodes.length
 }
 
+async function checkoutPricingInputConsumer(service: CartService): Promise<number> {
+  if (typeof service.getCheckoutPricingInput !== 'function') return 0
+  const input = await service.getCheckoutPricingInput({ cartId: 'cart', tenantId: 'tenant', organizationId: 'organization' })
+  return input?.promotion.codes.length ?? 0
+}
+
 void replacementLock
 void releaseFiveConsumer
 void releaseFourReplacement
 void checkoutViewConsumer
 void checkoutTokenConsumer
 void salesSnapshotConsumer
+void checkoutPricingInputConsumer
+void cartServiceOptionalReads

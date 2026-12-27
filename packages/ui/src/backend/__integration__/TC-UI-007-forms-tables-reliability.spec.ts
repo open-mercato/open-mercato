@@ -2,6 +2,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test';
 import { login } from '@open-mercato/core/helpers/integration/auth';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { createPersonFixture, deleteEntityIfExists, deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures';
+import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { createStaffTeamMemberFixture, deleteStaffEntityIfExists } from '@open-mercato/core/helpers/integration/staffFixtures';
 
 export const integrationMeta = {
@@ -132,79 +133,53 @@ test('TC-UI-007 (UI-02): Staff team member page guards dirty Details drafts on m
   }
 });
 
-test('TC-UI-007 (UI-13 & UI-14 / #11096): CRM People and Companies restore page+sort from URL and only expose server-supported sort headers', async ({ page, request }) => {
-  const token = await getAuthToken(request, 'admin');
-  const stamp = `UI14-${Date.now()}`;
-  const personIds: string[] = [];
-  const companyIds: string[] = [];
+for (const collection of ['people', 'companies'] as const) {
+  test(`TC-UI-007 (UI-13 & UI-14 / #11096): CRM ${collection} restores page+sort from URL and only exposes server-supported sort headers`, async ({ page, request }) => {
+    const token = await getAuthToken(request, 'admin');
+    const stamp = `UI14-${collection}-${Date.now()}`;
+    const path = `/backend/customers/${collection}`;
+    const apiPath = `/api/customers/${collection}`;
+    const ids: string[] = [];
 
-  try {
-    // Create 22 people and 22 companies in parallel so page=2 (pageSize=20) is populated well within timeout
-    const indices = Array.from({ length: 22 }, (_, idx) => String(idx + 1).padStart(2, '0'));
-    const [createdPeople, createdCompanies] = await Promise.all([
-      Promise.all(
-        indices.map((idx) =>
-          createPersonFixture(request, token, {
-            firstName: `${stamp}`,
-            lastName: `Person ${idx}`,
-            displayName: `${stamp} Person ${idx}`,
-            primaryEmail: `${stamp.toLowerCase()}-${idx}@example.test`,
-          }),
-        ),
-      ),
-      Promise.all(
-        indices.map(async (idx) => {
-          const coRes = await apiRequest(request, 'POST', '/api/customers/companies', {
-            token,
-            data: {
-              displayName: `${stamp} Company ${idx}`,
-              primaryEmail: `${stamp.toLowerCase()}-co-${idx}@example.test`,
-            },
+    try {
+      const fixtures = await Promise.allSettled(Array.from({ length: 22 }, async (_, index) => {
+        const suffix = String(index + 1).padStart(2, '0');
+        const primaryEmail = `${stamp.toLowerCase()}-${suffix}@example.test`;
+        if (collection === 'people') {
+          return createPersonFixture(request, token, {
+            firstName: stamp,
+            lastName: `Person ${suffix}`,
+            displayName: `${stamp} Person ${suffix}`,
+            primaryEmail,
           });
-          expect(coRes.status(), 'Create company fixture should succeed').toBeLessThan(300);
-          const coBody = (await coRes.json()) as { id?: string; entityId?: string; companyId?: string };
-          const coId = coBody.id ?? coBody.entityId ?? coBody.companyId;
-          expect(typeof coId).toBe('string');
-          return coId as string;
-        }),
-      ),
-    ]);
-    personIds.push(...createdPeople);
-    companyIds.push(...createdCompanies);
-
-    await login(page, 'admin');
-
-    for (const cfg of [
-      {
-        name: 'people',
-        path: '/backend/customers/people',
-        apiMatch: '/api/customers/people?',
-        unsupportedHeader: null as string | null,
-      },
-      {
-        name: 'companies',
-        path: '/backend/customers/companies',
-        apiMatch: '/api/customers/companies?',
-        unsupportedHeader: 'VAT ID',
-      },
-    ]) {
-      const requests: URLSearchParams[] = [];
-      const handler = (req: import('@playwright/test').Request) => {
-        if (req.url().includes(cfg.apiMatch)) {
-          requests.push(new URL(req.url()).searchParams);
         }
-      };
-      page.on('request', handler);
+        const response = await apiRequest(request, 'POST', apiPath, {
+          token,
+          data: { displayName: `${stamp} Company ${suffix}`, primaryEmail },
+        });
+        expect(response.ok(), 'Create company fixture should succeed').toBeTruthy();
+        const body = await readJsonSafe<{ id?: string; entityId?: string; companyId?: string }>(response);
+        return expectId(body?.id ?? body?.entityId ?? body?.companyId, 'Company fixture should have an id');
+      }));
+      for (const fixture of fixtures) {
+        if (fixture.status === 'fulfilled') ids.push(fixture.value);
+      }
+      const failure = fixtures.find((fixture) => fixture.status === 'rejected');
+      if (failure) throw failure.reason;
 
-      const targetUrl = `${cfg.path}?search=${encodeURIComponent(stamp)}&page=2&sortField=primaryEmail&sortDir=desc`;
-      await page.goto(targetUrl);
-
-      await expect.poll(() => requests.length).toBeGreaterThan(0);
-      const firstRequest = requests[0];
-      expect(firstRequest.get('page'), `${cfg.name} first request page`).toBe('2');
-      expect(firstRequest.get('sortField'), `${cfg.name} first request sortField`).toBe('primaryEmail');
-      expect(firstRequest.get('sortDir'), `${cfg.name} first request sortDir`).toBe('desc');
-      expect(firstRequest.get('search'), `${cfg.name} first request search`).toBe(stamp);
+      await login(page, 'admin');
+      const [listRequest] = await Promise.all([
+        page.waitForRequest((req) => {
+          const url = new URL(req.url());
+          return url.pathname === apiPath && url.search.length > 0;
+        }),
+        page.goto(`${path}?search=${encodeURIComponent(stamp)}&page=2&sortField=primaryEmail&sortDir=desc`),
+      ]);
+      const firstRequest = new URL(listRequest.url()).searchParams;
+      expect(firstRequest.get('page'), `${collection} first request page`).toBe('2');
+      expect(firstRequest.get('sortField'), `${collection} first request sortField`).toBe('primaryEmail');
+      expect(firstRequest.get('sortDir'), `${collection} first request sortDir`).toBe('desc');
+      expect(firstRequest.get('search'), `${collection} first request search`).toBe(stamp);
 
       const emailHeader = page.getByRole('columnheader', { name: /email/i }).first();
       await expect(emailHeader).toHaveAttribute('aria-sort', 'descending');
@@ -213,28 +188,25 @@ test('TC-UI-007 (UI-13 & UI-14 / #11096): CRM People and Companies restore page+
       expect(new URL(page.url()).searchParams.get('sortDir')).toBe('desc');
 
       // UI-13: unsupported visible column header must not expose a sort button or aria-sort
-      if (cfg.unsupportedHeader) {
-        const unsupportedCol = page.getByRole('columnheader', { name: cfg.unsupportedHeader }).first();
+      if (collection === 'companies') {
+        const unsupportedCol = page.getByRole('columnheader', { name: 'VAT ID' }).first();
         await expect(unsupportedCol).toBeVisible();
         await expect(unsupportedCol.getByRole('button')).toHaveCount(0);
         await expect(unsupportedCol).not.toHaveAttribute('aria-sort');
       }
 
       // #12621: out-of-range page clamps to the last valid page (page 2 for 22 items)
-      await page.goto(`${cfg.path}?search=${encodeURIComponent(stamp)}&page=999`);
+      await page.goto(`${path}?search=${encodeURIComponent(stamp)}&page=999`);
       await expect.poll(() => new URL(page.url()).searchParams.get('page')).toBe('2');
       await expect(page.locator('tbody tr').first()).toBeVisible();
       await expect(page.getByText(/21\s+(?:to|do)\s+22/i)).toBeVisible();
-
-      page.off('request', handler);
+    } finally {
+      await Promise.all(ids.map((id) => collection === 'people'
+        ? deletePersonIfExists(request, token, id)
+        : deleteEntityIfExists(request, token, apiPath, id)));
     }
-  } finally {
-    await Promise.all([
-      ...personIds.map((id) => deletePersonIfExists(request, token, id)),
-      ...companyIds.map((id) => deleteEntityIfExists(request, token, '/api/customers/companies', id)),
-    ]);
-  }
-});
+  });
+}
 
 test('TC-UI-007 (#12618): Staff team member Details keeps edits typed during a slow save and persists them on second save', async ({ page, request }) => {
   const token = await getAuthToken(request, 'admin');

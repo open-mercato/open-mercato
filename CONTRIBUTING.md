@@ -227,13 +227,13 @@ The legacy npm canary snapshot path is still available for comparison by dispatc
 Before enabling npm snapshot previews, a repository administrator and npm package owner must configure and verify these controls together:
 
 1. Create the **`npm-preview`** GitHub Environment in Settings → Environments. Require a maintainer reviewer, enable **Prevent self-review**, and disable **Allow administrators to bypass configured protection rules**. Under deployment branches and tags, select only the trusted `main` branch and allow no tags. Dispatch the workflow from `main`; the workflow checks out the separately resolved, pinned PR SHA after approval. Keep the `production` environment and its stable release approvals separate.
-2. Create a distinct, short-lived npm **granular access token** with read/write publishing access to the explicit public package names under `packages/*/package.json` (`private != true`), including the unscoped `create-mercato-app`. Exclude unrelated packages, whole-organization administration, and blanket access to all packages or scopes. Use only the noninteractive publishing/2FA permission required by the registry's current policy. Review the allowlist when a public package is added and rotate the token before expiration. See [npm's granular token permissions](https://docs.npmjs.com/about-access-tokens/).
-3. Store that distinct value as **`NPM_PREVIEW_TOKEN` only in `npm-preview` environment secrets**. The workflow stops on a missing preview token before dependency installation. Stable releases and main snapshots authenticate via npm Trusted Publishing.
-4. Record non-secret verification evidence on the security issue or fix PR: environment reviewers, self-review/bypass settings, allowed dispatch ref, environment-only secret placement, and the token's actual package allowlist, permission flags, owner, expiration, and rotation owner. Inspect grants in npm's token settings; a secret name or workflow reference does not prove registry scope. Never include the token value. Repository tests cannot establish these external settings.
+2. Register `npm-snapshot-preview.yml` with the `npm-preview` environment as an [npm Trusted Publisher](#one-time-setup-maintainers) for every public package under `packages/*/package.json` (`private != true`), including the unscoped `create-mercato-app`. Allow only `npm publish`. Finish step 1 first: the environment rules are what limits who can publish through this registration.
+3. Store no npm token for this workflow. It authenticates with GitHub OIDC only and has no token fallback, so publishing fails for any package without the registration.
+4. Record verification evidence on the security issue or fix PR: environment reviewers, self-review/bypass settings, allowed dispatch ref, and the registered workflow filename and environment per package (`npm trust list <package>`). Repository tests cannot establish these external settings.
 
 Before any PR code is checked out, the workflow checks the run's deployment approval history and requires an approver other than the PR author, dispatcher, or rerun initiator. An absent approval, an approval for another environment, or an unavailable review API stops the job. Use a **new workflow dispatch** for retries or a newer commit; **Re-run jobs** is refused so an approval from an earlier attempt cannot authorize a different snapshot. The reviewer must inspect the pinned SHA from `Resolve PR`, including install hooks and release scripts, before approving. GitHub's [environment configuration guide](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) explains the required protection settings.
 
-Npm package write grants do **not** isolate versions or dist-tags: even a separate preview token for these package names can affect their stable versions and tags. Independent approval remains necessary. Before first use, maintainers must verify that unapproved and self-approved runs stop before checkout, then approve an intended same-repository SHA and confirm canary publication, provenance, and standalone integration. Only maintainers perform this live publishing acceptance check; local validation never publishes packages.
+An npm Trusted Publisher does **not** isolate versions or dist-tags: an approved preview run can publish any version of these packages under any tag, including `latest`. Independent approval remains necessary. Before first use, maintainers must verify that unapproved and self-approved runs stop before checkout, then approve an intended same-repository SHA and confirm canary publication, provenance, and standalone integration. Only maintainers perform this live publishing acceptance check; local validation never publishes packages.
 
 ## Developing on Windows
 
@@ -308,6 +308,17 @@ All four act as the **Open Mercato Assistant** GitHub App, so the PRs, commits a
 - **A backport conflicts, or the fix belongs elsewhere on the line**: the backport PR is an ordinary branch. Reset it to the line and write the fix where the code lives there (force-push, same PR), or close it and open a hand-written PR against the line. If the bug does not exist on the line, do not label the PR at all.
 - **A hotfix cannot wait for `main`**: PR it directly against `release/vX.Y.x`, label it `backport main`, merge and release. Backport forward-ports it so later minors keep it.
 
+### Repairing a merged backport
+
+If a backport already merged and the release line still needs repair, give a release maintainer
+the upstream PR, the merged backport, and the failure on the line. The maintainer confirms the
+release route. Link that decision in the repair PR and include validation against the target
+release line. The Backport workflow owns the `backport` label.
+
+Record whether `main` needs a follow-up in the same PR. When `main` already contains the fix and
+the repair only adapts it to the release line, cite the upstream merge and keep the repair on
+that line. Use the urgent hotfix route above for a line-first fix that also needs to reach `main`.
+
 ### How Release picks the version and dist-tag
 
 | State of the line | Result |
@@ -333,7 +344,7 @@ Patches usually ship with the generated notes, so **every PR needs a category la
 
 ### Rules for contributors and agents
 
-- **Every PR targets `main`.** Never push to `release/v*`; open a PR against one only for the can't-wait hotfix.
+- **Target `main` by default.** Never push to `release/v*`. See [When something goes wrong](#when-something-goes-wrong) for backport repairs and urgent hotfixes on a release line.
 - **A fix users of a released line need** gets `backport release/vX.Y.x` (newest line: `git branch -r --list 'origin/release/v*'`). Default for high-priority bugs, security fixes and regressions that exist on that line; never for features or refactors.
 - **Label the issue at triage and the PR when opening it** — only the PR's label triggers Backport. Agents copy it from issue to PR; label normalization never strips `backport …`.
 - **Review backport PRs as real PRs**: CI green *and* the change still makes sense in the line's code — a clean cherry-pick into a different context is the dangerous case. `qa-approved` is not copied to a backport.
@@ -351,23 +362,29 @@ Patches usually ship with the generated notes, so **every PR needs a category la
    | `release-automation` | Branches `main` and `release/v*` | Release cut, Release, Backport, Merge queue guard |
    | `npm-snapshot` | Branch `main` | Main Snapshot Release |
    | `production` | Tags `v*` | Release publish |
+   | `npm-preview` | Branch `main` | NPM Snapshot Preview ([setup](#npm-snapshot-preview-security-setup)) |
 
    Require reviewers for `production`, enable **Prevent self-review**, and disable administrator bypass. Release publish needs approval for each tag. For two-person control across Release and Release publish, choose production reviewers who cannot dispatch Release. GitHub checks self-review against the publish run's initiator, which is the release app for automated tag pushes. Branch policies allow snapshots, backports, and merge-queue guard runs automatically from the allowed refs.
 
-5. **[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)**. For each public workspace package under `packages/`, including `create-mercato-app`, register these two GitHub Actions publishers for `open-mercato/open-mercato` on npmjs.com. Allow `npm publish` for both and allow `npm dist-tag` for `release-publish.yml` so it can reconcile tags after a partial release.
+5. **[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)**. For each public workspace package under `packages/`, including `create-mercato-app`, register these GitHub Actions publishers for `open-mercato/open-mercato` on npmjs.com. Restrict each environment to its allowed refs (step 4) first. Allow `npm publish` for all of them and allow `npm dist-tag` for `release-publish.yml` so it can reconcile tags after a partial release.
 
    | Workflow filename | Environment |
    |---|---|
    | `snapshot.yml` | `npm-snapshot` |
    | `release-publish.yml` | `production` |
+   | `npm-snapshot-preview.yml` | `npm-preview` |
+
+   The `npm trust` documentation shipped with npm 11.21 says the registry accepts one publisher per package. If npm refuses another registration, keep `release-publish.yml`; the other workflows cannot publish until npm accepts theirs. Never add a token to work around it.
 
    Time each registration for its first successful publish within two days. When adding a package, bootstrap it on npm and register its publishers before its first automated publish.
+
+   Once each registration has published successfully, open every package's **Settings → Publishing access** on npmjs.com and select **Require two-factor authentication and disallow tokens**. Trusted publishers keep working; every npm token stops working.
 
 ### Migrating existing release credentials
 
 1. Finish any in-flight stable publish before cutover. Configure the environments (`release-automation`, `npm-snapshot`, `production`) and install a new release-app key as `RELEASE_ENV_APP_PRIVATE_KEY` in both `release-automation` and `production` environment secrets. Register the main snapshot publishers immediately before merging the workflow changes to `main` so that the merge can publish the snapshot.
 2. Backport the workflow changes to every release line that can still publish before its next release. Register the production publishers just before the first planned stable publish with the updated workflow. Older tags keep their original workflow definition, so coordinate the cutover around any tagged release that still needs a retry.
-3. During cutover, revoke the legacy `NPM_TOKEN`, delete its repository and organization secret entries, and remove the old `RELEASE_APP_PRIVATE_KEY` secret entries at both levels. Revoke the old private key in the GitHub App settings. Keep `NPM_PREVIEW_TOKEN` scoped to `npm-preview` for the separate PR preview workflow.
+3. During cutover, revoke the legacy `NPM_TOKEN` and any `NPM_PREVIEW_TOKEN` on npmjs.com, delete their repository, environment and organization secret entries, and remove the old `RELEASE_APP_PRIVATE_KEY` secret entries at both levels. Revoke the old private key in the GitHub App settings.
 
 ## Helpful Resources
 

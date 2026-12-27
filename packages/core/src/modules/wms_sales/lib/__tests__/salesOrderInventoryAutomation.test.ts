@@ -16,9 +16,15 @@ jest.mock('@open-mercato/core/modules/wms/events', () => ({
 const mockReportError = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/shared/lib/telemetry/runtime')>(
+    '@open-mercato/shared/lib/telemetry/runtime',
+  ),
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
 }))
 
+import { asFunction, asValue, createContainer, type AwilixContainer } from 'awilix'
+import { CommandBus, commandRegistry, registerCommand, clearMemoryCommandOperationStore, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { SafeCommandPreconditionError } from '@open-mercato/shared/lib/commands/safe-recovery-contract'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InventoryBalance, InventoryReservation } from '@open-mercato/core/modules/wms/data/entities'
@@ -26,6 +32,7 @@ import { emitWmsEvent } from '@open-mercato/core/modules/wms/events'
 import { loadExplicitWarehouseIdForOrder } from '@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment'
 import {
   isSalesOrderCancelled,
+  reconcileInventoryForUpdatedOrder,
   reevaluateReservationsAfterStockIncrease,
   releaseInventoryForCancelledOrder,
   releaseInventoryForDeletedOrder,
@@ -43,6 +50,19 @@ import { forkWithLockTransaction, type OrderHoldLockJournal } from './support/or
 const findWithDecryptionMock = jest.mocked(findWithDecryption)
 const loadExplicitWarehouseIdForOrderMock = jest.mocked(loadExplicitWarehouseIdForOrder)
 const emitWmsEventMock = jest.mocked(emitWmsEvent)
+
+const ownedEventContainers: AwilixContainer[] = []
+
+function eventContext(factories: Record<string, () => unknown>) {
+  const container = createContainer()
+  ownedEventContainers.push(container)
+  container.register(Object.fromEntries(Object.entries(factories).map(([name, factory]) => [name, asFunction(factory)])))
+  return { container, resolve: container.resolve.bind(container) }
+}
+
+afterEach(async () => {
+  for (const container of ownedEventContainers.splice(0)) await container.dispose()
+})
 
 describe('reserveInventoryForConfirmedOrder', () => {
   const execute = jest.fn(async () => ({ result: {} }))
@@ -118,13 +138,12 @@ describe('reserveInventoryForConfirmedOrder', () => {
         organizationId: 'org-1',
       },
       {
-        resolve: (name: string) => {
-          if (name === 'em') return em
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     )
 
@@ -188,13 +207,12 @@ describe('reserveInventoryForConfirmedOrder', () => {
         organizationId: 'org-1',
       },
       {
-        resolve: (name: string) => {
-          if (name === 'em') return em
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     )
 
@@ -283,13 +301,12 @@ describe('reserveInventoryForConfirmedOrder', () => {
         organizationId: 'org-1',
       },
       {
-        resolve: (name: string) => {
-          if (name === 'em') return em
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     )
 
@@ -305,15 +322,154 @@ describe('reserveInventoryForConfirmedOrder', () => {
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
+
+  it('pages through more than 1000 order lines so demand beyond the first page is not dropped', async () => {
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) return []
+      if (entity === InventoryBalance) {
+        return [
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '10',
+            quantityReserved: '0',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-1' },
+          },
+        ]
+      }
+      return []
+    })
+
+    const fillerLines = Array.from({ length: 1000 }, (_, index) => ({
+      id: `filler-${index}`,
+      kind: 'product',
+      product_variant_id: 'variant-filler',
+      quantity: '0',
+      line_number: index + 1,
+    }))
+
+    const queryEngine = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({
+          items: [{ id: 'order-1', order_number: 'SO-PAGE', status: 'confirmed' }],
+        })
+        .mockResolvedValueOnce({ items: fillerLines })
+        .mockResolvedValueOnce({
+          items: [
+            {
+              id: 'line-1001',
+              kind: 'product',
+              product_variant_id: 'variant-1',
+              quantity: '3',
+              line_number: 1001,
+            },
+          ],
+        }),
+    }
+
+    const em = { fork: () => forkWithLockTransaction() }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+
+    await reserveInventoryForConfirmedOrder(
+      {
+        orderId: 'order-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      },
+      {
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
+      },
+    )
+
+    expect(queryEngine.query).toHaveBeenCalledTimes(3)
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.reserve',
+      expect.objectContaining({ input: expect.objectContaining({ catalogVariantId: 'variant-1', quantity: 3 }) }),
+    )
+  })
+
+  it.each([
+    { label: 'one active reservation', statuses: ['active'], expectedCount: 1 },
+    { label: 'a released and an active reservation', statuses: ['released', 'active'], expectedCount: 2 },
+  ])('passes the order reservation count for a same-size top-up after $label', async ({ statuses, expectedCount }) => {
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) {
+        return statuses.map((status) => ({ catalogVariantId: 'variant-1', quantity: '2', status }))
+      }
+      if (entity === InventoryBalance) {
+        return [
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '4',
+            quantityReserved: '2',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-1' },
+          },
+        ]
+      }
+      return []
+    })
+    const queryEngine = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-3', status: 'confirmed' }] })
+        .mockResolvedValueOnce({
+          items: [{ id: 'line-1', kind: 'product', product_variant_id: 'variant-1', quantity: '4', line_number: 1 }],
+        }),
+    }
+    const em = { fork: () => forkWithLockTransaction() }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+
+    await reserveInventoryForConfirmedOrder(
+      { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      {
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
+      },
+    )
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.reserve',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          warehouseId: 'warehouse-1',
+          catalogVariantId: 'variant-1',
+          quantity: 2,
+          priorReservationCount: expectedCount,
+          requiredQuantity: 4,
+        }),
+      }),
+    )
+    expect(emitWmsEventMock).not.toHaveBeenCalledWith('wms.inventory.reservation_shortfall', expect.anything())
+  })
 })
 
 describe('cancelled sales orders (issue #4521)', () => {
   const execute = jest.fn(async () => ({ result: {} }))
 
-  function buildCtx(status: string | null) {
+  function buildCtx(status: string | null, fulfillmentStatus: string | null = null) {
     const queryEngine = {
       query: jest.fn().mockResolvedValue({
-        items: [{ id: 'order-1', order_number: 'SO-9', status }],
+        items: [{ id: 'order-1', order_number: 'SO-9', status, fulfillment_status: fulfillmentStatus }],
       }),
     }
     const featureTogglesService = {
@@ -323,13 +479,12 @@ describe('cancelled sales orders (issue #4521)', () => {
     return {
       queryEngine,
       ctx: {
-        resolve: (name: string) => {
-          if (name === 'em') return { fork: () => forkWithLockTransaction() }
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => ({ fork: () => forkWithLockTransaction() }),
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     }
   }
@@ -350,7 +505,15 @@ describe('cancelled sales orders (issue #4521)', () => {
     await expect(isSalesOrderCancelled(payload, ctx)).resolves.toBe(false)
   })
 
-  it('reads the order status through the query engine', async () => {
+  it.each(['canceled', 'cancelled', ' cancelled '])(
+    'reports a confirmed order with fulfillment status %p as cancelled',
+    async (fulfillmentStatus) => {
+      const { ctx } = buildCtx('confirmed', fulfillmentStatus)
+      await expect(isSalesOrderCancelled(payload, ctx)).resolves.toBe(true)
+    },
+  )
+
+  it('reads both order statuses through the query engine', async () => {
     const { ctx, queryEngine } = buildCtx('canceled')
     await isSalesOrderCancelled(payload, ctx)
     expect(queryEngine.query).toHaveBeenCalledWith(
@@ -358,7 +521,7 @@ describe('cancelled sales orders (issue #4521)', () => {
       expect.objectContaining({
         tenantId: 'tenant-1',
         organizationId: 'org-1',
-        fields: expect.arrayContaining(['status']),
+        fields: expect.arrayContaining(['status', 'fulfillment_status']),
       }),
     )
   })
@@ -391,13 +554,12 @@ describe('cancelled sales orders (issue #4521)', () => {
         invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
       }
       await reserveInventoryForConfirmedOrder(payload, {
-        resolve: (name: string) => {
-          if (name === 'em') return { fork: () => forkWithLockTransaction(journal) }
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => ({ fork: () => forkWithLockTransaction(journal) }),
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       })
       expect(queryEngine.query).toHaveBeenCalledTimes(1)
       expect(execute).not.toHaveBeenCalled()
@@ -417,13 +579,12 @@ describe('releaseInventoryForCancelledOrder', () => {
   function buildCtx(orderRows: Array<{ id: string; status: string | null; fulfillment_status?: string | null }>) {
     const queryEngine = { query: jest.fn().mockResolvedValue({ items: orderRows }) }
     const ctx = {
-      resolve: (name: string) => {
-        if (name === 'em') return { fork: () => forkWithLockTransaction() }
-        if (name === 'commandBus') return { execute }
-        if (name === 'queryEngine') return queryEngine
-        if (name === 'featureTogglesService') return featureTogglesService
-        throw new Error(`Unexpected resolve: ${name}`)
-      },
+      ...eventContext({
+        em: () => ({ fork: () => forkWithLockTransaction() }),
+        commandBus: () => ({ execute }),
+        queryEngine: () => queryEngine,
+        featureTogglesService: () => featureTogglesService,
+      }),
     }
     return { ctx, queryEngine }
   }
@@ -535,13 +696,12 @@ describe('order hold lifecycle lock', () => {
       return { result: {} }
     })
     const ctx = {
-      resolve: (name: string) => {
-        if (name === 'em') return { fork: () => forkWithLockTransaction(journal) }
-        if (name === 'commandBus') return { execute }
-        if (name === 'queryEngine') return { query }
-        if (name === 'featureTogglesService') return featureTogglesService
-        throw new Error(`Unexpected resolve: ${name}`)
-      },
+      ...eventContext({
+        em: () => ({ fork: () => forkWithLockTransaction(journal) }),
+        commandBus: () => ({ execute }),
+        queryEngine: () => ({ query }),
+        featureTogglesService: () => featureTogglesService,
+      }),
     }
     return { ctx, execute }
   }
@@ -591,6 +751,53 @@ describe('order hold lifecycle lock', () => {
       'wms.inventory.reserve:order-1',
       'commit',
     ])
+  })
+
+  it('refreshes current holds and stock before falling back after a warehouse rejection', async () => {
+    let reservationsRead = 0
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation && ++reservationsRead > 1) {
+        return [{ catalogVariantId: 'variant-1', status: 'active', quantity: '2' }]
+      }
+      if (entity !== InventoryBalance) return []
+      const [primary] = stockFor('variant-1')
+      return [
+        primary,
+        { ...primary, quantityOnHand: '6', warehouse: { id: 'warehouse-2' } },
+      ]
+    })
+    const query = jest.fn(async (entity: string) => {
+      if (entity === 'sales:sales_order') return { items: [{ id: 'order-1', status: 'confirmed' }] }
+      return { items: [{ id: 'line-1', kind: 'product', product_variant_id: 'variant-1', quantity: '5' }] }
+    })
+    const { ctx, execute } = buildJournaledCtx([], query)
+    execute.mockRejectedValueOnce(new CrudHttpError(409, { error: 'insufficient_stock' }))
+
+    await reserveInventoryForConfirmedOrder(payload, ctx)
+
+    expect(execute.mock.calls.map(([, args]) => args.input)).toEqual([
+      expect.objectContaining({ warehouseId: 'warehouse-1', quantity: 5, priorReservationCount: 0 }),
+      expect.objectContaining({ warehouseId: 'warehouse-2', quantity: 3, priorReservationCount: 1 }),
+    ])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
+  it('skips the shortfall when a concurrent reservation already covered demand', async () => {
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryBalance) return stockFor('variant-1')
+      return []
+    })
+    const query = jest.fn(async (entity: string) => {
+      if (entity === 'sales:sales_order') return { items: [{ id: 'order-1', status: 'confirmed' }] }
+      return { items: [{ id: 'line-1', kind: 'product', product_variant_id: 'variant-1', quantity: '2' }] }
+    })
+    const { ctx, execute } = buildJournaledCtx([], query)
+    execute.mockRejectedValueOnce(new CrudHttpError(409, { error: 'reservation_demand_already_covered' }))
+
+    await reserveInventoryForConfirmedOrder(payload, ctx)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
   })
 
   it('takes the order lock once, before reading the order and releasing, on sales.order.cancelled', async () => {
@@ -712,13 +919,12 @@ describe('releaseInventoryForDeletedOrder', () => {
     }
     const ctx = {
       ...(options.trusted ?? {}),
-      resolve: (name: string) => {
-        if (name === 'em') return { fork: () => forkWithLockTransaction(options.journal) }
-        if (name === 'commandBus') return { execute }
-        if (name === 'queryEngine') return queryEngine
-        if (name === 'featureTogglesService') return featureTogglesService
-        throw new Error(`Unexpected resolve: ${name}`)
-      },
+      ...eventContext({
+        em: () => ({ fork: () => forkWithLockTransaction(options.journal) }),
+        commandBus: () => ({ execute }),
+        queryEngine: () => queryEngine,
+        featureTogglesService: () => featureTogglesService,
+      }),
     }
     return { ctx, queryEngine }
   }
@@ -984,13 +1190,12 @@ describe('reholdInventoryForRevivedOrder', () => {
     }
     const ctx = {
       ...(options.trusted ?? {}),
-      resolve: (name: string) => {
-        if (name === 'em') return { fork: () => forkWithLockTransaction(options.journal) }
-        if (name === 'commandBus') return { execute }
-        if (name === 'queryEngine') return { query }
-        if (name === 'featureTogglesService') return featureTogglesService
-        throw new Error(`Unexpected resolve: ${name}`)
-      },
+      ...eventContext({
+        em: () => ({ fork: () => forkWithLockTransaction(options.journal) }),
+        commandBus: () => ({ execute }),
+        queryEngine: () => ({ query }),
+        featureTogglesService: () => featureTogglesService,
+      }),
     }
     const activeQuantity = () =>
       reservations
@@ -1051,6 +1256,8 @@ describe('reholdInventoryForRevivedOrder', () => {
         quantity: 2,
         sourceType: 'order',
         sourceId: 'order-1',
+        priorReservationCount: 2,
+        requiredQuantity: 3,
         metadata: {
           automation: 'sales.order.revived',
           orderId: 'order-1',
@@ -1257,5 +1464,390 @@ describe('reholdInventoryForRevivedOrder', () => {
       id: 'wms:sales-order-revived-rehold',
     })
     expect(world.activeQuantity()).toBe(3)
+  })
+})
+
+describe('reconcileInventoryForUpdatedOrder', () => {
+  type ReservationFixture = {
+    id: string
+    catalogVariantId: string
+    quantity: string
+    status: string
+    metadata?: Record<string, unknown>
+  }
+  type CommandCall = {
+    input: {
+      tenantId?: string
+      organizationId?: string
+      reservationId?: string
+      catalogVariantId?: string
+      quantity?: number
+      rejectIfAllocated?: boolean
+    }
+  }
+
+  const execute = jest.fn<Promise<{ result: object }>, [string, CommandCall]>()
+  let reservations: ReservationFixture[] = []
+
+  function buildCtx(order: { status: string }, lines: Array<{ variantId: string; quantity: string }>) {
+    const journal: OrderHoldLockJournal = []
+    const queryEngine = {
+      query: jest.fn(async (_entity: string, options: { fields: string[] }) => {
+        if (options.fields.includes('order_number')) {
+          return { items: [{ id: 'order-1', order_number: 'SO-1', status: order.status }] }
+        }
+        return {
+          items: lines.map((line, index) => ({
+            id: `line-${index + 1}`,
+            kind: 'product',
+            product_variant_id: line.variantId,
+            quantity: line.quantity,
+            line_number: index + 1,
+          })),
+        }
+      }),
+    }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+    return {
+      queryEngine,
+      journal,
+      ctx: {
+        ...eventContext({
+          em: () => ({ fork: () => forkWithLockTransaction(journal) }),
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
+      },
+    }
+  }
+
+  const payload = { documentKind: 'order', documentId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' }
+
+  // Mirrors the release command's own behavior: a bare release marks the
+  // reservation released, a `quantity` trims it in place and keeps it active.
+  function defaultReleaseImplementation() {
+    return async (commandId: string, call: CommandCall) => {
+      if (commandId === 'wms.inventory.release') {
+        const reservation = reservations.find((item) => item.id === call.input.reservationId)
+        if (reservation) {
+          if (typeof call.input.quantity === 'number') {
+            reservation.quantity = String(Number(reservation.quantity) - call.input.quantity)
+          } else {
+            reservation.status = 'released'
+          }
+        }
+      }
+      return { result: {} }
+    }
+  }
+
+  beforeEach(() => {
+    reservations = []
+    findWithDecryptionMock.mockReset()
+    loadExplicitWarehouseIdForOrderMock.mockReset()
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
+    emitWmsEventMock.mockReset()
+    execute.mockReset()
+    execute.mockImplementation(defaultReleaseImplementation())
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) {
+        return reservations.filter((item) => item.status === 'active') as unknown as InventoryReservation[]
+      }
+      if (entity === InventoryBalance) {
+        return ['variant-1', 'variant-2'].map((catalogVariantId) => ({
+          catalogVariantId,
+          quantityOnHand: '20',
+          quantityReserved: '0',
+          quantityAllocated: '0',
+          warehouse: { id: 'warehouse-1' },
+        })) as unknown as InventoryBalance[]
+      }
+      return []
+    })
+  })
+
+  it('trims only the excess off a reservation in place, instead of releasing it and re-reserving', async () => {
+    reservations = [{ id: 'reservation-10', catalogVariantId: 'variant-1', quantity: '10', status: 'active' }]
+    const { ctx, journal } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '2' }])
+
+    await reconcileInventoryForUpdatedOrder(payload, ctx)
+
+    expect(journal).toEqual(['begin', 'lock:wms_sales_order_hold_lifecycle:order-1', 'commit'])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.release',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          reservationId: 'reservation-10',
+          quantity: 8,
+          metadata: expect.objectContaining({ idempotencyKey: 'order-trim:reservation-10:10:8' }),
+          rejectIfAllocated: true,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        }),
+      }),
+    )
+  })
+
+  it('releases the smaller reservation in full and trims only the rest off the larger one', async () => {
+    reservations = [
+      { id: 'reservation-2', catalogVariantId: 'variant-1', quantity: '2', status: 'active' },
+      { id: 'reservation-8', catalogVariantId: 'variant-1', quantity: '8', status: 'active' },
+    ]
+    const { ctx } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '4' }])
+
+    await reconcileInventoryForUpdatedOrder(payload, ctx)
+
+    expect(
+      execute.mock.calls.map(([commandId, call]) => [commandId, call.input.reservationId, call.input.quantity]),
+    ).toEqual([
+      ['wms.inventory.release', 'reservation-2', undefined],
+      ['wms.inventory.release', 'reservation-8', 4],
+    ])
+  })
+
+  it('stops trimming as soon as a release hits an unexpected error, leaving the rest untouched', async () => {
+    reservations = [
+      { id: 'reservation-8', catalogVariantId: 'variant-1', quantity: '8', status: 'active' },
+      { id: 'reservation-2', catalogVariantId: 'variant-1', quantity: '2', status: 'active' },
+    ]
+    const releaseFailure = new Error('connection lost')
+    execute.mockImplementation(async () => {
+      throw releaseFailure
+    })
+    const { ctx } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '4' }])
+
+    await expect(reconcileInventoryForUpdatedOrder(payload, ctx)).rejects.toBe(releaseFailure)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith(
+      'wms.inventory.release',
+      expect.objectContaining({ input: expect.objectContaining({ reservationId: 'reservation-8', quantity: 6 }) }),
+    )
+    expect(reservations.find((item) => item.id === 'reservation-8')?.quantity).toBe('8')
+  })
+
+  it('finishes the trim on a retry after a transient failure left it only partially done', async () => {
+    reservations = [
+      { id: 'reservation-8', catalogVariantId: 'variant-1', quantity: '8', status: 'active' },
+      { id: 'reservation-2', catalogVariantId: 'variant-1', quantity: '2', status: 'active' },
+    ]
+    const defaultImplementation = defaultReleaseImplementation()
+    let shouldFailNext = true
+    execute.mockImplementation(async (commandId, call) => {
+      if (shouldFailNext && call.input.reservationId === 'reservation-8') {
+        shouldFailNext = false
+        throw new Error('connection lost')
+      }
+      return defaultImplementation(commandId, call)
+    })
+    const { ctx } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '4' }])
+
+    await expect(reconcileInventoryForUpdatedOrder(payload, ctx)).rejects.toThrow('connection lost')
+    expect(reservations.find((item) => item.id === 'reservation-8')?.quantity).toBe('8')
+    expect(reservations.find((item) => item.id === 'reservation-2')?.quantity).toBe('2')
+
+    // The event bus retries the handler from a fresh read; the retry sees
+    // the same unresolved excess and finishes the trim without double-
+    // counting what (nothing, in this case) a prior partial attempt did.
+    await reconcileInventoryForUpdatedOrder(payload, ctx)
+
+    expect(reservations.find((item) => item.id === 'reservation-8')?.quantity).toBe('2')
+    expect(reservations.find((item) => item.id === 'reservation-2')?.status).toBe('active')
+    expect(reservations.find((item) => item.id === 'reservation-2')?.quantity).toBe('2')
+  })
+
+  it('keeps going when a release hits an invalid reservation state or a balance integrity violation', async () => {
+    reservations = [
+      { id: 'reservation-8', catalogVariantId: 'variant-1', quantity: '8', status: 'active' },
+      { id: 'reservation-2', catalogVariantId: 'variant-1', quantity: '2', status: 'active' },
+    ]
+    execute.mockImplementation(async (_commandId, call) => {
+      const error = call.input.reservationId === 'reservation-8' ? 'balance_integrity_violation' : 'invalid_reservation_state'
+      throw new CrudHttpError(409, { error })
+    })
+    const { ctx } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '4' }])
+
+    await reconcileInventoryForUpdatedOrder(payload, ctx)
+
+    expect(execute.mock.calls.map(([, call]) => call.input.reservationId)).toEqual(['reservation-8', 'reservation-2'])
+  })
+
+  it('trims only the variant that has excess, leaving an exactly-matched variant alone', async () => {
+    reservations = [
+      { id: 'reservation-10', catalogVariantId: 'variant-1', quantity: '10', status: 'active' },
+      { id: 'reservation-5', catalogVariantId: 'variant-2', quantity: '5', status: 'active' },
+    ]
+    const { ctx } = buildCtx({ status: 'confirmed' }, [
+      { variantId: 'variant-1', quantity: '2' },
+      { variantId: 'variant-2', quantity: '5' },
+    ])
+
+    await reconcileInventoryForUpdatedOrder(payload, ctx)
+
+    expect(execute.mock.calls.map(([, call]) => call.input.reservationId)).toEqual(['reservation-10'])
+  })
+
+  it('leaves a variant alone while one of its reservations is allocated', async () => {
+    reservations = [
+      { id: 'reservation-allocated', catalogVariantId: 'variant-1', quantity: '2', status: 'active', metadata: { allocationState: 'allocated' } },
+      { id: 'reservation-plain', catalogVariantId: 'variant-1', quantity: '3', status: 'active' },
+    ]
+    const { ctx } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '4' }])
+
+    await reconcileInventoryForUpdatedOrder(payload, ctx)
+
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('releases every reservation of a variant whose line was removed', async () => {
+    reservations = [
+      { id: 'reservation-kept', catalogVariantId: 'variant-1', quantity: '2', status: 'active' },
+      { id: 'reservation-removed', catalogVariantId: 'variant-2', quantity: '4', status: 'active' },
+    ]
+    const { ctx } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '2' }])
+
+    await reconcileInventoryForUpdatedOrder(payload, ctx)
+
+    expect(execute.mock.calls.map(([commandId, call]) => [commandId, call.input.reservationId])).toEqual([
+      ['wms.inventory.release', 'reservation-removed'],
+    ])
+  })
+
+  it('leaves reservations alone when the line quantity grows', async () => {
+    reservations = [{ id: 'reservation-10', catalogVariantId: 'variant-1', quantity: '10', status: 'active' }]
+    const { ctx } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '12' }])
+
+    await reconcileInventoryForUpdatedOrder(payload, ctx)
+
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('ignores quotes and orders that are not confirmed', async () => {
+    reservations = [{ id: 'reservation-10', catalogVariantId: 'variant-1', quantity: '10', status: 'active' }]
+    const cancelled = buildCtx({ status: 'canceled' }, [{ variantId: 'variant-1', quantity: '2' }])
+    await reconcileInventoryForUpdatedOrder(payload, cancelled.ctx)
+
+    const quote = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '2' }])
+    await reconcileInventoryForUpdatedOrder({ ...payload, documentKind: 'quote' }, quote.ctx)
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(cancelled.queryEngine.query).toHaveBeenCalledTimes(1)
+    expect(quote.queryEngine.query).not.toHaveBeenCalled()
+  })
+
+  it('skips the order lookup when the order holds no reservations', async () => {
+    const { ctx, queryEngine } = buildCtx({ status: 'confirmed' }, [{ variantId: 'variant-1', quantity: '2' }])
+
+    await reconcileInventoryForUpdatedOrder(payload, ctx)
+
+    expect(queryEngine.query).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('real reservation command admission', () => {
+  const commandId = 'wms.inventory.reserve'
+  const payload = { orderId: 'order-admission', tenantId: '22222222-2222-4222-8222-222222222222', organizationId: '33333333-3333-4333-8333-333333333333' }
+  let previousHandler: ReturnType<typeof commandRegistry.get>
+
+  beforeEach(() => {
+    previousHandler = commandRegistry.get(commandId)
+    commandRegistry.unregister(commandId)
+    clearMemoryCommandOperationStore()
+    loadExplicitWarehouseIdForOrderMock.mockReset()
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
+    emitWmsEventMock.mockReset()
+    findWithDecryptionMock.mockReset()
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => entity === InventoryBalance ? [{
+      catalogVariantId: 'variant-admission', quantityOnHand: '10', quantityReserved: '0', quantityAllocated: '0', warehouse: { id: 'warehouse-admission' },
+    }] : [])
+  })
+
+  afterEach(() => {
+    commandRegistry.unregister(commandId)
+    if (previousHandler) registerCommand(previousHandler)
+    clearMemoryCommandOperationStore()
+  })
+
+  function fixture(kind: 'absent' | 'unprotected' | 'protected' = 'absent') {
+    const bus = new CommandBus()
+    const em = { fork: () => forkWithLockTransaction() }
+    const queryEngine = { query: jest.fn()
+      .mockResolvedValueOnce({ items: [{ id: payload.orderId, status: 'confirmed', order_number: 'SO-ADMISSION' }] })
+      .mockResolvedValueOnce({ items: [{ id: 'line-admission', kind: 'product', product_variant_id: 'variant-admission', quantity: '2', line_number: 1 }] }) }
+    const featureTogglesService = { getBoolConfig: jest.fn(async () => ({ ok: true, value: true })), invalidateIsEnabledCacheByKey: jest.fn() }
+    const ctx = eventContext({ em: () => em, commandBus: () => bus, queryEngine: () => queryEngine, featureTogglesService: () => featureTogglesService,
+      dataEngine: () => ({ flushOrmEntityChanges: async () => undefined, drainPendingOrmEntityChanges: () => [] }),
+    })
+    const admission = jest.fn(async () => {
+      if (kind === 'protected') throw new SafeCommandPreconditionError('migration_required')
+    })
+    if (kind !== 'absent') ctx.container.register({ commandOperationLedger: asValue({ protocol: 'command-recovery/v1', assertLegacyWriteAllowed: admission }) })
+    const seen: CommandRuntimeContext[] = []
+    const effect = jest.fn(async () => undefined)
+    registerCommand({
+      id: commandId,
+      async execute(input: unknown, commandCtx: CommandRuntimeContext) {
+        expect(input).toMatchObject({ tenantId: payload.tenantId, organizationId: payload.organizationId, warehouseId: 'warehouse-admission', quantity: 2, sourceType: 'order', sourceId: payload.orderId })
+        seen.push(commandCtx)
+        await effect()
+        return {}
+      },
+    })
+    return { ctx, bus, em, admission, seen, effect }
+  }
+
+  it.each(['absent', 'unprotected'] as const)('preserves actual subscriber container and scoped reservation through %s ledger admission', async (kind) => {
+    const context = fixture(kind)
+    await reserveInventoryForConfirmedOrder(payload, context.ctx)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(context.seen[0].container).toBe(context.ctx.container)
+    expect(context.seen[0].container.resolve('em')).toBe(context.em)
+    expect(context.seen[0]).toMatchObject({ tenantId: payload.tenantId, selectedOrganizationId: payload.organizationId, organizationIds: [payload.organizationId] })
+    if (kind === 'unprotected') expect(context.admission).toHaveBeenCalledWith({ tenantId: payload.tenantId, organizationId: payload.organizationId }, commandId, 'execute')
+    else expect(context.admission).not.toHaveBeenCalled()
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses protected legacy reservations before a stock effect', async () => {
+    const context = fixture('protected')
+    const execution = reserveInventoryForConfirmedOrder(payload, context.ctx)
+    await expect(execution).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(execution).rejects.toMatchObject({ reason: 'migration_required', mutationStarted: false })
+    expect(context.admission).toHaveBeenCalledTimes(1)
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 'registered'])('refuses malformed ledger registration %s before stock effects', async (membership) => {
+    const context = fixture()
+    const hasRegistration = context.ctx.container.hasRegistration.bind(context.ctx.container)
+    jest.spyOn(context.ctx.container, 'hasRegistration').mockImplementation((name) => name === 'commandOperationLedger' ? membership as never : hasRegistration(name))
+    const execution = reserveInventoryForConfirmedOrder(payload, context.ctx)
+    await expect(execution).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(execution).rejects.toMatchObject({ reason: 'unsupported_host', mutationStarted: false })
+    expect(context.admission).not.toHaveBeenCalled()
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps a resolver-only subscriber context fail-closed', async () => {
+    const context = fixture()
+    const execution = reserveInventoryForConfirmedOrder(payload, { resolve: context.ctx.resolve })
+    await expect(execution).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(execution).rejects.toMatchObject({ reason: 'unsupported_host', mutationStarted: false })
+    expect(context.admission).not.toHaveBeenCalled()
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
   })
 })

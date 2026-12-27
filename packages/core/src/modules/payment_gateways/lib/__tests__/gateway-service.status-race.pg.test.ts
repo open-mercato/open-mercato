@@ -37,6 +37,11 @@ import { createPaymentGatewayService } from '../gateway-service'
 import { processPaymentGatewayWebhookJob } from '../webhook-processor'
 import handleStatusPoll from '../../workers/status-poller'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 const MANUAL_DATABASE_URL = process.env.OM_PAYMENT_GATEWAYS_RACE_DATABASE_URL ?? ''
 const ROUNDS = Number(process.env.OM_PAYMENT_GATEWAYS_RACE_ROUNDS ?? '50')
 const PARALLEL = Number(process.env.OM_PAYMENT_GATEWAYS_RACE_PARALLEL ?? '10')
@@ -52,6 +57,7 @@ type ProviderSession = {
   onPollStarted: (() => void) | null
   maxDelayMs: number
   captureAmount: number | null
+  finalCapture?: boolean
   captureGate: Promise<void> | null
   onCaptureStarted: (() => void) | null
   onCaptureReturned: (() => void) | null
@@ -90,7 +96,7 @@ const raceAdapter: GatewayAdapter = {
     return {
       status: 'captured',
       capturedAmount: session.captureAmount ?? input.amount ?? 100,
-      providerData: { captureMarker: input.sessionId },
+      providerData: { captureMarker: input.sessionId, ...(session.finalCapture ? { finalCapture: true, currencyCode: 'USD' } : {}) },
     }
   },
   async refund(input) {
@@ -171,6 +177,15 @@ async function runPoller(organizationId: string): Promise<void> {
   )
 }
 
+type WebhookMarkerKey = 'cancellation_reason' | 'refundId' | 'chargeId' | 'failure_code'
+
+function webhookMarkerField(marker: string): WebhookMarkerKey {
+  if (marker === 'cancelWebhookMarker') return 'cancellation_reason'
+  if (marker === 'refundWebhookMarker') return 'refundId'
+  if (marker === 'captureWebhookMarker') return 'chargeId'
+  return 'failure_code'
+}
+
 async function deliverWebhook(
   transaction: { id: string; organizationId: string },
   status: UnifiedPaymentStatus,
@@ -190,7 +205,7 @@ async function deliverWebhook(
         eventId: idempotencyKey,
         idempotencyKey,
         timestamp: new Date(),
-        data: { status, [marker]: true },
+        data: { status, [webhookMarkerField(marker)]: marker },
       },
     }, 'inbound-webhook'),
   )
@@ -348,6 +363,23 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
   })
 
   describe('deterministic interleavings', () => {
+    it('does not reserve a failed operation again after a different capture closed the authorization', async () => {
+      const transaction = await seedTransaction('authorized', { finalCapture: true })
+      const session = readSession(transaction.providerSessionId)
+      const scope = { organizationId: transaction.organizationId, tenantId: TENANT_ID }
+      const capture = (amount: string, operationId: string) => buildService(orm.em.fork() as unknown as EntityManager)
+        .capturePayment(transaction.id, amount, scope, operationId)
+      session.onCaptureStarted = () => { throw new Error('simulated provider rejection') }
+      await expect(capture('40', 'initial-attempt')).rejects.toThrow('simulated provider rejection')
+      expect((await readTransaction(transaction.id)).capturedAmount).toBe('0')
+      session.onCaptureStarted = null
+      await capture('60', 'final-capture')
+      await expect(capture('40', 'initial-attempt')).rejects.toMatchObject({ status: 409 })
+      expect(session.captureKeys).toHaveLength(2)
+      expect(await readTransaction(transaction.id)).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '60' })
+      expect(eventsFor(transaction.id)).toEqual(['captured'])
+    })
+
     it.each(['poll', 'webhook'] as const)('keeps a partial capture refundable after a %s cancellation and replay', async (source) => {
       const transaction = await seedTransaction('partially_captured', { pollStatus: 'cancelled' })
       const scope = { organizationId: transaction.organizationId, tenantId: TENANT_ID }
@@ -368,7 +400,7 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       expect(eventsFor(transaction.id)).toEqual([])
       if (source === 'webhook') {
         expect(afterCancellation.webhookLog).toHaveLength(1)
-        expect(afterCancellation.gatewayMetadata).toEqual(expect.objectContaining({ cancelWebhookMarker: true }))
+        expect(afterCancellation.gatewayMetadata).toEqual(expect.objectContaining({ cancellation_reason: 'cancelWebhookMarker' }))
       }
 
       const operationId = randomUUID()
@@ -397,7 +429,7 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       await poll
       const row = await readTransaction(txn.id)
       expect(row.unifiedStatus).toBe('partially_refunded')
-      expect(row.gatewayMetadata).toEqual(expect.objectContaining({ refundWebhookMarker: true }))
+      expect(row.gatewayMetadata).toEqual(expect.objectContaining({ refundId: 'refundWebhookMarker' }))
       expect(eventsFor(txn.id)).toEqual(['captured', 'partially_refunded'])
     })
 
@@ -487,7 +519,7 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       const row = await readTransaction(txn.id)
       expect(row.unifiedStatus).toBe('captured')
       expect(row.capturedAmount).toBe('100')
-      expect(row.gatewayMetadata).toEqual(expect.objectContaining({ cancelWebhookMarker: true }))
+      expect(row.gatewayMetadata).toEqual(expect.objectContaining({ cancellation_reason: 'cancelWebhookMarker' }))
       expect(eventsFor(txn.id)).toEqual(['captured'])
       const operations = await orm.em.fork().find(GatewayPaymentOperation, { transactionId: txn.id })
       expect(operations.map((operation) => operation.status)).toEqual(['succeeded'])
@@ -517,6 +549,49 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       const operations = await readOperations(txn.id)
       expect(operations.map((operation) => [operation.operationId, operation.status, operation.attemptCount]))
         .toEqual([['capture-across-cancel', 'succeeded', 1]])
+    })
+
+    it('persists reconciliation with the captured amount when a failure status was committed during capture', async () => {
+      const gate = deferred()
+      const started = deferred()
+      const txn = await seedTransaction('authorized', { captureGate: gate.promise, onCaptureStarted: started.resolve })
+      const operationId = randomUUID()
+      const capture = captureWithOperation(txn, operationId)
+      try {
+        await started.promise
+        await deliverWebhook(txn, 'failed', 'failureWebhookMarker')
+      } finally {
+        gate.resolve()
+      }
+
+      const first = await capture
+      expect(first).toMatchObject({ status: 'captured', capturedAmountExact: '100' })
+      expect(first).not.toHaveProperty('__reconciliationRequired')
+      expect(first).not.toHaveProperty('__paymentReconciliation')
+      const replay = await captureWithOperation(txn, operationId)
+      expect(replay).toEqual(first)
+      expect(replay).not.toHaveProperty('__paymentReconciliation')
+      expect(readSession(txn.providerSessionId).captureKeys).toHaveLength(1)
+      expect(await readTransaction(txn.id)).toMatchObject({ unifiedStatus: 'failed', capturedAmount: '100' })
+      expect(await readOperations(txn.id)).toEqual([
+        expect.objectContaining({
+          operationId,
+          status: 'succeeded',
+          result: {
+            ...first,
+            __settledTransactionStatus: 'failed',
+            __reconciliationRequired: true,
+            __paymentReconciliation: {
+              version: 1,
+              status: 'required',
+              detectedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+              observedStatus: 'failed',
+              resolution: null,
+            },
+          },
+        }),
+      ])
+      expect(eventsFor(txn.id)).toEqual(['failed'])
     })
 
     it('retries a capture whose completion failed with one provider effect and a consistent ledger', async () => {
@@ -563,7 +638,7 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       const row = await readTransaction(txn.id)
       expect(row.unifiedStatus).toBe('captured')
       expect(row.capturedAmount).toBe('100')
-      expect(row.gatewayMetadata).toEqual(expect.objectContaining({ cancelWebhookMarker: true }))
+      expect(row.gatewayMetadata).toEqual(expect.objectContaining({ cancellation_reason: 'cancelWebhookMarker' }))
       expect(eventsFor(txn.id)).toEqual(['captured'])
       expect((await readOperations(txn.id)).map((operation) => [operation.status, operation.attemptCount]))
         .toEqual([['succeeded', 2]])
@@ -669,7 +744,7 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
         problems.push(`events ${events.join(',')}`)
         kinds.push('duplicate or stale event')
       }
-      if (category.requiredMetadata && row.gatewayMetadata?.[category.requiredMetadata] !== true) {
+      if (category.requiredMetadata && row.gatewayMetadata?.[webhookMarkerField(category.requiredMetadata)] !== category.requiredMetadata) {
         problems.push(`metadata lost ${category.requiredMetadata}`)
         kinds.push('metadata lost update')
       }

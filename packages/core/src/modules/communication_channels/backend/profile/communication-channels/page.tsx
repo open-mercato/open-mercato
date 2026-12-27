@@ -81,6 +81,7 @@ type ChannelRow = {
 const PROFILE_CHANNELS_MUTATION_CONTEXT_ID = 'communication-channels-profile'
 const IMPORT_HISTORY_MUTATION_CONTEXT_ID = 'communication-channels-import-history'
 const DISCONNECT_MUTATION_CONTEXT_ID = 'communication-channels-disconnect'
+const PUSH_TAG_CLASS = 'h-auto min-h-6 max-w-60 whitespace-normal py-1'
 
 type ChannelMutationContext = {
   formId: string
@@ -523,7 +524,7 @@ export default function ProfileCommunicationChannelsPage() {
             }
             if (ps === 'failed') {
               return (
-                <Tag variant="error" dot title={errorTitle} className="max-w-60">
+                <Tag variant="error" dot title={errorTitle} className={PUSH_TAG_CLASS}>
                   {t('communication_channels.push.status.pushDrivenFailed', 'Push connection failed')}
                 </Tag>
               )
@@ -534,6 +535,7 @@ export default function ProfileCommunicationChannelsPage() {
             return (
               <Tag
                 variant="success"
+                className={PUSH_TAG_CLASS}
                 dot
                 title={t(
                   'communication_channels.profile.actions.pollNowPushDriven',
@@ -546,21 +548,21 @@ export default function ProfileCommunicationChannelsPage() {
           }
           if (ps === 'active' && row.original.pushExpired) {
             return (
-              <Tag variant="warning" dot className="max-w-60">
+              <Tag variant="warning" dot className={PUSH_TAG_CLASS}>
                 {t('communication_channels.push.status.expired', 'Push expired — re-register to resume delivery')}
               </Tag>
             )
           }
           if (ps === 'active') {
             return (
-              <Tag variant="success" dot>
+              <Tag variant="success" dot className={PUSH_TAG_CLASS}>
                 {t('communication_channels.push.status.active', 'Push active')}
               </Tag>
             )
           }
           if (ps === 'failed') {
             return (
-              <Tag variant="error" dot title={errorTitle} className="max-w-60">
+              <Tag variant="error" dot title={errorTitle} className={PUSH_TAG_CLASS}>
                 {t('communication_channels.push.status.failed', 'Push failed — using polling')}
               </Tag>
             )

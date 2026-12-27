@@ -92,7 +92,7 @@ async function countLinkedAttachments(
   }
 }
 
-async function emitSubmissionReindex(
+export async function emitSubmissionReindex(
   ctx: AttachmentSubscriberContext,
   submission: EudrEvidenceSubmission,
 ): Promise<void> {

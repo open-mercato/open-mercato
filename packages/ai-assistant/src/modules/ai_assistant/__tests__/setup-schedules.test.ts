@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { RETENTION_PRUNE_QUEUE } from '@open-mercato/shared/lib/retention/prune'
 import {
   DEFAULT_RETENTION_SCHEDULE_CRON,
@@ -45,6 +46,21 @@ function makeContainer() {
 }
 
 describe('ai_assistant setup schedules', () => {
+  it('reports schedule failures without aborting seeding when telemetry throws', async () => {
+    const failure = new Error('[internal] schedule unavailable')
+    const { container, register } = makeContainer()
+    register.mockRejectedValueOnce(failure)
+    const reporter = jest.fn(() => { throw new Error('[internal] telemetry unavailable') })
+    const unregister = registerTelemetryErrorReporter(reporter)
+    try {
+      await setup.seedDefaults?.({ container } as never)
+      expect(register).toHaveBeenCalledTimes(4)
+      expect(reporter).toHaveBeenCalledWith(failure, { module: 'ai_assistant', code: 'ai_assistant.schedule_registration_failed' })
+    } finally {
+      unregister()
+    }
+  })
+
   it('registers all four module schedules with uuid ids and preserves existing queues', async () => {
     const { container, register } = makeContainer()
 
@@ -104,5 +120,31 @@ describe('ai_assistant setup schedules', () => {
     // Subsequent tenant seedDefaults must keep the schedule disabled.
     await setup.seedDefaults?.({ container } as never)
     expect(store.get(retentionScheduleId)?.isEnabled).toBe(false)
+  })
+
+  it('uses ensureModuleSchedule for the three AI Assistant system schedules when available (#11109)', async () => {
+    const ensureModuleSchedule = jest.fn(async () => {})
+    const register = jest.fn(async () => {})
+    const container = {
+      hasRegistration(name: string) {
+        return name === 'schedulerService'
+      },
+      resolve(name: string) {
+        if (name !== 'schedulerService') throw new Error(`unexpected registration: ${name}`)
+        return { ensureModuleSchedule, register }
+      },
+    }
+
+    await setup.seedDefaults?.({ container } as never)
+
+    expect(ensureModuleSchedule).toHaveBeenCalledTimes(3)
+    expect(ensureModuleSchedule.mock.calls.map(([r]) => (r as Record<string, unknown>).targetQueue)).toEqual([
+      'ai-pending-action-cleanup',
+      'ai-token-usage-prune',
+      'ai-agent-run-prune',
+    ])
+    // Retention schedule continues through register() without isEnabled.
+    expect(register).toHaveBeenCalledTimes(1)
+    expect((register.mock.calls[0][0] as Record<string, unknown>).targetQueue).toBe(RETENTION_PRUNE_QUEUE)
   })
 })

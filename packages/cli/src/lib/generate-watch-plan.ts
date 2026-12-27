@@ -1,5 +1,5 @@
 export type GenerateWatchCategory =
-  | 'api-route' | 'frontend-page' | 'backend-page' | 'commands' | 'di' | 'entities'
+  | 'api-route' | 'frontend-page' | 'backend-page' | 'commands' | 'di' | 'instrumentation' | 'entities'
   | 'search' | 'events' | 'subscribers' | 'workers' | 'dashboard-widgets'
   | 'injection-widgets' | 'cli' | 'i18n' | 'registry-convention' | 'extension'
   | 'openapi' | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'storage-providers' | 'search-token-providers' | 'fulltext-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'rate-limit-providers' | 'event-transport-providers' | 'vector-providers' | 'generator-plugin' | 'configuration' | 'unknown'
@@ -28,7 +28,7 @@ export type GenerateWatchChange = {
 }
 
 export type GenerateWatchGroup =
-  | 'entity-ids' | 'registry' | 'entities' | 'di' | 'package-sources'
+  | 'entity-ids' | 'registry' | 'entities' | 'di' | 'instrumentation' | 'package-sources'
   | 'web-research-adapters' | 'cache-providers' | 'kms-drivers' | 'ocr-providers' | 'queue-providers' | 'backup-storage-providers' | 'storage-providers' | 'search-token-providers' | 'fulltext-providers' | 'scheduler-providers' | 'rate-limit-admission-providers' | 'rate-limit-providers' | 'event-transport-providers' | 'vector-providers' | 'openapi'
 
 export type GenerateWatchPlan = {
@@ -40,7 +40,7 @@ export type GenerateWatchPlan = {
 }
 
 const GROUP_ORDER: readonly GenerateWatchGroup[] = [
-  'entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'fulltext-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi',
+  'entity-ids', 'registry', 'entities', 'di', 'instrumentation', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'fulltext-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi',
 ]
 
 const REGISTRY_ORDER = [
@@ -119,6 +119,9 @@ export function planGenerateWatchChanges(
         break
       case 'di':
         groups.add('di')
+        break
+      case 'instrumentation':
+        groups.add('instrumentation')
         break
       case 'commands':
         registry('commands')

@@ -51,6 +51,7 @@ import {
   type StaffTimeTaskUpdateInput,
 } from '../data/validators'
 import { emitStaffEvent } from '../events'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { resolveTimesheetAuditUserId, resolveTimesheetStaffUserId } from '../lib/time-tracking/principal'
 import { assertProjectAccess } from '../lib/time-tracking/access'
 import { resolveListProjectAccess } from '../lib/time-tracking/listProjectAccess'
@@ -664,7 +665,7 @@ export function emitTaskAssigneeChanged(
       changeKind,
       actorUserId,
     },
-    { persistent: true },
+    { persistent: true, ...organizationEventScope(task) },
   ).catch((err) => {
     logger.error('staff.timesheets.time_task.assignee_changed emit failed', { err, taskId: task.id })
     getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.task_assignee_changed_emit_failed' })
@@ -1092,6 +1093,12 @@ const statusChangeTaskCommand: CommandHandler<
     if (!task) throw notFoundError(translate)
     ensureTenantScope(ctx, task.tenantId)
     ensureOrganizationScope(ctx, task.organizationId)
+    await assertTaskProjectWriteAccess(
+      ctx,
+      task.timeProjectId,
+      { tenantId: task.tenantId, organizationId: task.organizationId },
+      () => notFoundError(translate),
+    )
 
     // Two people dragging the same card is the realistic conflict on this board,
     // so a stale version loses here and the client rolls the card back to the

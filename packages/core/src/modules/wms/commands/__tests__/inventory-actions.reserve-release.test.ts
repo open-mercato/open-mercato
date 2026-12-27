@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { LockMode } from '@mikro-orm/core'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -10,6 +11,7 @@ import {
   InventoryReservation,
   ProductInventoryProfile,
   Warehouse,
+  WarehouseLocation,
 } from '../../data/entities'
 import { WmsReservationService } from '../../lib/wmsReservationService'
 
@@ -63,7 +65,10 @@ function createEm() {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
+    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getTransactionContext: jest.fn(() => undefined),
     fork: jest.fn(),
     transactional: jest.fn(),
   }
@@ -86,7 +91,7 @@ function createCtx(em: ReturnType<typeof createEm>) {
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`Unexpected resolve: ${name}`)
       },
-    },
+    } as unknown as CommandRuntimeContext['container'],
     auth: { sub: USER_ID, tenantId: TENANT, orgId: ORG },
     organizationScope: null,
     selectedOrganizationId: ORG,
@@ -394,6 +399,103 @@ describe('wms inventory reserve command', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it('creates a new reservation for a same-size top-up when the source already holds stock', async () => {
+    const em = createEm()
+    const existingReservation = makeReservation({ quantity: '2' })
+    const balance = makeBalance({ quantityOnHand: '4', quantityReserved: '0' })
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    const lookedUpKeys: unknown[] = []
+    let firstRequestKey: unknown = null
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation) {
+        lookedUpKeys.push(where?.idempotencyKey)
+        return firstRequestKey !== null && where?.idempotencyKey === firstRequestKey ? existingReservation : null
+      }
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryBalance) return [balance]
+      return []
+    })
+
+    await handler!.execute!(makeReserveInput({ quantity: 2, priorReservationCount: 0 }), createCtx(createEm()))
+    firstRequestKey = lookedUpKeys[0]
+    expect(Number(balance.quantityReserved)).toBe(2)
+
+    const result = await handler!.execute!(
+      makeReserveInput({ quantity: 2, priorReservationCount: 1 }),
+      createCtx(em),
+    )
+
+    expect(result).toMatchObject({ reservationId: 'generated-id' })
+    expect(em.persist).toHaveBeenCalledTimes(1)
+    expect(Number(balance.quantityReserved)).toBe(4)
+  })
+
+  it('caps the reservation to the remaining required quantity when a concurrent reservation already covered part of the demand', async () => {
+    const em = createEm()
+    const balance = makeBalance({ quantityOnHand: '10', quantityReserved: '0' })
+    const concurrentReservation = makeReservation({ id: 'other-reservation', quantity: '5' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation) return null
+      if (entity === ProductInventoryProfile) return null
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryBalance) return [balance]
+      if (entity === InventoryReservation) return [concurrentReservation]
+      return []
+    })
+
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    const result = await handler!.execute!(
+      makeReserveInput({ quantity: 5, requiredQuantity: 8 }),
+      createCtx(em),
+    )
+
+    expect(result).toMatchObject({ reservationId: expect.any(String) })
+    expect(em.create).toHaveBeenCalledWith(
+      InventoryReservation,
+      expect.objectContaining({ quantity: '3' }),
+    )
+    expect(Number(balance.quantityReserved)).toBe(3)
+  })
+
+  it('returns a conflict instead of a successful null ID when other holds already cover demand', async () => {
+    const em = createEm()
+    const balance = makeBalance({ quantityOnHand: '10', quantityReserved: '0' })
+    const concurrentReservation = makeReservation({ id: 'other-reservation', quantity: '8' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryReservation) return null
+      if (entity === ProductInventoryProfile) return null
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryReservation) return [concurrentReservation]
+      if (entity === InventoryBalance) return [balance]
+      return []
+    })
+
+    const handler = commandRegistry.get('wms.inventory.reserve')
+    await expect(
+      handler!.execute!(makeReserveInput({ quantity: 5, requiredQuantity: 8 }), createCtx(em)),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'reservation_demand_already_covered' },
+    })
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(Number(balance.quantityReserved)).toBe(0)
+  })
+
   it('rejects sourceType "checkout" with 400 and writes nothing (A16)', async () => {
     const em = createEm()
     const reserveSpy = jest.spyOn(wmsReservationService, 'reserveInTransaction')
@@ -515,7 +617,7 @@ describe('wms inventory reserve command', () => {
       em,
       Warehouse,
       { id: WAREHOUSE_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null },
-      { lockMode: LockMode.PESSIMISTIC_WRITE },
+      { lockMode: LockMode.PESSIMISTIC_READ, refresh: true },
       { organizationId: ORG, tenantId: TENANT },
     )
     expect(findWithDecryption).not.toHaveBeenCalled()
@@ -625,6 +727,7 @@ describe('wms inventory allocate command', () => {
     const em = createEm()
     const reservation = makeReservation()
     const driftedBalance = makeBalance({ quantityReserved: '2' })
+    findWithDecryption.mockResolvedValue([{ id: LOCATION_A, type: 'bin' }])
 
     findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
       if (entity === InventoryReservation) return reservation
@@ -651,6 +754,61 @@ describe('wms inventory allocate command', () => {
     } satisfies Partial<CrudHttpError>)
 
     expect(driftedBalance.quantityReserved).toBe('2')
+  })
+
+  it.each([
+    { status: 'quarantine' },
+    { status: 'hold' },
+    { status: 'available', expiresAt: new Date('2020-01-01') },
+  ])('does not allocate any bucket when one lot is unavailable (%j)', async (unavailable) => {
+    const em = createEm()
+    const first = makeBalance({ lot: { id: LOT_A }, quantityReserved: '3' })
+    const last = makeBalance({ id: 'later', lot: { id: LOT_B }, quantityReserved: '2' })
+    const reservation = makeReservation({
+      metadata: {
+        allocatedBuckets: [
+          { balanceId: first.id, locationId: LOCATION_A, lotId: LOT_A, quantity: 3 },
+          { balanceId: last.id, locationId: LOCATION_A, lotId: LOT_B, quantity: 2 },
+        ],
+        allocationState: 'reserved',
+      },
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === WarehouseLocation) return [{ id: LOCATION_A, type: 'bin' }]
+      if (entity === InventoryLot) return [{ id: LOT_A, status: 'available' }, { id: LOT_B, ...unavailable }]
+      return []
+    })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: { id: string }) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) return where.id === first.id ? first : last
+      return null
+    })
+    const input = { organizationId: ORG, tenantId: TENANT, reservationId: RESERVATION_ID }
+    await expect(commandRegistry.get('wms.inventory.allocate')!.execute(input, createCtx(em)))
+      .rejects.toMatchObject({ status: 409, body: { error: 'invalid_tracking_state' } })
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em,
+      InventoryLot,
+      expect.objectContaining({ tenantId: TENANT, organizationId: ORG, catalogVariantId: VARIANT_ID }),
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_READ, refresh: true }),
+      { tenantId: TENANT, organizationId: ORG },
+    )
+    expect(first).toMatchObject({ quantityReserved: '3', quantityAllocated: '0' })
+    expect(last).toMatchObject({ quantityReserved: '2', quantityAllocated: '0' })
+    expect(reservation.metadata).toMatchObject({ allocationState: 'reserved' })
+    await commandRegistry.get('wms.inventory.release')!.execute({ ...input, reason: 'replace' }, createCtx(em))
+    expect(reservation.status).toBe('released')
+  })
+
+  it('rejects a location that became staging after reservation', async () => {
+    const em = createEm()
+    const reservation = makeReservation()
+    findOneWithDecryption.mockResolvedValue(reservation)
+    findWithDecryption.mockResolvedValue([{ id: LOCATION_A, type: 'staging' }])
+    const input = { organizationId: ORG, tenantId: TENANT, reservationId: RESERVATION_ID }
+    await expect(commandRegistry.get('wms.inventory.allocate')!.execute(input, createCtx(em)))
+      .rejects.toMatchObject({ status: 409, body: { error: 'invalid_tracking_state' } })
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('throws invalid_reservation_state when the reservation was already released and previously allocated', async () => {
@@ -1020,5 +1178,203 @@ describe('wms inventory release command', () => {
       expect.objectContaining({ balanceId: BALANCE_ID, field: 'quantityReserved' }),
       { tenantId: TENANT, organizationId: ORG },
     )
+  })
+
+  it('remembers each quantity release by operation and rejects changed retries', async () => {
+    const em = createEm()
+    const reservation = makeReservation()
+    const balance = makeBalance({ quantityReserved: '5' })
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    const release = (idempotencyKey: string, quantity = 2) => commandRegistry.get('wms.inventory.release')!.execute({
+      tenantId: TENANT,
+      organizationId: ORG,
+      reservationId: RESERVATION_ID,
+      quantity,
+      reason: 'sales.order.lines_changed',
+      metadata: { idempotencyKey },
+    }, createCtx(em))
+    await release('trim-1')
+    expect(Number(balance.quantityReserved)).toBe(3)
+    await release('trim-1')
+    expect(Number(balance.quantityReserved)).toBe(3)
+    await expect(release('trim-1', 1)).rejects.toMatchObject({ status: 409 })
+    await release('trim-2')
+    await release('trim-1')
+    expect(Number(balance.quantityReserved)).toBe(1)
+    expect(Number(reservation.quantity)).toBe(1)
+    expect(em.flush).toHaveBeenCalledTimes(2)
+  })
+
+  it('trims only the requested quantity off the newest bucket and keeps the reservation active', async () => {
+    const em = createEm()
+    const olderBalance = makeBalance({ id: 'balance-older', location: { id: LOCATION_A }, quantityReserved: '3' })
+    const newerBalance = makeBalance({ id: 'balance-newer', location: { id: LOCATION_B }, quantityReserved: '2' })
+    const reservation = makeReservation({
+      quantity: '5',
+      metadata: {
+        allocatedBuckets: [
+          { balanceId: 'balance-older', locationId: LOCATION_A, lotId: null, serialNumber: null, quantity: 3 },
+          { balanceId: 'balance-newer', locationId: LOCATION_B, lotId: null, serialNumber: null, quantity: 2 },
+        ],
+        allocationState: 'reserved',
+      },
+    })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === 'balance-older') return olderBalance
+        if (where?.id === 'balance-newer') return newerBalance
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.release')
+    const result = await handler!.execute!(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        reservationId: RESERVATION_ID,
+        reason: 'sales.order.lines_changed',
+        quantity: 1,
+        rejectIfAllocated: true,
+        performedBy: USER_ID,
+      },
+      createCtx(em),
+    )
+
+    expect(result).toMatchObject({ reservationId: RESERVATION_ID })
+    expect(reservation.status).toBe('active')
+    expect(reservation.quantity).toBe('4')
+    expect(Number(olderBalance.quantityReserved)).toBe(3)
+    expect(Number(newerBalance.quantityReserved)).toBe(1)
+    expect(reservation.metadata).toMatchObject({
+      allocatedBuckets: [
+        { balanceId: 'balance-older', locationId: LOCATION_A, lotId: null, serialNumber: null, quantity: 3 },
+        { balanceId: 'balance-newer', locationId: LOCATION_B, lotId: null, serialNumber: null, quantity: 1 },
+      ],
+    })
+    expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('rejects trimming an allocated reservation when the caller asks to reject on allocation', async () => {
+    const em = createEm()
+    const balance = makeBalance({ quantityReserved: '0', quantityAllocated: '5' })
+    const reservation = makeReservation({
+      metadata: {
+        allocatedBuckets: [
+          { balanceId: BALANCE_ID, locationId: LOCATION_A, lotId: null, serialNumber: null, quantity: 5 },
+        ],
+        allocationState: 'allocated',
+        allocatedAt: '2024-01-01T00:00:00.000Z',
+      },
+    })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.release')
+    await expect(
+      handler!.execute!(
+        {
+          organizationId: ORG,
+          tenantId: TENANT,
+          reservationId: RESERVATION_ID,
+          reason: 'sales.order.lines_changed',
+          quantity: 2,
+          rejectIfAllocated: true,
+          performedBy: USER_ID,
+        },
+        createCtx(em),
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'invalid_reservation_state' },
+    } satisfies Partial<CrudHttpError>)
+
+    expect(balance.quantityAllocated).toBe('5')
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('still allows releasing an allocated reservation when the caller does not ask to reject on allocation', async () => {
+    const em = createEm()
+    const balance = makeBalance({ quantityReserved: '0', quantityAllocated: '5' })
+    const reservation = makeReservation({
+      metadata: {
+        allocatedBuckets: [
+          { balanceId: BALANCE_ID, locationId: LOCATION_A, lotId: null, serialNumber: null, quantity: 5 },
+        ],
+        allocationState: 'allocated',
+        allocatedAt: '2024-01-01T00:00:00.000Z',
+      },
+    })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.release')
+    const result = await handler!.execute!(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        reservationId: RESERVATION_ID,
+        reason: 'manual_release',
+        performedBy: USER_ID,
+      },
+      createCtx(em),
+    )
+
+    expect(result).toMatchObject({ reservationId: RESERVATION_ID })
+    expect(reservation.status).toBe('released')
+    expect(Number(balance.quantityAllocated)).toBe(0)
+  })
+
+  it('rejects a release quantity greater than what the reservation holds', async () => {
+    const em = createEm()
+    const reservation = makeReservation({ quantity: '5' })
+    const balance = makeBalance({ quantityReserved: '5' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.release')
+    await expect(
+      handler!.execute!(
+        {
+          organizationId: ORG,
+          tenantId: TENANT,
+          reservationId: RESERVATION_ID,
+          reason: 'sales.order.lines_changed',
+          quantity: 9,
+          performedBy: USER_ID,
+        },
+        createCtx(em),
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      body: { error: 'invalid_release_quantity' },
+    } satisfies Partial<CrudHttpError>)
+
+    expect(balance.quantityReserved).toBe('5')
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

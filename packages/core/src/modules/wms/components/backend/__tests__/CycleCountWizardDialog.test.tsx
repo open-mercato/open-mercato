@@ -138,6 +138,7 @@ jest.mock('../inventoryMutationLoaders', () => {
     loadAssigneeOptions: jest.fn(async () => ({ options: [], canListUsers: true })),
     loadCatalogVariantOptions: jest.fn(async () => []),
     loadLotOptionsForBalanceLocation: jest.fn(async () => []),
+    loadInventoryProfileForVariant: jest.fn(async () => null),
     resolveWarehouseLabel: jest.fn(async () => null),
     resolveZoneLabel: jest.fn(async () => null),
     resolveLocationLabel: jest.fn(async () => null),

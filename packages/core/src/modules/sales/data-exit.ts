@@ -208,6 +208,18 @@ export const dataExit: DataExitModuleDeclaration = {
           'deleted_at',
         ],
       },
+      'sales:sales_document_creation_key': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'creation_key',
+          'document_kind',
+          'document_id',
+          'state',
+          'created_at',
+          'updated_at',
+        ],
+      },
       'sales:sales_payment_operation_key': {
         allowFields: [
           'id',
@@ -301,6 +313,8 @@ export const dataExit: DataExitModuleDeclaration = {
           'outstanding_amount',
           'totals_mode',
           'line_item_count',
+          'cancellation_transition_id',
+          'staff_notification_deferred',
           'custom_field_set_id',
           'channel_id',
           'channel_ref_id',

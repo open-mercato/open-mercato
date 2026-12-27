@@ -65,10 +65,19 @@ describe('security auth/login api interceptor', () => {
   const interceptor = interceptors.find((item) => item.id === 'security.auth.login.mfa-challenge')
 
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_SECURITY_SIGN_IN_ACTIVITY: 'true',
+      OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'false',
+    })
     process.env.JWT_SECRET = 'test-secret'
     delete process.env.OM_SECURITY_MFA_EMERGENCY_BYPASS
     jest.clearAllMocks()
     mockLoggerWarn.mockClear()
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
   })
 
   test('returns no-op when response is not a successful auth payload', async () => {
@@ -199,6 +208,7 @@ describe('security auth/login api interceptor', () => {
   })
 
   test('returns no-op when the account has no MFA methods configured', async () => {
+    process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS = 'true'
     if (!interceptor?.after) throw new Error('Expected security auth/login interceptor')
 
     const createChallenge = jest.fn(async () => {
@@ -323,6 +333,7 @@ describe('security auth/login api interceptor', () => {
   })
 
   test('records emergency bypass against the signed login attempt only', async () => {
+    process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS = 'true'
     if (!interceptor?.after) throw new Error('[internal] Expected security auth/login interceptor')
     process.env.OM_SECURITY_MFA_EMERGENCY_BYPASS = 'true'
     const identity = {
@@ -381,6 +392,7 @@ describe('security auth/login api interceptor', () => {
   })
 
   test('does not emit warning when bypass is disabled', async () => {
+    process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS = 'true'
     if (!interceptor?.after) throw new Error('Expected security auth/login interceptor')
 
     delete process.env.OM_SECURITY_MFA_EMERGENCY_BYPASS

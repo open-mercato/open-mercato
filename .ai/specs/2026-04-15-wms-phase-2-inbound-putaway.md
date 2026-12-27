@@ -284,7 +284,7 @@ Member routes:
   "qcStatus": "passed"
 }
 ```
-- QC-pass and QC-fail require absolute `targetReceivedQty` (optional `idempotencyKey` is an extra stabilizer; attempt keys always include absolute target so same key + higher target cannot reuse the first movement/putaway while advancing line qty; identical key+target retries after success must not double stock or audit qty).
+- Both QC outcomes require absolute `targetReceivedQty`. Clients may identify a batch with `idempotencyKey` and reuse that ID if a response is lost. Each line retains its last 32 committed IDs. A recorded ID always replays the original attempt, even if a retry sends a higher target. Use a new ID for a new batch.
 - Response:
 ```json
 {
@@ -292,10 +292,17 @@ Member routes:
   "movementIds": ["uuid"],
   "putawayTaskIds": ["uuid"],
   "receivedQty": 10,
+  "appliedQty": 10,
+  "attemptReplayed": false,
   "asnUpdatedAt": "2026-08-22T12:00:00.000Z"
 }
 ```
+- A zero `appliedQty` with `attemptReplayed: true` confirms that the identified batch previously committed. If both report no write and no replay, the receive dialog leaves the batch open for reconciliation.
 - Errors: `409 invalid_receipt_state`, `422 tracking_required`, `422 duplicate_serial`, `422 invalid_qc_transition`, `422 target_received_qty_required`
+
+#### Catalog variant labels
+
+- `GET /api/wms/catalog-variant-labels` uses `wms.view` and the session's tenant and organization. The pickers and detail pages read `id`, `sku`, `name`, and `is_active` with optional paginated search or an ID filter. Catalog prices keep their existing permissions.
 
 #### Complete ASN
 - `POST /api/wms/asns/:id/complete`
@@ -312,6 +319,7 @@ Member routes:
 - ACL: `wms.adjust_inventory` (HTTP floor); command allows `wms.manage_putaway` for any task, or adjust + task `assigned_to` equals actor
 - Request: `{ "confirmedQuantity": "5", "targetLocationId": "uuid" }`
 - Response: `{ "ok": true, "movementId": "uuid" }`
+- Completion rejects a conflicting task lot with `putaway_lot_mismatch`, fractional serial quantities with `invalid_putaway_quantity`, and moves over the locked destination's configured capacity with `location_capacity_exceeded`. A null capacity is unlimited. Replaying a posted move does not check capacity again.
 - Idempotent status-finish when putaway movement already exists does **not** re-emit `wms.putaway.completed`
 
 #### Soft-delete putaway
@@ -446,6 +454,7 @@ UX expectations:
 - New editable entities require `updated_at` / optimistic-lock headers per platform default.
 - Search/indexer: register ASN (and putaway tasks as needed) in `search.ts` with `checksumSource`.
 - Custom write routes follow existing WMS pattern (`executeWmsCustomPostRoute` / command bus + mutation guards).
+- `Migration20261203150000_wms` adds a nullable receipt attempt history column. Downgrading drops the history and preserves receiving lines and their recorded quantities. See the [WMS receipt retry upgrade note](../../upgrade-notes/unreleased/2026-12-18-wms-receipt-retry-and-variant-labels.md).
 - **create-app template:** `{ id: 'wms', from: '@open-mercato/core' }` is already present in both `apps/mercato/src/modules.ts` and `packages/create-app/template/src/modules.ts`. Do not treat residual `yarn template:sync` DIFF on `modules.ts` as WMS drift — remaining differences are intentional monorepo-only (`design_system`, enabled `channel_discord`, app `example` override probe).
 
 ## Implementation Plan
@@ -581,6 +590,12 @@ None.
 - See pre-implement analysis: `.ai/specs/analysis/ANALYSIS-2026-08-12-wms-phase-2-inbound-putaway.md`
 
 ## Changelog
+
+### 2026-12-18 (rev 50) — ASN receiving and putaway QA corrections
+
+- ASN receive serializes receipt of the same active serial across ASNs and publishes an explicit attempt replay result. After a conflict, the receive dialog refreshes the line quantity and reserves success feedback for a write or confirmed replay.
+- Putaway checks lot identity, whole serial units, and remaining destination capacity under the destination lock. Existing putaway and receiving regressions cover successful moves, rejected moves, and retries.
+- `TC-WMS-P2-INT-10` covers label access and concurrent serial receipt and putaway. The ASN label UI test checks that WMS viewers see SKU and location labels. The PostgreSQL migration test checks upgrade, rollback, and reapply over an existing line.
 
 ### 2026-12-15 (rev 49) — Planned staging validation ([#12647](https://github.com/open-mercato/open-mercato/pull/12647))
 - Validate staging on ASN and receiving-line writes, warehouse reassignment, and undo. The Create ASN form clears stale selections on a warehouse switch and shows validation at each affected line.

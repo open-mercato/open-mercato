@@ -38,6 +38,23 @@ const logger = createLogger('promotions').child({ component: 'code-service' })
 
 export type PromotionsCodeScope = { tenantId: string; organizationId: string }
 
+export type PromotionsCodeSearchScope = {
+  tenantId: string
+  organizationId?: string | null
+  organizationIds?: readonly string[] | null
+}
+
+export type MatchedGeneratedCodeInfo = {
+  id: string
+  codeId: string
+  code: string
+  active: boolean
+}
+
+export function normalizeCodeString(codeString: string): string {
+  return codeString.trim().toUpperCase()
+}
+
 // §Data Models (rev C7/D-R4-8): `created_at + 24h`, extended on `extendReservation`.
 const CODE_RESERVATION_TTL_MS = 24 * 60 * 60 * 1000
 
@@ -87,12 +104,22 @@ export async function resolveCodeByString(
   codeString: string,
   scope: PromotionsCodeScope,
 ): Promise<ResolvedCode | null> {
+  return resolveCodeIdentity(em, codeString, scope, false)
+}
+
+async function resolveCodeIdentity(
+  em: EntityManager,
+  codeString: string,
+  scope: PromotionsCodeScope,
+  includeDeletedParent: boolean,
+): Promise<ResolvedCode | null> {
   // QA F9 (Low/UX, confirmed live): `Code.code`/`GeneratedCode.code` are stored
   // upper-cased (`data/validators.ts`'s `codeBaseShape`) — normalize the presented string
   // the same way so a buyer typing `summer10` resolves the same row as a stored
   // `SUMMER10`. Every caller (reserve/release/use/validate) funnels through this one
   // function, so this single normalization closes the gap for all of them.
-  const normalizedCodeString = codeString.trim().toUpperCase()
+  const normalizedCodeString = normalizeCodeString(codeString)
+  if (!normalizedCodeString) return null
   const staticCode = await em.findOne(Code, {
     code: normalizedCodeString,
     tenantId: scope.tenantId,
@@ -114,11 +141,81 @@ export async function resolveCodeByString(
     id: generatedCode.codeId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-    deletedAt: null,
+    ...(includeDeletedParent ? {} : { deletedAt: null }),
   })
   if (!parentCode) return null
 
   return { code: parentCode, type: 'dynamic', generatedCode }
+}
+
+/**
+ * Resolves exact generated-code matches for admin list search within the caller's
+ * tenant and organization scope (single org, multi-org "All organizations", superadmin
+ * "All organizations", or explicitly empty scope which fails closed to `[]`).
+ * Uses `resolveCodeByString` directly for single-org lookups and the exact same
+ * normalization + non-deleted parent check for multi-org/all-org scopes.
+ */
+export async function resolveGeneratedCodesForSearch(
+  em: EntityManager,
+  codeString: string,
+  scope: PromotionsCodeSearchScope,
+): Promise<MatchedGeneratedCodeInfo[]> {
+  const normalizedCodeString = normalizeCodeString(codeString)
+  if (!normalizedCodeString) return []
+  if (Array.isArray(scope.organizationIds) && scope.organizationIds.length === 0) return []
+
+  if (scope.organizationId) {
+    if (Array.isArray(scope.organizationIds) && !scope.organizationIds.includes(scope.organizationId)) {
+      return []
+    }
+    const resolved = await resolveCodeByString(em, normalizedCodeString, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    if (resolved?.type !== 'dynamic' || !resolved.generatedCode) return []
+    return [
+      {
+        id: resolved.generatedCode.id,
+        codeId: resolved.code.id,
+        code: resolved.generatedCode.code,
+        active: resolved.generatedCode.active,
+      },
+    ]
+  }
+
+  const where: Record<string, unknown> = {
+    code: normalizedCodeString,
+    tenantId: scope.tenantId,
+  }
+  if (Array.isArray(scope.organizationIds)) {
+    where.organizationId = { $in: [...scope.organizationIds] }
+  }
+  const generatedCodes = await em.find(GeneratedCode, where)
+  if (generatedCodes.length === 0) return []
+
+  const parentIds = Array.from(new Set(generatedCodes.map((row) => row.codeId)))
+  const parentWhere: Record<string, unknown> = {
+    id: { $in: parentIds },
+    tenantId: scope.tenantId,
+    deletedAt: null,
+  }
+  if (Array.isArray(scope.organizationIds)) {
+    parentWhere.organizationId = { $in: [...scope.organizationIds] }
+  }
+  const parents = await em.find(Code, parentWhere)
+  const parentById = new Map(parents.map((parent) => [parent.id, parent]))
+
+  return generatedCodes
+    .filter((row) => {
+      const parent = parentById.get(row.codeId)
+      return parent != null && parent.organizationId === row.organizationId
+    })
+    .map((row) => ({
+      id: row.id,
+      codeId: row.codeId,
+      code: row.code,
+      active: row.active,
+    }))
 }
 
 function hasGlobalUseHeadroom(code: Code, used: number): boolean {
@@ -417,13 +514,13 @@ export class PromotionCodeService {
    *
    * Idempotent on retry (C14 hardening): checkout's `recover-stuck-submits` worker
    * resumes a crashed submit by re-calling `continueOrderOutcome` from scratch, which
-   * re-invokes this method with the SAME `(codeId, cartId, orderId)` for a use that may
+   * re-invokes this method with the SAME `(codeId, generatedCodeId, cartId, orderId)` for a use that may
    * already have committed in a prior, crashed attempt. Without a guard, a retry would
    * either double-consume a code with remaining global uses, or — for an exhausted/
    * single-use code — fail eligibility on the SECOND call and wrongly cancel an otherwise
    * already-redeemed, valid order (the exact C14 compensation-correctness failure this
    * hardening pass exists to close). A pre-existing, non-reverted `CodeUsage` for this
-   * exact `(codeId, cartId, orderId)` tuple proves the use already landed durably in an
+   * exact `(codeId, generatedCodeId, cartId, orderId)` tuple proves the use already landed durably in an
    * earlier, committed transaction — that case short-circuits before any lock, re-eval or
    * counter increment, returning the same `{ ok: true }` the original call returned.
    *
@@ -433,7 +530,17 @@ export class PromotionCodeService {
    * ledger and the counter untouched.
    */
   async useCode(em: EntityManager, input: UseCodeInput, scope: PromotionsCodeScope): Promise<CodeUseResult> {
+    const resolvedVoucher = input.type === 'dynamic'
+      ? await resolveCodeIdentity(em, input.codeString, scope, true)
+      : null
+    if (input.type === 'dynamic' && (
+      resolvedVoucher?.type !== 'dynamic'
+      || resolvedVoucher.code.id !== input.codeId
+      || !resolvedVoucher.generatedCode
+    )) throw codeInvalidError()
+    const generatedCodeId = resolvedVoucher?.generatedCode?.id ?? null
     const priorUsage = await em.findOne(CodeUsage, {
+      generatedCodeId,
       codeId: input.codeId,
       cartId: input.cartId,
       orderId: input.orderId ?? null,
@@ -465,11 +572,12 @@ export class PromotionCodeService {
           // Re-check the idempotency lookup now that the `Code` row's PESSIMISTIC_WRITE
           // lock serializes concurrent `useCode` calls for this code: a concurrent retry
           // (the C14 crashed-submit-resume scenario this method's own class-level comment
-          // documents) could have committed the SAME `(codeId, cartId, orderId)` usage
+          // documents) could have committed the SAME `(codeId, generatedCodeId, cartId, orderId)` usage
           // between the fast-path check above and this lock being granted. Without this
           // re-check, both callers would pass the unlocked check, then both create a
           // CodeUsage row and double-increment `code.used` for what is really one use.
           const racedUsage = await em.findOne(CodeUsage, {
+            generatedCodeId,
             codeId: input.codeId,
             cartId: input.cartId,
             orderId: input.orderId ?? null,
@@ -492,7 +600,7 @@ export class PromotionCodeService {
               GeneratedCode,
               {
                 codeId: code.id,
-                code: input.codeString.trim().toUpperCase(),
+                code: normalizeCodeString(input.codeString),
                 tenantId: scope.tenantId,
                 organizationId: scope.organizationId,
               },

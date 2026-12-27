@@ -25,7 +25,7 @@ import {
   type Gauge,
   type MetricOptions,
 } from '@opentelemetry/api'
-import { W3CTraceContextPropagator } from '@opentelemetry/core'
+import { W3CTraceContextPropagator, suppressTracing } from '@opentelemetry/core'
 import { logs, SeverityNumber } from '@opentelemetry/api-logs'
 import { NodeSDK } from '@opentelemetry/sdk-node'
 import type { Instrumentation } from '@opentelemetry/instrumentation'
@@ -364,6 +364,10 @@ export class OtlpProvider implements TelemetryProvider {
     return tracer.startActiveSpan(name, toOtelSpanOptions(options), (otelSpan) =>
       runSpan(new OtelSpan(otelSpan), fn),
     )
+  }
+
+  withTracingSuppressed<T>(fn: () => T): T {
+    return context.with(suppressTracing(context.active()), fn)
   }
 
   activeSpan(): Span | undefined {

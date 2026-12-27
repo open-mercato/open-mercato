@@ -10,6 +10,8 @@ import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { localizeSecurityApiBody } from '../../i18n'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { currentPasswordRateLimit } from '@open-mercato/shared/lib/auth/currentPasswordRateLimit'
+import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 
 const logger = createLogger('security').child({ component: 'profile-password' })
 
@@ -65,11 +67,16 @@ export async function PUT(req: Request) {
 
   try {
     const container = await createRequestContainer()
+    const passwordLimit = currentPasswordRateLimit(container, 'staff', auth, translate)
+    const blocked = await passwordLimit.check()
+    if (blocked) return blocked
+
     const commandBus = container.resolve<CommandBus>('commandBus')
     await commandBus.execute('security.password.change', {
       input: parsed.data,
       ctx: buildCommandContext(container, auth, req),
     })
+    await passwordLimit.reset()
     return NextResponse.json({ ok: true })
   } catch (error) {
     if (error instanceof CrudHttpError) {
@@ -103,6 +110,8 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid payload or password validation error', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 429, description: 'Current password verification rate limit exceeded', schema: rateLimitErrorSchema },
+        { status: 503, description: 'Rate limiter unavailable', schema: securityErrorSchema },
       ],
     },
   },

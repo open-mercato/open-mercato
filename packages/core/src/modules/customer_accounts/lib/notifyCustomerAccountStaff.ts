@@ -7,6 +7,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerUser } from '../data/entities'
 import { notificationTypes } from '../notifications'
+import { DOMAIN_OWNERSHIP_UNVERIFIED } from './domainMappingLifecycle'
 import { arePortalNotificationsAvailable } from './portalNotificationsAvailability'
 
 const logger = createLogger('customer_accounts').child({ component: 'staff-notifications' })
@@ -59,7 +60,7 @@ export async function notifyCustomerAccountStaff(
       groupKey: id,
       linkHref: resolveNotificationActionHref(typeDefinition.linkHref, encodeURIComponent(id)),
       bodyVariables: type === 'customer_accounts.domain_mapping.dns_failed'
-        ? { reason: typeof reason === 'string' ? reason : '' }
+        ? { reason: typeof reason === 'string' && reason !== DOMAIN_OWNERSHIP_UNVERIFIED ? reason : '' }
         : undefined,
     })
     const notificationService = resolveNotificationService(ctx.container ?? ctx)

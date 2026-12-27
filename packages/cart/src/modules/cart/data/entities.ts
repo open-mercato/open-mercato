@@ -48,6 +48,8 @@ export type CartMergeOutcomeEntry = {
 @Index({ name: 'carts_tenant_status_expires_idx', properties: ['tenantId', 'status', 'expiresAt'] })
 @Index({ name: 'carts_tenant_status_activity_idx', properties: ['tenantId', 'status', 'lastActivityAt'] })
 @Index({ name: 'carts_tenant_status_resolved_idx', properties: ['tenantId', 'status', 'resolvedAt'] })
+@Index({ name: 'carts_tenant_status_grand_total_idx', properties: ['tenantId', 'status', 'grandTotalGrossAmount'] })
+@Index({ name: 'carts_tenant_org_kind_activity_idx', properties: ['tenantId', 'organizationId', 'kind', 'lastActivityAt'] })
 @Index({
   // Partial index backing "what has been proposed to this buyer and is still live"
   // (§4.1) — only proposal carts carry a non-null proposed_to_cart_id in the first place,
@@ -73,6 +75,7 @@ export class Cart {
     | 'promotionEffects'
     | 'requiresApproval'
     | 'approvalId'
+    | 'awaitingApprovalSince'
     | 'note'
     | 'metadata'
     | 'mergedIntoCartId'
@@ -85,6 +88,7 @@ export class Cart {
     | 'convertedCheckoutAttempt'
     | 'convertedDocumentId'
     | 'convertedDocumentKind'
+    | 'grandTotalGrossAmount'
     | 'resolvedAt'
     | 'createdAt'
     | 'updatedAt'
@@ -122,8 +126,8 @@ export class Cart {
   // (`set null`, which Postgres would reject anyway the moment it tried to null this
   // column on a row where kind = 'proposal', since that violates the CHECK constraint —
   // but as a confusing cross-table CHECK failure rather than a direct FK error). Carts
-  // are never hard-deleted except by the 90-day purge sweeper (§12), which already
-  // excludes carts a live proposal still points at, so this constraint never actually
+  // are never hard-deleted except by the 90-day purge sweeper (§12), which skips every
+  // cart another cart's `proposedToCartId` still references, so this constraint never
   // fires in practice.
   @ManyToOne(() => Cart, { fieldName: 'proposed_to_cart_id', nullable: true, mapToPk: true, deleteRule: 'restrict' })
   proposedToCartId?: string | null
@@ -185,6 +189,19 @@ export class Cart {
   @Property({ name: 'totals_computed_at', type: Date })
   totalsComputedAt!: Date
 
+  // Read-only sort projection of `totals` for the admin list (§4.1, §10.2), computed by
+  // Postgres from the exact key first. Unbounded `numeric`, so no total overflows a cart write.
+  // Its currency is `currency_code`; no code writes it or computes with it.
+  @Property({
+    name: 'grand_total_gross_amount',
+    type: 'string',
+    columnType: 'numeric',
+    nullable: true,
+    generated: (cols) =>
+      `(coalesce(${cols.totals}->>'grandTotalGrossAmountExact', ${cols.totals}->>'grandTotalGrossAmount')::numeric) stored`,
+  })
+  grandTotalGrossAmount?: string | null
+
   @Property({ name: 'promotion_effects', type: 'jsonb', nullable: true })
   promotionEffects?: unknown
 
@@ -194,6 +211,11 @@ export class Cart {
   /** `customer_groups.CustomerPurchaseApproval.id` (not yet a real entity in this repo). */
   @Property({ name: 'approval_id', type: 'uuid', nullable: true })
   approvalId?: string | null
+
+  // §4.1/§9a.5: set when the buyer requests approval, cleared by the decision subscribers and
+  // the lifecycle withdrawals; `mark-abandoned-carts` skips the basket while it is fresh.
+  @Property({ name: 'awaiting_approval_since', type: Date, nullable: true })
+  awaitingApprovalSince?: Date | null
 
   // Buyer-supplied free text; encrypted at rest alongside email.
   @Property({ name: 'note', type: 'text', nullable: true })

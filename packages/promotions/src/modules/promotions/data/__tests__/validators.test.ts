@@ -21,6 +21,9 @@ import {
   ruleInputSchemaFull,
   PROMOTIONS_HIDDEN_RULE_TYPES,
   PROMOTIONS_HIDDEN_BENEFIT_TYPES,
+  MAX_EVALUATE_ITEM_QUANTITY,
+  evaluateItemSchema,
+  evaluateInputSchema,
 } from '../validators'
 
 const PROMOTION_ID = '11111111-1111-4111-8111-111111111111'
@@ -444,4 +447,48 @@ describe('delivery_method rule and delivery_discount benefit on the write path',
     expect(guard(['USD'], fixed)).toBe(true)
     expect(guard([], percentage)).toBe(true)
   })
+})
+
+describe('evaluateItemSchema quantity ceiling (#13921)', () => {
+  const baseItem = {
+    lineId: 'line-1',
+    productId: PROMOTION_ID,
+    variantId: null,
+    unitPriceNet: '10.00',
+    unitPriceGross: '12.30',
+    priceIsPromotional: false,
+  }
+
+  it.each(['0', '1', '10,5', '999999999999', MAX_EVALUATE_ITEM_QUANTITY])(
+    'accepts valid evaluate item quantity %s',
+    (quantity) => {
+      const result = evaluateItemSchema.safeParse({ ...baseItem, quantity })
+      expect(result.success).toBe(true)
+    },
+  )
+
+  it.each(['1000000000000', '999999999999.99991', '9'.repeat(100), '-1'])(
+    'rejects evaluate item quantity above the ceiling or negative (%s)',
+    (quantity) => {
+      const itemResult = evaluateItemSchema.safeParse({ ...baseItem, quantity })
+      expect(itemResult.success).toBe(false)
+      if (!itemResult.success) {
+        expect(itemResult.error.issues.some((issue) => issue.path[0] === 'quantity')).toBe(true)
+      }
+
+      const payloadResult = evaluateInputSchema.safeParse({
+        items: [{ ...baseItem, quantity }],
+        currency: 'USD',
+        evaluatedAt: '2026-06-15T00:00:00.000Z',
+        buyer: { customerId: null, customerIds: [], customerGroupIds: [] },
+        customerOrderCount: null,
+        cartWeight: null,
+        codes: [],
+      })
+      expect(payloadResult.success).toBe(false)
+      if (!payloadResult.success) {
+        expect(payloadResult.error.issues.some((issue) => issue.path.join('.') === 'items.0.quantity')).toBe(true)
+      }
+    },
+  )
 })

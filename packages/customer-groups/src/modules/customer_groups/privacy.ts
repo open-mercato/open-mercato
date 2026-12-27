@@ -22,7 +22,7 @@ export const privacy: PrivacyModuleDeclaration = {
       id: 'customer_groups.memberships',
       retentionPolicy: {
         mode: 'controller_managed',
-        reason: 'Membership records follow the controller’s eligibility and customer relationship needs.',
+        reason: 'Membership records follow the controller’s eligibility and customer relationship needs. The audit log retains command replay data under its own retention policy.',
       },
       subjectKinds: ['customers:person', 'auth:user'],
       identifierKinds: ['person_id', 'user_id'],
@@ -38,11 +38,11 @@ export const privacy: PrivacyModuleDeclaration = {
       id: 'customer_groups.purchase_approvals',
       retentionPolicy: {
         mode: 'controller_managed',
-        reason: 'Cart and checkout reference retained commercial approval records. Subject erasure clears the subject’s decision notes.',
+        reason: 'Cart and checkout reference retained commercial approval records. Subject erasure clears the subject’s decision notes and deletes the e-mail delivery rows of a portal user.',
       },
       subjectKinds: ['customer_accounts:user', 'auth:user'],
       identifierKinds: ['portal_user_id', 'user_id'],
-      tables: ['customer_purchase_approvals'],
+      tables: ['customer_purchase_approvals', 'customer_purchase_approval_email_deliveries'],
       handler: 'customerPurchaseApprovalPrivacyHandler',
       eraseMode: 'anonymize',
       erasePhase: 'dependant',

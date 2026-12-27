@@ -161,7 +161,7 @@ export function attachmentParentCacheRecordId(entityId: string, recordId: string
 export function mapAttachmentActionToParentAction(
   action: AttachmentAccessAction,
 ): AttachmentParentEntityAction {
-  return action === 'delete' || action === 'reassign' ? 'manage' : 'view'
+  return action === 'delete' || action === 'reassign' || action === 'create' ? 'manage' : 'view'
 }
 
 function checkRuleFeatures(

@@ -280,5 +280,41 @@ describe('/api/auth/session/refresh', () => {
       expect(response.headers.get('location')).toBe('https://demo.openmercato.com/backend')
       expect(signJwt).toHaveBeenCalledTimes(1)
     })
+
+    it('rejects refresh when duplicate session_token or auth_token cookies are sent', async () => {
+      const dupSession = await GET(new Request('https://demo.openmercato.com/api/auth/session/refresh?redirect=%2Fbackend', {
+        headers: { cookie: 'session_token=attacker; session_token=victim' },
+      }))
+      expect(dupSession.headers.get('location')).toBe('https://demo.openmercato.com/login?redirect=%2Fbackend')
+      expect(refreshFromSessionToken).not.toHaveBeenCalled()
+
+      const dupAuth = await GET(new Request('https://demo.openmercato.com/api/auth/session/refresh?redirect=%2Fbackend', {
+        headers: { cookie: 'session_token=refresh-token; auth_token=a; auth_token=b' },
+      }))
+      expect(dupAuth.headers.get('location')).toBe('https://demo.openmercato.com/login?redirect=%2Fbackend')
+      expect(refreshFromSessionToken).not.toHaveBeenCalled()
+    })
+
+    it('reads __Host-session_token and sets __Host-auth_token with Secure when OM_SESSION_COOKIE_PREFIX=__Host-', async () => {
+      const prev = process.env.OM_SESSION_COOKIE_PREFIX
+      process.env.OM_SESSION_COOKIE_PREFIX = '__Host-'
+      refreshFromSessionToken.mockResolvedValue({
+        user: { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1', email: 'admin@acme.com' },
+        roles: ['admin'],
+      })
+      try {
+        const response = await GET(new Request('https://demo.openmercato.com/api/auth/session/refresh?redirect=%2Fbackend', {
+          headers: { cookie: 'session_token=tossed; __Host-session_token=legit-refresh' },
+        }))
+        expect(response.headers.get('location')).toBe('https://demo.openmercato.com/backend')
+        expect(refreshFromSessionToken).toHaveBeenCalledWith('legit-refresh')
+        const authCookie = response.headers.getSetCookie().find((entry) => entry.startsWith('__Host-auth_token='))
+        expect(authCookie).toContain('Secure')
+        expect(authCookie).toContain('Path=/')
+      } finally {
+        if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
+        else process.env.OM_SESSION_COOKIE_PREFIX = prev
+      }
+    })
   })
 })

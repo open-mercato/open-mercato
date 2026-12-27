@@ -48,6 +48,7 @@ function buildHarness() {
   )
   const container = {
     resolve: (name: string): unknown => {
+      if (name === 'notificationService') return undefined
       if (name === 'em') return em
       if (name === 'eventBus') return { emit: jest.fn().mockResolvedValue(undefined) }
       if (name === 'rbacService') return { filterUsersByOrganizationFeatures }
@@ -55,7 +56,7 @@ function buildHarness() {
     },
   }
   const created = () => em.create.mock.calls.map(([, data]) => data as Record<string, unknown>)
-  return { container, created, filterUsersByOrganizationFeatures }
+  return { container, created, em, filterUsersByOrganizationFeatures }
 }
 
 beforeEach(() => {
@@ -100,7 +101,7 @@ describe('createUsageReinstateBlockedNotification', () => {
     expect(created().map((row) => row.recipientUserId)).toEqual(['user-same-org'])
   })
 
-  it('links the cancelled notification to the order and groups it per order and outcome', async () => {
+  it('links the cancelled notification to the order and groups it per order', async () => {
     const { container, created } = buildHarness()
 
     await createUsageReinstateBlockedNotification(container, {
@@ -122,14 +123,14 @@ describe('createUsageReinstateBlockedNotification', () => {
         sourceEntityType: 'sales:sales_order',
         sourceEntityId: ORDER_ID,
         linkHref: `/backend/sales/orders/${ORDER_ID}`,
-        groupKey: `promotions.usage.reinstate_blocked:${ORDER_ID}:cancelled`,
+        groupKey: `promotions.usage.reinstate_blocked:${ORDER_ID}`,
         tenantId: TENANT,
         organizationId: ORG,
       }),
     )
   })
 
-  it('uses the not-cancelled body and group when the order stays live', async () => {
+  it('uses the not-cancelled body and the same per-order group when the order stays live', async () => {
     const { container, created } = buildHarness()
 
     await createUsageReinstateBlockedNotification(container, {
@@ -142,7 +143,35 @@ describe('createUsageReinstateBlockedNotification', () => {
     expect(created()[0]).toEqual(
       expect.objectContaining({
         bodyKey: 'promotions.notifications.usageReinstateBlocked.bodyNotCancelled',
-        groupKey: `promotions.usage.reinstate_blocked:${ORDER_ID}:not_cancelled`,
+        groupKey: `promotions.usage.reinstate_blocked:${ORDER_ID}`,
+      }),
+    )
+  })
+
+  it('uses one group per order for both outcomes, so a later outcome replaces the earlier one', async () => {
+    const { container, created, em } = buildHarness()
+    em.findOne.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
+      created().find((row) => row.recipientUserId === where.recipientUserId && row.groupKey === where.groupKey) ?? null,
+    )
+    const scope = { tenantId: TENANT, organizationId: ORG, orderId: ORDER_ID }
+
+    await createUsageReinstateBlockedNotification(container, { ...scope, outcome: 'not_cancelled' })
+    const [first] = created()
+    first.status = 'read'
+    await createUsageReinstateBlockedNotification(container, { ...scope, outcome: 'cancelled' })
+
+    expect(em.findOne).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ groupKey: `promotions.usage.reinstate_blocked:${ORDER_ID}`, type: 'promotions.usage.reinstate_blocked' }),
+      expect.anything(),
+    )
+    expect(created()).toHaveLength(1)
+    expect(first).toEqual(
+      expect.objectContaining({
+        groupKey: `promotions.usage.reinstate_blocked:${ORDER_ID}`,
+        bodyKey: 'promotions.notifications.usageReinstateBlocked.bodyCancelled',
+        body: 'promotions.notifications.usageReinstateBlocked.bodyCancelled',
+        status: 'unread',
       }),
     )
   })

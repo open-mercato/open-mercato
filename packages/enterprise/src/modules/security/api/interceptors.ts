@@ -1,6 +1,8 @@
 import type { ApiInterceptor } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { resolveVerifiedDeviceId } from '@open-mercato/core/modules/auth/lib/deviceCookie'
 import { verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { z } from 'zod'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveMfaEnrollmentRedirect } from '../lib/enforcement-redirect'
@@ -27,7 +29,7 @@ function readStaffLoginIdentity(token: string): StaffSessionIdentity | null {
 const signInIdentitySchema = z.object({ tenantId: z.string().uuid(), userId: z.string().uuid(), attemptId: z.string().uuid() })
 
 function readSignInIdentity(identity: StaffSessionIdentity): SignInMfaIdentity | undefined {
-  if (!readSignInActivityConfig().enabled) return undefined
+  if (!readSignInActivityConfig().enabled || parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) !== true) return undefined
   const parsed = signInIdentitySchema.safeParse({
     tenantId: identity.tenantId, userId: identity.subject, attemptId: identity.sessionId,
   })
@@ -54,7 +56,7 @@ export const interceptors: ApiInterceptor[] = [
     targetRoute: 'auth/login',
     methods: ['POST'],
     priority: 50,
-    async after(_request, response, context) {
+    async after(request, response, context) {
       if (response.statusCode !== 200) return {}
       if (response.body.ok !== true || response.body.mfa_required === true) return {}
       if (typeof response.body.token !== 'string' || response.body.token.length === 0) return {}
@@ -69,7 +71,13 @@ export const interceptors: ApiInterceptor[] = [
       const admission = await resolveLoginMfaAdmission(
         context.container as { resolve: (name: string) => unknown },
         identity,
-        { source: 'auth/login', signIn },
+        {
+          source: 'auth/login',
+          signIn,
+          ...(request.headers.cookie ? {
+            existingDeviceId: resolveVerifiedDeviceId({ headers: new Headers({ cookie: request.headers.cookie }) }) ?? undefined,
+          } : {}),
+        },
       )
       if (admission.status !== 'challenge') {
         await recordNoChallenge(context.em, signIn, admission.status)

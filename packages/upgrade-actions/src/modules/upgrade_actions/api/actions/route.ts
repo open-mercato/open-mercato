@@ -2,15 +2,20 @@ import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { findUpgradeAction } from '../../lib/upgrade-actions'
+import { resolveUpgradeActionScope } from '../../lib/upgrade-action-catalog'
 import {
   executeUpgradeAction,
   getCurrentVersion,
   isUpgradeActionsEnabled,
   listPendingUpgradeActions,
+  UpgradeActionError,
   UpgradeActionPostCommitError,
 } from '../../services/upgradeActionsService'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -38,10 +43,14 @@ type Scope = { tenantId: string; organizationId: string }
 async function resolveScope(
   req: Request,
   translate: (key: string, fallback?: string) => string,
-): Promise<{ scope: Scope | null; container: Awaited<ReturnType<typeof createRequestContainer>> | null; error?: Response }> {
+): Promise<{
+  scope: Scope
+  auth: NonNullable<AuthContext>
+  container: Awaited<ReturnType<typeof createRequestContainer>>
+} | { error: Response }> {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
-    return { scope: null, container: null, error: Response.json({ error: 'Unauthorized' }, { status: 401 }) }
+    return { error: Response.json({ error: 'Unauthorized' }, { status: 401 }) }
   }
   const container = await createRequestContainer()
   const featureContext = await resolveFeatureCheckContext({ container, auth, request: req })
@@ -52,12 +61,36 @@ async function resolveScope(
       'upgrades.scopeRequired',
       'Select an organization and tenant to apply this upgrade.'
     )
-    return { scope: null, container, error: Response.json({ error: message }, { status: 400 }) }
+    return { error: Response.json({ error: message }, { status: 400 }) }
   }
   return {
     scope: { tenantId, organizationId },
+    auth,
     container,
   }
+}
+
+async function hasTenantWideUpgradeAuthority(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: AuthContext | null,
+  tenantId: string,
+): Promise<boolean> {
+  if (!auth?.sub) return false
+  const rbac = tryResolve<RbacService>(container, 'rbacService')
+  if (!rbac || typeof rbac.resolveFeatureOrganizationAccess !== 'function') return false
+  const access = await rbac.resolveFeatureOrganizationAccess(auth.sub, ['configs.manage'], { tenantId })
+  return access.unrestricted === true
+}
+
+function tenantScopeRequiredResponse(translate: (key: string, fallback?: string) => string): Response {
+  const message = translate(
+    'upgrades.tenantScopeRequired',
+    'Tenant-wide configuration authority is required to apply this upgrade action.',
+  )
+  return Response.json(
+    { error: message, code: 'UPGRADE_ACTION_TENANT_SCOPE_REQUIRED' },
+    { status: 403 },
+  )
 }
 
 export async function GET(req: Request) {
@@ -66,14 +99,21 @@ export async function GET(req: Request) {
   }
   const { translate } = await resolveTranslations()
   const scopeResult = await resolveScope(req, translate)
-  if (!scopeResult.scope) return scopeResult.error!
+  if ('error' in scopeResult) return scopeResult.error
 
-  const container = scopeResult.container ?? (await createRequestContainer())
+  const { container } = scopeResult
   const em = container.resolve<EntityManager>('em')
   const version = getCurrentVersion()
   try {
     const actions = await listPendingUpgradeActions(em, { ...scopeResult.scope, version })
-    const nextAction = actions[0]
+    const hasTenantScopedAction = actions.some((action) => resolveUpgradeActionScope(action) === 'tenant')
+    const allowTenantWide = hasTenantScopedAction
+      ? await hasTenantWideUpgradeAuthority(container, scopeResult.auth, scopeResult.scope.tenantId)
+      : false
+    const eligibleActions = allowTenantWide
+      ? actions
+      : actions.filter((action) => resolveUpgradeActionScope(action) !== 'tenant')
+    const nextAction = eligibleActions[0]
     const payload = nextAction
       ? [{
         id: nextAction.id,
@@ -109,7 +149,7 @@ export async function POST(req: Request) {
   }
   const { translate } = await resolveTranslations()
   const scopeResult = await resolveScope(req, translate)
-  if (!scopeResult.scope) return scopeResult.error!
+  if ('error' in scopeResult) return scopeResult.error
 
   let parsedBody: unknown
   try {
@@ -122,15 +162,25 @@ export async function POST(req: Request) {
     return Response.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const container = scopeResult.container ?? (await createRequestContainer())
+  const { container } = scopeResult
   const version = getCurrentVersion()
 
   try {
+    const definition = findUpgradeAction(parsed.data.actionId, version)
+    const requiresTenantWide = definition ? resolveUpgradeActionScope(definition) === 'tenant' : false
+    const allowTenantWide = requiresTenantWide
+      ? await hasTenantWideUpgradeAuthority(container, scopeResult.auth, scopeResult.scope.tenantId)
+      : false
+    if (requiresTenantWide && !allowTenantWide) {
+      return tenantScopeRequiredResponse(translate)
+    }
+
     const result = await executeUpgradeAction(container, {
       actionId: parsed.data.actionId,
       tenantId: scopeResult.scope.tenantId,
       organizationId: scopeResult.scope.organizationId,
       version,
+      allowTenantWide,
     })
     const successMessage = translate(
       result.action.successKey,
@@ -142,6 +192,9 @@ export async function POST(req: Request) {
       version,
     })
   } catch (error) {
+    if (error instanceof UpgradeActionError && error.code === 'UPGRADE_ACTION_TENANT_SCOPE_REQUIRED') {
+      return tenantScopeRequiredResponse(translate)
+    }
     if (error instanceof UpgradeActionPostCommitError) {
       logger.error('upgrade action committed but a post-commit step failed', { component: 'upgrade-actions', actionId: error.action.id, err: error.failures[0] })
       return Response.json({
@@ -193,7 +246,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid request body or missing context', schema: configErrorSchema },
         { status: 401, description: 'Unauthorized', schema: configErrorSchema },
-        { status: 403, description: 'Upgrade actions are disabled', schema: configErrorSchema },
+        { status: 403, description: 'Upgrade actions are disabled or require tenant-wide authority', schema: configErrorSchema },
         { status: 500, description: 'Failed to execute upgrade action', schema: configErrorSchema },
       ],
     },

@@ -14,6 +14,7 @@ import {
 import { resolveStorefrontPrices } from '../storefrontPricing'
 import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import type { RowAccessDecision } from '@open-mercato/shared/lib/access/types'
+import { CATALOG_PRODUCT_FILTER_JOINS } from '@open-mercato/core/modules/catalog/lib/productFilters'
 import { buildStorefrontProductFilterClause } from '../storefrontProducts'
 import {
   readStorefrontSearchBackendPreference,
@@ -601,6 +602,7 @@ describe('suggestStorefrontSearch — one response shape for every backend (§8.
     await suggest(makeContainer(), makeContext(), 'boot')
     expect(counters.engine).toBe(2)
     expect(engineCalls[0].page?.pageSize).toBe(100)
+    expect(engineCalls[0].joins).toEqual(CATALOG_PRODUCT_FILTER_JOINS)
     expect(mockedFilterClause).toHaveBeenCalledTimes(1)
     expect(mockedFind).toHaveBeenCalledTimes(2)
     expect(mockedCategories).toHaveBeenCalledTimes(2)

@@ -15,7 +15,7 @@ import type {
   RunnerSubmission,
 } from '../types'
 import { mergeOnConflict, useAutosave } from './useAutosave'
-import { createAuthRuntimeClient, type RuntimeClient } from './runtime-client'
+import { createAuthRuntimeClient, resolveRunnerLocale, type RuntimeClient } from './runtime-client'
 import { collectMissingRequired, deriveLogicState } from './logic-derivation'
 import type { LogicState } from '../../../services/form-logic-evaluator'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -56,6 +56,11 @@ export type UseFormRunnerArgs = {
    * by-key active-schema endpoint.
    */
   client?: RuntimeClient
+  /**
+   * Locale to open the form in, e.g. a personal invitation's locale. Used only
+   * when the form supports it; otherwise the form's default locale applies.
+   */
+  initialLocale?: string | null
 }
 
 type StartedState = {
@@ -114,6 +119,8 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
     initialSubmissionId,
     autosaveIntervalMs = DEFAULT_AUTOSAVE_MS,
   } = args
+  const initialLocaleRef = useRef(args.initialLocale)
+  initialLocaleRef.current = args.initialLocale
 
   const client = useMemo<RuntimeClient>(
     () => args.client ?? createAuthRuntimeClient({ formKey, subjectType, subjectId }),
@@ -139,6 +146,7 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
   const baseSnapshotRef = useRef<Record<string, unknown>>({})
   const flushingRef = useRef(false)
   const submissionGeneration = useRef(0)
+  const userSelectedLocaleRef = useRef(false)
 
   const schema = schemaResponse?.schema ?? null
   const sections: RunnerSection[] = useMemo(() => {
@@ -148,11 +156,11 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
     if (schema.properties) {
       const allKeys = Object.keys(schema.properties)
       return [
-        { key: '__default', title: { en: 'Form' }, fieldKeys: allKeys },
+        { key: '__default', title: { [locale]: t('forms.runner.title', { fallback: 'Form' }) }, fieldKeys: allKeys },
       ]
     }
     return []
-  }, [schema])
+  }, [schema, locale, t])
 
   const fieldOrder = useMemo(() => {
     if (!schema?.properties) return []
@@ -189,6 +197,7 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
   )
 
   const setLocale = useCallback((next: string) => {
+    userSelectedLocaleRef.current = true
     setLocaleState(next)
   }, [])
 
@@ -272,12 +281,18 @@ export function useFormRunner(args: UseFormRunnerArgs): UseFormRunnerResult {
     dirtyFieldsRef.current = {}
     baseSnapshotRef.current = {}
     flushingRef.current = false
+    userSelectedLocaleRef.current = false
     async function load() {
       try {
         const schemaResp = await loadActiveSchema()
         if (!isCurrent()) return
         setSchemaResponse(schemaResp)
-        setLocaleState((prev) => (prev === 'en' ? schemaResp.form.defaultLocale : prev))
+        if (!userSelectedLocaleRef.current) {
+          setLocaleState(
+            resolveRunnerLocale(initialLocaleRef.current, schemaResp.form.supportedLocales)
+              ?? schemaResp.form.defaultLocale,
+          )
+        }
 
         if (initialSubmissionId) {
           const view = await client.loadSubmissionDetail(initialSubmissionId, schemaResp.form.id)

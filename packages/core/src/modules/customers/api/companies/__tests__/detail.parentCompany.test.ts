@@ -25,9 +25,9 @@ const mockFindOneWithDecryption = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
-    resolve: (token: string) => token === 'em'
+    resolve: (token: string) => token === 'moduleConfigService' ? undefined : token === 'em'
       ? mockEm
-      : { getGrantedFeatures: async () => ['customers.companies.view'] },
+      : { getGrantedFeatures: async () => ['customers.companies.view'], userHasAllFeatures: async () => false },
   }),
 }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({

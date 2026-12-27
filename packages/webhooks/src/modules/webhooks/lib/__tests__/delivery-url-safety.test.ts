@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { WebhookDeliveryEntity } from '../../data/entities'
 import { processWebhookDeliveryJob } from '../delivery'
 
 jest.mock('../../events', () => ({
@@ -85,7 +86,9 @@ describe('processWebhookDeliveryJob — URL safety guard', () => {
       tenantId: 't',
       organizationId: 'o',
     }
-    findOneWithDecryptionMock.mockResolvedValueOnce(webhook as never)
+    findOneWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      (entity === WebhookDeliveryEntity ? delivery : webhook) as never,
+    )
 
     const em = buildEm(delivery)
     const result = await processWebhookDeliveryJob(em, {
@@ -142,7 +145,9 @@ describe('processWebhookDeliveryJob — URL safety guard', () => {
       tenantId: 't',
       organizationId: 'o',
     }
-    findOneWithDecryptionMock.mockResolvedValueOnce(webhook as never)
+    findOneWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      (entity === WebhookDeliveryEntity ? delivery : webhook) as never,
+    )
 
     const em = buildEm(delivery)
     const result = await processWebhookDeliveryJob(em, {
@@ -195,7 +200,9 @@ describe('processWebhookDeliveryJob — URL safety guard', () => {
       tenantId: 't',
       organizationId: 'o',
     }
-    findOneWithDecryptionMock.mockResolvedValueOnce(webhook as never)
+    findOneWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      (entity === WebhookDeliveryEntity ? delivery : webhook) as never,
+    )
 
     const em = buildEm(delivery)
     const result = await processWebhookDeliveryJob(em, {

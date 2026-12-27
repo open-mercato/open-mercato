@@ -1,6 +1,6 @@
 # Catalog nested-offer optimistic locking
 
-**Status:** Proposed follow-up
+**Status:** Implementation submitted for core-team review. Fleet rollout pending.
 **Implementation ownership:** Open Mercato core team members only
 **Scope:** Catalog product-edit data integrity
 **Related:** `.ai/specs/2026-09-30-catalog-product-form-section-policy.md`, `.ai/specs/implemented/2026-05-25-oss-optimistic-locking.md`, `.ai/specs/2026-05-28-optimistic-locking-coverage-completion.md`
@@ -250,6 +250,12 @@ The visible product form does not change. On conflict, the unified record-confli
 
 Before first publication, rollback may remove the new envelope/result. After publication, operational rollback disables capability advertisement and returns the first-party UI to legacy `offers` while servers continue accepting the additive request/result contract; physical removal then requires the normal deprecation bridge. No data migration or cleanup is required.
 
+## Implementation and rollout
+
+The product aggregate loads the parent and active offers with PostgreSQL write locks held through commit. The standalone update and delete providers use the same held offer lock and DI-aware version check. Tests with independent PostgreSQL connections establish that a contender waits for the winner and then compares against the committed version. The versioned aggregate records child snapshots in the product audit action, applies custom-field changes after commit, and uses the existing offer query-index effects for successful writes and replay. Catalog product changes still use the existing product mutation guards. Child HTTP changes also run the offer mutation guards with the child's own version.
+
+Deploy the receiving route and providers with `OM_CATALOG_OFFER_CHANGES_ADVERTISE` unset or false. This is the Phase A default. After every receiving instance supports the protocol, set `OM_CATALOG_OFFER_CHANGES_ADVERTISE=true` to advertise `catalog.product.offer-changes/v1` on product reads. Documented sticky or fleet-atomic routing is also sufficient. Keep the receiver live when disabling advertisement so editors that already loaded a capability can finish saving safely.
+
 ## Migration & Backward Compatibility
 
 This release is additive. No existing request field, response field, route, command id, or database column is removed or narrowed. The edit UI adopts the safer envelope, but external callers may continue using `offers`.
@@ -364,6 +370,8 @@ None.
 - **Fully compliant**: Approved — ready for implementation.
 
 ## Changelog
+
+- **2026-12-10:** Implemented the additive offer delta and guarded editor path for #8070. Used held PostgreSQL row locks for the product and offer providers, with default-off capability advertisement pending fleet rollout.
 
 - **2026-10-29:** Resolve inherited F4: require atomic own-version enforcement at existing direct offer update/delete providers, preserve optional-header compatibility, and test both contender winner orders and losing-side-effect suppression.
 

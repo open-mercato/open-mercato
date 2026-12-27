@@ -1,7 +1,13 @@
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resetGuidedTourConfigForTests } from '../lib/config'
 
 const getAuthFromRequest = jest.fn()
 const resolve = jest.fn()
+const resolveAuthorizedOrganizationIdForRequest = jest.fn()
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) => resolveAuthorizedOrganizationIdForRequest(...args),
+}))
 const userHasAllFeatures = jest.fn(async (..._args: unknown[]) => undefined)
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -43,6 +49,7 @@ function enableModule() {
 describe('GET /api/guided_tours/config', () => {
   beforeEach(() => {
     resetGuidedTourConfigForTests()
+    resolveAuthorizedOrganizationIdForRequest.mockImplementation(async ({ auth }) => auth.orgId ?? auth.actorOrgId ?? null)
     getAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
   })
   afterEach(() => {
@@ -86,6 +93,31 @@ describe('GET /api/guided_tours/config', () => {
       navAllowlist: ['/backend/customers'],
     })
     expect(body.standalone).toEqual({ enabled: true })
+  })
+
+  it.each([true, false])('uses authorized selected-org permissions (granted=%s), not home-org permissions', async (granted) => {
+    enableModule()
+    wire({ toggle: true, feature: granted })
+    resolveAuthorizedOrganizationIdForRequest.mockResolvedValue('org-selected')
+    const request = new Request('http://localhost/api/guided_tours/config', {
+      headers: { cookie: 'om_selected_org=org-selected' },
+    })
+    const body = await (await GET(request)).json()
+    expect(body.standalone.enabled).toBe(granted)
+    expect(resolveAuthorizedOrganizationIdForRequest).toHaveBeenCalledWith(expect.objectContaining({ request }))
+    expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['guided_tours.view'], {
+      tenantId: 'tenant-1', organizationId: 'org-selected',
+    })
+  })
+
+  it.each([403, 422])('hides standalone for rejected scope (%s) without checking home-org permissions', async (status) => {
+    enableModule()
+    wire({ toggle: true, feature: true })
+    resolveAuthorizedOrganizationIdForRequest.mockRejectedValue(new CrudHttpError(status, { error: 'Denied scope' }))
+    const response = await GET(new Request('http://localhost/api/guided_tours/config'))
+    expect(response.status).toBe(200)
+    expect((await response.json()).standalone.enabled).toBe(false)
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
   })
 
   it('disables standalone when the toggle is off', async () => {

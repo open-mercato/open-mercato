@@ -96,6 +96,19 @@ describe('WMS inventory import apply attribution', () => {
     expect(executeAdjustment).not.toHaveBeenCalled()
   })
 
+  it('applies synchronously when the optional Progress module is absent', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+
+    const response = await POST(new Request('https://example.test/api/wms/inventory/import/apply?async=1', {
+      method: 'POST',
+      body: JSON.stringify(importPayload()),
+    }))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({ ok: true, summary: { applied: 1, failed: 0 } })
+    expect(executeAdjustment).toHaveBeenCalledTimes(1)
+  })
+
   it('preserves the published import payload schema', () => {
     const payload = importPayload([1, 1])
 

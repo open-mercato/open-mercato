@@ -62,8 +62,10 @@ function createEm(variantRows: Array<{ product_id: string | null }>) {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
-    execute,
+    getConnection: jest.fn(() => ({ execute })),
+    getTransactionContext: jest.fn(() => undefined),
     fork: jest.fn(),
     transactional: jest.fn(),
   }
@@ -116,7 +118,6 @@ function mockLookups(
     if (entity === WarehouseLocation) {
       return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
     }
-    if (entity === InventoryBalance) return balance
     if (entity === InventoryMovement) return null
     if (entity === ProductInventoryProfile) {
       if (where.catalogVariantId === VARIANT_ID) return profiles.variant
@@ -185,6 +186,8 @@ describe('wms inventory low stock event profile resolution', () => {
     expect(execute).toHaveBeenCalledWith(
       expect.stringContaining('select product_id from catalog_product_variants'),
       [VARIANT_ID, ORG, TENANT],
+      'all',
+      undefined,
     )
     expect(lowStockEmissions()).toEqual([
       [
@@ -255,7 +258,6 @@ describe('wms inventory low stock event profile resolution', () => {
       if (entity === WarehouseLocation) {
         return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
       }
-      if (entity === InventoryBalance) return bin
       if (entity === InventoryMovement) return null
       if (entity === ProductInventoryProfile) {
         if (where.catalogVariantId === VARIANT_ID) {
@@ -271,7 +273,8 @@ describe('wms inventory low stock event profile resolution', () => {
       }
       return null
     })
-    findWithDecryption.mockImplementation(async (_em, entity) => {
+    findWithDecryption.mockImplementation(async (_em, entity, where) => {
+      if (entity === InventoryBalance && where.location) return [bin]
       // Dock stock (20) would push the naive sum (22, after the -8 adjust) above
       // the reorder point (15) and hide the low-stock state; only the bin
       // balance is eligible, matching how sales/reservations compute availability.
@@ -323,7 +326,7 @@ describe('wms inventory low stock event profile resolution', () => {
 
     await adjustDown(em, -8)
 
-    const balanceQuery = findWithDecryption.mock.calls.find((call) => call[1] === InventoryBalance)
+    const balanceQuery = findWithDecryption.mock.calls.find(([, entity, where]) => entity === InventoryBalance && !where.location)
     expect(balanceQuery?.[2]).toEqual(
       expect.objectContaining({ organizationId: ORG, tenantId: TENANT, catalogVariantId: VARIANT_ID }),
     )
@@ -343,7 +346,8 @@ describe('wms inventory low stock event profile resolution', () => {
 
   it('reports a failed low-stock check without failing the inventory command', async () => {
     const { em } = createEm([{ product_id: PRODUCT_ID }])
-    mockLookups(buildBalance(), {
+    const balance = buildBalance()
+    mockLookups(balance, {
       variant: {
         tenantId: TENANT,
         organizationId: ORG,
@@ -355,7 +359,8 @@ describe('wms inventory low stock event profile resolution', () => {
       product: null,
     })
     const failure = new Error('balance lookup failed')
-    findWithDecryption.mockImplementation(async (_em, entity) => {
+    findWithDecryption.mockImplementation(async (_em, entity, where) => {
+      if (entity === InventoryBalance && where.location) return [balance]
       if (entity === InventoryBalance) throw failure
       return []
     })

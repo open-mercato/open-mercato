@@ -712,10 +712,11 @@ describe('staff.timesheets.tasks.delete', () => {
     expect(tasks[0].deletedAt).toBeNull()
   })
 
-  it('denies a scoped API key without staff.timesheets.projects.manage on create, update, and delete', async () => {
+  it('denies a scoped API key without staff.timesheets.projects.manage on create, update, delete, and status_change', async () => {
     const createCmd = await loadCommand('staff.timesheets.tasks.create')
     const updateCmd = await loadCommand('staff.timesheets.tasks.update')
     const deleteCmd = await loadCommand('staff.timesheets.tasks.delete')
+    const statusChangeCmd = await loadCommand('staff.timesheets.tasks.status_change')
     const { em, tasks } = makeHarness({
       tasks: [taskRow({ id: PARENT_TASK_ID })],
     })
@@ -733,6 +734,13 @@ describe('staff.timesheets.tasks.delete', () => {
       updateCmd.execute({ id: PARENT_TASK_ID, title: 'Mutated' }, apiKeyCtx),
     )
     expect(updateErr.status).toBe(404)
+
+    const statusChangeErr = await captureError(
+      statusChangeCmd.execute({ id: PARENT_TASK_ID, taskStatusId: DONE_ID }, apiKeyCtx),
+    )
+    expect(statusChangeErr.status).toBe(404)
+    expect(tasks[0].taskStatusId).toBe(BACKLOG_ID)
+    expect(tasks[0].closedAt).toBeNull()
 
     const deleteErr = await captureError(deleteCmd.execute({ id: PARENT_TASK_ID }, apiKeyCtx))
     expect(deleteErr.status).toBe(404)

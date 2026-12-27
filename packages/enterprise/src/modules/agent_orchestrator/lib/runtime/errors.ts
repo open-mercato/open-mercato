@@ -206,3 +206,34 @@ export class AgentGuardrailBlockedError extends AgentOutputInvalidError {
     this.ruleId = reason.ruleId ?? null
   }
 }
+
+export const EXTERNAL_RUNNER_UNAVAILABLE_CODE = 'external_runner_unavailable' as const
+
+/** The agent runs on an external runtime whose runner no package registered. */
+export class ExternalRunnerUnavailableError extends Error {
+  readonly code = EXTERNAL_RUNNER_UNAVAILABLE_CODE
+  readonly agentId: string
+  readonly externalRunner: string | null
+  constructor(agentId: string, externalRunner: string | null) {
+    super(`[internal] ${EXTERNAL_RUNNER_UNAVAILABLE_CODE}: agent "${agentId}" needs external runner "${externalRunner ?? '(none)'}", which is not registered`)
+    this.name = 'ExternalRunnerUnavailableError'
+    this.agentId = agentId
+    this.externalRunner = externalRunner
+  }
+}
+
+export const EXTERNAL_RUNTIME_NOT_DEFERRABLE_CODE = 'external_runtime_not_deferrable' as const
+
+/**
+ * The caller cannot wait for a deferred outcome (inline workflow path, nested
+ * delegation), so an external agent is refused before its runner starts.
+ */
+export class ExternalRuntimeNotDeferrableError extends Error {
+  readonly code = EXTERNAL_RUNTIME_NOT_DEFERRABLE_CODE
+  readonly agentId: string
+  constructor(agentId: string) {
+    super(`[internal] ${EXTERNAL_RUNTIME_NOT_DEFERRABLE_CODE}: agent "${agentId}" runs on an external runtime and this caller cannot wait for its outcome`)
+    this.name = 'ExternalRuntimeNotDeferrableError'
+    this.agentId = agentId
+  }
+}

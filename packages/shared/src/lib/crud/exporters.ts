@@ -16,6 +16,11 @@ export type SerializedExport = {
   fileExtension: string
 }
 
+export type CsvExportOptions = {
+  delimiter?: ',' | ';'
+  utf8Bom?: boolean
+}
+
 const CSV_CONTENT_TYPE = 'text/csv; charset=utf-8'
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8'
 const XML_CONTENT_TYPE = 'application/xml; charset=utf-8'
@@ -33,7 +38,7 @@ function normalizeValue(value: unknown): string {
 }
 
 function escapeCsv(value: string): string {
-  if (/[",\n\r]/.test(value)) {
+  if (/[",;\n\r]/.test(value)) {
     return `"${value.replace(/"/g, '""')}"`
   }
   return value
@@ -170,16 +175,17 @@ function resolveUniqueXmlTags(columns: CrudExportColumn[]): string[] {
   })
 }
 
-function serializeCsv(prepared: PreparedExport): SerializedExport {
+function serializeCsv(prepared: PreparedExport, options?: CsvExportOptions): SerializedExport {
+  const delimiter = options?.delimiter ?? ','
   const columns = disambiguateExportColumns(prepared.columns)
   const headers = columns.map((col) => escapeCsv(neutralizeSpreadsheetFormula(col.header)))
-  const lines = [headers.join(',')]
+  const lines = [headers.join(delimiter)]
   for (const row of prepared.rows) {
     const values = columns.map((col) => formatCsvCell(row[col.field]))
-    lines.push(values.join(','))
+    lines.push(values.join(delimiter))
   }
   return {
-    body: lines.join('\n'),
+    body: `${options?.utf8Bom ? '\uFEFF' : ''}${lines.join('\n')}`,
     contentType: CSV_CONTENT_TYPE,
     fileExtension: 'csv',
   }
@@ -240,10 +246,10 @@ function serializeMarkdown(prepared: PreparedExport): SerializedExport {
   }
 }
 
-export function serializeExport(prepared: PreparedExport, format: CrudExportFormat): SerializedExport {
+export function serializeExport(prepared: PreparedExport, format: CrudExportFormat, options?: CsvExportOptions): SerializedExport {
   switch (format) {
     case 'csv':
-      return serializeCsv(prepared)
+      return serializeCsv(prepared, options)
     case 'json':
       return serializeJson(prepared)
     case 'xml':

@@ -25,9 +25,12 @@ export async function persistSignInMfaReceipt(em: EntityManager, identity: SignI
        values (?, ?, ?, ?, ?, ?, now())
        on conflict (tenant_id, source_attempt_id) do update
        set status = case when security_sign_in_mfa_receipts.status = 'verified' then 'verified' else excluded.status end,
-           verified_at = coalesce(security_sign_in_mfa_receipts.verified_at, excluded.verified_at)
+           verified_at = coalesce(security_sign_in_mfa_receipts.verified_at, excluded.verified_at),
+           challenge_id = coalesce(security_sign_in_mfa_receipts.challenge_id, excluded.challenge_id)
        where security_sign_in_mfa_receipts.user_id = excluded.user_id
-       and security_sign_in_mfa_receipts.challenge_id is not distinct from excluded.challenge_id
+       and (security_sign_in_mfa_receipts.challenge_id is not distinct from excluded.challenge_id
+         or (security_sign_in_mfa_receipts.challenge_id is null
+           and security_sign_in_mfa_receipts.verified_device is not null and excluded.status = 'verified'))
        returning status`,
     [tenantId, userId, attemptId, receipt.challengeId ?? null, receipt.status, receipt.verifiedAt ?? null],
   )
@@ -43,6 +46,7 @@ export async function persistSignInMfaReceipt(em: EntityManager, identity: SignI
 
 const logger = createLogger('security.sign-in-activity')
 type ReportCode =
+  | 'security.mfa_device_reconcile_failed'
   | 'security.sign_in_mfa_receipt_failed'
   | 'security.sign_in_mfa_claims_invalid'
   | 'security.sign_in_mfa_challenge_failed'

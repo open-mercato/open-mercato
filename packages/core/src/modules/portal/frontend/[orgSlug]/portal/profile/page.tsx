@@ -98,7 +98,9 @@ export default function PortalProfilePage({ params }: Props) {
           {resolvedFeatures.length > 0 ? (
             <div className="flex flex-wrap gap-2">
               {resolvedFeatures.map((feature) => (
-                <span key={feature} className="inline-flex items-center rounded-md border bg-muted/50 px-2 py-1 font-mono text-overline text-muted-foreground">{feature}</span>
+                <span key={feature} className="inline-flex items-center rounded-md border bg-muted/50 px-2 py-1 text-overline text-muted-foreground">{feature.startsWith('portal.')
+                  ? t(`customer_accounts.admin.portalFeatures.${feature.slice('portal.'.length)}`, feature)
+                  : feature}</span>
               ))}
             </div>
           ) : (

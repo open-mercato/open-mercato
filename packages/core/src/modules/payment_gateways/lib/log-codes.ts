@@ -1,0 +1,1 @@
+export const MANUAL_RESULT_NOT_APPLIED_CODE = 'payment_gateways.manual_result_not_applied'

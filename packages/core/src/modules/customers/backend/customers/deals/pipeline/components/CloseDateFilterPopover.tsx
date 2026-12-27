@@ -148,7 +148,7 @@ export function CloseDateFilterPopover({ value, onApply }: CloseDateFilterPopove
 
   const hasDraft = !!(draft.from || draft.to)
   const footerLeft = (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-col items-start gap-1">
       <span>
         {hasDraft
           ? translateWithFallback(t, 'customers.deals.kanban.filter.dateRange.applied', 'Range set')
@@ -176,6 +176,7 @@ export function CloseDateFilterPopover({ value, onApply }: CloseDateFilterPopove
       <PopoverContent
         className="w-80 rounded-2xl border-border bg-transparent p-0 shadow-xl"
         align="start"
+        sticky="always"
         onKeyDown={handleKeyDown}
       >
         <FilterPopoverShell

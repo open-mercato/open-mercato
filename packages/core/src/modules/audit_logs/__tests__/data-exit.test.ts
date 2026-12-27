@@ -5,6 +5,7 @@ import {
   projectGdprReturnRecord,
   validateDataExitDeclaration,
 } from '@open-mercato/shared/modules/data-exit'
+import { collectPrivacyDeclarations, validatePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
 import auditLogsDataExit from '../data-exit'
 import auditLogsEncryptionMaps from '../encryption'
 import auditLogsPrivacy from '../privacy'
@@ -14,6 +15,7 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const ACTOR_ID = '33333333-3333-4333-8333-333333333333'
 const OBO_USER_ID = '44444444-4444-4444-8444-444444444444'
 const SECRET_COLUMN_PATTERN = /(password|secret|token|hash|private_key|credential|salt)/
+const RECOVERY_RETENTION_REASON = 'Recovery evidence and no-reuse tombstones follow the operator-controlled namespace lifecycle. Unresolved work is retained; payload erasure requires R1 admission fencing, R2 verified quiescence and applicable controller/privacy approval. Result expiry does not remove replay fences or authorize deletion; no automatic age-based pruning is configured.'
 
 type SnapshotColumn = {
   type: string
@@ -81,6 +83,13 @@ describe('audit_logs data-exit GDPR return declaration', () => {
     expect(declarationSrc).not.toMatch(/from\s+['"]\.\./)
 
     expect(auditLogsPrivacy.dataClasses).toEqual([
+      {
+        id: 'audit_logs.command_recovery', subjectKinds: [], tables: ['audit_log_recovery_operations'],
+        handler: 'commandRecoveryPrivacyHandler', eraseMode: 'anonymize', erasePhase: 'post_erase',
+        eraseOrder: 31, supportedEraseModes: ['anonymize', 'hard_delete'], capabilities: ['post_erase'],
+        alwaysEvaluateOnErasure: true, labelKey: 'audit_logs.privacy.classes.command_recovery',
+        retentionPolicy: { mode: 'controller_managed', reason: RECOVERY_RETENTION_REASON },
+      },
       expect.objectContaining({
         id: 'audit_logs.action_logs',
         tables: ['action_logs'],
@@ -92,23 +101,27 @@ describe('audit_logs data-exit GDPR return declaration', () => {
       }),
     ])
     expect(auditLogsPrivacy.exemptTables).toEqual({
+      audit_log_recovery_namespaces: { reason: 'Scoped admission and permanent retirement configuration; no command inputs, results, principal identities or payloads' },
       access_logs: expect.objectContaining({ reason: expect.any(String) }),
     })
     expect(auditLogsEncryptionMaps.map((entry) => entry.entityId).sort()).toEqual([
       'audit_logs:access_log',
       'audit_logs:action_log',
+      'audit_logs:command_recovery_operation',
     ])
   })
 
   it('covers 100% of audit_logs ORM entities and snapshot tables with safe scoping and strict JSONB rules', () => {
     const { entities, snapshotTables } = loadAuditLogsOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(2)
+    expect(entities).toHaveLength(4)
 
     const declaredEntities = auditLogsDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities).sort()).toEqual([
       'audit_logs:access_log',
       'audit_logs:action_log',
+      'audit_logs:command_recovery_namespace',
+      'audit_logs:command_recovery_operation',
     ])
 
     const allowedPrimitiveArrayJsonb = new Set(['fields_json'])
@@ -131,7 +144,7 @@ describe('audit_logs data-exit GDPR return declaration', () => {
       // are never selected, and org-scoped runs stay strictly isolated to organization_id = ?.
       expect(physicalColumns.has('tenant_id')).toBe(true)
       expect(physicalColumns.has('organization_id')).toBe(true)
-      expect(entry.table.columns.tenant_id.nullable).toBe(true)
+      expect(entry.table.columns.tenant_id.nullable).toBe(!entry.entityId.startsWith('audit_logs:command_recovery_'))
       expect(entry.table.columns.organization_id.nullable).toBe(true)
 
       for (const field of policy.allowFields) {
@@ -152,6 +165,36 @@ describe('audit_logs data-exit GDPR return declaration', () => {
         }
       }
     }
+  })
+
+  it('projects no recovery row values including every physical column and unknown future fields', () => {
+    const validated = validateDataExitDeclaration('audit_logs', auditLogsDataExit)
+    const { entities } = loadAuditLogsOrmAndSnapshot()
+    const recoveryEntities = entities.filter((entry) => entry.entityId.startsWith('audit_logs:command_recovery_'))
+    expect(recoveryEntities).toHaveLength(2)
+    for (const entry of recoveryEntities) {
+      const policy = validated.gdprReturn!.entities![entry.entityId]
+      expect(policy).toEqual({ allowFields: [] })
+      const row = {
+        ...Object.fromEntries(Object.keys(entry.table.columns).map((column) => [column, `OMIT_${column}`])),
+        evidence_json: { input: 'OMIT_PLAINTEXT', ciphertext: 'OMIT_CIPHERTEXT', receipt: { owner: 'OMIT_OWNER' } },
+        unknown_future_column: { principal: 'OMIT_PRINCIPAL', key: 'OMIT_KEY' },
+      }
+      expect(projectGdprReturnRecord(row, policy).projected).toEqual({})
+    }
+  })
+
+  it('validates controller-managed recovery retention without creating a configurable pruning class', () => {
+    const validated = validatePrivacyDeclaration('audit_logs', auditLogsPrivacy)
+    const collected = collectPrivacyDeclarations([{ moduleId: 'audit_logs', declaration: auditLogsPrivacy }])
+    expect(collected).toHaveLength(1)
+    const recovery = validated.dataClasses.find((entry) => entry.id === 'audit_logs.command_recovery')
+    expect(recovery?.retentionPolicy).toEqual({ mode: 'controller_managed', reason: RECOVERY_RETENTION_REASON })
+    expect(recovery?.retentionSetting).toBeUndefined()
+    expect(recovery?.retentionMinDays).toBeUndefined()
+    expect(recovery?.retentionRecommendedDays).toBeUndefined()
+    expect(recovery?.capabilities).toEqual(['post_erase'])
+    expect(validated.operationalRetention).toBeUndefined()
   })
 
   it('projects statutory action_logs evidence while omitting undo_token, unreviewed snapshots, changes_json, and arbitrary context', () => {

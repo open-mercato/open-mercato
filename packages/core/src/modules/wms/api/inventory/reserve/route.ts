@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { inventoryReservationCreateSchema } from '../../../data/validators'
+import { inventoryReservationCreateSchema, inventoryReservationCreateWriteSchema } from '../../../data/validators'
 import { executeWmsCustomPostRoute } from '../helpers'
 
 export const metadata = {
@@ -11,8 +11,9 @@ export async function POST(request: Request) {
   return executeWmsCustomPostRoute({
     request,
     routePath: 'wms/inventory/reserve',
-    inputSchema: inventoryReservationCreateSchema,
+    inputSchema: inventoryReservationCreateWriteSchema,
     commandId: 'wms.inventory.reserve',
+    requiredFeatureSets: [['wms.manage_reservations']],
     describeResource: (input) => ({
       resourceKind: 'wms.inventory',
       resourceId: `${input.warehouseId}:${input.catalogVariantId}`,
@@ -52,7 +53,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed, or `checkout_reservation_is_system_only` when `sourceType` is `checkout`', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 409, description: 'Insufficient stock', schema: errorSchema },
+        { status: 409, description: 'Insufficient stock, or `reservation_demand_already_covered` when other reservations already cover `requiredQuantity`', schema: errorSchema },
         { status: 422, description: 'Invalid tracking state', schema: errorSchema },
       ],
     },

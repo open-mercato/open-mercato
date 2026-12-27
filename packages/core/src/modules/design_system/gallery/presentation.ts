@@ -1,3 +1,10 @@
+import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import type { GalleryEntry } from './types'
+
+export function galleryEntryTitle(entry: GalleryEntry, translate: TranslateFn): string {
+  return translate(`design_system.gallery.entryTitles.${entry.id}`, entry.title)
+}
+
 export const fullWidthEntryIds: ReadonlySet<string> = new Set([
   'source-library',
 

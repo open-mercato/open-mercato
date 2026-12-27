@@ -10,7 +10,11 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => reportTelemetryErrorMock(...args),
 }))
 
-import { emitOrderDeletedEvent, emitOrderLifecycleEventsForTransition } from '../orderLifecycleEvents'
+import {
+  emitOrderCancelledReplay,
+  emitOrderDeletedEvent,
+  emitOrderLifecycleEventsForTransition,
+} from '../orderLifecycleEvents'
 
 const ORDER_ID = '11111111-1111-4111-8111-111111111111'
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -197,5 +201,127 @@ describe('emitOrderDeletedEvent', () => {
       { id: ORDER_ID, orderId: ORDER_ID, orderNumber: 'ORDER-1', tenantId: TENANT_ID, organizationId: ORG_ID },
       trustedOptions,
     )
+  })
+})
+
+describe('transitionId on sales.order.cancelled', () => {
+  const TRANSITION_ID = '44444444-4444-4444-8444-444444444444'
+  const enqueueOnlyOptions = { ...trustedOptions, deliverInline: false }
+
+  beforeEach(() => {
+    emitSalesEventMock.mockReset()
+    emitSalesEventMock.mockResolvedValue(undefined)
+    reportTelemetryErrorMock.mockReset()
+  })
+
+  it('carries the stored transition id on a cancellation only', async () => {
+    const cancelled = { ...order('canceled'), cancellationTransitionId: TRANSITION_ID }
+    const revived = { ...order('confirmed'), cancellationTransitionId: TRANSITION_ID }
+
+    await emitOrderLifecycleEventsForTransition({ order: cancelled, previousStatus: 'draft' })
+    await emitOrderLifecycleEventsForTransition({ order: revived, previousStatus: 'canceled' })
+
+    expect(emitSalesEventMock.mock.calls[0][1]).toEqual(
+      expect.objectContaining({ previousStatus: 'draft', status: 'canceled', transitionId: TRANSITION_ID }),
+    )
+    for (const call of emitSalesEventMock.mock.calls.slice(1)) {
+      expect(call[1]).not.toHaveProperty('transitionId')
+    }
+  })
+
+  it('omits the key when the order has no stored id', async () => {
+    await emitOrderLifecycleEventsForTransition({
+      order: { ...order('canceled'), cancellationTransitionId: null },
+      previousStatus: 'draft',
+    })
+
+    expect(emitSalesEventMock.mock.calls[0][1]).not.toHaveProperty('transitionId')
+  })
+
+  it('emits an enqueue-only cancellation with requireCancelledEnqueue', async () => {
+    await emitOrderLifecycleEventsForTransition(
+      { order: { ...order('canceled'), cancellationTransitionId: TRANSITION_ID }, previousStatus: 'draft' },
+      { requireCancelledEnqueue: true },
+    )
+
+    expect(emitSalesEventMock).toHaveBeenCalledTimes(1)
+    expect(emitSalesEventMock).toHaveBeenCalledWith(
+      'sales.order.cancelled',
+      expect.objectContaining({ transitionId: TRANSITION_ID }),
+      enqueueOnlyOptions,
+    )
+  })
+
+  it('reports and rethrows a refused enqueue with requireCancelledEnqueue', async () => {
+    const failure = new Error('[internal] queue unavailable')
+    emitSalesEventMock.mockRejectedValueOnce(failure)
+
+    await expect(
+      emitOrderLifecycleEventsForTransition(
+        { order: order('canceled'), previousStatus: 'draft' },
+        { requireCancelledEnqueue: true },
+      ),
+    ).rejects.toBe(failure)
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(
+      failure,
+      expect.objectContaining({ module: 'sales', code: 'sales.order_cancelled_enqueue_failed' }),
+    )
+  })
+
+  it('keeps the default emit for a confirmation under requireCancelledEnqueue', async () => {
+    await emitOrderLifecycleEventsForTransition(
+      { order: order('confirmed'), previousStatus: 'canceled' },
+      { requireCancelledEnqueue: true },
+    )
+
+    expect(emittedIds()).toEqual(['sales.order.revived', 'sales.order.confirmed'])
+    for (const call of emitSalesEventMock.mock.calls) expect(call[2]).toEqual(trustedOptions)
+  })
+})
+
+describe('emitOrderCancelledReplay', () => {
+  const TRANSITION_ID = '55555555-5555-4555-8555-555555555555'
+
+  beforeEach(() => {
+    emitSalesEventMock.mockReset()
+    emitSalesEventMock.mockResolvedValue(undefined)
+    reportTelemetryErrorMock.mockReset()
+  })
+
+  it('enqueues the cancellation again with the fenced previous status and the stored id', async () => {
+    await emitOrderCancelledReplay(
+      { ...order('canceled'), cancellationTransitionId: TRANSITION_ID },
+      { previousStatus: 'draft' },
+    )
+
+    expect(emitSalesEventMock).toHaveBeenCalledWith(
+      'sales.order.cancelled',
+      {
+        id: ORDER_ID,
+        orderId: ORDER_ID,
+        orderNumber: 'ORDER-1',
+        previousStatus: 'draft',
+        status: 'canceled',
+        transitionId: TRANSITION_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      },
+      { ...trustedOptions, deliverInline: false },
+    )
+  })
+
+  it('carries no transition id for an order cancelled before the id existed', async () => {
+    await emitOrderCancelledReplay({ ...order('canceled'), cancellationTransitionId: null }, { previousStatus: 'draft' })
+
+    expect(emitSalesEventMock.mock.calls[0][1]).not.toHaveProperty('transitionId')
+  })
+
+  it('rethrows a refused enqueue', async () => {
+    const failure = new Error('[internal] queue unavailable')
+    emitSalesEventMock.mockRejectedValueOnce(failure)
+
+    await expect(
+      emitOrderCancelledReplay(order('canceled'), { previousStatus: 'draft' }),
+    ).rejects.toBe(failure)
   })
 })

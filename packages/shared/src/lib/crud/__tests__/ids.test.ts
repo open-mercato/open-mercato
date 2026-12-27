@@ -1,8 +1,11 @@
+import { z } from 'zod'
 import {
   MAX_IDS_PER_REQUEST,
   mergeIdFilter,
   parseIdsParam,
+  isGuidShape,
   isIdsParamProvided,
+  isUuid,
   isUuidListParam,
   splitIdListParam,
 } from '@open-mercato/shared/lib/crud/ids'
@@ -240,6 +243,69 @@ describe('crud ids helpers', () => {
       }
       // Empty intersection still yields empty $in
       expect(mergeIdFilter({ id: { $in: [lowerB] } }, parseIdsParam(upperA))).toEqual({ id: { $in: [] } })
+    })
+  })
+
+  describe('isUuid and isGuidShape parity with Zod 4', () => {
+    const samples: unknown[] = [
+      '00000000-0000-0000-0000-000000000000', // nil UUID
+      'ffffffff-ffff-ffff-ffff-ffffffffffff', // max UUID (lowercase)
+      'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF', // max UUID (uppercase — rejected by z.uuid(), accepted by z.guid())
+      '123e4567-e89b-12d3-a456-426614174000', // v1
+      '123e4567-e89b-22d3-a456-426614174000', // v2
+      '123e4567-e89b-32d3-a456-426614174000', // v3
+      '123e4567-e89b-42d3-a456-426614174000', // v4
+      '123e4567-e89b-52d3-a456-426614174000', // v5
+      '1ec9414c-232a-6b00-b3c8-9e6bdeced846', // v6
+      '017f22e2-79b0-7cc3-98c4-dc0c0c07398f', // v7
+      '320c3d4d-cc00-875b-8ec9-32363a3c8c4f', // v8
+      '123E4567-E89B-42D3-A456-426614174000', // uppercase v4
+      '123e4567-e89b-02d3-a456-426614174000', // invalid version 0
+      '123e4567-e89b-92d3-a456-426614174000', // invalid version 9
+      '123e4567-e89b-42d3-0456-426614174000', // invalid variant 0
+      '123e4567-e89b-42d3-7456-426614174000', // invalid variant 7
+      '123e4567-e89b-42d3-c456-426614174000', // invalid variant c
+      '123e4567-e89b-42d3-f456-426614174000', // invalid variant f
+      'a1b2c3d4-e5f6-0789-0123-456789abcdef', // raw SHA-256 hex shape
+      ' 123e4567-e89b-42d3-a456-426614174000 ', // surrounding whitespace
+      '{123e4567-e89b-42d3-a456-426614174000}', // braces
+      '123e4567-e89b-42d3-a456-42661417400g', // non-hex
+      '123e4567-e89b-42d3-a456-42661417400', // too short
+      '',
+      'not-a-uuid',
+      null,
+      undefined,
+      123,
+      {},
+    ]
+
+    it('isUuid matches z.uuid() exactly across versions, variants, nil/max, casing, and non-strings', () => {
+      const schema = z.uuid()
+      for (const sample of samples) {
+        expect({ sample, actual: isUuid(sample) }).toEqual({
+          sample,
+          actual: schema.safeParse(sample).success,
+        })
+      }
+    })
+
+    it('isGuidShape matches z.guid() exactly across versions, variants, nil/max, casing, and non-strings', () => {
+      const schema = z.guid()
+      for (const sample of samples) {
+        expect({ sample, actual: isGuidShape(sample) }).toEqual({
+          sample,
+          actual: schema.safeParse(sample).success,
+        })
+      }
+    })
+
+    it('parseIdsParam and mergeIdFilter accept nil and lowercase max UUIDs matching z.uuid()', () => {
+      const nilId = '00000000-0000-0000-0000-000000000000'
+      const maxId = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+      expect(parseIdsParam(`${nilId},${maxId}`)).toEqual([nilId, maxId])
+      expect(mergeIdFilter({ id: { $eq: nilId } }, [nilId, maxId])).toEqual({
+        id: { $in: [nilId] },
+      })
     })
   })
 })

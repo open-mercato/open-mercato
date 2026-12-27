@@ -14,6 +14,7 @@ export type EnqueueBulkJobResult =
 
 type EnqueueBulkJobInput = {
   queueName: string
+  jobType?: string
   getQueue: (name: string) => Pick<Queue<Record<string, unknown>>, 'enqueue'>
   payload: Record<string, unknown> & { progressJobId: string }
   progressService: ProgressService
@@ -25,6 +26,7 @@ type EnqueueBulkJobInput = {
 
 export async function enqueueBulkJob({
   queueName,
+  jobType,
   getQueue,
   payload,
   progressService,
@@ -34,7 +36,7 @@ export async function enqueueBulkJob({
   timeoutMs = CATALOG_BULK_ENQUEUE_TIMEOUT_MS,
 }: EnqueueBulkJobInput): Promise<EnqueueBulkJobResult> {
   try {
-    await getQueue(queueName).enqueue(payload, { timeoutMs })
+    await getQueue(queueName).enqueue(payload, { timeoutMs, ...(jobType ? { jobType } : {}) })
     return { ok: true }
   } catch (enqueueError) {
     const outcomeUncertain = isQueuePublicationTimeoutError(enqueueError)

@@ -73,7 +73,7 @@ const IMAGE_TAG_PATTERN = /<img\b[^>]*>/gi
 const ENTITY_REF_SPAN_PATTERN = /<span\b(?=[^>]*\bdata-entity-ref(?:\s|=|>))[^>]*>([\s\S]*?)<\/span>/gi
 const HIGHLIGHT_OPEN_PATTERN = /<mark\b([^>]*)>/gi
 const HIGHLIGHT_CLOSE_PATTERN = /<\/mark>/gi
-const LEADING_TABLE_HEADER_ROW_PATTERN = /(<table\b[^>]*>)(\s*)<tbody>(\s*)(<tr>(?:(?:\s*)<th\b[^>]*>[\s\S]*?<\/th>)+\s*<\/tr>)([\s\S]*?)<\/tbody>/gi
+const LEADING_TABLE_HEADER_ROW_PATTERN = /(<table\b[^>]*>)(\s*)<tbody>(\s*)(<tr>(?:\s*<th\b[^>]*>(?:(?!<\/th>)[\s\S])*<\/th>)+\s*<\/tr>)([\s\S]*?)<\/tbody>/gi
 const IMAGE_SOURCE_PATTERN = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi
 
 export const metadata = {

@@ -95,6 +95,7 @@
   "attachments.library.title": "첨부 파일",
   "attachments.library.upload.assignments.add": "할당 추가",
   "attachments.library.upload.assignments.description": "지금 이 파일을 기존 레코드에 연결하거나 나중에 추가할 수 있습니다.",
+  "attachments.library.upload.assignments.empty": "아직 할당이 없습니다.",
   "attachments.library.upload.assignments.href": "링크",
   "attachments.library.upload.assignments.id": "레코드 ID",
   "attachments.library.upload.assignments.label": "라벨",
@@ -229,7 +230,6 @@
   "attachments.partitions.table.title": "제목",
   "attachments.partitions.table.visibility": "공개 범위",
   "attachments.partitions.title": "첨부 파일 파티션",
-  "attachments.search.badge.section": "섹션",
   "attachments.search.fallback.title": "문서 섹션",
   "attachments.storage.nav.title": "저장소",
   "attachments.storageProviders.auth.env": "환경 변수",
@@ -257,6 +257,7 @@
   "attachments.storageProviders.errors.providerRequired": "스토리지 공급자가 필요합니다.",
   "attachments.storageProviders.errors.providerUnavailable": "스토리지 공급자 구성을 사용할 수 없습니다.",
   "attachments.storageProviders.errors.publicLinkExpired": "공개 링크가 만료되었습니다.",
+  "attachments.storageProviders.errors.reservedPartitionDenied": "액세스 거부됨: 이 스토리지 파티션은 시스템 전용으로 예약되어 있습니다.",
   "attachments.storageProviders.errors.uploadTokenInvalid": "업로드 토큰이 잘못되었거나 만료되었습니다.",
   "attachments.storageProviders.gcs.description": "Google Cloud Storage 버킷에 파일을 저장합니다.",
   "attachments.storageProviders.gcs.label": "Google Cloud 스토리지",
@@ -316,5 +317,6 @@
   "attachments.structure.status.pending": "대기 중",
   "attachments.structure.status.processing": "처리 중",
   "attachments.structure.status.skipped": "건너뜀",
-  "attachments.structure.summary": "{pages}페이지 — {sections}개 섹션"
+  "attachments.structure.summary": "{pages}페이지 — {sections}개 섹션",
+  "search.entityType.attachments.attachment_document_section": "문서 섹션"
 }

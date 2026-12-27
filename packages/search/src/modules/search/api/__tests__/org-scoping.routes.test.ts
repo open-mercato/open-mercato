@@ -38,6 +38,14 @@ jest.mock('@open-mercato/core/modules/query_index/lib/coverage', () => ({
   writeCoverageCounts: (...args: unknown[]) => mockWriteCoverageCounts(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => ({
+  filterQueryIndexSearchRecords: async (_database: unknown, _scope: unknown, records: unknown[]) => records,
+  resolveQueryIndexSearchScope: async () => ({
+    blockedEntityTypes: [],
+    tenantGlobalEntityTypes: ['feature_toggles:feature_toggle'],
+  }),
+}))
+
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { SearchService } from '../../../../service'
 import type { SearchResult, SearchStrategy } from '../../../../types'
@@ -64,6 +72,9 @@ function createSearchContainer(searchService: Pick<SearchService, 'search'>) {
     searchIndexer: { getEntityConfig: () => undefined, getAllEntityConfigs: () => [] },
     rbacService: {
       loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null }),
+      loadOrganizationAcls: jest.fn(async (_user, _tenant, ids: string[]) =>
+        new Map(ids.map((id) => [id, { isSuperAdmin: true, features: ['*'], organizations: null }])),
+      ),
     },
   }
   return {
@@ -82,7 +93,7 @@ describe('Search API organizationId scoping', () => {
     mockGetAuthFromRequest.mockResolvedValue({ tenantId: 't1', orgId: 'org-A', sub: 'user-1', isSuperAdmin: false })
 
     const searchService = {
-      search: jest.fn().mockResolvedValue([{ entityId: 'x:y', recordId: '1', score: 1, source: 'tokens' }]),
+      search: jest.fn().mockResolvedValue([{ entityId: 'x:y', recordId: '1', organizationId: 'org-A', score: 1, source: 'tokens' }]),
     }
     const container = createSearchContainer(searchService)
     mockCreateRequestContainer.mockResolvedValue(container)
@@ -102,7 +113,7 @@ describe('Search API organizationId scoping', () => {
     expect(searchService.search).toHaveBeenCalledTimes(1)
 
     const passedOptions = (searchService.search as jest.Mock).mock.calls[0][1] as Record<string, unknown>
-    expect(passedOptions.organizationId).toEqual('org-A')
+    expect(passedOptions.organizationId).toBeUndefined()
     expect(passedOptions.organizationIds).toEqual(['org-A'])
 
     const body = await res.json()
@@ -122,6 +133,9 @@ describe('Search API organizationId scoping', () => {
       searchIndexer: { getEntityConfig: () => undefined, getAllEntityConfigs: () => [] },
       rbacService: {
         loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null }),
+      loadOrganizationAcls: jest.fn(async (_user, _tenant, ids: string[]) =>
+        new Map(ids.map((id) => [id, { isSuperAdmin: true, features: ['*'], organizations: null }])),
+      ),
       },
     }
     const container = {
@@ -334,7 +348,7 @@ describe('Search API during a tenant key outage', () => {
   })
 })
 
-describe('Search API with a real SearchService during a tenant key outage (D48)', () => {
+describe('Search API with a real SearchService', () => {
   const routes = [
     ['/api/search/search', hybridSearchGet, 'http://localhost/api/search/search?q=test'],
     ['/api/search/search/global', globalSearchGet, 'http://localhost/api/search/search/global?q=test'],
@@ -378,6 +392,27 @@ describe('Search API with a real SearchService during a tenant key outage (D48)'
     const res = await handler(new Request(url))
     return { status: res.status, body: await res.json() as Record<string, unknown>, headers: res.headers }
   }
+
+  test.each(routes)('%s keeps verified global results in a finite organization scope', async (_route, handler, url) => {
+    const catalogueHit = hit({ entityId: 'feature_toggles:feature_toggle', recordId: 'catalogue', organizationId: null })
+    const service = new SearchService({
+      strategies: [strategy('tokens', jest.fn().mockResolvedValue([
+        catalogueHit,
+        hit({ recordId: 'unscoped', organizationId: null }),
+        hit({ recordId: 'other-organization', organizationId: 'org-B' }),
+      ]))],
+      defaultStrategies: ['tokens'],
+    })
+
+    const { status, body } = await call(handler, url, service)
+
+    expect(status).toBe(200)
+    expect(body.results).toEqual([expect.objectContaining({
+      entityId: catalogueHit.entityId,
+      recordId: catalogueHit.recordId,
+      organizationId: null,
+    })])
+  })
 
   test.each(routes)('%s answers 503 with no results when only one strategy throws', async (_route, handler, url) => {
     const service = new SearchService({
@@ -430,5 +465,72 @@ describe('Search API with a real SearchService during a tenant key outage (D48)'
 
     expect(status).toBe(200)
     expect((body.results as SearchResult[]).map((result) => result.recordId)).toEqual(['rec-1'])
+  })
+})
+
+describe.each([
+  ['/api/search/search', hybridSearchGet],
+  ['/api/search/search/global', globalSearchGet],
+] as const)('%s canonical read scope', (path, handler) => {
+  const orgIds = ['parent', 'readable-child', 'restricted-child']
+  const result = (recordId: string, organizationId: string): SearchResult => ({
+    entityId: 'demo:item', recordId, organizationId, score: 1, source: 'tokens',
+  })
+
+  beforeEach(() => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 't1', orgId: 'parent', sub: 'user-1' })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: 'parent', tenantId: 't1', filterIds: orgIds, allowedIds: orgIds,
+    })
+  })
+
+  test('returns readable descendant hits with per-organization entity grants', async () => {
+    const search = jest.fn().mockResolvedValue([
+      result('parent-item', 'parent'),
+      result('child-item', 'readable-child'),
+      result('restricted-item', 'restricted-child'),
+      result('unrelated-item', 'other'),
+    ])
+    const loadOrganizationAcls = jest.fn(async () => new Map(
+      [...orgIds, 'other'].map((id) => [id, {
+        isSuperAdmin: false,
+        features: id === 'restricted-child' ? [] : ['demo.view'],
+        organizations: [id],
+      }]),
+    ))
+    const config = { entityId: 'demo:item', aclFeatures: ['demo.view'] }
+    const registrations: Record<string, unknown> = {
+      searchService: { search },
+      searchIndexer: { getEntityConfig: () => config, getAllEntityConfigs: () => [config] },
+      rbacService: { loadOrganizationAcls },
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      hasRegistration: (name: string) => name in registrations,
+      resolve: (name: string) => registrations[name],
+    })
+
+    const response = await handler(new Request(`http://localhost${path}?q=item`))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      results: [result('parent-item', 'parent'), result('child-item', 'readable-child')],
+    })
+    expect(loadOrganizationAcls).toHaveBeenCalledWith('user-1', 't1', orgIds)
+    expect(search).toHaveBeenCalledWith('item', expect.objectContaining({
+      tenantId: 't1',
+      organizationIds: ['parent', 'readable-child'],
+    }))
+    expect(search.mock.calls[0][1].organizationId).toBeUndefined()
+  })
+
+  test('returns an empty result when the resolved scope belongs to another tenant', async () => {
+    const search = jest.fn()
+    mockCreateRequestContainer.mockResolvedValue(createSearchContainer({ search }))
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: 'parent', tenantId: 't2', filterIds: orgIds, allowedIds: orgIds,
+    })
+    const response = await handler(new Request(`http://localhost${path}?q=item`))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ results: [] })
+    expect(search).not.toHaveBeenCalled()
   })
 })

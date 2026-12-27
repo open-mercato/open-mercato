@@ -52,7 +52,7 @@ describe('messages search config', () => {
     expect(source).not.toBeNull()
     expect(source?.text).toEqual(['Subject: Weekly update', 'Body: Project shipped', 'From name: Jane Doe'])
     expect(source?.presenter?.title).toBe('Weekly update')
-    expect(source?.presenter?.badge).toBe('Message')
+    expect(source?.presenter).not.toHaveProperty('badge')
     expect(source?.checksumSource?.record).toMatchObject({
       subject: 'Weekly update',
       body: 'Project shipped',

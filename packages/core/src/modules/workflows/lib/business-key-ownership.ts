@@ -7,11 +7,11 @@
  * the key and MUST go through {@link reopenWorkflowInstance}.
  */
 
-import { UniqueConstraintViolationException, type EntityManager } from '@mikro-orm/core'
+import { UniqueConstraintViolationException, raw, type EntityManager, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { reportErrorSafely } from './report-error-safely'
-import { WorkflowInstance } from '../data/entities'
+import { WorkflowInstance, type WorkflowInstanceStatus } from '../data/entities'
 import { WORKFLOW_TERMINAL_INSTANCE_STATUSES, isTerminalInstanceStatus } from './business-key'
 
 export type BusinessKeyScope = {
@@ -84,6 +84,19 @@ export class WorkflowBusinessKeyHeldError extends Error {
   }
 }
 
+/**
+ * The instance left its expected status before this recovery could claim it
+ * (for example, a parallel retry or rerun already transitioned it out of
+ * FAILED). Callers MUST NOT advance or execute the workflow.
+ */
+export class WorkflowInstanceStatusChangedError extends Error {
+  readonly code = 'WORKFLOW_INSTANCE_STATUS_CHANGED'
+
+  constructor(readonly expectedStatus: WorkflowInstanceStatus) {
+    super(`[internal] workflow instance is no longer in ${expectedStatus} status`)
+  }
+}
+
 function reopeningScope(instance: WorkflowInstance): BusinessKeyScope | null {
   if (!instance.businessKey || !isTerminalInstanceStatus(instance.status)) return null
   return {
@@ -112,17 +125,27 @@ async function discardRefusedChange(em: EntityManager, instance: WorkflowInstanc
 /**
  * Apply and commit a recovery's state change, together with its audit record.
  *
- * Nothing is written while another run holds the key open. A racing start is
- * caught by the unique index, and any failed write discards the refused change
- * so a later flush on the same `em` cannot replay it.
+ * Nothing is written while another run holds the key open. When reopening from
+ * a terminal status (or an explicit `expectedStatus`), the status transition is
+ * claimed atomically with a conditional UPDATE inside the transaction so
+ * concurrent retries/reruns cannot double-reopen the same run. A racing start
+ * is caught by the unique index, and any failed write discards the refused
+ * change so a later flush on the same `em` cannot replay it.
  *
  * @throws WorkflowBusinessKeyHeldError when another open run holds the key
+ * @throws WorkflowInstanceStatusChangedError when the instance already left `expectedStatus`
  */
 export async function reopenWorkflowInstance(
   em: EntityManager,
   instance: WorkflowInstance,
-  options: { reopen: () => void; audit?: (trx: EntityManager) => Promise<void> },
+  options: {
+    expectedStatus?: WorkflowInstanceStatus
+    reopen: () => void
+    audit?: (trx: EntityManager) => Promise<void>
+  },
 ): Promise<void> {
+  const expectedStatus =
+    options.expectedStatus ?? (isTerminalInstanceStatus(instance.status) ? instance.status : undefined)
   const scope = reopeningScope(instance)
   if (scope) {
     const holder = await findOpenBusinessKeyHolder(em, scope, instance.id)
@@ -131,12 +154,33 @@ export async function reopenWorkflowInstance(
 
   try {
     await em.transactional(async (trx) => {
+      if (expectedStatus) {
+        const where: FilterQuery<WorkflowInstance> = {
+          id: instance.id,
+          tenantId: instance.tenantId,
+          organizationId: instance.organizationId,
+          status: expectedStatus,
+          deletedAt: null,
+          ...(typeof instance.retryCount === 'number' ? { retryCount: instance.retryCount } : {}),
+          ...(typeof instance.waitVersion === 'number' ? { waitVersion: instance.waitVersion } : {}),
+        }
+        const affected = await trx.nativeUpdate(WorkflowInstance, where, {
+          status: 'RUNNING',
+          updatedAt: new Date(),
+          waitVersion: raw('wait_version + 1'),
+        })
+        if (affected !== 1) {
+          throw new WorkflowInstanceStatusChangedError(expectedStatus)
+        }
+      }
       options.reopen()
       await trx.flush()
       await options.audit?.(trx)
     })
   } catch (error) {
-    await discardRefusedChange(em, instance)
+    if (!(error instanceof WorkflowInstanceStatusChangedError)) {
+      await discardRefusedChange(em, instance)
+    }
     if (scope && error instanceof UniqueConstraintViolationException) {
       const holder = await findOpenBusinessKeyHolder(em, scope, instance.id)
       throw new WorkflowBusinessKeyHeldError(holder?.id ?? null)

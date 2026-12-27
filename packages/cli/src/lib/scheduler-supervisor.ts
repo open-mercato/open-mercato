@@ -191,7 +191,7 @@ export function startLazySchedulerSupervisor(
 
     let child: ChildProcess
     try {
-      child = spawnFn('node', [options.mercatoBin, 'scheduler', 'start'], {
+      child = spawnFn(process.execPath, [options.mercatoBin, 'scheduler', 'start'], {
         stdio: 'inherit',
         env: options.runtimeEnv,
         cwd: options.appDir,

@@ -57,6 +57,7 @@ function createEm() {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     transactional: jest.fn(),
@@ -113,6 +114,7 @@ function mockWarehouseLocationBalance(
   balance: ReturnType<typeof baseFixtures>['balance'],
   onMovement: (where: Record<string, unknown> | undefined) => unknown,
 ) {
+  findWithDecryption.mockImplementation(async (_em, entity) => entity === InventoryBalance && balance ? [balance] : [])
   findOneWithDecryption.mockImplementation(async (_em, entity, where) => {
     if (entity === Warehouse) {
       return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }
@@ -127,7 +129,6 @@ function mockWarehouseLocationBalance(
         isActive: true,
       }
     }
-    if (entity === InventoryBalance) return balance
     if (entity === InventoryMovement) {
       return onMovement(where as Record<string, unknown> | undefined)
     }

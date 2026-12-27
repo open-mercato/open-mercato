@@ -129,6 +129,8 @@ function serialize(channel: CommunicationChannel, adapterRegistry: ChannelAdapte
     lastPushError,
     supportsRealtimePush,
     supportsPushRegistration,
+    /** The adapter can send files with an outbound message. */
+    supportsAttachments: adapter?.capabilities?.fileSharing === true,
     inboundSources: readStoredInboundSources(channel.inboundSources),
     inboundSourcesVersion: inboundSourcesVersion(channel),
     supportsInboundSources,

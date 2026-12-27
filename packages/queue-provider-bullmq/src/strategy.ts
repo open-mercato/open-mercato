@@ -31,7 +31,7 @@ import { getRedisUrlOrThrow, parseRedisUrl, REDIS_WIRE_PROTOCOL } from '@open-me
 import type { RedisProtocolVersion } from '@open-mercato/shared/lib/redis/connection'
 import { getTelemetryRuntime, recordTelemetryMetric } from '@open-mercato/shared/lib/telemetry/runtime'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
-import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
+import { attachTenantMetadata, readJobTenant, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
 import { parseTimestampMs, recordJobExecution, recordJobExhausted } from '@open-mercato/queue-provider-kit/metrics'
 import {
   MAX_RAW_FAILED_REASON_LENGTH,
@@ -172,6 +172,7 @@ interface BullWorkerInterface {
 }
 
 type BullProcessingJob<T> = {
+  updateData: (data: T) => Promise<void>
   id?: string
   data: T
   attemptsMade: number
@@ -1010,6 +1011,10 @@ export function createAsyncQueue<T = unknown>(
           jobId: job.id ?? jobData.id,
           attemptNumber,
           queueName: name,
+          saveRetryState: async (retryState: Record<string, unknown>) => {
+            // Retain the stored envelope, including any sealed payload.
+            await job.updateData({ ...job.data, metadata: { ...job.data.metadata, retryState } })
+          },
         }
         const startedAtMs = typeof job.processedOn === 'number' && Number.isFinite(job.processedOn)
           ? job.processedOn
@@ -1055,6 +1060,7 @@ export function createAsyncQueue<T = unknown>(
             startedAtMs,
             durationMs: performance.now() - startedPerfMs,
             outcome,
+            tenantId: readJobTenant(jobData.metadata) ?? null,
           })
         }
       },

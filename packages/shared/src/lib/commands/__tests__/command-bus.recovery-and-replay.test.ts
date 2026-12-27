@@ -69,7 +69,7 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
             if (fault === 'persist_log' && logAttempts === 1) {
               throw new Error('audit storage unavailable')
             }
-            const entry = { id: `log-${logAttempts}`, ...payload }
+            const entry = { id: `log-${logAttempts}`, ...payload, contextJson: payload.context }
             loggedPayloads.push(entry)
             return entry
           }),
@@ -85,6 +85,7 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
 
         registerCommand({
           id: commandId,
+          prepare: () => ({ before: { title: 'Original title' } }),
           async execute(input: { title: string }) {
             domainWrites += 1
             const entity = { id: `row-${domainWrites}`, title: input.title }
@@ -120,10 +121,12 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
 
         const ctx = {
           container,
-          auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
-          organizationScope: null,
-          selectedOrganizationId: 'org-1',
-          organizationIds: ['org-1'],
+          auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'home-org' },
+          organizationScope: {
+            tenantId: 'tenant-1', selectedId: null, allowedIds: ['org-1', 'home-org'], filterIds: ['org-1', 'home-org'],
+          },
+          selectedOrganizationId: null,
+          organizationIds: ['org-1', 'home-org'],
         }
         const bus = new CommandBus()
         const operationId = `op-${fault}-001`
@@ -147,7 +150,7 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
         if (fault === 'persist_log') {
           expect((await bus.lookupOperation(operationId, ctx))?.input).toEqual({ title: 'Service A' })
         } else {
-          expect((await bus.lookupOperation(operationId, ctx))?.logMetadata?.replayable).toBe(false)
+          expect((await bus.lookupOperation(operationId, ctx))?.recoveryInputRedacted).toBe(true)
         }
         expect(JSON.stringify([...cache.map.values()])).not.toContain('private-test-value')
         expect(recoveryErr.reconciliationRequired).toBe(true)
@@ -158,9 +161,14 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
         expect(emittedEffects).toHaveLength(0)
 
         const otherTenant = { ...ctx, auth: { ...ctx.auth, tenantId: 'tenant-2' } }
-        const otherOrganization = { ...ctx, selectedOrganizationId: 'org-2' }
+        const otherOrganization = { ...ctx, organizationScope: null, selectedOrganizationId: 'org-2' }
+        const revokedOrganization = {
+          ...ctx,
+          organizationScope: { ...ctx.organizationScope, allowedIds: ['home-org'], filterIds: ['home-org'] },
+        }
         await expect(bus.lookupOperation(operationId, otherTenant)).resolves.toBeNull()
         await expect(bus.reconcileOperation(operationId, otherOrganization)).resolves.toBeNull()
+        await expect(bus.reconcileOperation(operationId, revokedOrganization)).resolves.toBeNull()
 
         // Simulate process restart by clearing the in-memory map — cache-backed store survives
         clearMemoryCommandOperationStore()
@@ -181,10 +189,14 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
         expect(domainWrites).toBe(1)
         expect(loggedPayloads).toHaveLength(1)
         expect(loggedPayloads[0].context.operationId).toBe(operationId)
+        expect(loggedPayloads[0].snapshotBefore).toEqual({ title: 'Original title' })
+        expect(loggedPayloads[0].undoToken).toEqual(expect.any(String))
+        expect(loggedPayloads[0].commandPayload.__redoInput).toEqual({ title: 'Service A' })
         expect(emittedEffects).toEqual(['row-1'])
 
-        // Subsequent retry after process restart is a clean idempotent read
+        // Verify the audit lookup independently of either operation cache.
         clearMemoryCommandOperationStore()
+        cache.map.clear()
         await expect(bus.lookupOperation(operationId, otherTenant)).resolves.toBeNull()
         await expect(bus.lookupOperation(operationId, otherOrganization)).resolves.toBeNull()
         expect(actionLogService.findByOperationId).toHaveBeenLastCalledWith(operationId, {
@@ -202,16 +214,65 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
       },
     )
 
-    it('records rolled_back with zero work left behind when domain execution fails before commit', async () => {
-      const commandId = 'test.recovery.rollback'
-      const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
-      const dataEngine = new DefaultDataEngine({} as any, container)
-      container.register({ dataEngine: asValue(dataEngine) })
+    it.each(['cache', 'audit'] as const)('requires the originating command, actor, and replay source with %s recovery', async (storage) => {
+      const container = createContainer()
+      const cache = createCacheMock()
+      const commandId = 'test.recovery.identity'
+      const operationId = 'op-recovery-identity'
+      const execute = jest.fn(async () => ({ id: 'record-1' }))
+      const log = jest.fn(async (payload: Record<string, unknown>) => ({
+        ...payload, id: 'log-1', contextJson: payload.context,
+      }))
+      container.register({
+        cache: asValue(cache),
+        actionLogService: asValue({ log, findByOperationId: async () => log.mock.results[0]?.value ?? null }),
+      })
+      registerCommand({ id: commandId, execute, buildLog: () => ({ resourceId: 'record-1' }) })
+      const ctx = {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+        organizationScope: null,
+        selectedOrganizationId: 'org-1',
+        organizationIds: ['org-1'],
+      }
+      const bus = new CommandBus()
+      const options = { input: {}, ctx, operationId }
+      await bus.execute(commandId, options)
+      if (storage === 'audit') {
+        clearMemoryCommandOperationStore()
+        cache.map.clear()
+      }
+      const otherActor = { ...ctx, auth: { ...ctx.auth, sub: 'user-2' } }
+      const conflict = { status: 409, body: { code: 'command_operation_conflict' } }
+      await expect(bus.lookupOperation(operationId, otherActor)).resolves.toBeNull()
+      await expect(bus.reconcileOperation(operationId, otherActor)).resolves.toBeNull()
+      await expect(bus.execute(commandId, { ...options, ctx: otherActor })).rejects.toMatchObject(conflict)
+      await expect(bus.execute('test.recovery.other', options)).rejects.toMatchObject(conflict)
+      await expect(bus.execute(commandId, {
+        ...options,
+        redoLogEntry: { id: 'different-source', commandId },
+      })).rejects.toMatchObject(conflict)
+      await expect(bus.execute(commandId, options)).resolves.toMatchObject({ reconciled: true })
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps recovery snapshots and withholds replay data when the input policy is unknown', async () => {
+      const container = createContainer()
+      const log = jest.fn(async (payload: Record<string, unknown>) => ({ id: 'log-1', ...payload }))
+      container.register({ actionLogService: asValue({ log }) })
+      const captureAfter = jest.fn()
+        .mockRejectedValueOnce(new Error('capture interrupted'))
+        .mockResolvedValue({ title: 'After' })
+      const commandId = 'test.recovery.unclassified-input'
+      const execute = jest.fn(async () => ({ id: 'record-1' }))
       registerCommand({
         id: commandId,
-        async execute() {
-          throw new Error('domain validation failed')
-        },
+        execute,
+        prepare: () => ({ before: { title: 'Before' } }),
+        captureAfter,
+        buildLog: () => ({ undoToken: 'unused-token', payload: { reason: 'unclassified' } }),
+        undo: async () => undefined,
       })
       const ctx = {
         container,
@@ -221,11 +282,44 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
         organizationIds: ['org-1'],
       }
       const bus = new CommandBus()
+      const options = { input: { password: 'private-test-value' }, ctx, operationId: 'op-unclassified' }
+      await expect(bus.execute(commandId, options)).rejects.toBeInstanceOf(CommandWriteRecoveryError)
+      await expect(bus.execute(commandId, options)).resolves.toMatchObject({ reconciled: true })
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(log.mock.calls[0][0]).toMatchObject({
+        snapshotBefore: { title: 'Before' },
+        snapshotAfter: { title: 'After' },
+      })
+      expect(log.mock.calls[0][0]).not.toHaveProperty('undoToken')
+      expect(log.mock.calls[0][0]).not.toHaveProperty('commandPayload')
+    })
+
+    it('records rolled_back with zero work left behind when domain execution fails before commit', async () => {
+      const commandId = 'test.recovery.rollback'
+      const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+      const dataEngine = new DefaultDataEngine({} as any, container)
+      container.register({ dataEngine: asValue(dataEngine) })
+      const execute = jest.fn()
+        .mockRejectedValueOnce(new Error('domain validation failed'))
+        .mockResolvedValue({ id: 'record-1' })
+      registerCommand({ id: commandId, execute, buildLog: () => ({ organizationId: 'org-1' }) })
+      const ctx = {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+        organizationScope: { tenantId: 'tenant-1', selectedId: null, allowedIds: ['org-1'], filterIds: ['org-1'] },
+        selectedOrganizationId: null,
+        organizationIds: ['org-1'],
+      }
+      const bus = new CommandBus()
       const operationId = 'op-rollback-001'
       await expect(bus.execute(commandId, { input: {}, ctx, operationId })).rejects.toThrow('domain validation failed')
       const state = await bus.lookupOperation(operationId, ctx)
       expect(state?.status).toBe('rolled_back')
       expect(dataEngine.drainPendingOrmEntityChanges()).toHaveLength(0)
+      await expect(bus.execute(commandId, { input: {}, ctx, operationId })).resolves.toMatchObject({
+        result: { id: 'record-1' },
+      })
+      expect(execute).toHaveBeenCalledTimes(2)
     })
 
     it('preserves skipLog and bulkImport suppression during execution and reconciliation', async () => {
@@ -441,12 +535,14 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
       }
       const bus = new CommandBus()
       let err: unknown
+      const replayOptions = {
+        input: {},
+        ctx,
+        operationId: 'op-redo-recovery',
+        redoLogEntry: { id: 'src-1', commandId },
+      }
       try {
-        await bus.execute(commandId, {
-          input: {},
-          ctx,
-          redoLogEntry: { id: 'src-1', commandId },
-        })
+        await bus.execute(commandId, replayOptions)
       } catch (e) {
         err = e
       }
@@ -458,7 +554,10 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
       expect(actionLogService.releaseRedoClaim).not.toHaveBeenCalled()
 
       // Explicit reconciliation completes the missing trace log without duplicating restoration
-      const reconciled = await bus.reconcileOperation((err as CommandWriteRecoveryError).operationId, ctx)
+      await expect(bus.execute(commandId, {
+        ...replayOptions, redoLogEntry: { ...replayOptions.redoLogEntry, id: 'other-source' },
+      })).rejects.toMatchObject({ status: 409 })
+      const reconciled = await bus.execute(commandId, replayOptions)
       expect(reconciled?.reconciled).toBe(true)
       expect(restored).toEqual(['row-1'])
       expect(logCalls).toBe(2)
@@ -535,6 +634,57 @@ describe('CommandBus write recovery and replay consistency (CRUD-08 & CRUD-11)',
       expect(reconciled?.reconciled).toBe(true)
       expect(source.executionState).toBe('undone')
       expect(undoneRows).toEqual(['pk-1'])
+    })
+
+    it('preserves null organizationId on All-organizations undo trace logs instead of falling back to auth.orgId', async () => {
+      const commandId = 'test.undo.all-orgs-trace'
+      const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+      const dataEngine = new DefaultDataEngine({} as any, container)
+      const markUndone = jest.fn(async (_id: string, traceLog?: Record<string, unknown>) => ({ id: 'undo-trace-all', ...traceLog }))
+      container.register({
+        dataEngine: asValue(dataEngine),
+        actionLogService: asValue({
+          findByUndoToken: jest.fn(async () => ({
+            id: 'src-undo-all',
+            commandId,
+            tenantId: 'tenant-1',
+            organizationId: null,
+            resourceKind: 'catalog.priceKind',
+            resourceId: 'pk-all',
+            commandPayload: {},
+          })),
+          claimForUndo: jest.fn(async () => true),
+          releaseUndoClaim: jest.fn(async () => true),
+          markUndone,
+        }),
+      })
+      registerCommand({
+        id: commandId,
+        execute: async () => ({ id: 'pk-all' }),
+        undo: async () => {},
+      })
+      const ctx = {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'home-org', isSuperAdmin: true },
+        organizationScope: {
+          tenantId: 'tenant-1',
+          selectedId: null,
+          allowedIds: null,
+          filterIds: null,
+        },
+        selectedOrganizationId: null,
+        organizationIds: null,
+        operationId: 'op-undo-all-orgs',
+      }
+
+      await new CommandBus().undo('token-all-orgs', ctx)
+      expect(markUndone).toHaveBeenCalledWith(
+        'src-undo-all',
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          organizationId: null,
+        }),
+      )
     })
   })
 })

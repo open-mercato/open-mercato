@@ -249,7 +249,11 @@ describe('GET /api/agent_orchestrator/audit/by-instigator/:humanUserId', () => {
     await setup([seedRow({ id: 'direct-1', actor_user_id: HUMAN })])
 
     expect((await GET(makeRequest(), { params })).status).toBe(200)
-    expect(rbacService.userHasAllFeatures).not.toHaveBeenCalled()
+    expect(rbacService.userHasAllFeatures).not.toHaveBeenCalledWith(
+      expect.anything(),
+      ['audit_logs.view_tenant'],
+      expect.anything(),
+    )
   })
 
   it('returns actions a human caused directly AND via agents, tagged accordingly', async () => {
@@ -448,10 +452,13 @@ describe('GET /api/agent_orchestrator/audit/by-instigator/:humanUserId', () => {
     )
   })
 
-  it('resolves instigator, actor and on-behalf-of display names server-side in the caller tenant scope', async () => {
+  it('resolves instigator, actor and on-behalf-of display names server-side when caller has auth.users.list', async () => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: HUMAN, tenantId: TENANT_A, orgId: ORG_A })
+    rbacService.userHasAllFeatures.mockImplementation(async (_sub: string, features: string[]) =>
+      features.includes('auth.users.list'),
+    )
     ;(loadUserDisplayNames as jest.Mock).mockResolvedValueOnce({
       [HUMAN]: 'Taylor Auditor',
       [AGENT_USER]: 'agent@example.test',
@@ -476,9 +483,32 @@ describe('GET /api/agent_orchestrator/audit/by-instigator/:humanUserId', () => {
       onBehalfOfUserName: 'Taylor Auditor',
     })
     expect(loadUserDisplayNames).toHaveBeenCalledTimes(1)
-    const [, scope, ids] = (loadUserDisplayNames as jest.Mock).mock.calls[0]
+    const [, scope, ids, options] = (loadUserDisplayNames as jest.Mock).mock.calls[0]
     expect(scope).toEqual({ tenantId: TENANT_A, organizationId: ORG_A })
     expect([...ids]).toEqual([HUMAN, HUMAN, null, AGENT_USER, HUMAN])
+    expect(options).toEqual({ includeUsers: true, includeApiKeys: false })
+  })
+
+  it('skips loadUserDisplayNames and returns null display names when caller lacks auth.users.list and api_keys.view', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: OTHER_HUMAN, tenantId: TENANT_A, orgId: ORG_A })
+    rbacService.userHasAllFeatures.mockImplementation(async (_sub: string, features: string[]) =>
+      features.includes('audit_logs.view_tenant'),
+    )
+    await setup([
+      seedRow({ id: 'direct-1', actor_user_id: HUMAN, on_behalf_of_user_id: null }),
+      seedRow({ id: 'agent-1', actor_user_id: AGENT_USER, on_behalf_of_user_id: HUMAN, source_key: 'agent' }),
+    ])
+
+    const res = await GET(makeRequest(), { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+
+    expect(loadUserDisplayNames).not.toHaveBeenCalled()
+    expect(body.humanUserName).toBeNull()
+    expect(body.items[0]).toMatchObject({ actorUserName: null, onBehalfOfUserName: null })
+    expect(body.items[1]).toMatchObject({ actorUserName: null, onBehalfOfUserName: null })
   })
 
   it('returns null display names when server-side resolution finds no matching user', async () => {

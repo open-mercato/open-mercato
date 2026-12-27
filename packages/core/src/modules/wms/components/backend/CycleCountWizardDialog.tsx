@@ -28,15 +28,16 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
+import { addDecimals, decimalStringSchema, decimalToNumber, subtractDecimals } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
   buildInventoryMutationReferenceId,
-  computeCycleCountVariance,
   formatSignedQuantity,
+  parseInventoryQuantity,
 } from '../../lib/inventoryMutationUi'
+import { inventoryQuantitySchema } from '../../data/validators'
 import {
   BalanceLookupError,
   ScopeEstimateError,
@@ -44,12 +45,11 @@ import {
   buildCycleCountScopeQueue,
   fetchCycleCountOnHand,
   fetchCycleCountScopeEstimate,
-  filterLocationsByCodeRange,
   formatCycleCountZoneLabel,
-  loadAllLocations,
   loadAssigneeOptions,
   loadBinLocationOptions,
   loadCatalogVariantOptions,
+  loadInventoryProfileForVariant,
   loadLocationOptions,
   loadLotOptionsByIds,
   loadLotOptionsForBalanceLocation,
@@ -91,7 +91,8 @@ type CycleCountFormState = {
   locationId: string
   catalogVariantId: string
   lotId: string
-  countedQuantity: number
+  serialNumber: string
+  countedQuantity: string
   setupNotes: string
   countNotes: string
   reason: string
@@ -108,13 +109,21 @@ const EMPTY_FORM: CycleCountFormState = {
   locationId: '',
   catalogVariantId: '',
   lotId: '',
-  countedQuantity: 0,
+  serialNumber: '',
+  countedQuantity: '',
   setupNotes: '',
   countNotes: '',
   reason: '',
 }
 
 const DEFAULT_CYCLE_COUNT_REASON_CODE = 'cycle_count'
+
+function countBucketKey(
+  warehouseId: string,
+  item: Pick<ScopeQueueItem, 'locationId' | 'catalogVariantId' | 'lotId' | 'serialNumber'>,
+) {
+  return JSON.stringify([warehouseId, item.locationId, item.catalogVariantId, item.lotId?.trim() || null, item.serialNumber?.trim() || null])
+}
 
 function CycleCountStepIndicator({ step }: { step: WizardStep }) {
   const steps = [1, 2, 3] as const
@@ -205,17 +214,37 @@ export function CycleCountWizardDialog({
   const [linesPosted, setLinesPosted] = React.useState(0)
   const [autoAdjust, setAutoAdjust] = React.useState(true)
   const [referenceId, setReferenceId] = React.useState(() => buildInventoryMutationReferenceId())
-  const balanceScopeKey = JSON.stringify([
-    referenceId, access.tenantId, access.organizationId,
-    form.warehouseId.trim(), form.locationId.trim(), form.catalogVariantId.trim(), form.lotId.trim(),
-  ])
+  const buildBalanceScopeKey = React.useCallback(
+    (input: {
+      warehouseId: string
+      locationId: string
+      catalogVariantId: string
+      lotId?: string | null
+      serialNumber?: string | null
+    }) =>
+      JSON.stringify([
+        referenceId,
+        access.tenantId,
+        access.organizationId,
+        input.warehouseId.trim(),
+        input.locationId.trim(),
+        input.catalogVariantId.trim(),
+        (input.lotId ?? '').trim(),
+        (input.serialNumber ?? '').trim(),
+      ]),
+    [access.organizationId, access.tenantId, referenceId],
+  )
   const reportedBalanceRef = React.useRef<{ scopeKey: string; quantity: string } | null>(null)
-  const loadReviewedOnHand = React.useCallback(async (input: Parameters<typeof fetchCycleCountOnHand>[0]) => {
-    const reported = reportedBalanceRef.current
-    if (reported?.scopeKey === balanceScopeKey) return reported.quantity
-    reportedBalanceRef.current = null
-    return fetchCycleCountOnHand(input)
-  }, [balanceScopeKey])
+  const loadReviewedOnHand = React.useCallback(
+    async (input: Parameters<typeof fetchCycleCountOnHand>[0]) => {
+      const scopeKey = buildBalanceScopeKey(input)
+      const reported = reportedBalanceRef.current
+      if (reported?.scopeKey === scopeKey) return reported.quantity
+      reportedBalanceRef.current = null
+      return fetchCycleCountOnHand(input)
+    },
+    [buildBalanceScopeKey],
+  )
   const [optionLabelByValue, setOptionLabelByValue] = React.useState<Record<string, string>>({})
   const [loadingScopeEstimate, setLoadingScopeEstimate] = React.useState(false)
   const [scopeStats, setScopeStats] = React.useState<{ expectedSkus: number; binCount: number } | null>(
@@ -224,21 +253,24 @@ export function CycleCountWizardDialog({
   const [expectedSkusTouched, setExpectedSkusTouched] = React.useState(false)
   const [zoneSuggestions, setZoneSuggestions] = React.useState<Array<{ value: string; label: string }>>([])
   const [lotSuggestions, setLotSuggestions] = React.useState<Array<{ value: string; label: string }>>([])
+  const [trackSerial, setTrackSerial] = React.useState(false)
+  const [loadedProfileVariantId, setLoadedProfileVariantId] = React.useState<string | null>(null)
+  const [lookupSerialNumber, setLookupSerialNumber] = React.useState('')
+  const [settledBalanceKey, setSettledBalanceKey] = React.useState<string | null>(null)
   const [assigneeCanListUsers, setAssigneeCanListUsers] = React.useState(true)
   const [scopeEstimateError, setScopeEstimateError] = React.useState<string | null>(null)
   const [balanceError, setBalanceError] = React.useState<string | null>(null)
 
   const [scopeQueue, setScopeQueue] = React.useState<ScopeQueueItem[]>([])
-  const [scopeQueueIndex, setScopeQueueIndex] = React.useState(0)
+  const [countedBuckets, setCountedBuckets] = React.useState<Set<string>>(() => new Set())
+  const [scopeLocations, setScopeLocations] = React.useState<Array<{ value: string; label: string }>>([])
   const [scopeQueueLoading, setScopeQueueLoading] = React.useState(false)
   const [scopeQueueReady, setScopeQueueReady] = React.useState(false)
   const [scopeQueueError, setScopeQueueError] = React.useState<string | null>(null)
   const [finishConfirmPending, setFinishConfirmPending] = React.useState(false)
 
-  const scopeQueueRef = React.useRef<ScopeQueueItem[]>([])
-  const scopeQueueIndexRef = React.useRef(0)
-  scopeQueueRef.current = scopeQueue
-  scopeQueueIndexRef.current = scopeQueueIndex
+  const scopeRequest = React.useRef<AbortController | null>(null)
+  React.useEffect(() => () => scopeRequest.current?.abort(), [open])
 
   const registerOptionLabels = React.useCallback(
     (options: Array<{ value: string; label: string }>) => {
@@ -296,7 +328,11 @@ export function CycleCountWizardDialog({
     [],
   )
 
-  const variance = computeCycleCountVariance(Number(systemOnHand), form.countedQuantity)
+  const countedQuantity = React.useMemo(() => {
+    const parsed = inventoryQuantitySchema.safeParse(form.countedQuantity)
+    return parsed.success ? parsed.data : null
+  }, [form.countedQuantity])
+  const variance = countedQuantity === null ? 0 : decimalToNumber(subtractDecimals(countedQuantity, systemOnHand))
 
   const setupSchema = React.useMemo(
     () =>
@@ -319,7 +355,7 @@ export function CycleCountWizardDialog({
         locationId: z.string().uuid(),
         catalogVariantId: z.string().uuid(),
         lotId: z.string().uuid().optional().or(z.literal('')),
-        countedQuantity: z.coerce.number().min(0),
+        serialNumber: z.string().trim().max(120).optional(),
         countNotes: z.string().trim().max(500).optional(),
       }),
     [],
@@ -349,12 +385,19 @@ export function CycleCountWizardDialog({
     setExpectedSkusTouched(false)
     setZoneSuggestions([])
     setLotSuggestions([])
+    setTrackSerial(false)
+    setLoadedProfileVariantId(null)
+    setLookupSerialNumber('')
+    setSettledBalanceKey(null)
+    reportedBalanceRef.current = null
     setAssigneeCanListUsers(true)
     setScopeEstimateError(null)
     setBalanceError(null)
     setLinesPosted(0)
     setScopeQueue([])
-    setScopeQueueIndex(0)
+    scopeRequest.current?.abort()
+    setScopeLocations([])
+    setCountedBuckets(new Set())
     setScopeQueueLoading(false)
     setScopeQueueReady(false)
     setScopeQueueError(null)
@@ -362,10 +405,9 @@ export function CycleCountWizardDialog({
   }, [])
 
   const resetToStep2 = React.useCallback(() => {
-    const currentQueue = scopeQueueRef.current
-    const currentIndex = scopeQueueIndexRef.current
-    const nextIndex = currentIndex + 1
-    const nextItem = currentQueue[nextIndex]
+    const completed = new Set(countedBuckets).add(countBucketKey(form.warehouseId, form))
+    setCountedBuckets(completed)
+    const nextItem = scopeQueue.find((item) => !completed.has(countBucketKey(form.warehouseId, item)))
 
     setStep(2)
     setFieldErrors({})
@@ -375,30 +417,21 @@ export function CycleCountWizardDialog({
     setBalanceError(null)
     setAutoAdjust(true)
     setFinishConfirmPending(false)
+    setSettledBalanceKey(null)
+    reportedBalanceRef.current = null
+    setLookupSerialNumber(nextItem?.serialNumber ?? '')
 
-    if (nextItem) {
-      setScopeQueueIndex(nextIndex)
-      setForm((current) => ({
-        ...current,
-        locationId: nextItem.locationId,
-        catalogVariantId: nextItem.catalogVariantId,
-        lotId: nextItem.lotId ?? '',
-        countedQuantity: 0,
-        countNotes: '',
-        reason: '',
-      }))
-    } else {
-      setForm((current) => ({
-        ...current,
-        locationId: '',
-        catalogVariantId: '',
-        lotId: '',
-        countedQuantity: 0,
-        countNotes: '',
-        reason: '',
-      }))
-    }
-  }, [])
+    setForm((current) => ({
+      ...current,
+      locationId: nextItem?.locationId ?? '',
+      catalogVariantId: nextItem?.catalogVariantId ?? '',
+      lotId: nextItem?.lotId ?? '',
+      serialNumber: nextItem?.serialNumber ?? '',
+      countedQuantity: '',
+      countNotes: '',
+      reason: '',
+    }))
+  }, [countedBuckets, form, scopeQueue])
 
   const closeDialog = React.useCallback(() => {
     onOpenChange(false)
@@ -569,16 +602,17 @@ export function CycleCountWizardDialog({
       return
     }
 
-    let cancelled = false
+    const controller = new AbortController()
     setLoadingScopeEstimate(true)
     setScopeEstimateError(null)
     void fetchCycleCountScopeEstimate({
       warehouseId,
+      signal: controller.signal,
       fromLocationId: form.fromLocationId.trim() || null,
       toLocationId: form.toLocationId.trim() || null,
     })
       .then((estimate) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setScopeStats(estimate)
         setScopeEstimateError(null)
         if (!expectedSkusTouched) {
@@ -586,7 +620,7 @@ export function CycleCountWizardDialog({
         }
       })
       .catch((error: unknown) => {
-        if (cancelled) return
+        if (controller.signal.aborted) return
         setScopeStats(null)
         if (error instanceof ScopeEstimateError) {
           setScopeEstimateError(
@@ -606,11 +640,11 @@ export function CycleCountWizardDialog({
         )
       })
       .finally(() => {
-        if (!cancelled) setLoadingScopeEstimate(false)
+        if (!controller.signal.aborted) setLoadingScopeEstimate(false)
       })
 
     return () => {
-      cancelled = true
+      controller.abort()
     }
   }, [
     expectedSkusTouched,
@@ -635,14 +669,38 @@ export function CycleCountWizardDialog({
     ])
   }, [form.zoneId, open, registerOptionLabels, scopeStats])
 
+  const trimmedCatalogVariantId = form.catalogVariantId.trim()
+  const profilePending =
+    open && Boolean(trimmedCatalogVariantId) && loadedProfileVariantId !== trimmedCatalogVariantId
+  const balanceLookupKey = buildBalanceScopeKey({
+    warehouseId: form.warehouseId,
+    locationId: form.locationId,
+    catalogVariantId: trimmedCatalogVariantId,
+    lotId: form.lotId,
+    serialNumber: lookupSerialNumber,
+  })
+  const needsBalanceLookup =
+    open &&
+    step === 2 &&
+    Boolean(form.warehouseId.trim() && form.locationId.trim() && trimmedCatalogVariantId) &&
+    !profilePending &&
+    !(trackSerial && !lookupSerialNumber)
+
   React.useEffect(() => {
     if (!open || step !== 2) return
     const warehouseId = form.warehouseId.trim()
     const locationId = form.locationId.trim()
-    const catalogVariantId = form.catalogVariantId.trim()
+    const catalogVariantId = trimmedCatalogVariantId
     if (!warehouseId || !locationId || !catalogVariantId) {
       setSystemOnHand('0')
       setBalanceError(null)
+      return
+    }
+    if (profilePending) return
+    if (trackSerial && !lookupSerialNumber) {
+      setSystemOnHand('0')
+      setBalanceError(null)
+      setLoadingBalance(false)
       return
     }
 
@@ -654,6 +712,7 @@ export function CycleCountWizardDialog({
       locationId,
       catalogVariantId,
       lotId: form.lotId.trim() || null,
+      serialNumber: lookupSerialNumber || null,
     })
       .then((value) => {
         if (!cancelled) {
@@ -681,32 +740,83 @@ export function CycleCountWizardDialog({
         )
       })
       .finally(() => {
-        if (!cancelled) setLoadingBalance(false)
+        if (!cancelled) {
+          setLoadingBalance(false)
+          setSettledBalanceKey(balanceLookupKey)
+        }
       })
 
     return () => {
       cancelled = true
     }
   }, [
-    form.catalogVariantId,
+    balanceLookupKey,
     form.locationId,
     form.lotId,
     form.warehouseId,
     loadReviewedOnHand,
+    lookupSerialNumber,
     open,
+    profilePending,
     seedLotSuggestionsFromCandidates,
     step,
     t,
+    trackSerial,
+    trimmedCatalogVariantId,
   ])
 
+  React.useEffect(() => {
+    const timer = setTimeout(() => setLookupSerialNumber(form.serialNumber.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [form.serialNumber])
+
+  React.useEffect(() => {
+    const catalogVariantId = trimmedCatalogVariantId
+    setTrackSerial(false)
+    if (!open || !catalogVariantId) {
+      setLoadedProfileVariantId(null)
+      return
+    }
+    let cancelled = false
+    void loadInventoryProfileForVariant(catalogVariantId)
+      .then((profile) => {
+        if (!cancelled) {
+          setTrackSerial(profile?.track_serial === true)
+          setLoadedProfileVariantId(catalogVariantId)
+        }
+      })
+      .catch((error: unknown) => {
+        reportTelemetryError(error, { module: 'wms', code: 'wms.cycle_count_profile_load_failed' })
+        if (!cancelled) setLoadedProfileVariantId(catalogVariantId)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, trimmedCatalogVariantId])
+
   const applyValidationErrors = React.useCallback((issues: z.ZodIssue[]) => {
+    const fieldMessages: Record<string, string> = {
+      warehouseId: t('wms.backend.inventory.cycleCount.errors.warehouse', 'Select a warehouse first.'),
+      zoneId: t('wms.backend.inventory.cycleCount.form.zonePlaceholder', 'Select zone'),
+      fromLocationId: t('wms.backend.inventory.cycleCount.form.locationPlaceholder', 'Select location'),
+      toLocationId: t('wms.backend.inventory.cycleCount.form.locationPlaceholder', 'Select location'),
+      assigneeId: t('wms.backend.inventory.cycleCount.form.assigneePlaceholder', 'Select assignee'),
+      expectedSkus: t('wms.backend.inventory.cycleCount.errors.expectedSkus', 'Enter a whole number of at least one.'),
+      locationId: t('wms.backend.inventory.cycleCount.form.locationPlaceholder', 'Select location'),
+      catalogVariantId: t('wms.backend.inventory.cycleCount.form.variantPlaceholder', 'Search variant or SKU'),
+      lotId: t('wms.backend.inventory.cycleCount.form.lotPlaceholder', 'Select lot (optional)'),
+    }
     const nextErrors: Record<string, string> = {}
     for (const issue of issues) {
       const key = String(issue.path[0] ?? 'form')
-      if (!nextErrors[key]) nextErrors[key] = issue.message
+      if (!nextErrors[key]) {
+        nextErrors[key] = issue.code === 'too_big'
+          ? t('wms.backend.inventory.cycleCount.errors.notesLength', 'Use 500 characters or fewer.')
+          : fieldMessages[key] ?? t('wms.errors.validationFailed', 'Validation failed')
+      }
     }
     setFieldErrors(nextErrors)
-  }, [])
+  }, [t])
 
   const handleSetupContinue = React.useCallback(() => {
     const parsed = setupSchema.safeParse({
@@ -737,74 +847,60 @@ export function CycleCountWizardDialog({
     const toLocId = form.toLocationId.trim() || null
     const hasRange = !!(fromLocId || toLocId)
 
-    if (!hasRange) {
-      const nextLocationId = form.fromLocationId.trim() || form.locationId.trim()
-      if (nextLocationId && nextLocationId !== form.locationId.trim()) {
-        patchForm({ locationId: nextLocationId })
-      }
-    }
-
+    scopeRequest.current?.abort()
     setStep(2)
+    setScopeQueue([])
+    setScopeLocations([])
+    setScopeQueueError(null)
+    setFinishConfirmPending(false)
+    setScopeQueueLoading(hasRange)
+    setScopeQueueReady(!hasRange)
+    if (!hasRange) return
 
-    if (hasRange) {
-      setScopeQueue([])
-      setScopeQueueIndex(0)
-      setScopeQueueLoading(true)
-      setScopeQueueReady(false)
-      setScopeQueueError(null)
-
-      void buildCycleCountScopeQueue({
-        warehouseId: form.warehouseId,
-        fromLocationId: fromLocId,
-        toLocationId: toLocId,
+    const controller = new AbortController()
+    scopeRequest.current = controller
+    void buildCycleCountScopeQueue({
+      warehouseId: form.warehouseId,
+      fromLocationId: fromLocId,
+      toLocationId: toLocId,
+      signal: controller.signal,
+    }, (bins) => {
+      if (controller.signal.aborted) return
+      const options = mapLocationOptions(bins, { inactiveLabel: t('wms.common.inactive', 'Inactive') })
+      setScopeLocations(options.map(({ value, label }) => ({ value, label })))
+      registerOptionLabels(options)
+      if (!options.some((option) => option.value === form.locationId)) patchForm({ locationId: '' })
+    })
+      .then((queue) => {
+        if (controller.signal.aborted) return
+        setScopeQueue(queue)
+        setScopeQueueReady(true)
+        const first = queue.find((item) => !countedBuckets.has(countBucketKey(form.warehouseId, item)))
+        if (first) {
+          setLookupSerialNumber(first.serialNumber ?? '')
+          patchForm({
+            locationId: first.locationId,
+            catalogVariantId: first.catalogVariantId,
+            lotId: first.lotId ?? '',
+            serialNumber: first.serialNumber ?? '',
+          })
+        }
       })
-        .then((queue) => {
-          setScopeQueue(queue)
-          setScopeQueueIndex(0)
-          setScopeQueueReady(true)
-
-          for (const item of queue) {
-            registerOptionLabels([{ value: item.locationId, label: item.locationCode }])
-          }
-
-          if (queue.length > 0) {
-            const first = queue[0]
-            setForm((current) => ({
-              ...current,
-              locationId: first.locationId,
-              catalogVariantId: first.catalogVariantId,
-              lotId: first.lotId ?? '',
-            }))
-          }
-        })
-        .catch((error: unknown) => {
-          setScopeQueueReady(true)
-          if (error instanceof ScopeQueueError) {
-            setScopeQueueError(
-              t(
-                'wms.backend.inventory.cycleCount.steps.counting.queueError',
-                'Failed to load scope — enter location manually.',
-              ),
-            )
-          } else {
-            logger.error('buildCycleCountScopeQueue failed', { component: 'CycleCountWizardDialog', err: error })
-            setScopeQueueError(
-              t(
-                'wms.backend.inventory.cycleCount.steps.counting.queueError',
-                'Failed to load scope — enter location manually.',
-              ),
-            )
-          }
-        })
-        .finally(() => {
-          setScopeQueueLoading(false)
-        })
-    } else {
-      setScopeQueueReady(true)
-      setScopeQueueLoading(false)
-      setScopeQueueError(null)
-    }
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return
+        if (!(error instanceof ScopeQueueError)) {
+          reportTelemetryError(error, { module: 'wms', code: 'wms.cycle_count_scope_load_failed' })
+        }
+        setScopeQueueError(t(
+          'wms.backend.inventory.cycleCount.steps.counting.scopeIncomplete',
+          'Could not load the complete range. Go back and check the selected bins.',
+        ))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setScopeQueueLoading(false)
+      })
   }, [
+    countedBuckets,
     applyValidationErrors,
     form.assigneeId,
     form.expectedSkus,
@@ -821,13 +917,25 @@ export function CycleCountWizardDialog({
   ])
 
   const handleCountContinue = React.useCallback(async () => {
+    if (profilePending) return
     const parsed = countSchema.safeParse({
       ...form,
       lotId: form.lotId.trim() || undefined,
+      serialNumber: form.serialNumber.trim() || undefined,
       countNotes: form.countNotes.trim() || undefined,
     })
     if (!parsed.success) {
       applyValidationErrors(parsed.error.issues)
+      return
+    }
+
+    if (trackSerial && !parsed.data.serialNumber) {
+      setFieldErrors({
+        serialNumber: t(
+          'wms.backend.inventory.cycleCount.errors.serialRequired',
+          'Serial number is required for this variant.',
+        ),
+      })
       return
     }
 
@@ -838,6 +946,7 @@ export function CycleCountWizardDialog({
         locationId: parsed.data.locationId,
         catalogVariantId: parsed.data.catalogVariantId,
         lotId: parsed.data.lotId ?? null,
+        serialNumber: parsed.data.serialNumber || null,
       })
       setSystemOnHand(onHand)
       setStep(3)
@@ -861,9 +970,10 @@ export function CycleCountWizardDialog({
     } finally {
       setLoadingBalance(false)
     }
-  }, [applyValidationErrors, countSchema, form, loadReviewedOnHand, seedLotSuggestionsFromCandidates, t])
+  }, [applyValidationErrors, countSchema, form, loadReviewedOnHand, profilePending, seedLotSuggestionsFromCandidates, t, trackSerial])
 
   const handlePost = React.useCallback(async () => {
+    if (countedQuantity === null) return
     const parsed = commitSchema.safeParse({ reason: form.reason })
     if (!parsed.success) {
       applyValidationErrors(parsed.error.issues)
@@ -873,6 +983,17 @@ export function CycleCountWizardDialog({
     if (!form.warehouseId || !form.locationId || !form.catalogVariantId) {
       flash(
         t('wms.backend.inventory.cycleCount.errors.scope', 'Complete setup and select a count location.'),
+        'error',
+      )
+      return
+    }
+
+    if (trackSerial && !form.serialNumber.trim()) {
+      flash(
+        t(
+          'wms.backend.inventory.cycleCount.errors.serialRequired',
+          'Serial number is required for this variant.',
+        ),
         'error',
       )
       return
@@ -918,19 +1039,24 @@ export function CycleCountWizardDialog({
         warehouseId: form.warehouseId,
         locationId: form.locationId,
         catalogVariantId: form.catalogVariantId,
-        countedQuantity: form.countedQuantity,
+        countedQuantity,
         expectedOnHand: systemOnHand,
         autoAdjust,
         reason: parsed.data.reason || DEFAULT_CYCLE_COUNT_REASON_CODE,
         referenceId,
-        performedBy: form.assigneeId.trim() || access.userId,
+        performedBy: access.userId,
       }
       if (form.lotId.trim()) payload.lotId = form.lotId.trim()
+      if (form.serialNumber.trim()) payload.serialNumber = form.serialNumber.trim()
       if (notes || Object.values(setupMetadata).some((value) => value !== null && value !== 0)) {
         payload.metadata = { notes: notes || undefined, setup: setupMetadata }
       }
 
-      await runMutation({
+      const postResult = await runMutation<{
+        ok?: boolean
+        adjustmentDelta?: string
+        movementId?: string | null
+      }>({
         operation: async () => {
           const call = await apiCall<{
             ok?: boolean
@@ -949,8 +1075,15 @@ export function CycleCountWizardDialog({
             if (call.response.status === 409 && errorBody?.error === 'stale_balance') {
               balanceIsCurrent = false
               const currentOnHand = decimalStringSchema.safeParse(errorBody.currentOnHand)
+              const postedScopeKey = buildBalanceScopeKey({
+                warehouseId: form.warehouseId,
+                locationId: form.locationId,
+                catalogVariantId: form.catalogVariantId,
+                lotId: form.lotId,
+                serialNumber: form.serialNumber,
+              })
               reportedBalanceRef.current = currentOnHand.success
-                ? { scopeKey: balanceScopeKey, quantity: currentOnHand.data }
+                ? { scopeKey: postedScopeKey, quantity: currentOnHand.data }
                 : null
             }
             if (errorBody?.error === 'insufficient_stock') {
@@ -960,6 +1093,16 @@ export function CycleCountWizardDialog({
                   'Counted quantity is below the {committed} units reserved or allocated here. Release the affected reservations before posting this count.',
                   { committed: errorBody.committedQuantity ?? '' },
                 ),
+              )
+            }
+            if (errorBody?.error === 'lot_required') {
+              throw new Error(
+                t('wms.backend.inventory.receive.errors.lotRequired', 'Lot number is required for this variant.'),
+              )
+            }
+            if (errorBody?.error === 'serial_required') {
+              throw new Error(
+                t('wms.backend.inventory.receive.errors.serialRequired', 'Serial number is required for this variant.'),
               )
             }
             await raiseCrudError(
@@ -973,16 +1116,25 @@ export function CycleCountWizardDialog({
         mutationPayload: payload,
         isCurrent: () => balanceIsCurrent,
       })
+      setReferenceId(buildInventoryMutationReferenceId())
 
-      const deltaLabel = formatSignedQuantity(variance)
+      const recordedDelta =
+        typeof postResult.adjustmentDelta === 'string' && postResult.adjustmentDelta.trim()
+          ? Number(postResult.adjustmentDelta)
+          : Number.NaN
+      const deltaLabel = formatSignedQuantity(Number.isFinite(recordedDelta) ? recordedDelta : variance)
       flash(
         t('wms.backend.inventory.cycleCount.flash.success', 'Cycle count posted ({delta})', {
           delta: deltaLabel,
         }),
         'success',
       )
-      await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
-      await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] }),
+        queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] }),
+        queryClient.invalidateQueries({ queryKey: ['wms-location-detail'] }),
+        queryClient.invalidateQueries({ queryKey: ['wms-lot-detail'] }),
+      ])
       setLinesPosted((n) => n + 1)
       resetToStep2()
     } catch (error) {
@@ -1002,8 +1154,9 @@ export function CycleCountWizardDialog({
     access,
     applyValidationErrors,
     autoAdjust,
-    balanceScopeKey,
+    buildBalanceScopeKey,
     commitSchema,
+    countedQuantity,
     form,
     mutationContext,
     queryClient,
@@ -1012,10 +1165,33 @@ export function CycleCountWizardDialog({
     runMutation,
     systemOnHand,
     t,
+    trackSerial,
     variance,
   ])
 
+  const isQueueActive = scopeQueueReady && scopeQueue.length > 0
+  const queueTotal = scopeQueue.length
+  const queueRemaining = React.useMemo(
+    () => scopeQueue.filter((item) => !countedBuckets.has(countBucketKey(form.warehouseId, item))).length,
+    [countedBuckets, form.warehouseId, scopeQueue],
+  )
+  const isQueueComplete = isQueueActive && queueRemaining === 0
+  const queueCurrent = queueTotal - queueRemaining + 1
+  const remaining = isQueueActive ? queueRemaining : Math.max(0, form.expectedSkus - linesPosted)
+
+  const primaryDisabled =
+    submitting ||
+    (step === 2 &&
+      (countedQuantity === null ||
+        loadingBalance ||
+        profilePending ||
+        (needsBalanceLookup && settledBalanceKey !== balanceLookupKey) ||
+        scopeQueueLoading ||
+        Boolean(scopeQueueError) ||
+        isQueueComplete))
+
   const handlePrimaryAction = React.useCallback(() => {
+    if (primaryDisabled) return
     if (step === 1) {
       handleSetupContinue()
       return
@@ -1025,7 +1201,7 @@ export function CycleCountWizardDialog({
       return
     }
     void handlePost()
-  }, [handleCountContinue, handlePost, handleSetupContinue, step])
+  }, [handleCountContinue, handlePost, handleSetupContinue, primaryDisabled, step])
 
   const handleDialogKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1036,20 +1212,17 @@ export function CycleCountWizardDialog({
       }
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault()
-        if (submitting || loadingBalance) return
+        if (primaryDisabled) return
         handlePrimaryAction()
       }
     },
-    [closeDialog, handlePrimaryAction, loadingBalance, submitting],
+    [closeDialog, handlePrimaryAction, primaryDisabled],
   )
 
   const adjustCounted = React.useCallback((delta: -1 | 1) => {
-    setForm((current) => ({
-      ...current,
-      countedQuantity: Math.max(0, current.countedQuantity + delta),
-    }))
-    setFieldErrors({})
-  }, [])
+    const next = decimalToNumber(addDecimals(countedQuantity ?? 0, delta))
+    patchForm({ countedQuantity: String(Math.max(0, next)) })
+  }, [countedQuantity, patchForm])
 
   const adjustExpectedSkus = React.useCallback((delta: -1 | 1) => {
     setExpectedSkusTouched(true)
@@ -1059,11 +1232,6 @@ export function CycleCountWizardDialog({
     }))
     setFieldErrors({})
   }, [])
-
-  const isQueueActive = scopeQueueReady && scopeQueue.length > 0
-  const isQueueComplete = isQueueActive && scopeQueueIndex >= scopeQueue.length
-  const queueCurrent = scopeQueueIndex + 1
-  const queueTotal = scopeQueue.length
 
   const stepSubtitle = React.useMemo(() => {
     if (step === 1) {
@@ -1112,10 +1280,6 @@ export function CycleCountWizardDialog({
   const variantLabel = form.catalogVariantId ? resolveOptionLabel(form.catalogVariantId) : '—'
   const lotLabel = form.lotId ? resolveOptionLabel(form.lotId) : '—'
 
-  const primaryDisabled =
-    submitting ||
-    (step === 2 && (loadingBalance || scopeQueueLoading || isQueueComplete))
-
   const loadRangeFilteredLocationOptions = React.useCallback(
     async (query?: string) => {
       const warehouseId = form.warehouseId.trim()
@@ -1130,31 +1294,11 @@ export function CycleCountWizardDialog({
         return options.map((option) => ({ value: option.value, label: option.label }))
       }
 
-      try {
-        const allLocations = await loadAllLocations(warehouseId, {
-          search: query?.trim() || undefined,
-        })
-        const fromCode = fromLocId
-          ? (optionLabelByValueRef.current[fromLocId] !== fromLocId
-              ? optionLabelByValueRef.current[fromLocId]
-              : undefined)
-          : undefined
-        const toCode = toLocId
-          ? (optionLabelByValueRef.current[toLocId] !== toLocId
-              ? optionLabelByValueRef.current[toLocId]
-              : undefined)
-          : undefined
-        const filtered = filterLocationsByCodeRange(allLocations, fromCode, toCode)
-        const options = mapLocationOptions(filtered, { inactiveLabel })
-        registerOptionLabels(options)
-        return options.map((option) => ({ value: option.value, label: option.label }))
-      } catch {
-        const options = await loadLocationOptions(warehouseId, query, { inactiveLabel })
-        registerOptionLabels(options)
-        return options.map((option) => ({ value: option.value, label: option.label }))
-      }
+      const search = query?.trim().toLowerCase()
+      return search ? scopeLocations.filter((option) => option.label.toLowerCase().includes(search)) : scopeLocations
     },
     [
+      scopeLocations,
       form.fromLocationId,
       form.toLocationId,
       form.warehouseId,
@@ -1553,19 +1697,10 @@ export function CycleCountWizardDialog({
                         {resolveOptionLabel(form.locationId || '')}
                       </p>
                     </div>
-                    {form.expectedSkus > 0 ? (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {t(
-                          'wms.backend.inventory.cycleCount.steps.counting.progressSkus',
-                          '{posted} / {expected} SKUs counted',
-                          { posted: linesPosted, expected: form.expectedSkus },
-                        )}
-                      </p>
-                    ) : null}
                   </div>
                 ) : null}
 
-                {!scopeQueueLoading && scopeQueueReady && isQueueActive && !isQueueComplete && scopeQueueError === null && scopeQueue.length === 0 ? (
+                {scopeQueueReady && !isQueueActive && (form.fromLocationId || form.toLocationId) ? (
                   <p className="text-xs text-muted-foreground">
                     {t(
                       'wms.backend.inventory.cycleCount.steps.counting.queueEmpty',
@@ -1586,7 +1721,7 @@ export function CycleCountWizardDialog({
                   </div>
                 ) : null}
 
-                {!isQueueComplete ? (
+                {!isQueueComplete && !scopeQueueError && !scopeQueueLoading ? (
                   <>
                     {!isQueueActive && form.expectedSkus > 0 ? (
                       <p className="text-xs text-muted-foreground">
@@ -1624,7 +1759,9 @@ export function CycleCountWizardDialog({
                           patchForm({
                             catalogVariantId: next.trim(),
                             lotId: '',
+                            serialNumber: '',
                           })
+                          setLookupSerialNumber('')
                           setLotSuggestions([])
                         }}
                         loadSuggestions={async (query) => {
@@ -1655,7 +1792,8 @@ export function CycleCountWizardDialog({
                         <ComboboxInput
                           value={form.locationId}
                           onChange={(next) => {
-                            patchForm({ locationId: next.trim(), lotId: '' })
+                            patchForm({ locationId: next.trim(), lotId: '', serialNumber: '' })
+                            setLookupSerialNumber('')
                             setLotSuggestions([])
                           }}
                           loadSuggestions={loadRangeFilteredLocationOptions}
@@ -1694,10 +1832,33 @@ export function CycleCountWizardDialog({
                       </FormField>
                     </div>
 
+                    {trackSerial || form.serialNumber ? (
+                      <FormField
+                        label={t('wms.backend.inventory.cycleCount.form.serial', 'Serial number')}
+                        required={trackSerial}
+                        error={fieldErrors.serialNumber}
+                      >
+                        <Input
+                          value={form.serialNumber}
+                          onChange={(event) => patchForm({ serialNumber: event.target.value })}
+                          placeholder={t(
+                            trackSerial
+                              ? 'wms.backend.inventory.cycleCount.form.serialRequiredPlaceholder'
+                              : 'wms.backend.inventory.cycleCount.form.serialPlaceholder',
+                            trackSerial ? 'Enter serial number' : 'Optional — for serial-tracked variants',
+                          )}
+                          maxLength={120}
+                          disabled={submitting || !form.catalogVariantId || !form.locationId}
+                        />
+                      </FormField>
+                    ) : null}
+
                     <FormField
                       label={t('wms.backend.inventory.cycleCount.form.counted', 'Counted')}
                       required
-                      error={fieldErrors.countedQuantity}
+                      error={form.countedQuantity && countedQuantity === null
+                        ? t('wms.backend.inventory.cycleCount.errors.quantityInvalid', 'Enter zero or a positive quantity with up to four decimal places.')
+                        : undefined}
                     >
                       <div className="flex w-32 items-center gap-2 rounded-md border bg-background p-2 shadow-xs">
                         <IconButton
@@ -1709,7 +1870,7 @@ export function CycleCountWizardDialog({
                             'Decrease quantity',
                           )}
                           onClick={() => adjustCounted(-1)}
-                          disabled={loadingBalance || submitting}
+                          disabled={loadingBalance || submitting || countedQuantity === null || countedQuantity === 0}
                         >
                           <Minus className="size-4" />
                         </IconButton>
@@ -1717,12 +1878,10 @@ export function CycleCountWizardDialog({
                           type="number"
                           inputMode="numeric"
                           min={0}
-                          value={String(form.countedQuantity)}
-                          onChange={(event) => {
-                            const parsed = Number(event.target.value)
-                            if (!Number.isFinite(parsed) || parsed < 0) return
-                            patchForm({ countedQuantity: parsed })
-                          }}
+                          step="0.0001"
+                          required
+                          value={form.countedQuantity}
+                          onChange={(event) => patchForm({ countedQuantity: event.target.value })}
                           className="h-8 w-auto min-w-0 flex-1 border-0 bg-transparent p-0 shadow-none"
                           inputClassName="text-center [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                           disabled={loadingBalance || submitting}
@@ -1736,7 +1895,7 @@ export function CycleCountWizardDialog({
                             'Increase quantity',
                           )}
                           onClick={() => adjustCounted(1)}
-                          disabled={loadingBalance || submitting}
+                          disabled={loadingBalance || submitting || (Boolean(form.countedQuantity) && countedQuantity === null)}
                         >
                           <Plus className="size-4" />
                         </IconButton>
@@ -1767,11 +1926,11 @@ export function CycleCountWizardDialog({
                               'System {system} · Counted {counted}',
                               {
                                 system: systemOnHand,
-                                counted: form.countedQuantity,
+                                counted: countedQuantity ?? '—',
                               },
                             )}
                           </p>
-                          {variance === 0 ? (
+                          {countedQuantity === null ? null : variance === 0 ? (
                             <StatusBadge variant="success">
                               {t('wms.backend.inventory.cycleCount.review.progress.match', 'Match')}
                             </StatusBadge>
@@ -1853,6 +2012,7 @@ export function CycleCountWizardDialog({
                       <p className="text-xs text-muted-foreground">
                         {locationLabel} · {variantLabel}
                         {form.lotId ? ` · ${lotLabel}` : ''}
+                        {form.serialNumber.trim() ? ` · ${form.serialNumber.trim()}` : ''}
                       </p>
                       <div className="rounded-md border bg-background px-3 py-2.5 text-sm text-foreground">
                         {t(
@@ -1973,18 +2133,21 @@ export function CycleCountWizardDialog({
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setStep((current) => (current === 3 ? 2 : 1))}
+                  onClick={() => {
+                    scopeRequest.current?.abort()
+                    setFinishConfirmPending(false)
+                    setStep((current) => (current === 3 ? 2 : 1))
+                  }}
                   disabled={loadingBalance || submitting}
                 >
                   {t('wms.backend.inventory.cycleCount.steps.back', 'Back')}
                 </Button>
               )}
-              {step === 2 && (linesPosted > 0 || isQueueComplete) ? (
+              {step === 2 && scopeQueueReady && (linesPosted > 0 || isQueueComplete) ? (
                 <Button
                   type="button"
                   variant={finishConfirmPending ? 'destructive' : 'outline'}
                   onClick={() => {
-                    const remaining = form.expectedSkus - linesPosted
                     if (!finishConfirmPending && remaining > 0 && !isQueueComplete) {
                       setFinishConfirmPending(true)
                       return
@@ -2024,11 +2187,11 @@ export function CycleCountWizardDialog({
                   {t(
                     'wms.backend.inventory.cycleCount.steps.counting.finishWarning',
                     '{remaining} item(s) still in scope — confirm to finish early.',
-                    { remaining: form.expectedSkus - linesPosted },
+                    { remaining },
                   )}
                 </p>
               ) : null}
-              {!isQueueComplete ? (
+              {step !== 2 || (!isQueueComplete && !scopeQueueError) ? (
                 <Button type="submit" disabled={primaryDisabled}>
                   {step === 1
                     ? t(

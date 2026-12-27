@@ -195,12 +195,13 @@ test('TC-WMS-11148 rejects a reservation for a warehouse outside the operation s
 
   try {
     productId = await createForeignFixture('/api/catalog/products', {
-      description: 'Inventory used to verify that a reservation cannot cross warehouse organization boundaries.',
-      title: `TC-WMS-11148 Product ${suffix}`, sku: `TCW11148-P-${suffix}`,
+      title: `TC-WMS-11148 Product ${suffix}`,
+      sku: `TCW11148-P-${suffix}`,
+      description: 'Catalog fixture for the inventory created in the foreign organization.',
     })
     const catalogVariantId = await createForeignFixture('/api/catalog/variants', {
-      isActive: true, isDefault: false,
       productId, name: `TC-WMS-11148 Variant ${suffix}`, sku: `TCW11148-V-${suffix}`,
+      isDefault: false, isActive: true,
     })
     warehouseId = await createForeignFixture('/api/wms/warehouses', {
       name: `TC-WMS-11148 Warehouse ${suffix}`, code: `TCW48${suffix}`, isActive: true,

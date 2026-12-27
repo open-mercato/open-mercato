@@ -29,12 +29,12 @@ module.exports = {
     ],
     require: [
       'packages/ledger/src/modules/ledger/__bdd__/step_definitions/**/*.steps.ts',
-      'packages/ledger/src/modules/journal_entry_line_dimensions/__bdd__/support/**/*.ts',
-      'packages/ledger/src/modules/journal_entry_line_dimensions/__bdd__/step_definitions/**/*.steps.ts',
+      'packages/ledger/src/modules/ledger_dimensions/__bdd__/support/**/*.ts',
+      'packages/ledger/src/modules/ledger_dimensions/__bdd__/step_definitions/**/*.steps.ts',
     ],
     paths: [
       'packages/ledger/src/modules/ledger/__bdd__/features/**/*.feature',
-      'packages/ledger/src/modules/journal_entry_line_dimensions/__bdd__/features/**/*.feature',
+      'packages/ledger/src/modules/ledger_dimensions/__bdd__/features/**/*.feature',
     ],
     format: ['progress'],
   },

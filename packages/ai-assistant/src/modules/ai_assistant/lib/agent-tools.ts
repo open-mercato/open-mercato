@@ -1,3 +1,4 @@
+import { serializeExecutionResult } from './pending-action-client'
 import { shouldIsolateModelFactoryTools, withModelFactoryToolScope } from './model-factory-context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { dynamicTool, type Tool } from 'ai'
@@ -275,11 +276,14 @@ function formatPendingActionToolResult(
       agentId: agent.id,
       toolName: tool.name,
       pendingActionId,
-      executionResult: executionResult ?? null,
+      alreadyApplied: resultStatus === 'already-executed',
+      approvalCardShown: false,
+      awaitingConfirmation: false,
+      executionResult: serializeExecutionResult(executionResult),
       message:
         resultStatus === 'executing'
-          ? `Mutation "${tool.name}" is already executing from a prior confirmed call. Do NOT submit it again; wait for the result.`
-          : `Mutation "${tool.name}" already ran for this input (idempotency key reused). Do NOT submit it again — see executionResult for the prior outcome.`,
+          ? `Mutation "${tool.name}" is ALREADY executing from a prior confirmed call. No approval card was shown and nothing awaits confirmation. Tell the user the change is already running — do NOT submit it again or say it awaits approval.`
+          : `Mutation "${tool.name}" was ALREADY applied by a prior confirmed call (idempotency key reused). No approval card was shown and nothing awaits confirmation. Tell the user this change was already applied — do NOT say it was sent for approval or is waiting for confirmation. See executionResult for the prior outcome.`,
     })
   }
   return formatToolResult({
@@ -299,6 +303,11 @@ function formatPendingActionToolResult(
  * `customers.manage_deal_comment` with `operation: 'create' | 'update'
  * | 'delete'`) can gate only its destructive branches without being
  * split into multiple tools.
+ *
+ * Fail-safe: mutating tools that omit `isDestructive` are treated as
+ * destructive and require confirmation. Only tools that explicitly opt
+ * into `isDestructive: false` (or a predicate returning `false`) run
+ * directly under `destructive-confirm-required`.
  */
 function resolveIsDestructive(
   isDestructive: boolean | ((input: unknown) => boolean) | undefined,
@@ -313,7 +322,7 @@ function resolveIsDestructive(
       return true
     }
   }
-  return isDestructive === true
+  return isDestructive !== false
 }
 
 function readExecuteToolCallId(options: { toolCallId?: unknown } | undefined): string | null {
@@ -395,7 +404,12 @@ function adaptToolToAiSdk(
             container: mutation.container,
           },
         )
-        mutation.uiPartQueue.enqueue(uiPart)
+        const isAlreadyHandled =
+          reused &&
+          (pendingAction.status === 'confirmed' || pendingAction.status === 'executing')
+        if (!isAlreadyHandled) {
+          mutation.uiPartQueue.enqueue(uiPart)
+        }
         mutation.pendingActionIds.push(pendingAction.id)
         return formatPendingActionToolResult(
           mutation.agent,
@@ -434,6 +448,8 @@ function adaptToolToAiSdk(
       } catch (error) {
         citationStage?.discard()
         throw error
+      } finally {
+        await freshContainer.dispose?.()
       }
       if (!execResult.success) {
         citationStage?.discard()

@@ -905,6 +905,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "refunded_amount": {
+          "name": "refunded_amount",
+          "type": "numeric",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "0",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "decimal"
+        },
         "tenant_id": {
           "name": "tenant_id",
           "type": "uuid",

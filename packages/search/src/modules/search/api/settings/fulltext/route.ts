@@ -1,5 +1,6 @@
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { describeActiveFulltextProvider, type ActiveFulltextProvider } from '../../../../../fulltext/provider'
+import { resolveFulltextEncryptionPolicy } from '../../../../../lib/fulltext-encryption'
 import { tryResolve } from '../../../lib/tryResolve'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -59,9 +60,6 @@ export async function GET(req: Request) {
   const configured = Boolean(description) || hostSet
 
   const indexPrefix = process.env.MEILISEARCH_INDEX_PREFIX?.trim()
-  const excludeEncrypted = ['1', 'true', 'yes', 'on'].includes(
-    (process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS ?? '').toLowerCase()
-  )
 
   const response: FulltextConfigResponse = {
     driver: description && description.activeDriver.id !== 'open-mercato/meilisearch'
@@ -86,9 +84,7 @@ export async function GET(req: Request) {
         hint: t('search.settings.fulltext.hints.indexPrefix', 'Prefix for index names to namespace indexes per tenant'),
       },
       SEARCH_EXCLUDE_ENCRYPTED_FIELDS: {
-        set: Boolean(process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS),
-        value: excludeEncrypted,
-        default: false,
+        ...resolveFulltextEncryptionPolicy(),
         hint: t('search.settings.fulltext.hints.excludeEncrypted', 'Exclude encrypted fields from full-text indexing for security'),
       },
     },

@@ -5,6 +5,7 @@ import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import type { EnqueueOptions } from '@open-mercato/queue'
 import type { OtelExportJobPayload } from '../../queue'
 import type { OtelExportSettings } from '../../../data/validators'
+import { isActiveAgentRunStatus } from '../../../data/entities'
 import {
   isExportEnabledFor,
   isOtelExportDeploymentEndpointUsable,
@@ -246,7 +247,7 @@ export type EnqueueOtelExportForDisposedProposalDeps = EnqueueOtelExportForRunEv
  * time anchors the window instead.
  */
 function isFirstExportPending(run: DisposedProposalRun, delayMs: number, nowMs: number): boolean {
-  if (run.runStatus === 'running') return true
+  if (isActiveAgentRunStatus(run.runStatus)) return true
   const exportAnchor = run.runCompletedAt ?? run.runCreatedAt
   return nowMs < exportAnchor.getTime() + delayMs
 }

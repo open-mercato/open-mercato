@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -27,16 +28,21 @@ export type UserDisplayNames = Record<string, string>
 export type UserDisplayNameScope = {
   tenantId: string
   organizationId?: string | null
+  organizationIds?: string[] | null
 }
 
 export type UserDisplayNameOptions = {
   includeUsers?: boolean
   includeApiKeys?: boolean
+  userOrganizationIds?: string[] | null
+  apiKeyOrganizationIds?: string[] | null
 }
 
 export type UserDisplayNameAccess = {
   includeUsers: boolean
   includeApiKeys: boolean
+  userOrganizationIds?: string[] | null
+  apiKeyOrganizationIds?: string[] | null
 }
 
 type RbacServiceLike = {
@@ -49,17 +55,138 @@ type RbacServiceLike = {
     features: string[],
     scope: { tenantId: string | null; organizationId: string | null },
   ) => Promise<boolean>
+  resolveFeatureOrganizationAccess?: (
+    principalId: string,
+    features: string[],
+    scope: { tenantId: string | null },
+  ) => Promise<{
+    unrestricted: boolean
+    filterOrganizationIds?: (
+      organizations: ReadonlyArray<{ id: string; ancestorIds?: readonly string[] | null }>,
+    ) => string[]
+  }>
+}
+
+function principalIdForAuth(auth: Exclude<AuthContext, null>): string {
+  const invoker = invokerFromAuth(auth)
+  if (invoker.kind === 'api_key') return `api_key:${invoker.apiKeyId}`
+  if (invoker.kind === 'user') return invoker.userId
+  if (invoker.kind === 'workflow') return invoker.actingUserId
+  return invoker.agentUserId
+}
+
+async function resolveFeatureDisplayNameScope(
+  container: AwilixContainer,
+  rbac: RbacServiceLike,
+  auth: Exclude<AuthContext, null>,
+  feature: string,
+  scope: { tenantId: string; organizationId: string | null; organizationIds?: string[] | null },
+  loadOrganizations: () => Promise<Array<{ id: string; ancestorIds: string[] }>>,
+): Promise<{ allowed: boolean; organizationIds: string[] | null }> {
+  const principalId = principalIdForAuth(auth)
+
+  const checkInOrg = async (organizationId: string): Promise<boolean> => {
+    if (typeof rbac.loadAcl === 'function') {
+      const acl = await loadInvokerAcl(container, invokerFromAuth(auth), {
+        tenantId: scope.tenantId,
+        organizationId,
+      })
+      return authorizeFeatures([feature], {
+        grantedFeatures: acl.features,
+        unrestricted: acl.isSuperAdmin,
+      })
+    }
+    if (typeof rbac.userHasAllFeatures === 'function') {
+      return rbac
+        .userHasAllFeatures(principalId, [feature], { tenantId: scope.tenantId, organizationId })
+        .then((allowed) => allowed === true)
+        .catch((err) => {
+          logger.warn('Failed to evaluate display-name feature access; failing closed', { feature, err })
+          reportTelemetryError(err, {
+            module: 'agent_orchestrator',
+            code: 'agent_orchestrator.user_display_names_feature_check_failed',
+            attributes: { feature },
+          })
+          return false
+        })
+    }
+    return false
+  }
+
+  if (scope.organizationId) {
+    const allowed = await checkInOrg(scope.organizationId)
+    return allowed
+      ? { allowed: true, organizationIds: [scope.organizationId] }
+      : { allowed: false, organizationIds: [] }
+  }
+
+  if (scope.organizationIds?.length === 0) return { allowed: false, organizationIds: [] }
+
+  if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+    try {
+      const access = await rbac.resolveFeatureOrganizationAccess(principalId, [feature], {
+        tenantId: scope.tenantId,
+      })
+      if (access.unrestricted) {
+        return { allowed: true, organizationIds: scope.organizationIds ?? null }
+      }
+      const filtered = access.filterOrganizationIds?.(await loadOrganizations()) ?? []
+      return { allowed: filtered.length > 0, organizationIds: filtered }
+    } catch (err) {
+      logger.warn('Failed to resolve display-name organization access; failing closed', { feature, err })
+      reportTelemetryError(err, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.user_display_names_feature_check_failed',
+        attributes: { feature },
+      })
+      return { allowed: false, organizationIds: [] }
+    }
+  }
+
+  if (scope.organizationIds) {
+    const allowed = await Promise.all(scope.organizationIds.map(checkInOrg))
+    const scoped = scope.organizationIds.filter((_organizationId, index) => allowed[index])
+    return { allowed: scoped.length > 0, organizationIds: scoped }
+  }
+
+  if (typeof rbac.loadAcl === 'function') {
+    try {
+      const acl = await rbac.loadAcl(principalId, {
+        tenantId: scope.tenantId,
+        organizationId: null,
+      })
+      const allowed = authorizeFeatures([feature], {
+        grantedFeatures: acl.features ?? [],
+        unrestricted: acl.isSuperAdmin === true,
+      })
+      if (!allowed) return { allowed: false, organizationIds: [] }
+      if (acl.organizations == null) return { allowed: true, organizationIds: null }
+      return { allowed: acl.organizations.length > 0, organizationIds: [...acl.organizations] }
+    } catch (err) {
+      logger.warn('Failed to load tenant-wide display-name ACL; failing closed', { feature, err })
+      reportTelemetryError(err, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.user_display_names_feature_check_failed',
+        attributes: { feature },
+      })
+      return { allowed: false, organizationIds: [] }
+    }
+  }
+
+  return { allowed: false, organizationIds: [] }
 }
 
 /**
  * Fail-closed RBAC check for resolving user and API-key display names in trace views.
  * Returns `{ includeUsers: false, includeApiKeys: false }` when `rbacService` is
- * unavailable or throws.
+ * unavailable or throws. For multi-organization and tenant-wide reads, binds each
+ * directory lookup to the exact organizations authorized by its own feature grant
+ * (requiring unrestricted authority before running a tenant-wide lookup).
  */
 export async function resolveUserDisplayNameAccess(
   container: AwilixContainer,
   auth: Exclude<AuthContext, null>,
-  scope: { tenantId: string; organizationId: string | null },
+  scope: { tenantId: string; organizationId: string | null; organizationIds?: string[] | null },
 ): Promise<UserDisplayNameAccess> {
   let rbac: RbacServiceLike | null = null
   try {
@@ -76,70 +203,37 @@ export async function resolveUserDisplayNameAccess(
     return { includeUsers: false, includeApiKeys: false }
   }
 
-  if (typeof rbac.loadAcl === 'function') {
-    const acl = await loadInvokerAcl(container, invokerFromAuth(auth), {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
-    return {
-      includeUsers: authorizeFeatures([USER_DISPLAY_NAME_FEATURES.users], {
-        grantedFeatures: acl.features,
-        unrestricted: acl.isSuperAdmin,
-      }),
-      includeApiKeys: authorizeFeatures([USER_DISPLAY_NAME_FEATURES.apiKeys], {
-        grantedFeatures: acl.features,
-        unrestricted: acl.isSuperAdmin,
-      }),
-    }
+  let organizations: Promise<Array<{ id: string; ancestorIds: string[] }>> | undefined
+  const loadOrganizations = () => {
+    organizations ??= findWithDecryption(
+      container.resolve<EntityManager>('em'),
+      Organization,
+      {
+        tenant: scope.tenantId,
+        deletedAt: null,
+        ...(scope.organizationIds ? { id: { $in: scope.organizationIds } } : {}),
+      },
+      { fields: ['id', 'ancestorIds'] },
+      { tenantId: scope.tenantId },
+    ).then((rows) => rows.map((org) => ({ id: org.id, ancestorIds: org.ancestorIds ?? [] })))
+    return organizations
   }
+  const [usersAccess, apiKeysAccess] = await Promise.all([
+    resolveFeatureDisplayNameScope(container, rbac, auth, USER_DISPLAY_NAME_FEATURES.users, scope, loadOrganizations),
+    resolveFeatureDisplayNameScope(container, rbac, auth, USER_DISPLAY_NAME_FEATURES.apiKeys, scope, loadOrganizations),
+  ])
 
-  if (typeof rbac.userHasAllFeatures === 'function') {
-    const invoker = invokerFromAuth(auth)
-    const principalId =
-      invoker.kind === 'api_key'
-        ? `api_key:${invoker.apiKeyId}`
-        : invoker.kind === 'user'
-          ? invoker.userId
-          : invoker.kind === 'workflow'
-            ? invoker.actingUserId
-            : invoker.agentUserId
-    const rbacScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
-    const [includeUsers, includeApiKeys] = await Promise.all([
-      rbac
-        .userHasAllFeatures(principalId, [USER_DISPLAY_NAME_FEATURES.users], rbacScope)
-        .then((allowed) => allowed === true)
-        .catch((err) => {
-          logger.warn('Failed to evaluate user display-name feature access; failing closed', {
-            feature: USER_DISPLAY_NAME_FEATURES.users,
-            err,
-          })
-          reportTelemetryError(err, {
-            module: 'agent_orchestrator',
-            code: 'agent_orchestrator.user_display_names_feature_check_failed',
-            attributes: { feature: USER_DISPLAY_NAME_FEATURES.users },
-          })
-          return false
-        }),
-      rbac
-        .userHasAllFeatures(principalId, [USER_DISPLAY_NAME_FEATURES.apiKeys], rbacScope)
-        .then((allowed) => allowed === true)
-        .catch((err) => {
-          logger.warn('Failed to evaluate API-key display-name feature access; failing closed', {
-            feature: USER_DISPLAY_NAME_FEATURES.apiKeys,
-            err,
-          })
-          reportTelemetryError(err, {
-            module: 'agent_orchestrator',
-            code: 'agent_orchestrator.user_display_names_feature_check_failed',
-            attributes: { feature: USER_DISPLAY_NAME_FEATURES.apiKeys },
-          })
-          return false
-        }),
-    ])
-    return { includeUsers, includeApiKeys }
+  const includeScopedLists = !scope.organizationId
+  return {
+    includeUsers: usersAccess.allowed,
+    includeApiKeys: apiKeysAccess.allowed,
+    ...(includeScopedLists
+      ? {
+          userOrganizationIds: usersAccess.organizationIds,
+          apiKeyOrganizationIds: apiKeysAccess.organizationIds,
+        }
+      : {}),
   }
-
-  return { includeUsers: false, includeApiKeys: false }
 }
 
 /**
@@ -168,33 +262,57 @@ export async function loadUserDisplayNames(
   }
   if (ids.size === 0) return {}
 
-  const organizationFilter = scope.organizationId ? { organizationId: scope.organizationId } : {}
-  const decryptionScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null }
+  const resolveOrganizationFilter = (
+    explicitIds: string[] | null | undefined,
+  ): { skip: boolean; filter: Record<string, unknown>; decryptionOrgId: string | null } => {
+    const effectiveIds =
+      explicitIds !== undefined
+        ? explicitIds
+        : scope.organizationId
+          ? [scope.organizationId]
+          : (scope.organizationIds ?? null)
+    if (effectiveIds === null) {
+      return { skip: false, filter: {}, decryptionOrgId: null }
+    }
+    if (effectiveIds.length === 0) {
+      return { skip: true, filter: {}, decryptionOrgId: null }
+    }
+    if (effectiveIds.length === 1) {
+      return { skip: false, filter: { organizationId: effectiveIds[0] }, decryptionOrgId: effectiveIds[0] }
+    }
+    return { skip: false, filter: { organizationId: { $in: effectiveIds } }, decryptionOrgId: null }
+  }
+
   const names: UserDisplayNames = {}
 
   if (includeUsers) {
-    const users = await findWithDecryption(
-      em,
-      User,
-      { id: { $in: [...ids] }, tenantId: scope.tenantId, ...organizationFilter, deletedAt: null },
-      undefined,
-      decryptionScope,
-    )
-    for (const user of users) {
-      const display = typeof user.name === 'string' && user.name.length ? user.name : user.email
-      if (display) names[String(user.id)] = display
+    const userScope = resolveOrganizationFilter(options.userOrganizationIds)
+    if (!userScope.skip) {
+      const users = await findWithDecryption(
+        em,
+        User,
+        { id: { $in: [...ids] }, tenantId: scope.tenantId, ...userScope.filter, deletedAt: null },
+        undefined,
+        { tenantId: scope.tenantId, organizationId: userScope.decryptionOrgId },
+      )
+      for (const user of users) {
+        const display = typeof user.name === 'string' && user.name.length ? user.name : user.email
+        if (display) names[String(user.id)] = display
+      }
     }
   }
 
   if (!includeApiKeys) return names
   const unresolved = [...ids].filter((id) => !names[id])
   if (unresolved.length === 0 || !getEntityIds(false).api_keys?.api_key) return names
+  const apiKeyScope = resolveOrganizationFilter(options.apiKeyOrganizationIds)
+  if (apiKeyScope.skip) return names
   const apiKeys = await findWithDecryption(
     em,
     ApiKey,
-    { id: { $in: unresolved }, tenantId: scope.tenantId, ...organizationFilter },
+    { id: { $in: unresolved }, tenantId: scope.tenantId, ...apiKeyScope.filter },
     undefined,
-    decryptionScope,
+    { tenantId: scope.tenantId, organizationId: apiKeyScope.decryptionOrgId },
   )
   if (apiKeys.length === 0) return names
   const { translate } = await resolveTranslations()

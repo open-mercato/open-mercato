@@ -14,6 +14,7 @@ import {
   assertCartCheckoutViewAvailable,
   canBuyerAccessCart,
   readCartCheckoutView,
+  readCheckoutCartRef,
   type CartCheckoutView,
 } from '../cartCheckoutView'
 
@@ -122,5 +123,26 @@ describe('canBuyerAccessCart', () => {
     await expect(canBuyerAccessCart(view({ customerUserId: 'buyer-1' }), scope, request)).resolves.toBe(false)
     expect(mockIsModuleEnabled).toHaveBeenCalledWith('customer_accounts')
     expect(mockGetCustomerAuthFromRequest).not.toHaveBeenCalled()
+  })
+})
+
+describe('readCheckoutCartRef', () => {
+  it.each([
+    ['the cart module is absent', {}],
+    ['cartService has no resolveCheckoutCartByToken', { cartService: { getCheckoutView: jest.fn() } }],
+  ])('answers 503 checkout_sessions_unavailable when %s', async (_label, registrations) => {
+    await expect(readCheckoutCartRef(containerWith(registrations), 'cart-token')).rejects.toMatchObject({
+      status: 503,
+      body: expect.objectContaining({ code: 'checkout_sessions_unavailable' }),
+    })
+  })
+
+  it('returns the cart ref the token names, or null for an unknown token', async () => {
+    const ref = { cartId: 'cart-1', tenantId: 'tenant-1', organizationId: 'org-1' }
+    const resolveCheckoutCartByToken = jest.fn(async ({ token }: { token: string }) => (token === 'known' ? ref : null))
+    const container = containerWith({ cartService: { resolveCheckoutCartByToken } })
+    await expect(readCheckoutCartRef(container, 'known')).resolves.toEqual(ref)
+    await expect(readCheckoutCartRef(container, 'unknown')).resolves.toBeNull()
+    expect(resolveCheckoutCartByToken).toHaveBeenCalledWith({ token: 'known' })
   })
 })

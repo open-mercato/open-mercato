@@ -6,6 +6,7 @@ import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/sh
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
+import { clearChannelInboxStatesForChannel } from '../lib/clear-channel-inbox-states'
 import { channelOrgScopeWhere } from '../lib/access-control'
 import {
   captureChannelRestoreRecord,
@@ -131,6 +132,13 @@ const adminDeleteChannelCommand: CommandHandler<
     channel.isPrimary = false
     bumpChannelLifecycleGeneration(channel, { deletedAt: new Date() })
     await em.flush()
+
+    await clearChannelInboxStatesForChannel(ctx, em, {
+      channelId: channel.id,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId ?? null,
+      channelOrganizationId: channel.organizationId ?? null,
+    })
 
     // Emit AFTER flush so subscribers observe the committed soft-delete. Same
     // event/payload shape as delete-channel so workflows/audit observe the full

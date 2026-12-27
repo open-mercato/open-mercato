@@ -9,7 +9,7 @@
 - A module that sends a system email (an invoice, a quote, a reminder) cannot tell whether it was delivered. `sendEmail()` resolves once the provider accepted the message; a later bounce, spam complaint or delivery failure is invisible.
 - Three gaps cause it: the provider message id is dropped on the way back from the adapter, the Resend adapter is outbound-only (`verifyWebhook` always returns `other`), and the generic webhook route answers every `status_update` with "not yet handled".
 - This change closes all three, additively:
-  - `sendEmailWithResult()` (new, next to the unchanged `sendEmail()`) returns `{ status: 'sent' | 'queued' | 'skipped', providerKey?, externalMessageId?, deliveryId? }`.
+  - `EmailSendResult` (returned by `sendEmailWithResult()`) gains optional `status: 'sent' | 'queued' | 'skipped'`, `providerKey`, `externalMessageId`, `deliveryId`, and per-batch `deliveries` (for `sendSeparately`).
   - Queued sends emit `communication_channels.system_email.sent` with the provider message id once the worker delivers.
   - The Resend adapter verifies Resend (Svix / Standard Webhooks) delivery webhooks with an optional per-channel `webhookSecret` and maps them to a delivery-status update.
   - The generic webhook route emits `communication_channels.message.delivery_status` for a verified delivery-status update, scoped to the channel that verified the signature.
@@ -26,16 +26,16 @@
 
 ### Send result (`@open-mercato/shared/lib/email/send`)
 
-- New `SendEmailResult` type and `sendEmailWithResult(options)`. `sendEmail(options)` keeps `Promise<void>` and delegates to it.
-- `EmailTransport.send` may return `void | EmailTransportSendResult` (`Partial<SendEmailResult>`). `void` reads as `{ status: 'sent' }`.
-- Disabled delivery (`OM_DISABLE_EMAIL_DELIVERY`, test mode) returns `{ status: 'skipped' }`, so callers stop recording a suppressed send as sent.
+- `EmailSendResult` is extended additively with optional `status?: 'sent' | 'queued' | 'skipped'`, `providerKey?: string`, `externalMessageId?: string`, `deliveryId?: string`, and `deliveries?: EmailDeliveryOutcome[]` (for `sendSeparately`). `sendEmail(options)` keeps `Promise<void>` and `sendEmailWithResult(options)` keeps defaulting `delivery: options.delivery ?? 'sync'` (pass `delivery: 'queued'` explicitly when a caller wants the queued `deliveryId`).
+- `EmailTransport.send` stays `Promise<void>` (backward-compatible) and `EmailTransport.sendWithResult` returns `Promise<EmailSendResult>`. A transport without `sendWithResult` reads as `status: 'sent'`.
+- Disabled delivery (`OM_DISABLE_EMAIL_DELIVERY`, test mode) reports `status: 'skipped'`, so callers stop recording a suppressed send as sent.
 
 ### Communications hub (`communication_channels`)
 
-- `deliverSystemEmail()` returns `{ providerKey, externalMessageId? }`; `sendSystemEmail()` returns `SendEmailResult` (`sent` with the provider id, or `queued` with the `SystemEmailDelivery` id).
-- The `system-email-delivery` worker emits `communication_channels.system_email.sent` after a successful queued delivery. An emit failure is logged and reported, not thrown (the row is already `sent`).
+- `deliverSystemEmail()` returns `{ providerKey, externalMessageId?, result }` with `status: 'sent'`, `providerKey`, and `externalMessageId` (when non-empty) on `result`; `sendSystemEmail()` returns `EmailSendResult` (`sent` with the provider id, or `queued` with the `SystemEmailDelivery` id).
+- The `system-email-delivery` worker emits `communication_channels.system_email.sent` after a settled queued delivery. An emit failure is logged and reported, not thrown (the row is already `sent`).
 - `InboundMessage.deliveryStatus?: ChannelDeliveryStatusUpdate` (additive). An adapter sets it with `eventType: 'status_update'`.
-- The webhook route resolves credentials for tenant-wide channels too, and for a verified `status_update` with `deliveryStatus` emits `communication_channels.message.delivery_status` (persistent) and answers `202 { kind: 'delivery_status' }`. If the emit fails it answers `500` so the provider retries.
+- The webhook route resolves credentials for tenant-wide channels too, and for a verified `status_update` with `deliveryStatus` emits `communication_channels.message.delivery_status` (persistent) and answers `202 { kind: 'delivery_status' }`. If the emit fails it logs, reports via telemetry, and answers `500` so the provider retries.
 
 ### Resend adapter (`channel-resend`)
 
@@ -47,10 +47,10 @@
 ## Architecture
 
 ```
-sendEmailWithResult() -> transport.send() -> sendSystemEmail()
-   sync:   deliverSystemEmail() -> adapter.sendMessage() -> { status: 'sent', providerKey, externalMessageId }
-   queued: enqueue -> { status: 'queued', deliveryId }
-           worker -> deliverSystemEmail() -> emit communication_channels.system_email.sent { deliveryId, externalMessageId }
+sendEmailWithResult() -> transport.sendWithResult() -> sendSystemEmail()
+   sync:   deliverSystemEmail() -> adapter.sendMessage() -> { accepted, rejected, status: 'sent', providerKey, externalMessageId? }
+   queued: enqueue -> { accepted, rejected, status: 'queued', deliveryId }
+           worker -> deliverSystemEmail() -> settle() -> emit communication_channels.system_email.sent { deliveryId, externalMessageId }
 
 Resend -> POST /api/communication_channels/webhook/resend
    for each active resend channel: adapter.verifyWebhook(rawBody, headers, channel credentials, channel scope)
@@ -63,14 +63,28 @@ No new tables or columns. No migration.
 
 ## API Contracts
 
-### `sendEmailWithResult(options: SendEmailOptions): Promise<SendEmailResult>`
+### `sendEmailWithResult(options: SendEmailOptions): Promise<EmailSendResult>`
 
 ```ts
-type SendEmailResult = {
-  status: 'sent' | 'queued' | 'skipped'
+type EmailSendStatus = 'sent' | 'queued' | 'skipped'
+
+type EmailDeliveryOutcome = {
+  recipients: string[]
+  status: EmailSendStatus
   providerKey?: string
   externalMessageId?: string
   deliveryId?: string
+}
+
+type EmailSendResult = {
+  accepted: string[]
+  rejected: EmailRejection[]
+  retryAt?: Date
+  status?: EmailSendStatus
+  providerKey?: string
+  externalMessageId?: string
+  deliveryId?: string
+  deliveries?: EmailDeliveryOutcome[]
 }
 ```
 
@@ -109,8 +123,8 @@ New optional field `webhookSecret`. New optional env `RESEND_WEBHOOK_SECRET` (do
 
 ## Backward Compatibility
 
-- `sendEmail()` signature unchanged. `sendEmailWithResult`, `SendEmailResult`, `EmailTransportSendResult` are new exports.
-- `EmailTransport.send` return type widened (`void` still accepted).
+- `sendEmail()` and `EmailTransport.send` signatures unchanged. `EmailSendResult` is extended additively with optional fields; `EmailSendStatus` and `EmailDeliveryOutcome` are new exports.
+- `ResendChannelAdapter.sendMessage()` no longer synthesizes a fake `resend:<timestamp>` id when Resend omits `data.id`, leaving `externalMessageId` empty so callers can distinguish missing provider ids.
 - `InboundMessage.deliveryStatus` and `ChannelDeliveryStatus*` types are additive.
 - Two new event ids; no event renamed or removed; no payload field removed.
 - No database change.
@@ -125,3 +139,4 @@ New optional field `webhookSecret`. New optional env `RESEND_WEBHOOK_SECRET` (do
 ## Changelog
 
 - 2026-12-17: Initial spec and implementation.
+- 2026-12-27: Merged with `main` (#14011 multi-recipient `EmailSendResult` contract): extended `EmailSendResult` additively instead of adding a parallel result type, dropped synthetic `resend:<timestamp>` fallback in `ResendChannelAdapter`, and reported webhook emit failures via telemetry.

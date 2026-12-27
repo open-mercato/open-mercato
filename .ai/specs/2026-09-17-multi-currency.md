@@ -547,9 +547,9 @@ opposite of the adjusting entry made in the previous period."*
     still posts **four** lines, not zero — the control-account
     balances for AR and AP both genuinely moved. Control accounts are
     read the same way Cash & Bank Management already reads
-    `sales_invoices_gl_posting`'s `receivableAccountId` — a scoped
+    `ledger_invoices`'s `receivableAccountId` — a scoped
     `ModuleConfigService.get('accounts_payable', 'payableAccountId',
-    ...)` / `ModuleConfigService.get('sales_invoices_gl_posting',
+    ...)` / `ModuleConfigService.get('ledger_invoices',
     'receivableAccountId', ...)` call — and the unrealized gain/loss
     account(s) are this module's own `ModuleConfigService` keys,
     `fx_revaluation.unrealizedGainAccountId` /
@@ -1607,7 +1607,7 @@ Proposed: `ledger` — `postJournalEntry`, `reverseJournalEntry`,
 `VendorInvoice` (#5962) and `accounts_payable_payments` — `PaymentBatchLine`
 and `PaymentBatch.sentOn` (in the payments spec since 2026-10-15, Design decision 18);
 `cash_bank_management` — bank statement lines and matches (#6055);
-`sales_invoices_gl_posting` — the `sales:sales_invoice` reference and the
+`ledger_invoices` — the `sales:sales_invoice` reference and the
 receivable-account config (#6046); `currencies` — the `nbp_average`
 provider (PR 9411, merged 2026-11-27). Each is to be recorded here with its PR and commit when
 implementation starts. This PR's base branch is to be aligned with the
@@ -1980,6 +1980,8 @@ Plan, "Blocked on"). Previous "fully compliant / approved" wording withdrawn;
 re-review requested.
 
 ## Changelog
+
+- **2026-12-16** — References to the `sales_invoices_gl_posting` module updated to its new id `ledger_invoices` (`.ai/specs/2026-12-16-module-id-rename.md`).
 
 - **2026-09-17** — Initial draft. Steps 1–2 of the standard process
   completed in full; Step 3 consciously narrowed per above. Scope

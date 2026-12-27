@@ -141,10 +141,10 @@ describe('ActionLogService stripped_at and stripForResources', () => {
     })
   })
 
-  it('reports an undo claim that arrives between a short batch read and update as pending', async () => {
+  it.each(['undoing', 'redoing'])('reports a row that starts %s between the read and update as pending', async (executionState) => {
     const row = { id: 'log-1', resource_id: PERSON_ID, parent_resource_id: null, related_resource_id: null }
-    const { em } = createMockEm({
-      selectPages: [[{ ...row, execution_state: 'done' }], [{ ...row, execution_state: 'undoing' }]],
+    const { em, updates } = createMockEm({
+      selectPages: [[{ ...row, execution_state: 'done' }], [{ ...row, execution_state: executionState }]],
       updatedIds: [[]],
     })
     const ref = { entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID }
@@ -154,6 +154,7 @@ describe('ActionLogService stripped_at and stripForResources', () => {
     )
 
     expect(result).toEqual({ stripped: 0, pending: 1, pendingRefs: [ref] })
+    expect(updates[0].wheres).toContainEqual(['execution_state', 'not in', ['undoing', 'redoing']])
   })
 
   it('skips refs outside the authorized organization scope (fail closed)', async () => {

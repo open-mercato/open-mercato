@@ -36,7 +36,9 @@ test('reports unexpected save failures and returns only the localized internal e
   jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
   mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1' })
   mockCreateRequestContainer.mockResolvedValue({
-    resolve: () => ({ setValue }),
+    resolve: (name: string) => name === 'rbacService'
+      ? { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+      : { setValue },
     dispose,
   })
   mockTranslate.mockReturnValue('Wewnętrzny błąd serwera')
@@ -69,7 +71,9 @@ test('preserves CrudHttpError responses such as optimistic lock conflicts', asyn
   const dispose = jest.fn()
   mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1' })
   mockCreateRequestContainer.mockResolvedValue({
-    resolve: () => ({ setValue }),
+    resolve: (name: string) => name === 'rbacService'
+      ? { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+      : { setValue },
     dispose,
   })
 

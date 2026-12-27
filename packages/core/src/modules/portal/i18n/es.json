@@ -155,6 +155,7 @@
   "portal.verify.submit": "Verificar correo electrónico y establecer contraseña",
   "portal.verify.success.description": "Su correo electrónico ha sido verificado. Ahora puede iniciar sesión en el portal.",
   "portal.verify.success.loginLink": "Iniciar sesión",
+  "portal.verify.success.passwordNotSet": "No se ha establecido una contraseña nueva. Utilice su método de inicio de sesión habitual o restablezca su contraseña.",
   "portal.verify.success.title": "Correo verificado",
   "portal.verify.title": "Verificar correo electrónico"
 }

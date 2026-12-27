@@ -7,6 +7,7 @@ import {
   type DecisionPanelProps,
 } from '@open-mercato/ui/blocks/contracts/decision-panel'
 import type { GalleryEntry } from '../types'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 
 const SUBMIT_DELAY_MS = 1200
 
@@ -19,6 +20,7 @@ const OUTCOME_LABELS: Record<string, string> = {
 }
 
 function useDecisionDemo() {
+  const localize = useLocalizeBlockExample()
   const [outcome, setOutcome] = React.useState<DecisionOutcome | undefined>(undefined)
   const timers = React.useRef<Array<ReturnType<typeof setTimeout>>>([])
 
@@ -33,7 +35,7 @@ function useDecisionDemo() {
         setTimeout(() => {
           setOutcome({
             decisionId,
-            label: OUTCOME_LABELS[decisionId] ?? decisionId,
+            label: localize(OUTCOME_LABELS[decisionId] ?? decisionId),
             by: 'Dana Reyes',
             at: new Date().toISOString(),
             comment,

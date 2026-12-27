@@ -10,7 +10,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { SubmissionService } from '../../../../../services/submission-service'
+import { executeSubmissionCommand, submissionContext } from '../../../../../lib/submission-commands'
+import { withMutationGuard } from '../../../../helpers'
 import { mapSubmissionError } from '../../../../runtime-helpers'
 
 export const metadata = {
@@ -33,17 +34,28 @@ export async function DELETE(
   const actorId = String(params.actorId)
 
   const container = await createRequestContainer()
-  const service = container.resolve('formsSubmissionService') as SubmissionService
+  const scope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const ctx = submissionContext(container, req, { ...scope, auth })
 
   try {
-    await service.revokeActor({
-      submissionId,
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
-      actorId,
-      revokedBy: auth.sub,
+    return await withMutationGuard({
+      ctx,
+      ...scope,
+      resourceKind: 'forms.submission',
+      resourceId: submissionId,
+      operation: 'update',
+      request: req,
+      payload: { actorId },
+      run: async () => {
+        await executeSubmissionCommand(ctx, 'revoke_actor', {
+          ...scope,
+          submissionId,
+          actorId,
+          revokedBy: auth.sub,
+        })
+        return NextResponse.json({ ok: true })
+      },
     })
-    return NextResponse.json({ ok: true })
   } catch (error) {
     return mapSubmissionError(error)
   }

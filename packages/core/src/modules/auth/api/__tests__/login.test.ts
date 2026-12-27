@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import * as nativeArgon2 from '@node-rs/argon2'
 import { randomUUID } from 'crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -1080,13 +1081,14 @@ describe('account enumeration hardening (issue #2242)', () => {
   })
 })
 
-describe('POST /api/auth/login — password work profile across rejections', () => {
+describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/auth/login — password work profile across rejections (%s)', (scheduleMode) => {
   const realVerify = (user: unknown, password: string) =>
     new AuthService({} as never).verifyPassword(user as never, password)
   let storedHash = ''
 
   beforeAll(async () => {
     storedHash = await bcryptHash('secret', 4)
+    if (scheduleMode === 'schedule-historical') storedHash = await nativeArgon2.hash('secret', { memoryCost: 1024, timeCost: 1, parallelism: 2, version: 0, salt: Buffer.alloc(8, 7), outputLen: 64 })
   })
 
   beforeEach(() => {
@@ -1103,11 +1105,21 @@ describe('POST /api/auth/login — password work profile across rejections', () 
 
   function installCountingHasher() {
     const argon2 = {
-      hash: jest.fn(async () => '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI'),
-      verify: jest.fn(async () => false),
+      hash: jest.fn(async (...args: Parameters<typeof nativeArgon2.hash>) => scheduleMode === 'padding' ? '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI' : nativeArgon2.hash(...args)),
+      verify: jest.fn(async (...args: Parameters<typeof nativeArgon2.verify>) => scheduleMode === 'padding' ? false : nativeArgon2.verify(...args)),
     }
     setPasswordHasher(createPasswordHasher(
-      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 } },
+      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 },
+        ...(scheduleMode !== 'padding' ? { verificationSchedule: {
+          profiles: [
+            { algorithm: 'bcrypt' as const, cost: 4 },
+            { algorithm: 'argon2id' as const, version: 19 as const, memoryCost: 1024, timeCost: 1, parallelism: 1, saltLength: 16, outputLength: 32 },
+            { algorithm: 'argon2id' as const, version: 16 as const, memoryCost: 1024, timeCost: 1, parallelism: 2, saltLength: 8, outputLength: 64 },
+          ],
+          budgets: { maxProfileCount: 3, maxMemoryKiB: 1024, maxWorkKiBPasses: 8192, maxBcryptWork: 48,
+            maxSaltLength: 16, maxOutputLength: 64, maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
+        } } : {}),
+      },
       { loadArgon2: async () => argon2 },
     ))
     return argon2
@@ -1148,7 +1160,7 @@ describe('POST /api/auth/login — password work profile across rejections', () 
       mockTenantLookup.mockResolvedValueOnce(null as never)
     }, 'secret')
 
-    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: 1, argon2Verify: 1, bcrypt: 1 } })
+    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: scheduleMode === 'padding' ? 1 : 2, argon2Verify: scheduleMode === 'padding' ? 1 : 2, bcrypt: 1 } })
     expect(unknownAccount).toEqual(wrongPassword)
     expect(deactivated).toEqual(wrongPassword)
     expect(inactiveTenant).toEqual(wrongPassword)
@@ -1236,9 +1248,13 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
         await Promise.all([
           mockSharedService.delete('probe', readinessConfig),
           mockSharedService.delete(proxyIp, { ...ipConfig, requireShared: true }),
-          mockSharedService.delete(`identifier:${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...ipConfig, requireShared: true }),
+          mockSharedService.delete(RATE_LIMIT_FALLBACK_KEY, { ...ipConfig, requireShared: true }),
           mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
           mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
+          mockSharedService.delete(accountHash, {
+            ...readEndpointRateLimitConfig('LOGIN_ACCOUNT', { points: 15, duration: 300, keyPrefix: 'login-account' }),
+            requireShared: true,
+          }),
         ])
       }
     } finally {
@@ -1428,6 +1444,94 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
     const legitimate = await submitLogin('correct-password', victimHeaders)
     expect(legitimate.status).toBe(200)
   })
+
+  test('groups rotating IPv6 addresses within one /64 into the same 5-attempt compound and 20-attempt IP buckets (issue #13907)', async () => {
+    installRealRateLimiter(1)
+
+    // 5 wrong attempts from 5 distinct host addresses within the same /64 prefix
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const res = await submitLogin(`wrong-${attempt}`, {
+        'x-forwarded-for': `2001:db8:1390:7::${attempt.toString(16)}`,
+      })
+      expect(res.status).toBe(401)
+    }
+
+    // 6th attempt from yet another host address in the SAME /64 hits 429 pre-auth
+    authServiceMock.verifyPassword.mockClear()
+    const sixth = await submitLogin('wrong-6', {
+      'x-forwarded-for': '2001:db8:1390:7:dead:beef:cafe:1234',
+    })
+    expect(sixth.status).toBe(429)
+    expect(sixth.headers.get('X-RateLimit-Limit')).toBe('5')
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+
+    // IPv4-mapped IPv6 shares the exact same bucket as the underlying IPv4 address
+    const mappedEmail = `mapped-${randomUUID()}@example.test`
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const res = await POST(new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': attempt % 2 === 0 ? '::ffff:198.51.100.77' : '198.51.100.77' },
+        body: makeFormData({ email: mappedEmail, password: `wrong-${attempt}` }),
+      }))
+      expect(res.status).toBe(401)
+    }
+    const mappedBlocked = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'x-forwarded-for': '0:0:0:0:0:ffff:c633:644d' },
+      body: makeFormData({ email: mappedEmail, password: 'wrong-6' }),
+    }))
+    expect(mappedBlocked.status).toBe(429)
+  })
+
+  test('slows distributed guesses across distinct IPv6 /64 prefixes per account without locking out returning staff browsers (issue #13907)', async () => {
+    installRealRateLimiter(1)
+
+    // Returning staff browser obtains its HMAC-signed om_rl_client cookie on a normal sign-in
+    const initial = await submitLogin('correct-password', { 'x-forwarded-for': '203.0.113.10' })
+    expect(initial.status).toBe(200)
+    const returningCookie = extractRateLimitCookie(initial)
+    expect(returningCookie).toBeTruthy()
+
+    // Attacker distributes 15 wrong attempts across 15 distinct /64 prefixes (bypassing per-IP and compound limits)
+    for (let prefix = 1; prefix <= 15; prefix += 1) {
+      const res = await submitLogin(`wrong-${prefix}`, {
+        'x-forwarded-for': `2001:db8:a:${prefix.toString(16)}::1`,
+      })
+      expect(res.status).toBe(401)
+    }
+
+    // Attempt #16 from a brand-new /64 prefix hits the per-account slowdown limit (429) pre-auth
+    authServiceMock.verifyPassword.mockClear()
+    const distributedBlocked = await submitLogin('wrong-16', {
+      'x-forwarded-for': '2001:db8:a:10::1',
+    })
+    expect(distributedBlocked.status).toBe(429)
+    expect(distributedBlocked.headers.get('X-RateLimit-Limit')).toBe('15')
+    // Must stay blocked for the remainder of the 300s window rather than shortening TTL via blockDuration < duration
+    expect(Number(distributedBlocked.headers.get('Retry-After'))).toBeGreaterThan(60)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+
+    // A different staff account from that same new /64 prefix is unaffected
+    const otherRes = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'x-forwarded-for': '2001:db8:a:10::2' },
+      body: makeFormData({ email: `other-${randomUUID()}@example.test`, password: 'wrong-password' }),
+    }))
+    expect(otherRes.status).toBe(401)
+
+    // Legitimate returning staff browser (carrying valid om_rl_client cookie) is NOT locked out and clears the account counter on success
+    const returningRes = await submitLogin('correct-password', {
+      'x-forwarded-for': '203.0.113.10',
+      cookie: returningCookie!,
+    })
+    expect(returningRes.status).toBe(200)
+
+    // After legitimate sign-in cleared the account counter, a fresh device can also sign in (no permanent lockout)
+    const freshDevice = await submitLogin('correct-password', {
+      'x-forwarded-for': '2001:db8:b:1::1',
+    })
+    expect(freshDevice.status).toBe(200)
+  })
 })
 
 describe('POST /api/auth/login device identity cookie', () => {
@@ -1452,7 +1556,7 @@ describe('POST /api/auth/login device identity cookie', () => {
     const firstSetCookie = first.headers.get('set-cookie') ?? ''
     const match = firstSetCookie.match(new RegExp(`${AUTH_DEVICE_COOKIE}=([^;,]+)`))
     expect(match).toBeTruthy()
-    expect(firstSetCookie).toMatch(/om_device_id=v1\.[a-f0-9]{32}\.[a-f0-9]{64};.*Path=\/api\/auth;.*HttpOnly;.*SameSite=lax/i)
+    expect(firstSetCookie).toMatch(/om_device_id=v1\.[a-f0-9]{32}\.[a-f0-9]{64};.*Path=\/api;.*HttpOnly;.*SameSite=lax/i)
     const firstDeviceId = match![1].split('.')[1]
     expect(emitAuthEvent).toHaveBeenCalledWith(
       'auth.login.success',
@@ -1504,5 +1608,58 @@ describe('POST /api/auth/login device identity cookie', () => {
     }))
     expect(failed.status).toBe(401)
     expect(failed.headers.get('set-cookie')).toBeNull()
+  })
+
+  test('defers om_device_id cookie and omits deviceId from auth.login.success while MFA is pending', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'security',
+        interceptors: [
+          {
+            id: 'security.auth.login.mfa-challenge',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            async after() {
+              return {
+                replace: {
+                  ok: true,
+                  mfa_required: true,
+                  challenge_id: 'challenge-1',
+                  token: 'mfa-pending-token',
+                },
+              }
+            },
+          },
+        ],
+      },
+    ])
+
+    const pending = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'user-agent': 'Firefox/132 on Linux' },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(pending.status).toBe(200)
+    const setCookie = pending.headers.get('set-cookie') ?? ''
+    expect(setCookie).not.toContain(`${AUTH_DEVICE_COOKIE}=`)
+    const successCall = jest.mocked(emitAuthEvent).mock.calls.find(([ev]) => ev === 'auth.login.success')
+    expect(successCall).toBeDefined()
+    expect(successCall![1]).toMatchObject({ mfaPending: true })
+    expect(successCall![1]).not.toHaveProperty('deviceId')
+
+    jest.mocked(emitAuthEvent).mockClear()
+    const existing = createAuthDeviceToken()!
+    const returningPending = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'user-agent': 'Firefox/132 on Linux',
+        cookie: `${AUTH_DEVICE_COOKIE}=${existing.token}`,
+      },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(returningPending.status).toBe(200)
+    expect(returningPending.headers.get('set-cookie') ?? '').not.toContain(`${AUTH_DEVICE_COOKIE}=`)
+    const returningCall = jest.mocked(emitAuthEvent).mock.calls.find(([ev]) => ev === 'auth.login.success')
+    expect(returningCall![1]).toMatchObject({ mfaPending: true, deviceId: existing.deviceId })
   })
 })

@@ -29,6 +29,7 @@ export type FilterDef = {
   // Optional async loader for options (used by select/tags/combobox)
   loadOptions?: (query?: string) => Promise<FilterOption[]>
   multiple?: boolean
+  allowCustomValues?: boolean
   placeholder?: string
   group?: string
   formatValue?: (value: string) => string
@@ -474,7 +475,7 @@ export function FilterOverlay({
                         value={arr}
                         suggestions={suggestionList}
                         loadSuggestions={loadSuggestions}
-                        allowCustomValues={false}
+                        allowCustomValues={f.allowCustomValues ?? false}
                         resolveLabel={resolveTagLabel}
                         resolveDescription={resolveTagDescription}
                         placeholder={f.placeholder}

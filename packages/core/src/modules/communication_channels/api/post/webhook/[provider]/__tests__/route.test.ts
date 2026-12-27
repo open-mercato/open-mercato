@@ -6,6 +6,7 @@ const mockRegistryGet = jest.fn()
 const mockEnqueue = jest.fn()
 const mockCredentialsResolve = jest.fn()
 const mockEmitEvent = jest.fn()
+const mockReportError = jest.fn()
 
 const mockEm = {
   fork: jest.fn(),
@@ -43,6 +44,10 @@ jest.mock('../../../../../lib/queue', () => ({
 
 jest.mock('../../../../../events', () => ({
   emitCommunicationChannelsEvent: (...args: unknown[]) => mockEmitEvent(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
 import { POST } from '../route'
@@ -323,6 +328,10 @@ describe('POST /api/communication_channels/webhook/[provider]', () => {
       const response = await postWebhook()
 
       expect(response.status).toBe(500)
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({ code: 'communication_channels.delivery_status_event_failed' }),
+      )
     })
 
     it('still acknowledges a status update without a delivery status as not handled', async () => {

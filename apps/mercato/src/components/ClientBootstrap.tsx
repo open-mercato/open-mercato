@@ -155,7 +155,7 @@ export function resolveClientBootstrapProfile(pathname: string | null): ClientBo
   const path = pathname?.split('?')[0].replace(/\/+$/, '') || '/'
 
   if (path === '/login') return 'login'
-  if (path === BACKEND_PREFIX) return 'backend-dashboard'
+  if (path === BACKEND_PREFIX || path === `${BACKEND_PREFIX}/dashboard/legacy`) return 'backend-dashboard'
   if (path === `${BACKEND_PREFIX}/messages` || path.startsWith(`${BACKEND_PREFIX}/messages/`)) {
     return 'backend-messages'
   }

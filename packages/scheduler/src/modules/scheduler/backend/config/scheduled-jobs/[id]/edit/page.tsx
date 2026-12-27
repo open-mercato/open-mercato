@@ -22,6 +22,8 @@ import {
 
 type ScheduleData = {
   id: string
+  updatedAt: string
+  sourceType: 'module' | 'user'
   name: string
   description?: string | null
   scopeType: 'system' | 'organization' | 'tenant'
@@ -41,6 +43,7 @@ export default function EditSchedulePage({ params }: { params: { id: string } })
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [initialData, setInitialData] = React.useState<Partial<ScheduleFormValues> | null>(null)
+  const [lockTarget, setLockTarget] = React.useState(false)
   const [isEnabled, setIsEnabled] = React.useState(false)
 
   const { loadQueueOptions, loadCommandOptions } = React.useMemo(
@@ -49,17 +52,25 @@ export default function EditSchedulePage({ params }: { params: { id: string } })
   )
 
   React.useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    setError(null)
+    setInitialData(null)
     async function fetchSchedule() {
       try {
         const { result } = await apiCallOrThrow<{ items: ScheduleData[] }>(
-          `/api/scheduler/jobs?id=${params.id}`
+          `/api/scheduler/jobs?id=${encodeURIComponent(params.id)}`,
+          { signal: controller.signal },
         )
 
+        if (controller.signal.aborted) return
         const schedule = result?.items?.[0]
-        if (schedule) {
+        if (schedule?.id === params.id) {
+          setLockTarget(schedule.sourceType === 'module')
           setIsEnabled(schedule.isEnabled)
 
           setInitialData({
+            updatedAt: schedule.updatedAt,
             name: schedule.name,
             description: schedule.description || undefined,
             scopeType: schedule.scopeType,
@@ -75,21 +86,24 @@ export default function EditSchedulePage({ params }: { params: { id: string } })
             isEnabled: schedule.isEnabled,
           })
         }
-      } catch (err) {
-        setError(t('scheduler.error.load_failed', 'Failed to load schedule'))
+      } catch {
+        if (!controller.signal.aborted) setError(t('scheduler.error.load_failed', 'Failed to load schedule'))
       } finally {
-        setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       }
     }
 
-    fetchSchedule()
+    void fetchSchedule()
+    return () => controller.abort()
   }, [params.id, t])
 
   const formSchema = React.useMemo(() => scheduledJobFormSchema(t), [t])
 
   const fields = React.useMemo(
-    () => scheduledJobFields(t, { loadQueueOptions, loadCommandOptions, loadTimezoneOptions }, { lockScope: true }),
-    [t, loadQueueOptions, loadCommandOptions]
+    () => scheduledJobFields(t, { loadQueueOptions, loadCommandOptions, loadTimezoneOptions }, {
+      lockScope: true, lockTarget, allowSystem: initialData?.scopeType === 'system',
+    }),
+    [t, loadQueueOptions, loadCommandOptions, lockTarget, initialData?.scopeType]
   )
 
   const groups = React.useMemo(() => scheduledJobGroups(t), [t])
@@ -124,6 +138,7 @@ export default function EditSchedulePage({ params }: { params: { id: string } })
           fields={fields}
           groups={groups}
           initialValues={initialData}
+          optimisticLockUpdatedAt={initialData.updatedAt}
           submitLabel={t('scheduler.form.save', 'Save Changes')}
           cancelHref="/backend/config/scheduled-jobs"
           schema={formSchema}
@@ -132,6 +147,14 @@ export default function EditSchedulePage({ params }: { params: { id: string } })
           }
           onSubmit={async (values) => {
             const payload = buildScheduledJobPayload(values, isEnabled)
+            delete payload.updatedAt
+            delete payload.scopeType
+            if (lockTarget) {
+              delete payload.targetType
+              delete payload.targetQueue
+              delete payload.targetCommand
+              delete payload.targetPayload
+            }
 
             await updateCrud(
               'scheduler/jobs',

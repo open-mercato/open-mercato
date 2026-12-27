@@ -237,7 +237,7 @@ describe('ActionLogService.pruneExpiredActionLogs', () => {
       expect.arrayContaining([
         ['id', 'in', ['log-ordinary-current', 'log-ordinary-rotated']],
         ['tenant_id', '=', TENANT_ID],
-        ['execution_state', '!=', 'undoing'],
+        ['execution_state', 'not in', ['undoing', 'redoing']],
         ['organization_id', '=', ORG_ID],
       ]),
     )

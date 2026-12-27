@@ -4,6 +4,7 @@ import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   getClientIp,
+  getRawClientIp,
   RATE_LIMIT_ERROR_FALLBACK,
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 
@@ -34,7 +35,7 @@ export function buildPublicRateLimitKey(namespace: string, ...identifiers: strin
 export function getPublicClientIp(req: Request): string | undefined {
   const limiter = getCachedRateLimiterService()
   if (!limiter) return undefined
-  return getClientIp(req, limiter.trustProxyDepth) ?? undefined
+  return getRawClientIp(req, limiter.trustProxyDepth) ?? undefined
 }
 
 /**

@@ -17,8 +17,8 @@ import { createEventBus, type EventBus } from '@open-mercato/events'
 jest.mock(
   '@open-mercato/shared/lib/db/mikro',
   () => {
-    const baseEm: any = {
-      fork: () => baseEm,
+    const baseEm = {
+      fork: () => ({ ...baseEm }),
       getRepository: () => ({ find: async () => [], findOne: async () => null }),
     }
     return {
@@ -149,6 +149,33 @@ describe('bootstrap once-guard cache', () => {
     expect(second.resolve('eventBus')).toMatchObject({ __value: 'event-bus-value' })
   })
 
+  it('registers each encryption subscriber with its own service after cached replay', async () => {
+    process.env.OM_BOOTSTRAP_CACHE = '1'
+    bootstrapMock.mockImplementationOnce(async (container) => {
+      container.register({
+        tenantEncryptionService: asScopedService((caller) => ({ em: caller.resolve('em'), isEnabled: () => true })),
+      })
+    })
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    const first = await createRequestContainer()
+    const firstService = first.resolve('tenantEncryptionService')
+    const firstEm = first.resolve('em')
+    await first.dispose()
+    const second = await createRequestContainer()
+    try {
+      const secondService = second.resolve<{ em: unknown }>('tenantEncryptionService')
+      expect(secondService.em).toBe(second.resolve('em'))
+      expect(secondService.em).not.toBe(firstEm)
+      expect(subscriberRegistered.mock.calls.at(-1)?.[0]).toBe(secondService.em)
+      expect(bootstrapMock).toHaveBeenCalledTimes(1)
+      expect(secondService).not.toBe(firstService)
+      expect(second.resolve('tenantEncryptionService')).toBe(secondService)
+      expect(subscriberRegistered.mock.calls.at(-1)?.[1]).toBe(secondService)
+    } finally {
+      await second.dispose()
+    }
+  })
+
   it('replays a caller-scoped event bus resolver after the first caller is disposed', async () => {
     process.env.OM_BOOTSTRAP_CACHE = '1'
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
@@ -261,6 +288,24 @@ describe('bootstrap once-guard cache', () => {
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
 
     await expect(createRequestContainer()).rejects.toBe(driverError)
+  })
+
+  it('rethrows a missing tenant encryption key refusal so production never stores plaintext', async () => {
+    const { TenantEncryptionKeyMissingError } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+    const refusal = new TenantEncryptionKeyMissingError()
+    bootstrapMock.mockImplementationOnce(async () => { throw refusal })
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+
+    await expect(createRequestContainer()).rejects.toBe(refusal)
+  })
+
+  it('rethrows a missing tenant key refusal from an app DI override', async () => {
+    const { TenantEncryptionKeyMissingError } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+    const refusal = new TenantEncryptionKeyMissingError()
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    registerAppDiRegistrar(() => { throw refusal })
+
+    await expect(createRequestContainer()).rejects.toBe(refusal)
   })
 
   it('rethrows a rate-limit provider startup failure from the optional bootstrap instead of tolerating it', async () => {

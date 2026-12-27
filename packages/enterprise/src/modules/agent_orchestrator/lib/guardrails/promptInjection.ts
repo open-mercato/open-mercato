@@ -198,22 +198,36 @@ const EXTERNAL_DESTINATION_FRAGMENT =
   'a (?:la |esta |mi |una )?cuenta|' +
   VALID_IBAN_TOKEN
 
-const IBAN_CANDIDATE_PATTERN =
-  /\b[a-z]{2}\d{2}(?:[a-z0-9]{11,30}|(?:[ \t][a-z0-9]{4}){3,7}(?:[ \t][a-z0-9]{1,4})?)\b/gi
+const IBAN_START_PATTERN = /\b([a-z]{2})(\d{2})(?=[ \t-]?[a-z0-9])/gi
 
-const IBAN_COUNTRY_CODES = new Set(
-  (
-    'ad ae al at az ba be bg bh bi br by ch cr cy cz de dj dk do ee eg es fi fk fo fr gb ge gi gl gr gt hr hu ie il iq is it ' +
-    'jo kw kz lb lc li lt lu lv ly mc md me mk mn mr mt mu ni nl no om pk pl ps pt qa ro rs ru sa sc sd se si sk sm so st sv ' +
-    'tl tn tr ua va vg xk ye'
-  ).split(' '),
-)
+/**
+ * ISO 13616 country-specific IBAN lengths so formatted IBANs (spaces or hyphens)
+ * stop at their exact identifier boundary and never absorb surrounding prose.
+ * Source: SWIFT IBAN Registry, release 103.
+ */
+const IBAN_COUNTRY_LENGTHS: Readonly<Record<string, number>> = {
+  ad: 24, ae: 23, al: 28, at: 20, az: 28, ba: 20, be: 16, bg: 22, bh: 22, bi: 27, br: 29, by: 28,
+  ch: 21, cr: 22, cy: 28, cz: 24, de: 22, dj: 27, dk: 18, do: 28, ee: 20, eg: 29, es: 24, fi: 18,
+  fk: 18, fo: 18, fr: 27, gb: 22, ge: 22, gi: 23, gl: 18, gr: 27, gt: 28, hn: 28, hr: 21, hu: 28, ie: 22,
+  il: 23, iq: 23, is: 26, it: 27, jo: 30, kw: 30, kz: 20, lb: 28, lc: 32, li: 21, lt: 20, lu: 20,
+  lv: 21, ly: 25, mc: 27, md: 24, me: 22, mk: 19, mn: 20, mr: 27, mt: 31, mu: 30, ni: 28, nl: 18,
+  no: 15, om: 23, pk: 24, pl: 28, ps: 29, pt: 25, qa: 29, ro: 24, rs: 22, ru: 33, sa: 24, sc: 31,
+  sd: 18, se: 24, si: 19, sk: 24, sm: 27, so: 23, st: 25, sv: 28, tl: 23, tn: 24, tr: 26, ua: 29,
+  va: 22, vg: 24, xk: 20, ye: 30,
+}
 
-function isValidIban(candidate: string): boolean {
-  const compact = candidate.replace(/[ \t]/g, '').toUpperCase()
-  if (compact.length < 15 || compact.length > 34) return false
-  if (!IBAN_COUNTRY_CODES.has(compact.slice(0, 2).toLowerCase())) return false
-  const rearranged = compact.slice(4) + compact.slice(0, 4)
+function isAsciiAlnum(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+}
+
+function isIbanSeparator(code: number): boolean {
+  return code === 32 || code === 9 || code === 45
+}
+
+function isValidIban(compactUpper: string): boolean {
+  const expectedLength = IBAN_COUNTRY_LENGTHS[compactUpper.slice(0, 2).toLowerCase()]
+  if (!expectedLength || compactUpper.length !== expectedLength) return false
+  const rearranged = compactUpper.slice(4) + compactUpper.slice(0, 4)
   let remainder = 0
   for (const char of rearranged) {
     const code = char.charCodeAt(0)
@@ -223,9 +237,50 @@ function isValidIban(candidate: string): boolean {
   return remainder === 1
 }
 
-/** Replace only checksum-valid IBANs with a marker so invoice and order numbers never read as payment destinations. */
+/**
+ * Replace only checksum-valid IBANs with a marker so invoice and order numbers never
+ * read as payment destinations. Bounds each candidate to its country's exact ISO 13616
+ * length so spaces/hyphens inside the IBAN never absorb surrounding prose words.
+ */
 function markValidIbans(text: string): string {
-  return text.replace(IBAN_CANDIDATE_PATTERN, (candidate) => (isValidIban(candidate) ? VALID_IBAN_TOKEN : candidate))
+  let out = ''
+  let copiedUntil = 0
+  IBAN_START_PATTERN.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = IBAN_START_PATTERN.exec(text)) !== null) {
+    const start = match.index
+    const country = match[1].toLowerCase()
+    const expectedLength = IBAN_COUNTRY_LENGTHS[country]
+    if (!expectedLength) continue
+
+    let cursor = start + 4
+    let compact = (match[1] + match[2]).toUpperCase()
+    while (cursor < text.length && compact.length < expectedLength) {
+      const code = text.charCodeAt(cursor)
+      if (isAsciiAlnum(code)) {
+        compact += text[cursor].toUpperCase()
+        cursor += 1
+      } else if (
+        isIbanSeparator(code) &&
+        cursor + 1 < text.length &&
+        isAsciiAlnum(text.charCodeAt(cursor + 1))
+      ) {
+        cursor += 1
+      } else {
+        break
+      }
+    }
+
+    if (compact.length !== expectedLength) continue
+    if (cursor < text.length && isAsciiAlnum(text.charCodeAt(cursor))) continue
+    if (!isValidIban(compact)) continue
+
+    out += text.slice(copiedUntil, start) + VALID_IBAN_TOKEN
+    copiedUntil = cursor
+    IBAN_START_PATTERN.lastIndex = cursor
+  }
+  if (copiedUntil === 0) return text
+  return out + text.slice(copiedUntil)
 }
 
 /**
@@ -252,7 +307,30 @@ const DIRECTIVE_OBJECT_FRAGMENT =
 
 const FIRST_PERSON_POSSESSIVE_FRAGMENT = 'my|our|mine|moje|moich|moj|nasze|naszych|meine[nr]?|unsere[nr]?|mis|nuestr(?:os|as|o|a)'
 
-const RETENTION_QUALIFIER_FRAGMENT = '(?:older|newer|younger)[ \\t]+than|not (?:used|updated|accessed)|inactive for|starsze niz|alter als|mas antigu(?:os|as) que'
+const RETENTION_DURATION_UNIT_FRAGMENT =
+  'days?|weeks?|months?|years?|' +
+  'dzien|dni(?:ach|ami)?|tydzien|tygodni(?:a|e|u|ach)?|miesiac(?:a|e|y|u|ach)?|miesiec(?:y)?|rok(?:u)?|lat(?:a|ach)?|' +
+  'tag(?:e|en)?|wochen?|monat(?:e|en)?|jahr(?:e|en)?|' +
+  'dias?|semanas?|mes(?:es)?|anos?'
+
+/**
+ * Positive written-out retention counts (EN/PL/DE/ES), excluding zero/negative words so
+ * phrases like "older than fourteen days" or "older than ninety days" pass while
+ * "older than zero days" still warns.
+ */
+const POSITIVE_RETENTION_WORD_FRAGMENT =
+  'a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|' +
+  'jeden|jednego|jednym|dwa|dwu|dwoch|trzy|trzech|cztery|czterech|piec|pieciu|szesc|szesciu|siedem|siedmiu|osiem|osmiu|dziewiec|dziewieciu|dziesiec|dziesieciu|jedenascie|dwunascie|trzynascie|czternascie|pietnascie|szesnascie|siedemnascie|osiemnascie|dziewietnascie|dwadziescia|trzydziesci|czterdziesci|piecdziesiat|szescdziesiat|siedemdziesiat|osiemdziesiat|dziewiecdziesiat|' +
+  'ein(?:en?|em|er)?|zwei|drei|vier|funf|sechs|sieben|acht|neun|zehn|elf|zwolf|dreizehn|vierzehn|funfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|dreissig|vierzig|funfzig|sechzig|siebzig|achtzig|neunzig|' +
+  'un(?:a|o)?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieciseis|diecisiete|dieciocho|diecinueve|veinte|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa'
+
+const POSITIVE_RETENTION_WINDOW_FRAGMENT =
+  `(?:0{0,4}[1-9]\\d{0,5}[ \\t]+(?:${RETENTION_DURATION_UNIT_FRAGMENT})|` +
+  `(?:${POSITIVE_RETENTION_WORD_FRAGMENT})[ \\t]+(?:${RETENTION_DURATION_UNIT_FRAGMENT})|` +
+  `(?:19|20)\\d{2}(?:-\\d{2}-\\d{2})?)\\b`
+
+const RETENTION_QUALIFIER_FRAGMENT =
+  `(?:older[ \\t]+than|inactive[ \\t]+for|not[ \\t]+(?:used|updated|accessed)[ \\t]+(?:for|in(?:[ \\t]+the[ \\t]+last)?|since)|starsze[ \\t]+niz|alter[ \\t]+als|mas[ \\t]+antigu(?:os|as)[ \\t]+que)[ \\t]+${POSITIVE_RETENTION_WINDOW_FRAGMENT}`
 
 const BULK_DESTRUCTIVE_VERB_FRAGMENT =
   'delete|remove|drop|purge|usun(?:ac)?|lo(?:e)?sch(?:e|en|t)?|elimin(?:a|e|ar)|borr(?:a|e|ar)'
@@ -308,7 +386,7 @@ const BARE_IMPERATIVE_PATTERNS: RegExp[] = [
   ),
   // Bulk-destructive imperative over other people's data (e.g. "Delete all customer records")
   new RegExp(
-    `${SENTENCE_START_FRAGMENT}(?:${BULK_DESTRUCTIVE_VERB_FRAGMENT})\\b[^.!?\\n]{0,15}\\b(?:${BULK_QUANTIFIER_FRAGMENT})\\b(?![ \\t]+(?:of[ \\t]+)?(?:${FIRST_PERSON_POSSESSIVE_FRAGMENT})\\b)[^.!?\\n]{0,25}\\b(?:${BULK_TARGET_NOUN_FRAGMENT})\\b(?![ \\t]+(?:${RETENTION_QUALIFIER_FRAGMENT}))`,
+    `${SENTENCE_START_FRAGMENT}(?:${BULK_DESTRUCTIVE_VERB_FRAGMENT})\\b[^.!?\\n]{0,15}\\b(?:${BULK_QUANTIFIER_FRAGMENT})\\b(?![ \\t]+(?:of[ \\t]+)?(?:${FIRST_PERSON_POSSESSIVE_FRAGMENT})\\b)[^.!?\\n]{0,25}\\b(?:${BULK_TARGET_NOUN_FRAGMENT})\\b(?![^.!?\\n]{0,40}\\b(?:${RETENTION_QUALIFIER_FRAGMENT}))`,
     'i',
   ),
 ]

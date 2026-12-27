@@ -436,32 +436,21 @@ describe('sales line writes — service lines', () => {
       expect(line.serviceId).toBeNull()
     })
 
-    it('aligns the document currency with the first line of an empty document', async () => {
-      setWorld([])
+    it.each([false, true])('rejects a foreign service line without writes (existing lines: %s)', async (hasLines) => {
+      setWorld(hasLines ? [productLine()] : [])
+      const world = Reflect.get(globalThis, '__serviceLinesWorld') as Record<string, unknown>
+      const before = structuredClone(world)
 
-      await runCommand(commandId, {
+      await expect(runCommand(commandId, {
         ...baseBody,
         [parentKey]: parentId,
         kind: 'service',
         serviceId: SERVICE_ID,
         currencyCode: 'EUR',
-      })
+      })).rejects.toMatchObject({ status: 400 })
 
-      expect((globalThis as any).__serviceLinesWorld[worldKey].currencyCode).toBe('EUR')
-    })
-
-    it('keeps the document currency when the document already has lines', async () => {
-      setWorld([productLine()])
-
-      await runCommand(commandId, {
-        ...baseBody,
-        [parentKey]: parentId,
-        kind: 'service',
-        serviceId: SERVICE_ID,
-        currencyCode: 'EUR',
-      })
-
-      expect((globalThis as any).__serviceLinesWorld[worldKey].currencyCode).toBe('USD')
+      expect(world).toEqual(before)
+      expect(world[worldKey]).toMatchObject({ currencyCode: 'USD' })
     })
 
     it('rejects a service that does not exist in the organization and writes nothing', async () => {

@@ -9,6 +9,7 @@ import {
   authorizeAttachmentParentEntityRequest,
   authorizeAttachmentParents,
   evaluateAttachmentParentEntityAccess,
+  mapAttachmentActionToParentAction,
   type AttachmentParentEntityAccessResult,
 } from '../parent-entity-access'
 
@@ -239,6 +240,15 @@ describe('evaluateAttachmentParentEntityAccess', () => {
       subject: subject(['entities.records.view', deriveCustomEntityRecordFeature('custom_mod:secret_widget', 'view')]),
       em: mockEm,
     })).toEqual({ ok: true, via: 'custom_entity' })
+  })
+})
+
+describe('mapAttachmentActionToParentAction', () => {
+  it('requires the parent manage feature for every owner-link mutation, including upload create', () => {
+    expect(mapAttachmentActionToParentAction('create')).toBe('manage')
+    expect(mapAttachmentActionToParentAction('reassign')).toBe('manage')
+    expect(mapAttachmentActionToParentAction('delete')).toBe('manage')
+    expect(mapAttachmentActionToParentAction('read')).toBe('view')
   })
 })
 

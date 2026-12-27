@@ -133,6 +133,8 @@ export type WarrantyClaimStatsResult = {
   resolvedLast30d: number
   avgResolutionDays: number | null
   approvalRatePct: number | null
+  approvedLast30d: number
+  approvalTotalLast30d: number
   recoveredLast30dByCurrency: Array<{ currencyCode: string | null; total: number }>
 }
 

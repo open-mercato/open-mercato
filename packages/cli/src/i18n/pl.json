@@ -1,4 +1,5 @@
 {
+  "cli.init.complete": "Inicjalizacja aplikacji zakończona!",
   "cli.init.errors.concurrentInitialization": "Dla tej bazy danych rozpoczęto już inną inicjalizację. Sprawdź jej wynik przed ponowną próbą.",
   "cli.init.errors.incompleteInitialization": "Inicjalizacja bazy {database} została rozpoczęta, ale nie została ukończona. Sprawdź dzienniki poprzedniej inicjalizacji. Użyj --reinstall tylko wtedy, gdy chcesz usunąć bazę danych i zacząć od nowa.",
   "cli.init.errors.initializationStateMissing": "Nie udało się zapisać zakończenia tej próby inicjalizacji. Przed ponowną próbą sprawdź bazę danych i dzienniki inicjalizacji.",
