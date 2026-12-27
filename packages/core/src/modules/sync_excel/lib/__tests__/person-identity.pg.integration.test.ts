@@ -3,12 +3,27 @@
 import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
+import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import * as customerEntities from '../../../customers/data/entities'
-import { CustomerEntity } from '../../../customers/data/entities'
+import { CustomerAddress, CustomerEntity } from '../../../customers/data/entities'
+import '../../../customers/commands/addresses'
+import { Organization, Tenant } from '../../../directory/data/entities'
 import { createExternalIdMappingService } from '../../../data_sync/lib/id-mapping'
 import { SyncExternalIdMapping } from '../../../integrations/data/entities'
 import { ConcurrentPersonCreated, preparePersonIdentity } from '../person-identity'
+import { upsertPrimaryAddress } from '../adapters/customers'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn().mockResolvedValue({ translate: (key: string, fallback?: string) => fallback ?? key }),
+}))
+
+jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/commands/helpers'),
+  emitCrudSideEffects: jest.fn().mockResolvedValue(undefined),
+}))
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -30,7 +45,7 @@ describeWithPostgres('sync_excel replay-safe person creation', () => {
       dbName: 'person_identity',
       user: 'person_identity',
       password,
-      entities: [...Object.values(customerEntities), SyncExternalIdMapping],
+      entities: [...Object.values(customerEntities), SyncExternalIdMapping, Organization, Tenant],
     })
     await orm.schema.create()
   }, 120_000)
@@ -75,7 +90,7 @@ describeWithPostgres('sync_excel replay-safe person creation', () => {
     expect(await lookup()).toBe(recoveredId)
   })
 
-  it.each(['email-only', 'email-and-id'])('serializes competing deliveries of an uncheckpointed %s row', async (kind) => {
+  it.each(['email-only', 'email-and-id'])('serializes competing deliveries of an uncheckpointed %s row with a primary address', async (kind) => {
     const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
     const source = kind === 'email-only' ? { uploadId: randomUUID(), rowNumber: 7 } : 'ext-7'
     const email = 'ada@example.com'
@@ -101,6 +116,53 @@ describeWithPostgres('sync_excel replay-safe person creation', () => {
     expect(await create()).toEqual({ id: deliveries[0].id, created: false })
     expect(await orm.em.fork().count(CustomerEntity, scope)).toBe(1)
     expect(await orm.em.fork().count(SyncExternalIdMapping, scope)).toBe(1)
+
+    const fixture = orm.em.fork()
+    const tenant = fixture.create(Tenant, { id: scope.tenantId, name: 'Test' })
+    fixture.create(Organization, { id: scope.organizationId, tenant, name: 'Test' })
+    await fixture.flush()
+    let release!: () => void
+    const bothCreating = new Promise<void>((resolve) => { release = resolve })
+    let arrivals = 0
+    const commandContext = {
+      auth: null,
+      organizationScope: {
+        selectedId: scope.organizationId,
+        filterIds: [scope.organizationId],
+        allowedIds: [scope.organizationId],
+        tenantId: scope.tenantId,
+      },
+      selectedOrganizationId: scope.organizationId,
+      organizationIds: [scope.organizationId],
+      container: {
+        hasRegistration: (name: string) => ['em', 'dataEngine', 'tenantEncryptionService'].includes(name),
+        resolve: (name: string) => {
+          if (name === 'em') return orm.em.fork()
+          if (name === 'dataEngine') return {}
+          if (name === 'tenantEncryptionService') return undefined
+          throw new Error(`[internal] Unexpected service ${name}`)
+        },
+      },
+      beforeTransactionalWrite: async () => {
+        arrivals += 1
+        if (arrivals === 2) release()
+        await bothCreating
+      },
+    } as unknown as CommandRuntimeContext
+    jest.mocked(emitCrudSideEffects).mockClear()
+    await Promise.all(deliveries.map(({ id }) => upsertPrimaryAddress({
+      entityId: id,
+      scope,
+      addressValues: { addressLine1: '123 Main St' },
+      commandBus: new CommandBus(),
+      commandContext,
+      em: orm.em.fork(),
+    })))
+    expect(arrivals).toBe(3)
+    const addresses = await findWithDecryption(orm.em.fork(), CustomerAddress, { ...scope, entity: deliveries[0].id }, {}, scope)
+    expect(addresses).toHaveLength(1)
+    expect(addresses[0]).toMatchObject({ isPrimary: true, addressLine1: '123 Main St' })
+    expect(jest.mocked(emitCrudSideEffects).mock.calls.map(([event]) => event.action).sort()).toEqual(['created', 'updated'])
   })
 
   it('leaves concurrent person creation in a different transaction and organization untouched', async () => {

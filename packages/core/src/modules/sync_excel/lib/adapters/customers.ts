@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { acquireAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -687,17 +688,16 @@ export function buildPersonPayload(
   }
 }
 
-function hasAddressValues(addressValues: AddressFieldValues): boolean {
-  return Object.values(addressValues).some((value) => value !== null && value !== undefined)
+class ConcurrentPrimaryAddressCreated extends Error {
+  constructor(readonly addressId: string) {
+    super('[internal] Another delivery created a primary address')
+  }
 }
 
-function buildAddressCreateInput(addressValues: AddressFieldValues, entityId: string, scope: TenantScope) {
+function buildAddressFields(addressValues: AddressFieldValues) {
   if (!addressValues.addressLine1) return null
 
   return {
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    entityId,
     addressLine1: addressValues.addressLine1,
     isPrimary: true,
     ...(addressValues.name ? { name: addressValues.name } : {}),
@@ -715,7 +715,7 @@ function buildAddressCreateInput(addressValues: AddressFieldValues, entityId: st
   }
 }
 
-async function upsertPrimaryAddress(params: {
+export async function upsertPrimaryAddress(params: {
   entityId: string
   addressValues: AddressFieldValues
   scope: TenantScope
@@ -723,62 +723,47 @@ async function upsertPrimaryAddress(params: {
   commandContext: CommandRuntimeContext
   em: EntityManager
 }): Promise<void> {
-  if (!hasAddressValues(params.addressValues)) return
-  if (!params.addressValues.addressLine1) return
+  const fields = buildAddressFields(params.addressValues)
+  if (!fields) return
 
-  const [existingPrimaryAddress] = await findWithDecryption(
-    params.em,
-    CustomerAddress,
-    {
-      entity: params.entityId,
-      organizationId: params.scope.organizationId,
-      tenantId: params.scope.tenantId,
-      isPrimary: true,
-    },
-    {
-      orderBy: {
-        createdAt: 'asc',
-      },
-      limit: 1,
-    },
-    params.scope,
-  )
-
-  if (existingPrimaryAddress) {
-    await params.commandBus.execute('customers.addresses.update', {
-      input: {
-        id: existingPrimaryAddress.id,
-        isPrimary: true,
-        ...(params.addressValues.name ? { name: params.addressValues.name } : {}),
-        ...(params.addressValues.purpose ? { purpose: params.addressValues.purpose } : {}),
-        ...(params.addressValues.companyName ? { companyName: params.addressValues.companyName } : {}),
-        ...(params.addressValues.addressLine1 ? { addressLine1: params.addressValues.addressLine1 } : {}),
-        ...(params.addressValues.addressLine2 ? { addressLine2: params.addressValues.addressLine2 } : {}),
-        ...(params.addressValues.buildingNumber ? { buildingNumber: params.addressValues.buildingNumber } : {}),
-        ...(params.addressValues.flatNumber ? { flatNumber: params.addressValues.flatNumber } : {}),
-        ...(params.addressValues.city ? { city: params.addressValues.city } : {}),
-        ...(params.addressValues.region ? { region: params.addressValues.region } : {}),
-        ...(params.addressValues.postalCode ? { postalCode: params.addressValues.postalCode } : {}),
-        ...(params.addressValues.country ? { country: params.addressValues.country } : {}),
-        ...(params.addressValues.latitude !== null && params.addressValues.latitude !== undefined
-          ? { latitude: params.addressValues.latitude }
-          : {}),
-        ...(params.addressValues.longitude !== null && params.addressValues.longitude !== undefined
-          ? { longitude: params.addressValues.longitude }
-          : {}),
-      },
-      ctx: params.commandContext,
-    })
-    return
+  const { entityId, scope, commandBus, commandContext } = params
+  const findPrimaryId = async (em: EntityManager) => {
+    const [address] = await findWithDecryption(
+      em,
+      CustomerAddress,
+      { entity: entityId, organizationId: scope.organizationId, tenantId: scope.tenantId, isPrimary: true },
+      { orderBy: { createdAt: 'asc' }, limit: 1, fields: ['id'], disableIdentityMap: true },
+      scope,
+    )
+    return address?.id
   }
+  const updatePrimary = async (id: string) => {
+    await commandBus.execute('customers.addresses.update', {
+      input: { id, expectedEntityId: entityId, ...fields },
+      ctx: commandContext,
+    })
+  }
+  const existingId = await findPrimaryId(params.em)
+  if (existingId) return updatePrimary(existingId)
 
-  const createInput = buildAddressCreateInput(params.addressValues, params.entityId, params.scope)
-  if (!createInput) return
-
-  await params.commandBus.execute('customers.addresses.create', {
-    input: createInput,
-    ctx: params.commandContext,
-  })
+  try {
+    await commandBus.execute('customers.addresses.create', {
+      input: { entityId, organizationId: scope.organizationId, tenantId: scope.tenantId, ...fields },
+      ctx: {
+        ...commandContext,
+        beforeTransactionalWrite: async (tx, input) => {
+          await commandContext.beforeTransactionalWrite?.(tx, input)
+          const lockScope = [scope.tenantId, scope.organizationId, entityId].map((id) => id.toLowerCase())
+          await acquireAdvisoryXactLock(tx, `sync_excel:primary_address:${JSON.stringify(lockScope)}`)
+          const currentId = await findPrimaryId(tx)
+          if (currentId) throw new ConcurrentPrimaryAddressCreated(currentId)
+        },
+      },
+    })
+  } catch (error) {
+    if (!(error instanceof ConcurrentPrimaryAddressCreated)) throw error
+    await updatePrimary(error.addressId)
+  }
 }
 
 async function loadStoredMapping(em: EntityManager, entityType: string, scope: TenantScope): Promise<DataMapping> {
@@ -899,6 +884,21 @@ async function resolvePersonIdentity(params: {
   }
   if (params.matchStrategy === 'email' && params.email) {
     if (!emailId && externalMatch) {
+      const current = await findOneWithDecryption(
+        params.em,
+        CustomerEntity,
+        {
+          id: externalMatch,
+          kind: 'person',
+          organizationId: params.scope.organizationId,
+          tenantId: params.scope.tenantId,
+          deletedAt: null,
+          isActive: true,
+        },
+        { fields: ['id', 'primaryEmail', 'organizationId', 'tenantId'], disableIdentityMap: true },
+        params.scope,
+      )
+      if (current && normalizeEmail(current.primaryEmail) === params.email) return { id: current.id }
       const { translate } = await resolveTranslations()
       return {
         errorCode: 'sync_excel.email_mismatch',

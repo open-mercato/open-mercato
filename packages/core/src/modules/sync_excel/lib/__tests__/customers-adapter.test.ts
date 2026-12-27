@@ -530,6 +530,7 @@ describe('sync_excel customers adapter', () => {
     expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.addresses.update', expect.objectContaining({
       input: expect.objectContaining({
         id: 'existing-primary-address-id',
+        expectedEntityId: 'existing-person-id',
         addressLine1: '500 Updated Ave',
         city: 'Dallas',
         isPrimary: true,
@@ -641,6 +642,40 @@ describe('sync_excel customers adapter', () => {
     })
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
     expect(mockExternalIdMappingService.storeExternalIdMapping).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { email: ' ADA@EXAMPLE.COM ', matches: true },
+    { email: 'different@example.com', matches: false },
+  ])('checks a newly mapped person against the current decrypted email ($email) when the index is stale', async ({ email, matches }) => {
+    setUploadCsv(['Record Id,Email,Lead Name', 'ext-a,ada@example.com,Ada Lovelace'])
+    mockExternalIdMappingService.lookupLocalId.mockResolvedValue('person-a')
+    setLivePeople(['person-a'])
+    setEmailCandidates([])
+    const lookup = mockFindOneWithDecryption.getMockImplementation()!
+    mockFindOneWithDecryption.mockImplementation(async (...args) => {
+      const criteria = args[2]
+      if (criteria && typeof criteria === 'object' && 'id' in criteria && criteria.id === 'person-a') {
+        return { id: 'person-a', primaryEmail: email }
+      }
+      return lookup(...args)
+    })
+    const batches = await runImport({ ...personMapping, matchStrategy: 'email' })
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      expect.anything(),
+      { ...scope, id: 'person-a', kind: 'person', isActive: true, deletedAt: null },
+      expect.objectContaining({ disableIdentityMap: true }),
+      scope,
+    )
+    if (matches) {
+      expect(batches[0].items[0]).toMatchObject({ action: 'update', data: { localId: 'person-a' } })
+    } else {
+      expect(batches[0].items[0]).toMatchObject({ action: 'failed', data: { errorCode: 'sync_excel.email_mismatch' } })
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+      expect(mockExternalIdMappingService.storeExternalIdMapping).not.toHaveBeenCalled()
+    }
   })
 
   it('requires source ID matching before replacing an existing person’s email with an unmatched address', async () => {
