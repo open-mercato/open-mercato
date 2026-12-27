@@ -390,6 +390,7 @@ it.each([true, false])('attributes historical update replay to the logged input 
   const { create, store, undo, run } = fixture()
   await create()
   const id = store.entity!.id
+  store.entity!.displayName = 'Renamed'
   store.entity!.primaryEmail = changed
   const input = { id, displayName: 'Renamed', ...(submitted && { primaryEmail: changed }) }
   const base = { entity: { id, ...scope, isActive: true }, profile: { id: store.profile!.id }, tagIds: [], deals: [], members: [] }
@@ -397,6 +398,7 @@ it.each([true, false])('attributes historical update replay to the logged input 
   const after = { ...base, entity: { ...base.entity, primaryEmail: changed, displayName: 'Renamed' } }
   const historical = { resourceId: id, commandPayload: { __redoInput: input, undo: { before, after } } }
   await undo('update', historical)
+  expect(store.entity!.displayName).toBe('Company')
   expect(store.entity!.primaryEmail).toBe(submitted ? original : changed)
   expect(store.rows.map(point => point.value)).toEqual(submitted ? [original] : [])
   await run('update', input, historical)
@@ -464,14 +466,27 @@ it('recreates both the legacy company and its profile when a delete commits betw
   expect(store.profile).toMatchObject({ id: profileId, entity: store.entity })
 })
 
-it('takes the hierarchy lock before the row lock on update undo that restores a parent, even after a concurrent reparent', async () => {
+it('rolls back contact changes when a later rename conflicts with the same undo', async () => {
+  const { create, store, update, undo } = fixture()
+  await create({ primaryEmail: original })
+  const { logEntry } = await update({ primaryEmail: changed, displayName: 'Renamed' })
+  await update({ displayName: 'Later name' })
+  contactEvents.mockClear()
+  await expect(undo('update', logEntry)).rejects.toMatchObject({ status: 409 })
+  expect(store.entity).toMatchObject({ displayName: 'Later name', primaryEmail: changed })
+  expect(store.rows.filter(row => row.isPrimary && !row.deletedAt).map(row => row.value)).toEqual([changed])
+  expect(contactEvents).not.toHaveBeenCalled()
+})
+
+it('takes the hierarchy lock before the row lock and preserves a concurrent reparent when undoing a rename', async () => {
   const { create, store, update, undo } = fixture()
   await create()
   const parentId = randomUUID()
   await update({ parentCompanyId: parentId })
   const { logEntry } = await update({ displayName: 'Renamed' })
+  const concurrentParentId = randomUUID()
   store.lockedRead = () => {
-    store.profile!.parentCompanyId = randomUUID()
+    store.profile!.parentCompanyId = concurrentParentId
     store.lockedRead = undefined
   }
   jest.mocked(lockCompanyHierarchy).mockClear()
@@ -481,6 +496,17 @@ it('takes the hierarchy lock before the row lock on update undo that restores a 
   expect(rowLock).toBeGreaterThanOrEqual(0)
   expect(jest.mocked(lockCompanyHierarchy)).toHaveBeenCalledTimes(1)
   expect(jest.mocked(lockCompanyHierarchy).mock.invocationCallOrder[0]).toBeLessThan(store.findOne.mock.invocationCallOrder[rowLock])
+  expect(store.entity!.displayName).toBe('Company')
+  expect(store.profile!.parentCompanyId).toBe(concurrentParentId)
+})
+
+it('restores the original parent when the update itself reparented the company', async () => {
+  const { create, store, update, undo } = fixture()
+  await create()
+  const parentId = randomUUID()
+  await update({ parentCompanyId: parentId })
+  const { logEntry } = await update({ parentCompanyId: randomUUID() })
+  await undo('update', logEntry)
   expect(store.profile!.parentCompanyId).toBe(parentId)
 })
 

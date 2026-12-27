@@ -154,6 +154,7 @@ export const dataExit: DataExitModuleDeclaration = {
           'calculated_value_currency_decimal_places',
           'probability',
           'expected_close_at',
+          'closed_at',
           'owner_user_id',
           'created_by_user_id',
           'source',

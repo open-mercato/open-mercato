@@ -73,6 +73,7 @@
   "configs.dateLocale.preview.timeZone": "시간대",
   "configs.dateLocale.preview.weekStart": "한 주 시작",
   "configs.dateLocale.readOnly": "이 설정을 볼 수는 있지만 변경할 수는 없습니다.",
+  "configs.dateLocale.retry": "다시 시도",
   "configs.dateLocale.save": "설정 저장",
   "configs.dateLocale.source.device": "환경 기본값 없음",
   "configs.dateLocale.source.env": "배포 환경 설정",

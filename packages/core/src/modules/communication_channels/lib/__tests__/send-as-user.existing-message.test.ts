@@ -24,12 +24,14 @@ jest.mock('../queue', () => ({
   getCommunicationChannelsQueue: jest.fn(() => ({ enqueue: enqueueMock })),
 }))
 
+import reconcileExpiredDelivery from '../../subscribers/reconcile-expired-email-delivery'
 import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sendAsUser, validateSenderChannel } from '../send-as-user'
 import { ChannelMutationBlockedError, guardOutboundCreate } from '../mutation-guards'
-import { CommunicationChannel, MessageChannelLink } from '../../data/entities'
+import { CommunicationChannel, ExternalConversation, MessageChannelLink } from '../../data/entities'
 import { Message, MessageExternalParticipant } from '../../../messages/data/entities'
+import { DELIVERY_WINDOW_EXCEEDED_ERROR } from '../../../messages/lib/externalParticipants'
 
 const mockFindOne = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 const mockFind = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
@@ -51,6 +53,7 @@ function makeContainer(options: { scheduler?: boolean } = {}) {
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
     nativeUpdate: jest.fn(async () => 1),
+    count: jest.fn(async () => 0),
     transactional: jest.fn(async (callback: (trx: unknown) => Promise<void>) => callback(em)),
   }
   em.fork.mockReturnValue(em)
@@ -66,7 +69,7 @@ function makeContainer(options: { scheduler?: boolean } = {}) {
   return { container: container as never, em, created }
 }
 
-function prime(options: { message?: Record<string, unknown>; linked?: boolean } = {}) {
+function prime(options: { message?: Record<string, unknown>; linked?: boolean; retryLink?: Record<string, unknown> } = {}) {
   const message = {
     id: 'msg-1',
     threadId: 'thread-1',
@@ -81,7 +84,8 @@ function prime(options: { message?: Record<string, unknown>; linked?: boolean } 
   }
   mockFindOne.mockImplementation(async (_em, entity) => {
     if (entity === Message) return message as never
-    if (entity === MessageChannelLink) return (options.linked ? { id: 'link-0' } : null) as never
+    if (entity === MessageChannelLink) return (options.retryLink ?? (options.linked ? { id: 'link-0' } : null)) as never
+    if (entity === ExternalConversation && options.retryLink) return { id: 'conv-1' } as never
     if (entity === CommunicationChannel) {
       return { id: 'ch-1', userId: 'user-1', isActive: true, status: 'connected', providerKey: 'imap', channelType: 'email' } as never
     }
@@ -110,6 +114,110 @@ describe('sendAsUser — existing message', () => {
       { id: 'p-b', role: 'to', email: 'b@example.com' },
       { id: 'p-c', role: 'cc', email: 'c@example.com' },
     ])
+  })
+
+  describe('retrying failed CRM recipients', () => {
+    const message = { sourceEntityType: 'communication_channels.send_as_user', sourceEntityId: 'ch-1' }
+    const retryFailed = { personId: 'person-1', requiredPolicyId: 'customers.crm_outreach', deliveryFailureId: 'failure-1' }
+    const channelMetadata = {
+      deliveryFailureId: 'failure-1',
+      crmPersonId: 'person-1',
+      outboundRequiredPolicyIds: ['customers.crm_outreach'],
+      outboundPolicyContext: { version: 1, channel: 'email', personId: 'person-1' },
+    }
+
+    it('leaves ordinary partial rejection to the sender without locking its pending channel link', async () => {
+      const { container, em } = makeContainer()
+      await reconcileExpiredDelivery({ ...scope, messageId: input.messageId, failedCount: 1, sentCount: 1 }, container)
+      expect(em.count).toHaveBeenCalledWith(MessageExternalParticipant, {
+        ...scope, messageId: input.messageId, deliveryStatus: 'failed', sentAt: null, deliveryError: DELIVERY_WINDOW_EXCEEDED_ERROR,
+      })
+      expect(em.transactional).not.toHaveBeenCalled()
+    })
+
+    it('reconciles an expired retry once and allows resending only to the unsent recipients', async () => {
+      const retryLink = {
+        id: 'link-1', externalConversationId: 'conv-1', externalMessageId: 'sent-copy',
+        deliveryStatus: 'pending', channelMetadata: { ...channelMetadata },
+      }
+      prime({ message, retryLink })
+      const { container, em } = makeContainer()
+      const event = { ...scope, messageId: input.messageId, failedCount: 1, sentCount: 1 }
+      em.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1)
+      await reconcileExpiredDelivery(event, container)
+      expect(retryLink.deliveryStatus).toBe('pending')
+      em.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0).mockResolvedValueOnce(0)
+      await reconcileExpiredDelivery(event, container)
+      expect(retryLink.deliveryStatus).toBe('pending')
+      em.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0).mockResolvedValueOnce(1)
+      await reconcileExpiredDelivery(event, container)
+      expect(retryLink.deliveryStatus).toBe('sent')
+      const deliveryFailureId = retryLink.channelMetadata.deliveryFailureId
+      expect(deliveryFailureId).not.toEqual(retryFailed.deliveryFailureId)
+      em.count.mockResolvedValueOnce(1)
+      await reconcileExpiredDelivery(event, container)
+      expect(retryLink.channelMetadata.deliveryFailureId).toBe(deliveryFailureId)
+      const retry = { ...input, retryFailed: { ...retryFailed, deliveryFailureId } }
+      expect(await sendAsUser(container, actor, retry)).toMatchObject({ ok: true, messageId: input.messageId })
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        MessageExternalParticipant,
+        { messageId: input.messageId, ...scope, deliveryStatus: 'failed', sentAt: null },
+        { deliveryStatus: 'pending', nextAttemptAt: null, deliveryError: null },
+      )
+      expect(await sendAsUser(container, actor, retry)).toMatchObject({ ok: false, status: 409 })
+      expect(enqueueMock).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['sent', 'failed'])('reuses the %s link under lock and consumes the failure once', async (deliveryStatus) => {
+      const retryLink = { id: 'link-1', externalConversationId: 'conv-1', deliveryStatus, channelMetadata }
+      prime({ message, retryLink })
+      const { container, em, created } = makeContainer()
+      const result = await sendAsUser(container, actor, { ...input, retryFailed })
+      expect(result).toMatchObject({ ok: true, messageId: 'msg-1', threadId: 'thread-1' })
+      expect(mockFindOne).toHaveBeenCalledWith(
+        em, MessageChannelLink,
+        { ...scope, messageId: input.messageId, direction: 'outbound', providerKey: 'imap', channelType: 'email', externalParticipantId: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
+      )
+      expect(mockFindOne).toHaveBeenCalledWith(em, ExternalConversation, { id: 'conv-1', channelId: 'ch-1', ...scope }, undefined, scope)
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        MessageExternalParticipant,
+        { messageId: input.messageId, ...scope, deliveryStatus: 'failed', sentAt: null },
+        { deliveryStatus: 'pending', nextAttemptAt: null, deliveryError: null },
+      )
+      expect(retryLink.deliveryStatus).toBe('pending')
+      expect(retryLink.channelMetadata).not.toHaveProperty('deliveryFailureId')
+      expect(retryLink.channelMetadata.outboundRequiredPolicyIds).toEqual(['customers.crm_outreach'])
+      expect(created).toHaveLength(0)
+      expect(commandExecuteMock).not.toHaveBeenCalled()
+      expect(await sendAsUser(container, actor, { ...input, retryFailed })).toMatchObject({ ok: false, status: 409 })
+      retryLink.deliveryStatus = 'failed'
+      retryLink.channelMetadata.deliveryFailureId = 'failure-2'
+      expect(await sendAsUser(container, actor, { ...input, retryFailed })).toMatchObject({ ok: false, status: 409 })
+      expect(enqueueMock).toHaveBeenCalledTimes(1)
+      expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      { reason: 'another sender', senderUserId: 'someone-else' },
+      { reason: 'different mailbox', sourceEntityId: 'ch-2' },
+      { reason: 'unrelated message', sourceEntityType: null },
+      { reason: 'separate deliveries', emailSendSeparately: true },
+      { reason: 'another person', metadata: { crmPersonId: 'person-2' } },
+      { reason: 'mismatched outreach context', metadata: { outboundPolicyContext: { personId: 'person-2' } } },
+      { reason: 'missing outreach policy', metadata: { outboundRequiredPolicyIds: [] } },
+      { reason: 'pending delivery', pending: 1 },
+      { reason: 'no unsent failures', updated: 0 },
+    ])('refuses $reason', async ({ metadata, pending, updated, ...overrides }) => {
+      const retryLink = { deliveryStatus: 'failed', channelMetadata: { ...channelMetadata, ...metadata } }
+      prime({ message: { ...message, ...overrides }, retryLink })
+      const { container, em } = makeContainer()
+      em.count.mockResolvedValue(pending ?? 0)
+      em.nativeUpdate.mockResolvedValue(updated ?? 1)
+      expect(await sendAsUser(container, actor, { ...input, retryFailed })).toMatchObject({ ok: false })
+      expect(retryLink.deliveryStatus).toBe('failed')
+      expect(enqueueMock).not.toHaveBeenCalled()
+    })
   })
 
   it('links and enqueues the message without composing a new one', async () => {

@@ -323,6 +323,11 @@ export const dealCreateSchema = scopedSchema.extend({
 export const dealUpdateSchema = z
   .object({
     id: uuid(),
+    linkChange: z.strictObject({
+      kind: z.enum(['person', 'company']),
+      entityId: uuid(),
+      action: z.enum(['link', 'unlink']),
+    }).optional(),
   })
   .merge(dealCreateSchema.partial())
 
@@ -490,6 +495,18 @@ export const addressUpdateSchema = z
     id: uuid(),
   })
   .merge(addressCreateSchema.partial())
+  .extend({
+    name: addressCreateSchema.shape.name.nullable(),
+    purpose: addressCreateSchema.shape.purpose.nullable(),
+    companyName: addressCreateSchema.shape.companyName.nullable(),
+    addressLine2: addressCreateSchema.shape.addressLine2.nullable(),
+    buildingNumber: addressCreateSchema.shape.buildingNumber.nullable(),
+    flatNumber: addressCreateSchema.shape.flatNumber.nullable(),
+    city: addressCreateSchema.shape.city.nullable(),
+    region: addressCreateSchema.shape.region.nullable(),
+    postalCode: addressCreateSchema.shape.postalCode.nullable(),
+    country: addressCreateSchema.shape.country.nullable(),
+  })
 
 export const contactPointKindSchema = z.enum(CONTACT_POINT_KINDS)
 export const contactPointTypeSchema = clearableStringSchema(CONTACT_POINT_TYPE_MAX_LENGTH)

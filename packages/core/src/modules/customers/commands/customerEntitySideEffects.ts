@@ -32,7 +32,7 @@ export const companyCrudEvents: CrudEventsConfig<CustomerEntity> = {
   }),
 }
 
-export const personCrudEvents: CrudEventsConfig<CustomerEntity> = {
+export const personCrudEvents = {
   module: 'customers',
   entity: 'person',
   persistent: true,
@@ -43,7 +43,7 @@ export const personCrudEvents: CrudEventsConfig<CustomerEntity> = {
     tenantId: ctx.identifiers.tenantId,
     ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
   }),
-}
+} satisfies CrudEventsConfig<CustomerEntity>
 
 export function customerEntityIndexEntry(entity: CustomerEntity): QueryIndexEventEntry {
   return {
