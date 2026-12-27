@@ -12,3 +12,7 @@
 - Decision: withdraw that loses its conditional claim answers 409 `proposal_not_live` with the current status (spec §6.4 step 2), not the reference's idempotent 200.
 - Decision: the counter SQL stamps `updated_at` from the application clock, monotonic (RL-74 B and AS5's cursor fix), instead of the card's `now()`.
 - Decision: `reauthorProposalForMergeRetarget` returns `{ ...snapshot, replayed, linked }`; a lost compare-and-swap returns `linked: false` without throwing (AS4 consumes it).
+
+## 2026-12-27T13:01:21Z — final gate
+- Steps 3.1 and 3.2 were delegated to one executor subagent, run one after the other; both specs pass on the ephemeral runner (15/15). The executor found no implementation bugs.
+- validation.commands: all pass except `yarn test`, whose failures are pre-existing (Polish locale, bc-guard budget, create-app sandbox); see final-gate-checks.md.
