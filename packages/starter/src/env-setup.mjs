@@ -35,10 +35,19 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
   setSecret('TENANT_DATA_ENCRYPTION_FALLBACK_KEY', secretHex(16))
   const meiliKey = readEnvValue(rootEnv, 'MEILISEARCH_MASTER_KEY')?.trim() || secretHex(16)
   setSecret('MEILISEARCH_MASTER_KEY', meiliKey)
+<<<<<<< HEAD
   setValue('APP_URL', `http://localhost:${readEnvValue(rootEnv, 'APP_PORT')?.trim() || '3000'}`)
   setValue('OM_INIT_SUPERADMIN_EMAIL', 'superadmin@acme.com')
+=======
+  const appUrl = `http://localhost:${readEnvValue(rootEnv, 'APP_PORT')?.trim() || '3000'}`
+  setValue('APP_URL', appUrl)
+>>>>>>> 2dee139fee (fix(deploy): require explicit PLATFORM_PORTAL_BASE_URL and PLATFORM_PRIMARY_HOST in full-app Compose files (#13972) (#14573))
   for (const [key, value] of Object.entries(extraDefaults)) {
     setValue(key, value)
+  }
+  const portalBaseUrl = readEnvValue(rootEnv, 'APP_URL')?.trim() || appUrl
+  if (addEnvValue(rootEnv, 'PLATFORM_PORTAL_BASE_URL', portalBaseUrl, { replaceEmpty: true })) {
+    log(`  set PLATFORM_PORTAL_BASE_URL=${portalBaseUrl}`)
   }
   // Dev-default credentials, not secrets (see header). Set after extraDefaults
   // so a company preset — like anything already in .env — wins.

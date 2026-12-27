@@ -37,6 +37,10 @@ cd open-mercato
 # Optional: customise environment before first run
 cp apps/mercato/.env.example apps/mercato/.env
 
+# Required Compose variables for the dev stack (or put them in the root .env file)
+export OPENCODE_PASSWORD="$(openssl rand -hex 32)"
+export PLATFORM_PORTAL_BASE_URL="http://localhost:3000"
+
 # Build and start the full dev stack
 docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml up --build
 ```
@@ -144,7 +148,13 @@ Most variables are pre-configured with sensible defaults in the compose file. Ov
 | `OM_DEV_SPLASH_PORT` | `4000` | Host port for the startup splash page |
 | `OM_DEV_AUTO_OPEN` | `1` | Set to `0` to disable browser auto-open |
 | `POSTGRES_PASSWORD` | `postgres` | Database password |
+<<<<<<< HEAD
 | `JWT_SECRET` | **required, no default** | Auth token secret. The full-app stacks refuse to start without it — generate one with `openssl rand -hex 32`. In production the app also rejects placeholder values and secrets shorter than 32 characters |
+=======
+| `JWT_SECRET` | `JWT` in this dev stack; **required** in `compose.fullapp.yml` | Auth token secret. The dev stack (`compose.fullapp.dev.yml`) falls back to the insecure placeholder `JWT` so it starts out of the box; the production-style `compose.fullapp.yml` refuses to start without it. Generate one with `openssl rand -hex 32`. In production the app also rejects placeholder values and secrets shorter than 32 characters |
+| `PLATFORM_PORTAL_BASE_URL` | **required** in `compose.fullapp.yml` and `compose.fullapp.dev.yml` | Public base URL used for customer-portal email links (for example `http://localhost:3000` in local dev or `https://portal.example.com` in production). Compose fails fast when unset so self-hosted portal links never point to a foreign host |
+| `PLATFORM_PRIMARY_HOST` | **required** when `compose.fullapp.traefik.yml` is enabled | Primary platform hostname routed directly by Traefik without the custom-domain `domain-check` gate (for example `app.example.com`). When set, it is also appended to the default `PLATFORM_DOMAINS` list |
+>>>>>>> 2dee139fee (fix(deploy): require explicit PLATFORM_PORTAL_BASE_URL and PLATFORM_PRIMARY_HOST in full-app Compose files (#13972) (#14573))
 | `OPENAI_API_KEY` | — | Enables OpenAI-backed AI features; combine it with `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=false` to turn vector auto-indexing on |
 | `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING` | `true` in the shipped example env | Set to `false` or remove it to enable automatic vector indexing |
 | `DEMO_MODE` | `true` | Demo-deployment behaviour: shows the backend contact/feedback widget, locks attachment partition settings, and keeps the demo superadmin during `mercato init`. The demo notice bar is dropped only by the literal value `false`. To hide just the contact widget while leaving the rest on, use the [`ff_om_hide_contact` browser flag](../architecture/configuration-decision-guide.mdx#ff-om-hide-contact) |

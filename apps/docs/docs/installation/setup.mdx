@@ -354,6 +354,10 @@ cd open-mercato
 # (Optional) Copy and customize environment
 cp apps/mercato/.env.example apps/mercato/.env
 
+# Required Compose variables for the dev stack (or put them in the root .env file)
+export OPENCODE_PASSWORD="$(openssl rand -hex 32)"
+export PLATFORM_PORTAL_BASE_URL="http://localhost:3000"
+
 # Build and start the full dev stack
 docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml up --build
 ```
@@ -613,6 +617,8 @@ JWT_SECRET=
 
 # Application
 APP_URL=http://localhost:3000
+# Required by full-app Compose files (set in the root .env file next to the compose file; use https://portal.example.com in production).
+PLATFORM_PORTAL_BASE_URL=http://localhost:3000
 NODE_ENV=development
 
 # Caching
