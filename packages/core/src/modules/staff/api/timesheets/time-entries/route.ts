@@ -415,6 +415,27 @@ export async function decorateTimeEntryList(payload: unknown, ctx: CrudCtx): Pro
 
 const TIME_ENTRY_MONEY_FIELDS = ['rateOverrideAmount'] as const
 
+/**
+ * Attaches exact decimal strings for money fields and forwards a standalone
+ * `rateOverrideAmountExact` key when supplied in the raw body so the command's
+ * rate-override ACL check can refuse it even if `rateOverrideAmount` was omitted.
+ */
+export function mapTimeEntryWriteInput<T extends object>(parsed: T, raw: unknown) {
+  const mapped = withExactAmounts(parsed, raw, TIME_ENTRY_MONEY_FIELDS)
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    (raw as Record<string, unknown>).rateOverrideAmountExact !== undefined &&
+    (mapped as Record<string, unknown>).rateOverrideAmountExact === undefined
+  ) {
+    return {
+      ...mapped,
+      rateOverrideAmountExact: (raw as Record<string, unknown>).rateOverrideAmountExact,
+    }
+  }
+  return mapped
+}
+
 function resolveListOrganizationIds(ctx: CrudCtx): string[] {
   if (Array.isArray(ctx.organizationIds)) return Array.from(new Set(ctx.organizationIds))
   const fallback = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
@@ -499,10 +520,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return withExactAmounts(
+        return mapTimeEntryWriteInput(
           parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeEntryCreateSchema, raw ?? {}, ctx, translate), translate),
           raw,
-          TIME_ENTRY_MONEY_FIELDS,
         )
       },
       response: ({ result }) => ({ id: result?.timeEntryId ?? null }),
@@ -513,10 +533,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return withExactAmounts(
+        return mapTimeEntryWriteInput(
           parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeEntryUpdateSchema, raw ?? {}, ctx, translate), translate),
           raw,
-          TIME_ENTRY_MONEY_FIELDS,
         )
       },
       response: () => ({ ok: true }),
@@ -609,13 +628,13 @@ export const openApi = createStaffCrudOpenApi({
   create: {
     schema: staffTimeEntryCreateSchema,
     description:
-      'Creates a time entry for a staff member. The note is accepted under either `notes` or `description` (`description` wins when both are sent). `roundedMinutes` is derived from the tenant rounding rule at write time and stored; `isBillable` falls back to the project default then the tenant default; `rateCurrencyCode` snapshots the project currency. `tagIds` is applied through the tag assignment command.',
+      'Creates a time entry for a staff member. The note is accepted under either `notes` or `description` (`description` wins when both are sent). `roundedMinutes` is derived from the tenant rounding rule at write time and stored; `isBillable` falls back to the project default then the tenant default; `rateCurrencyCode` snapshots the project currency; setting `rateOverrideAmount` requires `staff.timesheets.rates.view` in the entry organization (403 otherwise). `tagIds` is applied through the tag assignment command.',
   },
   update: {
     schema: staffTimeEntryUpdateSchema,
     responseSchema: defaultOkResponseSchema,
     description:
-      'Updates a time entry by id. `durationMinutes`, `startedAt` and `endedAt` are reconciled so the stored set never contradicts itself: sending both clocks recomputes the duration from them (a duration sent alongside is advisory), sending one clock with a duration derives the other clock, and sending only a duration shifts `endedAt` while `startedAt` anchors. An `endedAt` earlier than its `startedAt` is stored on the next calendar day (a midnight crossing) and `date` still names the day the work started. Any change to the effective duration recomputes the stored rounded minutes from the tenant rounding rule; changing the project re-snapshots the currency. `tagIds` replaces the entry tag set through the tag assignment commands, which refuse an entry locked in a closed report.',
+      'Updates a time entry by id. `durationMinutes`, `startedAt` and `endedAt` are reconciled so the stored set never contradicts itself: sending both clocks recomputes the duration from them (a duration sent alongside is advisory), sending one clock with a duration derives the other clock, and sending only a duration shifts `endedAt` while `startedAt` anchors. An `endedAt` earlier than its `startedAt` is stored on the next calendar day (a midnight crossing) and `date` still names the day the work started. Any change to the effective duration recomputes the stored rounded minutes from the tenant rounding rule; changing the project re-snapshots the currency. Setting or clearing `rateOverrideAmount` requires `staff.timesheets.rates.view` in the entry organization (403 otherwise). `tagIds` replaces the entry tag set through the tag assignment commands, which refuse an entry locked in a closed report.',
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),

@@ -123,7 +123,91 @@ async function callerHasManageAll(ctx: {
   }
 }
 
+<<<<<<< HEAD
 async function resolveCallerStaffMemberId(
+=======
+/**
+ * Returns true when the caller holds `staff.timesheets.manage_all` in the target scope.
+ */
+async function callerHasManageAll(
+  ctx: {
+    auth?: { sub?: string | null; tenantId?: string | null; orgId?: string | null } | null
+    selectedOrganizationId?: string | null
+    container: { resolve: (token: string) => unknown }
+  },
+  scope?: { tenantId?: string | null; organizationId?: string | null },
+): Promise<boolean> {
+  return callerHasFeature(ctx, 'staff.timesheets.manage_all', scope)
+}
+
+export const TIME_ENTRY_RATES_VIEW_FEATURE = 'staff.timesheets.rates.view'
+
+/**
+ * Returns true when a create/update/bulk payload attempts to set or clear
+ * `rateOverrideAmount` (or its exact-decimal sibling `rateOverrideAmountExact`).
+ * Omitting both keys leaves the stored rate untouched and requires no rate permission.
+ */
+export function hasTimeEntryRateOverrideInput(
+  input: { rateOverrideAmount?: unknown; rateOverrideAmountExact?: unknown },
+  raw?: unknown,
+): boolean {
+  if (input.rateOverrideAmount !== undefined || input.rateOverrideAmountExact !== undefined) {
+    return true
+  }
+  if (raw && typeof raw === 'object') {
+    const record = raw as Record<string, unknown>
+    if (record.rateOverrideAmount !== undefined || record.rateOverrideAmountExact !== undefined) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Wildcard-safe, fail-closed check for `staff.timesheets.rates.view` in the
+ * entry's target tenant/organization via the module's single RBAC authority.
+ */
+export async function callerHasTimeEntryRatesView(
+  ctx: Pick<CommandRuntimeContext, 'auth' | 'container'>,
+  scope: { tenantId: string | null; organizationId: string | null },
+): Promise<boolean> {
+  const access = await resolveFeatureAccess(
+    ctx.container,
+    ctx.auth?.sub ?? null,
+    [TIME_ENTRY_RATES_VIEW_FEATURE],
+    scope,
+  )
+  return access.allowed
+}
+
+/**
+ * Refuses setting or clearing `rateOverrideAmount` / `rateOverrideAmountExact`
+ * unless the caller holds `staff.timesheets.rates.view` in the entry's target
+ * organization. `isBillable` is intentionally NOT gated here: `TimeEntryDialog`
+ * renders and submits `isBillable` for all users (while omitting `rateOverrideAmount`
+ * when `!canSeeMoney`) and `is_billable` is part of the non-money list projection.
+ */
+export async function assertTimeEntryRateOverrideAccess(
+  ctx: Pick<CommandRuntimeContext, 'auth' | 'container'>,
+  scope: { tenantId: string | null; organizationId: string | null },
+): Promise<void> {
+  if (await callerHasTimeEntryRatesView(ctx, scope)) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(403, {
+    error: translate('staff.errors.forbidden', 'Forbidden'),
+  })
+}
+
+/**
+ * The caller's own staff members in the organization the entry lives in, the
+ * primary (oldest) first. A user who is staff in several organizations has one
+ * row per organization, so the lookup is bound to the entry's tenant and
+ * organization, not to the caller's home organization. Inside one organization
+ * every row linked to the user is theirs (staff-member create and update allow
+ * several), so ownership checks accept any of them.
+ */
+async function resolveCallerStaffMemberIds(
+>>>>>>> 90d5c4b21d (fix(staff): require staff.timesheets.rates.view for time-entry rate overrides (#13984) (#14491))
   em: EntityManager,
   ctx: { auth?: { sub?: string | null; tenantId?: string | null; orgId?: string | null } | null },
 ): Promise<string | null> {
@@ -959,6 +1043,10 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
         })
       }
       effectiveStaffMemberId = callerStaffMemberId
+    }
+
+    if (hasTimeEntryRateOverrideInput(parsed, rawInput)) {
+      await assertTimeEntryRateOverrideAccess(ctx, entryScope)
     }
 
     // Validate referenced task and timeProjectId are in-scope before persisting.
@@ -1956,6 +2044,10 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
       }
     }
 
+    if (hasTimeEntryRateOverrideInput(parsed, rawInput)) {
+      await assertTimeEntryRateOverrideAccess(ctx, entryScope)
+    }
+
     const task =
       parsed.taskId !== undefined
         ? await requireTaskInScope(em, parsed.taskId, entry.tenantId, entry.organizationId)
@@ -2484,6 +2576,14 @@ const duplicateTimeEntryCommand: CommandHandler<StaffTimeEntryDuplicateInput, { 
 
     assertTimeEntryUnlocked(source, (await resolveTranslations()).translate)
 
+    const copyRateOverride =
+      source.rateOverrideAmount !== null && source.rateOverrideAmount !== undefined
+        ? await callerHasTimeEntryRatesView(ctx, {
+            tenantId: source.tenantId,
+            organizationId: source.organizationId,
+          })
+        : false
+
     const bus = ctx.container.resolve('commandBus') as CommandBus
     const created = await bus.execute<unknown, { timeEntryId: string }>(createTimeEntryCommand.id, {
       input: {
@@ -2498,7 +2598,7 @@ const duplicateTimeEntryCommand: CommandHandler<StaffTimeEntryDuplicateInput, { 
         dealId: source.dealId ?? null,
         orderId: source.orderId ?? null,
         isBillable: source.isBillable,
-        rateOverrideAmount: source.rateOverrideAmount ?? null,
+        ...(copyRateOverride ? { rateOverrideAmount: source.rateOverrideAmount } : {}),
         description: source.notes ?? null,
         // A copy is typed, not timed: carrying `started_at`/`ended_at` over would
         // manufacture an overlap with the entry it was copied from (US-D7).
